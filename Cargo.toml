@@ -47,6 +47,7 @@ nv_text = { path = "crates/core/text" }
 nv_widgets = { path = "crates/ui/widgets" }
 nv_palette = { path = "crates/ui/palette" }
 nv_shell = { path = "crates/ui/shell" }
+nv_editor_view = { path = "crates/ui/editor_view" }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

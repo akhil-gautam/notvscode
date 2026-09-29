@@ -3341,6 +3341,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_editor_view"
+version = "0.1.0"
+dependencies = [
+ "nv_display",
+ "nv_editor",
+ "nv_syntax",
+]
+
+[[package]]
 name = "nv_fs"
 version = "0.1.0"
 dependencies = [
