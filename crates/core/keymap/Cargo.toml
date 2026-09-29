@@ -1,0 +1,17 @@
+[package]
+name = "nv_keymap"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nv_command.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+regex = "1"
+
+[lints]
+workspace = true

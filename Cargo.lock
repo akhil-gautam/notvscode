@@ -3272,6 +3272,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_keymap"
+version = "0.1.0"
+dependencies = [
+ "nv_command",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "objc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
