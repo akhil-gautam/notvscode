@@ -9,8 +9,12 @@ use nv_text::{Bias, Rope};
 use smallvec::SmallVec;
 use std::ops::Range;
 
-/// VS Code's `editor.stopRenderingLineAfter` default: longer lines are cut for painting.
-pub const MAX_RENDER_LINE_BYTES: usize = 10_000;
+/// VS Code's `editor.stopRenderingLineAfter` default, in UTF-16 code units like VS Code:
+/// longer lines are cut for painting (at the char boundary at or before the limit).
+pub const MAX_RENDER_LINE_UTF16: usize = 10_000;
+
+/// VS Code's `editor.tabSize` maximum; tab sizes are clamped to `1..=MAX_TAB_SIZE`.
+pub const MAX_TAB_SIZE: u32 = 100;
 
 /// A display position. `column` is a visual column: one per char, tabs to the next stop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -33,7 +37,8 @@ pub struct Chunk {
 }
 
 /// A buffer char drawn as different text: a tab as spaces, a control char as its
-/// Control Pictures symbol (U+2400 block, like VS Code's `renderControlCharacters`).
+/// Control Pictures symbol (U+2400 block, like VS Code's `renderControlCharacters`), and
+/// U+2028, U+2029, U+0085 and U+FEFF as U+FFFD (VS Code's `viewLineRenderer`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Subst {
     buffer_col: usize,
@@ -61,6 +66,7 @@ pub struct DisplayLine {
 impl DisplayLine {
     /// Index into `text` for a byte column of the buffer line. Past the rendered part →
     /// `text.len()`.
+    /// A column inside a char maps to that char's start.
     pub fn text_index(&self, buffer_col: usize) -> usize {
         if buffer_col >= self.buffer_len {
             return self.text.len();
@@ -72,13 +78,26 @@ impl DisplayLine {
             }
             delta += s.text_len as isize - s.buffer_len as isize;
         }
-        (buffer_col as isize + delta) as usize
+        // Outside substitutions `text` repeats the buffer bytes, so its char boundaries are
+        // the buffer's.
+        let mut ix = ((buffer_col as isize + delta) as usize).min(self.text.len());
+        while !self.text.is_char_boundary(ix) {
+            ix -= 1;
+        }
+        ix
     }
 
     /// Byte column of the buffer line for an index into `text`. Inside a tab or control-char
-    /// substitution, `Bias::Left` gives the char's start and `Bias::Right` its end.
+    /// substitution, or inside any other char, `Bias::Left` gives the char's start and
+    /// `Bias::Right` its end.
     pub fn buffer_col(&self, text_ix: usize, bias: Bias) -> usize {
-        let text_ix = text_ix.min(self.text.len());
+        let mut text_ix = text_ix.min(self.text.len());
+        while !self.text.is_char_boundary(text_ix) {
+            match bias {
+                Bias::Left => text_ix -= 1,
+                Bias::Right => text_ix += 1,
+            }
+        }
         let mut delta: isize = 0;
         for s in &self.substs {
             if text_ix <= s.text_col {
@@ -96,12 +115,30 @@ impl DisplayLine {
     }
 }
 
-fn control_picture(c: char) -> Option<char> {
+/// What a non-tab char is painted as when it is not painted as itself.
+fn substitute(c: char) -> Option<char> {
     match c {
         '\u{0}'..='\u{1f}' => char::from_u32(0x2400 + c as u32),
         '\u{7f}' => Some('\u{2421}'),
+        '\u{feff}' | '\u{2028}' | '\u{2029}' | '\u{85}' => Some('\u{fffd}'),
         _ => None,
     }
+}
+
+/// Bytes of the line at `range` that get painted, and whether that is less than the line:
+/// the longest prefix of whole chars within [`MAX_RENDER_LINE_UTF16`] UTF-16 units.
+fn render_len(rope: &Rope, range: Range<usize>) -> (usize, bool) {
+    let (mut bytes, mut units) = (0, 0);
+    for chunk in rope.chunks_in(range) {
+        for ch in chunk.chars() {
+            units += ch.len_utf16();
+            if units > MAX_RENDER_LINE_UTF16 {
+                return (bytes, true);
+            }
+            bytes += ch.len_utf8();
+        }
+    }
+    (bytes, false)
 }
 
 #[derive(Clone, Debug)]
@@ -112,7 +149,7 @@ pub struct DisplayMap {
 impl DisplayMap {
     pub fn new(tab_size: u32) -> Self {
         Self {
-            tab_size: tab_size.max(1),
+            tab_size: tab_size.clamp(1, MAX_TAB_SIZE),
         }
     }
 
@@ -121,7 +158,7 @@ impl DisplayMap {
     }
 
     pub fn set_tab_size(&mut self, tab_size: u32) {
-        self.tab_size = tab_size.max(1);
+        self.tab_size = tab_size.clamp(1, MAX_TAB_SIZE);
     }
 
     pub fn row_count(&self, rope: &Rope) -> u32 {
@@ -136,8 +173,10 @@ impl DisplayMap {
         }
     }
 
+    /// The display point of a buffer offset. An offset inside a char or a `\r\n` pair is
+    /// clipped left first.
     pub fn to_display(&self, rope: &Rope, offset: usize) -> DisplayPoint {
-        let p = rope.offset_to_point(offset);
+        let p = rope.offset_to_point(rope.clip(offset, Bias::Left));
         let line = rope.line_text(p.row);
         let col = p.col.min(line.len());
         let column = line[..col].chars().fold(0, |c, ch| self.advance(c, ch));
@@ -176,7 +215,7 @@ impl DisplayMap {
         }
         let start = rope.line_to_byte(rows.start as usize);
         let end_line = rope.line_range(last as usize - 1);
-        start..end_line.end.min(end_line.start + MAX_RENDER_LINE_BYTES)
+        start..end_line.start + render_len(rope, end_line).0
     }
 
     /// Display lines for `rows` (clamped to the document). `highlights` are sorted,
@@ -202,20 +241,13 @@ impl DisplayMap {
         span_ix: &mut usize,
     ) -> DisplayLine {
         let range = rope.line_range(row as usize);
-        let line = rope.slice(range.clone());
-        let mut end = line.len();
-        let truncated = end > MAX_RENDER_LINE_BYTES;
-        if truncated {
-            end = MAX_RENDER_LINE_BYTES;
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-        }
+        let (end, truncated) = render_len(rope, range.clone());
+        let line = rope.slice(range.start..range.start + end);
         let mut text = String::with_capacity(end);
         let mut chunks: SmallVec<[Chunk; 8]> = SmallVec::new();
         let mut substs: SmallVec<[Subst; 4]> = SmallVec::new();
         let mut column = 0;
-        for (i, ch) in line[..end].char_indices() {
+        for (i, ch) in line.char_indices() {
             let abs = range.start + i;
             while *span_ix < spans.len() && spans[*span_ix].0.end <= abs {
                 *span_ix += 1;
@@ -234,7 +266,7 @@ impl DisplayMap {
                     text_col,
                     text_len: width,
                 });
-            } else if let Some(pic) = control_picture(ch) {
+            } else if let Some(pic) = substitute(ch) {
                 text.push(pic);
                 substs.push(Subst {
                     buffer_col: i,

@@ -1,4 +1,4 @@
-use nv_display::{DisplayMap, DisplayPoint, MAX_RENDER_LINE_BYTES};
+use nv_display::{DisplayMap, DisplayPoint, MAX_RENDER_LINE_UTF16};
 use nv_syntax::HighlightId;
 use nv_text::{Bias, Rope};
 use proptest::prelude::*;
@@ -73,17 +73,104 @@ fn highlights_become_chunks_in_text_coordinates() {
 }
 
 #[test]
-fn long_lines_are_cut_at_the_vs_code_limit_on_a_char_boundary() {
-    let text = "é".repeat(MAX_RENDER_LINE_BYTES);
-    let rope = Rope::from_str(&text);
-    let line = &DisplayMap::new(4).lines(&rope, 0..1, &[])[0];
+fn long_lines_are_cut_at_the_vs_code_limit_in_utf16_units() {
+    let map = DisplayMap::new(4);
+    // 2-byte chars are one UTF-16 unit each: the cut is 10 000 chars, 20 000 bytes.
+    let rope = Rope::from_str(&"é".repeat(MAX_RENDER_LINE_UTF16 + 1));
+    let line = &map.lines(&rope, 0..1, &[])[0];
     assert!(line.truncated);
-    assert_eq!(line.text.len(), MAX_RENDER_LINE_BYTES);
-    assert_eq!(line.buffer_len, MAX_RENDER_LINE_BYTES);
+    assert_eq!(line.text.chars().count(), MAX_RENDER_LINE_UTF16);
+    assert_eq!(line.buffer_len, 2 * MAX_RENDER_LINE_UTF16);
+    assert_eq!(map.render_range(&rope, 0..1), 0..2 * MAX_RENDER_LINE_UTF16);
+
+    // Exactly at the limit: not cut.
+    let rope = Rope::from_str(&"é".repeat(MAX_RENDER_LINE_UTF16));
+    assert!(!map.lines(&rope, 0..1, &[])[0].truncated);
+
+    // "a" then emoji (two units each): unit 10 000 falls inside an emoji, which is dropped
+    // whole, so the cut walks back to the char boundary before it.
+    let text = format!("a{}", "😀".repeat(MAX_RENDER_LINE_UTF16 / 2));
+    let rope = Rope::from_str(&text);
+    let line = &map.lines(&rope, 0..1, &[])[0];
+    assert!(line.truncated);
+    let kept = 1 + 4 * (MAX_RENDER_LINE_UTF16 / 2 - 1);
+    assert_eq!(line.buffer_len, kept);
+    assert_eq!(line.text, text[..kept]);
+    assert_eq!(map.render_range(&rope, 0..1), 0..kept);
+    assert_eq!(line.text_index(kept + 2), line.text.len());
+}
+
+#[test]
+fn to_display_never_panics_inside_a_char_or_a_crlf() {
+    let rope = Rope::from_str("aé\t😀\r\nb\u{1}\r\n\u{2028}");
+    let map = DisplayMap::new(4);
+    for o in 0..=rope.len_bytes() + 2 {
+        let clipped = rope.clip(o, Bias::Left);
+        assert_eq!(
+            map.to_display(&rope, o),
+            map.to_display(&rope, clipped),
+            "offset {o}"
+        );
+    }
     assert_eq!(
-        DisplayMap::new(4).render_range(&rope, 0..1),
-        0..MAX_RENDER_LINE_BYTES
+        map.to_display(&rope, 2),
+        DisplayPoint::new(0, 1),
+        "inside é"
     );
+    assert_eq!(
+        map.to_display(&rope, 5),
+        DisplayPoint::new(0, 4),
+        "inside 😀"
+    );
+    assert_eq!(
+        map.to_display(&rope, 9),
+        DisplayPoint::new(0, 5),
+        "inside CRLF"
+    );
+}
+
+#[test]
+fn tab_size_is_clamped_like_vs_code() {
+    let mut map = DisplayMap::new(u32::MAX);
+    assert_eq!(map.tab_size(), 100);
+    let rope = Rope::from_str("\tx");
+    assert_eq!(map.to_display(&rope, 1), DisplayPoint::new(0, 100));
+    assert_eq!(map.lines(&rope, 0..1, &[])[0].text.len(), 101);
+    map.set_tab_size(0);
+    assert_eq!(map.tab_size(), 1);
+    map.set_tab_size(1000);
+    assert_eq!(map.tab_size(), 100);
+}
+
+#[test]
+fn text_index_and_buffer_col_clip_to_char_boundaries() {
+    let rope = Rope::from_str("aéb");
+    let line = &DisplayMap::new(4).lines(&rope, 0..1, &[])[0];
+    assert_eq!(line.text_index(2), 1, "inside é clips left");
+    assert_eq!(line.buffer_col(2, Bias::Left), 1);
+    assert_eq!(line.buffer_col(2, Bias::Right), 3);
+}
+
+#[test]
+fn line_and_paragraph_separators_nel_and_bom_render_as_replacement_chars() {
+    // VS Code viewLineRenderer: `case 65279: case 8232: case 8233: case 133:
+    // appendCharCode(65533)`.
+    let rope = Rope::from_str("a\u{2028}b\u{2029}\u{85}c\u{FEFF}d");
+    let map = DisplayMap::new(4);
+    let line = &map.lines(&rope, 0..1, &[])[0];
+    assert_eq!(line.text, "a\u{FFFD}b\u{FFFD}\u{FFFD}c\u{FFFD}d");
+    assert_eq!(rope.len_lines(), 1, "none of them breaks the line");
+    // U+0085 is 2 bytes, its picture 3: later columns shift by one.
+    let c = rope.to_string().find('c').unwrap();
+    let c_text = line.text.find('c').unwrap();
+    assert_eq!(line.text_index(c), c_text);
+    assert_eq!(line.buffer_col(c_text, Bias::Left), c);
+    assert_eq!(
+        line.buffer_col(c_text - 1, Bias::Left),
+        c - 2,
+        "inside the NEL picture"
+    );
+    assert_eq!(map.to_display(&rope, c), DisplayPoint::new(0, 5));
 }
 
 #[test]
@@ -107,8 +194,9 @@ proptest! {
         let rope = Rope::from_str(&text);
         let map = DisplayMap::new(tab);
         for o in 0..=rope.len_bytes() {
-            if !rope.is_boundary(o) { continue; }
             let p = map.to_display(&rope, o);
+            prop_assert_eq!(p, map.to_display(&rope, rope.clip(o, Bias::Left)));
+            if !rope.is_boundary(o) { continue; }
             prop_assert_eq!(map.to_buffer(&rope, p, Bias::Left), o, "offset {} → {:?}", o, p);
             let row = p.row as usize;
             let line = &map.lines(&rope, p.row..p.row + 1, &[])[0];
