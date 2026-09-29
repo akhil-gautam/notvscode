@@ -1,0 +1,301 @@
+use crate::{Rope, TextError};
+use std::ops::Range;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    Retain(usize),
+    Delete(usize),
+    Insert(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Assoc {
+    Before,
+    After,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeSet {
+    ops: Vec<Op>,
+    len_before: usize,
+    len_after: usize,
+}
+
+impl ChangeSet {
+    pub fn new(len_before: usize) -> Self {
+        Self {
+            ops: Vec::new(),
+            len_before,
+            len_after: 0,
+        }
+    }
+
+    pub fn identity(len: usize) -> Self {
+        let mut cs = Self::new(len);
+        cs.retain(len);
+        cs
+    }
+
+    pub fn ops(&self) -> &[Op] {
+        &self.ops
+    }
+    pub fn len_before(&self) -> usize {
+        self.len_before
+    }
+    pub fn len_after(&self) -> usize {
+        self.len_after
+    }
+
+    pub fn is_identity(&self) -> bool {
+        self.ops.iter().all(|op| matches!(op, Op::Retain(_))) && self.len_before == self.len_after
+    }
+
+    pub fn retain(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        self.len_after += n;
+        if let Some(Op::Retain(m)) = self.ops.last_mut() {
+            *m += n
+        } else {
+            self.ops.push(Op::Retain(n))
+        }
+    }
+
+    pub fn delete(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        if let Some(Op::Delete(m)) = self.ops.last_mut() {
+            *m += n
+        } else {
+            self.ops.push(Op::Delete(n))
+        }
+    }
+
+    pub fn insert(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        self.len_after += s.len();
+        if let Some(Op::Insert(t)) = self.ops.last_mut() {
+            t.push_str(s)
+        } else {
+            self.ops.push(Op::Insert(s.to_string()))
+        }
+    }
+
+    /// Consumed length of the original text so far.
+    fn consumed(&self) -> usize {
+        self.ops
+            .iter()
+            .map(|op| match op {
+                Op::Retain(n) | Op::Delete(n) => *n,
+                Op::Insert(_) => 0,
+            })
+            .sum()
+    }
+
+    /// `edits` must be sorted by start and non-overlapping (touching allowed).
+    pub fn from_edits(len_before: usize, edits: &[(Range<usize>, &str)]) -> Self {
+        let mut cs = Self::new(len_before);
+        let mut pos = 0;
+        for (range, text) in edits {
+            debug_assert!(
+                range.start >= pos && range.end >= range.start && range.end <= len_before
+            );
+            cs.retain(range.start - pos);
+            cs.delete(range.end - range.start);
+            cs.insert(text);
+            pos = range.end;
+        }
+        cs.retain(len_before - pos);
+        debug_assert_eq!(cs.consumed(), len_before);
+        cs
+    }
+
+    pub fn apply(&self, rope: &mut Rope) -> Result<(), TextError> {
+        if rope.len_bytes() != self.len_before {
+            return Err(TextError::LengthMismatch {
+                expected: self.len_before,
+                actual: rope.len_bytes(),
+            });
+        }
+        let mut pos = 0;
+        for op in &self.ops {
+            match op {
+                Op::Retain(n) => pos += n,
+                Op::Delete(n) => rope.remove(pos..pos + n)?,
+                Op::Insert(s) => {
+                    rope.insert(pos, s)?;
+                    pos += s.len();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The change set that undoes `self`, given the text `self` was applied to.
+    pub fn invert(&self, original: &Rope) -> ChangeSet {
+        let mut inv = ChangeSet::new(self.len_after);
+        let mut pos = 0;
+        for op in &self.ops {
+            match op {
+                Op::Retain(n) => {
+                    inv.retain(*n);
+                    pos += n;
+                }
+                Op::Delete(n) => {
+                    inv.insert(&original.slice(pos..pos + n));
+                    pos += n;
+                }
+                Op::Insert(s) => inv.delete(s.len()),
+            }
+        }
+        inv
+    }
+
+    /// `self` followed by `then` as one change set over the original text.
+    pub fn compose(&self, then: &ChangeSet) -> ChangeSet {
+        debug_assert_eq!(self.len_after, then.len_before);
+        let mut out = ChangeSet::new(self.len_before);
+        let mut a = self.ops.iter().cloned();
+        let mut b = then.ops.iter().cloned();
+        let mut cur_a = a.next();
+        let mut cur_b = b.next();
+        loop {
+            match (cur_a.take(), cur_b.take()) {
+                (None, None) => break,
+                // Deletions of original text are invisible to `then`.
+                (Some(Op::Delete(n)), bo) => {
+                    out.delete(n);
+                    cur_a = a.next();
+                    cur_b = bo;
+                }
+                // Insertions by `then` appear verbatim.
+                (ao, Some(Op::Insert(s))) => {
+                    out.insert(&s);
+                    cur_a = ao;
+                    cur_b = b.next();
+                }
+                (Some(Op::Retain(na)), Some(Op::Retain(nb))) => {
+                    let n = na.min(nb);
+                    out.retain(n);
+                    cur_a = if na > n {
+                        Some(Op::Retain(na - n))
+                    } else {
+                        a.next()
+                    };
+                    cur_b = if nb > n {
+                        Some(Op::Retain(nb - n))
+                    } else {
+                        b.next()
+                    };
+                }
+                (Some(Op::Retain(na)), Some(Op::Delete(nb))) => {
+                    let n = na.min(nb);
+                    out.delete(n);
+                    cur_a = if na > n {
+                        Some(Op::Retain(na - n))
+                    } else {
+                        a.next()
+                    };
+                    cur_b = if nb > n {
+                        Some(Op::Delete(nb - n))
+                    } else {
+                        b.next()
+                    };
+                }
+                (Some(Op::Insert(s)), Some(Op::Retain(nb))) => {
+                    let n = s.len().min(nb);
+                    out.insert(&s[..n]);
+                    cur_a = if s.len() > n {
+                        Some(Op::Insert(s[n..].to_string()))
+                    } else {
+                        a.next()
+                    };
+                    cur_b = if nb > n {
+                        Some(Op::Retain(nb - n))
+                    } else {
+                        b.next()
+                    };
+                }
+                (Some(Op::Insert(s)), Some(Op::Delete(nb))) => {
+                    let n = s.len().min(nb);
+                    cur_a = if s.len() > n {
+                        Some(Op::Insert(s[n..].to_string()))
+                    } else {
+                        a.next()
+                    };
+                    cur_b = if nb > n {
+                        Some(Op::Delete(nb - n))
+                    } else {
+                        b.next()
+                    };
+                }
+                (Some(op), None) | (None, Some(op)) => {
+                    unreachable!(
+                        "compose: dangling op {op:?}; len_after({}) != len_before({})",
+                        self.len_after, then.len_before
+                    )
+                }
+            }
+        }
+        out
+    }
+
+    /// Where an offset in the old text lands in the new text.
+    pub fn map(&self, offset: usize, assoc: Assoc) -> usize {
+        let mut old = 0;
+        let mut new = 0;
+        for op in &self.ops {
+            match op {
+                Op::Retain(n) => {
+                    if offset < old + n {
+                        return new + (offset - old);
+                    }
+                    old += n;
+                    new += n;
+                }
+                Op::Delete(n) => {
+                    if offset < old + n {
+                        return new;
+                    }
+                    old += n;
+                }
+                Op::Insert(s) => {
+                    if offset == old && assoc == Assoc::Before {
+                        return new;
+                    }
+                    new += s.len();
+                }
+            }
+        }
+        new
+    }
+
+    /// Ranges in the new text touched by this change: inserted text spans, and empty
+    /// ranges at the position of pure deletions.
+    pub fn changed_ranges(&self) -> Vec<Range<usize>> {
+        let mut out: Vec<Range<usize>> = Vec::new();
+        let mut new = 0;
+        for op in &self.ops {
+            match op {
+                Op::Retain(n) => new += n,
+                Op::Delete(_) => {
+                    if out.last().is_none_or(|r| r.end != new) {
+                        out.push(new..new);
+                    }
+                }
+                Op::Insert(s) => {
+                    match out.last_mut() {
+                        Some(r) if r.end == new => r.end = new + s.len(),
+                        _ => out.push(new..new + s.len()),
+                    }
+                    new += s.len();
+                }
+            }
+        }
+        out
+    }
+}
