@@ -25,6 +25,24 @@ use nv_keymap::{ContextKeys, Keymap};
 use nv_theme::Theme;
 use std::sync::Arc;
 
+/// Every context key the app sets: the application's (`init`), the window's (`inQuickOpen`)
+/// and the focused editor's (`EditorView::write_context`). The keymap coverage test checks
+/// this list against the keys actually set, and classifies the default keymap's `when` keys
+/// by it.
+pub const CONTEXT_KEYS: [&str; 11] = [
+    "isMac",
+    "isMacNative",
+    "openFolderWorkspaceSupport",
+    "inQuickOpen",
+    "editorTextFocus",
+    "editorFocus",
+    "textInputFocus",
+    "editorHasSelection",
+    "editorHasMultipleSelections",
+    "editorLangId",
+    "editorReadonly",
+];
+
 pub fn init(cx: &mut App) {
     cx.set_global(ThemeGlobal(Arc::new(Theme::dark_2026())));
     if let Err(err) = nv_icons::register(cx) {

@@ -22,6 +22,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+nv_jsonc.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]
