@@ -1,0 +1,151 @@
+//! The floating-cards layout at VS Code's reference size, and the window-activation colours.
+mod support;
+
+use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, px, size};
+use nv_shell::layout::{self, ShellColors};
+use nv_theme::Theme;
+use support::setup;
+
+fn rect(b: Bounds<Pixels>) -> [f32; 4] {
+    [
+        f32::from(b.origin.x),
+        f32::from(b.origin.y),
+        f32::from(b.origin.x + b.size.width),
+        f32::from(b.origin.y + b.size.height),
+    ]
+}
+
+#[test]
+fn dark_2026_chrome_colors_follow_window_activation() {
+    let t = Theme::dark_2026();
+    let active = ShellColors::resolve(&t, true);
+    let inactive = ShellColors::resolve(&t, false);
+    assert_eq!(active.shell.to_hex(), "#191a1b");
+    assert_eq!(inactive.shell.to_hex(), "#121314");
+    assert_eq!(active.title_opacity, 1.);
+    assert_eq!(inactive.title_opacity, 0.6);
+    assert_eq!(active.command_center_border.to_hex(), "#2e3031");
+    assert_eq!(inactive.command_center_border.to_hex(), "#8c8c8c40");
+    assert_eq!(inactive.command_center_foreground.to_hex(), "#8c8c8c");
+    assert_eq!(active.card_border.to_hex(), "#2a2b2c");
+    assert_eq!(active.activity_bar_border.to_hex(), "#252526");
+    assert_eq!(inactive.list_selection_background.to_hex(), "#2c2d2e");
+    assert_eq!(inactive.card_border, active.card_border);
+}
+
+#[test]
+fn a_theme_without_modern_ui_keys_falls_back_to_the_title_bar() {
+    let t = Theme::from_json(
+        "t",
+        r##"{ "type": "dark", "colors": {
+            "titleBar.activeBackground": "#102030", "titleBar.inactiveBackground": "#405060" } }"##,
+        &|_| None,
+    )
+    .unwrap();
+    // The registry default for modernUI.shellBackground is itself titleBar.activeBackground.
+    assert_eq!(ShellColors::resolve(&t, true).shell.to_hex(), "#102030");
+    assert_eq!(ShellColors::resolve(&t, false).shell.to_hex(), "#405060");
+}
+
+#[test]
+fn command_center_is_38vw_up_to_600() {
+    assert_eq!(layout::command_center_width(1440.), 547.2);
+    assert_eq!(layout::command_center_width(2000.), 600.);
+}
+
+#[gpui::test]
+fn the_cards_sit_where_vs_code_puts_them(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let p = h.file("main.rs", "fn main() {\n    println!(\"hello\");\n}\n");
+    h.open(cx, &p);
+    let (w, hgt) = layout::REFERENCE_WINDOW;
+    VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(w), px(hgt)));
+    let r = |cx: &mut TestAppContext, s: &'static str| {
+        rect(h.bounds(cx, s).unwrap_or_else(|| panic!("{s} not drawn")))
+    };
+    assert_eq!(r(cx, "title-bar"), [0., 0., 1440., 35.]);
+    assert_eq!(r(cx, "left-card"), [4., 35., 348., 868.]);
+    assert_eq!(r(cx, "activity-bar"), [4., 35., 48., 868.]);
+    assert_eq!(r(cx, "editor-card"), [352., 35., 1140., 868.]);
+    assert_eq!(r(cx, "aux-card"), [1144., 35., 1436., 868.]);
+    assert_eq!(r(cx, "status-bar"), [0., 868., 1440., 900.]);
+    assert_eq!(r(cx, "tab-strip"), [353., 36., 1139., 68.]);
+    assert_eq!(r(cx, "breadcrumbs"), [353., 68., 1139., 90.]);
+    let cc = r(cx, "command-center");
+    assert_eq!(cc[3] - cc[1], 24.);
+    // 38vw = 547.2, snapped to whole points; measured x 472..1020.
+    assert!((cc[2] - cc[0] - 547.2).abs() < 1., "{cc:?}");
+    assert!((cc[0] - 472.).abs() <= 1.5, "{cc:?}");
+    // The active activity item's 32pt indicator, centered in the first 44pt row inside the
+    // bar's 1pt border (measured 9..41 x 41..73, within 1pt).
+    assert_eq!(r(cx, "activity-indicator"), [10., 42., 42., 74.]);
+}
+
+#[gpui::test]
+fn toggling_parts_reflows_the_cards(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let (w, hgt) = layout::REFERENCE_WINDOW;
+    VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(w), px(hgt)));
+    cx.simulate_keystrokes(h.any, "alt-cmd-b");
+    cx.run_until_parked();
+    assert!(h.bounds(cx, "aux-card").is_none());
+    assert_eq!(rect(h.bounds(cx, "editor-card").unwrap())[2], 1436.);
+    cx.simulate_keystrokes(h.any, "cmd-b");
+    cx.run_until_parked();
+    // The activity bar stays; the side bar goes.
+    assert_eq!(
+        rect(h.bounds(cx, "left-card").unwrap()),
+        [4., 35., 48., 868.]
+    );
+    assert_eq!(rect(h.bounds(cx, "editor-card").unwrap())[0], 52.);
+    cx.simulate_keystrokes(h.any, "cmd-j");
+    cx.run_until_parked();
+    let panel = rect(h.bounds(cx, "panel-card").unwrap());
+    assert_eq!(panel[3], 868.);
+    assert_eq!(panel[1], 868. - layout::PANEL_HEIGHT);
+    assert_eq!(rect(h.bounds(cx, "editor-card").unwrap())[3], panel[1] - 4.);
+}
+
+#[gpui::test]
+fn the_shell_switches_colors_when_the_window_deactivates(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let active = h
+        .window
+        .update(cx, |wb, window, cx| wb.shell_colors(window, cx))
+        .unwrap();
+    assert_eq!(active.shell.to_hex(), "#191a1b");
+    VisualTestContext::from_window(h.any, cx).deactivate_window();
+    cx.run_until_parked();
+    let inactive = h
+        .window
+        .update(cx, |wb, window, cx| wb.shell_colors(window, cx))
+        .unwrap();
+    assert_eq!(inactive.shell.to_hex(), "#121314");
+    assert_eq!(inactive.title_opacity, 0.6);
+}
+
+#[gpui::test]
+fn title_bar_layout_buttons_toggle_their_parts(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.click(cx, "title-toggle-sidebar");
+    assert!(!h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap());
+    h.click(cx, "title-toggle-panel");
+    assert!(h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+    h.click(cx, "title-toggle-aux");
+    assert!(!h.window.update(cx, |wb, _, _| wb.aux_visible).unwrap());
+    // The command center opens the command palette.
+    h.click(cx, "command-center");
+    assert!(h.context_true(cx, "inQuickOpen"));
+}
+
+#[gpui::test]
+fn the_explorer_lists_open_editors_and_selects_the_active_one(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    let b = h.file("b.txt", "b");
+    h.open(cx, &a);
+    h.open(cx, &b);
+    assert!(h.bounds(cx, "explorer-row-0").is_some());
+    h.click(cx, "explorer-row-0");
+    assert_eq!(h.title(cx), "a.txt — notvscode");
+}

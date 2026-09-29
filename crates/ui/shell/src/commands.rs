@@ -41,6 +41,20 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
         }),
     )
     .expect("unique");
+    reg.register(
+        meta(
+            "workbench.action.toggleAuxiliaryBar",
+            "Toggle Secondary Side Bar Visibility",
+            "View",
+        ),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, _, cx| {
+                wb.aux_visible = !wb.aux_visible;
+                cx.notify();
+            })
+        }),
+    )
+    .expect("unique");
     for (id, title, delta) in [
         ("workbench.action.nextEditor", "Open Next Editor", 1),
         (

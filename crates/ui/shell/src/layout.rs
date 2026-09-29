@@ -1,0 +1,194 @@
+//! The workbench's geometry and chrome colours in one place: VS Code 1.139.1's default
+//! "floating panels" layout (theme Dark 2026, `.monaco-workbench.floating-panels.modern-ui`).
+//!
+//! Values are points. Token values come from VS Code's size registry and CSS; measured values
+//! come from `.superpowers/parity-ref/vscode-file.png` (1440x900 pt at 2x), recorded in
+//! `.superpowers/parity-ref/metrics.md`. Each constant says which.
+use nv_theme::{Rgba, Theme};
+
+/// VS Code design tokens (`workbench.desktop.main.js` size registry).
+pub mod tokens {
+    /// `spacing.size20` … `spacing.size160`.
+    pub const SPACING_2: f32 = 2.;
+    pub const SPACING_4: f32 = 4.;
+    pub const SPACING_6: f32 = 6.;
+    pub const SPACING_8: f32 = 8.;
+    pub const SPACING_12: f32 = 12.;
+    /// `cornerRadius.small` / `.medium` / `.large`.
+    pub const RADIUS_SMALL: f32 = 4.;
+    pub const RADIUS_MEDIUM: f32 = 6.;
+    pub const RADIUS_LARGE: f32 = 8.;
+    /// `strokeThickness`.
+    pub const STROKE: f32 = 1.;
+}
+
+/// Margin around and between cards: `--modern-ui-floating-card-margin` = `spacing.size40`.
+pub const CARD_MARGIN: f32 = tokens::SPACING_4;
+/// Card corner radius: `cornerRadius.large`.
+pub const CARD_RADIUS: f32 = tokens::RADIUS_LARGE;
+
+/// Title bar height (measured: y 0..35).
+pub const TITLE_BAR_HEIGHT: f32 = 35.;
+/// Command center box height (measured: y 6.5..30.5; CSS 22px + 1px border each side).
+pub const COMMAND_CENTER_HEIGHT: f32 = 24.;
+/// Command center width: CSS `width: 38vw; max-width: 600px`.
+pub const COMMAND_CENTER_WIDTH_FRACTION: f32 = 0.38;
+pub const COMMAND_CENTER_MAX_WIDTH: f32 = 600.;
+/// Command center corners: `cornerRadius.medium`; horizontal margin `0 6px`.
+pub const COMMAND_CENTER_RADIUS: f32 = tokens::RADIUS_MEDIUM;
+pub const COMMAND_CENTER_MARGIN: f32 = tokens::SPACING_6;
+/// Label inset inside the command center (measured: "ws" starts ~8pt in).
+pub const COMMAND_CENTER_PADDING: f32 = tokens::SPACING_8;
+/// Title bar and card toolbar buttons: 22pt square, 4pt apart (measured: back/forward
+/// centers x 424/450, layout toggles 26pt apart), 16pt codicons.
+pub const TOOLBAR_BUTTON: f32 = 22.;
+pub const TOOLBAR_GAP: f32 = tokens::SPACING_4;
+pub const TOOLBAR_ICON: f32 = 16.;
+/// Space between the back/forward buttons and the command center margin (measured:
+/// forward ends x 461, command center starts x 472 = 5 + 6 margin).
+pub const NAV_GAP: f32 = 5.;
+/// Title bar right padding after the layout toggles (measured: last center x 1417).
+pub const TITLE_BAR_RIGHT_PADDING: f32 = 12.;
+/// Traffic lights: first button's top-left (measured centers x 18, y 16.5; 14pt buttons).
+pub const TRAFFIC_LIGHT_X: f32 = 11.;
+pub const TRAFFIC_LIGHT_Y: f32 = 10.;
+
+/// Activity bar width including its 1pt border (measured x 4..48): compact 36px actions +
+/// `--modern-ui-activitybar-lane` 8px.
+pub const ACTIVITY_BAR_WIDTH: f32 = 44.;
+/// One activity item row (measured: icon centers 44pt apart, first at card top + 22).
+pub const ACTIVITY_ITEM_HEIGHT: f32 = 44.;
+/// Active item indicator (measured: 32x32 at x 9..41, y 41..73) and icon size (~24pt).
+pub const ACTIVITY_INDICATOR: f32 = 32.;
+pub const ACTIVITY_ICON: f32 = 24.;
+pub const ACTIVITY_INDICATOR_RADIUS: f32 = tokens::RADIUS_SMALL;
+
+/// Primary side bar width including its right border (measured x 48..348).
+pub const SIDEBAR_WIDTH: f32 = 300.;
+/// Pane title row ("Explorer", measured y 35..70, centered ~52; 13pt bold).
+pub const PANE_TITLE_HEIGHT: f32 = 35.;
+pub const PANE_TITLE_FONT: f32 = 13.;
+/// Pane title left inset (measured: "Explorer" at x ~61, side bar at 48).
+pub const PANE_TITLE_PADDING: f32 = 12.;
+/// Tree/list rows (measured 22pt), selection inset 5pt each side (x 53..342), rounded.
+pub const LIST_ROW_HEIGHT: f32 = 22.;
+pub const LIST_ROW_INSET: f32 = 5.;
+pub const LIST_ROW_PADDING: f32 = 8.;
+pub const LIST_ROW_RADIUS: f32 = tokens::RADIUS_SMALL;
+
+/// Secondary side bar (chat) card width (measured x 1144..1436).
+pub const AUX_BAR_WIDTH: f32 = 292.;
+/// Panel card height when shown (VS Code's initial panel size is not in the reference).
+pub const PANEL_HEIGHT: f32 = 200.;
+
+/// Editor tab strip (measured y 36..68), tab label inset and the close-button slot (measured:
+/// label at x ~363 in a tab starting at 353, close × centered ~12pt from the tab's end).
+pub const TAB_HEIGHT: f32 = 32.;
+pub const TAB_PADDING_LEFT: f32 = 10.;
+pub const TAB_CLOSE_SLOT: f32 = 28.;
+pub const TAB_FONT: f32 = 13.;
+/// Breadcrumbs row under the tabs (measured y 68..90, 13pt).
+pub const BREADCRUMBS_HEIGHT: f32 = 22.;
+pub const BREADCRUMBS_PADDING: f32 = 12.;
+
+/// Status bar region (measured y 868..900; no fill: the shell shows through). CSS
+/// `.modern-ui.floating-panels .part.statusbar`: padding 6px left/right, 0 top, 4px bottom.
+pub const STATUS_BAR_HEIGHT: f32 = 32.;
+pub const STATUS_BAR_PADDING_X: f32 = tokens::SPACING_6;
+pub const STATUS_BAR_PADDING_BOTTOM: f32 = tokens::SPACING_4;
+/// Status items: 0 5px label padding, 12px text, 14px codicons (VS Code status bar CSS).
+pub const STATUS_ITEM_PADDING: f32 = 5.;
+pub const STATUS_FONT: f32 = 12.;
+pub const STATUS_ICON: f32 = 14.;
+
+/// VS Code's reference window size (the parity screenshots): 1440x900 pt.
+pub const REFERENCE_WINDOW: (f32, f32) = (1440., 900.);
+
+/// Command center width in a window `window_width` wide.
+pub fn command_center_width(window_width: f32) -> f32 {
+    (window_width * COMMAND_CENTER_WIDTH_FRACTION).min(COMMAND_CENTER_MAX_WIDTH)
+}
+
+/// The chrome colours that change with window activation, resolved from the theme the way
+/// VS Code's floating-panels CSS reads them. An inactive window shows
+/// `modernUI.inactiveShellBackground` behind the cards and fades the title bar's content
+/// (`.part.titlebar.inactive>*{opacity:.6}`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShellColors {
+    /// Title bar, gaps between cards and the status bar (they have no fill of their own).
+    pub shell: Rgba,
+    pub title_foreground: Rgba,
+    /// Opacity of everything in the title bar.
+    pub title_opacity: f32,
+    pub command_center_background: Rgba,
+    pub command_center_border: Rgba,
+    pub command_center_foreground: Rgba,
+    pub card_border: Rgba,
+    pub activity_bar_background: Rgba,
+    pub activity_bar_border: Rgba,
+    pub status_foreground: Rgba,
+    /// Selection in a list without keyboard focus (the explorer while the editor has it).
+    pub list_selection_background: Rgba,
+    pub list_selection_foreground: Rgba,
+}
+
+fn first(theme: &Theme, keys: &[&str]) -> Rgba {
+    keys.iter()
+        .find_map(|k| theme.color(k))
+        .unwrap_or(Rgba::rgb(0xff, 0x00, 0xff))
+}
+
+impl ShellColors {
+    pub fn resolve(theme: &Theme, window_active: bool) -> ShellColors {
+        let f = |keys: &[&str]| first(theme, keys);
+        let card_border = f(&["surface.border", "widget.border"]);
+        if window_active {
+            ShellColors {
+                shell: f(&["modernUI.shellBackground", "titleBar.activeBackground"]),
+                title_foreground: f(&["titleBar.activeForeground"]),
+                title_opacity: 1.,
+                command_center_background: f(&["commandCenter.background"]),
+                command_center_border: f(&["commandCenter.border"]),
+                command_center_foreground: f(&["commandCenter.foreground"]),
+                card_border,
+                activity_bar_background: f(&[
+                    "modernActivityBar.background",
+                    "activityBar.background",
+                ]),
+                activity_bar_border: f(&[
+                    "modernActivityBar.border",
+                    "surface.border",
+                    "widget.border",
+                ]),
+                status_foreground: f(&["statusBar.foreground"]),
+                list_selection_background: f(&["list.inactiveSelectionBackground"]),
+                list_selection_foreground: f(&[
+                    "list.inactiveSelectionForeground",
+                    "sideBar.foreground",
+                ]),
+            }
+        } else {
+            ShellColors {
+                shell: f(&[
+                    "modernUI.inactiveShellBackground",
+                    "titleBar.inactiveBackground",
+                    "modernUI.shellBackground",
+                    "titleBar.activeBackground",
+                ]),
+                title_foreground: f(&["titleBar.inactiveForeground", "titleBar.activeForeground"]),
+                title_opacity: 0.6,
+                command_center_foreground: f(&[
+                    "titleBar.inactiveForeground",
+                    "commandCenter.foreground",
+                ]),
+                command_center_border: f(&["commandCenter.inactiveBorder", "commandCenter.border"]),
+                activity_bar_background: f(&[
+                    "modernActivityBar.inactiveBackground",
+                    "modernActivityBar.background",
+                    "activityBar.background",
+                ]),
+                ..ShellColors::resolve(theme, true)
+            }
+        }
+    }
+}

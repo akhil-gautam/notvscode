@@ -1,13 +1,13 @@
 use crate::documents::Document;
 use crate::{
     globals::{Commands, ContextKeysGlobal, KeymapGlobal, ThemeExt, dispatch_command},
+    layout::ShellColors,
     theme_ext::color,
 };
 use gpui::{
     AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Global, KeyDownEvent,
-    MouseButton, Render, WeakEntity, Window, div, prelude::*, px,
+    WeakEntity, Window, prelude::*,
 };
-use nv_icons::{Icon, icon};
 use nv_keymap::ContextKeys;
 use nv_palette::{CommandPalette, PaletteItem, PaletteStyle};
 use nv_syntax::LanguageRegistry;
@@ -25,6 +25,8 @@ pub struct Workbench {
     pub focus_handle: FocusHandle,
     pub sidebar_visible: bool,
     pub panel_visible: bool,
+    /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
+    pub aux_visible: bool,
     pub palette: Option<Entity<CommandPalette>>,
     /// Tabs of the single editor group, in tab order.
     pub documents: Vec<Document>,
@@ -46,16 +48,19 @@ impl Workbench {
             workbench: cx.entity().downgrade(),
         });
         // VS Code leaves chord mode when the window loses focus.
+        // The shell's colours follow window activation; VS Code also leaves chord mode.
         cx.observe_window_activation(window, |_, window, cx| {
-            if !window.is_window_active() && crate::keys::clear_pending_chord(cx) {
-                window.refresh();
+            if !window.is_window_active() {
+                crate::keys::clear_pending_chord(cx);
             }
+            cx.notify();
         })
         .detach();
         Self {
             focus_handle: cx.focus_handle(),
             sidebar_visible: true,
             panel_visible: false,
+            aux_visible: true,
             palette: None,
             documents: Vec::new(),
             active: None,
@@ -107,6 +112,11 @@ impl Workbench {
             doc.view.read(cx).write_context(&mut view);
         }
         ContextKeys::layered(&[&cx.global::<ContextKeysGlobal>().0, &self.context, &view])
+    }
+
+    /// Chrome colours for this window's activation state.
+    pub fn shell_colors(&self, window: &Window, cx: &App) -> ShellColors {
+        ShellColors::resolve(cx.theme(), window.is_window_active())
     }
 
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -169,7 +179,12 @@ impl Workbench {
 
     /// Enter/Up/Down are not in the default keymap for quick open (VS Code handles them inside
     /// the quick-input widget), and `TextInput` lets them bubble, so the open palette takes them here.
-    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(palette) = self.palette.clone() else {
             return;
         };
@@ -187,288 +202,8 @@ impl Workbench {
     }
 }
 
-impl Workbench {
-    /// The tab's close button, VS Code style: an × on the active tab and on hover, a ● on a
-    /// dirty tab that is not hovered. Clicking it closes that tab (asking first when dirty).
-    fn render_tab_close(
-        &self,
-        ix: usize,
-        active: bool,
-        dirty: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let t = cx.theme();
-        let fg = color(
-            t,
-            if active {
-                "tab.activeForeground"
-            } else {
-                "tab.inactiveForeground"
-            },
-        );
-        let glyph = if dirty {
-            Icon::CircleFilled
-        } else {
-            Icon::Close
-        };
-        let shown = active || dirty;
-        let hover_bg = color(t, "toolbar.hoverBackground");
-        div()
-            .id(("tab-close", ix))
-            .debug_selector(move || format!("tab-close-{ix}"))
-            .rounded(px(4.))
-            .hover(move |s| s.bg(hover_bg))
-            .child(icon(
-                glyph,
-                px(16.),
-                if shown { fg } else { fg.opacity(0.) },
-            ))
-            .group_hover(tab_group(ix), move |s| s.text_color(fg))
-            .on_click(cx.listener(move |wb, _, window, cx| {
-                cx.stop_propagation();
-                wb.close(ix, window, cx);
-            }))
-    }
-
-    /// One tab per document: VS Code tab colours, a close button (● when dirty), click to
-    /// activate.
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.theme();
-        let tabs: Vec<_> = self
-            .documents
-            .iter()
-            .enumerate()
-            .map(|(ix, doc)| {
-                let active = self.active == Some(ix);
-                let (bg, fg) = if active {
-                    ("tab.activeBackground", "tab.activeForeground")
-                } else {
-                    ("tab.inactiveBackground", "tab.inactiveForeground")
-                };
-                div()
-                    .id(("tab", ix))
-                    .relative()
-                    .h_full()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .bg(color(t, bg))
-                    .text_color(color(t, fg))
-                    .border_r_1()
-                    .border_color(color(t, "tab.border"))
-                    .when(active, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .h(px(1.))
-                                .bg(color(t, "tab.activeBorderTop")),
-                        )
-                    })
-                    .group(tab_group(ix))
-                    .child(doc.file_name())
-                    .child(self.render_tab_close(ix, active, doc.is_dirty(cx), cx))
-                    .on_click(cx.listener(move |wb, _, window, cx| wb.activate(ix, window, cx)))
-            })
-            .collect();
-        div()
-            .id("tabs")
-            .h(px(35.))
-            .w_full()
-            .flex()
-            .flex_row()
-            .bg(color(t, "editorGroupHeader.tabsBackground"))
-            .text_size(px(13.))
-            .children(tabs)
-    }
-}
-
-fn tab_group(ix: usize) -> gpui::SharedString {
-    format!("tab-{ix}").into()
-}
-
-/// The activity bar's view containers, top to bottom, as in VS Code (Agents stands in for
-/// Extensions), then the pinned Accounts and Manage items at the bottom.
-pub const ACTIVITY_ITEMS: [(Icon, &str); 5] = [
-    (Icon::Files, "Explorer"),
-    (Icon::Search, "Search"),
-    (Icon::SourceControl, "Source Control"),
-    (Icon::RunAndDebug, "Run and Debug"),
-    (Icon::Agent, "Agents"),
-];
-pub const ACTIVITY_BOTTOM_ITEMS: [(Icon, &str); 2] =
-    [(Icon::Account, "Accounts"), (Icon::SettingsGear, "Manage")];
-
-fn activity_item(i: Icon, active: bool, t: &nv_theme::Theme) -> impl IntoElement + use<> {
-    let fg = if active {
-        color(t, "activityBar.foreground")
-    } else {
-        color(t, "activityBar.inactiveForeground")
-    };
-    div()
-        .debug_selector(move || format!("activity-{}", i.name()))
-        .h(px(48.))
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(icon(i, px(24.), fg))
-}
-
 impl Focusable for Workbench {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
-    }
-}
-
-impl Render for Workbench {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = self.render_tabs(cx).into_any_element();
-        let t = cx.theme();
-        let status = crate::keys::pending_chord_status(&cx.global::<KeymapGlobal>().pending)
-            .or_else(|| self.message.clone())
-            .unwrap_or_default();
-        let status_items = self.status_items(cx);
-
-        let title_bar = div()
-            .id("title-bar")
-            .h(px(28.))
-            .w_full()
-            .bg(color(t, "titleBar.activeBackground"))
-            .border_b_1()
-            .border_color(color(t, "titleBar.border"))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(color(t, "titleBar.activeForeground"))
-            .text_size(px(12.))
-            .child(self.title.clone())
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
-
-        let activity_bar =
-            div()
-                .w(px(48.))
-                .h_full()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .bg(color(t, "activityBar.background"))
-                .border_r_1()
-                .border_color(color(t, "activityBar.border"))
-                .child(div().flex().flex_col().children(
-                    ACTIVITY_ITEMS.iter().map(|(i, _)| {
-                        activity_item(*i, *i == Icon::Files && self.sidebar_visible, t)
-                    }),
-                ))
-                .child(
-                    div().flex().flex_col().children(
-                        ACTIVITY_BOTTOM_ITEMS
-                            .iter()
-                            .map(|(i, _)| activity_item(*i, false, t)),
-                    ),
-                );
-
-        let sidebar = div()
-            .w(px(300.))
-            .h_full()
-            .bg(color(t, "sideBar.background"))
-            .border_r_1()
-            .border_color(color(t, "sideBar.border"))
-            .text_color(color(t, "sideBarTitle.foreground"))
-            .text_size(px(11.))
-            .p_2()
-            .child("EXPLORER");
-
-        let editor_area = match self.active_view() {
-            Some(view) => div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .bg(color(t, "editor.background"))
-                .child(tabs)
-                .child(div().flex_1().child(view)),
-            None => div()
-                .flex_1()
-                .bg(color(t, "editor.background"))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(color(t, "editorGhostText.foreground"))
-                .child("Cmd+Shift+P for commands"),
-        };
-
-        let panel = div()
-            .h(px(200.))
-            .w_full()
-            .bg(color(t, "panel.background"))
-            .border_t_1()
-            .border_color(color(t, "panel.border"))
-            .text_color(color(t, "panelTitle.inactiveForeground"))
-            .text_size(px(11.))
-            .p_2()
-            .child("TERMINAL");
-
-        let status_bar = div()
-            .h(px(22.))
-            .w_full()
-            .bg(color(t, "statusBar.background"))
-            .border_t_1()
-            .border_color(color(t, "statusBar.border"))
-            .text_color(color(t, "statusBar.foreground"))
-            .text_size(px(12.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .px_2()
-            .child(status)
-            .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .children(status_items.into_iter().map(|item| div().child(item))),
-            );
-
-        div()
-            .id("workbench")
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::on_key_down))
-            .size_full()
-            .flex()
-            .flex_col()
-            .font_family(".SystemUIFont")
-            .text_size(px(13.))
-            .child(title_bar)
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_row()
-                    .child(activity_bar)
-                    .when(self.sidebar_visible, |d| d.child(sidebar))
-                    .child(
-                        div()
-                            .flex_1()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .child(editor_area)
-                            .when(self.panel_visible, |d| d.child(panel))
-                            .children(self.palette.clone().map(|p| {
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .right_0()
-                                    .flex()
-                                    .justify_center()
-                                    .pt_2()
-                                    .child(p)
-                            })),
-                    ),
-            )
-            .child(status_bar)
     }
 }

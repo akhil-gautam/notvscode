@@ -13,7 +13,9 @@ fn main() {
         if let Some(path) = nv_shell::user_keybindings_path() {
             nv_shell::load_user_keybindings(cx, &path);
         }
-        let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+        // VS Code's reference window size (the parity screenshots are 1440x900 pt).
+        let (w, h) = nv_shell::layout::REFERENCE_WINDOW;
+        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
         let window = cx
             .open_window(
                 WindowOptions {
@@ -21,7 +23,10 @@ fn main() {
                     titlebar: Some(TitlebarOptions {
                         title: Some("notvscode".into()),
                         appears_transparent: true,
-                        traffic_light_position: Some(point(px(9.), px(9.))),
+                        traffic_light_position: Some(point(
+                            px(nv_shell::layout::TRAFFIC_LIGHT_X),
+                            px(nv_shell::layout::TRAFFIC_LIGHT_Y),
+                        )),
                     }),
                     app_owns_titlebar_drag: true,
                     ..Default::default()
