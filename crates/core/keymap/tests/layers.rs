@@ -1,4 +1,4 @@
-use nv_keymap::{ContextKeys, Keymap, Resolution, WhenExpr, parse_key_sequence};
+use nv_keymap::{ContextKeys, Keymap, Layer, Resolution, WhenExpr, parse_key_sequence};
 
 fn chord(s: &str) -> nv_keymap::KeyChord {
     parse_key_sequence(s).unwrap().remove(0)
@@ -26,13 +26,13 @@ const DEFAULTS: &str = r#"[
 #[test]
 fn a_removal_with_when_removes_only_the_equivalent_binding() {
     let mut km = Keymap::new();
-    km.load_layer(DEFAULTS, &all);
+    km.load_layer(Layer::Default, DEFAULTS, &all);
     // Same clause with its operands swapped and different spacing: still equivalent.
     let user = r#"[
       { "key": "escape", "command": "-cancelSelection", "when": "textInputFocus&&editorHasSelection" },
       { "key": "escape", "command": "-removeSecondaryCursors", "when": "editorHasMultipleSelections" }
     ]"#;
-    let report = km.load_layer(user, &all);
+    let report = km.load_layer(Layer::User, user, &all);
     assert_eq!(report.removed, 1);
     let mut ctx = ContextKeys::new();
     ctx.set_bool("textInputFocus", true);
@@ -52,21 +52,25 @@ fn a_removal_with_when_removes_only_the_equivalent_binding() {
 }
 
 #[test]
-fn a_removal_without_key_removes_every_binding_of_the_command() {
+fn a_removal_without_key_removes_every_default_binding_of_the_command() {
     let mut km = Keymap::new();
-    km.load_layer(DEFAULTS, &all);
+    km.load_layer(Layer::Default, DEFAULTS, &all);
     km.load_layer(
+        Layer::User,
         r#"[{ "key": "cmd+d", "command": "editor.action.addSelectionToNextFindMatch" }]"#,
         &all,
     );
     let report = km.load_layer(
+        Layer::User,
         r#"[{ "command": "-editor.action.addSelectionToNextFindMatch" }]"#,
         &all,
     );
-    assert_eq!(report.removed, 2);
-    assert!(
-        km.bindings_for("editor.action.addSelectionToNextFindMatch")
-            .is_empty()
+    // VS Code handleRemovals: a removal never touches a user binding.
+    assert_eq!(report.removed, 1);
+    assert_eq!(
+        km.bindings_for("editor.action.addSelectionToNextFindMatch"),
+        vec!["cmd+d"],
+        "the user's own binding survives"
     );
     assert_eq!(
         km.bindings_for("editor.action.moveSelectionToNextFindMatch"),
@@ -75,10 +79,127 @@ fn a_removal_without_key_removes_every_binding_of_the_command() {
 }
 
 #[test]
+fn a_removal_is_order_independent_within_a_layer() {
+    for user in [
+        r#"[{ "command": "-editor.action.addSelectionToNextFindMatch" },
+            { "key": "cmd+e", "command": "editor.action.addSelectionToNextFindMatch" }]"#,
+        r#"[{ "key": "cmd+e", "command": "editor.action.addSelectionToNextFindMatch" },
+            { "command": "-editor.action.addSelectionToNextFindMatch" }]"#,
+    ] {
+        let mut km = Keymap::new();
+        km.load_layer(Layer::Default, DEFAULTS, &all);
+        let report = km.load_layer(Layer::User, user, &all);
+        assert_eq!((report.loaded, report.removed), (1, 1), "{user}");
+        assert_eq!(
+            km.bindings_for("editor.action.addSelectionToNextFindMatch"),
+            vec!["cmd+e"],
+            "{user}"
+        );
+    }
+    // A removal in a default layer also removes a default binding that follows it.
+    let mut km = Keymap::new();
+    let report = km.load_layer(
+        Layer::Default,
+        r#"[{ "command": "-a.one" }, { "key": "cmd+1", "command": "a.one" }]"#,
+        &all,
+    );
+    assert_eq!((report.loaded, report.removed), (1, 1));
+    assert!(km.bindings_for("a.one").is_empty());
+}
+
+#[test]
+fn a_removal_whose_key_does_not_match_removes_nothing() {
+    let mut km = Keymap::new();
+    km.load_layer(Layer::Default, DEFAULTS, &all);
+    let report = km.load_layer(
+        Layer::User,
+        r#"[{ "key": "cmd+e", "command": "-editor.action.addSelectionToNextFindMatch" },
+            { "key": "cmd+d cmd+x", "command": "-editor.action.addSelectionToNextFindMatch" }]"#,
+        &all,
+    );
+    assert_eq!(report.removed, 0);
+    assert_eq!(
+        km.bindings_for("editor.action.addSelectionToNextFindMatch"),
+        vec!["cmd+d"]
+    );
+}
+
+#[test]
+fn a_removal_key_matches_as_a_chord_prefix() {
+    let mut km = Keymap::new();
+    km.load_layer(Layer::Default, DEFAULTS, &all);
+    let report = km.load_layer(
+        Layer::User,
+        r#"[{ "key": "cmd+k", "command": "-editor.action.moveSelectionToNextFindMatch" }]"#,
+        &all,
+    );
+    assert_eq!(report.removed, 1, "-cmd+k removes the cmd+k cmd+d default");
+    assert!(
+        km.bindings_for("editor.action.moveSelectionToNextFindMatch")
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_removal_with_when_leaves_a_binding_without_when() {
+    let mut km = Keymap::new();
+    km.load_layer(
+        Layer::Default,
+        r#"[{ "key": "cmd+1", "command": "a.one" }]"#,
+        &all,
+    );
+    let report = km.load_layer(
+        Layer::User,
+        r#"[{ "key": "cmd+1", "command": "-a.one", "when": "editorFocus" }]"#,
+        &all,
+    );
+    assert_eq!(report.removed, 0);
+    assert_eq!(km.bindings_for("a.one"), vec!["cmd+1"]);
+}
+
+#[test]
+fn a_removal_with_key_and_no_when_removes_every_when_of_that_key() {
+    let mut km = Keymap::new();
+    km.load_layer(
+        Layer::Default,
+        r#"[{ "key": "cmd+1", "command": "a.one", "when": "x" },
+            { "key": "cmd+1", "command": "a.one", "when": "y && z" },
+            { "key": "cmd+1", "command": "a.one" },
+            { "key": "cmd+2", "command": "a.one" }]"#,
+        &all,
+    );
+    let report = km.load_layer(
+        Layer::User,
+        r#"[{ "key": "cmd+1", "command": "-a.one" }]"#,
+        &all,
+    );
+    assert_eq!(report.removed, 3);
+    assert_eq!(km.bindings_for("a.one"), vec!["cmd+2"]);
+}
+
+#[test]
+fn canonical_when_flattens_dedups_and_simplifies() {
+    let c = |s: &str| WhenExpr::parse(s).unwrap().canonical();
+    assert_eq!(c("(a && b) && c"), c("a && b && c"));
+    assert_eq!(c("a || (b || c)"), c("c || b || a"));
+    assert_eq!(c("(a && b) && (b && c)"), c("a && b && c"));
+    assert_eq!(c("a && a"), c("a"));
+    assert_eq!(c("a == true"), c("a"));
+    assert_eq!(c("a != false"), c("a"));
+    assert_eq!(c("a == false"), c("!a"));
+    assert_eq!(c("a != true"), c("!a"));
+    assert_eq!(c("x && a == true"), c("a && x"));
+    assert_ne!(c("(a || b) && c"), c("a || b && c"));
+    assert_ne!(c("k =~ /x/i"), c("k =~ /x/"));
+    assert_eq!(c("k =~ /x/i"), c("k =~ /x/i"));
+}
+
+#[test]
 fn a_removal_with_a_bad_when_is_invalid_and_removes_nothing() {
     let mut km = Keymap::new();
-    km.load_layer(DEFAULTS, &all);
+    km.load_layer(Layer::Default, DEFAULTS, &all);
     let report = km.load_layer(
+        Layer::User,
         r#"[{ "key": "escape", "command": "-cancelSelection", "when": "(broken" }]"#,
         &all,
     );

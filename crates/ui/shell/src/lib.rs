@@ -21,7 +21,7 @@ pub use workbench::Workbench;
 
 use gpui::App;
 use nv_command::Registry;
-use nv_keymap::{ContextKeys, Keymap};
+use nv_keymap::{ContextKeys, Keymap, Layer};
 use nv_theme::Theme;
 use std::sync::Arc;
 
@@ -60,7 +60,9 @@ pub fn init(cx: &mut App) {
     commands::register_workbench_commands(&mut reg);
     editor_commands::register_editor_commands(&mut reg);
     let mut keymap = Keymap::new();
-    let report = keymap.load_layer(Keymap::default_macos_json(), &|id| reg.contains(id));
+    let report = keymap.load_layer(Layer::Default, Keymap::default_macos_json(), &|id| {
+        reg.contains(id)
+    });
     tracing::info!(?report, registered = reg.len(), "default keymap loaded");
     cx.set_global(Commands(reg));
     cx.set_global(KeymapGlobal {

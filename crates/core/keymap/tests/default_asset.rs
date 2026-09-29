@@ -1,4 +1,4 @@
-use nv_keymap::{Keymap, WhenExpr, parse_key_sequence};
+use nv_keymap::{Keymap, Layer, WhenExpr, parse_key_sequence};
 
 #[test]
 fn default_macos_keymap_parses_completely() {
@@ -33,7 +33,7 @@ fn default_macos_keymap_parses_completely() {
 #[test]
 fn default_keymap_loads_with_all_registered() {
     let mut km = Keymap::new();
-    let report = km.load_layer(Keymap::default_macos_json(), &|_| true);
+    let report = km.load_layer(Layer::Default, Keymap::default_macos_json(), &|_| true);
     assert_eq!(report.dropped_invalid, 0);
     assert!(report.loaded > 1000);
 }

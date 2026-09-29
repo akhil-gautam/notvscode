@@ -1,4 +1,4 @@
-use nv_keymap::{ContextKeys, Keymap, Resolution, parse_key_sequence};
+use nv_keymap::{ContextKeys, Keymap, Layer, Resolution, parse_key_sequence};
 
 fn chord(s: &str) -> nv_keymap::KeyChord {
     parse_key_sequence(s).unwrap().remove(0)
@@ -20,7 +20,7 @@ const DEFAULTS: &str = r#"[
 #[test]
 fn resolves_single_chord_highest_precedence_when_true() {
     let mut km = Keymap::new();
-    let report = km.load_layer(DEFAULTS, &all);
+    let report = km.load_layer(Layer::Default, DEFAULTS, &all);
     assert_eq!(report.loaded, 6);
     let ctx = ContextKeys::new();
     match km.resolve(&[], &chord("shift+cmd+p"), &ctx) {
@@ -32,7 +32,7 @@ fn resolves_single_chord_highest_precedence_when_true() {
 #[test]
 fn when_false_falls_through_to_lower_precedence() {
     let mut km = Keymap::new();
-    km.load_layer(DEFAULTS, &all);
+    km.load_layer(Layer::Default, DEFAULTS, &all);
     let mut ctx = ContextKeys::new();
     ctx.set_bool("editorTextFocus", true);
     // Both escape bindings exist; inQuickOpen is false so editor.action.cancel wins.
@@ -56,7 +56,7 @@ fn when_false_falls_through_to_lower_precedence() {
 #[test]
 fn chord_prefix_is_pending_then_matches() {
     let mut km = Keymap::new();
-    km.load_layer(DEFAULTS, &all);
+    km.load_layer(Layer::Default, DEFAULTS, &all);
     let ctx = ContextKeys::new();
     // "cmd+k" alone is bound (lower precedence) but the chord (higher precedence) wins → Pending.
     assert!(matches!(
@@ -74,7 +74,7 @@ fn chord_prefix_is_pending_then_matches() {
 #[test]
 fn pending_with_unrelated_key_is_nomatch() {
     let mut km = Keymap::new();
-    km.load_layer(DEFAULTS, &all);
+    km.load_layer(Layer::Default, DEFAULTS, &all);
     let ctx = ContextKeys::new();
     assert!(matches!(
         km.resolve(&[chord("cmd+k")], &chord("x"), &ctx),
@@ -85,12 +85,12 @@ fn pending_with_unrelated_key_is_nomatch() {
 #[test]
 fn user_layer_overrides_default_and_removal_unbinds() {
     let mut km = Keymap::new();
-    km.load_layer(DEFAULTS, &all);
+    km.load_layer(Layer::Default, DEFAULTS, &all);
     let user = r#"[
       { "key": "cmd+b", "command": "workbench.action.togglePanel" },
       { "key": "shift+cmd+p", "command": "-workbench.action.showCommands" }
     ]"#;
-    let report = km.load_layer(user, &all);
+    let report = km.load_layer(Layer::User, user, &all);
     assert_eq!(report.loaded, 1);
     assert_eq!(report.removed, 1);
     let ctx = ContextKeys::new();
@@ -108,7 +108,7 @@ fn user_layer_overrides_default_and_removal_unbinds() {
 fn unregistered_commands_are_dropped_with_count() {
     let mut km = Keymap::new();
     let registered = |id: &str| id == "workbench.action.showCommands";
-    let report = km.load_layer(DEFAULTS, &registered);
+    let report = km.load_layer(Layer::Default, DEFAULTS, &registered);
     assert_eq!(report.loaded, 1);
     assert_eq!(report.dropped_unregistered, 5);
     assert_eq!(km.len(), 1);
@@ -123,7 +123,7 @@ fn invalid_entries_are_dropped_not_fatal() {
       { "command": "a.b" },
       { "key": "cmd+p", "command": "a.b", "args": { "n": 2 } }
     ]"#;
-    let report = km.load_layer(json, &all);
+    let report = km.load_layer(Layer::Default, json, &all);
     assert_eq!(report.dropped_invalid, 3);
     assert_eq!(report.loaded, 1);
     match km.resolve(&[], &chord("cmd+p"), &ContextKeys::new()) {
@@ -135,7 +135,7 @@ fn invalid_entries_are_dropped_not_fatal() {
 #[test]
 fn malformed_json_loads_nothing() {
     let mut km = Keymap::new();
-    let report = km.load_layer("{ not json", &all);
+    let report = km.load_layer(Layer::Default, "{ not json", &all);
     assert_eq!(report.loaded, 0);
     assert_eq!(report.dropped_invalid, 1);
 }
@@ -143,7 +143,7 @@ fn malformed_json_loads_nothing() {
 #[test]
 fn bindings_for_command_lists_display_strings() {
     let mut km = Keymap::new();
-    km.load_layer(DEFAULTS, &all);
+    km.load_layer(Layer::Default, DEFAULTS, &all);
     assert_eq!(
         km.bindings_for("workbench.action.openGlobalKeybindings"),
         vec!["cmd+k cmd+s"]
@@ -167,7 +167,7 @@ fn good_pair_with(bad: &str) -> String {
 #[test]
 fn non_object_entry_is_skipped_individually() {
     let mut km = Keymap::new();
-    let report = km.load_layer(&good_pair_with("null"), &all);
+    let report = km.load_layer(Layer::Default, &good_pair_with("null"), &all);
     assert_eq!(report.loaded, 2);
     assert_eq!(report.dropped_invalid, 1);
     assert_eq!(km.len(), 2);
@@ -176,7 +176,11 @@ fn non_object_entry_is_skipped_individually() {
 #[test]
 fn non_string_command_is_skipped_individually() {
     let mut km = Keymap::new();
-    let report = km.load_layer(&good_pair_with(r#"{ "key": "cmd+3", "command": 5 }"#), &all);
+    let report = km.load_layer(
+        Layer::Default,
+        &good_pair_with(r#"{ "key": "cmd+3", "command": 5 }"#),
+        &all,
+    );
     assert_eq!(report.loaded, 2);
     assert_eq!(report.dropped_invalid, 1);
 }
@@ -185,6 +189,7 @@ fn non_string_command_is_skipped_individually() {
 fn non_string_key_is_skipped_individually() {
     let mut km = Keymap::new();
     let report = km.load_layer(
+        Layer::Default,
         &good_pair_with(r#"{ "key": 7, "command": "a.three" }"#),
         &all,
     );
@@ -196,6 +201,7 @@ fn non_string_key_is_skipped_individually() {
 fn non_string_when_is_skipped_individually() {
     let mut km = Keymap::new();
     let report = km.load_layer(
+        Layer::Default,
         &good_pair_with(r#"{ "key": "cmd+3", "command": "a.three", "when": true }"#),
         &all,
     );
@@ -206,7 +212,11 @@ fn non_string_when_is_skipped_individually() {
 #[test]
 fn non_array_top_level_is_one_layer_failure() {
     let mut km = Keymap::new();
-    let report = km.load_layer(r#"{ "key": "cmd+1", "command": "a.one" }"#, &all);
+    let report = km.load_layer(
+        Layer::Default,
+        r#"{ "key": "cmd+1", "command": "a.one" }"#,
+        &all,
+    );
     assert_eq!(report.loaded, 0);
     assert_eq!(report.dropped_invalid, 1);
 }

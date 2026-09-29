@@ -79,6 +79,7 @@ use std::{
 fn add_chord_layer(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let report = cx.global_mut::<nv_shell::KeymapGlobal>().keymap.load_layer(
+            nv_keymap::Layer::User,
             r#"[{ "key": "cmd+k cmd+j", "command": "workbench.action.togglePanel" }]"#,
             &|_| true,
         );

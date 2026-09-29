@@ -34,10 +34,12 @@ pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
         .iter()
         .map(|e| e.meta.id.0)
         .collect();
-    let report = cx
-        .global_mut::<KeymapGlobal>()
-        .keymap
-        .load_layer(&json, &|id| registered.contains(&id));
+    let report =
+        cx.global_mut::<KeymapGlobal>()
+            .keymap
+            .load_layer(nv_keymap::Layer::User, &json, &|id| {
+                registered.contains(&id)
+            });
     tracing::info!(path = %path.display(), ?report, "user keybindings loaded");
     Some(report)
 }

@@ -10,9 +10,11 @@ use nv_keymap::{ContextKeys, Keymap, Resolution, parse_key_sequence};
 
 fn keymap() -> Keymap {
     let mut km = Keymap::new();
-    km.load_layer(Keymap::default_macos_json(), &|id| {
-        find_command(id).is_some()
-    });
+    km.load_layer(
+        nv_keymap::Layer::Default,
+        Keymap::default_macos_json(),
+        &|id| find_command(id).is_some(),
+    );
     km
 }
 

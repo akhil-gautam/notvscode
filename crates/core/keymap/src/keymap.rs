@@ -2,12 +2,20 @@ use crate::{ContextKeys, KeyChord, WhenExpr, parse_key_sequence};
 use nv_command::Args;
 use serde::Deserialize;
 
+/// Which layer a keymap file is: removals (`-command`) only ever remove default bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Default,
+    User,
+}
+
 #[derive(Clone, Debug)]
 pub struct Binding {
     pub keys: Vec<KeyChord>,
     pub command: String,
     pub when: Option<WhenExpr>,
     pub args: Args,
+    pub layer: Layer,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -33,10 +41,34 @@ struct RawBinding {
     args: Option<serde_json::Value>,
 }
 
+/// A `-command` entry: removes default bindings of `command` whose keys start with `keys`
+/// (any keys when `None`) and whose canonical `when` equals `when` (any when `None`).
+#[derive(Debug)]
+struct Removal {
+    command: String,
+    keys: Option<Vec<KeyChord>>,
+    when: Option<String>,
+}
+
+impl Removal {
+    /// VS Code `_isTargetedForRemoval`, with `when` compared by canonical form.
+    fn targets(&self, b: &Binding) -> bool {
+        b.command == self.command
+            && self.keys.as_ref().is_none_or(|k| b.keys.starts_with(k))
+            && self
+                .when
+                .as_ref()
+                .is_none_or(|w| b.when.as_ref().is_some_and(|bw| bw.canonical() == *w))
+    }
+}
+
 /// Bindings in precedence order: index 0 = lowest. Each `load_layer` appends.
 #[derive(Debug, Default)]
 pub struct Keymap {
     bindings: Vec<Binding>,
+    /// Every removal loaded so far. Like VS Code `handleRemovals` they apply to default
+    /// bindings only, wherever the removal and the binding sit in load order.
+    removals: Vec<Removal>,
 }
 
 impl Keymap {
@@ -55,7 +87,12 @@ impl Keymap {
         self.bindings.is_empty()
     }
 
-    pub fn load_layer(&mut self, json: &str, is_registered: &dyn Fn(&str) -> bool) -> LoadReport {
+    pub fn load_layer(
+        &mut self,
+        layer: Layer,
+        json: &str,
+        is_registered: &dyn Fn(&str) -> bool,
+    ) -> LoadReport {
         let mut report = LoadReport::default();
         let cleaned = nv_jsonc::strip_comments(json);
         let entries: Vec<serde_json::Value> = match serde_json::from_str(&cleaned) {
@@ -89,10 +126,22 @@ impl Keymap {
                 None => None,
             };
             if let Some(target) = command.strip_prefix('-') {
-                match self.remove(target, keys.as_deref(), raw.when.as_deref()) {
-                    Some(n) => report.removed += n,
-                    None => report.dropped_invalid += 1,
-                }
+                let when = match raw.when.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+                    None => None,
+                    Some(w) => match WhenExpr::parse(w) {
+                        Ok(e) => Some(e.canonical()),
+                        Err(err) => {
+                            tracing::debug!(%command, when = w, %err, "dropping removal with unparsable when");
+                            report.dropped_invalid += 1;
+                            continue;
+                        }
+                    },
+                };
+                self.removals.push(Removal {
+                    command: target.to_string(),
+                    keys,
+                    when,
+                });
                 continue;
             }
             let Some(keys) = keys else {
@@ -120,9 +169,11 @@ impl Keymap {
                 command,
                 when,
                 args: raw.args.map(Args).unwrap_or_else(Args::none),
+                layer,
             });
             report.loaded += 1;
         }
+        report.removed = self.apply_removals();
         if report.dropped_unregistered > 0 || report.dropped_invalid > 0 {
             tracing::warn!(
                 dropped_unregistered = report.dropped_unregistered,
@@ -134,49 +185,47 @@ impl Keymap {
         report
     }
 
-    /// VS Code `-command` removal: drops earlier bindings of `command` whose keys equal
-    /// `keys` (any keys when `None`) and whose `when` is equivalent to `when` (any `when`
-    /// when `None` or blank; a binding without `when` never matches a removal that has one).
-    /// Returns how many were removed, or `None` when `when` does not parse.
-    fn remove(
-        &mut self,
-        command: &str,
-        keys: Option<&[KeyChord]>,
-        when: Option<&str>,
-    ) -> Option<usize> {
-        let when = match when.map(str::trim).filter(|w| !w.is_empty()) {
-            None => None,
-            Some(w) => Some(WhenExpr::parse(w).ok()?.canonical()),
-        };
+    /// Drops every default binding a removal targets; returns how many went.
+    fn apply_removals(&mut self) -> usize {
         let before = self.bindings.len();
-        self.bindings.retain(|b| {
-            let targeted = b.command == command
-                && keys.is_none_or(|k| b.keys == k)
-                && when
-                    .as_ref()
-                    .is_none_or(|w| b.when.as_ref().is_some_and(|bw| bw.canonical() == *w));
-            !targeted
-        });
-        Some(before - self.bindings.len())
+        let removals = &self.removals;
+        self.bindings
+            .retain(|b| b.layer != Layer::Default || !removals.iter().any(|r| r.targets(b)));
+        before - self.bindings.len()
     }
 
     /// Highest-precedence binding whose key sequence starts with `pending + chord`
     /// and whose `when` holds. Exact length → Match; longer → Pending.
     pub fn resolve(&self, pending: &[KeyChord], chord: &KeyChord, ctx: &ContextKeys) -> Resolution {
+        self.resolve_chords(pending, std::slice::from_ref(chord), ctx)
+            .0
+    }
+
+    /// [`Keymap::resolve`] over the chords one keystroke can mean (see
+    /// [`crate::KeyboardLayout::chords`]): the highest-precedence (last-defined) binding that
+    /// matches any candidate wins, as in VS Code, where every candidate lands in one dispatch
+    /// table. Returns the resolution and the candidate it used (`None` for `NoMatch`), which
+    /// is the chord to remember as pending.
+    pub fn resolve_chords(
+        &self,
+        pending: &[KeyChord],
+        candidates: &[KeyChord],
+        ctx: &ContextKeys,
+    ) -> (Resolution, Option<KeyChord>) {
         let want_len = pending.len() + 1;
         for b in self.bindings.iter().rev() {
-            if b.keys.len() < want_len {
+            if b.keys.len() < want_len || b.keys[..pending.len()] != *pending {
                 continue;
             }
-            if b.keys[..pending.len()] != *pending || b.keys[pending.len()] != *chord {
+            let Some(chord) = candidates.iter().find(|c| b.keys[pending.len()] == **c) else {
                 continue;
-            }
+            };
             if let Some(w) = &b.when
                 && !w.eval(ctx)
             {
                 continue;
             }
-            return if b.keys.len() == want_len {
+            let r = if b.keys.len() == want_len {
                 Resolution::Match {
                     command: b.command.clone(),
                     args: b.args.clone(),
@@ -184,25 +233,7 @@ impl Keymap {
             } else {
                 Resolution::Pending
             };
-        }
-        Resolution::NoMatch
-    }
-
-    /// [`Keymap::resolve`] over the chords one keystroke can mean (see
-    /// [`crate::KeyboardLayout::chords`]), best first: the first candidate that matches or
-    /// starts a chord wins. Returns the resolution and the candidate it used (`None` for
-    /// `NoMatch`), which is the chord to remember as pending.
-    pub fn resolve_chords(
-        &self,
-        pending: &[KeyChord],
-        candidates: &[KeyChord],
-        ctx: &ContextKeys,
-    ) -> (Resolution, Option<KeyChord>) {
-        for chord in candidates {
-            match self.resolve(pending, chord, ctx) {
-                Resolution::NoMatch => continue,
-                r => return (r, Some(chord.clone())),
-            }
+            return (r, Some(chord.clone()));
         }
         (Resolution::NoMatch, None)
     }

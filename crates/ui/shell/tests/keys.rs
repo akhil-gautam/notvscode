@@ -78,6 +78,7 @@ fn shift_cmd_bracket_binding_resolves_from_both_keystroke_forms(cx: &mut TestApp
     cx.update(nv_shell::init);
     cx.update(|cx| {
         let report = cx.global_mut::<nv_shell::KeymapGlobal>().keymap.load_layer(
+            nv_keymap::Layer::User,
             r#"[{ "key": "shift+cmd+[", "command": "workbench.action.togglePanel" }]"#,
             &|_| true,
         );
@@ -121,6 +122,7 @@ fn keystrokes_map_through_the_current_layout(cx: &mut TestAppContext) {
     cx.update(nv_shell::init);
     cx.update(|cx| {
         cx.global_mut::<nv_shell::KeymapGlobal>().keymap.load_layer(
+            nv_keymap::Layer::User,
             r#"[{ "key": "cmd+1", "command": "workbench.action.togglePanel" }]"#,
             &|_| true,
         );

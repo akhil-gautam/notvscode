@@ -390,10 +390,12 @@ impl WhenExpr {
 }
 
 impl WhenExpr {
-    /// A normal form for comparing clauses: operands of `&&` and `||` sorted, literals and
-    /// regexes printed back. Two clauses with the same canonical form are equivalent, which
-    /// is what a `-command` removal's `when` must be to remove a binding (VS Code
-    /// `isTargetedForRemoval`).
+    /// A normal form for comparing clauses: nested `&&` / `||` groups of the same operator
+    /// flattened, operands de-duplicated and sorted, `k == true` / `k != false` written as `k`
+    /// and `k == false` / `k != true` as `!k` (VS Code's `ContextKeyEqualsExpr.create`),
+    /// literals and regexes (with their flags) printed back. Two clauses with the same
+    /// canonical form are equivalent, which is what a `-command` removal's `when` must be to
+    /// remove a binding.
     pub fn canonical(&self) -> String {
         fn lit(l: &Literal) -> String {
             match l {
@@ -402,16 +404,35 @@ impl WhenExpr {
                 Literal::Num(n) => n.to_string(),
             }
         }
-        fn join(v: &[WhenExpr], op: &str) -> String {
-            let mut parts: Vec<String> = v.iter().map(WhenExpr::canonical).collect();
+        fn flatten(e: &WhenExpr, and: bool, out: &mut Vec<String>) {
+            match (e, and) {
+                (WhenExpr::And(v), true) | (WhenExpr::Or(v), false) => {
+                    v.iter().for_each(|e| flatten(e, and, out))
+                }
+                _ => out.push(e.canonical()),
+            }
+        }
+        fn join(v: &[WhenExpr], and: bool) -> String {
+            let mut parts = Vec::new();
+            v.iter().for_each(|e| flatten(e, and, &mut parts));
             parts.sort();
-            format!("({})", parts.join(op))
+            parts.dedup();
+            if parts.len() == 1 {
+                return parts.pop().unwrap_or_default();
+            }
+            format!("({})", parts.join(if and { " && " } else { " || " }))
         }
         match self {
             WhenExpr::Key(k) => k.clone(),
             WhenExpr::Not(e) => format!("!{}", e.canonical()),
-            WhenExpr::And(v) => join(v, " && "),
-            WhenExpr::Or(v) => join(v, " || "),
+            WhenExpr::And(v) => join(v, true),
+            WhenExpr::Or(v) => join(v, false),
+            WhenExpr::Eq(k, Literal::Bool(true)) | WhenExpr::Neq(k, Literal::Bool(false)) => {
+                k.clone()
+            }
+            WhenExpr::Eq(k, Literal::Bool(false)) | WhenExpr::Neq(k, Literal::Bool(true)) => {
+                format!("!{k}")
+            }
             WhenExpr::Eq(k, l) => format!("{k} == {}", lit(l)),
             WhenExpr::Neq(k, l) => format!("{k} != {}", lit(l)),
             WhenExpr::Gt(k, n) => format!("{k} > {n}"),

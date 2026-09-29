@@ -1,4 +1,4 @@
-use nv_keymap::{ContextKeys, KeyboardLayout, Keymap, PhysicalKey, Resolution};
+use nv_keymap::{ContextKeys, KeyboardLayout, Keymap, Layer, PhysicalKey, Resolution};
 
 /// gpui keystroke with cmd held → chord strings, best first.
 fn cmd(layout: &KeyboardLayout, key: &str, shift: bool) -> Vec<String> {
@@ -90,9 +90,10 @@ fn german_slash_is_shift_seven() {
 }
 
 #[test]
-fn the_first_candidate_with_a_binding_wins() {
+fn the_highest_precedence_binding_among_candidates_wins() {
     let mut km = Keymap::new();
     km.load_layer(
+        Layer::Default,
         r#"[
           { "key": "cmd+/", "command": "editor.action.commentLine" },
           { "key": "cmd+1", "command": "workbench.action.focusFirstEditorGroup" },
@@ -111,17 +112,16 @@ fn the_first_candidate_with_a_binding_wins() {
     assert_eq!(
         resolve(&german(), "/"),
         ("some.other".into(), "shift+cmd+7".into()),
-        "a binding on the physical chord wins, as in VS Code"
+        "the last-defined binding among the candidates wins"
     );
+    // AZERTY "&" is [cmd+1, shift+cmd+7]: shift+cmd+7 is defined after cmd+1.
     assert_eq!(
         resolve(&azerty(), "&"),
-        (
-            "workbench.action.focusFirstEditorGroup".into(),
-            "cmd+1".into()
-        )
+        ("some.other".into(), "shift+cmd+7".into())
     );
     let mut without_shift_7 = Keymap::new();
     without_shift_7.load_layer(
+        Layer::Default,
         r#"[{ "key": "cmd+/", "command": "editor.action.commentLine" }]"#,
         &|_| true,
     );
@@ -161,5 +161,90 @@ fn layouts_that_switch_while_cmd_is_down_use_the_cmd_table() {
             .iter()
             .any(|k: &PhysicalKey| k.code == "1" && k.value == "&"),
         "keys() is the plain table"
+    );
+}
+
+#[test]
+fn a_later_binding_beats_an_earlier_one_on_another_candidate() {
+    let ctx = ContextKeys::new();
+    let resolve = |km: &Keymap, layout: &KeyboardLayout, key: &str| {
+        let candidates = layout.chords(key, false, false, false, true);
+        match km.resolve_chords(&[], &candidates, &ctx) {
+            (Resolution::Match { command, .. }, Some(used)) => (command, used.to_string()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let mut km = Keymap::new();
+    km.load_layer(
+        Layer::Default,
+        r#"[
+          { "key": "shift+cmd+7", "command": "some.other" },
+          { "key": "cmd+1", "command": "workbench.action.focusFirstEditorGroup" }
+        ]"#,
+        &|_| true,
+    );
+    km.load_layer(
+        Layer::User,
+        r#"[
+          { "key": "cmd+/", "command": "editor.action.commentLine" },
+          { "key": "shift+cmd+7", "command": "user.seven" }
+        ]"#,
+        &|_| true,
+    );
+    // German "/" is [shift+cmd+7, cmd+/]: the user's shift+cmd+7 is defined last.
+    assert_eq!(
+        resolve(&km, &german(), "/"),
+        ("user.seven".into(), "shift+cmd+7".into())
+    );
+    // AZERTY "&" is [cmd+1, shift+cmd+7]: the user binding beats the default cmd+1.
+    assert_eq!(
+        resolve(&km, &azerty(), "&"),
+        ("user.seven".into(), "shift+cmd+7".into())
+    );
+
+    let mut km = Keymap::new();
+    km.load_layer(
+        Layer::Default,
+        r#"[
+          { "key": "shift+cmd+7", "command": "some.other" },
+          { "key": "cmd+/", "command": "editor.action.commentLine" }
+        ]"#,
+        &|_| true,
+    );
+    assert_eq!(
+        resolve(&km, &german(), "/"),
+        ("editor.action.commentLine".into(), "cmd+/".into()),
+        "cmd+/ is defined after shift+cmd+7"
+    );
+}
+
+#[test]
+fn a_chord_sequence_resolves_through_layout_candidates() {
+    let mut km = Keymap::new();
+    km.load_layer(
+        Layer::Default,
+        r#"[
+          { "key": "cmd+k cmd+/", "command": "editor.foldAllBlockComments" },
+          { "key": "cmd+/", "command": "editor.action.commentLine" }
+        ]"#,
+        &|_| true,
+    );
+    let ctx = ContextKeys::new();
+    let de = german();
+    let k = de.chords("k", false, false, false, true);
+    let (r, used) = km.resolve_chords(&[], &k, &ctx);
+    assert_eq!(r, Resolution::Pending);
+    let pending = vec![used.unwrap()];
+    let slash = de.chords("/", false, false, false, true);
+    match km.resolve_chords(&pending, &slash, &ctx) {
+        (Resolution::Match { command, .. }, Some(used)) => {
+            assert_eq!(command, "editor.foldAllBlockComments");
+            assert_eq!(used.to_string(), "cmd+/");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        km.resolve_chords(&pending, &de.chords("q", false, false, false, true), &ctx),
+        (Resolution::NoMatch, None)
     );
 }
