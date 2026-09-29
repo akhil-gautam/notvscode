@@ -3315,6 +3315,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_fs"
+version = "0.1.0"
+dependencies = [
+ "nv_text",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nv_jsonc"
 version = "0.1.0"
 

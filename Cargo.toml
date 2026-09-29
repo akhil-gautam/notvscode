@@ -24,8 +24,10 @@ proptest = "1"
 ropey = { version = "2.0.0-beta.1", default-features = false, features = ["simd", "metric_lines_lf_cr", "metric_chars", "metric_utf16"] }
 nucleo-matcher = "0.3"
 unicode-segmentation = "1"
+tempfile = "3"
 
 nv_command = { path = "crates/core/command" }
+nv_fs = { path = "crates/core/fs" }
 nv_jsonc = { path = "crates/core/jsonc" }
 nv_keymap = { path = "crates/core/keymap" }
 nv_theme = { path = "crates/core/theme" }
