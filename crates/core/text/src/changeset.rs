@@ -168,6 +168,12 @@ impl ChangeSet {
 
     /// `self` followed by `then` as one change set over the original text.
     ///
+    /// Mapping an offset through a composed set is not equivalent to mapping it through the parts
+    /// in sequence when an insert is adjacent to a delete: the composed set is a replace, and
+    /// offsets at its boundary attach to the replacement. Undo history therefore stores explicit
+    /// selections (`Transaction::selections_before/after`) instead of mapping through composed
+    /// groups.
+    ///
     /// Panics (`unreachable!`, or a slice out of range) are internal invariant violations:
     /// callers must pass a `then` built against exactly `self`'s output text.
     pub fn compose(&self, then: &ChangeSet) -> ChangeSet {

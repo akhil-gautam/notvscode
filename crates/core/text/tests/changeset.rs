@@ -129,6 +129,19 @@ fn compose_delete_then_insert_between() {
 }
 
 #[test]
+fn map_through_compose_is_not_sequential_map() {
+    // "abcdefgh": `a` inserts 10 bytes at 1, then `b` deletes the byte at 0.
+    let a = ChangeSet::from_edits(8, &[(1..1, "aaaaéaaaa")]);
+    let b = ChangeSet::from_edits(18, &[(0..1, "")]);
+    // Sequentially, offset 1 (Before) stays before the insert, and deleting the byte at 0 leaves it at 0.
+    assert_eq!(b.map(a.map(1, Assoc::Before), Assoc::Before), 0);
+    // The composed set is one replace of byte 0 by the inserted text. Offset 1 is the end of the
+    // replaced range, so it attaches to the replacement and lands after it. Both answers are right:
+    // a replace is a different edit from insert-then-delete.
+    assert_eq!(a.compose(&b).map(1, Assoc::Before), 10);
+}
+
+#[test]
 fn map_offsets_through_insert_and_delete() {
     // "abcdef": insert "XX" at 2, delete 3..5  -> "abXXcf"
     let cs = ChangeSet::from_edits(6, &[(2..2, "XX"), (3..5, "")]);
@@ -234,36 +247,6 @@ proptest! {
         let ab = a.compose(&b);
         prop_assert_eq!(ab.len_before(), a.len_before());
         prop_assert_eq!(ab.len_after(), b.len_after());
-    }
-
-    // Known to fail: canonical Insert-before-Delete order moves a composed replace's insert to the
-    // delete's start. Counterexample: s0 = "abcdefgh", a = insert 10 bytes at 1, b = delete 0..1;
-    // composed maps 1 (Before) to 10, sequential gives 0. Un-ignore once the semantics are decided.
-    #[test]
-    #[ignore = "known counterexample, see task-11 fix report"]
-    fn map_before_through_compose_matches_sequential(e1 in edits_for("abcdefgh"), e2_raw in proptest::collection::vec((0usize..12, 0usize..12, text()), 0..3)) {
-        let s0 = Rope::from_str("abcdefgh");
-        let r1: Vec<_> = e1.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
-        let a = ChangeSet::from_edits(s0.len_bytes(), &r1);
-        let mut s1 = s0.clone();
-        a.apply(&mut s1).unwrap();
-        let mut e2: Vec<(std::ops::Range<usize>, String)> = e2_raw.into_iter().map(|(x, y, t)| {
-            let (x, y) = (s1.clip(x.min(y), Bias::Left), s1.clip(x.max(y), Bias::Right));
-            (x..y, t)
-        }).collect();
-        e2.sort_by_key(|(r, _)| (r.start, r.end));
-        let mut e2d: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-        for e in e2 { if e2d.last().is_none_or(|l| l.0.end <= e.0.start) { e2d.push(e); } }
-        let r2: Vec<_> = e2d.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
-        let b = ChangeSet::from_edits(s1.len_bytes(), &r2);
-        let ab = a.compose(&b);
-        for o in 0..=a.len_before() {
-            prop_assert_eq!(
-                ab.map(o, Assoc::Before),
-                b.map(a.map(o, Assoc::Before), Assoc::Before),
-                "offset {}", o
-            );
-        }
     }
 
     #[test]
