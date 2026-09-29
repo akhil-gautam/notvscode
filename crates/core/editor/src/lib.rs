@@ -1,0 +1,15 @@
+//! Editor state and every editor command as a pure function over it, registered under its
+//! VS Code command id. No UI dependencies: the view feeds it offsets and paints its state.
+mod commands;
+mod editor;
+mod history;
+mod mouse;
+mod movement;
+pub mod testing;
+pub mod words;
+
+pub use commands::{COMMANDS, CommandFn, CommandKind, EditorCommand, find_command, registry};
+pub use editor::{
+    DEFAULT_WORD_SEPARATORS, Editor, EditorError, EditorOptions, LanguageInfo, PLAIN_TEXT,
+};
+pub use mouse::ClickKind;

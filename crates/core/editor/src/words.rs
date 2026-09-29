@@ -1,0 +1,176 @@
+//! VS Code word rules (`wordOperations.ts`): chars are whitespace, separators
+//! (`editor.wordSeparators`) or regular; a word is a maximal run of one non-whitespace class.
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharClass {
+    Whitespace,
+    Separator,
+    Regular,
+}
+
+pub fn classify(c: char, separators: &str) -> CharClass {
+    if c.is_whitespace() {
+        CharClass::Whitespace
+    } else if separators.contains(c) {
+        CharClass::Separator
+    } else {
+        CharClass::Regular
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    /// Byte columns within the line.
+    pub start: usize,
+    pub end: usize,
+    pub class: CharClass,
+    pub chars: usize,
+}
+
+pub fn tokens(line: &str, separators: &str) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::new();
+    for (i, c) in line.char_indices() {
+        let class = classify(c, separators);
+        if class == CharClass::Whitespace {
+            continue;
+        }
+        match out.last_mut() {
+            Some(t) if t.class == class && t.end == i => {
+                t.end = i + c.len_utf8();
+                t.chars += 1;
+            }
+            _ => out.push(Token {
+                start: i,
+                end: i + c.len_utf8(),
+                class,
+                chars: 1,
+            }),
+        }
+    }
+    out
+}
+
+fn class_at(line: &str, col: usize, separators: &str) -> Option<CharClass> {
+    line.get(col..)?
+        .chars()
+        .next()
+        .map(|c| classify(c, separators))
+}
+
+/// A one-char separator followed by a regular char (`.` in `a.b`) is skipped by word moves.
+fn is_skippable(line: &str, t: &Token, separators: &str) -> bool {
+    t.class == CharClass::Separator
+        && t.chars == 1
+        && class_at(line, t.end, separators) == Some(CharClass::Regular)
+}
+
+/// `cursorWordLeft` target within the line (0 when there is no word before `col`).
+pub fn word_start_left(line: &str, col: usize, separators: &str) -> usize {
+    let toks = tokens(line, separators);
+    let prev = |c: usize| toks.iter().rev().find(|t| t.start < c);
+    let mut t = prev(col);
+    if let Some(tok) = t
+        && is_skippable(line, tok, separators)
+    {
+        t = prev(tok.start);
+    }
+    t.map(|t| t.start).unwrap_or(0)
+}
+
+/// `cursorWordEndRight` target within the line (line end when there is no word after `col`).
+pub fn word_end_right(line: &str, col: usize, separators: &str) -> usize {
+    let toks = tokens(line, separators);
+    let next = |c: usize| toks.iter().find(|t| t.end > c);
+    let mut t = next(col);
+    if let Some(tok) = t
+        && is_skippable(line, tok, separators)
+    {
+        t = next(tok.end);
+    }
+    t.map(|t| t.end).unwrap_or(line.len())
+}
+
+fn whitespace_run_before(line: &str, col: usize) -> usize {
+    line[..col]
+        .chars()
+        .rev()
+        .take_while(|c| c.is_whitespace())
+        .map(char::len_utf8)
+        .sum()
+}
+
+fn whitespace_run_after(line: &str, col: usize) -> usize {
+    line[col..]
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .map(char::len_utf8)
+        .sum()
+}
+
+/// `deleteWordLeft` start column: two or more whitespace chars before the cursor delete just
+/// the whitespace; otherwise delete back to the start of the previous word.
+pub fn delete_word_left_target(line: &str, col: usize, separators: &str) -> usize {
+    let ws = whitespace_run_before(line, col);
+    if line[col - ws..col].chars().count() >= 2 {
+        return col - ws;
+    }
+    tokens(line, separators)
+        .iter()
+        .rev()
+        .find(|t| t.start < col)
+        .map(|t| t.start)
+        .unwrap_or(0)
+}
+
+/// `deleteWordRight` end column, mirroring [`delete_word_left_target`].
+pub fn delete_word_right_target(line: &str, col: usize, separators: &str) -> usize {
+    let ws = whitespace_run_after(line, col);
+    if line[col..col + ws].chars().count() >= 2 {
+        return col + ws;
+    }
+    tokens(line, separators)
+        .iter()
+        .find(|t| t.end > col)
+        .map(|t| t.end)
+        .unwrap_or(line.len())
+}
+
+/// The regular word containing `col`, or ending exactly at `col` (VS Code
+/// `getWordAtPosition`). Used by Cmd+D.
+pub fn word_at(line: &str, col: usize, separators: &str) -> Option<Range<usize>> {
+    let toks = tokens(line, separators);
+    toks.iter()
+        .find(|t| t.class == CharClass::Regular && t.start <= col && col < t.end)
+        .or_else(|| {
+            toks.iter()
+                .find(|t| t.class == CharClass::Regular && t.end == col)
+        })
+        .map(|t| t.start..t.end)
+}
+
+/// What a double-click selects: the token or whitespace run under `col`, preferring the
+/// word on the left when `col` is its end.
+pub fn unit_at(line: &str, col: usize, separators: &str) -> Range<usize> {
+    if let Some(w) = word_at(line, col, separators) {
+        return w;
+    }
+    let toks = tokens(line, separators);
+    if let Some(t) = toks.iter().find(|t| t.start <= col && col < t.end) {
+        return t.start..t.end;
+    }
+    let ws_before = whitespace_run_before(line, col);
+    let ws_after = whitespace_run_after(line, col);
+    if ws_before + ws_after > 0 {
+        return col - ws_before..col + ws_after;
+    }
+    col..col
+}
+
+/// Is `range` a whole word: bounded by line edges, whitespace or separators?
+pub fn is_whole_word(text: &str, range: Range<usize>, separators: &str) -> bool {
+    let before = text[..range.start].chars().next_back();
+    let after = text[range.end..].chars().next();
+    let edge = |c: Option<char>| c.is_none_or(|c| classify(c, separators) != CharClass::Regular);
+    edge(before) && edge(after)
+}

@@ -1,0 +1,303 @@
+use crate::commands::{CommandKind, find_command};
+use nv_command::Args;
+use nv_display::{DisplayMap, DisplayPoint};
+use nv_syntax::{HighlightId, Language, SyntaxState};
+use nv_text::{Assoc, Bias, Buffer, Rope, SelRange, Selections, TextError};
+use std::{ops::Range, sync::Arc};
+
+/// VS Code's `editor.wordSeparators` default.
+pub const DEFAULT_WORD_SEPARATORS: &str = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?";
+/// VS Code keeps this many cursor states for `cursorUndo`.
+const CURSOR_HISTORY_LIMIT: usize = 50;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorOptions {
+    pub tab_size: u32,
+    pub insert_spaces: bool,
+    pub auto_closing_brackets: bool,
+    pub word_separators: String,
+    pub read_only: bool,
+}
+
+impl Default for EditorOptions {
+    fn default() -> Self {
+        Self {
+            tab_size: 4,
+            insert_spaces: true,
+            auto_closing_brackets: true,
+            word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
+            read_only: false,
+        }
+    }
+}
+
+/// What the editor needs to know about its language (status bar, `editorLangId`, comments).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LanguageInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub line_comment: Option<&'static str>,
+}
+
+pub const PLAIN_TEXT: LanguageInfo = LanguageInfo {
+    id: "plaintext",
+    name: "Plain Text",
+    line_comment: None,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum EditorError {
+    #[error(transparent)]
+    Text(#[from] TextError),
+    #[error("bad arguments for {command}: {reason}")]
+    BadArgs {
+        command: &'static str,
+        reason: &'static str,
+    },
+}
+
+/// Cmd+D session: how the next match is searched (VS Code `MultiCursorSession`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FindSession {
+    pub whole_word: bool,
+    pub match_case: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Drag {
+    pub kind: crate::ClickKind,
+    pub origin: Range<usize>,
+}
+
+pub struct Editor {
+    pub(crate) buffer: Buffer,
+    pub(crate) selections: Selections,
+    pub options: EditorOptions,
+    pub(crate) display_map: DisplayMap,
+    syntax: Option<SyntaxState>,
+    language: LanguageInfo,
+    scroll_row: f32,
+    viewport_rows: u32,
+    pub(crate) cursor_history: Vec<Selections>,
+    /// Offsets of closing chars the editor auto-inserted (for overtype and pair delete).
+    pub(crate) autoclosed: Vec<usize>,
+    pub(crate) find_session: Option<FindSession>,
+    pub(crate) drag: Option<Drag>,
+}
+
+impl Editor {
+    pub fn new(buffer: Buffer, language: Option<Arc<Language>>, options: EditorOptions) -> Self {
+        let info = language
+            .as_ref()
+            .map(|l| LanguageInfo {
+                id: l.config.id,
+                name: l.config.name,
+                line_comment: l.config.line_comment,
+            })
+            .unwrap_or(PLAIN_TEXT);
+        let syntax = language.map(|l| SyntaxState::new(l, buffer.rope()));
+        Self {
+            buffer,
+            selections: Selections::single(SelRange::cursor(0)),
+            display_map: DisplayMap::new(options.tab_size),
+            options,
+            syntax,
+            language: info,
+            scroll_row: 0.0,
+            viewport_rows: 40,
+            cursor_history: Vec::new(),
+            autoclosed: Vec::new(),
+            find_session: None,
+            drag: None,
+        }
+    }
+
+    /// A plain-text editor with default options (tests, scratch buffers).
+    pub fn from_text(text: &str) -> Self {
+        Self::new(Buffer::new(text), None, EditorOptions::default())
+    }
+
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+    pub fn rope(&self) -> &Rope {
+        self.buffer.rope()
+    }
+    pub fn text(&self) -> String {
+        self.buffer.text()
+    }
+    pub fn version(&self) -> u64 {
+        self.buffer.version()
+    }
+    pub fn selections(&self) -> &Selections {
+        &self.selections
+    }
+    pub fn display_map(&self) -> &DisplayMap {
+        &self.display_map
+    }
+    pub fn language(&self) -> &LanguageInfo {
+        &self.language
+    }
+    pub fn is_dirty_since(&self, version: u64) -> bool {
+        self.buffer.version() != version
+    }
+
+    pub fn set_tab_size(&mut self, tab_size: u32) {
+        self.options.tab_size = tab_size.max(1);
+        self.display_map.set_tab_size(self.options.tab_size);
+    }
+
+    /// Replace the selections as a cursor change: recorded for `cursorUndo`, ends the current
+    /// undo group, and forgets auto-closed pairs.
+    pub fn set_selections(&mut self, selections: Selections) {
+        if selections == self.selections {
+            return;
+        }
+        self.push_cursor_history();
+        self.selections = selections;
+        self.buffer.break_undo_group();
+        self.autoclosed.clear();
+    }
+
+    pub(crate) fn push_cursor_history(&mut self) {
+        if self.cursor_history.last() != Some(&self.selections) {
+            self.cursor_history.push(self.selections.clone());
+            if self.cursor_history.len() > CURSOR_HISTORY_LIMIT {
+                self.cursor_history.remove(0);
+            }
+        }
+    }
+
+    /// Syntax highlights inside `range` (empty for plain text or disabled syntax).
+    pub fn highlights(&mut self, range: Range<usize>) -> Vec<(Range<usize>, HighlightId)> {
+        match &mut self.syntax {
+            Some(s) => s.highlights(range),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn syntax(&mut self) -> Option<&mut SyntaxState> {
+        self.syntax.as_mut()
+    }
+
+    // ---- viewport -------------------------------------------------------------------------
+
+    /// Top visible display row; fractional while pixel-scrolling.
+    pub fn scroll_row(&self) -> f32 {
+        self.scroll_row
+    }
+
+    /// Clamped to `0..=last row` (VS Code lets the last line scroll to the top).
+    pub fn set_scroll_row(&mut self, row: f32) {
+        let max = self.display_map.row_count(self.rope()).saturating_sub(1) as f32;
+        self.scroll_row = row.clamp(0.0, max);
+    }
+
+    pub fn viewport_rows(&self) -> u32 {
+        self.viewport_rows
+    }
+
+    /// Fully visible rows; set by the view every layout. Drives page moves and reveal.
+    pub fn set_viewport_rows(&mut self, rows: u32) {
+        self.viewport_rows = rows.max(1);
+    }
+
+    /// Scroll so the primary cursor's row is visible.
+    pub fn reveal_primary(&mut self) {
+        let row = self.display_point(self.selections.primary().head).row as f32;
+        let rows = self.viewport_rows as f32;
+        if row < self.scroll_row {
+            self.set_scroll_row(row);
+        } else if row > self.scroll_row + rows - 1.0 {
+            self.set_scroll_row(row - rows + 1.0);
+        }
+    }
+
+    // ---- coordinates ----------------------------------------------------------------------
+
+    pub fn display_point(&self, offset: usize) -> DisplayPoint {
+        self.display_map.to_display(self.rope(), offset)
+    }
+
+    pub fn offset_at(&self, point: DisplayPoint, bias: Bias) -> usize {
+        self.display_map.to_buffer(self.rope(), point, bias)
+    }
+
+    /// VS Code's status bar position of the primary cursor: 1-based line and visual column.
+    pub fn cursor_position(&self) -> (u32, u32) {
+        let p = self.display_point(self.selections.primary().head);
+        (p.row + 1, p.column + 1)
+    }
+
+    pub(crate) fn row_of(&self, offset: usize) -> usize {
+        self.rope().byte_to_line(offset)
+    }
+    pub(crate) fn row_count(&self) -> usize {
+        self.rope().len_lines()
+    }
+    pub(crate) fn line_range(&self, row: usize) -> Range<usize> {
+        self.rope().line_range(row)
+    }
+    pub(crate) fn line_text(&self, row: usize) -> String {
+        self.rope().line_text(row).into_owned()
+    }
+    pub(crate) fn line_start(&self, row: usize) -> usize {
+        self.rope().line_to_byte(row)
+    }
+    /// Start of the row after `row`, or the document end on the last row.
+    pub(crate) fn next_line_start(&self, row: usize) -> usize {
+        if row + 1 < self.row_count() {
+            self.line_start(row + 1)
+        } else {
+            self.rope().len_bytes()
+        }
+    }
+
+    // ---- edits ----------------------------------------------------------------------------
+
+    /// Feed buffer changes to the syntax tree and remap auto-closed positions.
+    pub(crate) fn sync_changes(&mut self) {
+        for change in self.buffer.take_changes() {
+            if let Some(s) = &mut self.syntax {
+                s.edit(&change.changes, &change.text_after);
+            }
+            for pos in &mut self.autoclosed {
+                *pos = change.changes.map(*pos, Assoc::After);
+            }
+        }
+        let rope = self.buffer.rope().clone();
+        self.autoclosed.retain(|&p| {
+            matches!(
+                rope.slice(p..(p + 1).min(rope.len_bytes())).as_ref(),
+                ")" | "]" | "}" | "\"" | "'" | "`"
+            )
+        });
+        self.autoclosed.sort_unstable();
+        self.autoclosed.dedup();
+    }
+
+    // ---- commands -------------------------------------------------------------------------
+
+    /// Run a registered command by VS Code id. `Ok(false)` if the id is not an editor command.
+    pub fn run(&mut self, id: &str, args: &Args) -> Result<bool, EditorError> {
+        let Some(cmd) = find_command(id) else {
+            return Ok(false);
+        };
+        let before = self.selections.clone();
+        if cmd.kind == CommandKind::Movement {
+            self.buffer.break_undo_group();
+        }
+        (cmd.run)(self, args)?;
+        if cmd.meta.id.0 != "editor.action.addSelectionToNextFindMatch" {
+            self.find_session = None;
+        }
+        if cmd.kind == CommandKind::Movement && self.selections != before {
+            let now = std::mem::replace(&mut self.selections, before);
+            self.push_cursor_history();
+            self.selections = now;
+            self.autoclosed.clear();
+        }
+        self.reveal_primary();
+        Ok(true)
+    }
+}

@@ -1,0 +1,189 @@
+//! The editor command table: VS Code id → pure function over `Editor`.
+use crate::{Editor, EditorError, history, movement};
+use nv_command::{Args, CommandId, CommandMeta, Registry};
+
+pub type CommandFn = fn(&mut Editor, &Args) -> Result<(), EditorError>;
+
+/// How `Editor::run` treats a command: movement commands end the undo group, are recorded
+/// for `cursorUndo`, and forget auto-closed pairs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandKind {
+    Movement,
+    Edit,
+    /// Undo, redo and cursor undo manage history themselves.
+    History,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EditorCommand {
+    pub meta: CommandMeta,
+    pub kind: CommandKind,
+    pub run: CommandFn,
+}
+
+const fn cmd(
+    id: &'static str,
+    title: &'static str,
+    kind: CommandKind,
+    run: CommandFn,
+) -> EditorCommand {
+    EditorCommand {
+        meta: CommandMeta {
+            id: CommandId(id),
+            title,
+            category: None,
+        },
+        kind,
+        run,
+    }
+}
+
+use CommandKind::{History, Movement};
+
+pub const COMMANDS: &[EditorCommand] = &[
+    // movement
+    cmd("cursorLeft", "Cursor Left", Movement, movement::cursor_left),
+    cmd(
+        "cursorLeftSelect",
+        "Cursor Left Select",
+        Movement,
+        movement::cursor_left_select,
+    ),
+    cmd(
+        "cursorRight",
+        "Cursor Right",
+        Movement,
+        movement::cursor_right,
+    ),
+    cmd(
+        "cursorRightSelect",
+        "Cursor Right Select",
+        Movement,
+        movement::cursor_right_select,
+    ),
+    cmd("cursorUp", "Cursor Up", Movement, movement::cursor_up),
+    cmd(
+        "cursorUpSelect",
+        "Cursor Up Select",
+        Movement,
+        movement::cursor_up_select,
+    ),
+    cmd("cursorDown", "Cursor Down", Movement, movement::cursor_down),
+    cmd(
+        "cursorDownSelect",
+        "Cursor Down Select",
+        Movement,
+        movement::cursor_down_select,
+    ),
+    cmd(
+        "cursorWordLeft",
+        "Cursor Word Left",
+        Movement,
+        movement::cursor_word_left,
+    ),
+    cmd(
+        "cursorWordLeftSelect",
+        "Cursor Word Left Select",
+        Movement,
+        movement::cursor_word_left_select,
+    ),
+    cmd(
+        "cursorWordRight",
+        "Cursor Word Right",
+        Movement,
+        movement::cursor_word_right,
+    ),
+    cmd(
+        "cursorWordRightSelect",
+        "Cursor Word Right Select",
+        Movement,
+        movement::cursor_word_right_select,
+    ),
+    cmd(
+        "cursorWordEndRight",
+        "Cursor Word End Right",
+        Movement,
+        movement::cursor_word_right,
+    ),
+    cmd(
+        "cursorWordEndRightSelect",
+        "Cursor Word End Right Select",
+        Movement,
+        movement::cursor_word_right_select,
+    ),
+    cmd("cursorHome", "Cursor Home", Movement, movement::cursor_home),
+    cmd(
+        "cursorHomeSelect",
+        "Cursor Home Select",
+        Movement,
+        movement::cursor_home_select,
+    ),
+    cmd("cursorEnd", "Cursor End", Movement, movement::cursor_end),
+    cmd(
+        "cursorEndSelect",
+        "Cursor End Select",
+        Movement,
+        movement::cursor_end_select,
+    ),
+    cmd("cursorTop", "Cursor Top", Movement, movement::cursor_top),
+    cmd(
+        "cursorTopSelect",
+        "Cursor Top Select",
+        Movement,
+        movement::cursor_top_select,
+    ),
+    cmd(
+        "cursorBottom",
+        "Cursor Bottom",
+        Movement,
+        movement::cursor_bottom,
+    ),
+    cmd(
+        "cursorBottomSelect",
+        "Cursor Bottom Select",
+        Movement,
+        movement::cursor_bottom_select,
+    ),
+    cmd(
+        "cursorPageUp",
+        "Cursor Page Up",
+        Movement,
+        movement::cursor_page_up,
+    ),
+    cmd(
+        "cursorPageUpSelect",
+        "Cursor Page Up Select",
+        Movement,
+        movement::cursor_page_up_select,
+    ),
+    cmd(
+        "cursorPageDown",
+        "Cursor Page Down",
+        Movement,
+        movement::cursor_page_down,
+    ),
+    cmd(
+        "cursorPageDownSelect",
+        "Cursor Page Down Select",
+        Movement,
+        movement::cursor_page_down_select,
+    ),
+    // history
+    cmd("cursorUndo", "Cursor Undo", History, history::cursor_undo),
+    cmd("undo", "Undo", History, history::undo),
+    cmd("redo", "Redo", History, history::redo),
+];
+
+pub fn find_command(id: &str) -> Option<&'static EditorCommand> {
+    COMMANDS.iter().find(|c| c.meta.id.0 == id)
+}
+
+/// The table as an `nv_command` registry (for `contains` checks when loading keymaps).
+pub fn registry() -> Registry<CommandFn> {
+    let mut reg = Registry::new();
+    for c in COMMANDS {
+        reg.register(c.meta, c.run)
+            .expect("editor command ids are unique");
+    }
+    reg
+}
