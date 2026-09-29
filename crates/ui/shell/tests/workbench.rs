@@ -56,3 +56,127 @@ fn keymap_reports_loaded_bindings_only_for_registered_commands(cx: &mut TestAppC
         );
     });
 }
+
+// ---- chords, stale chords, fall-through, multi-window ----
+
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+/// The default keymap only keeps bindings for registered commands, so chord tests add a layer.
+fn add_chord_layer(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let report = cx.global_mut::<nv_shell::KeymapGlobal>().keymap.load_layer(
+            r#"[{ "key": "cmd+k cmd+j", "command": "workbench.action.togglePanel" }]"#,
+            &|_| true,
+        );
+        assert_eq!(report.loaded, 1);
+    });
+}
+
+fn pending(cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(|cx| {
+        cx.global::<nv_shell::KeymapGlobal>()
+            .pending
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    })
+}
+
+fn observe_keystrokes(cx: &mut TestAppContext) -> Rc<Cell<usize>> {
+    let seen = Rc::new(Cell::new(0));
+    let counter = seen.clone();
+    cx.update(|cx| {
+        cx.observe_keystrokes(move |_, _, _| counter.set(counter.get() + 1))
+            .detach();
+    });
+    seen
+}
+
+#[gpui::test]
+fn chord_prefix_sets_pending_then_completes(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    add_chord_layer(cx);
+    let window = cx.add_window(Workbench::new);
+    let any: AnyWindowHandle = window.into();
+
+    cx.simulate_keystrokes(any, "cmd-k");
+    assert_eq!(pending(cx), vec!["cmd+k"]);
+    assert!(!window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+
+    cx.simulate_keystrokes(any, "cmd-j");
+    assert!(pending(cx).is_empty());
+    assert!(window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+}
+
+#[gpui::test]
+fn unknown_second_key_of_chord_is_swallowed(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    add_chord_layer(cx);
+    let window = cx.add_window(Workbench::new);
+    let any: AnyWindowHandle = window.into();
+    let seen = observe_keystrokes(cx);
+
+    cx.simulate_keystrokes(any, "cmd-k");
+    assert_eq!(pending(cx).len(), 1);
+    cx.simulate_keystrokes(any, "x");
+    assert!(pending(cx).is_empty(), "pending cleared");
+    assert_eq!(seen.get(), 0, "neither cmd-k nor x reached observers");
+    assert!(!window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+}
+
+#[gpui::test]
+fn stale_chord_resets_and_normal_binding_fires(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    add_chord_layer(cx);
+    let window = cx.add_window(Workbench::new);
+    let any: AnyWindowHandle = window.into();
+
+    cx.update(|cx| {
+        let km = cx.global_mut::<nv_shell::KeymapGlobal>();
+        km.pending = nv_keymap::parse_key_sequence("cmd+k").unwrap();
+        km.pending_since = Some(Instant::now() - Duration::from_millis(600));
+    });
+    cx.simulate_keystrokes(any, "cmd-b");
+    assert!(pending(cx).is_empty());
+    assert!(
+        !window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap(),
+        "cmd-b fired despite the stale cmd-k prefix"
+    );
+}
+
+#[gpui::test]
+fn unbound_keys_fall_through_and_bound_keys_do_not(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    let window = cx.add_window(Workbench::new);
+    let any: AnyWindowHandle = window.into();
+    let seen = observe_keystrokes(cx);
+
+    cx.simulate_keystrokes(any, "f9");
+    assert_eq!(seen.get(), 1, "unbound key propagates to observers");
+
+    cx.simulate_keystrokes(any, "cmd-b");
+    assert_eq!(seen.get(), 1, "matched key stops propagation");
+    assert!(!window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap());
+}
+
+#[gpui::test]
+fn commands_follow_the_window_that_received_the_key(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    let first = cx.add_window(Workbench::new);
+    let second = cx.add_window(Workbench::new);
+    let sidebar = |cx: &mut TestAppContext, w: gpui::WindowHandle<Workbench>| {
+        w.update(cx, |wb, _, _| wb.sidebar_visible).unwrap()
+    };
+
+    cx.simulate_keystrokes(second.into(), "cmd-b");
+    assert!(sidebar(cx, first), "first window untouched");
+    assert!(!sidebar(cx, second), "second window toggled");
+
+    cx.simulate_keystrokes(first.into(), "cmd-b");
+    assert!(!sidebar(cx, first), "first window toggled by its own key");
+    assert!(!sidebar(cx, second), "second window unchanged");
+}

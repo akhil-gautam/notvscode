@@ -3325,7 +3325,6 @@ dependencies = [
 name = "nv_shell"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "gpui",
  "nv_command",
  "nv_keymap",

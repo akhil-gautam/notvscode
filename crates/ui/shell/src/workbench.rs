@@ -3,12 +3,16 @@ use crate::{
     theme_ext::color,
 };
 use gpui::{
-    App, Context, FocusHandle, Focusable, Global, MouseButton, Render, WeakEntity, Window, div,
-    prelude::*, px,
+    AnyWindowHandle, App, Context, FocusHandle, Focusable, Global, MouseButton, Render, WeakEntity,
+    Window, div, prelude::*, px,
 };
 
-/// Weak handle to the workbench of the most recently opened window; commands act on it.
-pub struct ActiveWorkbench(pub WeakEntity<Workbench>);
+/// The workbench (and its window) that commands act on. Set when a workbench is created and
+/// re-pointed at the window that received each keystroke, so it follows the user's focus.
+pub struct ActiveWorkbench {
+    pub window: AnyWindowHandle,
+    pub workbench: WeakEntity<Workbench>,
+}
 impl Global for ActiveWorkbench {}
 
 pub struct Workbench {
@@ -18,8 +22,11 @@ pub struct Workbench {
 }
 
 impl Workbench {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.set_global(ActiveWorkbench(cx.entity().downgrade()));
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.set_global(ActiveWorkbench {
+            window: window.window_handle(),
+            workbench: cx.entity().downgrade(),
+        });
         Self {
             focus_handle: cx.focus_handle(),
             sidebar_visible: true,
@@ -27,47 +34,35 @@ impl Workbench {
         }
     }
 
-    /// Run `f` against the active workbench. Command handlers run inside a window update
-    /// (the keystroke interceptor), and gpui has that window checked out, so a nested
-    /// `window.update` fails. In that case `f` is deferred until the current update ends.
+    /// Run `f` against the active workbench and its window.
+    ///
+    /// `f` always runs after the current update finishes (it is deferred), so it is safe to
+    /// call from inside a window or workbench update, and it must be `'static`. If there is
+    /// no active workbench, it was dropped, or its window is gone, `f` is dropped and a
+    /// warning is logged.
     pub fn update_active(
         cx: &mut App,
         f: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
     ) {
-        let mut f = Some(f);
-        Self::try_update_active(cx, &mut f);
-        if let Some(f) = f {
-            cx.defer(move |cx| {
-                let mut f = Some(f);
-                Self::try_update_active(cx, &mut f);
-            });
-        }
-    }
-
-    /// Takes `f` out of the option only if a window update actually ran it.
-    fn try_update_active(
-        cx: &mut App,
-        f: &mut Option<impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)>,
-    ) {
-        let Some(weak) = cx.try_global::<ActiveWorkbench>().map(|w| w.0.clone()) else {
-            return;
-        };
-        let Some(entity) = weak.upgrade() else { return };
-        for window in cx.windows() {
-            let entity = entity.clone();
-            let done = window
-                .update(cx, |_, window, cx| {
-                    entity.update(cx, |wb, cx| {
-                        if let Some(f) = f.take() {
-                            f(wb, window, cx)
-                        }
-                    });
-                })
-                .is_ok();
-            if done {
+        cx.defer(move |cx| {
+            let Some((handle, weak)) = cx
+                .try_global::<ActiveWorkbench>()
+                .map(|a| (a.window, a.workbench.clone()))
+            else {
+                tracing::warn!("update_active: no active workbench");
                 return;
+            };
+            let Some(entity) = weak.upgrade() else {
+                tracing::warn!("update_active: active workbench was dropped");
+                return;
+            };
+            let result = handle.update(cx, |_, window, cx| {
+                entity.update(cx, |wb, cx| f(wb, window, cx));
+            });
+            if let Err(err) = result {
+                tracing::warn!(%err, "update_active: active window is unavailable");
             }
-        }
+        });
     }
 }
 

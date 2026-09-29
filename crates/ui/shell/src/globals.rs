@@ -46,7 +46,7 @@ pub fn dispatch_command(id: &str, args: &Args, window: &mut Window, cx: &mut App
             true
         }
         None => {
-            tracing::debug!(command = id, "no handler registered");
+            tracing::warn!(command = id, "no handler registered");
             false
         }
     }

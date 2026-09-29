@@ -10,7 +10,6 @@ gpui.workspace = true
 nv_command.workspace = true
 nv_keymap.workspace = true
 nv_theme.workspace = true
-anyhow.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

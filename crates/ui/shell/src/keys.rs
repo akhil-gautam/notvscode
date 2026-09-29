@@ -1,5 +1,8 @@
-use crate::globals::{ContextKeysGlobal, KeymapGlobal, dispatch_command};
-use gpui::{App, Keystroke, KeystrokeEvent, Window};
+use crate::{
+    globals::{ContextKeysGlobal, KeymapGlobal, dispatch_command},
+    workbench::{ActiveWorkbench, Workbench},
+};
+use gpui::{App, BorrowAppContext, Keystroke, KeystrokeEvent, Window};
 use nv_keymap::{KeyChord, Resolution};
 use std::time::{Duration, Instant};
 
@@ -29,10 +32,16 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     let Some(chord) = to_chord(&ev.keystroke) else {
         return;
     };
-    let ctx = cx.global::<ContextKeysGlobal>().0.clone();
+    // Follow the user's focus: commands act on the workbench of the window that got the key.
+    if let Some(Some(root)) = window.root::<Workbench>() {
+        cx.set_global(ActiveWorkbench {
+            window: window.window_handle(),
+            workbench: root.downgrade(),
+        });
+    }
 
-    let (resolution, had_pending) = {
-        let km = cx.global_mut::<KeymapGlobal>();
+    let (resolution, had_pending) = cx.update_global::<KeymapGlobal, _>(|km, cx| {
+        let ctx = &cx.global::<ContextKeysGlobal>().0;
         if km
             .pending_since
             .is_some_and(|t| t.elapsed() > CHORD_TIMEOUT)
@@ -41,7 +50,7 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
             km.pending_since = None;
         }
         let had_pending = !km.pending.is_empty();
-        let r = km.keymap.resolve(&km.pending, &chord, &ctx);
+        let r = km.keymap.resolve(&km.pending, &chord, ctx);
         match &r {
             Resolution::Pending => {
                 km.pending.push(chord.clone());
@@ -53,7 +62,7 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
             }
         }
         (r, had_pending)
-    };
+    });
 
     match resolution {
         Resolution::Match { command, args } => {
