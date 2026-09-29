@@ -6,7 +6,7 @@ mod scopes;
 
 pub use color::Rgba;
 pub use registry::{ColorRegistry, RegistryType};
-pub use scopes::{known_captures, scopes_for_capture};
+pub use scopes::{CAPTURE_COUNT, known_captures, scopes_for_capture};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +56,11 @@ pub struct Theme {
     /// Registry defaults for every other id, resolved against `colors` once at load.
     defaults: HashMap<String, Rgba>,
     token_rules: Vec<TokenRule>,
+    /// `style_for_scopes` of every capture's scopes, in [`known_captures`] order, resolved once
+    /// at load so the per-span lookup allocates nothing.
+    capture_styles: [TokenStyle; CAPTURE_COUNT],
+    /// Style of a token with no known scope (the scope-less rules only).
+    default_style: TokenStyle,
     /// Malformed entries skipped during import, including the include chain.
     skipped: usize,
 }
@@ -110,6 +115,10 @@ impl Theme {
     ) -> Result<Theme, ThemeError> {
         let mut theme = import::load(name, json, resolve_include, &mut HashSet::new())?;
         theme.defaults = ColorRegistry::builtin().resolve_all(&theme.colors, theme.registry_type());
+        for (ix, capture) in known_captures().enumerate() {
+            theme.capture_styles[ix] = theme.style_for_scopes(scopes_for_capture(capture));
+        }
+        theme.default_style = theme.style_for_scopes(&[]);
         Ok(theme)
     }
 
@@ -178,9 +187,11 @@ impl Theme {
         self.color(key).unwrap_or(fallback)
     }
 
-    /// Style for a syntax capture name (see [`scopes_for_capture`]).
+    /// Style for a syntax capture name (see [`scopes_for_capture`]), precomputed at load.
     pub fn style_for_capture(&self, capture: &str) -> TokenStyle {
-        self.style_for_scopes(scopes_for_capture(capture))
+        known_captures()
+            .position(|c| c == capture)
+            .map_or(self.default_style, |ix| self.capture_styles[ix])
     }
 
     /// Malformed colors and token rules that were skipped (with a warning) while importing
@@ -189,36 +200,46 @@ impl Theme {
         self.skipped
     }
 
-    /// Style for a token, resolved per property like vscode-textmate's theme trie: the
-    /// foreground comes from the most specific rule that sets a foreground, and the font style
-    /// from the most specific rule that sets a `fontStyle`, so a fontStyle-only rule keeps a
-    /// less specific rule's color. A selector matches when its dot-segments are a prefix of a
-    /// given scope's segments; more segments is more specific, and ties go to the later rule.
-    /// Scope-less rules match every token with the lowest specificity. Multi-part selectors
-    /// ("source.rust entity.name") match on their last part only (v1).
+    /// Style for a token, resolved per property like vscode-textmate's theme trie and scope
+    /// stack. `scopes` go most specific first (the leaf scope, then its parents). For each
+    /// property, the first scope that some rule setting that property matches decides, and
+    /// among the rules matching it the most specific selector wins (ties: the later rule). So
+    /// a fontStyle-only rule keeps a less specific rule's color, and a rule on the leaf beats
+    /// a deeper rule on a parent. Scope-less rules come last, for every token. A selector
+    /// matches when its dot-segments are a prefix of the scope's segments. Multi-part
+    /// selectors ("source.rust entity.name") match on their last part only (v1).
     pub fn style_for_scopes(&self, scopes: &[&str]) -> TokenStyle {
-        let mut fg: Option<((usize, usize), Rgba)> = None;
-        let mut font: Option<((usize, usize), TokenStyle)> = None;
-        for (ix, rule) in self.token_rules.iter().enumerate() {
-            let depth = rule
-                .scopes
+        let best = |scope: Option<&str>, wants: &dyn Fn(&TokenRule) -> bool| {
+            let mut best: Option<((usize, usize), &TokenRule)> = None;
+            for (ix, rule) in self.token_rules.iter().enumerate() {
+                if !wants(rule) {
+                    continue;
+                }
+                let depth = rule
+                    .scopes
+                    .iter()
+                    .filter_map(|sel| selector_depth(sel, scope))
+                    .max();
+                if let Some(depth) = depth
+                    && best.is_none_or(|(r, _)| (depth, ix) >= r)
+                {
+                    best = Some(((depth, ix), rule));
+                }
+            }
+            best.map(|(_, rule)| rule)
+        };
+        let resolve = |wants: &dyn Fn(&TokenRule) -> bool| {
+            scopes
                 .iter()
-                .filter_map(|sel| selector_depth(sel, scopes))
-                .max();
-            let Some(depth) = depth else { continue };
-            let rank = (depth, ix);
-            if let Some(c) = rule.style.foreground
-                && fg.is_none_or(|(r, _)| rank >= r)
-            {
-                fg = Some((rank, c));
-            }
-            if rule.sets_font_style && font.is_none_or(|(r, _)| rank >= r) {
-                font = Some((rank, rule.style));
-            }
-        }
-        let font = font.map(|(_, s)| s).unwrap_or_default();
+                .find_map(|scope| best(Some(scope), wants))
+                .or_else(|| best(None, wants))
+        };
+        let fg = resolve(&|r| r.style.foreground.is_some()).and_then(|r| r.style.foreground);
+        let font = resolve(&|r| r.sets_font_style)
+            .map(|r| r.style)
+            .unwrap_or_default();
         TokenStyle {
-            foreground: fg.map(|(_, c)| c),
+            foreground: fg,
             bold: font.bold,
             italic: font.italic,
             underline: font.underline,
@@ -226,20 +247,19 @@ impl Theme {
     }
 }
 
-/// Specificity of `selector` for the best of `scopes`: its segment count when it is a
-/// dot-prefix of a scope, 0 for the scope-less default, `None` when it does not match.
-fn selector_depth(selector: &str, scopes: &[&str]) -> Option<usize> {
+/// Specificity of `selector` for `scope`: its segment count when it is a dot-prefix of the
+/// scope, `None` when it does not match. The scope-less default (`""`) matches only when
+/// `scope` is `None` (the last-resort lookup), with depth 0.
+fn selector_depth(selector: &str, scope: Option<&str>) -> Option<usize> {
     let sel = selector.rsplit(' ').next().unwrap_or(selector);
-    if sel.is_empty() {
-        return Some(0);
+    match scope {
+        None => sel.is_empty().then_some(0),
+        Some(_) if sel.is_empty() => None,
+        Some(scope) => {
+            let prefix = scope
+                .strip_prefix(sel)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+            prefix.then(|| sel.split('.').count())
+        }
     }
-    let sel_segs: Vec<&str> = sel.split('.').collect();
-    scopes
-        .iter()
-        .filter(|scope| {
-            let segs: Vec<&str> = scope.split('.').collect();
-            segs.len() >= sel_segs.len() && segs[..sel_segs.len()] == sel_segs[..]
-        })
-        .map(|_| sel_segs.len())
-        .max()
 }

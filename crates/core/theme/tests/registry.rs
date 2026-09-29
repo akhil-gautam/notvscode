@@ -1,8 +1,12 @@
 use nv_theme::{ColorRegistry, RegistryType, Rgba, Theme};
 use std::collections::HashMap;
 
-/// Every id of VS Code's registry, resolved by VS Code's own algorithm against the theme
-/// (`.superpowers/parity-ref/color-registry/evaluate.py --resolve-all`), must match ours.
+/// Every id of VS Code's registry, resolved against the theme by
+/// `.superpowers/parity-ref/color-registry/evaluate.py --resolve-all` (a port of VS Code's
+/// `colorRegistry.ts` / `color.ts`, not VS Code itself), must match ours. The port and
+/// registry.rs share their reading of color.ts, so the transforms are also pinned by
+/// hand-verified cases below (`transforms_follow_vs_code_arithmetic`,
+/// `transform_edge_cases_match_hand_computed_vs_code_values`).
 fn assert_matches_vs_code(theme: &Theme, fixture: &str) {
     let expected: HashMap<String, Option<String>> = serde_json::from_str(fixture).unwrap();
     assert_eq!(expected.len(), ColorRegistry::builtin().len());
@@ -116,6 +120,53 @@ fn transforms_follow_vs_code_arithmetic() {
     );
     let set = HashMap::from([("set".to_string(), Rgba::rgb(9, 9, 9))]);
     assert_eq!(resolve(&set)["if"], "#010101");
+}
+
+/// Expectations computed step by step from VS Code 1.139.1's `color.ts` as shipped in
+/// `workbench.desktop.main.js` (`getLighterColor`, `getDarkerColor`, `mix`, `makeOpaque`,
+/// `resolveColorValue` cases 3, 4, 5, 7), independently of evaluate.py.
+#[test]
+fn transform_edge_cases_match_hand_computed_vs_code_values() {
+    let reg = ColorRegistry::from_json(
+        r##"[
+          {"id": "base", "defaults": {"dark": "#336699", "light": null, "hcDark": null, "hcLight": null}},
+          {"id": "half", "defaults": {"dark": {"op": "transparent", "args": [{"ref": "base"}, 0.5]}, "light": null, "hcDark": null, "hcLight": null}},
+          {"id": "lp.lighter", "defaults": {"dark": {"op": "lessProminent", "args": [{"ref": "base"}, "#ffffff", 0.5, 0.5]}, "light": null, "hcDark": null, "hcLight": null}},
+          {"id": "lp.darker", "defaults": {"dark": {"op": "lessProminent", "args": [{"ref": "base"}, "#000000", 0.5, 0.5]}, "light": null, "hcDark": null, "hcLight": null}},
+          {"id": "lp.factor0", "defaults": {"dark": {"op": "lessProminent", "args": ["#ffffff", {"ref": "base"}, 0, 1]}, "light": null, "hcDark": null, "hcLight": null}},
+          {"id": "lp.nobg", "defaults": {"dark": {"op": "lessProminent", "args": [{"ref": "base"}, {"ref": "missing"}, 0.5, 0.5]}, "light": null, "hcDark": null, "hcLight": null}},
+          {"id": "opaque.nobg", "defaults": {"dark": {"op": "opaque", "args": [{"ref": "half"}, {"ref": "missing"}]}, "light": null, "hcDark": null, "hcLight": null}},
+          {"id": "oneof.none", "defaults": {"dark": {"op": "oneOf", "args": [{"ref": "missing"}, {"ref": "gone"}]}, "light": null, "hcDark": null, "hcLight": null}},
+          {"id": "mix.nowith", "defaults": {"dark": {"op": "mix", "args": ["#ffffff", {"ref": "missing"}, 0.5]}, "light": null, "hcDark": null, "hcLight": null}},
+          {"id": "mix.nocolor", "defaults": {"dark": {"op": "mix", "args": [{"ref": "missing"}, "#ffffff"]}, "light": null, "hcDark": null, "hcLight": null}}
+        ]"##,
+    )
+    .unwrap();
+    let r: HashMap<String, String> = reg
+        .resolve_all(&HashMap::new(), RegistryType::Dark)
+        .into_iter()
+        .map(|(k, v)| (k, v.to_hex()))
+        .collect();
+    // #336699: HSLA(210, 0.5, 0.4), relative luminance 0.1251; white 1, black 0.
+    // Darker than white → getLighterColor: factor 0.5 * (1 - 0.1251) / 1 = 0.43745,
+    // l = 0.4 + 0.4 * 0.43745 → 0.575 → rgb(92, 147, 201); then transparent(0.5).
+    assert_eq!(r["lp.lighter"], "#5c93c980");
+    // Not darker than black → getDarkerColor: factor 0.5 * (0.1251 - 0) / 0.1251 = 0.5,
+    // l = 0.2 → p = 2 * 0.2 - 0.3 = 0.0999… → r = round(25.4999…) = 25.
+    assert_eq!(r["lp.darker"], "#19334d80");
+    // White is lighter than #336699 → getDarkerColor with factor `0 || 0.5`:
+    // 0.5 * (1 - 0.1251) / 1 = 0.43745, l = 1 - 0.43745 → 0.563 → grey 144.
+    assert_eq!(r["lp.factor0"], "#909090");
+    // No background: `value.transparent(factor * transparency)` = alpha 0.25 → 0x40.
+    assert_eq!(r["lp.nobg"], "#33669940");
+    // opaque without a background is the value as is (alpha kept).
+    assert_eq!(r["opaque.nobg"], "#33669980");
+    // oneOf with nothing defined is undefined.
+    assert!(!r.contains_key("oneof.none"));
+    // A missing mix operand is Color.transparent (0, 0, 0, 0); the ratio defaults to 0.5.
+    // r = 255 + (0 - 255) * 0.5 = 127.5 → `| 0` = 127; a = 0.5.
+    assert_eq!(r["mix.nowith"], "#7f7f7f80");
+    assert_eq!(r["mix.nocolor"], "#7f7f7f80");
 }
 
 #[test]

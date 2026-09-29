@@ -42,6 +42,8 @@ pub(crate) fn load(
                 colors: HashMap::new(),
                 defaults: HashMap::new(),
                 token_rules: Vec::new(),
+                capture_styles: [TokenStyle::default(); crate::CAPTURE_COUNT],
+                default_style: TokenStyle::default(),
                 kind_declared: false,
                 skipped: 0,
             };
@@ -124,9 +126,12 @@ fn load_colors(theme: &mut Theme, file: &str, colors: &Map<String, Value>) {
     }
 }
 
-/// Selectors of one rule. A missing scope, or a selector that is empty after trimming, is
-/// the theme's default for every token (`""`), as in vscode-textmate's `parseTheme`.
-fn selectors(scope: Option<&Value>) -> Vec<String> {
+/// Selectors of one rule. A scope that is neither a string nor an array (missing, null, a
+/// number…), or a selector that is empty after trimming, is the theme's default for every
+/// token (`""`), as in vscode-textmate's `parseTheme`
+/// (`i = Array.isArray(o.scope) ? o.scope : [""]`). A non-string item of a scope array is
+/// skipped (vscode-textmate would throw on it).
+fn selectors(theme: &mut Theme, file: &str, scope: Option<&Value>) -> Vec<String> {
     let split = |s: &str| -> Vec<String> {
         s.trim_matches(',')
             .split(',')
@@ -135,11 +140,20 @@ fn selectors(scope: Option<&Value>) -> Vec<String> {
     };
     match scope {
         Some(Value::String(s)) => split(s),
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .flat_map(split)
-            .collect(),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                match item {
+                    Value::String(s) => out.extend(split(s)),
+                    other => skip(
+                        theme,
+                        file,
+                        &format!("token rule scope item {other} is not a string"),
+                    ),
+                }
+            }
+            out
+        }
         _ => vec![String::new()],
     }
 }
@@ -176,7 +190,18 @@ fn load_rule(theme: &mut Theme, file: &str, rule: &Value) {
     };
     // An absent fontStyle leaves bold/italic/underline to less specific rules; any string,
     // even "", sets all three.
-    let font_style = settings.get("fontStyle").and_then(Value::as_str);
+    let font_style = match settings.get("fontStyle") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(other) => {
+            skip(
+                theme,
+                file,
+                &format!("token fontStyle {other} is not a string"),
+            );
+            None
+        }
+    };
     let fs = font_style.unwrap_or_default();
     let style = TokenStyle {
         foreground,
@@ -184,8 +209,9 @@ fn load_rule(theme: &mut Theme, file: &str, rule: &Value) {
         italic: fs.contains("italic"),
         underline: fs.contains("underline"),
     };
+    let scopes = selectors(theme, file, rule.get("scope"));
     theme.token_rules.push(TokenRule {
-        scopes: selectors(rule.get("scope")),
+        scopes,
         style,
         sets_font_style: font_style.is_some(),
     });

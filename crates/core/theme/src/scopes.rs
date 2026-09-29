@@ -2,7 +2,7 @@
 /// give the same tokens, so VS Code themes colour tree-sitter highlights the way they colour
 /// TextMate tokens. Selector matching is by dot-prefix, so one specific scope per capture is
 /// enough (`constant.language.boolean` still matches a `constant.language` rule).
-const TABLE: &[(&str, &[&str])] = &[
+const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
     ("attribute", &["entity.other.attribute-name"]),
     ("boolean", &["constant.language.boolean"]),
     ("comment", &["comment"]),
@@ -41,6 +41,9 @@ const TABLE: &[(&str, &[&str])] = &[
     ("variable.builtin", &["variable.language"]),
     ("variable.parameter", &["variable.parameter"]),
 ];
+
+/// Number of capture names in the table (the `nv_syntax` vocabulary size).
+pub const CAPTURE_COUNT: usize = 37;
 
 /// TextMate scopes for a capture name; empty for an unknown name.
 pub fn scopes_for_capture(capture: &str) -> &'static [&'static str] {

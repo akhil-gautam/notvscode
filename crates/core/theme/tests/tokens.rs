@@ -85,7 +85,8 @@ fn malformed_entries_are_skipped_not_fatal() {
           ]
         }"##,
     );
-    assert_eq!(t.skipped_entries(), 7);
+    // 4 colors + string rule + non-string fg + the `5` scope item + missing settings.
+    assert_eq!(t.skipped_entries(), 8);
     assert_eq!(
         hex(t.color("editor.background")).as_deref(),
         Some("#101010")
@@ -160,4 +161,82 @@ fn monokai_imports_like_vs_code() {
     let heading = style("markup.heading.markdown");
     assert_eq!(hex(heading.foreground).as_deref(), Some("#a6e22e"));
     assert!(heading.bold);
+}
+
+#[test]
+fn non_string_scope_items_and_font_styles_are_skipped_and_counted() {
+    let t = theme(
+        r##"{ "tokenColors": [
+            { "scope": ["comment", 5, null], "settings": { "foreground": "#654321" } },
+            { "scope": "keyword", "settings": { "foreground": "#111111", "fontStyle": 3 } },
+            { "scope": "keyword.control", "settings": { "fontStyle": "italic" } },
+            { "scope": "keyword.control.rust", "settings": { "fontStyle": ["bold"] } } ] }"##,
+    );
+    assert_eq!(t.skipped_entries(), 4);
+    assert_eq!(
+        hex(t.style_for_scopes(&["comment.line"]).foreground).as_deref(),
+        Some("#654321")
+    );
+    let k = t.style_for_scopes(&["keyword"]);
+    assert_eq!(hex(k.foreground).as_deref(), Some("#111111"));
+    assert!(!k.bold && !k.italic, "a non-string fontStyle sets nothing");
+    let kc = t.style_for_scopes(&["keyword.control.rust"]);
+    assert!(kc.italic, "the less specific fontStyle still applies");
+}
+
+#[test]
+fn a_non_string_non_array_scope_is_a_default_rule_like_vscode_textmate() {
+    // vscode-textmate parseTheme: `i = Array.isArray(o.scope) ? o.scope : [""]`.
+    let t = theme(
+        r##"{ "tokenColors": [ { "scope": 5, "settings": { "foreground": "#222222" } } ] }"##,
+    );
+    assert_eq!(t.skipped_entries(), 0);
+    assert_eq!(
+        hex(t.style_for_scopes(&["anything"]).foreground).as_deref(),
+        Some("#222222")
+    );
+}
+
+#[test]
+fn scopes_resolve_leaf_first_per_property_like_the_textmate_scope_stack() {
+    // A token whose scopes are, most specific first, storage.type.rust then keyword.other.rust
+    // (VS Code's Rust `let`): any rule on the leaf beats a deeper rule on the parent.
+    let t = theme(
+        r##"{ "tokenColors": [
+            { "settings": { "foreground": "#000000" } },
+            { "scope": "keyword.other.rust", "settings": { "foreground": "#111111", "fontStyle": "italic" } },
+            { "scope": "storage", "settings": { "foreground": "#222222" } } ] }"##,
+    );
+    let s = t.style_for_scopes(&["storage.type.rust", "keyword.other.rust"]);
+    assert_eq!(hex(s.foreground).as_deref(), Some("#222222"));
+    assert!(s.italic, "fontStyle falls back to the parent's rule");
+    let s = t.style_for_scopes(&["variable.other", "keyword.other.rust"]);
+    assert_eq!(hex(s.foreground).as_deref(), Some("#111111"));
+    let s = t.style_for_scopes(&["variable.other", "entity.name"]);
+    assert_eq!(
+        hex(s.foreground).as_deref(),
+        Some("#000000"),
+        "the scope-less rule is the last resort"
+    );
+}
+
+#[test]
+fn capture_styles_equal_resolving_their_scopes() {
+    let monokai = theme(include_str!("fixtures/monokai-color-theme.json"));
+    for t in [
+        Theme::dark_modern(),
+        Theme::dark_2026(),
+        Theme::light_2026(),
+        monokai,
+    ] {
+        for c in nv_theme::known_captures() {
+            assert_eq!(
+                t.style_for_capture(c),
+                t.style_for_scopes(nv_theme::scopes_for_capture(c)),
+                "{} {c}",
+                t.name
+            );
+        }
+        assert_eq!(t.style_for_capture("nope"), t.style_for_scopes(&[]));
+    }
 }

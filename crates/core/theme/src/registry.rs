@@ -20,12 +20,13 @@ pub enum RegistryType {
 }
 
 impl RegistryType {
-    fn column(self) -> &'static str {
+    /// Index into [`Entry::defaults`], in the registry JSON's column order.
+    fn index(self) -> usize {
         match self {
-            RegistryType::Dark => "dark",
-            RegistryType::Light => "light",
-            RegistryType::HcDark => "hcDark",
-            RegistryType::HcLight => "hcLight",
+            RegistryType::Dark => 0,
+            RegistryType::Light => 1,
+            RegistryType::HcDark => 2,
+            RegistryType::HcLight => 3,
         }
     }
 }
@@ -130,7 +131,7 @@ impl ColorRegistry {
         let mut ev = Evaluator {
             reg: self,
             theme,
-            column: column_index(ty),
+            column: ty.index(),
             memo: HashMap::new(),
             active: HashSet::new(),
         };
@@ -145,13 +146,6 @@ impl ColorRegistry {
         }
         out
     }
-}
-
-fn column_index(ty: RegistryType) -> usize {
-    ["dark", "light", "hcDark", "hcLight"]
-        .iter()
-        .position(|c| *c == ty.column())
-        .unwrap_or(0)
 }
 
 fn parse_def(v: &Value) -> Def {
