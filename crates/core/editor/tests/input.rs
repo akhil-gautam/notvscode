@@ -1,0 +1,72 @@
+use nv_editor::{
+    EditorOptions,
+    testing::{editor, editor_with, marked},
+};
+
+#[test]
+fn committed_text_without_a_range_types_like_the_type_command() {
+    let mut ed = editor("a|\nb|");
+    ed.input_text(None, "(").unwrap();
+    assert_eq!(marked(&ed), "a(|)\nb(|)");
+}
+
+#[test]
+fn composition_marks_then_commits_on_the_primary_cursor() {
+    let mut ed = editor("x|");
+    let m = ed.input_marked(None, "n", None).unwrap();
+    assert_eq!(m, Some(1..2));
+    let m = ed.input_marked(m, "に", None).unwrap();
+    assert_eq!(m, Some(1..4));
+    assert_eq!(marked(&ed), "xに|");
+    ed.input_text(m, "日").unwrap();
+    assert_eq!(marked(&ed), "x日|");
+    // The whole composition is one undo step.
+    ed.run("undo", &nv_command::Args::none()).unwrap();
+    assert_eq!(marked(&ed), "x|");
+}
+
+#[test]
+fn dead_key_composition_replaces_the_accent() {
+    // opt+e then e on macOS: mark "´", then commit "é" over it.
+    let mut ed = editor("caf|");
+    let m = ed.input_marked(None, "´", Some(2..2)).unwrap();
+    assert_eq!(marked(&ed), "caf´|");
+    ed.input_text(m, "é").unwrap();
+    assert_eq!(marked(&ed), "café|");
+}
+
+#[test]
+fn empty_composition_removes_the_marked_text() {
+    let mut ed = editor("a|");
+    let m = ed.input_marked(None, "k", None).unwrap();
+    assert_eq!(ed.input_marked(m, "", None).unwrap(), None);
+    assert_eq!(marked(&ed), "a|");
+}
+
+#[test]
+fn out_of_range_input_is_clamped() {
+    let mut ed = editor("ab|");
+    ed.input_text(Some(10..20), "c").unwrap();
+    assert_eq!(marked(&ed), "abc|");
+}
+
+#[test]
+fn read_only_ignores_input() {
+    let options = EditorOptions {
+        read_only: true,
+        ..EditorOptions::default()
+    };
+    let mut ed = editor_with("a|", None, options);
+    ed.input_text(None, "b").unwrap();
+    ed.input_marked(None, "c", None).unwrap();
+    assert_eq!(marked(&ed), "a|");
+}
+
+#[test]
+fn display_lines_carry_highlights() {
+    let mut ed = editor_with("fn main() {}|", Some("rust"), EditorOptions::default());
+    let lines = ed.display_lines(0..5);
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].chunks.iter().any(|c| c.highlight.is_some()));
+    assert_eq!(ed.display_row_count(), 1);
+}

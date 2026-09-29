@@ -1,0 +1,82 @@
+//! Golden list: every editor command id is a real VS Code id and none go missing.
+use nv_editor::{COMMANDS, registry};
+
+const EXPECTED: &[&str] = &[
+    "cursorLeft",
+    "cursorLeftSelect",
+    "cursorRight",
+    "cursorRightSelect",
+    "cursorUp",
+    "cursorUpSelect",
+    "cursorDown",
+    "cursorDownSelect",
+    "cursorWordLeft",
+    "cursorWordLeftSelect",
+    "cursorWordRight",
+    "cursorWordRightSelect",
+    "cursorWordEndRight",
+    "cursorWordEndRightSelect",
+    "cursorHome",
+    "cursorHomeSelect",
+    "cursorEnd",
+    "cursorEndSelect",
+    "cursorTop",
+    "cursorTopSelect",
+    "cursorBottom",
+    "cursorBottomSelect",
+    "cursorPageUp",
+    "cursorPageUpSelect",
+    "cursorPageDown",
+    "cursorPageDownSelect",
+    "editor.action.insertLineAfter",
+    "editor.action.insertLineBefore",
+    "editor.action.copyLinesDownAction",
+    "editor.action.copyLinesUpAction",
+    "editor.action.moveLinesDownAction",
+    "editor.action.moveLinesUpAction",
+    "editor.action.deleteLines",
+    "editor.action.indentLines",
+    "editor.action.outdentLines",
+    "editor.action.commentLine",
+    "outdent",
+    "type",
+    "deleteLeft",
+    "deleteRight",
+    "deleteWordLeft",
+    "deleteWordRight",
+    "deleteAllLeft",
+    "tab",
+    "editor.action.selectAll",
+    "editor.action.addSelectionToNextFindMatch",
+    "editor.action.insertCursorAbove",
+    "editor.action.insertCursorBelow",
+    "cancelSelection",
+    "removeSecondaryCursors",
+    "cursorUndo",
+    "undo",
+    "redo",
+];
+
+#[test]
+fn command_ids_match_the_golden_list() {
+    let ids: Vec<&str> = COMMANDS.iter().map(|c| c.meta.id.0).collect();
+    assert_eq!(ids, EXPECTED);
+    assert_eq!(registry().len(), EXPECTED.len());
+}
+
+/// Real VS Code commands with no default macOS binding (`type` comes from text input).
+const UNBOUND_ON_MACOS: &[&str] = &["type", "cursorWordRight", "cursorWordRightSelect"];
+
+#[test]
+fn every_bound_command_id_appears_in_the_default_keymap() {
+    let json = nv_keymap::Keymap::default_macos_json();
+    for id in EXPECTED {
+        let quoted = format!("\"{id}\"");
+        let bound = json.contains(&quoted);
+        assert_eq!(
+            bound,
+            !UNBOUND_ON_MACOS.contains(id),
+            "binding status of {id}"
+        );
+    }
+}

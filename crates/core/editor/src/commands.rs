@@ -1,5 +1,5 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
-use crate::{Editor, EditorError, editing, history, lines, movement};
+use crate::{Editor, EditorError, editing, history, lines, movement, multi};
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
 pub type CommandFn = fn(&mut Editor, &Args) -> Result<(), EditorError>;
@@ -253,6 +253,43 @@ pub const COMMANDS: &[EditorCommand] = &[
         editing::delete_all_left,
     ),
     cmd("tab", "Tab", Edit, editing::tab),
+    // selections and multi-cursor
+    cmd(
+        "editor.action.selectAll",
+        "Select All",
+        Movement,
+        multi::select_all,
+    ),
+    cmd(
+        "editor.action.addSelectionToNextFindMatch",
+        "Add Selection To Next Find Match",
+        Movement,
+        multi::add_selection_to_next_find_match,
+    ),
+    cmd(
+        "editor.action.insertCursorAbove",
+        "Add Cursor Above",
+        Movement,
+        multi::insert_cursor_above,
+    ),
+    cmd(
+        "editor.action.insertCursorBelow",
+        "Add Cursor Below",
+        Movement,
+        multi::insert_cursor_below,
+    ),
+    cmd(
+        "cancelSelection",
+        "Cancel Selection",
+        Movement,
+        multi::cancel_selection,
+    ),
+    cmd(
+        "removeSecondaryCursors",
+        "Remove Secondary Cursors",
+        Movement,
+        multi::remove_secondary_cursors,
+    ),
     // history
     cmd("cursorUndo", "Cursor Undo", History, history::cursor_undo),
     cmd("undo", "Undo", History, history::undo),

@@ -3330,8 +3330,11 @@ version = "0.1.0"
 dependencies = [
  "nv_command",
  "nv_display",
+ "nv_keymap",
  "nv_syntax",
  "nv_text",
+ "regex",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "unicode-segmentation",
