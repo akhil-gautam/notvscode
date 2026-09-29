@@ -1,12 +1,13 @@
 use crate::documents::Document;
 use crate::{
-    globals::{Commands, KeymapGlobal, ThemeExt, dispatch_command, set_context_key},
+    globals::{Commands, ContextKeysGlobal, KeymapGlobal, ThemeExt, dispatch_command},
     theme_ext::color,
 };
 use gpui::{
     AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Global, KeyDownEvent,
     MouseButton, Render, WeakEntity, Window, div, prelude::*, px,
 };
+use nv_keymap::ContextKeys;
 use nv_palette::{CommandPalette, PaletteItem, PaletteStyle};
 use nv_syntax::LanguageRegistry;
 use nv_widgets::TextInputStyle;
@@ -32,6 +33,9 @@ pub struct Workbench {
     pub title: String,
     /// Last open/save error, shown in the status bar until the next success.
     pub message: Option<String>,
+    /// This window's context keys (`inQuickOpen`), between the application's keys and the
+    /// focused editor's; see [`Workbench::context`].
+    pub context: ContextKeys,
 }
 
 impl Workbench {
@@ -57,6 +61,7 @@ impl Workbench {
             languages: LanguageRegistry::builtin(),
             title: "notvscode".to_string(),
             message: None,
+            context: ContextKeys::new(),
         }
     }
 
@@ -93,6 +98,16 @@ impl Workbench {
 }
 
 impl Workbench {
+    /// The context keys a keystroke in this window is resolved against: the application's
+    /// keys, then this window's, then the focused editor's (VS Code's context hierarchy).
+    pub fn context(&self, cx: &App) -> ContextKeys {
+        let mut view = ContextKeys::new();
+        if let Some(doc) = self.documents.iter().find(|d| d.view.read(cx).is_focused()) {
+            doc.view.read(cx).write_context(&mut view);
+        }
+        ContextKeys::layered(&[&cx.global::<ContextKeysGlobal>().0, &self.context, &view])
+    }
+
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items: Vec<PaletteItem> = {
             let commands = cx.global::<Commands>();
@@ -124,14 +139,14 @@ impl Workbench {
         };
         let palette = cx.new(|cx| CommandPalette::new(items, style, window, cx));
         self.palette = Some(palette);
-        set_context_key(cx, "inQuickOpen", true);
+        self.context.set_bool("inQuickOpen", true);
         cx.notify();
     }
 
     /// Closing quick open returns focus to the active editor, like VS Code.
     pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
-        set_context_key(cx, "inQuickOpen", false);
+        self.context.set_bool("inQuickOpen", false);
         match self.active_view() {
             Some(view) => window.focus(&view.focus_handle(cx), cx),
             None => window.focus(&self.focus_handle, cx),

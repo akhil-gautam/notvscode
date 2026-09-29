@@ -1,14 +1,11 @@
 //! Open files: one editor group of tabs. Open (dialog, CLI, or path), save, close with the
 //! VS Code dirty prompt, the window title and the status bar items.
-use crate::{
-    globals::{ContextKeysGlobal, ThemeExt},
-    workbench::Workbench,
-};
+use crate::{globals::ThemeExt, workbench::Workbench};
 use gpui::{
     AppContext, Context, Entity, Focusable, PathPromptOptions, PromptLevel, Subscription, Window,
 };
 use nv_editor::{Editor, EditorOptions};
-use nv_editor_view::{CONTEXT_KEYS, EditorEvent, EditorStyle, EditorView};
+use nv_editor_view::{EditorEvent, EditorStyle, EditorView};
 use nv_fs::{FileMeta, FsError, Loaded};
 use nv_text::{Buffer, LineEnding};
 use std::path::PathBuf;
@@ -252,24 +249,9 @@ impl Workbench {
         }
     }
 
-    /// Context keys, window title and status bar after any editor change.
+    /// Window title and status bar after any editor change. (Context keys are read from the
+    /// focused editor on each keystroke, see [`Workbench::context`].)
     pub fn sync_editor_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self
-            .documents
-            .iter()
-            .find(|d| d.view.read(cx).is_focused())
-            .map(|d| d.view.clone());
-        let mut ctx = std::mem::take(&mut cx.global_mut::<ContextKeysGlobal>().0);
-        match &focused {
-            Some(view) => view.read(cx).write_context(&mut ctx),
-            None => {
-                for key in CONTEXT_KEYS {
-                    ctx.remove(key);
-                }
-            }
-        }
-        cx.global_mut::<ContextKeysGlobal>().0 = ctx;
-
         let title = window_title(
             self.active_document()
                 .map(|d| (d.file_name(), d.is_dirty(cx)))

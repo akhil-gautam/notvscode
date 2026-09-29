@@ -3,7 +3,7 @@
 mod support;
 
 use gpui::TestAppContext;
-use support::{context_true, setup};
+use support::setup;
 
 #[gpui::test]
 fn editor_keys_run_editor_commands(cx: &mut TestAppContext) {
@@ -41,7 +41,7 @@ fn palette_keeps_its_text_keys_and_returns_focus_to_the_editor(cx: &mut TestAppC
     let path = h.file("p.txt", "abc");
     h.open(cx, &path);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
-    assert!(!context_true(cx, "editorTextFocus"));
+    assert!(!h.context_true(cx, "editorTextFocus"));
     cx.simulate_input(h.any, "zzz");
     // cmd+a is editor.action.selectAll, but the palette input has focus: it selects the query.
     cx.simulate_keystrokes(h.any, "cmd-a");
@@ -55,7 +55,7 @@ fn palette_keeps_its_text_keys_and_returns_focus_to_the_editor(cx: &mut TestAppC
     assert_eq!(query, "q");
     assert_eq!(h.text(cx), "abc");
     cx.simulate_keystrokes(h.any, "escape");
-    assert!(context_true(cx, "editorTextFocus"));
+    assert!(h.context_true(cx, "editorTextFocus"));
     cx.simulate_input(h.any, "x");
     assert_eq!(h.text(cx), "xabc");
 }

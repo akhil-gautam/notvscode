@@ -3,8 +3,7 @@
 mod support;
 
 use gpui::TestAppContext;
-use nv_shell::ContextKeysGlobal;
-use support::{context_true, setup};
+use support::setup;
 
 #[gpui::test]
 fn opening_a_file_shows_it_with_title_and_context(cx: &mut TestAppContext) {
@@ -13,13 +12,8 @@ fn opening_a_file_shows_it_with_title_and_context(cx: &mut TestAppContext) {
     h.open(cx, &path);
     assert_eq!(h.text(cx), "fn main() {}\n");
     assert_eq!(h.title(cx), "main.rs — notvscode");
-    assert!(context_true(cx, "editorTextFocus"));
-    let lang = cx.update(|cx| {
-        cx.global::<ContextKeysGlobal>()
-            .0
-            .get("editorLangId")
-            .cloned()
-    });
+    assert!(h.context_true(cx, "editorTextFocus"));
+    let lang = h.context(cx).get("editorLangId").cloned();
     assert_eq!(lang, Some(nv_keymap::Value::Str("rust".into())));
 }
 
@@ -92,7 +86,7 @@ fn closing_clean_and_dirty_editors(cx: &mut TestAppContext) {
     assert_eq!(h.tabs(cx), 0);
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "xa");
     assert_eq!(h.title(cx), "notvscode");
-    assert!(!context_true(cx, "editorTextFocus"));
+    assert!(!h.context_true(cx, "editorTextFocus"));
 }
 
 #[gpui::test]
@@ -126,7 +120,7 @@ fn non_utf8_files_open_read_only(cx: &mut TestAppContext) {
     h.open(cx, &bin);
     cx.simulate_input(h.any, "x");
     assert_eq!(h.text(cx), "caf\u{fffd}\n", "typing is ignored");
-    assert!(context_true(cx, "editorReadonly"));
+    assert!(h.context_true(cx, "editorReadonly"));
     // Saving would write U+FFFD over the original byte: refused, with the reason shown.
     cx.simulate_keystrokes(h.any, "cmd-s");
     cx.run_until_parked();

@@ -149,16 +149,20 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     let Some(chord) = to_chord(&ev.keystroke) else {
         return;
     };
-    // Follow the user's focus: commands act on the workbench of the window that got the key.
-    if let Some(Some(root)) = window.root::<Workbench>() {
-        cx.set_global(ActiveWorkbench {
-            window: window.window_handle(),
-            workbench: root.downgrade(),
-        });
-    }
+    // Follow the user's focus: commands act on the workbench of the window that got the key,
+    // and `when` clauses see that window's context keys.
+    let ctx = match window.root::<Workbench>() {
+        Some(Some(root)) => {
+            cx.set_global(ActiveWorkbench {
+                window: window.window_handle(),
+                workbench: root.downgrade(),
+            });
+            root.read(cx).context(cx)
+        }
+        _ => cx.global::<ContextKeysGlobal>().0.clone(),
+    };
 
-    let (resolution, had_pending, since) = cx.update_global::<KeymapGlobal, _>(|km, cx| {
-        let ctx = &cx.global::<ContextKeysGlobal>().0;
+    let (resolution, had_pending, since) = cx.update_global::<KeymapGlobal, _>(|km, _| {
         if km
             .pending_since
             .is_some_and(|t| t.elapsed() > CHORD_TIMEOUT)
@@ -167,7 +171,7 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
             km.pending_since = None;
         }
         let had_pending = !km.pending.is_empty();
-        let r = km.keymap.resolve(&km.pending, &chord, ctx);
+        let r = km.keymap.resolve(&km.pending, &chord, &ctx);
         match &r {
             Resolution::Pending => {
                 km.pending.push(chord.clone());
@@ -185,11 +189,7 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     // key goes on to the focused widget (the palette's text field handles cmd+a/c/v/x).
     let resolution = match resolution {
         Resolution::Match { command, .. }
-            if is_editor_command(&command)
-                && !cx
-                    .global::<ContextKeysGlobal>()
-                    .0
-                    .is_true("editorTextFocus") =>
+            if is_editor_command(&command) && !ctx.is_true("editorTextFocus") =>
         {
             Resolution::NoMatch
         }

@@ -1,8 +1,10 @@
-use gpui::{AnyWindowHandle, TestAppContext};
-use nv_shell::{ContextKeysGlobal, Workbench};
+use gpui::{AnyWindowHandle, TestAppContext, WindowHandle};
+use nv_shell::Workbench;
 
-fn in_quick_open(cx: &mut TestAppContext) -> bool {
-    cx.update(|cx| cx.global::<ContextKeysGlobal>().0.is_true("inQuickOpen"))
+fn in_quick_open(cx: &mut TestAppContext, window: WindowHandle<Workbench>) -> bool {
+    window
+        .update(cx, |wb, _, cx| wb.context(cx).is_true("inQuickOpen"))
+        .unwrap()
 }
 
 #[gpui::test]
@@ -12,7 +14,7 @@ fn palette_opens_filters_and_runs_command(cx: &mut TestAppContext) {
     let any: AnyWindowHandle = window.into();
 
     cx.simulate_keystrokes(any, "cmd-shift-p");
-    assert!(in_quick_open(cx));
+    assert!(in_quick_open(cx, window));
     assert!(window.update(cx, |wb, _, _| wb.palette.is_some()).unwrap());
 
     cx.simulate_input(any, "toggle panel");
@@ -24,7 +26,7 @@ fn palette_opens_filters_and_runs_command(cx: &mut TestAppContext) {
     assert_eq!(count, 1);
 
     cx.simulate_keystrokes(any, "enter");
-    assert!(!in_quick_open(cx));
+    assert!(!in_quick_open(cx, window));
     assert!(window.update(cx, |wb, _, _| wb.palette.is_none()).unwrap());
     assert!(window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
 }
@@ -35,9 +37,9 @@ fn f1_also_opens_and_escape_closes(cx: &mut TestAppContext) {
     let window = cx.add_window(Workbench::new);
     let any: AnyWindowHandle = window.into();
     cx.simulate_keystrokes(any, "f1");
-    assert!(in_quick_open(cx));
+    assert!(in_quick_open(cx, window));
     cx.simulate_keystrokes(any, "escape");
-    assert!(!in_quick_open(cx));
+    assert!(!in_quick_open(cx, window));
 }
 
 #[gpui::test]
@@ -49,12 +51,12 @@ fn no_matches_enter_is_noop_and_escape_closes(cx: &mut TestAppContext) {
     cx.simulate_input(any, "zzzzqqqq");
     cx.simulate_keystrokes(any, "enter");
     assert!(
-        in_quick_open(cx),
+        in_quick_open(cx, window),
         "enter with no matches keeps the palette open"
     );
     cx.simulate_keystrokes(any, "down up");
     cx.simulate_keystrokes(any, "escape");
-    assert!(!in_quick_open(cx));
+    assert!(!in_quick_open(cx, window));
 }
 
 #[gpui::test]
@@ -64,7 +66,7 @@ fn unicode_query_does_not_panic(cx: &mut TestAppContext) {
     let any: AnyWindowHandle = window.into();
     cx.simulate_keystrokes(any, "cmd-shift-p");
     cx.simulate_input(any, "日本語🎉");
-    assert!(in_quick_open(cx));
+    assert!(in_quick_open(cx, window));
 }
 
 #[gpui::test]

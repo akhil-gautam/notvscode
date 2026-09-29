@@ -5,12 +5,14 @@ pub mod editor_commands;
 pub mod globals;
 pub mod keys;
 pub mod theme_ext;
+pub mod user;
 pub mod workbench;
 
 pub use globals::{
     AppHandler, Commands, ContextKeysGlobal, KeymapGlobal, ThemeExt, ThemeGlobal, dispatch_command,
     set_context_key,
 };
+pub use user::{load_user_keybindings, user_keybindings_path};
 pub use workbench::Workbench;
 
 use gpui::{App, Menu, MenuItem, actions};

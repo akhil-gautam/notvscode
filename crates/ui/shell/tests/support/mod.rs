@@ -2,7 +2,8 @@
 #![allow(dead_code)] // each test binary uses a different subset
 
 use gpui::{AnyWindowHandle, TestAppContext, WindowHandle};
-use nv_shell::{ContextKeysGlobal, Workbench};
+use nv_keymap::ContextKeys;
+use nv_shell::Workbench;
 use std::path::{Path, PathBuf};
 
 pub struct Harness {
@@ -65,13 +66,18 @@ impl Harness {
             .unwrap()
     }
 
+    /// The context keys a keystroke in this window would see.
+    pub fn context(&self, cx: &mut TestAppContext) -> ContextKeys {
+        self.window.update(cx, |wb, _, cx| wb.context(cx)).unwrap()
+    }
+
+    pub fn context_true(&self, cx: &mut TestAppContext, key: &str) -> bool {
+        self.context(cx).is_true(key)
+    }
+
     pub fn tabs(&self, cx: &mut TestAppContext) -> usize {
         self.window
             .update(cx, |wb, _, _| wb.documents.len())
             .unwrap()
     }
-}
-
-pub fn context_true(cx: &mut TestAppContext, key: &str) -> bool {
-    cx.update(|cx| cx.global::<ContextKeysGlobal>().0.is_true(key))
 }
