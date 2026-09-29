@@ -12,6 +12,14 @@ pub struct Transaction {
 pub enum UndoGroup {
     Auto,
     Break,
+    /// Join the newest group whatever the edit kind or elapsed time (IME composition updates
+    /// and their commit), unless a break was requested or that group inserted a line break.
+    Merge,
+    /// Caller-declared typing: groups like `Auto` but counts as an insert whatever its ops,
+    /// so typing over a selection (delete + insert) joins the typing that follows.
+    Typing,
+    /// Caller-declared deletion: groups with the deletions around it, like `Auto`.
+    Deleting,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,16 +96,27 @@ impl History {
     /// `original` is the text *before* `tx.changes` was applied.
     pub fn push(&mut self, tx: Transaction, original: &Rope, now: Instant, group: UndoGroup) {
         self.redo.clear();
-        let kind = kind_of(&tx.changes);
+        let kind = match group {
+            UndoGroup::Typing => EditKind::Insert,
+            UndoGroup::Deleting => EditKind::Delete,
+            _ => kind_of(&tx.changes),
+        };
         let inverse = tx.changes.invert(original);
         let closed = inserts_newline(&tx.changes);
-        let can_group = group == UndoGroup::Auto
-            && !self.force_break
-            && kind != EditKind::Mixed
-            && !closed
-            && self.undo.last().is_some_and(|g| {
-                !g.closed && g.kind == kind && now.duration_since(g.last_edit) <= self.interval
-            });
+        let can_group = match group {
+            UndoGroup::Break => false,
+            UndoGroup::Merge => !self.force_break && self.undo.last().is_some_and(|g| !g.closed),
+            UndoGroup::Auto | UndoGroup::Typing | UndoGroup::Deleting => {
+                !self.force_break
+                    && kind != EditKind::Mixed
+                    && !closed
+                    && self.undo.last().is_some_and(|g| {
+                        !g.closed
+                            && g.kind == kind
+                            && now.duration_since(g.last_edit) <= self.interval
+                    })
+            }
+        };
         self.force_break = false;
         if can_group {
             let g = self.undo.last_mut().unwrap();
@@ -105,6 +124,10 @@ impl History {
             g.inverse = inverse.compose(&g.inverse);
             g.selections_after = tx.selections_after;
             g.last_edit = now;
+            if g.kind != kind {
+                g.kind = EditKind::Mixed;
+            }
+            g.closed |= closed;
         } else {
             self.undo.push(Group {
                 changes: tx.changes,
@@ -115,6 +138,13 @@ impl History {
                 last_edit: now,
                 closed,
             });
+        }
+    }
+
+    /// Overwrite the newest group's `selections_after`. No-op on an empty history.
+    pub fn amend_selections_after(&mut self, selections: Selections) {
+        if let Some(g) = self.undo.last_mut() {
+            g.selections_after = selections;
         }
     }
 

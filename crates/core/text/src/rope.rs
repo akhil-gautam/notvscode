@@ -4,6 +4,19 @@ use std::{borrow::Cow, fmt, io::Write, ops::Range};
 
 const LT: LineType = LineType::LF_CR;
 
+/// A position as (row, byte column within the row). Rows use the rope's LF/CRLF/CR metric.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Point {
+    pub row: usize,
+    pub col: usize,
+}
+
+impl Point {
+    pub fn new(row: usize, col: usize) -> Self {
+        Self { row, col }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bias {
     Left,
@@ -184,11 +197,83 @@ impl Rope {
         .then(|| Cow::from(self.0.slice(range)))
     }
 
+    /// Raw bytes from `byte` to the end of the chunk that contains it; empty at or past the end.
+    /// Never clips, so a parser may resume at any byte, including between `\r` and `\n`.
+    pub fn bytes_from(&self, byte: usize) -> &[u8] {
+        if byte >= self.len_bytes() {
+            return &[];
+        }
+        let (chunk, start) = self.0.chunk(byte);
+        &chunk.as_bytes()[byte - start..]
+    }
+
+    /// Raw byte chunks covering `range` (clamped to the rope), without boundary clipping.
+    pub fn byte_chunks(&self, range: Range<usize>) -> ByteChunks<'_> {
+        let end = range.end.min(self.len_bytes());
+        ByteChunks {
+            rope: self,
+            pos: range.start.min(end),
+            end,
+        }
+    }
+
+    /// Row and byte column of `byte` (clamped to the rope).
+    pub fn offset_to_point(&self, byte: usize) -> Point {
+        let byte = byte.min(self.len_bytes());
+        let row = self.byte_to_line(byte);
+        Point {
+            row,
+            col: byte - self.line_to_byte(row),
+        }
+    }
+
+    /// Byte offset of `p`: the row is clamped to the last row, the column to the row's end
+    /// (excluding its terminator), and the result is clipped left to a boundary.
+    pub fn point_to_offset(&self, p: Point) -> usize {
+        let range = self.line_range(p.row);
+        self.clip((range.start + p.col).min(range.end), Bias::Left)
+    }
+
+    pub fn len_utf16(&self) -> usize {
+        self.0.len_utf16()
+    }
+
+    /// UTF-16 code-unit index of `byte` (clamped). Used at the IME / LSP boundary.
+    pub fn byte_to_utf16(&self, byte: usize) -> usize {
+        self.0.byte_to_utf16_idx(byte.min(self.len_bytes()))
+    }
+
+    /// Byte offset of a UTF-16 code-unit index (clamped). A unit inside a surrogate pair maps
+    /// to the start of its char.
+    pub fn utf16_to_byte(&self, utf16: usize) -> usize {
+        self.0.utf16_to_byte_idx(utf16.min(self.len_utf16()))
+    }
+
     pub fn write_to<W: Write>(&self, mut w: W) -> std::io::Result<()> {
         for chunk in self.0.chunks() {
             w.write_all(chunk.as_bytes())?;
         }
         Ok(())
+    }
+}
+
+/// Iterator returned by [`Rope::byte_chunks`].
+pub struct ByteChunks<'a> {
+    rope: &'a Rope,
+    pos: usize,
+    end: usize,
+}
+
+impl<'a> Iterator for ByteChunks<'a> {
+    type Item = &'a [u8];
+    fn next(&mut self) -> Option<&'a [u8]> {
+        if self.pos >= self.end {
+            return None;
+        }
+        let bytes = self.rope.bytes_from(self.pos);
+        let take = bytes.len().min(self.end - self.pos);
+        self.pos += take;
+        Some(&bytes[..take])
     }
 }
 

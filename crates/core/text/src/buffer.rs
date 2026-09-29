@@ -1,6 +1,6 @@
 use crate::{
-    Bias, ChangeSet, History, MarkerSet, Rope, SelRange, Selections, TextError, Transaction,
-    UndoGroup,
+    Bias, ChangeSet, History, Marker, MarkerId, MarkerSet, Rope, SelRange, Selections, TextError,
+    Transaction, UndoGroup,
 };
 use std::{
     ops::Range,
@@ -75,6 +75,16 @@ pub struct TextEdit {
     pub new_text: String,
 }
 
+/// One applied change, for consumers that follow the buffer (syntax trees now, LSP later).
+#[derive(Clone, Debug)]
+pub struct Change {
+    /// Buffer version after the change.
+    pub version: u64,
+    pub changes: ChangeSet,
+    /// The text after the change (an O(1) clone).
+    pub text_after: Rope,
+}
+
 #[derive(Debug)]
 pub struct Buffer {
     rope: Rope,
@@ -82,6 +92,7 @@ pub struct Buffer {
     line_ending: LineEnding,
     history: History,
     markers: MarkerSet,
+    pending_changes: Vec<Change>,
 }
 
 impl Buffer {
@@ -97,6 +108,7 @@ impl Buffer {
             line_ending,
             history: History::new(UNDO_GROUP_INTERVAL),
             markers: MarkerSet::default(),
+            pending_changes: Vec::new(),
         }
     }
 
@@ -115,6 +127,8 @@ impl Buffer {
     pub fn markers(&self) -> &MarkerSet {
         &self.markers
     }
+    /// Raw access for remapping and removal. Prefer [`Buffer::insert_marker`], which checks
+    /// endpoints; markers inserted here are clipped at the next edit but never validated.
     pub fn markers_mut(&mut self) -> &mut MarkerSet {
         &mut self.markers
     }
@@ -149,6 +163,7 @@ impl Buffer {
             }
             prev_end = r.end;
         }
+        self.validate_selections(selections_before)?;
         let cs = ChangeSet::from_edits(self.rope.len_bytes(), edits);
         if cs.is_identity() {
             return Ok((self.version, selections_before.clone()));
@@ -161,6 +176,7 @@ impl Buffer {
         self.markers.remap(&cs);
         self.markers.clip(&self.rope);
         self.version += 1;
+        self.log_change(cs.clone());
         let selections_after = clip_selections(&self.rope, &selections_before.map(&cs));
         self.history.push(
             Transaction {
@@ -231,6 +247,50 @@ impl Buffer {
         self.markers.remap(&tx.changes);
         self.markers.clip(&self.rope);
         self.version += 1;
+        self.log_change(tx.changes.clone());
         Ok(())
+    }
+
+    /// Every anchor and head must be a boundary of the current text (never inside a UTF-8
+    /// char or a `\r\n` pair, never past the end).
+    fn validate_selections(&self, selections: &Selections) -> Result<(), TextError> {
+        for r in selections.ranges() {
+            for offset in [r.anchor, r.head] {
+                if !self.rope.is_boundary(offset) {
+                    return Err(TextError::InvalidOffset(offset));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a marker after checking its endpoints: `start <= end`, both boundaries of the
+    /// current text. Markers added through [`Buffer::markers_mut`] are not checked.
+    pub fn insert_marker(&mut self, marker: Marker) -> Result<MarkerId, TextError> {
+        let r = &marker.range;
+        if r.start > r.end || !self.rope.is_boundary(r.start) || !self.rope.is_boundary(r.end) {
+            return Err(TextError::InvalidRange(r.clone()));
+        }
+        Ok(self.markers.insert(marker))
+    }
+
+    fn log_change(&mut self, changes: ChangeSet) {
+        self.pending_changes.push(Change {
+            version: self.version,
+            changes,
+            text_after: self.rope.clone(),
+        });
+    }
+
+    /// Changes applied since the last call, oldest first. The editor drains this after every
+    /// command; a buffer nobody drains keeps growing.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.pending_changes)
+    }
+
+    /// Replace the selections the newest undo step restores on redo, for commands whose final
+    /// selections are not the mapped ones (move lines, copy lines). No-op on an empty history.
+    pub fn amend_selections_after(&mut self, selections: Selections) {
+        self.history.amend_selections_after(selections);
     }
 }

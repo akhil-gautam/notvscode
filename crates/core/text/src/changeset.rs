@@ -124,6 +124,9 @@ impl ChangeSet {
     /// `\r\n` pair, and its inverse must be able to undo that. The "never split CRLF" rule
     /// applies to user-supplied edit ranges and is enforced by `Buffer::edit_at`.
     ///
+    /// Callers outside `Buffer` (syntax, display, tests) must validate offsets themselves:
+    /// `apply` only rejects offsets that are not char boundaries.
+    ///
     /// Not atomic: an `Err` returned mid-apply (only possible via a non-char-boundary offset)
     /// leaves the rope partially edited, so callers apply to a clone. A length mismatch is
     /// detected up front and leaves the rope untouched.
