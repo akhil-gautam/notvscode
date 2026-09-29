@@ -4,8 +4,7 @@ all-features = false
 [licenses]
 allow = [
   "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
-  "ISC", "MPL-2.0", "Unicode-3.0", "Unicode-DFS-2016", "Zlib", "CC0-1.0", "CC-BY-4.0", "OFL-1.1",
-  "BSL-1.0", "OpenSSL", "bzip2-1.0.6",
+  "ISC", "MPL-2.0", "Unicode-3.0", "Zlib", "CC0-1.0", "CC-BY-4.0", "OFL-1.1", "bzip2-1.0.6",
 ]
 confidence-threshold = 0.8
 
@@ -13,7 +12,17 @@ confidence-threshold = 0.8
 multiple-versions = "allow"
 
 [advisories]
-ignore = []
+# All three are "unmaintained" notices (no vulnerability) for crates only reachable through the
+# pinned gpui closure (Zed v1.21.0); no safe upgrade exists and we cannot change them without
+# forking gpui. Revisit on every gpui bump (docs/adr/0001-gpui-dependency.md).
+ignore = [
+  # paste 1.0.15: via metal / core-video and exr's pulp (gpui, gpui_macos, image).
+  { id = "RUSTSEC-2024-0436", reason = "unmaintained; transitive via gpui (metal, image)" },
+  # rustybuzz 0.20.1: via usvg (gpui SVG rendering).
+  { id = "RUSTSEC-2026-0206", reason = "unmaintained; transitive via gpui (usvg)" },
+  # ttf-parser 0.25.1: via fontdb / usvg / cosmic-text (gpui, gpui_wgpu).
+  { id = "RUSTSEC-2026-0192", reason = "unmaintained; transitive via gpui (usvg, cosmic-text)" },
+]
 
 [sources]
 unknown-git = "deny"

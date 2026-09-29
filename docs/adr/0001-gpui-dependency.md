@@ -4,7 +4,7 @@ Status: accepted (2026-09-29)
 
 ## Decision
 Depend on `gpui` and `gpui_platform` via `git = "https://github.com/zed-industries/zed", tag = "v1.21.0"`.
-Cargo resolves Zed's workspace-inherited dependencies for the 14-crate gpui closure automatically.
+Cargo resolves Zed's workspace-inherited dependencies for the gpui closure (23 Zed-sourced packages in `Cargo.lock`) automatically.
 
 ## Measured
 Clean `cargo build -p notvscode` on Apple M4, 10 cores, 16 GB: 1 min 1 s (`cargo clean` first, git sources already fetched; measured in Task 1 Step 3).
