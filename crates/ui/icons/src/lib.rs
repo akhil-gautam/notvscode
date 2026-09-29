@@ -1,0 +1,88 @@
+//! VS Code's Codicons, bundled as a font. [`Icon`] names the glyphs the workbench uses; the
+//! codepoints are the ones VS Code 1.139.1 registers (`codiconsLibrary`).
+use gpui::{App, Div, Hsla, ParentElement, Pixels, SharedString, Styled, div};
+use std::borrow::Cow;
+
+/// The font family name inside `codicon.ttf`.
+pub const FONT_FAMILY: &str = "codicon";
+
+/// The bundled font (CC-BY-4.0, see `assets/fonts/NOTICE.md`).
+pub const FONT: &[u8] = include_bytes!("../../../../assets/fonts/codicon.ttf");
+
+macro_rules! icons {
+    ($($variant:ident = $name:literal, $cp:literal;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Icon { $($variant),* }
+
+        impl Icon {
+            pub const ALL: &'static [Icon] = &[$(Icon::$variant),*];
+
+            /// The codicon id (`codicon-files` → `"files"`).
+            pub fn name(self) -> &'static str {
+                match self { $(Icon::$variant => $name),* }
+            }
+
+            pub fn codepoint(self) -> u32 {
+                match self { $(Icon::$variant => $cp),* }
+            }
+        }
+    };
+}
+
+icons! {
+    Files = "files", 0xEAF0;
+    Search = "search", 0xEA6D;
+    SourceControl = "source-control", 0xEA68;
+    RunAndDebug = "debug-alt", 0xEB91;
+    Extensions = "extensions", 0xEAE6;
+    Agent = "agent", 0xEC67;
+    Account = "account", 0xEB99;
+    SettingsGear = "settings-gear", 0xEB51;
+    Close = "close", 0xEA76;
+    CircleFilled = "circle-filled", 0xEA71;
+    ArrowLeft = "arrow-left", 0xEA9B;
+    ArrowRight = "arrow-right", 0xEA9C;
+    Layout = "layout", 0xEBEB;
+    LayoutSidebarLeft = "layout-sidebar-left", 0xEBF3;
+    LayoutSidebarLeftOff = "layout-sidebar-left-off", 0xEC02;
+    LayoutPanel = "layout-panel", 0xEBF2;
+    LayoutPanelOff = "layout-panel-off", 0xEC01;
+    LayoutSidebarRight = "layout-sidebar-right", 0xEBF4;
+    LayoutSidebarRightOff = "layout-sidebar-right-off", 0xEC00;
+    ScreenFull = "screen-full", 0xEB4C;
+    SplitHorizontal = "split-horizontal", 0xEB56;
+    Ellipsis = "ellipsis", 0xEA7C;
+    ChevronRight = "chevron-right", 0xEAB6;
+    ChevronDown = "chevron-down", 0xEAB4;
+    Remote = "remote", 0xEB3A;
+    Error = "error", 0xEA87;
+    Warning = "warning", 0xEA6C;
+    Bell = "bell", 0xEAA2;
+}
+
+impl Icon {
+    pub fn glyph(self) -> char {
+        char::from_u32(self.codepoint()).unwrap_or('\u{FFFD}')
+    }
+}
+
+/// Makes [`FONT_FAMILY`] available to text rendering. Call once at startup.
+pub fn register(cx: &mut App) -> anyhow::Result<()> {
+    cx.text_system().add_fonts(vec![Cow::Borrowed(FONT)])
+}
+
+/// A square element showing `icon` at `size` (VS Code draws codicons at 16 px in lists and
+/// tabs, 24 px in the activity bar).
+pub fn icon(icon: Icon, size: Pixels, color: impl Into<Hsla>) -> Div {
+    div()
+        .flex_none()
+        .size(size)
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(FONT_FAMILY)
+        .text_size(size)
+        .line_height(size)
+        .text_color(color.into())
+        .child(SharedString::from(icon.glyph().to_string()))
+}

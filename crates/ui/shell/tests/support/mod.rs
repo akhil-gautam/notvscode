@@ -81,3 +81,27 @@ impl Harness {
             .unwrap()
     }
 }
+
+impl Harness {
+    /// Where the element tagged `debug_selector(selector)` was drawn in the last frame.
+    pub fn bounds(
+        &self,
+        cx: &mut TestAppContext,
+        selector: &'static str,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let mut vcx = gpui::VisualTestContext::from_window(self.any, cx);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        vcx.debug_bounds(selector)
+    }
+
+    /// A left click in the middle of the element tagged `selector`.
+    pub fn click(&self, cx: &mut TestAppContext, selector: &'static str) {
+        let bounds = self
+            .bounds(cx, selector)
+            .unwrap_or_else(|| panic!("{selector} was not drawn"));
+        let mut vcx = gpui::VisualTestContext::from_window(self.any, cx);
+        vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+    }
+}

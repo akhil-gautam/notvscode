@@ -205,10 +205,20 @@ impl Workbench {
         .detach();
     }
 
-    /// `workbench.action.closeActiveEditor`. A dirty file asks first, like VS Code.
+    /// `workbench.action.closeActiveEditor`.
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.active else { return };
-        let doc = &self.documents[ix];
+        if let Some(ix) = self.active {
+            self.close(ix, window, cx);
+        }
+    }
+
+    /// Close tab `ix` (the active one, or one whose close button was clicked). A dirty file
+    /// asks first, like VS Code: Save closes after a successful save, Don't Save closes,
+    /// Cancel keeps the tab.
+    pub fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.documents.get(ix) else {
+            return;
+        };
         if !doc.is_dirty(cx) {
             self.remove_document(ix, window, cx);
             return;
@@ -248,6 +258,16 @@ impl Workbench {
 
     fn remove_document(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.documents.remove(ix);
+        match self.active {
+            // Closing a tab other than the active one keeps the active tab.
+            Some(active) if active != ix => {
+                let active = if active > ix { active - 1 } else { active };
+                self.active = Some(active);
+                self.sync_editor_state(window, cx);
+                return;
+            }
+            _ => {}
+        }
         if self.documents.is_empty() {
             self.active = None;
             window.focus(&self.focus_handle, cx);

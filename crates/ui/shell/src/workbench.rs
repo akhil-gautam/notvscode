@@ -7,6 +7,7 @@ use gpui::{
     AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Global, KeyDownEvent,
     MouseButton, Render, WeakEntity, Window, div, prelude::*, px,
 };
+use nv_icons::{Icon, icon};
 use nv_keymap::ContextKeys;
 use nv_palette::{CommandPalette, PaletteItem, PaletteStyle};
 use nv_syntax::LanguageRegistry;
@@ -187,7 +188,50 @@ impl Workbench {
 }
 
 impl Workbench {
-    /// One tab per document: VS Code tab colours, a ● on dirty tabs, click to activate.
+    /// The tab's close button, VS Code style: an × on the active tab and on hover, a ● on a
+    /// dirty tab that is not hovered. Clicking it closes that tab (asking first when dirty).
+    fn render_tab_close(
+        &self,
+        ix: usize,
+        active: bool,
+        dirty: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let fg = color(
+            t,
+            if active {
+                "tab.activeForeground"
+            } else {
+                "tab.inactiveForeground"
+            },
+        );
+        let glyph = if dirty {
+            Icon::CircleFilled
+        } else {
+            Icon::Close
+        };
+        let shown = active || dirty;
+        let hover_bg = color(t, "toolbar.hoverBackground");
+        div()
+            .id(("tab-close", ix))
+            .debug_selector(move || format!("tab-close-{ix}"))
+            .rounded(px(4.))
+            .hover(move |s| s.bg(hover_bg))
+            .child(icon(
+                glyph,
+                px(16.),
+                if shown { fg } else { fg.opacity(0.) },
+            ))
+            .group_hover(tab_group(ix), move |s| s.text_color(fg))
+            .on_click(cx.listener(move |wb, _, window, cx| {
+                cx.stop_propagation();
+                wb.close(ix, window, cx);
+            }))
+    }
+
+    /// One tab per document: VS Code tab colours, a close button (● when dirty), click to
+    /// activate.
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
         let tabs: Vec<_> = self
@@ -224,8 +268,9 @@ impl Workbench {
                                 .bg(color(t, "tab.activeBorderTop")),
                         )
                     })
+                    .group(tab_group(ix))
                     .child(doc.file_name())
-                    .child(if doc.is_dirty(cx) { "●" } else { " " })
+                    .child(self.render_tab_close(ix, active, doc.is_dirty(cx), cx))
                     .on_click(cx.listener(move |wb, _, window, cx| wb.activate(ix, window, cx)))
             })
             .collect();
@@ -239,6 +284,38 @@ impl Workbench {
             .text_size(px(13.))
             .children(tabs)
     }
+}
+
+fn tab_group(ix: usize) -> gpui::SharedString {
+    format!("tab-{ix}").into()
+}
+
+/// The activity bar's view containers, top to bottom, as in VS Code (Agents stands in for
+/// Extensions), then the pinned Accounts and Manage items at the bottom.
+pub const ACTIVITY_ITEMS: [(Icon, &str); 5] = [
+    (Icon::Files, "Explorer"),
+    (Icon::Search, "Search"),
+    (Icon::SourceControl, "Source Control"),
+    (Icon::RunAndDebug, "Run and Debug"),
+    (Icon::Agent, "Agents"),
+];
+pub const ACTIVITY_BOTTOM_ITEMS: [(Icon, &str); 2] =
+    [(Icon::Account, "Accounts"), (Icon::SettingsGear, "Manage")];
+
+fn activity_item(i: Icon, active: bool, t: &nv_theme::Theme) -> impl IntoElement + use<> {
+    let fg = if active {
+        color(t, "activityBar.foreground")
+    } else {
+        color(t, "activityBar.inactiveForeground")
+    };
+    div()
+        .debug_selector(move || format!("activity-{}", i.name()))
+        .h(px(48.))
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(i, px(24.), fg))
 }
 
 impl Focusable for Workbench {
@@ -271,12 +348,28 @@ impl Render for Workbench {
             .child(self.title.clone())
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
 
-        let activity_bar = div()
-            .w(px(48.))
-            .h_full()
-            .bg(color(t, "activityBar.background"))
-            .border_r_1()
-            .border_color(color(t, "activityBar.border"));
+        let activity_bar =
+            div()
+                .w(px(48.))
+                .h_full()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .bg(color(t, "activityBar.background"))
+                .border_r_1()
+                .border_color(color(t, "activityBar.border"))
+                .child(div().flex().flex_col().children(
+                    ACTIVITY_ITEMS.iter().map(|(i, _)| {
+                        activity_item(*i, *i == Icon::Files && self.sidebar_visible, t)
+                    }),
+                ))
+                .child(
+                    div().flex().flex_col().children(
+                        ACTIVITY_BOTTOM_ITEMS
+                            .iter()
+                            .map(|(i, _)| activity_item(*i, false, t)),
+                    ),
+                );
 
         let sidebar = div()
             .w(px(300.))

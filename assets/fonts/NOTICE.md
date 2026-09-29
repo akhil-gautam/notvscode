@@ -1,0 +1,1 @@
+`codicon.ttf` is the Codicons icon font (version 1.15, `@vscode/codicons` 0.0.46) as shipped in VS Code 1.139.1 (`Contents/Resources/app/out/media/codicon.ttf`). © Microsoft Corporation, licensed under CC-BY-4.0 (https://github.com/microsoft/vscode-codicons, https://creativecommons.org/licenses/by/4.0/). Unmodified.

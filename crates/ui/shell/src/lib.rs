@@ -25,6 +25,9 @@ use std::sync::Arc;
 
 pub fn init(cx: &mut App) {
     cx.set_global(ThemeGlobal(Arc::new(Theme::dark_2026())));
+    if let Err(err) = nv_icons::register(cx) {
+        tracing::warn!(%err, "codicon font not registered");
+    }
 
     let mut ctx = ContextKeys::new();
     ctx.set_bool("isMac", true);

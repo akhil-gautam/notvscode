@@ -3366,6 +3366,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_icons"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+]
+
+[[package]]
 name = "nv_jsonc"
 version = "0.1.0"
 
@@ -3400,6 +3408,7 @@ dependencies = [
  "nv_editor",
  "nv_editor_view",
  "nv_fs",
+ "nv_icons",
  "nv_keymap",
  "nv_palette",
  "nv_syntax",
