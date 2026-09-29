@@ -389,6 +389,73 @@ impl WhenExpr {
     }
 }
 
+impl WhenExpr {
+    /// A normal form for comparing clauses: operands of `&&` and `||` sorted, literals and
+    /// regexes printed back. Two clauses with the same canonical form are equivalent, which
+    /// is what a `-command` removal's `when` must be to remove a binding (VS Code
+    /// `isTargetedForRemoval`).
+    pub fn canonical(&self) -> String {
+        fn lit(l: &Literal) -> String {
+            match l {
+                Literal::Str(s) => format!("'{s}'"),
+                Literal::Bool(b) => b.to_string(),
+                Literal::Num(n) => n.to_string(),
+            }
+        }
+        fn join(v: &[WhenExpr], op: &str) -> String {
+            let mut parts: Vec<String> = v.iter().map(WhenExpr::canonical).collect();
+            parts.sort();
+            format!("({})", parts.join(op))
+        }
+        match self {
+            WhenExpr::Key(k) => k.clone(),
+            WhenExpr::Not(e) => format!("!{}", e.canonical()),
+            WhenExpr::And(v) => join(v, " && "),
+            WhenExpr::Or(v) => join(v, " || "),
+            WhenExpr::Eq(k, l) => format!("{k} == {}", lit(l)),
+            WhenExpr::Neq(k, l) => format!("{k} != {}", lit(l)),
+            WhenExpr::Gt(k, n) => format!("{k} > {n}"),
+            WhenExpr::Gte(k, n) => format!("{k} >= {n}"),
+            WhenExpr::Lt(k, n) => format!("{k} < {n}"),
+            WhenExpr::Lte(k, n) => format!("{k} <= {n}"),
+            WhenExpr::Regex(k, re) => format!("{k} =~ /{}/", re.as_str()),
+            WhenExpr::In(k, list) => format!("{k} in {list}"),
+            WhenExpr::NotIn(k, list) => format!("{k} not in {list}"),
+        }
+    }
+
+    /// Every context key the clause reads (for `in`, both the key and the list key), in
+    /// order of first appearance, without duplicates.
+    pub fn keys(&self) -> Vec<&str> {
+        fn walk<'a>(e: &'a WhenExpr, out: &mut Vec<&'a str>) {
+            let mut push = |k: &'a str| {
+                if !out.contains(&k) {
+                    out.push(k);
+                }
+            };
+            match e {
+                WhenExpr::Not(e) => walk(e, out),
+                WhenExpr::And(v) | WhenExpr::Or(v) => v.iter().for_each(|e| walk(e, out)),
+                WhenExpr::Key(k)
+                | WhenExpr::Eq(k, _)
+                | WhenExpr::Neq(k, _)
+                | WhenExpr::Gt(k, _)
+                | WhenExpr::Gte(k, _)
+                | WhenExpr::Lt(k, _)
+                | WhenExpr::Lte(k, _)
+                | WhenExpr::Regex(k, _) => push(k),
+                WhenExpr::In(k, list) | WhenExpr::NotIn(k, list) => {
+                    push(k);
+                    push(list);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out);
+        out
+    }
+}
+
 fn num(v: Option<&Value>) -> Option<f64> {
     match v {
         Some(Value::Num(n)) => Some(*n),

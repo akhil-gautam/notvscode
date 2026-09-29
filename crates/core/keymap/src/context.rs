@@ -38,7 +38,9 @@ impl Value {
     }
 }
 
-/// Flat store of VS Code-style context keys (`editorTextFocus`, `inQuickOpen`, …).
+/// Flat store of VS Code-style context keys (`editorTextFocus`, `inQuickOpen`, …). One
+/// store per layer of VS Code's context hierarchy (application → window → focused view);
+/// [`ContextKeys::layered`] flattens a stack of them for evaluation.
 #[derive(Clone, Debug, Default)]
 pub struct ContextKeys {
     map: HashMap<String, Value>,
@@ -67,5 +69,27 @@ impl ContextKeys {
 
     pub fn is_true(&self, key: &str) -> bool {
         self.map.get(key).is_some_and(Value::truthy)
+    }
+
+    /// Keys set in this layer, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.map.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
+    /// Copies every key of `top` over this layer: `top` wins where both set a key.
+    pub fn extend_from(&mut self, top: &ContextKeys) {
+        for (k, v) in &top.map {
+            self.map.insert(k.clone(), v.clone());
+        }
+    }
+
+    /// Flattens `layers`, lowest first (e.g. `[app, window, focused_view]`): a key set in a
+    /// later layer shadows the same key in earlier ones, like VS Code's context inheritance.
+    pub fn layered(layers: &[&ContextKeys]) -> ContextKeys {
+        let mut out = ContextKeys::new();
+        for layer in layers {
+            out.extend_from(layer);
+        }
+        out
     }
 }

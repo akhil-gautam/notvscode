@@ -75,25 +75,31 @@ impl Keymap {
                     continue;
                 }
             };
-            let (Some(key), Some(command)) = (raw.key, raw.command) else {
+            let Some(command) = raw.command else {
                 report.dropped_invalid += 1;
                 continue;
             };
-            let keys = match parse_key_sequence(&key) {
-                Ok(k) => k,
-                Err(err) => {
-                    tracing::debug!(%key, %err, "dropping binding with unparsable key");
+            let keys = match raw.key.as_deref().map(parse_key_sequence) {
+                Some(Ok(k)) => Some(k),
+                Some(Err(err)) => {
+                    tracing::debug!(key = ?raw.key, %err, "dropping binding with unparsable key");
                     report.dropped_invalid += 1;
                     continue;
                 }
+                None => None,
             };
             if let Some(target) = command.strip_prefix('-') {
-                let before = self.bindings.len();
-                self.bindings
-                    .retain(|b| !(b.command == target && b.keys == keys));
-                report.removed += before - self.bindings.len();
+                match self.remove(target, keys.as_deref(), raw.when.as_deref()) {
+                    Some(n) => report.removed += n,
+                    None => report.dropped_invalid += 1,
+                }
                 continue;
             }
+            let Some(keys) = keys else {
+                report.dropped_invalid += 1;
+                continue;
+            };
+            let key = raw.key.unwrap_or_default();
             let when = match raw.when.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
                 None => None,
                 Some(w) => match WhenExpr::parse(w) {
@@ -126,6 +132,32 @@ impl Keymap {
         }
         tracing::info!(?report, "keymap layer loaded");
         report
+    }
+
+    /// VS Code `-command` removal: drops earlier bindings of `command` whose keys equal
+    /// `keys` (any keys when `None`) and whose `when` is equivalent to `when` (any `when`
+    /// when `None` or blank; a binding without `when` never matches a removal that has one).
+    /// Returns how many were removed, or `None` when `when` does not parse.
+    fn remove(
+        &mut self,
+        command: &str,
+        keys: Option<&[KeyChord]>,
+        when: Option<&str>,
+    ) -> Option<usize> {
+        let when = match when.map(str::trim).filter(|w| !w.is_empty()) {
+            None => None,
+            Some(w) => Some(WhenExpr::parse(w).ok()?.canonical()),
+        };
+        let before = self.bindings.len();
+        self.bindings.retain(|b| {
+            let targeted = b.command == command
+                && keys.is_none_or(|k| b.keys == k)
+                && when
+                    .as_ref()
+                    .is_none_or(|w| b.when.as_ref().is_some_and(|bw| bw.canonical() == *w));
+            !targeted
+        });
+        Some(before - self.bindings.len())
     }
 
     /// Highest-precedence binding whose key sequence starts with `pending + chord`
