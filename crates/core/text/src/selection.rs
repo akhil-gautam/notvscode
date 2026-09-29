@@ -139,12 +139,20 @@ impl Selections {
                 if strict_overlap || (touching && either_empty) {
                     let start = last.start().min(r.start());
                     let end = last.end().max(r.end());
-                    let reversed = last.is_reversed();
+                    // A cursor absorbed into a selection must not flip its direction, so
+                    // direction, affinity and goal column come from the non-empty range.
+                    let absorbed_cursor = last.is_empty() != r.is_empty();
+                    let base = if last.is_empty() && !r.is_empty() {
+                        r
+                    } else {
+                        *last
+                    };
+                    let reversed = base.is_reversed();
                     *last = SelRange {
                         anchor: if reversed { end } else { start },
                         head: if reversed { start } else { end },
-                        goal_x: None,
-                        affinity: last.affinity,
+                        goal_x: if absorbed_cursor { base.goal_x } else { None },
+                        affinity: base.affinity,
                     };
                     ids.push(ix);
                     continue;

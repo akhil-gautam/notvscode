@@ -107,3 +107,45 @@ fn retain_primary_only() {
     assert_eq!(p.len(), 1);
     assert_eq!(p.primary().range(), 4..6);
 }
+
+#[test]
+fn cursor_at_start_of_reversed_selection_keeps_direction() {
+    let s = Selections::from_ranges(vec![SelRange::cursor(2), r(8, 2)], 0);
+    assert_eq!(s.len(), 1);
+    let x = s.ranges()[0];
+    assert_eq!((x.anchor, x.head), (8, 2));
+    assert!(x.is_reversed());
+}
+
+#[test]
+fn cursor_at_end_of_reversed_selection_keeps_direction() {
+    let s = Selections::from_ranges(vec![r(8, 2), SelRange::cursor(8)], 0);
+    assert_eq!(s.len(), 1);
+    let x = s.ranges()[0];
+    assert_eq!((x.anchor, x.head), (8, 2));
+    assert!(x.is_reversed());
+}
+
+#[test]
+fn cursor_at_start_of_forward_selection_stays_forward() {
+    let s = Selections::from_ranges(vec![SelRange::cursor(2), r(2, 8)], 0);
+    assert_eq!(s.len(), 1);
+    let x = s.ranges()[0];
+    assert_eq!((x.anchor, x.head), (2, 8));
+    assert!(!x.is_reversed());
+}
+
+#[test]
+fn absorbed_cursor_keeps_nonempty_range_affinity() {
+    let mut sel = r(8, 2);
+    sel.affinity = Affinity::Before;
+    let s = Selections::from_ranges(vec![SelRange::cursor(2), sel], 0);
+    assert_eq!(s.ranges()[0].affinity, Affinity::Before);
+}
+
+#[test]
+fn out_of_range_primary_is_clamped() {
+    let s = Selections::from_ranges(vec![SelRange::cursor(0)], 99);
+    assert_eq!(s.primary_index(), 0);
+    assert_eq!(s.primary().start(), 0);
+}
