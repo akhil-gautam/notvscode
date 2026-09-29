@@ -138,7 +138,7 @@ fn stale_chord_resets_and_normal_binding_fires(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let km = cx.global_mut::<nv_shell::KeymapGlobal>();
         km.pending = nv_keymap::parse_key_sequence("cmd+k").unwrap();
-        km.pending_since = Some(Instant::now() - Duration::from_millis(600));
+        km.pending_since = Some(Instant::now() - Duration::from_millis(5100));
     });
     cx.simulate_keystrokes(any, "cmd-b");
     assert!(pending(cx).is_empty());
@@ -179,4 +179,72 @@ fn commands_follow_the_window_that_received_the_key(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(first.into(), "cmd-b");
     assert!(!sidebar(cx, first), "first window toggled by its own key");
     assert!(!sidebar(cx, second), "second window unchanged");
+}
+
+#[test]
+fn chord_timeout_is_five_seconds() {
+    assert_eq!(nv_shell::keys::CHORD_TIMEOUT, Duration::from_millis(5000));
+}
+
+#[gpui::test]
+fn pending_chord_expires_after_five_seconds(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    add_chord_layer(cx);
+    let window = cx.add_window(Workbench::new);
+    let any: AnyWindowHandle = window.into();
+
+    cx.simulate_keystrokes(any, "cmd-k");
+    assert_eq!(pending(cx), vec!["cmd+k"]);
+    cx.executor().advance_clock(Duration::from_millis(4900));
+    cx.run_until_parked();
+    assert_eq!(pending(cx), vec!["cmd+k"], "still pending before 5 s");
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(
+        pending(cx).is_empty(),
+        "cleared after 5 s without a keystroke"
+    );
+}
+
+#[gpui::test]
+fn earlier_chord_timer_does_not_clear_a_newer_chord(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    add_chord_layer(cx);
+    let window = cx.add_window(Workbench::new);
+    let any: AnyWindowHandle = window.into();
+
+    cx.simulate_keystrokes(any, "cmd-k");
+    cx.executor().advance_clock(Duration::from_millis(3000));
+    cx.simulate_keystrokes(any, "x"); // swallowed; ends the first chord
+    assert!(pending(cx).is_empty());
+    cx.simulate_keystrokes(any, "cmd-k");
+    cx.executor().advance_clock(Duration::from_millis(2100)); // first timer fires
+    cx.run_until_parked();
+    assert_eq!(
+        pending(cx),
+        vec!["cmd+k"],
+        "newer chord survives the old timer"
+    );
+    cx.executor().advance_clock(Duration::from_millis(3000));
+    cx.run_until_parked();
+    assert!(pending(cx).is_empty());
+}
+
+#[gpui::test]
+fn window_deactivation_clears_pending_chord(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    add_chord_layer(cx);
+    let window = cx.add_window(Workbench::new);
+    let any: AnyWindowHandle = window.into();
+    // The test platform does not activate new windows.
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(window.update(cx, |_, w, _| w.is_window_active()).unwrap());
+
+    cx.simulate_keystrokes(any, "cmd-k");
+    assert_eq!(pending(cx), vec!["cmd+k"]);
+    gpui::VisualTestContext::from_window(any, cx).deactivate_window();
+    assert!(pending(cx).is_empty(), "focus loss leaves chord mode");
 }

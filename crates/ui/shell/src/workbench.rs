@@ -30,6 +30,13 @@ impl Workbench {
             window: window.window_handle(),
             workbench: cx.entity().downgrade(),
         });
+        // VS Code leaves chord mode when the window loses focus.
+        cx.observe_window_activation(window, |_, window, cx| {
+            if !window.is_window_active() && crate::keys::clear_pending_chord(cx) {
+                window.refresh();
+            }
+        })
+        .detach();
         Self {
             focus_handle: cx.focus_handle(),
             sidebar_visible: true,
@@ -154,13 +161,8 @@ impl Focusable for Workbench {
 impl Render for Workbench {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
-        let pending = cx
-            .global::<KeymapGlobal>()
-            .pending
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(" ");
+        let status = crate::keys::pending_chord_status(&cx.global::<KeymapGlobal>().pending)
+            .unwrap_or_else(|| "Ready".to_string());
 
         let title_bar = div()
             .id("title-bar")
@@ -226,11 +228,7 @@ impl Render for Workbench {
             .flex()
             .items_center()
             .px_2()
-            .child(if pending.is_empty() {
-                "Ready".to_string()
-            } else {
-                format!("({pending}) was pressed. Waiting for second key of chord...")
-            });
+            .child(status);
 
         div()
             .id("workbench")

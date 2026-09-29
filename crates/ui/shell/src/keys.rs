@@ -6,7 +6,81 @@ use gpui::{App, BorrowAppContext, Keystroke, KeystrokeEvent, Window};
 use nv_keymap::{KeyChord, Resolution};
 use std::time::{Duration, Instant};
 
-pub const CHORD_TIMEOUT: Duration = Duration::from_millis(500);
+/// VS Code (`AbstractKeybindingService`) leaves chord mode after 5 s without a second key.
+pub const CHORD_TIMEOUT: Duration = Duration::from_millis(5000);
+
+/// VS Code's macOS label for one chord: modifiers as ⌃ ⇧ ⌥ ⌘ (in that order), then the key.
+pub fn chord_label(chord: &KeyChord) -> String {
+    let mut out = String::new();
+    for (on, glyph) in [
+        (chord.ctrl, '⌃'),
+        (chord.shift, '⇧'),
+        (chord.alt, '⌥'),
+        (chord.cmd, '⌘'),
+    ] {
+        if on {
+            out.push(glyph);
+        }
+    }
+    let key = chord.key.as_str();
+    match key {
+        "left" => out.push('←'),
+        "right" => out.push('→'),
+        "up" => out.push('↑'),
+        "down" => out.push('↓'),
+        "pageup" => out.push_str("PageUp"),
+        "pagedown" => out.push_str("PageDown"),
+        _ => {
+            let mut chars = key.chars();
+            if let Some(first) = chars.next() {
+                out.extend(first.to_uppercase());
+                out.push_str(chars.as_str());
+            }
+        }
+    }
+    out
+}
+
+/// Status-bar text while a chord is pending, in VS Code's wording; `None` when none is.
+pub fn pending_chord_status(pending: &[KeyChord]) -> Option<String> {
+    if pending.is_empty() {
+        return None;
+    }
+    let keys = pending
+        .iter()
+        .map(chord_label)
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(format!(
+        "({keys}) was pressed. Waiting for second key of chord..."
+    ))
+}
+
+/// Leaves chord mode. Returns whether a chord was pending (the caller should refresh).
+pub fn clear_pending_chord(cx: &mut App) -> bool {
+    let km = cx.global_mut::<KeymapGlobal>();
+    let had = !km.pending.is_empty();
+    km.pending.clear();
+    km.pending_since = None;
+    had
+}
+
+/// After `CHORD_TIMEOUT`, clears the chord that started at `since` if it is still the pending
+/// one, so the status bar stops waiting for a second key nobody will press.
+fn schedule_chord_expiry(since: Instant, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(CHORD_TIMEOUT).await;
+        cx.update(|cx| {
+            let expired = cx
+                .try_global::<KeymapGlobal>()
+                .is_some_and(|km| km.pending_since == Some(since) && !km.pending.is_empty());
+            if expired && clear_pending_chord(cx) {
+                cx.refresh_windows();
+            }
+        });
+    })
+    .detach();
+}
 
 /// US-layout shifted character → the key it is typed with.
 fn unshift_us(key: &str) -> Option<&'static str> {
@@ -82,7 +156,7 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
         });
     }
 
-    let (resolution, had_pending) = cx.update_global::<KeymapGlobal, _>(|km, cx| {
+    let (resolution, had_pending, since) = cx.update_global::<KeymapGlobal, _>(|km, cx| {
         let ctx = &cx.global::<ContextKeysGlobal>().0;
         if km
             .pending_since
@@ -103,7 +177,7 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
                 km.pending_since = None;
             }
         }
-        (r, had_pending)
+        (r, had_pending, km.pending_since)
     });
 
     match resolution {
@@ -113,6 +187,9 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
         }
         Resolution::Pending => {
             cx.stop_propagation();
+            if let Some(since) = since {
+                schedule_chord_expiry(since, cx);
+            }
             window.refresh(); // status bar shows the pending chord
         }
         Resolution::NoMatch => {

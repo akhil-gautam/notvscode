@@ -1,5 +1,9 @@
 use gpui::{AnyWindowHandle, Keystroke, Modifiers, TestAppContext};
-use nv_shell::{Workbench, keys::to_chord};
+use nv_keymap::parse_key_sequence;
+use nv_shell::{
+    Workbench,
+    keys::{chord_label, pending_chord_status, to_chord},
+};
 
 fn ks(key: &str, shift: bool, cmd: bool) -> Keystroke {
     Keystroke {
@@ -90,4 +94,24 @@ fn shift_cmd_bracket_binding_resolves_from_both_keystroke_forms(cx: &mut TestApp
 
     cx.simulate_keystrokes(any, "cmd-shift-[");
     assert!(!panel(cx), "cmd-shift-[ matches shift+cmd+[");
+}
+
+#[test]
+fn chord_labels_use_mac_glyphs() {
+    let label = |s: &str| chord_label(&parse_key_sequence(s).unwrap()[0]);
+    assert_eq!(label("cmd+k"), "⌘K");
+    assert_eq!(label("shift+cmd+["), "⇧⌘[");
+    assert_eq!(label("ctrl+shift+alt+cmd+p"), "⌃⇧⌥⌘P");
+    assert_eq!(label("alt+cmd+left"), "⌥⌘←");
+    assert_eq!(label("ctrl+escape"), "⌃Escape");
+    assert_eq!(label("f1"), "F1");
+}
+
+#[test]
+fn pending_chord_status_matches_vs_code_sentence() {
+    assert_eq!(pending_chord_status(&[]), None);
+    assert_eq!(
+        pending_chord_status(&parse_key_sequence("cmd+k").unwrap()).as_deref(),
+        Some("(⌘K) was pressed. Waiting for second key of chord...")
+    );
 }
