@@ -1,3 +1,4 @@
+use crate::documents::Document;
 use crate::{
     globals::{Commands, KeymapGlobal, ThemeExt, dispatch_command, set_context_key},
     theme_ext::color,
@@ -7,6 +8,7 @@ use gpui::{
     MouseButton, Render, WeakEntity, Window, div, prelude::*, px,
 };
 use nv_palette::{CommandPalette, PaletteItem, PaletteStyle};
+use nv_syntax::LanguageRegistry;
 use nv_widgets::TextInputStyle;
 
 /// The workbench (and its window) that commands act on. Set when a workbench is created and
@@ -22,6 +24,14 @@ pub struct Workbench {
     pub sidebar_visible: bool,
     pub panel_visible: bool,
     pub palette: Option<Entity<CommandPalette>>,
+    /// Tabs of the single editor group, in tab order.
+    pub documents: Vec<Document>,
+    pub active: Option<usize>,
+    pub languages: LanguageRegistry,
+    /// Last window title set, e.g. `● main.rs — notvscode`.
+    pub title: String,
+    /// Last open/save error, shown in the status bar until the next success.
+    pub message: Option<String>,
 }
 
 impl Workbench {
@@ -42,6 +52,11 @@ impl Workbench {
             sidebar_visible: true,
             panel_visible: false,
             palette: None,
+            documents: Vec::new(),
+            active: None,
+            languages: LanguageRegistry::builtin(),
+            title: "notvscode".to_string(),
+            message: None,
         }
     }
 
@@ -152,6 +167,61 @@ impl Workbench {
     }
 }
 
+impl Workbench {
+    /// One tab per document: VS Code tab colours, a ● on dirty tabs, click to activate.
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let tabs: Vec<_> = self
+            .documents
+            .iter()
+            .enumerate()
+            .map(|(ix, doc)| {
+                let active = self.active == Some(ix);
+                let (bg, fg) = if active {
+                    ("tab.activeBackground", "tab.activeForeground")
+                } else {
+                    ("tab.inactiveBackground", "tab.inactiveForeground")
+                };
+                div()
+                    .id(("tab", ix))
+                    .relative()
+                    .h_full()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .bg(color(t, bg))
+                    .text_color(color(t, fg))
+                    .border_r_1()
+                    .border_color(color(t, "tab.border"))
+                    .when(active, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(1.))
+                                .bg(color(t, "tab.activeBorderTop")),
+                        )
+                    })
+                    .child(doc.file_name())
+                    .child(if doc.is_dirty(cx) { "●" } else { " " })
+                    .on_click(cx.listener(move |wb, _, window, cx| wb.activate(ix, window, cx)))
+            })
+            .collect();
+        div()
+            .id("tabs")
+            .h(px(35.))
+            .w_full()
+            .flex()
+            .flex_row()
+            .bg(color(t, "editorGroupHeader.tabsBackground"))
+            .text_size(px(13.))
+            .children(tabs)
+    }
+}
+
 impl Focusable for Workbench {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -160,9 +230,11 @@ impl Focusable for Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = self.render_tabs(cx).into_any_element();
         let t = cx.theme();
         let status = crate::keys::pending_chord_status(&cx.global::<KeymapGlobal>().pending)
-            .unwrap_or_else(|| "Ready".to_string());
+            .or_else(|| self.message.clone())
+            .unwrap_or_default();
 
         let title_bar = div()
             .id("title-bar")
@@ -176,7 +248,7 @@ impl Render for Workbench {
             .justify_center()
             .text_color(color(t, "titleBar.activeForeground"))
             .text_size(px(12.))
-            .child("notvscode")
+            .child(self.title.clone())
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
 
         let activity_bar = div()
@@ -197,14 +269,23 @@ impl Render for Workbench {
             .p_2()
             .child("EXPLORER");
 
-        let editor_area = div()
-            .flex_1()
-            .bg(color(t, "editor.background"))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(color(t, "editorGhostText.foreground"))
-            .child("Cmd+Shift+P for commands");
+        let editor_area = match self.active_view() {
+            Some(view) => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .bg(color(t, "editor.background"))
+                .child(tabs)
+                .child(div().flex_1().child(view)),
+            None => div()
+                .flex_1()
+                .bg(color(t, "editor.background"))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(color(t, "editorGhostText.foreground"))
+                .child("Cmd+Shift+P for commands"),
+        };
 
         let panel = div()
             .h(px(200.))

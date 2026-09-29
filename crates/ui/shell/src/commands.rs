@@ -12,6 +12,7 @@ fn meta(id: &'static str, title: &'static str, category: &'static str) -> Comman
 }
 
 pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
+    register_file_commands(reg);
     reg.register(
         meta(
             "workbench.action.toggleSidebarVisibility",
@@ -101,6 +102,37 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
         ),
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |wb, window, cx| wb.accept_palette(window, cx))
+        }),
+    )
+    .expect("unique");
+}
+
+/// Open, save and close. On macOS VS Code binds cmd+o to `openFileFolder` (`openFile`'s
+/// binding has `when: false`); with no folder support yet both open files.
+fn register_file_commands(reg: &mut Registry<AppHandler>) {
+    for (id, title) in [
+        ("workbench.action.files.openFile", "Open File..."),
+        ("workbench.action.files.openFileFolder", "Open..."),
+    ] {
+        reg.register(
+            meta(id, title, "File"),
+            Rc::new(|_, _window, cx| {
+                Workbench::update_active(cx, |wb, window, cx| wb.open_file_dialog(window, cx))
+            }),
+        )
+        .expect("unique");
+    }
+    reg.register(
+        meta("workbench.action.files.save", "Save", "File"),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.save_active(window, cx))
+        }),
+    )
+    .expect("unique");
+    reg.register(
+        meta("workbench.action.closeActiveEditor", "Close Editor", "View"),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.close_active(window, cx))
         }),
     )
     .expect("unique");

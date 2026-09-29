@@ -8,14 +8,20 @@ publish.workspace = true
 [dependencies]
 gpui.workspace = true
 nv_command.workspace = true
+nv_editor.workspace = true
+nv_editor_view.workspace = true
+nv_fs.workspace = true
 nv_keymap.workspace = true
 nv_palette.workspace = true
+nv_syntax.workspace = true
+nv_text.workspace = true
 nv_theme.workspace = true
 nv_widgets.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

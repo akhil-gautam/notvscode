@@ -3397,10 +3397,16 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "nv_command",
+ "nv_editor",
+ "nv_editor_view",
+ "nv_fs",
  "nv_keymap",
  "nv_palette",
+ "nv_syntax",
+ "nv_text",
  "nv_theme",
  "nv_widgets",
+ "tempfile",
  "tracing",
 ]
 

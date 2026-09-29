@@ -1,5 +1,6 @@
 //! App shell: globals, keystroke interception, command dispatch, Workbench layout.
 pub mod commands;
+pub mod documents;
 pub mod globals;
 pub mod keys;
 pub mod theme_ext;
@@ -24,6 +25,9 @@ pub fn init(cx: &mut App) {
 
     let mut ctx = ContextKeys::new();
     ctx.set_bool("isMac", true);
+    // Native macOS build with folder support: cmd+o resolves to `openFileFolder`.
+    ctx.set_bool("isMacNative", true);
+    ctx.set_bool("openFolderWorkspaceSupport", true);
     cx.set_global(ContextKeysGlobal(ctx));
 
     let mut reg: Registry<AppHandler> = Registry::new();
