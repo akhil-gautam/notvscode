@@ -1,9 +1,11 @@
 //! VS Code theme model: workbench colors + TextMate token rules, imported from theme JSON.
 mod color;
 mod import;
+mod registry;
 mod scopes;
 
 pub use color::Rgba;
+pub use registry::{ColorRegistry, RegistryType};
 pub use scopes::{known_captures, scopes_for_capture};
 use std::collections::{HashMap, HashSet};
 
@@ -45,7 +47,10 @@ pub struct Theme {
     pub kind: ThemeKind,
     /// True when a `type` field was seen somewhere in the include chain.
     kind_declared: bool,
+    /// Colors the theme (or its include chain) sets itself.
     colors: HashMap<String, Rgba>,
+    /// Registry defaults for every other id, resolved against `colors` once at load.
+    defaults: HashMap<String, Rgba>,
     token_rules: Vec<TokenRule>,
 }
 
@@ -97,7 +102,23 @@ impl Theme {
         json: &str,
         resolve_include: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Theme, ThemeError> {
-        import::load(name, json, resolve_include, &mut HashSet::new())
+        let mut theme = import::load(name, json, resolve_include, &mut HashSet::new())?;
+        theme.defaults = ColorRegistry::builtin().resolve_all(&theme.colors, theme.registry_type());
+        Ok(theme)
+    }
+
+    /// Registry column for this theme's defaults. High-contrast themes import as Dark or
+    /// Light in v1, so they get those columns.
+    pub fn registry_type(&self) -> RegistryType {
+        match self.kind {
+            ThemeKind::Dark => RegistryType::Dark,
+            ThemeKind::Light => RegistryType::Light,
+        }
+    }
+
+    /// True when the theme (or its include chain) sets `key` itself.
+    pub fn defines(&self, key: &str) -> bool {
+        self.colors.contains_key(key)
     }
 
     /// VS Code's default dark theme since 1.139 ("Dark 2026"; includes Dark Modern).
@@ -138,8 +159,13 @@ impl Theme {
         .expect("embedded Light Modern theme is valid")
     }
 
+    /// The theme's own color for `key`, else the color registry's default for this theme
+    /// type. `None` for unregistered ids and ids whose default is unset (VS Code: undefined).
     pub fn color(&self, key: &str) -> Option<Rgba> {
-        self.colors.get(key).copied()
+        self.colors
+            .get(key)
+            .or_else(|| self.defaults.get(key))
+            .copied()
     }
 
     pub fn color_or(&self, key: &str, fallback: Rgba) -> Rgba {

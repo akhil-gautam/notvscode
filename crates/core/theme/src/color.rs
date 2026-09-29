@@ -49,4 +49,17 @@ impl Rgba {
             a: a as f32 / 255.0,
         })
     }
+
+    /// `#rrggbb`, or `#rrggbbaa` when not opaque (lowercase), as VS Code's `Color.toString`.
+    /// Alpha is rounded to 3 decimals first, like VS Code's `RGBA`.
+    pub fn to_hex(&self) -> String {
+        let ch = |v: f32| (v as f64 * 255.0).round().clamp(0.0, 255.0) as u8;
+        let a3 = ((self.a as f64).clamp(0.0, 1.0) * 1000.0 + 0.5).floor() / 1000.0;
+        let rgb = format!("#{:02x}{:02x}{:02x}", ch(self.r), ch(self.g), ch(self.b));
+        if a3 == 1.0 {
+            rgb
+        } else {
+            format!("{rgb}{:02x}", (a3 * 255.0 + 0.5).floor() as u8)
+        }
+    }
 }

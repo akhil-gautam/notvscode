@@ -66,6 +66,7 @@ pub(crate) fn load(
             name: name.to_string(),
             kind: ThemeKind::Dark,
             colors: HashMap::new(),
+            defaults: HashMap::new(),
             token_rules: Vec::new(),
             kind_declared: false,
         },
@@ -81,7 +82,10 @@ pub(crate) fn load(
         theme.kind_declared = true;
     }
     for (k, v) in raw.colors {
-        if let Some(c) = Rgba::parse(&v) {
+        if v == "default" {
+            // VS Code: "default" drops an inherited value so the registry default applies.
+            theme.colors.remove(&k);
+        } else if let Some(c) = Rgba::parse(&v) {
             theme.colors.insert(k, c);
         }
     }
