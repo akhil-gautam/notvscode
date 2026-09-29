@@ -1,0 +1,2 @@
+- `monokai-color-theme.json`: VS Code 1.139.1's bundled Monokai theme (`extensions/theme-monokai/themes/`), microsoft/vscode, MIT, © Microsoft. Copied verbatim as a third-party-style import fixture.
+- `resolved-*.json`: every VS Code 1.139.1 color registry id resolved against Dark 2026, Light 2026 and Dark Modern by `.superpowers/parity-ref/color-registry/evaluate.py`, a port of VS Code's `colorRegistry.ts` / `color.ts` (MIT).

@@ -1,39 +1,9 @@
+//! VS Code theme JSON → [`Theme`]. Lenient like VS Code: a malformed color or token rule is
+//! skipped with a warning (and counted in [`Theme::skipped_entries`]); only unreadable JSON,
+//! a missing or cyclic include, or a too-deep include chain fail the whole theme.
 use crate::{Rgba, Theme, ThemeError, ThemeKind, TokenRule, TokenStyle};
-use serde::Deserialize;
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct RawTheme {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    include: Option<String>,
-    #[serde(default)]
-    colors: HashMap<String, String>,
-    #[serde(default)]
-    token_colors: Vec<RawTokenRule>,
-}
-
-#[derive(Deserialize)]
-struct RawTokenRule {
-    scope: Option<Scope>,
-    #[serde(default)]
-    settings: RawSettings,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Scope {
-    One(String),
-    Many(Vec<String>),
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct RawSettings {
-    foreground: Option<String>,
-    font_style: Option<String>,
-}
 
 /// Maximum number of nested `include`s followed before giving up.
 const MAX_INCLUDE_DEPTH: usize = 16;
@@ -53,26 +23,36 @@ pub(crate) fn load(
         return Err(ThemeError::IncludeTooDeep(name.to_string()));
     }
     let cleaned = nv_jsonc::strip_comments(json);
-    let raw: RawTheme =
+    let root: Value =
         serde_json::from_str(&cleaned).map_err(|e| ThemeError::Json(e.to_string()))?;
+    let Value::Object(raw) = root else {
+        return Err(ThemeError::Json("theme is not a JSON object".into()));
+    };
 
-    let mut theme = match &raw.include {
-        Some(inc) => {
+    let mut theme = match raw.get("include") {
+        Some(Value::String(inc)) => {
             let text =
                 resolve_include(inc).ok_or_else(|| ThemeError::MissingInclude(inc.clone()))?;
             load(inc, &text, resolve_include, visiting)?
         }
-        None => Theme {
-            name: name.to_string(),
-            kind: ThemeKind::Dark,
-            colors: HashMap::new(),
-            defaults: HashMap::new(),
-            token_rules: Vec::new(),
-            kind_declared: false,
-        },
+        other => {
+            let mut t = Theme {
+                name: name.to_string(),
+                kind: ThemeKind::Dark,
+                colors: HashMap::new(),
+                defaults: HashMap::new(),
+                token_rules: Vec::new(),
+                kind_declared: false,
+                skipped: 0,
+            };
+            if other.is_some_and(|v| !v.is_null()) {
+                skip(&mut t, name, "`include` is not a string");
+            }
+            t
+        }
     };
     theme.name = name.to_string();
-    if let Some(kind) = raw.kind.as_deref() {
+    if let Some(kind) = raw.get("type").and_then(Value::as_str) {
         theme.kind = if kind.eq_ignore_ascii_case("light") || kind.eq_ignore_ascii_case("hc-light")
         {
             ThemeKind::Light
@@ -81,13 +61,10 @@ pub(crate) fn load(
         };
         theme.kind_declared = true;
     }
-    for (k, v) in raw.colors {
-        if v == "default" {
-            // VS Code: "default" drops an inherited value so the registry default applies.
-            theme.colors.remove(&k);
-        } else if let Some(c) = Rgba::parse(&v) {
-            theme.colors.insert(k, c);
-        }
+    match raw.get("colors") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(colors)) => load_colors(&mut theme, name, colors),
+        Some(_) => skip(&mut theme, name, "`colors` is not an object"),
     }
     // Upstream VS Code theme files no longer carry a `type` field (it lives in the extension
     // manifest), so when nothing in the chain declares one, infer it from the editor background.
@@ -101,33 +78,115 @@ pub(crate) fn load(
             ThemeKind::Dark
         };
     }
-    for rule in raw.token_colors {
-        let scopes: Vec<String> = match rule.scope {
-            None => continue,
-            Some(Scope::One(s)) => s
-                .split(',')
-                .map(|x| x.trim().to_string())
-                .filter(|x| !x.is_empty())
-                .collect(),
-            Some(Scope::Many(v)) => v
-                .into_iter()
-                .flat_map(|s| {
-                    s.split(',')
-                        .map(|x| x.trim().to_string())
-                        .collect::<Vec<_>>()
-                })
-                .filter(|x| !x.is_empty())
-                .collect(),
-        };
-        let fs = rule.settings.font_style.unwrap_or_default();
-        let style = TokenStyle {
-            foreground: rule.settings.foreground.as_deref().and_then(Rgba::parse),
-            bold: fs.contains("bold"),
-            italic: fs.contains("italic"),
-            underline: fs.contains("underline"),
-        };
-        theme.token_rules.push(TokenRule { scopes, style });
+    match raw.get("tokenColors") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rules)) => {
+            for rule in rules {
+                load_rule(&mut theme, name, rule);
+            }
+        }
+        // VS Code also accepts a path to a .tmTheme / .json file here.
+        Some(Value::String(path)) => skip(
+            &mut theme,
+            name,
+            &format!("`tokenColors` file `{path}` is not supported"),
+        ),
+        Some(_) => skip(&mut theme, name, "`tokenColors` is not an array"),
     }
     visiting.remove(name);
     Ok(theme)
+}
+
+fn skip(theme: &mut Theme, file: &str, what: &str) {
+    tracing::warn!(theme = file, "skipping theme entry: {what}");
+    theme.skipped += 1;
+}
+
+fn load_colors(theme: &mut Theme, file: &str, colors: &Map<String, Value>) {
+    for (key, value) in colors {
+        match value {
+            // VS Code: "default" drops an inherited value so the registry default applies.
+            Value::String(s) if s == "default" => {
+                theme.colors.remove(key);
+            }
+            Value::String(s) => match Rgba::parse(s) {
+                Some(c) => {
+                    theme.colors.insert(key.clone(), c);
+                }
+                None => skip(theme, file, &format!("color `{key}`: `{s}` is not a color")),
+            },
+            other => skip(
+                theme,
+                file,
+                &format!("color `{key}`: {other} is not a string"),
+            ),
+        }
+    }
+}
+
+/// Selectors of one rule. A missing scope, or a selector that is empty after trimming, is
+/// the theme's default for every token (`""`), as in vscode-textmate's `parseTheme`.
+fn selectors(scope: Option<&Value>) -> Vec<String> {
+    let split = |s: &str| -> Vec<String> {
+        s.trim_matches(',')
+            .split(',')
+            .map(|x| x.trim().to_string())
+            .collect()
+    };
+    match scope {
+        Some(Value::String(s)) => split(s),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .flat_map(split)
+            .collect(),
+        _ => vec![String::new()],
+    }
+}
+
+fn load_rule(theme: &mut Theme, file: &str, rule: &Value) {
+    let Value::Object(rule) = rule else {
+        return skip(theme, file, "token rule is not an object");
+    };
+    let settings = match rule.get("settings") {
+        Some(Value::Object(s)) => s,
+        _ => return skip(theme, file, "token rule has no `settings` object"),
+    };
+    let foreground = match settings.get("foreground") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let c = Rgba::parse(s);
+            if c.is_none() {
+                skip(
+                    theme,
+                    file,
+                    &format!("token foreground `{s}` is not a color"),
+                );
+            }
+            c
+        }
+        Some(other) => {
+            skip(
+                theme,
+                file,
+                &format!("token foreground {other} is not a string"),
+            );
+            None
+        }
+    };
+    // An absent fontStyle leaves bold/italic/underline to less specific rules; any string,
+    // even "", sets all three.
+    let font_style = settings.get("fontStyle").and_then(Value::as_str);
+    let fs = font_style.unwrap_or_default();
+    let style = TokenStyle {
+        foreground,
+        bold: fs.contains("bold"),
+        italic: fs.contains("italic"),
+        underline: fs.contains("underline"),
+    };
+    theme.token_rules.push(TokenRule {
+        scopes: selectors(rule.get("scope")),
+        style,
+        sets_font_style: font_style.is_some(),
+    });
 }

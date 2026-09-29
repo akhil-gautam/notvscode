@@ -25,8 +25,12 @@ pub struct TokenStyle {
 
 #[derive(Clone, Debug)]
 pub struct TokenRule {
+    /// Selectors; `""` is the theme's default for every token (a rule without `scope`).
     pub scopes: Vec<String>,
     pub style: TokenStyle,
+    /// False when the rule has no `fontStyle`: its bold/italic/underline are not meant to
+    /// override a less specific rule's.
+    pub sets_font_style: bool,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -52,6 +56,8 @@ pub struct Theme {
     /// Registry defaults for every other id, resolved against `colors` once at load.
     defaults: HashMap<String, Rgba>,
     token_rules: Vec<TokenRule>,
+    /// Malformed entries skipped during import, including the include chain.
+    skipped: usize,
 }
 
 const EMBEDDED: &[(&str, &str)] = &[
@@ -177,26 +183,63 @@ impl Theme {
         self.style_for_scopes(scopes_for_capture(capture))
     }
 
-    /// Best rule for a token: a rule selector matches if its dot-segments are a prefix of
-    /// any given scope's segments. Deeper selector wins; ties go to the later rule.
-    /// Multi-part selectors ("source.rust entity.name") match on their last part only (v1).
+    /// Malformed colors and token rules that were skipped (with a warning) while importing
+    /// this theme and its includes.
+    pub fn skipped_entries(&self) -> usize {
+        self.skipped
+    }
+
+    /// Style for a token, resolved per property like vscode-textmate's theme trie: the
+    /// foreground comes from the most specific rule that sets a foreground, and the font style
+    /// from the most specific rule that sets a `fontStyle`, so a fontStyle-only rule keeps a
+    /// less specific rule's color. A selector matches when its dot-segments are a prefix of a
+    /// given scope's segments; more segments is more specific, and ties go to the later rule.
+    /// Scope-less rules match every token with the lowest specificity. Multi-part selectors
+    /// ("source.rust entity.name") match on their last part only (v1).
     pub fn style_for_scopes(&self, scopes: &[&str]) -> TokenStyle {
-        let mut best: Option<(usize, usize, &TokenStyle)> = None; // (depth, rule index, style)
+        let mut fg: Option<((usize, usize), Rgba)> = None;
+        let mut font: Option<((usize, usize), TokenStyle)> = None;
         for (ix, rule) in self.token_rules.iter().enumerate() {
-            for sel in &rule.scopes {
-                let sel = sel.rsplit(' ').next().unwrap_or(sel);
-                let sel_segs: Vec<&str> = sel.split('.').collect();
-                for scope in scopes {
-                    let segs: Vec<&str> = scope.split('.').collect();
-                    if segs.len() >= sel_segs.len() && segs[..sel_segs.len()] == sel_segs[..] {
-                        let cand = (sel_segs.len(), ix, &rule.style);
-                        if best.is_none_or(|b| (cand.0, cand.1) >= (b.0, b.1)) {
-                            best = Some(cand);
-                        }
-                    }
-                }
+            let depth = rule
+                .scopes
+                .iter()
+                .filter_map(|sel| selector_depth(sel, scopes))
+                .max();
+            let Some(depth) = depth else { continue };
+            let rank = (depth, ix);
+            if let Some(c) = rule.style.foreground
+                && fg.is_none_or(|(r, _)| rank >= r)
+            {
+                fg = Some((rank, c));
+            }
+            if rule.sets_font_style && font.is_none_or(|(r, _)| rank >= r) {
+                font = Some((rank, rule.style));
             }
         }
-        best.map(|b| *b.2).unwrap_or_default()
+        let font = font.map(|(_, s)| s).unwrap_or_default();
+        TokenStyle {
+            foreground: fg.map(|(_, c)| c),
+            bold: font.bold,
+            italic: font.italic,
+            underline: font.underline,
+        }
     }
+}
+
+/// Specificity of `selector` for the best of `scopes`: its segment count when it is a
+/// dot-prefix of a scope, 0 for the scope-less default, `None` when it does not match.
+fn selector_depth(selector: &str, scopes: &[&str]) -> Option<usize> {
+    let sel = selector.rsplit(' ').next().unwrap_or(selector);
+    if sel.is_empty() {
+        return Some(0);
+    }
+    let sel_segs: Vec<&str> = sel.split('.').collect();
+    scopes
+        .iter()
+        .filter(|scope| {
+            let segs: Vec<&str> = scope.split('.').collect();
+            segs.len() >= sel_segs.len() && segs[..sel_segs.len()] == sel_segs[..]
+        })
+        .map(|_| sel_segs.len())
+        .max()
 }
