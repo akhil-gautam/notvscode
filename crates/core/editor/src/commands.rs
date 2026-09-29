@@ -1,5 +1,5 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
-use crate::{Editor, EditorError, history, movement};
+use crate::{Editor, EditorError, history, lines, movement};
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
 pub type CommandFn = fn(&mut Editor, &Args) -> Result<(), EditorError>;
@@ -38,7 +38,7 @@ const fn cmd(
     }
 }
 
-use CommandKind::{History, Movement};
+use CommandKind::{Edit, History, Movement};
 
 pub const COMMANDS: &[EditorCommand] = &[
     // movement
@@ -168,6 +168,68 @@ pub const COMMANDS: &[EditorCommand] = &[
         Movement,
         movement::cursor_page_down_select,
     ),
+    // line operations
+    cmd(
+        "editor.action.insertLineAfter",
+        "Insert Line Below",
+        Edit,
+        lines::insert_line_after,
+    ),
+    cmd(
+        "editor.action.insertLineBefore",
+        "Insert Line Above",
+        Edit,
+        lines::insert_line_before,
+    ),
+    cmd(
+        "editor.action.copyLinesDownAction",
+        "Copy Line Down",
+        Edit,
+        lines::copy_lines_down,
+    ),
+    cmd(
+        "editor.action.copyLinesUpAction",
+        "Copy Line Up",
+        Edit,
+        lines::copy_lines_up,
+    ),
+    cmd(
+        "editor.action.moveLinesDownAction",
+        "Move Line Down",
+        Edit,
+        lines::move_lines_down,
+    ),
+    cmd(
+        "editor.action.moveLinesUpAction",
+        "Move Line Up",
+        Edit,
+        lines::move_lines_up,
+    ),
+    cmd(
+        "editor.action.deleteLines",
+        "Delete Line",
+        Edit,
+        lines::delete_lines,
+    ),
+    cmd(
+        "editor.action.indentLines",
+        "Indent Line",
+        Edit,
+        lines::indent_lines,
+    ),
+    cmd(
+        "editor.action.outdentLines",
+        "Outdent Line",
+        Edit,
+        lines::outdent_lines,
+    ),
+    cmd(
+        "editor.action.commentLine",
+        "Toggle Line Comment",
+        Edit,
+        lines::comment_line,
+    ),
+    cmd("outdent", "Outdent", Edit, lines::outdent_lines),
     // history
     cmd("cursorUndo", "Cursor Undo", History, history::cursor_undo),
     cmd("undo", "Undo", History, history::undo),

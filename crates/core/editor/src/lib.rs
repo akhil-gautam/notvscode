@@ -3,6 +3,7 @@
 mod commands;
 mod editor;
 mod history;
+mod lines;
 mod mouse;
 mod movement;
 pub mod testing;

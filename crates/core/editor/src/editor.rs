@@ -2,7 +2,7 @@ use crate::commands::{CommandKind, find_command};
 use nv_command::Args;
 use nv_display::{DisplayMap, DisplayPoint};
 use nv_syntax::{HighlightId, Language, SyntaxState};
-use nv_text::{Assoc, Bias, Buffer, Rope, SelRange, Selections, TextError};
+use nv_text::{Assoc, Bias, Buffer, Rope, SelRange, Selections, TextError, UndoGroup};
 use std::{ops::Range, sync::Arc};
 
 /// VS Code's `editor.wordSeparators` default.
@@ -252,8 +252,45 @@ impl Editor {
             self.rope().len_bytes()
         }
     }
+    pub(crate) fn eol(&self) -> &'static str {
+        self.buffer.line_ending().as_str()
+    }
 
     // ---- edits ----------------------------------------------------------------------------
+
+    /// Apply sorted, non-overlapping edits; selections follow the text (`Selections::map`).
+    /// Read-only editors ignore edits.
+    pub(crate) fn edit(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        group: UndoGroup,
+    ) -> Result<(), EditorError> {
+        self.edit_then_select(edits, group, |_, mapped| mapped.clone())
+    }
+
+    /// Like [`Editor::edit`], then `select(new_text, mapped_selections)` picks the final
+    /// selections, which redo also restores.
+    pub(crate) fn edit_then_select(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        group: UndoGroup,
+        select: impl FnOnce(&Rope, &Selections) -> Selections,
+    ) -> Result<(), EditorError> {
+        if self.options.read_only || edits.is_empty() {
+            return Ok(());
+        }
+        let refs: Vec<(Range<usize>, &str)> =
+            edits.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
+        let before = self.buffer.version();
+        let (_, mapped) = self.buffer.edit(&refs, &self.selections, group)?;
+        let finals = select(self.buffer.rope(), &mapped);
+        if self.buffer.version() != before && finals != mapped {
+            self.buffer.amend_selections_after(finals.clone());
+        }
+        self.selections = finals;
+        self.sync_changes();
+        Ok(())
+    }
 
     /// Feed buffer changes to the syntax tree and remap auto-closed positions.
     pub(crate) fn sync_changes(&mut self) {
