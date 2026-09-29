@@ -131,3 +131,72 @@ fn invalid_json_is_an_error_not_a_panic() {
         Err(ThemeError::Json(_))
     ));
 }
+
+#[test]
+fn explicit_type_beats_background_brightness() {
+    let json = r##"{ "type": "light", "colors": { "editor.background": "#000000" } }"##;
+    let t = Theme::from_json("t", json, &|_| None).unwrap();
+    assert_eq!(t.kind, ThemeKind::Light);
+}
+
+#[test]
+fn inherited_declared_type_beats_child_background() {
+    let parent = r##"{ "type": "dark" }"##;
+    let child = r##"{ "include": "./parent.json", "colors": { "editor.background": "#FFFFFF" } }"##;
+    let resolve = |name: &str| (name == "./parent.json").then(|| parent.to_string());
+    let t = Theme::from_json("t", child, &resolve).unwrap();
+    assert_eq!(t.kind, ThemeKind::Dark);
+}
+
+#[test]
+fn undeclared_type_without_background_defaults_to_dark() {
+    let t = Theme::from_json("t", r##"{ "colors": { "a": "#ffffff" } }"##, &|_| None).unwrap();
+    assert_eq!(t.kind, ThemeKind::Dark);
+}
+
+#[test]
+fn undeclared_type_infers_light_from_background() {
+    let json = r##"{ "colors": { "editor.background": "#FFFFFF" } }"##;
+    let t = Theme::from_json("t", json, &|_| None).unwrap();
+    assert_eq!(t.kind, ThemeKind::Light);
+}
+
+#[test]
+fn hc_light_type_is_light() {
+    let t = Theme::from_json("t", r##"{ "type": "hc-light" }"##, &|_| None).unwrap();
+    assert_eq!(t.kind, ThemeKind::Light);
+}
+
+#[test]
+fn include_chain_depth_is_capped() {
+    // Every include names a fresh file, so cycle detection never fires.
+    let resolve = |name: &str| {
+        let n: usize = name
+            .trim_start_matches("./")
+            .trim_end_matches(".json")
+            .parse()
+            .ok()?;
+        Some(format!(r#"{{ "include": "./{}.json" }}"#, n + 1))
+    };
+    let err = Theme::from_json("./0.json", r#"{ "include": "./1.json" }"#, &resolve).unwrap_err();
+    assert!(matches!(err, ThemeError::IncludeTooDeep(_)));
+}
+
+#[test]
+fn include_chain_within_cap_loads() {
+    // 10 nested includes, well under the cap, ending in a real theme.
+    let resolve = |name: &str| {
+        let n: usize = name
+            .trim_start_matches("./")
+            .trim_end_matches(".json")
+            .parse()
+            .ok()?;
+        Some(if n < 10 {
+            format!(r#"{{ "include": "./{}.json" }}"#, n + 1)
+        } else {
+            r#"{ "type": "light" }"#.to_string()
+        })
+    };
+    let t = Theme::from_json("t", r#"{ "include": "./1.json" }"#, &resolve).unwrap();
+    assert_eq!(t.kind, ThemeKind::Light);
+}

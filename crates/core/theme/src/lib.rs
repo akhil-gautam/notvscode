@@ -33,6 +33,8 @@ pub enum ThemeError {
     MissingInclude(String),
     #[error("cyclic include at `{0}`")]
     CyclicInclude(String),
+    #[error("include chain too deep at `{0}`")]
+    IncludeTooDeep(String),
 }
 
 #[derive(Clone, Debug)]

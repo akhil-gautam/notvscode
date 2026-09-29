@@ -35,6 +35,9 @@ struct RawSettings {
     font_style: Option<String>,
 }
 
+/// Maximum number of nested `include`s followed before giving up.
+const MAX_INCLUDE_DEPTH: usize = 16;
+
 pub(crate) fn load(
     name: &str,
     json: &str,
@@ -43,6 +46,11 @@ pub(crate) fn load(
 ) -> Result<Theme, ThemeError> {
     if !visiting.insert(name.to_string()) {
         return Err(ThemeError::CyclicInclude(name.to_string()));
+    }
+    // `visiting` holds exactly the chain of includes currently being loaded, so its size is
+    // the nesting depth.
+    if visiting.len() > MAX_INCLUDE_DEPTH {
+        return Err(ThemeError::IncludeTooDeep(name.to_string()));
     }
     let cleaned = nv_jsonc::strip_comments(json);
     let raw: RawTheme =
@@ -64,7 +72,8 @@ pub(crate) fn load(
     };
     theme.name = name.to_string();
     if let Some(kind) = raw.kind.as_deref() {
-        theme.kind = if kind.eq_ignore_ascii_case("light") {
+        theme.kind = if kind.eq_ignore_ascii_case("light") || kind.eq_ignore_ascii_case("hc-light")
+        {
             ThemeKind::Light
         } else {
             ThemeKind::Dark
