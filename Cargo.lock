@@ -3272,10 +3272,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_jsonc"
+version = "0.1.0"
+
+[[package]]
 name = "nv_keymap"
 version = "0.1.0"
 dependencies = [
  "nv_command",
+ "nv_jsonc",
  "regex",
  "serde",
  "serde_json",
