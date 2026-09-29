@@ -115,3 +115,38 @@ fn pending_chord_status_matches_vs_code_sentence() {
         Some("(⌘K) was pressed. Waiting for second key of chord...")
     );
 }
+
+#[gpui::test]
+fn keystrokes_map_through_the_current_layout(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    cx.update(|cx| {
+        cx.global_mut::<nv_shell::KeymapGlobal>().keymap.load_layer(
+            r#"[{ "key": "cmd+1", "command": "workbench.action.togglePanel" }]"#,
+            &|_| true,
+        );
+    });
+    let window = cx.add_window(Workbench::new);
+    let any: AnyWindowHandle = window.into();
+    let panel = |cx: &mut TestAppContext| window.update(cx, |wb, _, _| wb.panel_visible).unwrap();
+
+    // US: cmd+& is shift+cmd+7, which is not bound.
+    cx.simulate_keystrokes(any, "cmd-&");
+    assert!(!panel(cx));
+
+    // French AZERTY: the same keystroke is the physical 1 key, so it runs cmd+1.
+    cx.update(|cx| {
+        cx.set_global(nv_shell::keyboard::KeyboardLayoutGlobal(
+            nv_keymap::KeyboardLayout::from_rows(&[("1", "&", "1"), ("7", "è", "7")]),
+        ))
+    });
+    cx.simulate_keystrokes(any, "cmd-&");
+    assert!(panel(cx), "AZERTY cmd+& runs the cmd+1 binding");
+}
+
+#[test]
+fn the_system_layout_reads_every_key() {
+    let layout = nv_shell::keyboard::system_layout();
+    assert_eq!(layout.keys().len(), nv_keymap::MAC_KEY_CODES.len());
+    let typed = layout.keys().iter().filter(|k| !k.value.is_empty()).count();
+    assert!(typed >= 40, "only {typed} keys type something");
+}

@@ -3,6 +3,7 @@ pub mod commands;
 pub mod documents;
 pub mod editor_commands;
 pub mod globals;
+pub mod keyboard;
 pub mod keys;
 pub mod theme_ext;
 pub mod user;
@@ -46,6 +47,9 @@ pub fn init(cx: &mut App) {
         pending_since: None,
     });
 
+    cx.set_global(keyboard::KeyboardLayoutGlobal(
+        nv_keymap::KeyboardLayout::us(),
+    ));
     cx.intercept_keystrokes(keys::handle_keystroke).detach();
 
     cx.on_action(|_: &Quit, cx| cx.quit());

@@ -1,10 +1,11 @@
+use crate::keyboard::KeyboardLayoutGlobal;
 use crate::{
     editor_commands::is_editor_command,
     globals::{ContextKeysGlobal, KeymapGlobal, dispatch_command},
     workbench::{ActiveWorkbench, Workbench},
 };
 use gpui::{App, BorrowAppContext, Keystroke, KeystrokeEvent, Window};
-use nv_keymap::{KeyChord, Resolution};
+use nv_keymap::{KeyChord, KeyboardLayout, Resolution};
 use std::time::{Duration, Instant};
 
 /// VS Code (`AbstractKeybindingService`) leaves chord mode after 5 s without a second key.
@@ -83,72 +84,39 @@ fn schedule_chord_expiry(since: Instant, cx: &mut App) {
     .detach();
 }
 
-/// US-layout shifted character → the key it is typed with.
-fn unshift_us(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "~" => "`",
-        "!" => "1",
-        "@" => "2",
-        "#" => "3",
-        "$" => "4",
-        "%" => "5",
-        "^" => "6",
-        "&" => "7",
-        "*" => "8",
-        "(" => "9",
-        ")" => "0",
-        "_" => "-",
-        "+" => "=",
-        "{" => "[",
-        "}" => "]",
-        "|" => "\\",
-        ":" => ";",
-        "\"" => "'",
-        "<" => ",",
-        ">" => ".",
-        "?" => "/",
-        _ => return None,
-    })
-}
-
-/// gpui keystroke → VS Code chord. Pure-modifier keystrokes ("shift", "platform"…) → None.
+/// gpui keystroke → the VS Code chords it can mean on `layout`, best first (see
+/// `nv_keymap::KeyboardLayout::chords`). Pure-modifier keystrokes ("shift", "platform"…) → none.
 ///
 /// gpui_macos reports shift+`[` as key `"{"` with `shift == false`; VS Code bindings name the
-/// base key (`shift+cmd+[`). So a US-layout shifted character, or an uppercase ASCII letter,
-/// becomes its base key with `shift` set.
-pub fn to_chord(ks: &Keystroke) -> Option<KeyChord> {
+/// base key (`shift+cmd+[`), and on other layouts the physical key (AZERTY cmd+& is cmd+1).
+pub fn to_chords(ks: &Keystroke, layout: &KeyboardLayout) -> Vec<KeyChord> {
     if matches!(
         ks.key.as_str(),
         "shift" | "control" | "alt" | "platform" | "function" | ""
     ) {
-        return None;
+        return Vec::new();
     }
-    let mut shift = ks.modifiers.shift;
-    let key = if let Some(base) = unshift_us(&ks.key) {
-        shift = true;
-        base.to_string()
-    } else if ks.key.len() == 1 && ks.key.as_bytes()[0].is_ascii_uppercase() {
-        shift = true;
-        ks.key.to_ascii_lowercase()
-    } else {
-        ks.key.to_ascii_lowercase()
-    };
-    Some(KeyChord {
-        ctrl: ks.modifiers.control,
-        alt: ks.modifiers.alt,
-        shift,
-        cmd: ks.modifiers.platform,
-        key,
-    })
+    let m = ks.modifiers;
+    // gpui names keys in lowercase ("escape", "f1"); `chords` lowercases letters itself.
+    layout.chords(&ks.key, m.shift, m.control, m.alt, m.platform)
+}
+
+/// [`to_chords`] on the US layout, best candidate only.
+pub fn to_chord(ks: &Keystroke) -> Option<KeyChord> {
+    to_chords(ks, &KeyboardLayout::us()).into_iter().next()
 }
 
 /// Installed via `cx.intercept_keystrokes`. Runs before gpui's own binding/action dispatch
 /// (and, on macOS, before the input handler receives a printable key unless IME composition
 /// is active — the platform layer sends composing keys to the IME first).
 pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
-    let Some(chord) = to_chord(&ev.keystroke) else {
-        return;
+    let candidates = match cx.try_global::<KeyboardLayoutGlobal>() {
+        Some(layout) => to_chords(&ev.keystroke, &layout.0),
+        None => to_chords(&ev.keystroke, &KeyboardLayout::us()),
     };
+    if candidates.is_empty() {
+        return;
+    }
     // Follow the user's focus: commands act on the workbench of the window that got the key,
     // and `when` clauses see that window's context keys.
     let ctx = match window.root::<Workbench>() {
@@ -171,10 +139,10 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
             km.pending_since = None;
         }
         let had_pending = !km.pending.is_empty();
-        let r = km.keymap.resolve(&km.pending, &chord, &ctx);
-        match &r {
-            Resolution::Pending => {
-                km.pending.push(chord.clone());
+        let (r, used) = km.keymap.resolve_chords(&km.pending, &candidates, &ctx);
+        match (&r, used) {
+            (Resolution::Pending, Some(chord)) => {
+                km.pending.push(chord);
                 km.pending_since = Some(Instant::now());
             }
             _ => {
