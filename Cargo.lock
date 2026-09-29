@@ -3525,6 +3525,18 @@ name = "nv_jsonc"
 version = "0.1.0"
 
 [[package]]
+name = "nv_jsonrpc"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "nv_keymap"
 version = "0.1.0"
 dependencies = [

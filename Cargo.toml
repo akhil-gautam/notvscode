@@ -14,6 +14,7 @@ gpui = { git = "https://github.com/zed-industries/zed", tag = "v1.21.0" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", tag = "v1.21.0", features = ["font-kit"] }
 
 anyhow = "1"
+async-channel = "2"
 futures = "0.3"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
@@ -54,6 +55,7 @@ nv_jsonc = { path = "crates/core/jsonc" }
 nv_icon_theme = { path = "crates/core/icon_theme" }
 nv_settings = { path = "crates/core/settings" }
 nv_workspace = { path = "crates/core/workspace" }
+nv_jsonrpc = { path = "crates/core/jsonrpc" }
 nv_keymap = { path = "crates/core/keymap" }
 nv_theme = { path = "crates/core/theme" }
 nv_text = { path = "crates/core/text" }
