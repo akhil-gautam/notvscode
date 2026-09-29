@@ -1,4 +1,5 @@
 use crate::{
+    editor_commands::is_editor_command,
     globals::{ContextKeysGlobal, KeymapGlobal, dispatch_command},
     workbench::{ActiveWorkbench, Workbench},
 };
@@ -179,6 +180,21 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
         }
         (r, had_pending, km.pending_since)
     });
+
+    // Editor commands only claim their keys while an editor has text focus; otherwise the
+    // key goes on to the focused widget (the palette's text field handles cmd+a/c/v/x).
+    let resolution = match resolution {
+        Resolution::Match { command, .. }
+            if is_editor_command(&command)
+                && !cx
+                    .global::<ContextKeysGlobal>()
+                    .0
+                    .is_true("editorTextFocus") =>
+        {
+            Resolution::NoMatch
+        }
+        r => r,
+    };
 
     match resolution {
         Resolution::Match { command, args } => {

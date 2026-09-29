@@ -1,0 +1,56 @@
+//! Editor commands in the app registry. Each handler forwards to the active editor of the
+//! active workbench; the keymap interceptor only claims their keys while an editor has text
+//! focus, so the palette's text field keeps its own cmd+a/c/v/x.
+use crate::{globals::AppHandler, workbench::Workbench};
+use nv_command::{Args, CommandId, CommandMeta, Registry};
+use std::rc::Rc;
+
+pub const CLIPBOARD_COMMANDS: [(&str, &str); 3] = [
+    ("editor.action.clipboardCopyAction", "Copy"),
+    ("editor.action.clipboardCutAction", "Cut"),
+    ("editor.action.clipboardPasteAction", "Paste"),
+];
+
+/// Commands that act on the focused editor (the interceptor's `editorTextFocus` gate).
+pub fn is_editor_command(id: &str) -> bool {
+    nv_editor::find_command(id).is_some() || CLIPBOARD_COMMANDS.iter().any(|(c, _)| *c == id)
+}
+
+pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
+    for cmd in nv_editor::COMMANDS {
+        let id = cmd.meta.id.0;
+        reg.register(
+            cmd.meta,
+            Rc::new(move |args: &Args, _window, cx| {
+                let args = args.clone();
+                Workbench::update_active(cx, move |wb, _, cx| {
+                    if let Some(view) = wb.active_view() {
+                        view.update(cx, |v, cx| v.run_command(id, &args, cx));
+                    }
+                })
+            }),
+        )
+        .expect("editor command ids are unique");
+    }
+    for (id, title) in CLIPBOARD_COMMANDS {
+        reg.register(
+            CommandMeta {
+                id: CommandId(id),
+                title,
+                category: None,
+            },
+            Rc::new(move |_, _window, cx| {
+                Workbench::update_active(cx, move |wb, _, cx| {
+                    if let Some(view) = wb.active_view() {
+                        view.update(cx, |v, cx| match id {
+                            "editor.action.clipboardCopyAction" => v.copy(cx),
+                            "editor.action.clipboardCutAction" => v.cut(cx),
+                            _ => v.paste(cx),
+                        });
+                    }
+                })
+            }),
+        )
+        .expect("clipboard command ids are unique");
+    }
+}

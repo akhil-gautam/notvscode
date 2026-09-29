@@ -128,10 +128,14 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Closing quick open returns focus to the active editor, like VS Code.
     pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         set_context_key(cx, "inQuickOpen", false);
-        window.focus(&self.focus_handle, cx);
+        match self.active_view() {
+            Some(view) => window.focus(&view.focus_handle(cx), cx),
+            None => window.focus(&self.focus_handle, cx),
+        }
         cx.notify();
     }
 

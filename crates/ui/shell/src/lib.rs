@@ -1,6 +1,7 @@
 //! App shell: globals, keystroke interception, command dispatch, Workbench layout.
 pub mod commands;
 pub mod documents;
+pub mod editor_commands;
 pub mod globals;
 pub mod keys;
 pub mod theme_ext;
@@ -32,6 +33,7 @@ pub fn init(cx: &mut App) {
 
     let mut reg: Registry<AppHandler> = Registry::new();
     commands::register_workbench_commands(&mut reg);
+    editor_commands::register_editor_commands(&mut reg);
     let mut keymap = Keymap::new();
     let report = keymap.load_layer(Keymap::default_macos_json(), &|id| reg.contains(id));
     tracing::info!(?report, registered = reg.len(), "default keymap loaded");

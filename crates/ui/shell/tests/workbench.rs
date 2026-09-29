@@ -43,11 +43,21 @@ fn keymap_reports_loaded_bindings_only_for_registered_commands(cx: &mut TestAppC
     cx.update(nv_shell::init);
     cx.update(|cx| {
         let km = cx.global::<nv_shell::KeymapGlobal>();
-        // Only the eight workbench commands are registered; each has ≥1 default binding.
+        // Workbench, file, clipboard and editor commands are registered: ~80 bindings, far
+        // fewer than the default keymap's 2000+.
         assert!(
-            km.keymap.len() >= 3 && km.keymap.len() < 40,
+            km.keymap.len() >= 60 && km.keymap.len() < 120,
             "len = {}",
             km.keymap.len()
+        );
+        assert_eq!(
+            km.keymap
+                .bindings_for("workbench.action.files.openFileFolder"),
+            vec!["cmd+o"]
+        );
+        assert_eq!(
+            km.keymap.bindings_for("workbench.action.files.save"),
+            vec!["cmd+s"]
         );
         assert_eq!(
             km.keymap
