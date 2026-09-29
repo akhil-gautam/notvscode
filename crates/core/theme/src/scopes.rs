@@ -1,0 +1,57 @@
+/// Syntax capture name (the `nv_syntax` vocabulary) → the TextMate scopes VS Code's grammars
+/// give the same tokens, so VS Code themes colour tree-sitter highlights the way they colour
+/// TextMate tokens. Selector matching is by dot-prefix, so one specific scope per capture is
+/// enough (`constant.language.boolean` still matches a `constant.language` rule).
+const TABLE: &[(&str, &[&str])] = &[
+    ("attribute", &["entity.other.attribute-name"]),
+    ("boolean", &["constant.language.boolean"]),
+    ("comment", &["comment"]),
+    ("comment.documentation", &["comment.block.documentation"]),
+    ("constant", &["variable.other.constant"]),
+    ("constant.builtin", &["constant.language"]),
+    ("constructor", &["entity.name.type.class"]),
+    ("embedded", &["meta.embedded"]),
+    ("escape", &["constant.character.escape"]),
+    ("function", &["entity.name.function"]),
+    ("function.builtin", &["support.function"]),
+    ("function.macro", &["entity.name.function.macro"]),
+    ("function.method", &["entity.name.function.member"]),
+    ("keyword", &["keyword"]),
+    ("keyword.control", &["keyword.control"]),
+    ("label", &["entity.name.label"]),
+    ("number", &["constant.numeric"]),
+    ("operator", &["keyword.operator"]),
+    ("property", &["variable.other.property"]),
+    ("punctuation", &["punctuation"]),
+    ("punctuation.bracket", &["punctuation.bracket"]),
+    ("punctuation.delimiter", &["punctuation.separator"]),
+    ("punctuation.special", &["punctuation.definition"]),
+    ("string", &["string"]),
+    ("string.escape", &["constant.character.escape"]),
+    ("string.special", &["string.regexp"]),
+    ("string.special.key", &["support.type.property-name.json"]),
+    ("tag", &["entity.name.tag"]),
+    ("text.literal", &["markup.inline.raw"]),
+    ("text.reference", &["markup.underline.link"]),
+    ("text.title", &["markup.heading"]),
+    ("text.uri", &["markup.underline.link"]),
+    ("type", &["entity.name.type"]),
+    ("type.builtin", &["support.type.primitive"]),
+    ("variable", &["variable"]),
+    ("variable.builtin", &["variable.language"]),
+    ("variable.parameter", &["variable.parameter"]),
+];
+
+/// TextMate scopes for a capture name; empty for an unknown name.
+pub fn scopes_for_capture(capture: &str) -> &'static [&'static str] {
+    TABLE
+        .iter()
+        .find(|(name, _)| *name == capture)
+        .map(|(_, scopes)| *scopes)
+        .unwrap_or(&[])
+}
+
+/// Every capture name the table knows, in table order.
+pub fn known_captures() -> impl Iterator<Item = &'static str> {
+    TABLE.iter().map(|(name, _)| *name)
+}

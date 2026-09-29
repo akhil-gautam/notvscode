@@ -1,8 +1,10 @@
 //! VS Code theme model: workbench colors + TextMate token rules, imported from theme JSON.
 mod color;
 mod import;
+mod scopes;
 
 pub use color::Rgba;
+pub use scopes::{known_captures, scopes_for_capture};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +144,11 @@ impl Theme {
 
     pub fn color_or(&self, key: &str, fallback: Rgba) -> Rgba {
         self.color(key).unwrap_or(fallback)
+    }
+
+    /// Style for a syntax capture name (see [`scopes_for_capture`]).
+    pub fn style_for_capture(&self, capture: &str) -> TokenStyle {
+        self.style_for_scopes(scopes_for_capture(capture))
     }
 
     /// Best rule for a token: a rule selector matches if its dot-segments are a prefix of
