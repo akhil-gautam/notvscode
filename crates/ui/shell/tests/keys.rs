@@ -1,0 +1,93 @@
+use gpui::{AnyWindowHandle, Keystroke, Modifiers, TestAppContext};
+use nv_shell::{Workbench, keys::to_chord};
+
+fn ks(key: &str, shift: bool, cmd: bool) -> Keystroke {
+    Keystroke {
+        modifiers: Modifiers {
+            shift,
+            platform: cmd,
+            ..Modifiers::default()
+        },
+        key: key.into(),
+        key_char: None,
+    }
+}
+
+fn chord(k: &Keystroke) -> String {
+    to_chord(k).map(|c| c.to_string()).unwrap_or_default()
+}
+
+#[test]
+fn shifted_us_characters_map_to_shift_plus_base_key() {
+    let table = [
+        ("~", "`"),
+        ("!", "1"),
+        ("@", "2"),
+        ("#", "3"),
+        ("$", "4"),
+        ("%", "5"),
+        ("^", "6"),
+        ("&", "7"),
+        ("*", "8"),
+        ("(", "9"),
+        (")", "0"),
+        ("_", "-"),
+        ("+", "="),
+        ("{", "["),
+        ("}", "]"),
+        ("|", "\\"),
+        (":", ";"),
+        ("\"", "'"),
+        ("<", ","),
+        (">", "."),
+        ("?", "/"),
+    ];
+    for (shifted, base) in table {
+        let want = format!("shift+cmd+{base}");
+        // macOS form: the shifted character with shift=false.
+        assert_eq!(chord(&ks(shifted, false, true)), want, "{shifted:?}");
+        // Some platforms report both the shifted character and shift=true.
+        assert_eq!(chord(&ks(shifted, true, true)), want, "{shifted:?} + shift");
+        // The already-normalized form.
+        assert_eq!(chord(&ks(base, true, true)), want, "{base:?} + shift");
+    }
+}
+
+#[test]
+fn unshifted_keys_and_named_keys_are_unchanged() {
+    assert_eq!(chord(&ks("[", false, true)), "cmd+[");
+    assert_eq!(chord(&ks("p", true, true)), "shift+cmd+p");
+    assert_eq!(chord(&ks("escape", false, false)), "escape");
+    assert_eq!(chord(&ks("f1", false, false)), "f1");
+    assert_eq!(chord(&ks("-", false, true)), "cmd+-");
+    assert_eq!(to_chord(&ks("shift", true, false)), None);
+}
+
+#[test]
+fn uppercase_letter_maps_to_shift_plus_lowercase() {
+    assert_eq!(chord(&ks("P", false, true)), "shift+cmd+p");
+    assert_eq!(chord(&ks("P", true, true)), "shift+cmd+p");
+}
+
+#[gpui::test]
+fn shift_cmd_bracket_binding_resolves_from_both_keystroke_forms(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    cx.update(|cx| {
+        let report = cx.global_mut::<nv_shell::KeymapGlobal>().keymap.load_layer(
+            r#"[{ "key": "shift+cmd+[", "command": "workbench.action.togglePanel" }]"#,
+            &|_| true,
+        );
+        assert_eq!(report.loaded, 1);
+    });
+    let window = cx.add_window(Workbench::new);
+    let any: AnyWindowHandle = window.into();
+    let panel = |cx: &mut TestAppContext| window.update(cx, |wb, _, _| wb.panel_visible).unwrap();
+    assert!(!panel(cx));
+
+    // What gpui_macos reports for shift+cmd+[.
+    cx.simulate_keystrokes(any, "cmd-{");
+    assert!(panel(cx), "cmd-{{ (macOS form) matches shift+cmd+[");
+
+    cx.simulate_keystrokes(any, "cmd-shift-[");
+    assert!(!panel(cx), "cmd-shift-[ matches shift+cmd+[");
+}

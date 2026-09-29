@@ -8,7 +8,39 @@ use std::time::{Duration, Instant};
 
 pub const CHORD_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// US-layout shifted character → the key it is typed with.
+fn unshift_us(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "~" => "`",
+        "!" => "1",
+        "@" => "2",
+        "#" => "3",
+        "$" => "4",
+        "%" => "5",
+        "^" => "6",
+        "&" => "7",
+        "*" => "8",
+        "(" => "9",
+        ")" => "0",
+        "_" => "-",
+        "+" => "=",
+        "{" => "[",
+        "}" => "]",
+        "|" => "\\",
+        ":" => ";",
+        "\"" => "'",
+        "<" => ",",
+        ">" => ".",
+        "?" => "/",
+        _ => return None,
+    })
+}
+
 /// gpui keystroke → VS Code chord. Pure-modifier keystrokes ("shift", "platform"…) → None.
+///
+/// gpui_macos reports shift+`[` as key `"{"` with `shift == false`; VS Code bindings name the
+/// base key (`shift+cmd+[`). So a US-layout shifted character, or an uppercase ASCII letter,
+/// becomes its base key with `shift` set.
 pub fn to_chord(ks: &Keystroke) -> Option<KeyChord> {
     if matches!(
         ks.key.as_str(),
@@ -16,12 +48,22 @@ pub fn to_chord(ks: &Keystroke) -> Option<KeyChord> {
     ) {
         return None;
     }
+    let mut shift = ks.modifiers.shift;
+    let key = if let Some(base) = unshift_us(&ks.key) {
+        shift = true;
+        base.to_string()
+    } else if ks.key.len() == 1 && ks.key.as_bytes()[0].is_ascii_uppercase() {
+        shift = true;
+        ks.key.to_ascii_lowercase()
+    } else {
+        ks.key.to_ascii_lowercase()
+    };
     Some(KeyChord {
         ctrl: ks.modifiers.control,
         alt: ks.modifiers.alt,
-        shift: ks.modifiers.shift,
+        shift,
         cmd: ks.modifiers.platform,
-        key: ks.key.to_ascii_lowercase(),
+        key,
     })
 }
 
