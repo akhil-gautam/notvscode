@@ -3315,6 +3315,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_display"
+version = "0.1.0"
+dependencies = [
+ "nv_syntax",
+ "nv_text",
+ "proptest 1.11.0",
+ "smallvec",
+]
+
+[[package]]
 name = "nv_fs"
 version = "0.1.0"
 dependencies = [

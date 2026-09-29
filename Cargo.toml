@@ -35,6 +35,7 @@ tree-sitter-python = "0.25"
 tree-sitter-toml-ng = "0.7"
 
 nv_command = { path = "crates/core/command" }
+nv_display = { path = "crates/core/display" }
 nv_fs = { path = "crates/core/fs" }
 nv_syntax = { path = "crates/core/syntax" }
 nv_jsonc = { path = "crates/core/jsonc" }
