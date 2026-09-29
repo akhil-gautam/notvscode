@@ -231,16 +231,21 @@ impl Rope {
     /// (excluding its terminator), and the result is clipped left to a boundary.
     pub fn point_to_offset(&self, p: Point) -> usize {
         let range = self.line_range(p.row);
-        self.clip((range.start + p.col).min(range.end), Bias::Left)
+        self.clip(range.start.saturating_add(p.col).min(range.end), Bias::Left)
     }
 
     pub fn len_utf16(&self) -> usize {
         self.0.len_utf16()
     }
 
-    /// UTF-16 code-unit index of `byte` (clamped). Used at the IME / LSP boundary.
+    /// UTF-16 code-unit index of `byte` (clamped, and clipped left to a char boundary). Used at
+    /// the IME / LSP boundary.
     pub fn byte_to_utf16(&self, byte: usize) -> usize {
-        self.0.byte_to_utf16_idx(byte.min(self.len_bytes()))
+        let mut byte = byte.min(self.len_bytes());
+        while !self.0.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        self.0.byte_to_utf16_idx(byte)
     }
 
     /// Byte offset of a UTF-16 code-unit index (clamped). A unit inside a surrogate pair maps

@@ -65,6 +65,8 @@ pub struct History {
     redo: Vec<Group>,
     interval: Duration,
     force_break: bool,
+    /// The newest group holds the last edit and nothing (undo, redo) has happened since.
+    amendable: bool,
 }
 
 impl History {
@@ -74,6 +76,7 @@ impl History {
             redo: Vec::new(),
             interval: group_interval,
             force_break: false,
+            amendable: false,
         }
     }
 
@@ -96,6 +99,7 @@ impl History {
     /// `original` is the text *before* `tx.changes` was applied.
     pub fn push(&mut self, tx: Transaction, original: &Rope, now: Instant, group: UndoGroup) {
         self.redo.clear();
+        self.amendable = true;
         let kind = match group {
             UndoGroup::Typing => EditKind::Insert,
             UndoGroup::Deleting => EditKind::Delete,
@@ -141,11 +145,21 @@ impl History {
         }
     }
 
-    /// Overwrite the newest group's `selections_after`. No-op on an empty history.
+    /// Overwrite `selections_after` of the group holding the last pushed edit. No-op when no
+    /// edit was pushed, or after an undo, redo or [`History::seal`] since that push.
     pub fn amend_selections_after(&mut self, selections: Selections) {
+        if !self.amendable {
+            return;
+        }
         if let Some(g) = self.undo.last_mut() {
             g.selections_after = selections;
         }
+    }
+
+    /// Stop [`History::amend_selections_after`] from reaching the last pushed edit (an edit
+    /// attempt that pushed nothing came after it).
+    pub(crate) fn seal(&mut self) {
+        self.amendable = false;
     }
 
     /// Pops the newest group; returns the transaction that undoes it.
@@ -158,6 +172,7 @@ impl History {
         };
         self.redo.push(g);
         self.force_break = true;
+        self.amendable = false;
         Some(tx)
     }
 
@@ -185,6 +200,7 @@ impl History {
         };
         self.undo.push(g);
         self.force_break = true;
+        self.amendable = false;
         Some(tx)
     }
 }

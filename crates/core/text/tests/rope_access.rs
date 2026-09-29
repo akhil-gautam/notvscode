@@ -44,6 +44,23 @@ fn points_round_trip_and_clamp() {
         "row clamps to last row"
     );
     assert_eq!(r.offset_to_point(999), Point::new(2, 1));
+    assert_eq!(
+        r.point_to_offset(Point::new(1, usize::MAX)),
+        8,
+        "a usize::MAX column clamps to line end without overflow"
+    );
+    assert_eq!(r.point_to_offset(Point::new(usize::MAX, usize::MAX)), 10);
+}
+
+#[test]
+fn byte_to_utf16_clips_a_mid_char_offset_left() {
+    let r = Rope::from_str("a😀bé");
+    for mid in 2..5 {
+        assert_eq!(r.byte_to_utf16(mid), 1, "byte {mid} is inside the emoji");
+    }
+    assert_eq!(r.byte_to_utf16(5), 3);
+    assert_eq!(r.byte_to_utf16(7), 4, "byte 7 is inside é");
+    assert_eq!(r.byte_to_utf16(8), 5);
 }
 
 #[test]

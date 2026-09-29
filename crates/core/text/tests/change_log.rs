@@ -110,3 +110,139 @@ fn declared_kinds_still_break_between_typing_and_deleting() {
     b.undo().unwrap();
     assert_eq!(b.text(), "");
 }
+
+#[test]
+fn amend_after_an_identity_edit_does_not_touch_the_previous_group() {
+    let mut b = Buffer::new("ab");
+    b.edit(&[(0..0, "X")], &cursor(0), UndoGroup::Break)
+        .unwrap();
+    b.edit(&[(1..1, "")], &cursor(1), UndoGroup::Break).unwrap();
+    b.amend_selections_after(Selections::single(SelRange::new(0, 3)));
+    b.undo().unwrap();
+    let after = b.redo().unwrap();
+    assert_eq!(
+        after.primary().range(),
+        1..1,
+        "redo keeps the mapped cursor"
+    );
+}
+
+#[test]
+fn amend_after_undo_or_redo_is_a_no_op() {
+    let mut b = Buffer::new("ab");
+    b.edit(&[(0..0, "X")], &cursor(0), UndoGroup::Break)
+        .unwrap();
+    b.edit(&[(1..1, "Y")], &cursor(1), UndoGroup::Break)
+        .unwrap();
+    b.undo().unwrap();
+    b.amend_selections_after(Selections::single(SelRange::new(0, 3)));
+    let after = b.redo().unwrap();
+    assert_eq!(after.primary().range(), 2..2, "undo left the X group alone");
+    b.amend_selections_after(Selections::single(SelRange::new(0, 3)));
+    b.undo().unwrap();
+    let after = b.redo().unwrap();
+    assert_eq!(after.primary().range(), 2..2, "redo left the Y group alone");
+    b.undo().unwrap();
+    b.undo().unwrap();
+    let after = b.redo().unwrap();
+    assert_eq!(after.primary().range(), 1..1);
+}
+
+#[test]
+fn amend_after_a_failed_edit_is_a_no_op() {
+    let mut b = Buffer::new("ab");
+    b.edit(&[(0..0, "X")], &cursor(0), UndoGroup::Break)
+        .unwrap();
+    assert!(
+        b.edit(&[(9..9, "x")], &cursor(1), UndoGroup::Break)
+            .is_err()
+    );
+    b.amend_selections_after(Selections::single(SelRange::new(0, 3)));
+    b.undo().unwrap();
+    assert_eq!(b.redo().unwrap().primary().range(), 1..1);
+}
+
+#[test]
+fn history_amend_on_an_empty_history_is_a_no_op() {
+    let mut h = nv_text::History::new(nv_text::UNDO_GROUP_INTERVAL);
+    h.amend_selections_after(cursor(3));
+    assert!(!h.can_undo());
+    assert!(h.undo().is_none());
+}
+
+#[test]
+fn merge_ignores_the_grouping_interval() {
+    let mut b = Buffer::new("");
+    let t0 = std::time::Instant::now();
+    b.edit_at(t0, &[(0..0, "n")], &cursor(0), UndoGroup::Auto)
+        .unwrap();
+    b.edit_at(
+        t0 + std::time::Duration::from_secs(10),
+        &[(0..1, "に")],
+        &cursor(1),
+        UndoGroup::Merge,
+    )
+    .unwrap();
+    b.undo().unwrap();
+    assert_eq!(b.text(), "");
+    assert!(b.undo().is_none(), "one undo step");
+}
+
+#[test]
+fn merge_does_not_join_a_group_closed_by_a_line_break() {
+    let mut b = Buffer::new("");
+    let t0 = std::time::Instant::now();
+    b.edit_at(t0, &[(0..0, "\n")], &cursor(0), UndoGroup::Auto)
+        .unwrap();
+    b.edit_at(t0, &[(1..1, "x")], &cursor(1), UndoGroup::Merge)
+        .unwrap();
+    b.undo().unwrap();
+    assert_eq!(b.text(), "\n");
+}
+
+#[test]
+fn merge_that_inserts_a_line_break_closes_the_group() {
+    let mut b = Buffer::new("");
+    let t0 = std::time::Instant::now();
+    b.edit_at(t0, &[(0..0, "a")], &cursor(0), UndoGroup::Auto)
+        .unwrap();
+    b.edit_at(t0, &[(1..1, "\n")], &cursor(1), UndoGroup::Merge)
+        .unwrap();
+    b.edit_at(t0, &[(2..2, "b")], &cursor(2), UndoGroup::Merge)
+        .unwrap();
+    b.undo().unwrap();
+    assert_eq!(b.text(), "a\n", "the merged line break closed the group");
+    b.undo().unwrap();
+    assert_eq!(b.text(), "");
+}
+
+#[test]
+fn typing_does_not_join_after_the_interval() {
+    let mut b = Buffer::new("");
+    let t0 = std::time::Instant::now();
+    b.edit_at(t0, &[(0..0, "a")], &cursor(0), UndoGroup::Typing)
+        .unwrap();
+    b.edit_at(
+        t0 + nv_text::UNDO_GROUP_INTERVAL + std::time::Duration::from_millis(1),
+        &[(1..1, "b")],
+        &cursor(1),
+        UndoGroup::Typing,
+    )
+    .unwrap();
+    b.undo().unwrap();
+    assert_eq!(b.text(), "a");
+}
+
+#[test]
+fn a_grouped_run_logs_one_change_per_edit() {
+    let mut b = Buffer::new("");
+    let t0 = std::time::Instant::now();
+    for (i, c) in ["a", "b", "c"].into_iter().enumerate() {
+        b.edit_at(t0, &[(i..i, c)], &cursor(i), UndoGroup::Typing)
+            .unwrap();
+    }
+    let log = b.take_changes();
+    assert_eq!(log.len(), 3);
+    assert_eq!(log[1].text_after.to_string(), "ab");
+    assert_eq!(b.history().undo_len(), 1);
+}

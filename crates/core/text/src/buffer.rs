@@ -152,6 +152,8 @@ impl Buffer {
         selections_before: &Selections,
         group: UndoGroup,
     ) -> Result<(u64, Selections), TextError> {
+        // Only an edit that reaches history may be amended afterwards.
+        self.history.seal();
         let mut prev_end = 0;
         for (r, _) in edits {
             if r.start > r.end
@@ -288,8 +290,10 @@ impl Buffer {
         std::mem::take(&mut self.pending_changes)
     }
 
-    /// Replace the selections the newest undo step restores on redo, for commands whose final
-    /// selections are not the mapped ones (move lines, copy lines). No-op on an empty history.
+    /// Replace the selections the last edit's undo step restores on redo, for commands whose
+    /// final selections are not the mapped ones (move lines, copy lines). Call it right after a
+    /// non-identity edit: it is a no-op when the last buffer operation was an identity or failed
+    /// edit, an undo or a redo, and on an empty history.
     pub fn amend_selections_after(&mut self, selections: Selections) {
         self.history.amend_selections_after(selections);
     }
