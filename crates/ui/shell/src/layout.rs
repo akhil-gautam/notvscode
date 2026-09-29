@@ -104,6 +104,73 @@ pub const STATUS_ICON: f32 = 14.;
 /// VS Code's reference window size (the parity screenshots): 1440x900 pt.
 pub const REFERENCE_WINDOW: (f32, f32) = (1440., 900.);
 
+const CARDS_TOP: f32 = TITLE_BAR_HEIGHT;
+const CARDS_HEIGHT: f32 = REFERENCE_WINDOW.1 - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT;
+const EDITOR_X: f32 = CARD_MARGIN + ACTIVITY_BAR_WIDTH + SIDEBAR_WIDTH + CARD_MARGIN;
+const AUX_X: f32 = REFERENCE_WINDOW.0 - CARD_MARGIN - AUX_BAR_WIDTH;
+const EDITOR_INNER_X: f32 = EDITOR_X + tokens::STROKE;
+const EDITOR_INNER_W: f32 = AUX_X - CARD_MARGIN - EDITOR_X - 2. * tokens::STROKE;
+
+/// Regions `parity_diff` compares against VS Code's reference screenshot, as `[x, y, w, h]`
+/// points in the [`REFERENCE_WINDOW`] with the side bar and secondary side bar shown and one
+/// editor open.
+pub const PARITY_REGIONS: [(&str, [f32; 4]); 8] = [
+    ("title bar", [0., 0., REFERENCE_WINDOW.0, TITLE_BAR_HEIGHT]),
+    (
+        "activity bar",
+        [CARD_MARGIN, CARDS_TOP, ACTIVITY_BAR_WIDTH, CARDS_HEIGHT],
+    ),
+    (
+        "side bar",
+        [
+            CARD_MARGIN + ACTIVITY_BAR_WIDTH,
+            CARDS_TOP,
+            SIDEBAR_WIDTH,
+            CARDS_HEIGHT,
+        ],
+    ),
+    (
+        "editor tabs",
+        [
+            EDITOR_INNER_X,
+            CARDS_TOP + tokens::STROKE,
+            EDITOR_INNER_W,
+            TAB_HEIGHT,
+        ],
+    ),
+    (
+        "breadcrumbs",
+        [
+            EDITOR_INNER_X,
+            CARDS_TOP + tokens::STROKE + TAB_HEIGHT,
+            EDITOR_INNER_W,
+            BREADCRUMBS_HEIGHT,
+        ],
+    ),
+    (
+        "editor text",
+        [
+            EDITOR_INNER_X,
+            CARDS_TOP + tokens::STROKE + TAB_HEIGHT + BREADCRUMBS_HEIGHT,
+            EDITOR_INNER_W,
+            CARDS_HEIGHT - 2. * tokens::STROKE - TAB_HEIGHT - BREADCRUMBS_HEIGHT,
+        ],
+    ),
+    (
+        "secondary side bar",
+        [AUX_X, CARDS_TOP, AUX_BAR_WIDTH, CARDS_HEIGHT],
+    ),
+    (
+        "status bar",
+        [
+            0.,
+            REFERENCE_WINDOW.1 - STATUS_BAR_HEIGHT,
+            REFERENCE_WINDOW.0,
+            STATUS_BAR_HEIGHT,
+        ],
+    ),
+];
+
 /// Command center width in a window `window_width` wide.
 pub fn command_center_width(window_width: f32) -> f32 {
     (window_width * COMMAND_CENTER_WIDTH_FRACTION).min(COMMAND_CENTER_MAX_WIDTH)

@@ -149,3 +149,32 @@ fn the_explorer_lists_open_editors_and_selects_the_active_one(cx: &mut TestAppCo
     h.click(cx, "explorer-row-0");
     assert_eq!(h.title(cx), "a.txt — notvscode");
 }
+
+#[gpui::test]
+fn parity_regions_are_the_drawn_parts(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let p = h.file("main.rs", "fn main() {}\n");
+    h.open(cx, &p);
+    let (w, hgt) = layout::REFERENCE_WINDOW;
+    VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(w), px(hgt)));
+    for (name, selector) in [
+        ("title bar", "title-bar"),
+        ("activity bar", "activity-bar"),
+        ("side bar", "sidebar"),
+        ("editor tabs", "tab-strip"),
+        ("breadcrumbs", "breadcrumbs"),
+        ("secondary side bar", "aux-card"),
+        ("status bar", "status-bar"),
+    ] {
+        let [x, y, rw, rh] = layout::PARITY_REGIONS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap()
+            .1;
+        assert_eq!(
+            rect(h.bounds(cx, selector).unwrap()),
+            [x, y, x + rw, y + rh],
+            "{name}"
+        );
+    }
+}

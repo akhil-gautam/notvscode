@@ -3400,6 +3400,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_parity_diff"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nv_shell",
+ "png 0.18.1",
+ "tempfile",
+]
+
+[[package]]
 name = "nv_shell"
 version = "0.1.0"
 dependencies = [
