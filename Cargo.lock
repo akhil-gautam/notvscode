@@ -3343,6 +3343,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_widgets"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "objc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

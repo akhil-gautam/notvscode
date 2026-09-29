@@ -1,0 +1,83 @@
+use gpui::{
+    AnyWindowHandle, Context, Entity, Focusable, Render, TestAppContext, Window, div, prelude::*,
+};
+use nv_widgets::{TextInput, TextInputEvent, TextInputStyle};
+use std::{cell::Cell, rc::Rc};
+
+struct Host {
+    input: Entity<TextInput>,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.input.clone())
+    }
+}
+
+fn style() -> TextInputStyle {
+    TextInputStyle {
+        background: gpui::black(),
+        foreground: gpui::white(),
+        placeholder: gpui::opaque_grey(0.5, 1.0),
+        selection: gpui::blue(),
+        cursor: gpui::white(),
+    }
+}
+
+fn host(cx: &mut TestAppContext) -> (gpui::WindowHandle<Host>, Entity<TextInput>, Rc<Cell<usize>>) {
+    let changed = Rc::new(Cell::new(0));
+    let changed2 = changed.clone();
+    let window = cx.add_window(|window, cx| {
+        let input = cx.new(|cx| TextInput::new("Type…", style(), cx));
+        cx.subscribe(&input, move |_: &mut Host, _, _: &TextInputEvent, _| {
+            changed2.set(changed2.get() + 1)
+        })
+        .detach();
+        window.focus(&input.focus_handle(cx), cx);
+        Host { input }
+    });
+    let input = window.update(cx, |h, _, _| h.input.clone()).unwrap();
+    (window, input, changed)
+}
+
+#[gpui::test]
+fn typing_inserts_and_emits_changed(cx: &mut TestAppContext) {
+    let (window, input, changed) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "héllo");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "héllo");
+    assert_eq!(changed.get(), 5);
+}
+
+#[gpui::test]
+fn backspace_left_right_and_select_all(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "abc");
+    cx.simulate_keystrokes(any, "backspace");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "ab");
+    cx.simulate_keystrokes(any, "left");
+    cx.simulate_input(any, "X");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "aXb");
+    cx.simulate_keystrokes(any, "cmd-a");
+    cx.simulate_input(any, "z");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "z");
+}
+
+#[gpui::test]
+fn set_text_replaces_and_moves_cursor_to_end(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    input.update(cx, |i, cx| i.set_text("seed", cx));
+    cx.simulate_input(any, "!");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "seed!");
+}
+
+#[gpui::test]
+fn backspace_on_empty_is_noop(cx: &mut TestAppContext) {
+    let (window, input, changed) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_keystrokes(any, "backspace");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "");
+    assert_eq!(changed.get(), 0);
+}
