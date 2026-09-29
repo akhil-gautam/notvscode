@@ -34,6 +34,29 @@ fn rust_tokens_get_vocabulary_names() {
 }
 
 #[test]
+fn rust_storage_keywords_get_the_storage_captures() {
+    // VS Code's Rust grammar: let/mod/extern/struct/enum/trait/type are storage.type,
+    // const/static/pub/mut storage.modifier, fn/impl/use stay keyword.other.
+    let spans = names(
+        "pub struct S;\nenum E {}\ntrait T {}\ntype A = u8;\nmod m {}\nextern \"C\" {}\n\
+         const C: u8 = 0;\nstatic X: u8 = 0;\nimpl S { fn f(&mut self) { let mut y = 1; } }\nuse a;\n",
+        "rust",
+    );
+    for kw in ["struct", "enum", "trait", "type", "mod", "extern", "let"] {
+        assert!(has(&spans, kw, "keyword.storage.type"), "{kw}: {spans:?}");
+    }
+    for kw in ["pub", "const", "static", "mut"] {
+        assert!(
+            has(&spans, kw, "keyword.storage.modifier"),
+            "{kw}: {spans:?}"
+        );
+    }
+    for kw in ["fn", "impl", "use"] {
+        assert!(has(&spans, kw, "keyword"), "{kw}: {spans:?}");
+    }
+}
+
+#[test]
 fn spans_are_sorted_disjoint_and_clamped_to_the_range() {
     let src = "let a = \"hello world\"; // c\n";
     let reg = LanguageRegistry::builtin();

@@ -12,7 +12,7 @@ fn capture_names_map_by_longest_prefix() {
     assert_eq!(id("_private"), None);
     assert_eq!(id("spell"), None);
     assert_eq!(HighlightId(9999).name(), "");
-    assert_eq!(HIGHLIGHT_NAMES.len(), 37);
+    assert_eq!(HIGHLIGHT_NAMES.len(), 39);
 }
 
 #[test]

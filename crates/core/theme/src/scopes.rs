@@ -1,7 +1,8 @@
 /// Syntax capture name (the `nv_syntax` vocabulary) → the TextMate scopes VS Code's grammars
-/// give the same tokens, so VS Code themes colour tree-sitter highlights the way they colour
-/// TextMate tokens. Selector matching is by dot-prefix, so one specific scope per capture is
-/// enough (`constant.language.boolean` still matches a `constant.language` rule).
+/// give the same tokens, most specific first (the leaf scope, then a parent scope the grammar
+/// also puts on the token), so VS Code themes colour tree-sitter highlights the way they
+/// colour TextMate tokens. Selector matching is by dot-prefix, so one specific scope per
+/// level is enough (`constant.language.boolean` still matches a `constant.language` rule).
 const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
     ("attribute", &["entity.other.attribute-name"]),
     ("boolean", &["constant.language.boolean"]),
@@ -18,6 +19,10 @@ const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
     ("function.method", &["entity.name.function.member"]),
     ("keyword", &["keyword"]),
     ("keyword.control", &["keyword.control"]),
+    // Rust `const`/`static`/`pub`/`mut`: `storage.modifier[.visibility|.mut].rust`.
+    ("keyword.storage.modifier", &["storage.modifier"]),
+    // Rust `let`/`mod`/`extern`: `keyword.other.rust storage.type.rust`.
+    ("keyword.storage.type", &["storage.type", "keyword.other"]),
     ("label", &["entity.name.label"]),
     ("number", &["constant.numeric"]),
     ("operator", &["keyword.operator"]),
@@ -43,7 +48,7 @@ const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
 ];
 
 /// Number of capture names in the table (the `nv_syntax` vocabulary size).
-pub const CAPTURE_COUNT: usize = 37;
+pub const CAPTURE_COUNT: usize = 39;
 
 /// TextMate scopes for a capture name; empty for an unknown name.
 pub fn scopes_for_capture(capture: &str) -> &'static [&'static str] {

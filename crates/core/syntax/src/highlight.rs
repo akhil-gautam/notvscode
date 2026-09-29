@@ -16,6 +16,8 @@ pub const HIGHLIGHT_NAMES: &[&str] = &[
     "function.method",
     "keyword",
     "keyword.control",
+    "keyword.storage.modifier",
+    "keyword.storage.type",
     "label",
     "number",
     "operator",

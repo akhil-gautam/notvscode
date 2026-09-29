@@ -56,7 +56,7 @@ fn snapshot_of_a_highlighted_rust_file_with_a_cursor() {
     let expected = "\
 text_x=80.0 numbers_right=54.0
 row 0 y=0.0 n=1 \"fn main() {\" [2:keyword 1:- 4:function 2:punctuation.bracket 1:- 1:punctuation.bracket]
-row 1 y=18.0 n=2* \"    let x = 1;\" [4:- 3:keyword 5:- 1:number 1:punctuation.delimiter]
+row 1 y=18.0 n=2* \"    let x = 1;\" [4:- 3:keyword.storage.type 5:- 1:number 1:punctuation.delimiter]
 row 2 y=36.0 n=3 \"}\" [1:punctuation.bracket]
 CurrentLine x=80.0 y=18.0 w=320.0 h=18.0
 Cursor x=108.8 y=18.0 w=2.0 h=18.0

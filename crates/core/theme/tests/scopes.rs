@@ -36,7 +36,7 @@ fn dark_2026_overrides_apply() {
 
 #[test]
 fn every_capture_has_scopes_and_unknown_is_empty() {
-    assert_eq!(known_captures().count(), 37);
+    assert_eq!(known_captures().count(), 39);
     for c in known_captures() {
         assert!(!scopes_for_capture(c).is_empty(), "{c}");
     }
@@ -45,4 +45,33 @@ fn every_capture_has_scopes_and_unknown_is_empty() {
         Theme::dark_modern().style_for_capture("nope").foreground,
         None
     );
+}
+
+#[test]
+fn storage_captures_colour_like_vs_code_rust_tokens() {
+    let monokai = Theme::from_json(
+        "Monokai",
+        include_str!("fixtures/monokai-color-theme.json"),
+        &|_| None,
+    )
+    .unwrap();
+    // Monokai: keyword and storage pink, storage.type cyan italic.
+    let st = monokai.style_for_capture("keyword.storage.type");
+    assert_eq!(
+        st.foreground,
+        Rgba::parse("#66D9EF"),
+        "let → storage.type.rust"
+    );
+    assert!(st.italic);
+    let sm = monokai.style_for_capture("keyword.storage.modifier");
+    assert_eq!(
+        sm.foreground,
+        Rgba::parse("#F92672"),
+        "pub → storage.modifier"
+    );
+    assert!(!sm.italic, "Monokai's storage rule clears fontStyle");
+    assert_eq!(fg(&monokai, "keyword"), Rgba::parse("#F92672"));
+    let dm = Theme::dark_modern();
+    assert_eq!(fg(&dm, "keyword.storage.type"), Rgba::parse("#569CD6"));
+    assert_eq!(fg(&dm, "keyword.storage.modifier"), Rgba::parse("#569CD6"));
 }

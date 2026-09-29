@@ -129,7 +129,13 @@ impl LanguageRegistry {
 
 /// Patterns prepended to a crate query. For identical ranges the earliest pattern wins, so
 /// these refine the crate's captures (VS Code colours control-flow keywords differently).
+/// VS Code's Rust grammar scopes `let`/`mod`/`extern`/`struct`/`enum`/`trait`/`type` as
+/// `storage.type` and `const`/`static`/`pub`/`mut` as `storage.modifier`; `fn`, `impl`,
+/// `use`… stay `keyword.other`.
 const RUST_EXTRA: &str = r#"["if" "else" "match" "loop" "while" "for" "in" "return" "break" "continue" "yield"] @keyword.control
+["let" "mod" "extern" "struct" "enum" "trait" "type"] @keyword.storage.type
+["const" "static" "pub"] @keyword.storage.modifier
+(mutable_specifier) @keyword.storage.modifier
 (integer_literal) @number
 (float_literal) @number
 (boolean_literal) @boolean
