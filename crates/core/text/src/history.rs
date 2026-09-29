@@ -131,6 +131,21 @@ impl History {
         Some(tx)
     }
 
+    /// Reverts the stack move of the last successful [`History::undo`] after its transaction
+    /// could not be applied, so the group stays undoable.
+    pub(crate) fn cancel_undo(&mut self) {
+        if let Some(g) = self.redo.pop() {
+            self.undo.push(g);
+        }
+    }
+
+    /// Reverts the stack move of the last successful [`History::redo`].
+    pub(crate) fn cancel_redo(&mut self) {
+        if let Some(g) = self.undo.pop() {
+            self.redo.push(g);
+        }
+    }
+
     pub fn redo(&mut self) -> Option<Transaction> {
         let g = self.redo.pop()?;
         let tx = Transaction {

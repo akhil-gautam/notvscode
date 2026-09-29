@@ -1,4 +1,7 @@
-use nv_text::{Assoc, Buffer, LineEnding, Marker, SelRange, Selections, TextEdit, UndoGroup};
+use nv_text::{
+    Assoc, Bias, Buffer, LineEnding, Marker, Rope, SelRange, Selections, TextEdit, UndoGroup,
+};
+use proptest::prelude::*;
 use std::time::{Duration, Instant};
 
 fn cursors(offs: &[usize]) -> Selections {
@@ -11,6 +14,20 @@ fn new_buffer_detects_line_ending() {
     assert_eq!(Buffer::new("a\r\nb\nc").line_ending(), LineEnding::CrLf);
     assert_eq!(Buffer::new("abc").line_ending(), LineEnding::Lf);
     assert_eq!(LineEnding::CrLf.as_str(), "\r\n");
+}
+
+#[test]
+fn line_ending_detect_first_break_wins() {
+    let detect = |s: &str| LineEnding::detect(&Rope::from_str(s));
+    assert_eq!(detect("a\r\nb"), LineEnding::CrLf);
+    assert_eq!(detect("a\nb"), LineEnding::Lf);
+    assert_eq!(detect("abc"), LineEnding::Lf);
+    assert_eq!(detect("\r\n"), LineEnding::CrLf);
+    assert_eq!(detect("a\rb"), LineEnding::Cr);
+    assert_eq!(detect(""), LineEnding::Lf);
+    assert_eq!(detect("a\rb\r\nc"), LineEnding::Cr, "first break wins");
+    assert_eq!(detect("a\nb\r\nc"), LineEnding::Lf, "first break wins");
+    assert_eq!(LineEnding::Cr.as_str(), "\r");
 }
 
 #[test]
@@ -292,4 +309,145 @@ fn identity_edit_is_not_recorded() {
         "pending redo survives identity edits"
     );
     assert!(b.redo().is_some());
+}
+
+// ---- edits that join or split a CR/LF pair ----
+
+/// Every selection end and marker endpoint sits on a boundary that does not split `\r\n`.
+fn assert_all_on_boundaries(b: &Buffer, sel: &Selections) {
+    let rope = b.rope();
+    for r in sel.ranges() {
+        assert!(
+            rope.is_boundary(r.anchor),
+            "anchor {} in {:?}",
+            r.anchor,
+            rope
+        );
+        assert!(rope.is_boundary(r.head), "head {} in {:?}", r.head, rope);
+    }
+    for (_, m) in b.markers().iter() {
+        assert!(m.range.start <= m.range.end, "{:?}", m.range);
+        assert!(
+            rope.is_boundary(m.range.start),
+            "{:?} in {:?}",
+            m.range,
+            rope
+        );
+        assert!(rope.is_boundary(m.range.end), "{:?} in {:?}", m.range, rope);
+    }
+}
+
+fn round_trip(initial: &str, edit: (std::ops::Range<usize>, &str), cursor: usize, edited: &str) {
+    let mut b = Buffer::new(initial);
+    let (_, sel) = b
+        .edit(&[edit], &cursors(&[cursor]), UndoGroup::Break)
+        .unwrap();
+    assert_eq!(b.text(), edited);
+    assert_all_on_boundaries(&b, &sel);
+    let sel = b.undo().expect("undo");
+    assert_eq!(b.text(), initial);
+    assert_all_on_boundaries(&b, &sel);
+    let sel = b.redo().expect("redo");
+    assert_eq!(b.text(), edited);
+    assert_all_on_boundaries(&b, &sel);
+    let sel = b.undo().expect("second undo");
+    assert_eq!(b.text(), initial);
+    assert_all_on_boundaries(&b, &sel);
+}
+
+#[test]
+fn delete_joining_cr_and_lf_undoes() {
+    round_trip("a\rX\nb", (2..3, ""), 3, "a\r\nb");
+}
+
+#[test]
+fn insert_ending_in_cr_before_lf_undoes() {
+    round_trip("a\nb", (1..1, "x\r"), 1, "ax\r\nb");
+}
+
+#[test]
+fn enter_after_lone_cr_undoes() {
+    round_trip("a\rb", (2..2, "\n"), 2, "a\r\nb");
+}
+
+#[test]
+fn replace_between_cr_and_lf_keeps_them_apart() {
+    round_trip("a\rX\nb", (2..3, "Y"), 3, "a\rY\nb");
+}
+
+#[test]
+fn cursor_and_markers_between_cr_and_lf_are_clipped_before_cr() {
+    let mut b = Buffer::new("a\rX\nb");
+    let empty = b.markers_mut().insert(Marker {
+        range: 3..3,
+        start_bias: Assoc::Before,
+        end_bias: Assoc::After,
+        kind: 0,
+    });
+    let spans = b.markers_mut().insert(Marker {
+        range: 0..3,
+        start_bias: Assoc::After,
+        end_bias: Assoc::Before,
+        kind: 0,
+    });
+    let (_, sel) = b
+        .edit(&[(2..3, "")], &cursors(&[3]), UndoGroup::Break)
+        .unwrap();
+    assert_eq!(b.text(), "a\r\nb");
+    assert_eq!(sel.primary().head, 1, "cursor moves before the \\r");
+    assert_eq!(b.markers().get(empty).unwrap().range, 1..1);
+    assert_eq!(b.markers().get(spans).unwrap().range, 0..1);
+    assert_all_on_boundaries(&b, &sel);
+    // The next keystroke at the returned cursor succeeds.
+    let h = sel.primary().head;
+    b.edit(&[(h..h, "Z")], &sel, UndoGroup::Break).unwrap();
+    assert_eq!(b.text(), "aZ\r\nb");
+}
+
+fn cr_text(max: usize) -> impl Strategy<Value = String> {
+    proptest::collection::vec(
+        prop_oneof![Just("a"), Just("é"), Just("\r"), Just("\n"), Just("\r\n")],
+        0..max,
+    )
+    .prop_map(|v| v.concat())
+}
+
+proptest! {
+    #[test]
+    fn undo_redo_round_trips_with_cr_lf(
+        initial in cr_text(12),
+        steps in proptest::collection::vec((0usize..40, 0usize..40, cr_text(4), 0usize..40), 1..20),
+        marks in proptest::collection::vec((0usize..40, 0usize..40), 3),
+    ) {
+        let mut b = Buffer::new(&initial);
+        let biases = [
+            (Assoc::Before, Assoc::After),
+            (Assoc::After, Assoc::Before),
+            (Assoc::After, Assoc::After),
+        ];
+        for ((x, y), (sb, eb)) in marks.iter().zip(biases) {
+            let r = b.rope();
+            let (s, e) = (r.clip(*x.min(y), Bias::Left), r.clip(*x.max(y), Bias::Right));
+            b.markers_mut().insert(Marker { range: s..e, start_bias: sb, end_bias: eb, kind: 0 });
+        }
+        assert_all_on_boundaries(&b, &cursors(&[0]));
+        for (x, y, t, c) in steps {
+            let r = b.rope();
+            let (s, e) = (r.clip(x.min(y), Bias::Left), r.clip(x.max(y), Bias::Right));
+            let c = r.clip(c, Bias::Right);
+            let before = Selections::from_ranges(vec![SelRange::new(s, e), SelRange::cursor(c)], 0);
+            if let Ok((_, sel)) = b.edit_at(Instant::now(), &[(s..e, t.as_str())], &before, UndoGroup::Break) {
+                assert_all_on_boundaries(&b, &sel);
+            }
+        }
+        let edited = b.text();
+        while let Some(sel) = b.undo() {
+            assert_all_on_boundaries(&b, &sel);
+        }
+        prop_assert_eq!(b.text(), initial);
+        while let Some(sel) = b.redo() {
+            assert_all_on_boundaries(&b, &sel);
+        }
+        prop_assert_eq!(b.text(), edited);
+    }
 }

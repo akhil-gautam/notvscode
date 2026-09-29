@@ -1,4 +1,7 @@
-use crate::{ChangeSet, History, MarkerSet, Rope, Selections, TextError, Transaction, UndoGroup};
+use crate::{
+    Bias, ChangeSet, History, MarkerSet, Rope, SelRange, Selections, TextError, Transaction,
+    UndoGroup,
+};
 use std::{
     ops::Range,
     time::{Duration, Instant},
@@ -10,14 +13,22 @@ pub const UNDO_GROUP_INTERVAL: Duration = Duration::from_millis(300);
 pub enum LineEnding {
     Lf,
     CrLf,
+    Cr,
 }
 
 impl LineEnding {
-    /// First line break decides; a file with no line break is `Lf`.
+    /// First line break (`\r\n`, `\n` or lone `\r`) decides; a file with no line break is `Lf`.
     pub fn detect(rope: &Rope) -> LineEnding {
         let end = rope.line_range(0).end;
-        if end < rope.len_bytes() && rope.slice(end..(end + 2).min(rope.len_bytes())) == "\r\n" {
+        let len = rope.len_bytes();
+        if end >= len {
+            return LineEnding::Lf;
+        }
+        let brk = rope.slice(end..(end + 2).min(len));
+        if brk.starts_with("\r\n") {
             LineEnding::CrLf
+        } else if brk.starts_with('\r') {
+            LineEnding::Cr
         } else {
             LineEnding::Lf
         }
@@ -27,8 +38,35 @@ impl LineEnding {
         match self {
             LineEnding::Lf => "\n",
             LineEnding::CrLf => "\r\n",
+            LineEnding::Cr => "\r",
         }
     }
+}
+
+/// Moves every selection end that splits a `\r\n` pair to the boundary on its left, i.e.
+/// before the `\r`, so a cursor never lands where the next edit would be rejected.
+fn clip_selections(rope: &Rope, sel: &Selections) -> Selections {
+    let ranges = sel
+        .ranges()
+        .iter()
+        .map(|r| {
+            let (anchor, head) = (
+                rope.clip(r.anchor, Bias::Left),
+                rope.clip(r.head, Bias::Left),
+            );
+            if (anchor, head) == (r.anchor, r.head) {
+                *r
+            } else {
+                SelRange {
+                    anchor,
+                    head,
+                    goal_x: None,
+                    affinity: r.affinity,
+                }
+            }
+        })
+        .collect();
+    Selections::from_ranges(ranges, sel.primary_index())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,8 +159,9 @@ impl Buffer {
         cs.apply(&mut next)?;
         let original = std::mem::replace(&mut self.rope, next);
         self.markers.remap(&cs);
+        self.markers.clip(&self.rope);
         self.version += 1;
-        let selections_after = selections_before.map(&cs);
+        let selections_after = clip_selections(&self.rope, &selections_before.map(&cs));
         self.history.push(
             Transaction {
                 changes: cs,
@@ -160,23 +199,38 @@ impl Buffer {
         self.history.break_group();
     }
 
+    /// `None` when there is nothing to undo, or when the undo step cannot be applied (logged;
+    /// buffer and history are left unchanged).
     pub fn undo(&mut self) -> Option<Selections> {
         let tx = self.history.undo()?;
-        self.apply_history_tx(&tx);
-        Some(tx.selections_after)
+        if let Err(err) = self.apply_history_tx(&tx) {
+            tracing::error!(%err, "undo failed; history left unchanged");
+            self.history.cancel_undo();
+            return None;
+        }
+        Some(clip_selections(&self.rope, &tx.selections_after))
     }
 
+    /// `None` when there is nothing to redo, or when the redo step cannot be applied (logged;
+    /// buffer and history are left unchanged).
     pub fn redo(&mut self) -> Option<Selections> {
         let tx = self.history.redo()?;
-        self.apply_history_tx(&tx);
-        Some(tx.selections_after)
+        if let Err(err) = self.apply_history_tx(&tx) {
+            tracing::error!(%err, "redo failed; history left unchanged");
+            self.history.cancel_redo();
+            return None;
+        }
+        Some(clip_selections(&self.rope, &tx.selections_after))
     }
 
-    fn apply_history_tx(&mut self, tx: &Transaction) {
-        tx.changes
-            .apply(&mut self.rope)
-            .expect("history change sets always match the buffer");
+    /// Applies to a clone and commits only on success.
+    fn apply_history_tx(&mut self, tx: &Transaction) -> Result<(), TextError> {
+        let mut next = self.rope.clone();
+        tx.changes.apply(&mut next)?;
+        self.rope = next;
         self.markers.remap(&tx.changes);
+        self.markers.clip(&self.rope);
         self.version += 1;
+        Ok(())
     }
 }

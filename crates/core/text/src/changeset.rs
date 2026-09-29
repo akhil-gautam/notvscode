@@ -120,9 +120,13 @@ impl ChangeSet {
 
     /// Applies the change set to `rope`.
     ///
-    /// Not atomic: an `Err` returned mid-apply (only possible via a non-boundary offset, which
-    /// `Buffer` prevents) leaves the rope partially edited. A length mismatch is detected up
-    /// front and leaves the rope untouched.
+    /// Offsets need only be char boundaries: an edit may legitimately create or destroy a
+    /// `\r\n` pair, and its inverse must be able to undo that. The "never split CRLF" rule
+    /// applies to user-supplied edit ranges and is enforced by `Buffer::edit_at`.
+    ///
+    /// Not atomic: an `Err` returned mid-apply (only possible via a non-char-boundary offset)
+    /// leaves the rope partially edited, so callers apply to a clone. A length mismatch is
+    /// detected up front and leaves the rope untouched.
     pub fn apply(&self, rope: &mut Rope) -> Result<(), TextError> {
         if rope.len_bytes() != self.len_before {
             return Err(TextError::LengthMismatch {
@@ -132,20 +136,12 @@ impl ChangeSet {
         }
         debug_assert_eq!(self.consumed(), self.len_before);
         let mut pos = 0;
-        let mut ops = self.ops.iter().peekable();
-        while let Some(op) = ops.next() {
+        for op in &self.ops {
             match op {
                 Op::Retain(n) => pos += n,
-                Op::Delete(n) => rope.remove(pos..pos + n)?,
+                Op::Delete(n) => rope.remove_unchecked_crlf(pos..pos + n)?,
                 Op::Insert(s) => {
-                    // A replacement is stored `[Insert, Delete]`. Delete the original bytes first
-                    // so the inserted text cannot form a `\r\n` pair with them (replacing `\n`
-                    // with `\r` would otherwise make the delete split a CRLF).
-                    if let Some(Op::Delete(n)) = ops.peek() {
-                        rope.remove(pos..pos + n)?;
-                        ops.next();
-                    }
-                    rope.insert(pos, s)?;
+                    rope.insert_unchecked_crlf(pos, s)?;
                     pos += s.len();
                 }
             }
@@ -165,7 +161,11 @@ impl ChangeSet {
                     pos += n;
                 }
                 Op::Delete(n) => {
-                    inv.insert(&original.slice(pos..pos + n));
+                    // Exact bytes: `Rope::slice` would widen a range that splits `\r\n`.
+                    let deleted = original
+                        .slice_unchecked_crlf(pos..pos + n)
+                        .unwrap_or_else(|| original.slice(pos..pos + n));
+                    inv.insert(&deleted);
                     pos += n;
                 }
                 Op::Insert(s) => inv.delete(s.len()),

@@ -177,7 +177,14 @@ fn identity() {
 
 fn text() -> impl Strategy<Value = String> {
     proptest::collection::vec(
-        prop_oneof![Just("a"), Just("b"), Just("é"), Just("\n")],
+        prop_oneof![
+            Just("a"),
+            Just("b"),
+            Just("é"),
+            Just("\n"),
+            Just("\r"),
+            Just("\r\n")
+        ],
         0..20,
     )
     .prop_map(|v| v.concat())
@@ -212,8 +219,8 @@ fn edits_for(s: &str) -> impl Strategy<Value = Vec<(std::ops::Range<usize>, Stri
 
 proptest! {
     #[test]
-    fn invert_is_inverse(edits in edits_for("aébé\naa")) {
-        let original = Rope::from_str("aébé\naa");
+    fn invert_is_inverse(edits in edits_for("aé\rbé\naa\r\nb")) {
+        let original = Rope::from_str("aé\rbé\naa\r\nb");
         let refs: Vec<(std::ops::Range<usize>, &str)> = edits.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
         let cs = ChangeSet::from_edits(original.len_bytes(), &refs);
         let mut r = original.clone();

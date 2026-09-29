@@ -148,6 +148,42 @@ impl Rope {
         Ok(())
     }
 
+    fn is_char_boundary(&self, byte: usize) -> bool {
+        byte <= self.len_bytes() && self.0.is_char_boundary(byte)
+    }
+
+    /// Like [`Rope::insert`] but only requires a char boundary: `at` may sit between `\r` and
+    /// `\n`. For `ChangeSet::apply`, where an edit (or its inverse) may create or destroy a
+    /// CRLF pair. User-supplied edit ranges are validated with [`Rope::is_boundary`] by `Buffer`.
+    pub(crate) fn insert_unchecked_crlf(&mut self, at: usize, text: &str) -> Result<(), TextError> {
+        if !self.is_char_boundary(at) {
+            return Err(TextError::InvalidOffset(at));
+        }
+        self.0.insert(at, text);
+        Ok(())
+    }
+
+    /// Like [`Rope::remove`] but only requires char boundaries (see
+    /// [`Rope::insert_unchecked_crlf`]).
+    pub(crate) fn remove_unchecked_crlf(&mut self, range: Range<usize>) -> Result<(), TextError> {
+        if range.start > range.end
+            || !self.is_char_boundary(range.start)
+            || !self.is_char_boundary(range.end)
+        {
+            return Err(TextError::InvalidRange(range));
+        }
+        self.0.remove(range);
+        Ok(())
+    }
+
+    /// Exact slice at char boundaries (may split `\r\n`); `None` if `range` is not valid.
+    pub(crate) fn slice_unchecked_crlf(&self, range: Range<usize>) -> Option<Cow<'_, str>> {
+        (range.start <= range.end
+            && self.is_char_boundary(range.start)
+            && self.is_char_boundary(range.end))
+        .then(|| Cow::from(self.0.slice(range)))
+    }
+
     pub fn write_to<W: Write>(&self, mut w: W) -> std::io::Result<()> {
         for chunk in self.0.chunks() {
             w.write_all(chunk.as_bytes())?;

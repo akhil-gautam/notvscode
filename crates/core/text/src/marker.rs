@@ -1,4 +1,4 @@
-use crate::{Assoc, ChangeSet};
+use crate::{Assoc, Bias, ChangeSet, Rope};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -41,6 +41,16 @@ impl MarkerSet {
         for (_, m) in &mut self.markers {
             let start = cs.map(m.range.start, m.start_bias);
             let end = cs.map(m.range.end, m.end_bias).max(start);
+            m.range = start..end;
+        }
+    }
+
+    /// Moves every endpoint that splits a `\r\n` pair (or lies past the end) to the nearest
+    /// boundary on its left, i.e. before the `\r`. Left for both ends keeps `start <= end`.
+    pub(crate) fn clip(&mut self, rope: &Rope) {
+        for (_, m) in &mut self.markers {
+            let start = rope.clip(m.range.start, Bias::Left);
+            let end = rope.clip(m.range.end, Bias::Left).max(start);
             m.range = start..end;
         }
     }

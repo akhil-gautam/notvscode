@@ -3361,6 +3361,7 @@ dependencies = [
  "ropey",
  "smallvec",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
