@@ -194,10 +194,7 @@ pub fn normalize_line_endings(rope: Rope) -> (Rope, LineEnding, bool) {
     let mut builder = RopeBuilder::new();
     let mut line = String::new();
     let mut after_cr = false;
-    for chunk in rope.byte_chunks(0..rope.len_bytes()) {
-        // Chunks split only at char boundaries and '\r' / '\n' are ASCII, so a chunk is valid
-        // UTF-8 and so is every piece between breaks.
-        let text = std::str::from_utf8(chunk).unwrap_or_default();
+    for text in rope.chunks_in(0..rope.len_bytes()) {
         for c in text.chars() {
             match c {
                 '\n' if after_cr => {}
@@ -299,9 +296,11 @@ fn decode_prefix(bytes: &[u8], eof: bool, builder: &mut RopeBuilder, lossy: &mut
     pos
 }
 
-/// Writes `rope` to `path` atomically: a temp file in the same directory, fsync, then rename.
-/// Writes a BOM for [`Encoding::Utf8Bom`], keeps the original file's permissions, and writes
-/// through a symlink to its target. Line endings are whatever the rope holds.
+/// Writes `rope` to `path` atomically: a temp file in the same directory, fsync, rename, then
+/// fsync of the directory. Writes a BOM for [`Encoding::Utf8Bom`], keeps the original file's
+/// permissions (a new file gets `0666 & !umask`), and writes through a symlink to its target.
+/// Line endings are whatever the rope holds. When the directory refuses the temp file but the
+/// file itself is writable, the file is overwritten in place instead (VS Code's default write).
 pub fn save(path: &Path, rope: &Rope, meta: &FileMeta) -> Result<(), FsError> {
     if meta.read_only {
         return Err(FsError::ReadOnly(path.to_path_buf()));
@@ -317,20 +316,57 @@ pub fn save(path: &Path, rope: &Rope, meta: &FileMeta) -> Result<(), FsError> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let io = |e| FsError::io(&target, e);
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
-    {
-        let mut w = BufWriter::new(tmp.as_file_mut());
-        if meta.encoding == Encoding::Utf8Bom {
-            w.write_all(&BOM).map_err(io)?;
+    let existing = fs::metadata(&target).ok();
+    let mut tmp = match temp_file_in(dir, existing.is_none()) {
+        Ok(tmp) => tmp,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && existing.is_some() => {
+            return write_in_place(&target, rope, meta).map_err(io);
         }
-        rope.write_to(&mut w).map_err(io)?;
-        w.flush().map_err(io)?;
-    }
+        Err(e) => return Err(io(e)),
+    };
+    write_contents(tmp.as_file_mut(), rope, meta).map_err(io)?;
     tmp.as_file().sync_all().map_err(io)?;
-    if let Ok(existing) = fs::metadata(&target) {
+    if let Some(existing) = existing {
         fs::set_permissions(tmp.path(), existing.permissions()).map_err(io)?;
     }
     tmp.persist(&target)
         .map_err(|e| FsError::io(&target, e.error))?;
+    // Makes the rename durable. The data is already on disk, so a filesystem that refuses to
+    // sync a directory does not fail the save.
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
     Ok(())
+}
+
+/// A temp file in `dir`. For a new file it is created with mode 0666, which the OS narrows by
+/// the umask, so the saved file gets the same mode as any other new file.
+fn temp_file_in(dir: &Path, new_file: bool) -> io::Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    if new_file {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    #[cfg(not(unix))]
+    let _ = new_file;
+    builder.tempfile_in(dir)
+}
+
+fn write_in_place(target: &Path, rope: &Rope, meta: &FileMeta) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(target)?;
+    write_contents(&mut file, rope, meta)?;
+    file.sync_all()
+}
+
+fn write_contents(file: &mut fs::File, rope: &Rope, meta: &FileMeta) -> io::Result<()> {
+    let mut w = BufWriter::new(file);
+    if meta.encoding == Encoding::Utf8Bom {
+        w.write_all(&BOM)?;
+    }
+    rope.write_to(&mut w)?;
+    w.flush()
 }

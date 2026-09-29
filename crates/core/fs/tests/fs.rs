@@ -3,7 +3,11 @@ use nv_fs::{
     normalize_line_endings, save,
 };
 use nv_text::{Buffer, LineEnding, Rope, SelRange, Selections, UndoGroup};
-use std::{fs, io::Read, os::unix::fs::PermissionsExt};
+use std::{
+    fs,
+    io::Read,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+};
 
 /// A reader that returns at most `step` bytes per call, to split sequences across reads.
 struct Trickle<'a> {
@@ -171,6 +175,92 @@ fn save_creates_a_new_file() {
     )
     .unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "fn main() {}\n");
+    // A new file gets 0666 & ~umask like any file the user creates, not the temp file's 0600.
+    let reference = dir.path().join("reference");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o666)
+        .open(&reference)
+        .unwrap();
+    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), mode(&reference));
+}
+
+#[test]
+fn save_writes_in_place_when_the_directory_is_not_writable() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("locked");
+    fs::create_dir(&sub).unwrap();
+    let path = sub.join("f.txt");
+    fs::write(&path, "old").unwrap();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = save(
+        &path,
+        &Rope::from_str("new"),
+        &FileMeta::new_utf8(LineEnding::Lf),
+    );
+    let content = fs::read_to_string(&path).unwrap();
+    let entries = fs::read_dir(&sub).unwrap().count();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    result.unwrap();
+    assert_eq!(content, "new");
+    assert_eq!(entries, 1);
+
+    // A new file in that directory cannot be created either way.
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = save(
+        &sub.join("new.txt"),
+        &Rope::from_str("x"),
+        &FileMeta::new_utf8(LineEnding::Lf),
+    );
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(result, Err(FsError::Io { .. })));
+}
+
+#[test]
+fn load_across_real_chunk_boundaries_keeps_split_crlf_and_multibyte_chars() {
+    let mut v: Vec<u8> = Vec::new();
+    let pad_to = |v: &mut Vec<u8>, n: usize| v.resize(n, b'a');
+    for _ in 0..50 {
+        v.extend_from_slice(b"line\r\n");
+    }
+    v.extend_from_slice(b"lone lf\n"); // mixed: the file is normalized to CRLF
+    pad_to(&mut v, CHUNK_SIZE - 1);
+    v.extend_from_slice(b"\r\n"); // CRLF split across the first read boundary
+    pad_to(&mut v, 2 * CHUNK_SIZE - 1);
+    v.extend_from_slice("é".as_bytes()); // 2-byte char split across the second
+    pad_to(&mut v, 3 * CHUNK_SIZE - 2);
+    v.extend_from_slice("😀".as_bytes()); // 4-byte char split across the third
+    v.extend_from_slice(b"\nend\r\n");
+    let text = String::from_utf8(v.clone()).unwrap();
+    let expected = text.replace("\r\n", "\n").replace('\n', "\r\n");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.txt");
+    fs::write(&path, &v).unwrap();
+    let l = load(&path).unwrap();
+    assert_eq!(l.meta.encoding, Encoding::Utf8);
+    assert_eq!(l.meta.line_ending, LineEnding::CrLf);
+    assert!(l.meta.eol_normalized);
+    assert_eq!(l.meta.len_bytes, v.len() as u64);
+    assert_eq!(l.rope.to_string(), expected);
+    assert_eq!(
+        EolCounts::of(&l.rope),
+        EolCounts {
+            crlf: 54,
+            cr: 0,
+            lf: 0
+        }
+    );
+
+    // Already-uniform text decoded across the same boundaries is kept as is.
+    let (rope, enc) =
+        decode_reader(expected.as_bytes(), expected.len() as u64, &mut |_| {}).unwrap();
+    assert_eq!(enc, Encoding::Utf8);
+    let (rope, eol, changed) = normalize_line_endings(rope);
+    assert_eq!((eol, changed), (LineEnding::CrLf, false));
+    assert_eq!(rope.to_string(), expected);
 }
 
 #[test]
