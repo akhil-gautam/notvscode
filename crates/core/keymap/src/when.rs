@@ -43,7 +43,12 @@ pub enum WhenParseError {
     Eof,
     #[error("invalid regex: {0}")]
     BadRegex(String),
+    #[error("when clause nested too deeply (limit {MAX_DEPTH})")]
+    TooDeep,
 }
+
+/// Maximum nesting of `!` and `(` so hostile input cannot overflow the parser's stack.
+const MAX_DEPTH: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -58,14 +63,37 @@ enum Tok {
     Regex(String, String), // pattern, flags
 }
 
+/// Length in bytes of the regex literal body starting just after the opening `/`, i.e. the
+/// offset of the terminating `/`. A backslash escapes the next character (so `\/` does not
+/// terminate) and a `/` inside a `[...]` character class does not terminate either.
+fn regex_body_end(rest: &str) -> Option<usize> {
+    let mut escaped = false;
+    let mut in_class = false;
+    for (off, ch) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '/' if !in_class => return Some(off),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn tokenize(s: &str) -> Result<Vec<(Tok, usize)>, WhenParseError> {
     let b = s.as_bytes();
     let mut i = 0;
     let mut out = Vec::new();
-    while i < b.len() {
-        let c = b[i] as char;
+    // `i` always sits on a char boundary: every branch advances by a whole char or by
+    // ASCII-only delimiters, so slicing `s` at `i` never panics on non-ASCII input.
+    while let Some(c) = s[i..].chars().next() {
         if c.is_whitespace() {
-            i += 1;
+            i += c.len_utf8();
             continue;
         }
         let start = i;
@@ -125,24 +153,23 @@ fn tokenize(s: &str) -> Result<Vec<(Tok, usize)>, WhenParseError> {
                 t
             }
             '/' => {
-                let end = s[i + 1..].find('/').ok_or(WhenParseError::Eof)? + i + 1;
+                let end = regex_body_end(&s[i + 1..]).ok_or(WhenParseError::Eof)? + i + 1;
                 let pat = s[i + 1..end].to_string();
                 i = end + 1;
                 let fstart = i;
-                while i < b.len() && (b[i] as char).is_ascii_alphabetic() {
+                while i < b.len() && b[i].is_ascii_alphabetic() {
                     i += 1;
                 }
                 Tok::Regex(pat, s[fstart..i].to_string())
             }
             _ => {
-                while i < b.len() {
-                    let ch = b[i] as char;
+                for ch in s[i..].chars() {
                     if ch.is_whitespace()
                         || matches!(ch, '(' | ')' | '&' | '|' | '=' | '!' | '<' | '>')
                     {
                         break;
                     }
-                    i += 1;
+                    i += ch.len_utf8();
                 }
                 if i == start {
                     return Err(WhenParseError::Unexpected(c.to_string(), start));
@@ -158,6 +185,7 @@ fn tokenize(s: &str) -> Result<Vec<(Tok, usize)>, WhenParseError> {
 struct Parser {
     toks: Vec<(Tok, usize)>,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -196,7 +224,19 @@ impl Parser {
         })
     }
 
+    /// Every recursive cycle (`!` chains and parenthesised groups) passes through here,
+    /// so this is the single place that bounds nesting depth.
     fn not(&mut self) -> Result<WhenExpr, WhenParseError> {
+        if self.depth >= MAX_DEPTH {
+            return Err(WhenParseError::TooDeep);
+        }
+        self.depth += 1;
+        let result = self.not_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn not_inner(&mut self) -> Result<WhenExpr, WhenParseError> {
         if self.peek() == Some(&Tok::Bang) {
             self.next();
             return Ok(WhenExpr::Not(Box::new(self.not()?)));
@@ -321,6 +361,7 @@ impl WhenExpr {
         let mut p = Parser {
             toks: tokenize(s)?,
             pos: 0,
+            depth: 0,
         };
         let e = p.or()?;
         if let Some((t, pos)) = p.next() {
@@ -367,6 +408,8 @@ fn str_of(v: Option<&Value>) -> Option<String> {
 
 fn lit_eq(v: Option<&Value>, lit: &Literal) -> bool {
     match (v, lit) {
+        // An unset key is falsy: `key == false` holds, matching VS Code's rewrite to `!key`.
+        (None, Literal::Bool(l)) => !*l,
         (None, _) => false,
         (Some(Value::Bool(b)), Literal::Bool(l)) => b == l,
         (Some(Value::Bool(b)), Literal::Str(s)) => b.to_string() == *s,
