@@ -51,6 +51,14 @@ pub fn strip_comments(src: &str) -> String {
                         }
                         continue;
                     }
+                    if b.get(j) == Some(&b'/') && b.get(j + 1) == Some(&b'*') {
+                        j += 2;
+                        while j + 1 < b.len() && !(b[j] == b'*' && b[j + 1] == b'/') {
+                            j += 1;
+                        }
+                        j += 2;
+                        continue;
+                    }
                     break;
                 }
                 if !matches!(b.get(j), Some(b']') | Some(b'}')) {
@@ -87,5 +95,15 @@ mod tests {
     fn preserves_unicode_and_escapes() {
         let s = "{\"k\": \"héllo \\\" 世界\"}";
         assert_eq!(strip_comments(s), s);
+    }
+
+    #[test]
+    fn strips_trailing_comma_before_block_comment() {
+        let out = strip_comments("[1, /* c */ ]");
+        assert_eq!(out, "[1  ]");
+        let out = strip_comments("{\"a\":1, // x\n/* y */ }");
+        assert_eq!(out, "{\"a\":1 \n }");
+        let out = strip_comments("[1, /* a */ // b\n /* c */ ]");
+        assert!(!out.contains(','));
     }
 }

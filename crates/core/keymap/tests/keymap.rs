@@ -153,3 +153,60 @@ fn bindings_for_command_lists_display_strings() {
         vec!["shift+cmd+p"]
     );
 }
+
+fn good_pair_with(bad: &str) -> String {
+    format!(
+        r#"[
+      {{ "key": "cmd+1", "command": "a.one" }},
+      {bad},
+      {{ "key": "cmd+2", "command": "a.two" }}
+    ]"#
+    )
+}
+
+#[test]
+fn non_object_entry_is_skipped_individually() {
+    let mut km = Keymap::new();
+    let report = km.load_layer(&good_pair_with("null"), &all);
+    assert_eq!(report.loaded, 2);
+    assert_eq!(report.dropped_invalid, 1);
+    assert_eq!(km.len(), 2);
+}
+
+#[test]
+fn non_string_command_is_skipped_individually() {
+    let mut km = Keymap::new();
+    let report = km.load_layer(&good_pair_with(r#"{ "key": "cmd+3", "command": 5 }"#), &all);
+    assert_eq!(report.loaded, 2);
+    assert_eq!(report.dropped_invalid, 1);
+}
+
+#[test]
+fn non_string_key_is_skipped_individually() {
+    let mut km = Keymap::new();
+    let report = km.load_layer(
+        &good_pair_with(r#"{ "key": 7, "command": "a.three" }"#),
+        &all,
+    );
+    assert_eq!(report.loaded, 2);
+    assert_eq!(report.dropped_invalid, 1);
+}
+
+#[test]
+fn non_string_when_is_skipped_individually() {
+    let mut km = Keymap::new();
+    let report = km.load_layer(
+        &good_pair_with(r#"{ "key": "cmd+3", "command": "a.three", "when": true }"#),
+        &all,
+    );
+    assert_eq!(report.loaded, 2);
+    assert_eq!(report.dropped_invalid, 1);
+}
+
+#[test]
+fn non_array_top_level_is_one_layer_failure() {
+    let mut km = Keymap::new();
+    let report = km.load_layer(r#"{ "key": "cmd+1", "command": "a.one" }"#, &all);
+    assert_eq!(report.loaded, 0);
+    assert_eq!(report.dropped_invalid, 1);
+}

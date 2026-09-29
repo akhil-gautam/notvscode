@@ -58,7 +58,7 @@ impl Keymap {
     pub fn load_layer(&mut self, json: &str, is_registered: &dyn Fn(&str) -> bool) -> LoadReport {
         let mut report = LoadReport::default();
         let cleaned = nv_jsonc::strip_comments(json);
-        let raws: Vec<RawBinding> = match serde_json::from_str(&cleaned) {
+        let entries: Vec<serde_json::Value> = match serde_json::from_str(&cleaned) {
             Ok(v) => v,
             Err(err) => {
                 tracing::warn!(%err, "keymap layer is not a JSON array; ignoring");
@@ -66,7 +66,15 @@ impl Keymap {
                 return report;
             }
         };
-        for raw in raws {
+        for entry in entries {
+            let raw = match serde_json::from_value::<RawBinding>(entry) {
+                Ok(raw) => raw,
+                Err(err) => {
+                    tracing::debug!(%err, "dropping malformed keymap entry");
+                    report.dropped_invalid += 1;
+                    continue;
+                }
+            };
             let (Some(key), Some(command)) = (raw.key, raw.command) else {
                 report.dropped_invalid += 1;
                 continue;
@@ -108,6 +116,13 @@ impl Keymap {
                 args: raw.args.map(Args).unwrap_or_else(Args::none),
             });
             report.loaded += 1;
+        }
+        if report.dropped_unregistered > 0 || report.dropped_invalid > 0 {
+            tracing::warn!(
+                dropped_unregistered = report.dropped_unregistered,
+                dropped_invalid = report.dropped_invalid,
+                "keymap layer had bindings that were skipped"
+            );
         }
         tracing::info!(?report, "keymap layer loaded");
         report
