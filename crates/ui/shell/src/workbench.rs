@@ -1,11 +1,13 @@
 use crate::{
-    globals::{KeymapGlobal, ThemeExt},
+    globals::{Commands, KeymapGlobal, ThemeExt, dispatch_command, set_context_key},
     theme_ext::color,
 };
 use gpui::{
-    AnyWindowHandle, App, Context, FocusHandle, Focusable, Global, MouseButton, Render, WeakEntity,
-    Window, div, prelude::*, px,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Global, KeyDownEvent,
+    MouseButton, Render, WeakEntity, Window, div, prelude::*, px,
 };
+use nv_palette::{CommandPalette, PaletteItem, PaletteStyle};
+use nv_widgets::TextInputStyle;
 
 /// The workbench (and its window) that commands act on. Set when a workbench is created and
 /// re-pointed at the window that received each keystroke, so it follows the user's focus.
@@ -19,6 +21,7 @@ pub struct Workbench {
     pub focus_handle: FocusHandle,
     pub sidebar_visible: bool,
     pub panel_visible: bool,
+    pub palette: Option<Entity<CommandPalette>>,
 }
 
 impl Workbench {
@@ -31,6 +34,7 @@ impl Workbench {
             focus_handle: cx.focus_handle(),
             sidebar_visible: true,
             panel_visible: false,
+            palette: None,
         }
     }
 
@@ -63,6 +67,81 @@ impl Workbench {
                 tracing::warn!(%err, "update_active: active window is unavailable");
             }
         });
+    }
+}
+
+impl Workbench {
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items: Vec<PaletteItem> = {
+            let commands = cx.global::<Commands>();
+            let keymap = &cx.global::<KeymapGlobal>().keymap;
+            commands
+                .0
+                .iter()
+                .map(|e| PaletteItem {
+                    id: e.meta.id.0,
+                    label: e.meta.display_title(),
+                    keybinding: keymap.bindings_for(e.meta.id.0).into_iter().next(),
+                })
+                .collect()
+        };
+        let t = cx.theme();
+        let style = PaletteStyle {
+            background: color(t, "quickInput.background"),
+            border: color(t, "widget.border"),
+            foreground: color(t, "quickInput.foreground"),
+            selected_background: color(t, "quickInputList.focusBackground"),
+            keybinding_foreground: color(t, "descriptionForeground"),
+            input: TextInputStyle {
+                background: color(t, "input.background"),
+                foreground: color(t, "input.foreground"),
+                placeholder: color(t, "input.placeholderForeground"),
+                selection: color(t, "editor.selectionBackground"),
+                cursor: color(t, "editorCursor.foreground"),
+            },
+        };
+        let palette = cx.new(|cx| CommandPalette::new(items, style, window, cx));
+        self.palette = Some(palette);
+        set_context_key(cx, "inQuickOpen", true);
+        cx.notify();
+    }
+
+    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        set_context_key(cx, "inQuickOpen", false);
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub fn accept_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .palette
+            .as_ref()
+            .and_then(|p| p.read(cx).selected_item().map(|i| i.id))
+        else {
+            return;
+        };
+        self.close_palette(window, cx);
+        dispatch_command(id, &nv_command::Args::none(), window, cx);
+    }
+
+    /// Enter/Up/Down are not in the default keymap for quick open (VS Code handles them inside
+    /// the quick-input widget), and `TextInput` lets them bubble, so the open palette takes them here.
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(palette) = self.palette.clone() else {
+            return;
+        };
+        let m = ev.keystroke.modifiers;
+        if m.control || m.alt || m.platform || m.function || m.shift {
+            return;
+        }
+        match ev.keystroke.key.as_str() {
+            "enter" => self.accept_palette(window, cx),
+            "down" => palette.update(cx, |p, cx| p.select_next(cx)),
+            "up" => palette.update(cx, |p, cx| p.select_previous(cx)),
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 }
 
@@ -156,6 +235,7 @@ impl Render for Workbench {
         div()
             .id("workbench")
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .flex()
             .flex_col()
@@ -172,10 +252,22 @@ impl Render for Workbench {
                     .child(
                         div()
                             .flex_1()
+                            .relative()
                             .flex()
                             .flex_col()
                             .child(editor_area)
-                            .when(self.panel_visible, |d| d.child(panel)),
+                            .when(self.panel_visible, |d| d.child(panel))
+                            .children(self.palette.clone().map(|p| {
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .flex()
+                                    .justify_center()
+                                    .pt_2()
+                                    .child(p)
+                            })),
                     ),
             )
             .child(status_bar)

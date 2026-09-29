@@ -43,9 +43,9 @@ fn keymap_reports_loaded_bindings_only_for_registered_commands(cx: &mut TestAppC
     cx.update(nv_shell::init);
     cx.update(|cx| {
         let km = cx.global::<nv_shell::KeymapGlobal>();
-        // Only the three workbench commands are registered in Task 6; each has ≥1 default binding.
+        // Only the eight workbench commands are registered; each has ≥1 default binding.
         assert!(
-            km.keymap.len() >= 3 && km.keymap.len() < 20,
+            km.keymap.len() >= 3 && km.keymap.len() < 40,
             "len = {}",
             km.keymap.len()
         );

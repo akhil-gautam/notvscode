@@ -45,4 +45,63 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
         Rc::new(|_, _window, cx: &mut App| cx.quit()),
     )
     .expect("unique");
+    reg.register(
+        meta("workbench.action.showCommands", "Show All Commands", "Help"),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.open_palette(window, cx))
+        }),
+    )
+    .expect("unique");
+    reg.register(
+        meta(
+            "workbench.action.closeQuickOpen",
+            "Close Quick Open",
+            "Quick Open",
+        ),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.close_palette(window, cx))
+        }),
+    )
+    .expect("unique");
+    reg.register(
+        meta(
+            "workbench.action.quickOpenSelectNext",
+            "Select Next in Quick Open",
+            "Quick Open",
+        ),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, _, cx| {
+                if let Some(p) = &wb.palette {
+                    p.update(cx, |p, cx| p.select_next(cx))
+                }
+            })
+        }),
+    )
+    .expect("unique");
+    reg.register(
+        meta(
+            "workbench.action.quickOpenSelectPrevious",
+            "Select Previous in Quick Open",
+            "Quick Open",
+        ),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, _, cx| {
+                if let Some(p) = &wb.palette {
+                    p.update(cx, |p, cx| p.select_previous(cx))
+                }
+            })
+        }),
+    )
+    .expect("unique");
+    reg.register(
+        meta(
+            "workbench.action.acceptSelectedQuickOpenItem",
+            "Accept Selected Quick Open Item",
+            "Quick Open",
+        ),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.accept_palette(window, cx))
+        }),
+    )
+    .expect("unique");
 }
