@@ -1,0 +1,291 @@
+//! `EditorElement`: prepaint shapes the visible rows (through the two-generation cache) and
+//! builds the `RenderPlan`; paint draws background → current line → selections → text →
+//! cursors → line numbers → scrollbar.
+use crate::{
+    EditorStyle, EditorView,
+    cache::LayoutKey,
+    plan::{self, LineMeasure, Metrics, RectKind, RenderPlan, ViewState},
+    view::LayoutSnapshot,
+};
+use gpui::{
+    App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, Font, FontStyle,
+    FontWeight, GlobalElementId, Hsla, IntoElement, LayoutId, Pixels, ShapedLine, SharedString,
+    Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px, relative, size,
+};
+use nv_display::DisplayLine;
+
+pub struct EditorElement {
+    view: Entity<EditorView>,
+}
+
+impl EditorElement {
+    pub fn new(view: Entity<EditorView>) -> Self {
+        Self { view }
+    }
+}
+
+pub struct Prepaint {
+    plan: RenderPlan,
+    lines: Vec<ShapedLine>,
+    numbers: Vec<(ShapedLine, f32)>,
+    style: EditorStyle,
+}
+
+struct Shaped<'a>(&'a [(DisplayLine, ShapedLine)]);
+
+impl LineMeasure for Shaped<'_> {
+    fn x_for_index(&self, line: &DisplayLine, text_ix: usize) -> f32 {
+        self.0
+            .iter()
+            .find(|(l, _)| l.row == line.row)
+            .map(|(_, s)| s.x_for_index(text_ix).as_f32())
+            .unwrap_or(0.0)
+    }
+}
+
+fn run_font(style: &EditorStyle, bold: bool, italic: bool) -> Font {
+    let mut f = font(style.font_family.clone());
+    if bold {
+        f.weight = FontWeight::BOLD;
+    }
+    if italic {
+        f.style = FontStyle::Italic;
+    }
+    f
+}
+
+fn text_runs(style: &EditorStyle, runs: &[plan::Run]) -> Vec<TextRun> {
+    runs.iter()
+        .map(|r| {
+            let t = style.token(r.highlight);
+            let color = t.color.unwrap_or(style.foreground);
+            TextRun {
+                len: r.len,
+                font: run_font(style, t.bold, t.italic),
+                color,
+                background_color: None,
+                underline: (r.underline || t.underline).then_some(UnderlineStyle {
+                    color: Some(color),
+                    thickness: px(1.),
+                    wavy: false,
+                }),
+                strikethrough: None,
+            }
+        })
+        .collect()
+}
+
+fn shape(window: &mut Window, style: &EditorStyle, text: String, runs: &[TextRun]) -> ShapedLine {
+    window
+        .text_system()
+        .shape_line(SharedString::from(text), style.font_size, runs, None)
+}
+
+fn plain_run(style: &EditorStyle, len: usize, color: Hsla) -> TextRun {
+    TextRun {
+        len,
+        font: run_font(style, false, false),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
+impl IntoElement for EditorElement {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Prepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Prepaint {
+        self.view.update(cx, |view, _| {
+            let style = view.style.clone();
+            let digit_width = *view.digit_width.get_or_insert_with(|| {
+                let run = plain_run(&style, 1, style.foreground);
+                shape(window, &style, "0".into(), &[run]).width()
+            });
+            let metrics = Metrics {
+                line_height: style.line_height.as_f32(),
+                digit_width: digit_width.as_f32(),
+                width: bounds.size.width.as_f32(),
+                height: bounds.size.height.as_f32(),
+                cursor_width: style.cursor_width.as_f32(),
+            };
+            view.editor.set_viewport_rows(metrics.full_rows());
+            let total = view.editor.display_row_count();
+            let rows = plan::visible_rows(view.editor.scroll_row(), &metrics, total);
+            let lines = view.editor.display_lines(rows);
+
+            view.cache.begin_frame();
+            let version = view.editor.version();
+            let tab_size = view.editor.options.tab_size;
+            let marked = view.marked.clone();
+            let shaped: Vec<(DisplayLine, ShapedLine)> = lines
+                .into_iter()
+                .map(|line| {
+                    let m = plan::marked_in_line(&line, marked.as_ref());
+                    let key = LayoutKey {
+                        version,
+                        row: line.row,
+                        tab_size,
+                        marked: m.as_ref().map(|r| (r.start, r.end)),
+                    };
+                    let s = view.cache.get_or_insert_with(key, || {
+                        let runs = text_runs(&style, &plan::runs_for(&line, m));
+                        shape(window, &style, line.text.clone(), &runs)
+                    });
+                    (line, s)
+                })
+                .collect();
+
+            let state = ViewState {
+                focused: view.focus_handle.is_focused(window),
+                cursor_visible: view.cursor_visible,
+                marked,
+            };
+            let display_lines: Vec<DisplayLine> = shaped.iter().map(|(l, _)| l.clone()).collect();
+            let plan = plan::build_plan(
+                &view.editor,
+                &display_lines,
+                &metrics,
+                &Shaped(&shaped),
+                &state,
+            );
+
+            let numbers = plan
+                .rows
+                .iter()
+                .filter_map(|r| {
+                    let n = r.number?.to_string();
+                    let color = if r.active {
+                        style.active_line_number
+                    } else {
+                        style.line_number
+                    };
+                    let run = plain_run(&style, n.len(), color);
+                    Some((shape(window, &style, n, &[run]), r.y))
+                })
+                .collect();
+
+            let lines_out = shaped.iter().map(|(_, s)| s.clone()).collect();
+            view.layout = Some(LayoutSnapshot {
+                bounds,
+                metrics,
+                text_x: plan.text_x,
+                scroll_row: view.editor.scroll_row(),
+                rows: shaped,
+            });
+            Prepaint {
+                plan,
+                lines: lines_out,
+                numbers,
+                style,
+            }
+        })
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        prepaint: &mut Prepaint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus_handle = self.view.read(cx).focus_handle.clone();
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.view.clone()),
+            cx,
+        );
+        let style = &prepaint.style;
+        let origin = bounds.origin;
+        let lh = style.line_height;
+        let quad = |r: &plan::Rect| {
+            Bounds::new(
+                point(origin.x + px(r.x), origin.y + px(r.y)),
+                size(px(r.w), px(r.h)),
+            )
+        };
+        window.paint_quad(fill(bounds, style.background));
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let plan = &prepaint.plan;
+            for r in plan
+                .rects
+                .iter()
+                .filter(|r| r.kind == RectKind::CurrentLine)
+            {
+                if let Some(c) = style.line_highlight {
+                    window.paint_quad(fill(quad(r), c));
+                }
+            }
+            for r in plan.rects.iter().filter(|r| r.kind == RectKind::Selection) {
+                window.paint_quad(fill(quad(r), style.selection));
+            }
+            for (row, line) in plan.rows.iter().zip(&prepaint.lines) {
+                let at = point(origin.x + px(plan.text_x), origin.y + px(row.y));
+                if let Err(err) = line.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint line");
+                }
+            }
+            for r in plan.rects.iter().filter(|r| r.kind == RectKind::Cursor) {
+                window.paint_quad(fill(quad(r), style.cursor));
+            }
+            for (number, y) in &prepaint.numbers {
+                let x = origin.x + px(plan.number_right) - number.width();
+                let _ = number.paint(
+                    point(x, origin.y + px(*y)),
+                    lh,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            for r in plan
+                .rects
+                .iter()
+                .filter(|r| r.kind == RectKind::ScrollbarThumb)
+            {
+                window.paint_quad(fill(quad(r), style.scrollbar_thumb));
+            }
+        });
+    }
+}

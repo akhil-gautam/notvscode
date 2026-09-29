@@ -1,0 +1,178 @@
+//! EditorView in a test window. The test platform's text system advances every char by
+//! 0.6 × 12px = 7.2px, so the gutter is 18 + 5 × 7.2 + 26 = 80px wide and rows are 18px.
+use gpui::{
+    Entity, EntityInputHandler, Focusable, Pixels, Point, TestAppContext, VisualTestContext, point,
+    px,
+};
+use nv_editor::testing::{editor, marked};
+use nv_editor_view::{EditorEvent, EditorStyle, EditorView};
+use nv_keymap::ContextKeys;
+use nv_theme::Theme;
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+const TEXT_X: f32 = 80.0;
+const CHAR: f32 = 7.2;
+const ROW: f32 = 18.0;
+
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (Entity<EditorView>, &'a mut VisualTestContext) {
+    let text = text.to_string();
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(
+            editor(&text),
+            EditorStyle::from_theme(&Theme::dark_2026()),
+            window,
+            cx,
+        )
+    });
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    // The test platform does not activate new windows, and focus events need an active one.
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn text(view: &Entity<EditorView>, cx: &mut VisualTestContext) -> String {
+    view.read_with(cx, |v, _| marked(v.editor()))
+}
+
+/// Window position of text column `col` (chars) on row `row`, a bit right of the boundary.
+fn at(row: u32, col: u32) -> Point<Pixels> {
+    point(
+        px(TEXT_X + col as f32 * CHAR + 1.0),
+        px(row as f32 * ROW + 5.0),
+    )
+}
+
+#[gpui::test]
+fn typed_text_goes_through_the_input_handler(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|");
+    cx.simulate_input("ab(");
+    assert_eq!(text(&view, cx), "ab(|)");
+    cx.simulate_input(")");
+    assert_eq!(text(&view, cx), "ab()|");
+}
+
+#[gpui::test]
+fn enter_inserts_a_line_break_with_indentation(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "  a|");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(&view, cx), "  a\n  |");
+}
+
+#[gpui::test]
+fn focus_and_blur_drive_events_and_context_keys(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "«a|»");
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
+            sink.borrow_mut().push(*ev)
+        })
+        .detach()
+    });
+    let mut ctx = ContextKeys::new();
+    view.read_with(cx, |v, _| v.write_context(&mut ctx));
+    assert!(ctx.is_true("editorTextFocus") && ctx.is_true("editorHasSelection"));
+    assert!(!ctx.is_true("editorHasMultipleSelections"));
+
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    assert_eq!(events.borrow().as_slice(), &[EditorEvent::Blurred]);
+    view.read_with(cx, |v, _| v.write_context(&mut ctx));
+    assert!(!ctx.is_true("editorTextFocus") && !ctx.is_true("editorHasSelection"));
+}
+
+#[gpui::test]
+fn the_cursor_blinks_and_typing_holds_it_solid(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|");
+    assert!(view.read_with(cx, |v, _| v.cursor_visible()));
+    cx.executor().advance_clock(Duration::from_millis(510));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.cursor_visible()));
+    cx.simulate_input("x");
+    assert!(view.read_with(cx, |v, _| v.cursor_visible()));
+    cx.executor().advance_clock(Duration::from_millis(510));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.cursor_visible()));
+}
+
+#[gpui::test]
+fn ime_composition_marks_then_commits(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "a|");
+    view.update_in(cx, |v, window, cx| {
+        v.replace_and_mark_text_in_range(None, "に", None, window, cx);
+        assert_eq!(v.marked_text_range(window, cx), Some(1..2));
+        assert_eq!(
+            v.selected_text_range(false, window, cx).map(|s| s.range),
+            Some(2..2)
+        );
+        v.replace_and_mark_text_in_range(None, "にほ", None, window, cx);
+        v.replace_text_in_range(None, "日本", window, cx);
+        assert_eq!(v.marked_text_range(window, cx), None);
+    });
+    assert_eq!(text(&view, cx), "a日本|");
+}
+
+#[gpui::test]
+fn input_handler_speaks_utf16(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "😀b|");
+    view.update_in(cx, |v, window, cx| {
+        let mut actual = None;
+        assert_eq!(
+            v.text_for_range(2..3, &mut actual, window, cx).as_deref(),
+            Some("b")
+        );
+        assert_eq!(actual, Some(2..3));
+        assert_eq!(
+            v.selected_text_range(false, window, cx).map(|s| s.range),
+            Some(3..3)
+        );
+        v.replace_text_in_range(Some(0..2), "x", window, cx);
+    });
+    assert_eq!(text(&view, cx), "x|b");
+}
+
+#[gpui::test]
+fn ime_candidate_window_bounds_follow_the_text(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "ab\ncd|");
+    view.update_in(cx, |v, window, cx| {
+        let b = v
+            .bounds_for_range(4..5, Default::default(), window, cx)
+            .expect("row is laid out");
+        assert_eq!(b.origin, point(px(TEXT_X + CHAR), px(ROW)));
+        assert_eq!(b.size.height, px(ROW));
+        assert_eq!(v.character_index_for_point(at(1, 1), window, cx), Some(4));
+    });
+}
+
+#[gpui::test]
+fn copy_and_paste_keep_multi_cursor_shape(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "«a|» «b|»\n1\n2");
+    view.update(cx, |v, cx| v.copy(cx));
+    let item = cx.read_from_clipboard().expect("copied");
+    assert_eq!(item.text().as_deref(), Some("a\nb"));
+    view.update(cx, |v, cx| {
+        v.run_command("cursorBottom", &nv_command::Args::none(), cx);
+        v.run_command(
+            "editor.action.insertCursorAbove",
+            &nv_command::Args::none(),
+            cx,
+        );
+        v.paste(cx);
+    });
+    assert_eq!(text(&view, cx), "a b\n1a|\n2b|");
+}
+
+#[gpui::test]
+fn foreign_clipboard_text_pastes_plainly(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("hi\r\nthere".into()));
+    view.update(cx, |v, cx| v.paste(cx));
+    assert_eq!(text(&view, cx), "hi\nthere|");
+}

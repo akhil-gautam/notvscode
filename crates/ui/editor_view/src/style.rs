@@ -1,0 +1,88 @@
+//! Editor colours and font from the theme. VS Code macOS defaults: Menlo 12px, line height
+//! 18px (12 × 1.5), 2px cursor.
+use gpui::{Hsla, Pixels, Rgba, SharedString, px};
+use nv_syntax::HIGHLIGHT_NAMES;
+use nv_theme::Theme;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TokenPaint {
+    pub color: Option<Hsla>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditorStyle {
+    pub font_family: SharedString,
+    pub font_size: Pixels,
+    pub line_height: Pixels,
+    pub cursor_width: Pixels,
+    pub background: Hsla,
+    pub foreground: Hsla,
+    pub line_highlight: Option<Hsla>,
+    pub selection: Hsla,
+    pub cursor: Hsla,
+    pub line_number: Hsla,
+    pub active_line_number: Hsla,
+    pub scrollbar_thumb: Hsla,
+    /// Indexed by `HighlightId.0`.
+    pub tokens: Vec<TokenPaint>,
+}
+
+pub fn hsla(c: nv_theme::Rgba) -> Hsla {
+    Rgba {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a,
+    }
+    .into()
+}
+
+impl EditorStyle {
+    pub fn from_theme(theme: &Theme) -> Self {
+        let magenta = nv_theme::Rgba::rgb(0xff, 0x00, 0xff);
+        let color = |key: &str| hsla(theme.color_or(key, magenta));
+        let foreground = color("editor.foreground");
+        Self {
+            font_family: "Menlo".into(),
+            font_size: px(12.),
+            line_height: px(18.),
+            cursor_width: px(2.),
+            background: color("editor.background"),
+            foreground,
+            line_highlight: theme.color("editor.lineHighlightBackground").map(hsla),
+            selection: color("editor.selectionBackground"),
+            cursor: theme
+                .color("editorCursor.foreground")
+                .map(hsla)
+                .unwrap_or(foreground),
+            line_number: color("editorLineNumber.foreground"),
+            active_line_number: color("editorLineNumber.activeForeground"),
+            scrollbar_thumb: color("scrollbarSlider.background"),
+            tokens: HIGHLIGHT_NAMES
+                .iter()
+                .map(|name| {
+                    let t = theme.style_for_capture(name);
+                    TokenPaint {
+                        color: t.foreground.map(hsla),
+                        bold: t.bold,
+                        italic: t.italic,
+                        underline: t.underline,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    pub fn token(&self, id: Option<nv_syntax::HighlightId>) -> TokenPaint {
+        id.and_then(|h| self.tokens.get(h.0 as usize).copied())
+            .unwrap_or(TokenPaint {
+                color: None,
+                bold: false,
+                italic: false,
+                underline: false,
+            })
+    }
+}

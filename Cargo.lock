@@ -3344,9 +3344,16 @@ dependencies = [
 name = "nv_editor_view"
 version = "0.1.0"
 dependencies = [
+ "gpui",
+ "nv_command",
  "nv_display",
  "nv_editor",
+ "nv_keymap",
  "nv_syntax",
+ "nv_text",
+ "nv_theme",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]

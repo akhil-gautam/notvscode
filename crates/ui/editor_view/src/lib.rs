@@ -2,4 +2,12 @@
 //! `EditorElement`, whose prepaint builds a gpui-free [`plan::RenderPlan`] and whose paint
 //! draws it.
 pub mod cache;
+mod element;
+mod input;
 pub mod plan;
+pub mod style;
+mod view;
+
+pub use element::EditorElement;
+pub use style::{EditorStyle, TokenPaint};
+pub use view::{CONTEXT_KEYS, EditorEvent, EditorView};
