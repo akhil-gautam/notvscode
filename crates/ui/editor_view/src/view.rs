@@ -5,11 +5,12 @@ use crate::{
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, Pixels, Point, Render, ShapedLine, Subscription, Window, div, prelude::*,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    ScrollWheelEvent, ShapedLine, Subscription, Window, div, prelude::*,
 };
 use nv_command::Args;
 use nv_display::{DisplayLine, DisplayPoint};
-use nv_editor::{ClipboardPayload, Editor};
+use nv_editor::{ClickKind, ClipboardPayload, Editor};
 use nv_keymap::ContextKeys;
 use nv_text::Bias;
 use std::{ops::Range, time::Duration};
@@ -286,6 +287,50 @@ impl EditorView {
             cx.stop_propagation();
         }
     }
+
+    fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        self.marked = None;
+        let offset = self.offset_for_position(ev.position);
+        let kind = ClickKind::from_count(ev.click_count);
+        let (shift, alt) = (ev.modifiers.shift, ev.modifiers.alt);
+        self.update_editor(cx, |ed| ed.mouse_down(offset, kind, shift, alt));
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if ev.pressed_button != Some(MouseButton::Left) || !self.editor.is_dragging() {
+            return;
+        }
+        let offset = self.offset_for_position(ev.position);
+        // Dragging past the top or bottom edge scrolls a row per move.
+        let edge = self.layout.as_ref().map(|l| {
+            let y = ev.position.y - l.bounds.origin.y;
+            if y < gpui::px(0.) {
+                -1.0
+            } else if y > l.bounds.size.height {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        self.update_editor(cx, |ed| {
+            ed.mouse_drag(offset);
+            if let Some(d) = edge.filter(|d| *d != 0.0) {
+                ed.set_scroll_row(ed.scroll_row() + d);
+            }
+        });
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.update_editor(cx, |ed| ed.mouse_up());
+    }
+
+    fn on_scroll(&mut self, ev: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let lh = self.style.line_height;
+        let dy = ev.delta.pixel_delta(lh).y;
+        let rows = -(dy / lh);
+        self.update_editor(cx, |ed| ed.set_scroll_row(ed.scroll_row() + rows));
+    }
 }
 
 /// Nearest char boundary to `x`. (gpui's `closest_index_for_x` returns the line length for
@@ -323,6 +368,11 @@ impl Render for EditorView {
             .cursor(CursorStyle::IBeam)
             .size_full()
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(EditorElement::new(cx.entity()))
     }
 }
