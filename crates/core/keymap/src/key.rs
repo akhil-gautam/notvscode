@@ -90,3 +90,57 @@ fn normalize_key(k: &str) -> String {
         other => other.to_string(),
     }
 }
+
+impl KeyChord {
+    /// VS Code's macOS UI label: modifier glyphs in the order ⌃⇧⌥⌘, then the key as VS Code
+    /// prints it (`KeyCodeUtils.toString`, arrows as ←↑→↓): `shift+cmd+p` → `⇧⌘P`.
+    pub fn mac_label(&self) -> String {
+        let mut s = String::new();
+        for (on, glyph) in [
+            (self.ctrl, '⌃'),
+            (self.shift, '⇧'),
+            (self.alt, '⌥'),
+            (self.cmd, '⌘'),
+        ] {
+            if on {
+                s.push(glyph);
+            }
+        }
+        let key = match self.key.as_str() {
+            "left" => "←".to_string(),
+            "up" => "↑".to_string(),
+            "right" => "→".to_string(),
+            "down" => "↓".to_string(),
+            "pageup" => "PageUp".to_string(),
+            "pagedown" => "PageDown".to_string(),
+            k if k.len() > 1
+                && k.starts_with('f')
+                && k[1..].bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                k.to_ascii_uppercase()
+            }
+            k => {
+                let mut chars = k.chars();
+                match chars.next() {
+                    Some(c) => c.to_uppercase().chain(chars).collect(),
+                    None => String::new(),
+                }
+            }
+        };
+        s.push_str(&key);
+        s
+    }
+}
+
+/// The macOS UI label of a `key` string from keybindings.json (`cmd+k cmd+s` → `⌘K ⌘S`).
+/// A string that does not parse is returned unchanged.
+pub fn mac_label(sequence: &str) -> String {
+    match parse_key_sequence(sequence) {
+        Ok(chords) => chords
+            .iter()
+            .map(KeyChord::mac_label)
+            .collect::<Vec<_>>()
+            .join(" "),
+        Err(_) => sequence.to_string(),
+    }
+}

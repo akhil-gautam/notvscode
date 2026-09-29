@@ -5,11 +5,11 @@ use crate::{
     theme_ext::color,
 };
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Global, KeyDownEvent,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Global, Subscription,
     WeakEntity, Window, prelude::*,
 };
 use nv_keymap::ContextKeys;
-use nv_palette::{CommandPalette, PaletteItem, PaletteStyle};
+use nv_palette::{CommandPalette, PaletteEvent, PaletteItem, PaletteStyle};
 use nv_syntax::LanguageRegistry;
 use nv_widgets::TextInputStyle;
 
@@ -28,6 +28,7 @@ pub struct Workbench {
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
     pub aux_visible: bool,
     pub palette: Option<Entity<CommandPalette>>,
+    palette_subscription: Option<Subscription>,
     /// Tabs of the single editor group, in tab order.
     pub documents: Vec<Document>,
     pub active: Option<usize>,
@@ -62,6 +63,7 @@ impl Workbench {
             panel_visible: false,
             aux_visible: true,
             palette: None,
+            palette_subscription: None,
             documents: Vec::new(),
             active: None,
             languages: LanguageRegistry::builtin(),
@@ -126,10 +128,14 @@ impl Workbench {
             commands
                 .0
                 .iter()
+                .filter(|e| !HIDDEN_FROM_PALETTE.contains(&e.meta.id.0))
                 .map(|e| PaletteItem {
                     id: e.meta.id.0,
                     label: e.meta.display_title(),
-                    keybinding: keymap.bindings_for(e.meta.id.0).into_iter().next(),
+                    keybinding: keymap
+                        .bindings_for(e.meta.id.0)
+                        .first()
+                        .map(|k| nv_keymap::mac_label(k)),
                 })
                 .collect()
         };
@@ -139,6 +145,7 @@ impl Workbench {
             border: color(t, "widget.border"),
             foreground: color(t, "quickInput.foreground"),
             selected_background: color(t, "quickInputList.focusBackground"),
+            hover_background: color(t, "list.hoverBackground"),
             keybinding_foreground: color(t, "descriptionForeground"),
             input: TextInputStyle {
                 background: color(t, "input.background"),
@@ -149,6 +156,23 @@ impl Workbench {
             },
         };
         let palette = cx.new(|cx| CommandPalette::new(items, style, window, cx));
+        self.palette_subscription = Some(cx.subscribe_in(
+            &palette,
+            window,
+            |wb, emitter, ev: &PaletteEvent, window, cx| {
+                // A late event from a palette that was already replaced or closed is stale.
+                if wb.palette.as_ref() != Some(emitter) {
+                    return;
+                }
+                match ev {
+                    PaletteEvent::Accepted(id) => {
+                        wb.close_palette(window, cx);
+                        dispatch_command(id, &nv_command::Args::none(), window, cx);
+                    }
+                    PaletteEvent::Dismissed => wb.close_palette(window, cx),
+                }
+            },
+        ));
         self.palette = Some(palette);
         self.context.set_bool("inQuickOpen", true);
         cx.notify();
@@ -157,6 +181,7 @@ impl Workbench {
     /// Closing quick open returns focus to the active editor, like VS Code.
     pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
+        self.palette_subscription = None;
         self.context.set_bool("inQuickOpen", false);
         match self.active_view() {
             Some(view) => window.focus(&view.focus_handle(cx), cx),
@@ -165,42 +190,22 @@ impl Workbench {
         cx.notify();
     }
 
-    pub fn accept_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self
-            .palette
-            .as_ref()
-            .and_then(|p| p.read(cx).selected_item().map(|i| i.id))
-        else {
-            return;
-        };
-        self.close_palette(window, cx);
-        dispatch_command(id, &nv_command::Args::none(), window, cx);
-    }
-
-    /// Enter/Up/Down are not in the default keymap for quick open (VS Code handles them inside
-    /// the quick-input widget), and `TextInput` lets them bubble, so the open palette takes them here.
-    pub(crate) fn on_key_down(
-        &mut self,
-        ev: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(palette) = self.palette.clone() else {
-            return;
-        };
-        let m = ev.keystroke.modifiers;
-        if m.control || m.alt || m.platform || m.function || m.shift {
-            return;
+    /// `workbench.action.acceptSelectedQuickOpenItem`: the palette emits `Accepted`.
+    pub fn accept_palette(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = &self.palette {
+            p.update(cx, |p, cx| p.accept(cx));
         }
-        match ev.keystroke.key.as_str() {
-            "enter" => self.accept_palette(window, cx),
-            "down" => palette.update(cx, |p, cx| p.select_next(cx)),
-            "up" => palette.update(cx, |p, cx| p.select_previous(cx)),
-            _ => return,
-        }
-        cx.stop_propagation();
     }
 }
+
+/// Quick-input plumbing commands. VS Code registers them without a command palette entry, so
+/// they are dispatchable (by keybinding) but never listed.
+pub const HIDDEN_FROM_PALETTE: [&str; 4] = [
+    "workbench.action.closeQuickOpen",
+    "workbench.action.quickOpenSelectNext",
+    "workbench.action.quickOpenSelectPrevious",
+    "workbench.action.acceptSelectedQuickOpenItem",
+];
 
 impl Focusable for Workbench {
     fn focus_handle(&self, _: &App) -> FocusHandle {

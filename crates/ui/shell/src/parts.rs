@@ -589,7 +589,6 @@ impl Render for Workbench {
         div()
             .id("workbench")
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::on_key_down))
             .relative()
             .size_full()
             .flex()

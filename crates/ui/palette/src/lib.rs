@@ -2,4 +2,4 @@
 mod filter;
 mod view;
 pub use filter::{PaletteItem, filter};
-pub use view::{CommandPalette, PaletteStyle};
+pub use view::{CommandPalette, PaletteEvent, PaletteStyle};

@@ -1,6 +1,6 @@
 use nucleo_matcher::{
     Matcher,
-    pattern::{CaseMatching, Normalization, Pattern},
+    pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,12 +21,20 @@ impl AsRef<str> for Hay<'_> {
 }
 
 /// Indices of matching items, best score first. Empty/whitespace query → all indices in order.
+///
+/// The query is one fuzzy atom per word (`AtomKind::Fuzzy`), so `!`, `^`, `'` and `$` are
+/// ordinary characters as in VS Code's palette, not nucleo's negation/anchor syntax.
 pub fn filter(matcher: &mut Matcher, query: &str, items: &[PaletteItem]) -> Vec<usize> {
     let q = query.trim();
     if q.is_empty() {
         return (0..items.len()).collect();
     }
-    let pattern = Pattern::parse(q, CaseMatching::Ignore, Normalization::Smart);
+    let pattern = Pattern::new(
+        q,
+        CaseMatching::Ignore,
+        Normalization::Smart,
+        AtomKind::Fuzzy,
+    );
     let hays = items
         .iter()
         .enumerate()

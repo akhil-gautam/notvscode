@@ -47,3 +47,22 @@ fn unicode_query_does_not_panic() {
     let _ = filter(&mut m, "日本語🎉", &items());
     let _ = filter(&mut m, "é", &items());
 }
+
+#[test]
+fn query_operators_are_literal_characters() {
+    let items: Vec<PaletteItem> = ["Toggle!", "Git: Stage", "a$b", "'quoted'", "^start"]
+        .iter()
+        .map(|s| PaletteItem {
+            id: "x",
+            label: s.to_string(),
+            keybinding: None,
+        })
+        .collect();
+    let mut m = Matcher::new(Config::DEFAULT);
+    // nucleo's parse syntax would make `!git` "not git" and `^start` an anchor.
+    assert_eq!(filter(&mut m, "!", &items), vec![0]);
+    assert!(filter(&mut m, "!git", &items).is_empty());
+    assert_eq!(filter(&mut m, "$", &items), vec![2]);
+    assert_eq!(filter(&mut m, "'quo", &items), vec![3]);
+    assert_eq!(filter(&mut m, "^st", &items), vec![4]);
+}
