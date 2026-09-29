@@ -61,9 +61,10 @@ impl Rope {
     }
 
     /// Byte range of `row` excluding its terminator.
+    /// An out-of-range `row` returns the last line's range.
     pub fn line_range(&self, row: usize) -> Range<usize> {
         let start = self.line_to_byte(row);
-        let end_incl = if row + 1 < self.len_lines() {
+        let end_incl = if row.saturating_add(1) < self.len_lines() {
             self.line_to_byte(row + 1)
         } else {
             self.len_bytes()
@@ -83,14 +84,21 @@ impl Rope {
         self.slice(self.line_range(row))
     }
 
+    /// Clamp `range` to the rope and clip both ends outward to valid boundaries,
+    /// so ropey's panicking `slice` never sees bad input.
+    fn clip_range(&self, range: Range<usize>) -> Range<usize> {
+        let len = self.len_bytes();
+        let start = self.clip(range.start.min(len), Bias::Left);
+        let end = self.clip(range.end.min(len).max(start), Bias::Right);
+        start..end
+    }
+
     pub fn slice(&self, range: Range<usize>) -> Cow<'_, str> {
-        let range = range.start.min(self.len_bytes())..range.end.min(self.len_bytes());
-        Cow::from(self.0.slice(range))
+        Cow::from(self.0.slice(self.clip_range(range)))
     }
 
     pub fn chunks_in(&self, range: Range<usize>) -> impl Iterator<Item = &str> {
-        let range = range.start.min(self.len_bytes())..range.end.min(self.len_bytes());
-        self.0.slice(range).chunks()
+        self.0.slice(self.clip_range(range)).chunks()
     }
 
     fn byte_at(&self, byte: usize) -> u8 {

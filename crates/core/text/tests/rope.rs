@@ -192,3 +192,73 @@ proptest! {
         }
     }
 }
+
+#[test]
+#[allow(clippy::reversed_empty_ranges)] // reversed ranges are the deliberate bad input
+fn slice_and_chunks_clamp_bad_ranges() {
+    let r = Rope::from_str("aé\r\nb");
+    let cases: [(std::ops::Range<usize>, &str); 5] = [
+        (3..1, ""),
+        (2..3, "é"),
+        (4..5, "\r\n"),
+        (0..99, "aé\r\nb"),
+        (99..120, ""),
+    ];
+    for (range, expected) in cases {
+        assert_eq!(r.slice(range.clone()), expected, "slice({range:?})");
+        let joined: String = r.chunks_in(range.clone()).collect();
+        assert_eq!(joined, expected, "chunks_in({range:?})");
+    }
+    assert_eq!(Rope::from_str("hello").slice(10..3), "");
+    assert_eq!(Rope::from_str("aé").line_text(0), "aé");
+}
+
+#[test]
+fn degenerate_line_structures() {
+    let r = Rope::from_str("\n");
+    assert_eq!(r.len_lines(), 2);
+    assert_eq!(r.line_range(0), 0..0);
+    assert_eq!(r.line_range(1), 1..1);
+
+    let r = Rope::from_str("\r\n");
+    assert_eq!(r.len_lines(), 2);
+    assert_eq!(r.line_range(0), 0..0);
+    assert_eq!(r.line_range(1), 2..2);
+
+    let r = Rope::from_str("a\r\r\nb");
+    assert_eq!(r.len_lines(), 3);
+    assert_eq!(r.line_range(0), 0..1);
+    assert_eq!(r.line_range(1), 2..2);
+    assert_eq!(r.line_range(2), 4..5);
+
+    assert_eq!(
+        r.line_range(usize::MAX),
+        4..5,
+        "out-of-range row is the last line"
+    );
+}
+
+#[test]
+fn large_crlf_rope_across_leaf_boundaries() {
+    let mut model = "abcdefgh\r\n".repeat(3000);
+    let mut rope = Rope::from_str(&model);
+    assert_eq!(rope.len_bytes(), 30_000);
+    assert_eq!(rope.len_lines(), 3001);
+    for row in 0..3000 {
+        assert_eq!(rope.line_text(row), "abcdefgh", "row {row}");
+    }
+    assert_eq!(rope.line_text(3000), "");
+
+    let at = rope.line_to_byte(1500);
+    rope.insert(at, "X").unwrap();
+    model.insert(at, 'X');
+
+    let start = rope.line_to_byte(1000);
+    let end = rope.line_to_byte(1001);
+    rope.remove(start..end).unwrap();
+    model.replace_range(start..end, "");
+
+    assert_eq!(rope.to_string(), model);
+    assert_eq!(rope.len_lines(), 3000);
+    assert_eq!(rope.line_text(1499), "Xabcdefgh");
+}
