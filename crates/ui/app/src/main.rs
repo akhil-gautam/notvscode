@@ -1,35 +1,27 @@
 use gpui::{
-    App, Bounds, Context, Render, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
-    size,
+    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
-
-struct Hello;
-
-impl Render for Hello {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .bg(rgb(0x1f1f1f))
-            .text_color(rgb(0xcccccc))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child("notvscode")
-    }
-}
+use nv_shell::Workbench;
 
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     gpui_platform::application().run(|cx: &mut App| {
+        nv_shell::init(cx);
         let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("notvscode".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(9.), px(9.))),
+                }),
+                app_owns_titlebar_drag: true,
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Hello),
+            |window, cx| cx.new(|cx| Workbench::new(window, cx)),
         )
         .expect("open window");
         cx.activate(true);
