@@ -2,9 +2,11 @@
 pub mod context;
 pub mod key;
 mod keymap;
+pub mod layout;
 pub mod when;
 
 pub use context::{ContextKeys, Value};
 pub use key::{KeyChord, KeyParseError, parse_key_sequence};
 pub use keymap::{Binding, Keymap, LoadReport, Resolution};
+pub use layout::{KeyboardLayout, MAC_KEY_CODES, PhysicalKey};
 pub use when::{WhenExpr, WhenParseError};

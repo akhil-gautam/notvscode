@@ -188,6 +188,25 @@ impl Keymap {
         Resolution::NoMatch
     }
 
+    /// [`Keymap::resolve`] over the chords one keystroke can mean (see
+    /// [`crate::KeyboardLayout::chords`]), best first: the first candidate that matches or
+    /// starts a chord wins. Returns the resolution and the candidate it used (`None` for
+    /// `NoMatch`), which is the chord to remember as pending.
+    pub fn resolve_chords(
+        &self,
+        pending: &[KeyChord],
+        candidates: &[KeyChord],
+        ctx: &ContextKeys,
+    ) -> (Resolution, Option<KeyChord>) {
+        for chord in candidates {
+            match self.resolve(pending, chord, ctx) {
+                Resolution::NoMatch => continue,
+                r => return (r, Some(chord.clone())),
+            }
+        }
+        (Resolution::NoMatch, None)
+    }
+
     /// Display strings for a command, highest precedence first.
     pub fn bindings_for(&self, command: &str) -> Vec<String> {
         self.bindings
