@@ -1,5 +1,6 @@
 use gpui::{
-    AnyWindowHandle, Context, Entity, Focusable, Render, TestAppContext, Window, div, prelude::*,
+    AnyWindowHandle, Context, Entity, EntityInputHandler, Focusable, Render, TestAppContext,
+    Window, div, prelude::*,
 };
 use nv_widgets::{TextInput, TextInputEvent, TextInputStyle};
 use std::{cell::Cell, rc::Rc};
@@ -80,4 +81,62 @@ fn backspace_on_empty_is_noop(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(any, "backspace");
     assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "");
     assert_eq!(changed.get(), 0);
+}
+
+fn text(input: &Entity<TextInput>, cx: &TestAppContext) -> String {
+    input.read_with(cx, |i, _| i.text().to_string())
+}
+
+#[gpui::test]
+fn ime_selection_is_relative_to_composed_text(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    input.update(cx, |i, cx| i.set_text("éa", cx));
+    // Selection 1..1 is relative to "あ" (3 bytes), so it must land after it, not mid-char.
+    window
+        .update(cx, |_, window, cx| {
+            input.update(cx, |i, cx| {
+                i.replace_and_mark_text_in_range(None, "あ", Some(1..1), window, cx);
+                i.unmark_text(window, cx);
+                i.replace_text_in_range(None, "x", window, cx);
+            })
+        })
+        .unwrap();
+    assert_eq!(text(&input, cx), "éaあx");
+    cx.simulate_keystrokes(any, "backspace");
+    assert_eq!(text(&input, cx), "éaあ");
+}
+
+#[gpui::test]
+fn backspace_removes_whole_graphemes(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    input.update(cx, |i, cx| i.set_text("e\u{301}", cx));
+    cx.simulate_keystrokes(any, "backspace");
+    assert_eq!(text(&input, cx), "");
+    input.update(cx, |i, cx| i.set_text("a👨‍👩‍👧", cx));
+    cx.simulate_keystrokes(any, "backspace");
+    assert_eq!(text(&input, cx), "a");
+}
+
+#[gpui::test]
+fn shift_left_twice_then_delete_removes_selection(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "abcd");
+    cx.simulate_keystrokes(any, "shift-left shift-left delete");
+    assert_eq!(text(&input, cx), "ab");
+}
+
+#[gpui::test]
+fn line_breaks_become_spaces(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    window
+        .update(cx, |_, window, cx| {
+            input.update(cx, |i, cx| {
+                i.replace_text_in_range(None, "a\r\nb\rc\nd", window, cx)
+            })
+        })
+        .unwrap();
+    assert_eq!(text(&input, cx), "a b c d");
 }

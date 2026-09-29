@@ -118,6 +118,12 @@ impl TextInput {
             .marked_range
             .clone()
             .unwrap_or(self.selected_range.clone());
+        // Single-line input: fold every kind of line break into one space.
+        let new_text = new_text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        if range.is_empty() && new_text.is_empty() {
+            self.marked_range = None;
+            return;
+        }
         self.content = format!(
             "{}{}{}",
             &self.content[..range.start],
@@ -133,12 +139,12 @@ impl TextInput {
         cx.notify();
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let m = ks.modifiers;
         let plain = !m.control && !m.alt && !m.platform && !m.function;
         match (ks.key.as_str(), m.platform, m.shift) {
-            ("backspace", false, _) if plain || m.shift => {
+            ("backspace", false, _) if plain => {
                 if self.selected_range.is_empty() {
                     let prev = self.previous_boundary(self.cursor_offset());
                     if prev == self.cursor_offset() {
@@ -174,10 +180,12 @@ impl TextInput {
                 };
                 self.move_to(to, cx);
             }
-            ("left", false, true) => {
+            ("left", false, true) if plain => {
                 self.select_to(self.previous_boundary(self.cursor_offset()), cx)
             }
-            ("right", false, true) => self.select_to(self.next_boundary(self.cursor_offset()), cx),
+            ("right", false, true) if plain => {
+                self.select_to(self.next_boundary(self.cursor_offset()), cx)
+            }
             ("home", false, _) | ("left", true, false) => self.move_to(0, cx),
             ("end", false, _) | ("right", true, false) => self.move_to(self.content.len(), cx),
             ("a", true, false) => {
@@ -201,13 +209,12 @@ impl TextInput {
             }
             ("v", true, false) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    self.replace_selection(&text.replace('\n', " "), cx);
+                    self.replace_selection(&text, cx);
                 }
             }
             _ => return,
         }
         cx.stop_propagation();
-        let _ = window;
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -276,8 +283,31 @@ impl TextInput {
         self.offset_to_utf16(r.start)..self.offset_to_utf16(r.end)
     }
     fn range_from_utf16(&self, r: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(r.start)..self.offset_from_utf16(r.end)
+        let start = self.offset_from_utf16(r.start);
+        start..self.offset_from_utf16(r.end).max(start)
     }
+}
+
+/// Converts a UTF-16 offset within `text` to a UTF-8 byte offset, clamped to `text.len()`.
+fn utf16_to_utf8(text: &str, offset: usize) -> usize {
+    let (mut utf8, mut utf16) = (0, 0);
+    for ch in text.chars() {
+        if utf16 >= offset {
+            break;
+        }
+        utf16 += ch.len_utf16();
+        utf8 += ch.len_utf8();
+    }
+    utf8
+}
+
+/// Moves `offset` down to the nearest UTF-8 char boundary of `text`.
+fn snap_to_char_boundary(text: &str, mut offset: usize) -> usize {
+    offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
 }
 
 impl EntityInputHandler for TextInput {
@@ -349,14 +379,23 @@ impl EntityInputHandler for TextInput {
         .into();
         self.marked_range =
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
-        self.selected_range = new_selected_range_utf16
+        // The IME selection is relative to `new_text`, not to the whole content.
+        let len = self.content.len();
+        let selected = new_selected_range_utf16
             .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .map(|r| range.start + r.start..range.start + r.end)
+            .map(|r| {
+                let start = utf16_to_utf8(new_text, r.start);
+                let end = utf16_to_utf8(new_text, r.end).max(start);
+                range.start + start..range.start + end
+            })
             .unwrap_or_else(|| {
                 let e = range.start + new_text.len();
                 e..e
             });
+        let start = snap_to_char_boundary(&self.content, selected.start.min(len));
+        let end = snap_to_char_boundary(&self.content, selected.end.min(len)).max(start);
+        self.selected_range = start..end;
+        self.selection_reversed = false;
         cx.emit(TextInputEvent::Changed);
         cx.notify();
     }
@@ -382,9 +421,12 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
+        if self.content.is_empty() {
+            return None;
+        }
         let local = self.last_bounds?.localize(&point)?;
         let line = self.last_layout.as_ref()?;
-        let ix = line.index_for_x(point.x - local.x)?;
+        let ix = line.index_for_x(local.x)?;
         Some(self.offset_to_utf16(ix))
     }
 }
