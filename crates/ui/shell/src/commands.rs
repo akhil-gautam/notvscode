@@ -41,6 +41,24 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
         }),
     )
     .expect("unique");
+    for (id, title, delta) in [
+        ("workbench.action.nextEditor", "Open Next Editor", 1),
+        (
+            "workbench.action.previousEditor",
+            "Open Previous Editor",
+            -1,
+        ),
+    ] {
+        reg.register(
+            meta(id, title, "View"),
+            Rc::new(move |_, _window, cx| {
+                Workbench::update_active(cx, move |wb, window, cx| {
+                    wb.activate_relative(delta, window, cx)
+                })
+            }),
+        )
+        .expect("unique");
+    }
     reg.register(
         meta("workbench.action.quit", "Quit", "Application"),
         Rc::new(|_, _window, cx: &mut App| cx.quit()),

@@ -149,6 +149,16 @@ impl Workbench {
         self.sync_editor_state(window, cx);
     }
 
+    /// `workbench.action.nextEditor` (`delta` 1) / `previousEditor` (-1): the neighbouring
+    /// tab, wrapping around like VS Code.
+    pub fn activate_relative(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(ix), n) = (self.active, self.documents.len()) else {
+            return;
+        };
+        let next = (ix as isize + delta).rem_euclid(n as isize) as usize;
+        self.activate(next, window, cx);
+    }
+
     /// `workbench.action.files.save`.
     pub fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active else { return };

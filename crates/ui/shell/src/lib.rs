@@ -5,6 +5,7 @@ pub mod editor_commands;
 pub mod globals;
 pub mod keyboard;
 pub mod keys;
+pub mod menus;
 pub mod theme_ext;
 pub mod user;
 pub mod workbench;
@@ -16,13 +17,11 @@ pub use globals::{
 pub use user::{load_user_keybindings, user_keybindings_path};
 pub use workbench::Workbench;
 
-use gpui::{App, Menu, MenuItem, actions};
+use gpui::App;
 use nv_command::Registry;
 use nv_keymap::{ContextKeys, Keymap};
 use nv_theme::Theme;
 use std::sync::Arc;
-
-actions!(notvscode, [Quit]);
 
 pub fn init(cx: &mut App) {
     cx.set_global(ThemeGlobal(Arc::new(Theme::dark_2026())));
@@ -52,6 +51,5 @@ pub fn init(cx: &mut App) {
     ));
     cx.intercept_keystrokes(keys::handle_keystroke).detach();
 
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.set_menus([Menu::new("notvscode").items([MenuItem::action("Quit notvscode", Quit)])]);
+    menus::install(cx);
 }
