@@ -201,3 +201,95 @@ fn apply_edits_sorts_edits_and_breaks_group() {
     b.undo();
     assert_eq!(b.text(), "abcd", "external edit is its own undo step");
 }
+
+#[test]
+fn replacing_newline_with_cr_edits_and_undoes_cleanly() {
+    let mut b = Buffer::new("a\nb");
+    b.edit(&[(1..2, "\r")], &cursors(&[0]), UndoGroup::Break)
+        .unwrap();
+    assert_eq!(b.text(), "a\rb");
+    b.undo().unwrap();
+    assert_eq!(b.text(), "a\nb");
+    b.redo().unwrap();
+    assert_eq!(b.text(), "a\rb");
+}
+
+#[test]
+fn failed_edit_leaves_buffer_unchanged() {
+    let mut b = Buffer::new("aé");
+    b.edit(&[(0..0, "X")], &cursors(&[0]), UndoGroup::Break)
+        .unwrap();
+    let id = b.markers_mut().insert(Marker {
+        range: 1..2,
+        start_bias: Assoc::After,
+        end_bias: Assoc::Before,
+        kind: 1,
+    });
+    let (text, version, undo_len) = (b.text(), b.version(), b.history().undo_len());
+    let marker = b.markers().get(id).unwrap().range.clone();
+    for bad in [(1..3, ""), (9..9, "X"), (3..3, "X")] {
+        assert!(
+            b.edit(&[(bad.0.clone(), bad.1)], &cursors(&[0]), UndoGroup::Break)
+                .is_err(),
+            "{bad:?}"
+        );
+        assert_eq!(b.text(), text);
+        assert_eq!(b.version(), version);
+        assert_eq!(b.history().undo_len(), undo_len);
+        assert_eq!(b.markers().get(id).unwrap().range, marker);
+    }
+    b.undo().unwrap();
+    assert_eq!(
+        b.text(),
+        "aé",
+        "undo after failed edits restores the prior text"
+    );
+}
+
+#[test]
+fn unsorted_or_overlapping_edits_are_rejected() {
+    let mut b = Buffer::new("abc");
+    assert!(
+        b.edit(
+            &[(2..2, "X"), (0..0, "Y")],
+            &cursors(&[0]),
+            UndoGroup::Break
+        )
+        .is_err()
+    );
+    assert!(
+        b.edit(
+            &[(0..2, "X"), (1..3, "Y")],
+            &cursors(&[0]),
+            UndoGroup::Break
+        )
+        .is_err()
+    );
+    assert_eq!(b.text(), "abc");
+    assert_eq!(b.version(), 0);
+    assert!(!b.history().can_undo());
+}
+
+#[test]
+fn identity_edit_is_not_recorded() {
+    let mut b = Buffer::new("ab");
+    b.edit(&[(2..2, "c")], &cursors(&[2]), UndoGroup::Break)
+        .unwrap();
+    b.undo().unwrap();
+    let (version, undo_len, redo_len) =
+        (b.version(), b.history().undo_len(), b.history().redo_len());
+    assert_eq!(redo_len, 1);
+    let empty: [(std::ops::Range<usize>, &str); 0] = [];
+    let (v, sel) = b.edit(&empty, &cursors(&[1]), UndoGroup::Auto).unwrap();
+    assert_eq!((v, sel), (version, cursors(&[1])));
+    b.edit(&[(0..0, "")], &cursors(&[0]), UndoGroup::Auto)
+        .unwrap();
+    assert_eq!(b.version(), version);
+    assert_eq!(b.history().undo_len(), undo_len);
+    assert_eq!(
+        b.history().redo_len(),
+        redo_len,
+        "pending redo survives identity edits"
+    );
+    assert!(b.redo().is_some());
+}

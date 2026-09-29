@@ -265,3 +265,9 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn replace_newline_with_cr_applies() {
+    let cs = ChangeSet::from_edits(3, &[(1..2, "\r")]);
+    assert_eq!(apply_str(&cs, "a\nb"), "a\rb");
+}

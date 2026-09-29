@@ -100,14 +100,26 @@ impl Buffer {
         selections_before: &Selections,
         group: UndoGroup,
     ) -> Result<(u64, Selections), TextError> {
+        let mut prev_end = 0;
         for (r, _) in edits {
-            if r.start > r.end || !self.rope.is_boundary(r.start) || !self.rope.is_boundary(r.end) {
+            if r.start > r.end
+                || r.start < prev_end
+                || !self.rope.is_boundary(r.start)
+                || !self.rope.is_boundary(r.end)
+            {
                 return Err(TextError::InvalidRange(r.clone()));
             }
+            prev_end = r.end;
         }
         let cs = ChangeSet::from_edits(self.rope.len_bytes(), edits);
-        let original = self.rope.clone();
-        cs.apply(&mut self.rope)?;
+        if cs.is_identity() {
+            return Ok((self.version, selections_before.clone()));
+        }
+        // Apply to a clone (O(1)) and commit only on success so a failure never leaves a
+        // half-edited rope behind.
+        let mut next = self.rope.clone();
+        cs.apply(&mut next)?;
+        let original = std::mem::replace(&mut self.rope, next);
         self.markers.remap(&cs);
         self.version += 1;
         let selections_after = selections_before.map(&cs);

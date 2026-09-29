@@ -94,7 +94,7 @@ impl History {
         let can_group = group == UndoGroup::Auto
             && !self.force_break
             && kind != EditKind::Mixed
-            && !inserts_newline(&tx.changes)
+            && !closed
             && self.undo.last().is_some_and(|g| {
                 !g.closed && g.kind == kind && now.duration_since(g.last_edit) <= self.interval
             });

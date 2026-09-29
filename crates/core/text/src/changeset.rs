@@ -132,11 +132,19 @@ impl ChangeSet {
         }
         debug_assert_eq!(self.consumed(), self.len_before);
         let mut pos = 0;
-        for op in &self.ops {
+        let mut ops = self.ops.iter().peekable();
+        while let Some(op) = ops.next() {
             match op {
                 Op::Retain(n) => pos += n,
                 Op::Delete(n) => rope.remove(pos..pos + n)?,
                 Op::Insert(s) => {
+                    // A replacement is stored `[Insert, Delete]`. Delete the original bytes first
+                    // so the inserted text cannot form a `\r\n` pair with them (replacing `\n`
+                    // with `\r` would otherwise make the delete split a CRLF).
+                    if let Some(Op::Delete(n)) = ops.peek() {
+                        rope.remove(pos..pos + n)?;
+                        ops.next();
+                    }
                     rope.insert(pos, s)?;
                     pos += s.len();
                 }
