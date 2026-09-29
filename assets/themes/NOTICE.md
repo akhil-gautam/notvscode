@@ -1,1 +1,1 @@
-Theme JSON files copied from microsoft/vscode `extensions/theme-defaults/themes/` (MIT, © Microsoft).
+Theme JSON files copied verbatim from VS Code 1.139.1's bundled `extensions/theme-defaults/themes/` (microsoft/vscode, MIT, © Microsoft). Dark 2026 / Light 2026 are the default themes of that release.

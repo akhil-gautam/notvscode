@@ -200,3 +200,58 @@ fn include_chain_within_cap_loads() {
     let t = Theme::from_json("t", r#"{ "include": "./1.json" }"#, &resolve).unwrap();
     assert_eq!(t.kind, ThemeKind::Light);
 }
+
+/// Values copied from VS Code 1.139.1's installed theme-defaults (2026-dark.json and the
+/// dark_modern.json it includes). Dark 2026 is VS Code's default dark theme.
+#[test]
+fn dark_2026_matches_vs_code_1_139() {
+    let t = Theme::dark_2026();
+    assert_eq!(t.kind, ThemeKind::Dark);
+    let c = |k: &str| t.color(k);
+    // own colors win over the included Dark Modern values
+    assert_eq!(c("editor.background"), Some(Rgba::rgb(0x12, 0x13, 0x14)));
+    assert_eq!(
+        c("tab.inactiveBackground"),
+        Some(Rgba::rgb(0x20, 0x21, 0x22))
+    );
+    assert_eq!(c("sideBar.background"), Some(Rgba::rgb(0x19, 0x1a, 0x1b)));
+    assert_eq!(
+        c("titleBar.activeBackground"),
+        Some(Rgba::rgb(0x19, 0x1a, 0x1b))
+    );
+    // inherited from dark_modern.json (not redefined by 2026-dark.json)
+    assert_eq!(
+        c("editorGutter.modifiedBackground"),
+        Some(Rgba::rgb(0x00, 0x78, 0xd4))
+    );
+    // token rules still reach dark_plus / dark_vs through the chain
+    assert!(
+        t.style_for_scopes(&["comment.line.rust"])
+            .foreground
+            .is_some()
+    );
+}
+
+#[test]
+fn dark_modern_matches_vs_code_1_139() {
+    let t = Theme::dark_modern();
+    assert_eq!(
+        t.color("tab.inactiveBackground"),
+        Some(Rgba::rgb(0x2b, 0x2b, 0x2b))
+    );
+    assert_eq!(
+        t.color("editorGroupHeader.tabsBackground"),
+        Some(Rgba::rgb(0x2b, 0x2b, 0x2b))
+    );
+    assert_eq!(t.color("editorGroupHeader.connectedTabsBackground"), None);
+}
+
+#[test]
+fn light_2026_loads() {
+    let t = Theme::light_2026();
+    assert_eq!(t.kind, ThemeKind::Light);
+    assert_eq!(
+        t.color("editor.background"),
+        Some(Rgba::rgb(0xff, 0xff, 0xff))
+    );
+}

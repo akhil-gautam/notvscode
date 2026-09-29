@@ -49,6 +49,14 @@ pub struct Theme {
 
 const EMBEDDED: &[(&str, &str)] = &[
     (
+        "./2026-dark.json",
+        include_str!("../../../../assets/themes/2026-dark.json"),
+    ),
+    (
+        "./2026-light.json",
+        include_str!("../../../../assets/themes/2026-light.json"),
+    ),
+    (
         "./dark_modern.json",
         include_str!("../../../../assets/themes/dark_modern.json"),
     ),
@@ -88,6 +96,26 @@ impl Theme {
         resolve_include: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Theme, ThemeError> {
         import::load(name, json, resolve_include, &mut HashSet::new())
+    }
+
+    /// VS Code's default dark theme since 1.139 ("Dark 2026"; includes Dark Modern).
+    pub fn dark_2026() -> Theme {
+        Self::from_json(
+            "Dark 2026",
+            embedded("./2026-dark.json").unwrap().as_str(),
+            &embedded,
+        )
+        .expect("embedded Dark 2026 theme is valid")
+    }
+
+    /// VS Code's default light theme since 1.139 ("Light 2026"; includes Light Modern).
+    pub fn light_2026() -> Theme {
+        Self::from_json(
+            "Light 2026",
+            embedded("./2026-light.json").unwrap().as_str(),
+            &embedded,
+        )
+        .expect("embedded Light 2026 theme is valid")
     }
 
     pub fn dark_modern() -> Theme {

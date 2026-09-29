@@ -20,7 +20,7 @@ use std::sync::Arc;
 actions!(notvscode, [Quit]);
 
 pub fn init(cx: &mut App) {
-    cx.set_global(ThemeGlobal(Arc::new(Theme::dark_modern())));
+    cx.set_global(ThemeGlobal(Arc::new(Theme::dark_2026())));
 
     let mut ctx = ContextKeys::new();
     ctx.set_bool("isMac", true);
