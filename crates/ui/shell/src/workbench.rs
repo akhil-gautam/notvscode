@@ -239,6 +239,7 @@ impl Render for Workbench {
         let status = crate::keys::pending_chord_status(&cx.global::<KeymapGlobal>().pending)
             .or_else(|| self.message.clone())
             .unwrap_or_default();
+        let status_items = self.status_items(cx);
 
         let title_bar = div()
             .id("title-bar")
@@ -312,8 +313,15 @@ impl Render for Workbench {
             .text_size(px(12.))
             .flex()
             .items_center()
+            .justify_between()
             .px_2()
-            .child(status);
+            .child(status)
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .children(status_items.into_iter().map(|item| div().child(item))),
+            );
 
         div()
             .id("workbench")

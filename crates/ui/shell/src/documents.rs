@@ -10,7 +10,7 @@ use gpui::{
 use nv_editor::{Editor, EditorOptions};
 use nv_editor_view::{CONTEXT_KEYS, EditorEvent, EditorStyle, EditorView};
 use nv_fs::{FileMeta, FsError, Loaded};
-use nv_text::Buffer;
+use nv_text::{Buffer, LineEnding};
 use std::path::PathBuf;
 
 pub struct Document {
@@ -281,5 +281,42 @@ impl Workbench {
             self.title = title;
         }
         cx.notify();
+    }
+
+    /// VS Code's editor status bar items, left to right.
+    pub fn status_items(&self, cx: &gpui::App) -> Vec<String> {
+        let Some(doc) = self.active_document() else {
+            return Vec::new();
+        };
+        let ed = doc.view.read(cx).editor();
+        let (line, col) = ed.cursor_position();
+        let selected: usize = ed
+            .selections()
+            .ranges()
+            .iter()
+            .map(|r| ed.rope().slice(r.range()).chars().count())
+            .sum();
+        let position = if selected > 0 {
+            format!("Ln {line}, Col {col} ({selected} selected)")
+        } else {
+            format!("Ln {line}, Col {col}")
+        };
+        let indent = if ed.options.insert_spaces {
+            format!("Spaces: {}", ed.options.tab_size)
+        } else {
+            format!("Tab Size: {}", ed.options.tab_size)
+        };
+        let eol = match ed.buffer().line_ending() {
+            LineEnding::CrLf => "CRLF",
+            LineEnding::Cr => "CR",
+            LineEnding::Lf => "LF",
+        };
+        vec![
+            position,
+            indent,
+            doc.meta.encoding.label().to_string(),
+            eol.to_string(),
+            ed.language().name.to_string(),
+        ]
     }
 }

@@ -59,6 +59,12 @@ impl Harness {
         self.window.update(cx, |wb, _, _| wb.title.clone()).unwrap()
     }
 
+    pub fn status(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.window
+            .update(cx, |wb, _, cx| wb.status_items(cx))
+            .unwrap()
+    }
+
     pub fn tabs(&self, cx: &mut TestAppContext) -> usize {
         self.window
             .update(cx, |wb, _, _| wb.documents.len())
