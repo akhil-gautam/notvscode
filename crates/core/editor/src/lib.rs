@@ -1,6 +1,7 @@
 //! Editor state and every editor command as a pure function over it, registered under its
 //! VS Code command id. No UI dependencies: the view feeds it offsets and paints its state.
 mod commands;
+mod editing;
 mod editor;
 mod history;
 mod lines;

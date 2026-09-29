@@ -1,5 +1,5 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
-use crate::{Editor, EditorError, history, lines, movement};
+use crate::{Editor, EditorError, editing, history, lines, movement};
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
 pub type CommandFn = fn(&mut Editor, &Args) -> Result<(), EditorError>;
@@ -230,6 +230,29 @@ pub const COMMANDS: &[EditorCommand] = &[
         lines::comment_line,
     ),
     cmd("outdent", "Outdent", Edit, lines::outdent_lines),
+    // typing and deletion
+    cmd("type", "Type", Edit, editing::type_command),
+    cmd("deleteLeft", "Delete Left", Edit, editing::delete_left),
+    cmd("deleteRight", "Delete Right", Edit, editing::delete_right),
+    cmd(
+        "deleteWordLeft",
+        "Delete Word Left",
+        Edit,
+        editing::delete_word_left,
+    ),
+    cmd(
+        "deleteWordRight",
+        "Delete Word Right",
+        Edit,
+        editing::delete_word_right,
+    ),
+    cmd(
+        "deleteAllLeft",
+        "Delete All Left",
+        Edit,
+        editing::delete_all_left,
+    ),
+    cmd("tab", "Tab", Edit, editing::tab),
     // history
     cmd("cursorUndo", "Cursor Undo", History, history::cursor_undo),
     cmd("undo", "Undo", History, history::undo),

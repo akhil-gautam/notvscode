@@ -255,6 +255,21 @@ impl Editor {
     pub(crate) fn eol(&self) -> &'static str {
         self.buffer.line_ending().as_str()
     }
+    pub(crate) fn indent_unit(&self) -> String {
+        if self.options.insert_spaces {
+            " ".repeat(self.options.tab_size as usize)
+        } else {
+            "\t".to_string()
+        }
+    }
+    pub(crate) fn char_before(&self, offset: usize) -> Option<char> {
+        let start = self.line_start(self.row_of(offset));
+        self.rope().slice(start..offset).chars().next_back()
+    }
+    pub(crate) fn char_after(&self, offset: usize) -> Option<char> {
+        let end = self.line_range(self.row_of(offset)).end;
+        self.rope().slice(offset..end).chars().next()
+    }
 
     // ---- edits ----------------------------------------------------------------------------
 
