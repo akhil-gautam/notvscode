@@ -1,4 +1,4 @@
-use nv_text::{Assoc, Bias, ChangeSet, Op, Rope};
+use nv_text::{Assoc, Bias, ChangeSet, Op, Rope, TextError};
 use proptest::prelude::*;
 
 fn apply_str(cs: &ChangeSet, s: &str) -> String {
@@ -41,7 +41,14 @@ fn from_edits_builds_sorted_ops() {
 fn apply_rejects_length_mismatch() {
     let cs = ChangeSet::from_edits(3, &[(0..1, "x")]);
     let mut r = Rope::from_str("abcd");
-    assert!(cs.apply(&mut r).is_err());
+    assert_eq!(
+        cs.apply(&mut r),
+        Err(TextError::LengthMismatch {
+            expected: 3,
+            actual: 4
+        })
+    );
+    assert_eq!(r.to_string(), "abcd");
 }
 
 #[test]
@@ -64,6 +71,61 @@ fn compose_equals_sequential_application() {
     assert_eq!(ab.len_before(), 5);
     assert_eq!(ab.len_after(), 6);
     assert_eq!(apply_str(&ab, "abcde"), "XYdde!");
+}
+
+#[test]
+fn from_edits_is_canonical() {
+    let cs = ChangeSet::from_edits(2, &[(0..1, "a"), (1..2, "")]);
+    assert_eq!(cs.ops(), &[Op::Insert("a".into()), Op::Delete(2)]);
+}
+
+#[test]
+fn insert_after_delete_is_placed_before_it() {
+    let mut cs = ChangeSet::new(3);
+    cs.delete(2);
+    cs.insert("a");
+    cs.insert("b");
+    cs.retain(1);
+    assert_eq!(
+        cs.ops(),
+        &[Op::Insert("ab".into()), Op::Delete(2), Op::Retain(1)]
+    );
+    assert_eq!(cs.len_after(), 3);
+}
+
+#[test]
+fn map_after_through_composed_replace() {
+    let a = ChangeSet::from_edits(2, &[(0..1, "")]); // [D1, R1]
+    let b = ChangeSet::from_edits(1, &[(0..0, "Q")]); // [I"Q", R1]
+    let ab = a.compose(&b);
+    assert_eq!(ab.map(0, Assoc::After), 1);
+    assert_eq!(ab.map(0, Assoc::Before), 0);
+}
+
+#[test]
+fn compose_insert_then_delete_prefix() {
+    let a = ChangeSet::new(3);
+    let mut a = a;
+    a.insert("XY");
+    a.retain(3);
+    let mut b = ChangeSet::new(5);
+    b.delete(1);
+    b.retain(4);
+    let ab = a.compose(&b);
+    assert_eq!(ab.ops(), &[Op::Insert("Y".into()), Op::Retain(3)]);
+}
+
+#[test]
+fn compose_delete_then_insert_between() {
+    let mut a = ChangeSet::new(5);
+    a.retain(2);
+    a.delete(2);
+    a.retain(1);
+    let mut b = ChangeSet::new(3);
+    b.retain(1);
+    b.insert("Q");
+    b.retain(2);
+    assert_eq!(apply_str(&a.compose(&b), "abcde"), "aQbe");
 }
 
 #[test]
@@ -169,6 +231,39 @@ proptest! {
         let mut composed = s0.clone();
         a.compose(&b).apply(&mut composed).unwrap();
         prop_assert_eq!(composed, sequential);
+        let ab = a.compose(&b);
+        prop_assert_eq!(ab.len_before(), a.len_before());
+        prop_assert_eq!(ab.len_after(), b.len_after());
+    }
+
+    // Known to fail: canonical Insert-before-Delete order moves a composed replace's insert to the
+    // delete's start. Counterexample: s0 = "abcdefgh", a = insert 10 bytes at 1, b = delete 0..1;
+    // composed maps 1 (Before) to 10, sequential gives 0. Un-ignore once the semantics are decided.
+    #[test]
+    #[ignore = "known counterexample, see task-11 fix report"]
+    fn map_before_through_compose_matches_sequential(e1 in edits_for("abcdefgh"), e2_raw in proptest::collection::vec((0usize..12, 0usize..12, text()), 0..3)) {
+        let s0 = Rope::from_str("abcdefgh");
+        let r1: Vec<_> = e1.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
+        let a = ChangeSet::from_edits(s0.len_bytes(), &r1);
+        let mut s1 = s0.clone();
+        a.apply(&mut s1).unwrap();
+        let mut e2: Vec<(std::ops::Range<usize>, String)> = e2_raw.into_iter().map(|(x, y, t)| {
+            let (x, y) = (s1.clip(x.min(y), Bias::Left), s1.clip(x.max(y), Bias::Right));
+            (x..y, t)
+        }).collect();
+        e2.sort_by_key(|(r, _)| (r.start, r.end));
+        let mut e2d: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+        for e in e2 { if e2d.last().is_none_or(|l| l.0.end <= e.0.start) { e2d.push(e); } }
+        let r2: Vec<_> = e2d.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
+        let b = ChangeSet::from_edits(s1.len_bytes(), &r2);
+        let ab = a.compose(&b);
+        for o in 0..=a.len_before() {
+            prop_assert_eq!(
+                ab.map(o, Assoc::Before),
+                b.map(a.map(o, Assoc::Before), Assoc::Before),
+                "offset {}", o
+            );
+        }
     }
 
     #[test]

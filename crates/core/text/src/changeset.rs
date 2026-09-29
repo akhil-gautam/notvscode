@@ -78,10 +78,14 @@ impl ChangeSet {
             return;
         }
         self.len_after += s.len();
-        if let Some(Op::Insert(t)) = self.ops.last_mut() {
-            t.push_str(s)
-        } else {
-            self.ops.push(Op::Insert(s.to_string()))
+        // Canonical form: inserted text precedes an adjacent trailing delete, so `[Delete, Insert]`
+        // is never stored. This keeps `map` unambiguous for a replace.
+        let n = self.ops.len();
+        match self.ops.as_mut_slice() {
+            [.., Op::Insert(t)] => t.push_str(s),
+            [.., Op::Insert(t), Op::Delete(_)] => t.push_str(s),
+            [.., Op::Delete(_)] => self.ops.insert(n - 1, Op::Insert(s.to_string())),
+            _ => self.ops.push(Op::Insert(s.to_string())),
         }
     }
 
@@ -114,6 +118,11 @@ impl ChangeSet {
         cs
     }
 
+    /// Applies the change set to `rope`.
+    ///
+    /// Not atomic: an `Err` returned mid-apply (only possible via a non-boundary offset, which
+    /// `Buffer` prevents) leaves the rope partially edited. A length mismatch is detected up
+    /// front and leaves the rope untouched.
     pub fn apply(&self, rope: &mut Rope) -> Result<(), TextError> {
         if rope.len_bytes() != self.len_before {
             return Err(TextError::LengthMismatch {
@@ -121,6 +130,7 @@ impl ChangeSet {
                 actual: rope.len_bytes(),
             });
         }
+        debug_assert_eq!(self.consumed(), self.len_before);
         let mut pos = 0;
         for op in &self.ops {
             match op {
@@ -137,6 +147,7 @@ impl ChangeSet {
 
     /// The change set that undoes `self`, given the text `self` was applied to.
     pub fn invert(&self, original: &Rope) -> ChangeSet {
+        debug_assert_eq!(original.len_bytes(), self.len_before);
         let mut inv = ChangeSet::new(self.len_after);
         let mut pos = 0;
         for op in &self.ops {
@@ -156,6 +167,9 @@ impl ChangeSet {
     }
 
     /// `self` followed by `then` as one change set over the original text.
+    ///
+    /// Panics (`unreachable!`, or a slice out of range) are internal invariant violations:
+    /// callers must pass a `then` built against exactly `self`'s output text.
     pub fn compose(&self, then: &ChangeSet) -> ChangeSet {
         debug_assert_eq!(self.len_after, then.len_before);
         let mut out = ChangeSet::new(self.len_before);
