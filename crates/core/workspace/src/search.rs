@@ -419,6 +419,10 @@ pub fn search(
                 .max_results
                 .saturating_sub(matches.load(Ordering::Relaxed));
             if left == 0 {
+                // The limit is hit only by a match past it, not by any further file.
+                if search_text(&text, &re, 1).is_empty() {
+                    return WalkState::Continue;
+                }
                 limit_hit.store(true, Ordering::Relaxed);
                 return WalkState::Quit;
             }

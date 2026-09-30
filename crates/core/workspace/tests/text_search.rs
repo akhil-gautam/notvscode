@@ -416,3 +416,20 @@ fn search_paths_expand_like_parse_search_paths() {
         );
     }
 }
+
+/// Reaching the limit exactly is not "limit hit": only a further match is.
+#[test]
+fn an_exact_limit_is_not_reported_as_hit() {
+    let dir = tree();
+    let root = dir.path();
+    for i in 0..50 {
+        write(root, &format!("other/f{i}.txt"), "nothing to see\n");
+    }
+    let opts = SearchOptions {
+        max_results: 3,
+        ..defaults()
+    };
+    let (files, limit) = run(root, &q("todo"), &opts);
+    assert_eq!(files.len(), 3);
+    assert!(!limit);
+}
