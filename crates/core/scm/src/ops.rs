@@ -1,0 +1,172 @@
+//! What the Source Control view does to a repository, with the git commands VS Code's Git
+//! extension runs for each (`git.ts`): stage, unstage, discard, commit, the refs a branch
+//! picker lists, checkout, a new branch, and a file's text in HEAD or the index.
+use crate::{Repository, Resource, ScmError, Status};
+use std::path::{Path, PathBuf};
+
+/// Paths per git invocation, so a long selection stays under the command line limit.
+const PATHS_PER_CALL: usize = 100;
+
+/// Where [`Repository::show`] reads a file from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rev {
+    /// The staged version (`:path`).
+    Index,
+    /// The last commit (`HEAD:path`).
+    Head,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RefKind {
+    Head,
+    RemoteHead,
+    Tag,
+}
+
+/// A branch or tag (`git for-each-ref`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ref {
+    pub kind: RefKind,
+    /// `main`, `origin/main`, `v1.0`.
+    pub name: String,
+    pub commit: String,
+}
+
+impl Ref {
+    /// The commit's short hash (`git.commitShortHashLength`: 7).
+    pub fn short_commit(&self) -> &str {
+        let end = self
+            .commit
+            .char_indices()
+            .nth(7)
+            .map_or(self.commit.len(), |(i, _)| i);
+        &self.commit[..end]
+    }
+}
+
+impl Repository {
+    /// `path` relative to the root, with `/` separators; `None` outside the repository.
+    fn relative(&self, path: &Path) -> Option<String> {
+        let rel = path.strip_prefix(self.root()).ok()?;
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        (!rel.is_empty()).then_some(rel)
+    }
+
+    /// Run `git <args> -- <paths>` in chunks; paths outside the repository are ignored.
+    fn with_paths(&self, args: &[&str], paths: &[PathBuf]) -> Result<(), ScmError> {
+        let rel: Vec<String> = paths.iter().filter_map(|p| self.relative(p)).collect();
+        for chunk in rel.chunks(PATHS_PER_CALL) {
+            let mut all: Vec<&str> = args.to_vec();
+            all.push("--");
+            all.extend(chunk.iter().map(String::as_str));
+            self.git(&all)?;
+        }
+        Ok(())
+    }
+
+    /// `git.stage`: `git add -A -- paths` (a deleted file's removal is staged too).
+    pub fn stage(&self, paths: &[PathBuf]) -> Result<(), ScmError> {
+        self.with_paths(&["add", "-A"], paths)
+    }
+
+    /// `git.unstage`: `git reset -q HEAD -- paths`; before the first commit there is no HEAD
+    /// and the files leave the index (`git rm --cached -r`).
+    pub fn unstage(&self, paths: &[PathBuf]) -> Result<(), ScmError> {
+        if self.head()?.commit.is_some() {
+            self.with_paths(&["reset", "-q", "HEAD"], paths)
+        } else {
+            self.with_paths(&["rm", "--cached", "-r", "-q"], paths)
+        }
+    }
+
+    /// `git.clean`: untracked files are deleted (`git clean -f -q`), tracked ones get their
+    /// staged text back (`git checkout -q`).
+    pub fn clean(&self, resources: &[Resource]) -> Result<(), ScmError> {
+        let (untracked, tracked): (Vec<&Resource>, Vec<&Resource>) = resources
+            .iter()
+            .partition(|r| matches!(r.status, Status::Untracked | Status::Ignored));
+        let paths = |rs: Vec<&Resource>| rs.into_iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+        self.with_paths(&["clean", "-f", "-q"], &paths(untracked))?;
+        self.with_paths(&["checkout", "-q"], &paths(tracked))
+    }
+
+    /// `git.commit`: `git commit --quiet --allow-empty-message --file -` with the message on
+    /// stdin; `all` commits every tracked change (smart commit, `--all`).
+    pub fn commit(&self, message: &str, all: bool) -> Result<(), ScmError> {
+        let mut args = vec!["commit", "--quiet", "--allow-empty-message", "--file", "-"];
+        if all {
+            args.push("--all");
+        }
+        self.git_input(&args, message.as_bytes()).map(|_| ())
+    }
+
+    /// Branches, remote branches and tags, most recently committed first
+    /// (`git.branchSortOrder`: `committerdate`). A remote's `HEAD` alias is left out.
+    pub fn refs(&self) -> Result<Vec<Ref>, ScmError> {
+        let out = self.git(&[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)%00%(objectname)%00%(*objectname)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ])?;
+        let text = String::from_utf8_lossy(&out);
+        let mut refs = Vec::new();
+        for line in text.lines() {
+            let mut parts = line.split('\0');
+            let (Some(name), Some(object)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            // An annotated tag's commit is the peeled object.
+            let peeled = parts.next().filter(|p| !p.is_empty());
+            let (kind, short) = if let Some(n) = name.strip_prefix("refs/heads/") {
+                (RefKind::Head, n)
+            } else if let Some(n) = name.strip_prefix("refs/remotes/") {
+                if n.ends_with("/HEAD") {
+                    continue;
+                }
+                (RefKind::RemoteHead, n)
+            } else if let Some(n) = name.strip_prefix("refs/tags/") {
+                (RefKind::Tag, n)
+            } else {
+                continue;
+            };
+            refs.push(Ref {
+                kind,
+                name: short.to_string(),
+                commit: peeled.unwrap_or(object).to_string(),
+            });
+        }
+        Ok(refs)
+    }
+
+    /// `git checkout -q <treeish>`.
+    pub fn checkout(&self, treeish: &str) -> Result<(), ScmError> {
+        self.git(&["checkout", "-q", treeish]).map(|_| ())
+    }
+
+    /// `git.branch`: `git checkout -q -b <name> --no-track`, from `from` or HEAD.
+    pub fn create_branch(&self, name: &str, from: Option<&str>) -> Result<(), ScmError> {
+        let mut args = vec!["checkout", "-q", "-b", name, "--no-track"];
+        args.extend(from);
+        self.git(&args).map(|_| ())
+    }
+
+    /// The file's bytes in the index or HEAD (`git show --textconv <rev>:<path>`); `None`
+    /// when it is not there (new, untracked, or no commit yet).
+    pub fn show(&self, rev: Rev, path: &Path) -> Result<Option<Vec<u8>>, ScmError> {
+        let Some(rel) = self.relative(path) else {
+            return Ok(None);
+        };
+        let spec = match rev {
+            Rev::Index => format!(":{rel}"),
+            Rev::Head => format!("HEAD:{rel}"),
+        };
+        match self.git(&["show", "--textconv", &spec]) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(ScmError::Git { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}

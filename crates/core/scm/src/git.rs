@@ -149,6 +149,10 @@ impl Repository {
         git(&self.root, args, None)
     }
 
+    pub(crate) fn git_input(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>, ScmError> {
+        git(&self.root, args, Some(input))
+    }
+
     /// HEAD: the branch (`symbolic-ref --short HEAD`, unborn before the first commit) or a
     /// detached commit.
     pub fn head(&self) -> Result<Head, ScmError> {
