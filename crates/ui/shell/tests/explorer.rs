@@ -301,3 +301,38 @@ fn a_folder_that_cannot_be_listed_ends_the_reveal(cx: &mut TestAppContext) {
         assert!(!rows.contains(&"  f.txt".to_string()), "{rows:?}");
     }
 }
+
+/// Rows indent like VS Code's trees (`renderTreeElement`: `DefaultIndent` 8px, then
+/// `workbench.tree.indent` 8px per level before the twistie, whose chevron is drawn 3px
+/// right by `.monaco-tl-twistie { transform: translate(3px) }`), in the Explorer and the
+/// Search view alike.
+#[gpui::test]
+fn rows_indent_like_vs_code_trees(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-e down right");
+    cx.run_until_parked();
+    assert_eq!(tree(&h, cx)[..3], ["docs/", "src/", "  deep/"]);
+    let x = |h: &Harness, cx: &mut TestAppContext, selector: &'static str| {
+        f32::from(h.bounds(cx, selector).expect(selector).origin.x)
+    };
+    let row = x(&h, cx, "explorer-row-0");
+    assert_eq!(x(&h, cx, "explorer-twistie-0") - row, 8.);
+    assert_eq!(x(&h, cx, "explorer-chevron-0") - row, 11.);
+    let row = x(&h, cx, "explorer-row-2");
+    assert_eq!(x(&h, cx, "explorer-twistie-2") - row, 16.);
+    assert_eq!(x(&h, cx, "explorer-chevron-2") - row, 19.);
+    // Search: files at the top level, matches one level in (no chevron, its space kept).
+    std::fs::write(h.dir.join("ws/b.txt"), "needle").unwrap();
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "needle");
+    cx.executor()
+        .advance_clock(nv_shell::search_view::SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    let row = x(&h, cx, "search-row-0");
+    assert_eq!(x(&h, cx, "search-twistie-0") - row, 8.);
+    assert_eq!(x(&h, cx, "search-chevron-0") - row, 11.);
+    let row = x(&h, cx, "search-row-1");
+    assert_eq!(x(&h, cx, "search-preview-1") - row, 16. + 16. + 6.);
+}

@@ -1219,54 +1219,62 @@ impl Workbench {
                     })
                     .unwrap_or_default();
                 let count: usize = f.matches.iter().map(|m| m.ranges.len()).sum();
-                base.child(
-                    div()
-                        .flex_none()
-                        .w(px(l::TREE_TWISTIE_WIDTH))
-                        .mr(px(l::TREE_TWISTIE_PADDING))
-                        .flex()
-                        .justify_center()
-                        .child(icon(
-                            if collapsed {
-                                Icon::ChevronRight
-                            } else {
-                                Icon::ChevronDown
-                            },
-                            px(16.),
-                            fg,
-                        )),
-                )
-                .child(file_icon(&f.path, 13., fg, cx))
-                .child(div().flex_none().child(name))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .ml(px(6.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(12.))
-                        .text_color(dim)
-                        .child(dir),
-                )
-                .child(
-                    div()
-                        .debug_selector(move || format!("search-count-{fi}"))
-                        .flex_none()
-                        .mr(px(4.))
-                        .min_w(px(l::BADGE_MIN_WIDTH))
-                        .h(px(l::BADGE_HEIGHT))
-                        .px(px(5.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(l::BADGE_HEIGHT / 2.))
-                        .bg(color(t, "badge.background"))
-                        .text_color(color(t, "badge.foreground"))
-                        .text_size(px(11.))
-                        .child(count.to_string()),
-                )
+                base.child(div().flex_none().w(px(l::tree_indent(0))))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("search-twistie-{ix}"))
+                            .flex_none()
+                            .w(px(l::TREE_TWISTIE_WIDTH))
+                            .mr(px(l::TREE_TWISTIE_PADDING))
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("search-chevron-{ix}"))
+                                    .relative()
+                                    .left(px(l::TREE_TWISTIE_SHIFT))
+                                    .child(icon(
+                                        if collapsed {
+                                            Icon::ChevronRight
+                                        } else {
+                                            Icon::ChevronDown
+                                        },
+                                        px(16.),
+                                        fg,
+                                    )),
+                            ),
+                    )
+                    .child(file_icon(&f.path, 13., fg, cx))
+                    .child(div().flex_none().child(name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .ml(px(6.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.))
+                            .text_color(dim)
+                            .child(dir),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("search-count-{fi}"))
+                            .flex_none()
+                            .mr(px(4.))
+                            .min_w(px(l::BADGE_MIN_WIDTH))
+                            .h(px(l::BADGE_HEIGHT))
+                            .px(px(5.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(l::BADGE_HEIGHT / 2.))
+                            .bg(color(t, "badge.background"))
+                            .text_color(color(t, "badge.foreground"))
+                            .text_size(px(11.))
+                            .child(count.to_string()),
+                    )
             }
             ResultRow::Match(fi, li, ri) => {
                 let Some(m) = s.results.get(fi).and_then(|f| f.matches.get(li)) else {
@@ -1275,11 +1283,13 @@ impl Workbench {
                 let replace = s
                     .replace_visible
                     .then(|| s.replace.read(cx).text().to_string());
-                base.child(div().flex_none().w(px(l::TREE_INDENT
+                // One level in, with the (empty) twistie's space.
+                base.child(div().flex_none().w(px(l::tree_indent(1)
                     + l::TREE_TWISTIE_WIDTH
                     + l::TREE_TWISTIE_PADDING)))
                     .child(
                         div()
+                            .debug_selector(move || format!("search-preview-{ix}"))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()

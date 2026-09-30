@@ -117,11 +117,21 @@ pub const LIST_ROW_HEIGHT: f32 = 22.;
 pub const PANE_HEADER_HEIGHT: f32 = 22.;
 pub const PANE_HEADER_FONT: f32 = 11.;
 pub const PANE_HEADER_TWISTIE_MARGIN: f32 = 2.;
-/// `workbench.tree.indent` (8px per level) and `.monaco-tl-twistie` (16px, `padding-right:
-/// 6px`); files keep the twistie's space so their icons line up with folders'.
+/// Tree rows (`renderTreeElement`): the twistie's `padding-left` is `DefaultIndent` (8px)
+/// for a top-level row plus `workbench.tree.indent` (8px) per level below it. The twistie
+/// (`.monaco-tl-twistie`) is 16px with `padding-right: 6px`, and `transform: translate(3px)`
+/// draws its chevron 3px right without moving the rest; files keep the twistie's space so
+/// their icons line up with folders'.
+pub const TREE_DEFAULT_INDENT: f32 = 8.;
 pub const TREE_INDENT: f32 = 8.;
 pub const TREE_TWISTIE_WIDTH: f32 = 16.;
 pub const TREE_TWISTIE_PADDING: f32 = 6.;
+pub const TREE_TWISTIE_SHIFT: f32 = 3.;
+
+/// The space before a tree row's twistie at `depth` (0 for the top level).
+pub fn tree_indent(depth: usize) -> f32 {
+    TREE_DEFAULT_INDENT + depth as f32 * TREE_INDENT
+}
 /// `.welcome-view-content`: `padding: 0 20px`, paragraphs 1em apart, buttons up to 300px
 /// wide and 28px tall (4px padding, 18px line, 1px border).
 pub const WELCOME_PADDING_X: f32 = 20.;

@@ -592,7 +592,11 @@ impl Workbench {
             } else {
                 Icon::ChevronRight
             };
-            icon(i, px(16.), row_fg)
+            div()
+                .debug_selector(move || format!("explorer-chevron-{ix}"))
+                .relative()
+                .left(px(l::TREE_TWISTIE_SHIFT))
+                .child(icon(i, px(16.), row_fg))
         });
         let icon_path = path.clone().unwrap_or_else(|| PathBuf::from(&name));
         let label: AnyElement = match edit.filter(|_| editing) {
@@ -642,9 +646,10 @@ impl Workbench {
             .when(is_sel, |d| d.bg(k.sel_bg))
             .when(is_sel && focused, |d| d.border_1().border_color(k.outline))
             .when(!is_sel && !editing, |d| d.hover(|d| d.bg(k.hover)))
-            .child(div().flex_none().w(px(depth as f32 * l::TREE_INDENT)))
+            .child(div().flex_none().w(px(l::tree_indent(depth))))
             .child(
                 div()
+                    .debug_selector(move || format!("explorer-twistie-{ix}"))
                     .flex_none()
                     .w(px(l::TREE_TWISTIE_WIDTH))
                     .mr(px(l::TREE_TWISTIE_PADDING))
@@ -697,11 +702,10 @@ impl Workbench {
             (ViewRow::Entry(r), EditKind::Rename { path }) => &r.path == path,
             _ => false,
         })?;
-        let depth = rows[ix].depth() as f32;
         let scroll = f32::from(e.scroll.0.borrow().base_handle.offset().y);
         let top = l::PANE_HEADER_HEIGHT + (ix + 1) as f32 * l::LIST_ROW_HEIGHT + scroll;
         let left = l::LIST_ROW_INSET
-            + depth * l::TREE_INDENT
+            + l::tree_indent(rows[ix].depth())
             + l::TREE_TWISTIE_WIDTH
             + l::TREE_TWISTIE_PADDING
             + crate::file_icons::FILE_ICON_WIDTH
