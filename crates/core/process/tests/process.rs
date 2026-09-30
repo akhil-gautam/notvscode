@@ -135,3 +135,46 @@ fn a_child_leads_its_own_session_and_group() {
     assert_eq!(fields.len(), 2, "{fields:?}");
     assert_eq!(fields[0], fields[1], "the shell leads its group");
 }
+
+/// The members of process group `pgid` (`pgrep -g`).
+fn members(pgid: u32) -> Vec<String> {
+    let out = Command::new("/usr/bin/pgrep")
+        .args(["-g", &pgid.to_string()])
+        .output()
+        .expect("pgrep");
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_group_killed_while_it_forks_leaves_nothing_behind() {
+    // A process the shell forks while the group's signal is delivered can miss it (macOS
+    // does not retry the fork); it would hold the pipes for the whole `sleep`.
+    let mut escaped = Vec::new();
+    for trial in 0..10 {
+        let mut cmd = sh("i=0; while [ $i -lt 200 ]; do sleep 30 & i=$((i+1)); done; sleep 30");
+        cmd.stdout(Stdio::null());
+        let mut child = nv_process::spawn(&mut cmd).expect("spawn");
+        let pgid = child.id();
+        std::thread::sleep(Duration::from_millis(20 + trial * 5));
+        child.kill();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let left = loop {
+            let left = members(pgid);
+            if left.is_empty() || Instant::now() >= deadline {
+                break left;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if !left.is_empty() {
+            // Clean up before failing.
+            let _ = Command::new("/bin/kill")
+                .args(["-9", &format!("-{pgid}")])
+                .status();
+            escaped.extend(left);
+        }
+    }
+    assert!(escaped.is_empty(), "outlived the kill: {escaped:?}");
+}

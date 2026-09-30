@@ -77,10 +77,15 @@ impl GroupChild {
         Ok(status)
     }
 
-    /// SIGKILL the whole group now. Does not wait.
+    /// SIGKILL the whole group now and reap the child (a killed child exits at once). A
+    /// process the group was forking at that moment can miss the signal (macOS does not
+    /// retry the fork), so the group is swept again once the child is gone.
     pub fn kill(&mut self) {
-        self.kill_group();
+        if !self.finished {
+            signal_group(self.child.id());
+        }
         let _ = self.child.kill();
+        let _ = self.wait();
     }
 
     /// Kill the group and reap the child.
@@ -89,20 +94,36 @@ impl GroupChild {
         self.child.wait().ok()
     }
 
+    /// The child has exited: kill what is left of its group, until nothing is.
     fn kill_group(&mut self) {
         if std::mem::replace(&mut self.finished, true) {
             return;
         }
-        #[cfg(unix)]
-        if let Ok(pgid) = libc::pid_t::try_from(self.child.id()) {
-            // SAFETY: killpg only sends a signal; the group id is this child's pid, which
-            // cannot have been reused: either the child has not been reaped yet, or it was
-            // reaped just now, by this call's caller.
-            unsafe {
-                libc::killpg(pgid, libc::SIGKILL);
+        // Each pass signals the members there are; one forked meanwhile gets the next.
+        for _ in 0..SWEEPS {
+            if !signal_group(self.child.id()) {
+                return;
             }
+            thread::sleep(Duration::from_millis(1));
         }
     }
+}
+
+/// How many times [`GroupChild::kill_group`] signals a group that still has members.
+const SWEEPS: usize = 100;
+
+/// SIGKILL process group `pgid`. False when it has no members left (or cannot be signalled).
+fn signal_group(pgid: u32) -> bool {
+    #[cfg(unix)]
+    if let Ok(pgid) = libc::pid_t::try_from(pgid) {
+        // SAFETY: killpg only sends a signal. The group id is a child's pid, never 0, -1 or
+        // the app's group. While any member of the group lives, or the unreaped leader, the id
+        // stays reserved; once the leader is reaped and the group empty, the id could in
+        // principle be reused by a new group leader in the moment before this call, which is
+        // the only (negligible) risk.
+        return unsafe { libc::killpg(pgid, libc::SIGKILL) } == 0;
+    }
+    false
 }
 
 impl Drop for GroupChild {
