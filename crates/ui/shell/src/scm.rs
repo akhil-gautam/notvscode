@@ -103,7 +103,7 @@ impl Workbench {
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            update_workbench(&this, cx, |wb, _, cx| {
+            update_workbench(&this, cx, |wb, window, cx| {
                 if wb.scm.generation != generation {
                     return;
                 }
@@ -116,6 +116,7 @@ impl Workbench {
                     }
                 };
                 wb.sync_scm_input(cx);
+                wb.refresh_quick_diffs(window, cx);
                 cx.notify();
             })
             .await;
@@ -160,6 +161,7 @@ impl Workbench {
                     wb.refresh_scm(window, cx);
                 }
                 wb.sync_scm_input(cx);
+                wb.refresh_quick_diffs(window, cx);
                 cx.notify();
             })
             .await;

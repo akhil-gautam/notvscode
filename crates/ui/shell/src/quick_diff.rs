@@ -1,0 +1,178 @@
+//! Quick diff in open editors (VS Code's `QuickDiffModel` and `QuickDiffDecorator`): a file's
+//! text in the index (Git's primary "Local Changes (Working Tree)" provider) and, for a file
+//! with staged changes, at HEAD (the secondary "Local Changes (Index)" one), diffed with the
+//! editor's text after each status refresh and once edits pause, drawn as `editorGutter.*`
+//! marks. Reading and diffing run on the background executor.
+use crate::{
+    documents::{DocId, update_workbench},
+    workbench::Workbench,
+};
+use gpui::{Context, Window};
+use nv_editor_view::plan::{Decorations, QuickDiffKind, QuickDiffMark};
+use nv_scm::{
+    GroupKind, Repository, Rev,
+    diff::{self, DiffOptions, MarkKind},
+};
+use std::{collections::HashMap, path::Path, time::Duration};
+
+/// VS Code's quick diff `ThrottledDelayer(200)`: edits are diffed once they pause this long.
+pub const QUICK_DIFF_DELAY: Duration = Duration::from_millis(200);
+
+/// The texts an open file is compared with; `None` where it has no such quick diff.
+#[derive(Clone, Debug, Default)]
+struct Originals {
+    index: Option<String>,
+    head: Option<String>,
+}
+
+/// Each open file's originals, and the last diff started for it (an older one's result is
+/// dropped).
+#[derive(Default)]
+pub struct QuickDiffs {
+    originals: HashMap<DocId, Originals>,
+    epochs: HashMap<DocId, u64>,
+}
+
+impl QuickDiffs {
+    fn bump(&mut self, id: DocId) -> u64 {
+        let epoch = self.epochs.entry(id).or_default();
+        *epoch += 1;
+        *epoch
+    }
+}
+
+impl Originals {
+    /// A conflicted file has no primary quick diff (and an untracked one is not in the index);
+    /// only a file with staged changes has a secondary one. Binary texts are skipped.
+    fn read(repo: &Repository, path: &Path, conflicted: bool, staged: bool) -> Originals {
+        let text = |rev| match repo.show(rev, path) {
+            Ok(bytes) => bytes.and_then(|b| String::from_utf8(b).ok()),
+            Err(err) => {
+                tracing::debug!(%err, "no quick diff original");
+                None
+            }
+        };
+        Originals {
+            index: (!conflicted).then(|| text(Rev::Index)).flatten(),
+            head: staged.then(|| text(Rev::Head)).flatten(),
+        }
+    }
+
+    /// `scm.diffDecorationsIgnoreTrimWhitespace` is `false`.
+    fn marks(&self, text: &str) -> Vec<QuickDiffMark> {
+        let changes = |original: &Option<String>| {
+            original
+                .as_deref()
+                .map(|o| diff::diff(o, text, DiffOptions::default()))
+                .unwrap_or_default()
+        };
+        diff::gutter_marks(&changes(&self.index), &changes(&self.head))
+            .into_iter()
+            .map(|m| QuickDiffMark {
+                kind: match m.kind {
+                    MarkKind::Added => QuickDiffKind::Added,
+                    MarkKind::Modified => QuickDiffKind::Modified,
+                    MarkKind::Deleted => QuickDiffKind::Deleted,
+                },
+                rows: m.lines,
+                secondary: m.secondary,
+            })
+            .collect()
+    }
+}
+
+impl Workbench {
+    /// A status refresh, a new repository or none: every open file's originals are read
+    /// again and diffed.
+    pub(crate) fn refresh_quick_diffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<DocId> = self.documents.iter().map(|d| d.id).collect();
+        self.quick_diffs.originals.retain(|id, _| ids.contains(id));
+        self.quick_diffs.epochs.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.update_quick_diff(id, true, window, cx);
+        }
+    }
+
+    /// An edit (or a file finished loading): diff again once edits pause.
+    pub(crate) fn schedule_quick_diff(
+        &mut self,
+        id: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scm.repository().is_none() {
+            return;
+        }
+        let epoch = self.quick_diffs.bump(id);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(QUICK_DIFF_DELAY).await;
+            update_workbench(&this, cx, |wb, window, cx| {
+                if wb.quick_diffs.epochs.get(&id) == Some(&epoch) {
+                    let reread = !wb.quick_diffs.originals.contains_key(&id);
+                    wb.update_quick_diff(id, reread, window, cx);
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// Diff `id`'s text with its originals (read first when `reread`), then mark its gutter.
+    /// A file outside the repository, still loading or never saved has no marks.
+    fn update_quick_diff(
+        &mut self,
+        id: DocId,
+        reread: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc(id) else { return };
+        let view = doc.view.clone();
+        let path = doc.key.clone().or_else(|| doc.path.clone());
+        let (Some(repo), Some(state), Some(path), false) = (
+            self.scm.repository().cloned(),
+            self.scm.state(),
+            path,
+            doc.loading,
+        ) else {
+            self.quick_diffs.originals.remove(&id);
+            view.update(cx, |v, cx| v.set_decorations(Decorations::default(), cx));
+            return;
+        };
+        let has = |kind| state.group(kind).iter().any(|r| r.path == path);
+        let (conflicted, staged) = (has(GroupKind::Merge), has(GroupKind::Index));
+        let text = view.read(cx).editor().text();
+        let known = if reread {
+            None
+        } else {
+            self.quick_diffs.originals.get(&id).cloned()
+        };
+        let epoch = self.quick_diffs.bump(id);
+        let task = cx.background_executor().spawn(async move {
+            let originals =
+                known.unwrap_or_else(|| Originals::read(&repo, &path, conflicted, staged));
+            let marks = originals.marks(&text);
+            (originals, marks)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (originals, marks) = task.await;
+            update_workbench(&this, cx, |wb, _, cx| {
+                if wb.quick_diffs.epochs.get(&id) != Some(&epoch) {
+                    return;
+                }
+                wb.quick_diffs.originals.insert(id, originals);
+                view.update(cx, |v, cx| {
+                    v.set_decorations(
+                        Decorations {
+                            marks,
+                            ..Decorations::default()
+                        },
+                        cx,
+                    )
+                });
+            })
+            .await;
+        })
+        .detach();
+    }
+}

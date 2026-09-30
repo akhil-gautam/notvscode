@@ -61,6 +61,7 @@ pub struct Workbench {
     pub terminals: crate::terminal_panel::Terminals,
     /// The open folder's Git repository.
     pub scm: crate::scm::Scm,
+    pub quick_diffs: crate::quick_diff::QuickDiffs,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
     pub aux_visible: bool,
     /// Open documents, each shown in one editor group.
@@ -288,6 +289,7 @@ impl Workbench {
             panel_focused: false,
             terminals: Default::default(),
             scm: Default::default(),
+            quick_diffs: Default::default(),
             aux_visible: true,
             documents: Vec::new(),
             mru: Vec::new(),

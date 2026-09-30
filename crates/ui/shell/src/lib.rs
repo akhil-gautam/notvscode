@@ -24,6 +24,7 @@ pub mod palette_commands;
 pub mod panel;
 pub mod parts;
 pub mod path_commands;
+pub mod quick_diff;
 pub mod quick_input;
 pub mod quick_open;
 pub mod scm;

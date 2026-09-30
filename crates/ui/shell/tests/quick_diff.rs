@@ -1,0 +1,103 @@
+//! Quick diff: open files mark their changes against the index (and staged changes against
+//! HEAD) in the gutter, after each status refresh and once edits pause for 200ms.
+mod support;
+
+use gpui::TestAppContext;
+use nv_editor_view::plan::QuickDiffKind::{self, *};
+use nv_shell::quick_diff::QUICK_DIFF_DELAY;
+use std::ops::Range;
+use support::{
+    Harness,
+    git::{commit_all, git, init_repo, open_folder},
+    setup,
+};
+
+/// The active editor's marks: (kind, rows, secondary).
+fn marks(h: &Harness, cx: &mut TestAppContext) -> Vec<(QuickDiffKind, Range<u32>, bool)> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().expect("an editor");
+            view.read(cx)
+                .decorations()
+                .marks
+                .iter()
+                .map(|m| (m.kind, m.rows.clone(), m.secondary))
+                .collect()
+        })
+        .unwrap()
+}
+
+fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn pause(cx: &mut TestAppContext) {
+    cx.executor().advance_clock(QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn staged_and_unstaged_changes_mark_the_gutter(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\nthree\nfour\n");
+    commit_all(&h.dir, "first");
+    // Line 1 changed and staged; line 3 changed on top of that; b.txt untracked.
+    h.file("a.txt", "ONE\ntwo\nthree\nfour\n");
+    git(&h.dir, &["add", "a.txt"]);
+    h.file("a.txt", "ONE\ntwo\nTHREE\nfour\n");
+    h.file("b.txt", "new\n");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    pause(cx);
+    assert_eq!(
+        marks(&h, cx),
+        [(Modified, 0..1, true), (Modified, 2..3, false)]
+    );
+    h.open(cx, &h.dir.join("b.txt"));
+    pause(cx);
+    assert!(
+        marks(&h, cx).is_empty(),
+        "untracked files have no quick diff"
+    );
+}
+
+#[gpui::test]
+fn edits_are_diffed_once_they_pause(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "a\nb\nc\nd\n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    pause(cx);
+    assert!(marks(&h, cx).is_empty());
+    cx.simulate_keystrokes(h.any, "down down end enter");
+    cx.simulate_input(h.any, "new");
+    cx.executor()
+        .advance_clock(QUICK_DIFF_DELAY - std::time::Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!(marks(&h, cx).is_empty(), "not before the pause");
+    pause(cx);
+    assert_eq!(marks(&h, cx), [(Added, 3..4, false)]);
+    // Deleting the first line marks a deletion at the top.
+    cx.simulate_keystrokes(h.any, "cmd-up cmd-shift-k");
+    pause(cx);
+    assert_eq!(
+        marks(&h, cx),
+        [(Deleted, 0..1, false), (Added, 2..3, false)]
+    );
+    // Saved and staged, the changes are against HEAD only: secondary marks.
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    git(&h.dir, &["add", "a.txt"]);
+    run(&h, cx, "git.refresh");
+    assert_eq!(marks(&h, cx), [(Deleted, 0..1, true), (Added, 2..3, true)]);
+    // Committed, nothing is left.
+    commit_all(&h.dir, "second");
+    run(&h, cx, "git.refresh");
+    assert!(marks(&h, cx).is_empty());
+}

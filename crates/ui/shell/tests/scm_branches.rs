@@ -32,7 +32,7 @@ fn picker(h: &Harness, cx: &mut TestAppContext) -> (String, Vec<(String, String,
                     )
                 })
                 .collect();
-            (p.placeholder(cx), rows)
+            (p.placeholder(cx).to_string(), rows)
         })
         .unwrap()
 }

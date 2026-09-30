@@ -1485,6 +1485,7 @@ impl Workbench {
         }
         if ev == EditorEvent::Changed {
             self.refresh_name(id, cx);
+            self.schedule_quick_diff(id, window, cx);
             if self.doc(id).is_some_and(|d| d.is_dirty(cx)) {
                 self.groups.pin(id);
             } else if let Some(d) = self.doc_mut(id)
