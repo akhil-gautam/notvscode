@@ -1204,14 +1204,12 @@ impl Workbench {
 /// replacement after it.
 fn match_preview(m: &LineMatch, ri: usize, replace: Option<&str>, cx: &App) -> StyledText {
     let t = cx.theme();
-    let Some(r) = m.ranges.get(ri).cloned() else {
-        return StyledText::new(String::new());
-    };
     let line = &m.text;
-    let (start, end) = (r.start.min(line.len()), r.end.min(line.len()));
-    if !line.is_char_boundary(start) || !line.is_char_boundary(end) {
+    // A match past a long line's preview window shows the window unhighlighted.
+    let Some(r) = m.preview_range(ri) else {
         return StyledText::new(line.clone());
-    }
+    };
+    let (start, end) = (r.start, r.end);
     let before = search::lcut(&line[..start], PREVIEW_BEFORE, "…");
     let matched = &line[start..end];
     let after: String = line[end..].chars().take(PREVIEW_AFTER).collect();

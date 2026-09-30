@@ -167,6 +167,7 @@ fn workspace_search_honours_excludes_ignore_files_and_skips_binaries() {
         [LineMatch {
             line: 1,
             text: "    todo!()".into(),
+            preview_start: 0,
             ranges: vec![4..8]
         }]
     );
@@ -316,4 +317,46 @@ fn replace_skips_empty_matches_like_the_search() {
     std::fs::write(&p, "ab12\ncd\n").unwrap();
     assert_eq!(replace_in_file(&p, &re, "#", true).unwrap(), 1);
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "ab#\ncd\n");
+}
+
+/// A minified line: the preview is a window around the first match, and every range maps
+/// into it (or is reported outside) instead of pointing past the preview's end.
+#[test]
+fn long_lines_preview_a_window_around_the_first_match() {
+    use nv_workspace::search::MAX_PREVIEW_BYTES;
+    let mut line = "x".repeat(12_000);
+    line.push_str("needle");
+    line.push_str(&"é".repeat(10_000));
+    line.push_str("needle\nnext needle\n");
+    let re = compile(&q("needle")).unwrap();
+    let found = search_text(&line, &re, 100);
+    assert_eq!(found.len(), 2);
+    let m = &found[0];
+    // Ranges stay line-relative, so opening the match selects the right text.
+    assert_eq!(m.ranges, [12_000..12_006, 32_006..32_012]);
+    assert!(m.text.len() <= MAX_PREVIEW_BYTES);
+    let first = m.preview_range(0).unwrap();
+    assert_eq!(&m.text[first], "needle");
+    assert!(m.preview_start > 0 && m.preview_start < 12_000);
+    // The second match is past the window.
+    assert_eq!(m.preview_range(1), None);
+    assert_eq!(found[1].preview_start, 0);
+    assert_eq!(found[1].text, "next needle");
+    assert_eq!(&found[1].text[found[1].preview_range(0).unwrap()], "needle");
+}
+
+/// Many matches on one long line cost one pass over the line, not one per match.
+#[test]
+fn many_matches_on_a_long_line_are_linear() {
+    let line = "ab ".repeat(700_000);
+    let re = compile(&q("ab")).unwrap();
+    let t = std::time::Instant::now();
+    let found = search_text(&line, &re, 20_000);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].ranges.len(), 20_000);
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        t.elapsed()
+    );
 }

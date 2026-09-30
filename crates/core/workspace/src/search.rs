@@ -143,12 +143,35 @@ impl SearchOptions {
     }
 }
 
-/// One line with matches. `line` is 0-based; `ranges` are byte ranges in `text`.
+/// One line with matches. `line` is 0-based; `ranges` are byte ranges in the line. `text`
+/// is the line, or for a line longer than [`MAX_PREVIEW_BYTES`] a window of it starting
+/// `preview_start` bytes in, a little before the first match.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineMatch {
     pub line: u32,
     pub text: String,
+    pub preview_start: usize,
     pub ranges: Vec<Range<usize>>,
+}
+
+impl LineMatch {
+    /// Match `i` as a byte range in `text`, clipped to it; `None` when the match lies
+    /// outside the preview window.
+    pub fn preview_range(&self, i: usize) -> Option<Range<usize>> {
+        let r = self.ranges.get(i)?;
+        let start = r.start.checked_sub(self.preview_start)?;
+        if start > self.text.len() || !self.text.is_char_boundary(start) {
+            return None;
+        }
+        let mut end = r
+            .end
+            .saturating_sub(self.preview_start)
+            .min(self.text.len());
+        while !self.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Some(start..end.max(start))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,13 +188,26 @@ pub struct SearchSummary {
     pub limit_hit: bool,
 }
 
+/// Bytes of a long line kept before its first match in the preview.
+const PREVIEW_LEAD_BYTES: usize = MAX_PREVIEW_BYTES / 5;
+
+fn floor_char_boundary(s: &str, mut i: usize) -> usize {
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
 /// Matches of `re` in `text`, grouped by the line each match starts on (a match that spans
-/// lines is clipped to its first line), at most `limit` matches.
+/// lines is clipped to its first line), at most `limit` matches. Lines end at `\n` (a
+/// `\r` before it is not part of the line). One pass: each line's end is found once.
 pub fn search_text(text: &str, re: &Regex, limit: usize) -> Vec<LineMatch> {
+    let bytes = text.as_bytes();
     let mut out: Vec<LineMatch> = Vec::new();
     let mut count = 0;
     let mut line = 0u32;
     let mut line_start = 0usize;
+    let mut line_end: Option<usize> = None;
     let mut scanned = 0usize;
     for m in re.find_iter(text) {
         if m.start() == m.end() {
@@ -181,27 +217,43 @@ pub fn search_text(text: &str, re: &Regex, limit: usize) -> Vec<LineMatch> {
             break;
         }
         // Advance the line counter to the match start.
-        for (i, b) in text.as_bytes()[scanned..m.start()].iter().enumerate() {
+        for (i, b) in bytes[scanned..m.start()].iter().enumerate() {
             if *b == b'\n' {
                 line += 1;
                 line_start = scanned + i + 1;
+                line_end = None;
             }
         }
         scanned = m.start();
-        let line_end = text[line_start..]
-            .find(['\n', '\r'])
-            .map_or(text.len(), |i| line_start + i);
-        let range = (m.start() - line_start)..(m.end().min(line_end).max(m.start()) - line_start);
+        let end = *line_end.get_or_insert_with(|| {
+            let lf = bytes[m.start()..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(text.len(), |i| m.start() + i);
+            if lf > line_start && bytes[lf - 1] == b'\r' {
+                lf - 1
+            } else {
+                lf
+            }
+        });
+        let range = (m.start() - line_start)..(m.end().min(end).max(m.start()) - line_start);
         match out.last_mut() {
             Some(last) if last.line == line => last.ranges.push(range),
             _ => {
-                let mut end = (line_end - line_start).min(MAX_PREVIEW_BYTES);
-                while !text.is_char_boundary(line_start + end) {
-                    end -= 1;
-                }
+                let line_text = &text[line_start..end.max(m.start())];
+                let preview_start = if line_text.len() > MAX_PREVIEW_BYTES {
+                    floor_char_boundary(line_text, range.start.saturating_sub(PREVIEW_LEAD_BYTES))
+                } else {
+                    0
+                };
+                let preview_end = floor_char_boundary(
+                    line_text,
+                    (preview_start + MAX_PREVIEW_BYTES).min(line_text.len()),
+                );
                 out.push(LineMatch {
                     line,
-                    text: text[line_start..line_start + end].to_string(),
+                    text: line_text[preview_start..preview_end].to_string(),
+                    preview_start,
                     ranges: vec![range],
                 });
             }
