@@ -105,6 +105,7 @@ impl Layer {
             "editor.codeActionWidget.showHeaders": true,
             "editor.occurrencesHighlight": "singleFile",
             "editor.occurrencesHighlightDelay": 0,
+            "editor.semanticHighlighting.enabled": "configuredByTheme",
             "workbench.colorTheme": "Dark 2026",
             "workbench.iconTheme": "vs-seti",
             "workbench.editor.preventPinnedEditorClose": "keyboardAndMouse",

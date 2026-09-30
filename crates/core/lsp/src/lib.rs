@@ -14,6 +14,7 @@ pub mod locations;
 pub mod markdown;
 pub mod position;
 pub mod registry;
+pub mod semantic_tokens;
 pub mod sync;
 pub mod uri;
 

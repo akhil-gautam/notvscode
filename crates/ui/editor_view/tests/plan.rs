@@ -589,3 +589,32 @@ fn word_highlights_are_painted_by_kind_under_the_find_matches() {
         "{snap}"
     );
 }
+
+#[test]
+fn semantic_tokens_split_the_syntax_runs() {
+    let mut ed = editor_with(
+        "fn main() {\n    |let x = 1;\n}",
+        Some("rust"),
+        EditorOptions::default(),
+    );
+    // `main` and `x`; the style numbers are the view's palette.
+    ed.set_semantic_tokens(vec![
+        nv_editor::SemanticToken {
+            range: 4..6,
+            style: 7,
+        },
+        nv_editor::SemanticToken {
+            range: 20..21,
+            style: 2,
+        },
+    ]);
+    let snap = plan(&mut ed, &focused()).snapshot();
+    assert!(
+        snap.contains("[2:keyword 1:- 1:function 2:function$7 1:function 2:punctuation.bracket"),
+        "{snap}"
+    );
+    assert!(
+        snap.contains("3:keyword.storage.type 1:- 1:-$2 3:- 1:number"),
+        "{snap}"
+    );
+}

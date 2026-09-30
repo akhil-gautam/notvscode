@@ -15,7 +15,8 @@ pub use terminal::{
 pub use typed::{
     AutoReveal, AutoSave, CursorBlinking, EditorSettings, Eol, ExcludeValue, ExplorerSettings,
     FilesSettings, GitSettings, HoverSettings, Lightbulb, MinimapSettings, ParameterHintsSettings,
-    RenderWhitespace, SearchSettings, Settings, SuggestSettings, WordWrap, WorkbenchSettings,
+    RenderWhitespace, SearchSettings, SemanticHighlighting, Settings, SuggestSettings, WordWrap,
+    WorkbenchSettings,
 };
 
 use serde_json::Value;

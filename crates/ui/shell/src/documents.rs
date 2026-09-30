@@ -1837,6 +1837,7 @@ impl Workbench {
             });
         }
         self.apply_terminal_settings(cx);
+        self.semantic_tokens_restyle(cx);
         self.refilter_explorer();
         cx.notify();
     }

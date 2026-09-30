@@ -191,6 +191,39 @@ fn features_answer_from_the_words() {
 }
 
 #[test]
+fn semantic_token_deltas_splice_the_last_result() {
+    let mut c = Client::new(Options::default());
+    c.initialize();
+    c.open(URI, "fn add() {}\nlet x = 1;\n");
+    let full = c.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": URI}}),
+    );
+    let id = full["result"]["resultId"].clone();
+    c.notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": URI, "version": 2}, "contentChanges": [
+            {"range": {"start": pos(1, 0), "end": pos(1, 0)}, "text": "fn go() {}\n"}
+        ]}),
+    );
+    let delta = c.request(
+        "textDocument/semanticTokens/full/delta",
+        json!({"textDocument": {"uri": URI}, "previousResultId": id}),
+    );
+    // The two new tokens (`fn`, `go`) go in after `fn add`'s two.
+    let edits = delta["result"]["edits"].as_array().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0]["start"], 10);
+    assert_ne!(delta["result"]["resultId"], id);
+    // An unknown previous result gets the full tokens.
+    let stale = c.request(
+        "textDocument/semanticTokens/full/delta",
+        json!({"textDocument": {"uri": URI}, "previousResultId": "nope"}),
+    );
+    assert!(stale["result"]["data"].is_array());
+}
+
+#[test]
 fn a_lazy_code_action_gets_its_edit_from_resolve() {
     let mut c = Client::new(Options::default());
     c.initialize();

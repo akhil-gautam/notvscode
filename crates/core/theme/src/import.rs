@@ -46,6 +46,8 @@ pub(crate) fn load(
                 default_style: TokenStyle::default(),
                 kind_declared: false,
                 skipped: 0,
+                semantic_highlighting: None,
+                semantic_rules: Vec::new(),
             };
             if other.is_some_and(|v| !v.is_null()) {
                 skip(&mut t, name, "`include` is not a string");
@@ -94,6 +96,21 @@ pub(crate) fn load(
             &format!("`tokenColors` file `{path}` is not supported"),
         ),
         Some(_) => skip(&mut theme, name, "`tokenColors` is not an array"),
+    }
+    match raw.get("semanticHighlighting") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(b)) => theme.semantic_highlighting = Some(*b),
+        Some(_) => skip(&mut theme, name, "`semanticHighlighting` is not a boolean"),
+    }
+    match raw.get("semanticTokenColors") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(rules)) => {
+            let skipped = crate::semantic::read_rules(rules, &mut theme.semantic_rules);
+            for _ in 0..skipped {
+                skip(&mut theme, name, "malformed `semanticTokenColors` entry");
+            }
+        }
+        Some(_) => skip(&mut theme, name, "`semanticTokenColors` is not an object"),
     }
     visiting.remove(name);
     Ok(theme)

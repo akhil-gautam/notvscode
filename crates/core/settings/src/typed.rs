@@ -117,6 +117,28 @@ pub struct EditorSettings {
     pub occurrences_highlight: bool,
     /// `editor.occurrencesHighlightDelay`, in ms.
     pub occurrences_highlight_delay: u64,
+    /// `editor.semanticHighlighting.enabled`.
+    pub semantic_highlighting: SemanticHighlighting,
+}
+
+/// `editor.semanticHighlighting.enabled`: `true`, `false`, or `"configuredByTheme"` (the
+/// color theme's own `semanticHighlighting` flag decides).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SemanticHighlighting {
+    On,
+    Off,
+    ConfiguredByTheme,
+}
+
+impl SemanticHighlighting {
+    /// Whether semantic tokens are asked for and painted, given the theme's flag.
+    pub fn enabled(self, theme_default: bool) -> bool {
+        match self {
+            SemanticHighlighting::On => true,
+            SemanticHighlighting::Off => false,
+            SemanticHighlighting::ConfiguredByTheme => theme_default,
+        }
+    }
 }
 
 /// `editor.lightbulb.enabled`: never, with the cursor on code (not between spaces), or
@@ -491,6 +513,14 @@ impl Settings {
             occurrences_highlight_delay: r
                 .num("editor.occurrencesHighlightDelay")
                 .clamp(0.0, 2000.0) as u64,
+            semantic_highlighting: r.get("editor.semanticHighlighting.enabled", |v| match v {
+                Value::Bool(true) => Some(SemanticHighlighting::On),
+                Value::Bool(false) => Some(SemanticHighlighting::Off),
+                Value::String(s) if s == "configuredByTheme" => {
+                    Some(SemanticHighlighting::ConfiguredByTheme)
+                }
+                _ => None,
+            }),
         };
         let workbench = WorkbenchSettings {
             color_theme: r.string("workbench.colorTheme"),

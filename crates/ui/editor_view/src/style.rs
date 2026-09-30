@@ -12,6 +12,17 @@ pub struct TokenPaint {
     pub underline: bool,
 }
 
+/// How a semantic token paints: each property it leaves unset keeps the syntax
+/// highlight's (VS Code merges the semantic style over the TextMate one).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SemanticPaint {
+    pub color: Option<Hsla>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorStyle {
     pub font_family: SharedString,

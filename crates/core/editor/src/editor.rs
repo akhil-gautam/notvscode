@@ -142,6 +142,8 @@ pub struct Editor {
     pub(crate) diagnostics: Vec<crate::diagnostics::DiagnosticDecoration>,
     /// Bumped by [`Editor::set_diagnostics`] (edits bump the version instead).
     pub(crate) diagnostics_generation: u64,
+    pub(crate) semantic_tokens: Vec<crate::semantic::SemanticToken>,
+    pub(crate) semantic_generation: u64,
     pub(crate) zones: Vec<crate::zones::Zone>,
     pub(crate) next_zone: u64,
     /// Snippet mode, while a snippet's placeholders are being filled in.
@@ -179,6 +181,8 @@ impl Editor {
             tracked: None,
             diagnostics: Vec::new(),
             diagnostics_generation: 0,
+            semantic_tokens: Vec::new(),
+            semantic_generation: 0,
             zones: Vec::new(),
             next_zone: 0,
             snippet: None,
@@ -579,6 +583,7 @@ impl Editor {
                 .retain(|&pos| !deletes(&change.changes, pos));
             self.map_find_scope(&change.changes);
             self.map_diagnostics(&change.changes);
+            self.map_semantic_tokens(&change.changes);
             self.map_zones(&change.changes);
             self.map_snippet(&change.changes);
             for pos in &mut self.autoclosed {

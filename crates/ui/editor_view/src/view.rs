@@ -85,6 +85,7 @@ pub(crate) struct RowsKey {
     pub tab_size: u32,
     pub marked: Option<Range<usize>>,
     pub diagnostics: u64,
+    pub semantic: u64,
     pub link: Option<Range<usize>>,
 }
 
@@ -249,6 +250,8 @@ pub struct EditorView {
     pub(crate) highlights: Vec<Range<usize>>,
     /// [`EditorView::set_word_highlights`].
     pub(crate) word_highlights: Vec<(Range<usize>, crate::plan::WordHighlight)>,
+    /// The paints the editor's semantic tokens' style numbers index.
+    pub(crate) semantic_palette: Vec<crate::style::SemanticPaint>,
     /// The colour of each zone's arrow.
     pub(crate) zone_arrows: Vec<(nv_editor::ZoneId, gpui::Hsla)>,
     _subscriptions: Vec<Subscription>,
@@ -298,6 +301,7 @@ impl EditorView {
             mouse_hover: None,
             highlights: Vec::new(),
             word_highlights: Vec::new(),
+            semantic_palette: Vec::new(),
             style,
             marked: None,
             range_highlight: None,
@@ -355,6 +359,26 @@ impl EditorView {
     ) {
         self.editor.set_diagnostics(diagnostics);
         cx.notify();
+    }
+
+    /// A server's semantic tokens, whose style numbers index `palette`; edits move them.
+    pub fn set_semantic_tokens(
+        &mut self,
+        tokens: Vec<nv_editor::SemanticToken>,
+        palette: Vec<crate::style::SemanticPaint>,
+        cx: &mut Context<Self>,
+    ) {
+        if palette != self.semantic_palette {
+            // A shaped row keyed by a style number would keep the number's old paint.
+            self.semantic_palette = palette;
+            self.cache.clear();
+        }
+        self.editor.set_semantic_tokens(tokens);
+        cx.notify();
+    }
+
+    pub fn semantic_palette(&self) -> &[crate::style::SemanticPaint] {
+        &self.semantic_palette
     }
 
     /// Ranges to highlight (a peek preview's references); they are not moved by edits.

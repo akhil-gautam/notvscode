@@ -1,7 +1,7 @@
 //! One frame of the editor as plain data (no gpui types), so layout is snapshot-tested
 //! headlessly. Coordinates are pixels relative to the element's top-left corner.
 use nv_display::{ColumnRun, DisplayLine};
-use nv_editor::{DiagnosticDecoration, Editor, InlineStyle, Squiggle, ZoneId};
+use nv_editor::{DiagnosticDecoration, Editor, InlineStyle, SemanticToken, Squiggle, ZoneId};
 use nv_syntax::HighlightId;
 use std::{borrow::Borrow, fmt::Write as _, ops::Range, rc::Rc};
 
@@ -547,6 +547,8 @@ pub struct Run {
     pub struck: bool,
     /// The cmd+hover link: underlined in `editorLink.activeForeground`.
     pub link: bool,
+    /// A semantic token's style number, over the syntax highlight.
+    pub semantic: Option<u32>,
 }
 
 /// The squiggle under one row's part of a diagnostic, `x`..`x + w` wide and
@@ -635,13 +637,34 @@ pub fn inline_in_line(
         .collect()
 }
 
-/// [`inline_in_line`] and the part of `link` on `line`.
+/// The semantic tokens on `line`, as text indices.
+pub fn semantic_in_line(
+    line: &DisplayLine,
+    tokens: &[SemanticToken],
+) -> Vec<(Range<usize>, InlineStyle)> {
+    let start = line.buffer_start;
+    let end = start + line.buffer_len;
+    let from = tokens.partition_point(|t| t.range.end <= start);
+    tokens[from..]
+        .iter()
+        .take_while(|t| t.range.start < end)
+        .filter_map(|t| {
+            let a = line.text_index(t.range.start.max(start) - start);
+            let b = line.text_index(t.range.end.min(end) - start);
+            (a < b).then_some((a..b, InlineStyle::Semantic(t.style)))
+        })
+        .collect()
+}
+
+/// [`inline_in_line`], the semantic tokens and the part of `link` on `line`.
 pub fn line_inline(
     line: &DisplayLine,
     decorations: &[DiagnosticDecoration],
+    semantic: &[SemanticToken],
     link: Option<&Range<usize>>,
 ) -> Vec<(Range<usize>, InlineStyle)> {
     let mut inline = inline_in_line(line, decorations);
+    inline.extend(semantic_in_line(line, semantic));
     if let Some(r) = marked_in_line(line, link) {
         inline.push((r, InlineStyle::Link));
     }
@@ -693,6 +716,10 @@ pub fn runs_with(
                 faded: styled(InlineStyle::Unnecessary),
                 struck: styled(InlineStyle::Deprecated),
                 link: styled(InlineStyle::Link),
+                semantic: inline.iter().find_map(|(m, st)| match st {
+                    InlineStyle::Semantic(n) if within(m) => Some(*n),
+                    _ => None,
+                }),
             });
         }
     }
@@ -786,7 +813,12 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             runs: runs_with(
                 l,
                 marked_in_line(l, state.marked.as_ref()),
-                &line_inline(l, editor.diagnostics(), state.link.as_ref()),
+                &line_inline(
+                    l,
+                    editor.diagnostics(),
+                    editor.semantic_tokens(),
+                    state.link.as_ref(),
+                ),
             ),
         })
         .collect();
@@ -1366,13 +1398,14 @@ impl RenderPlan {
                 .iter()
                 .map(|run| {
                     format!(
-                        "{}:{}{}{}{}{}",
+                        "{}:{}{}{}{}{}{}",
                         run.len,
                         run.highlight.map(|h| h.name()).unwrap_or("-"),
                         if run.underline { "_" } else { "" },
                         if run.faded { "~" } else { "" },
                         if run.struck { "/" } else { "" },
-                        if run.link { "@" } else { "" }
+                        if run.link { "@" } else { "" },
+                        run.semantic.map(|n| format!("${n}")).unwrap_or_default()
                     )
                 })
                 .collect();

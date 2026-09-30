@@ -53,6 +53,10 @@ fn defaults_are_vs_code_macos_defaults() {
     assert!(s.editor.code_action_headers);
     assert!(s.editor.occurrences_highlight);
     assert_eq!(s.editor.occurrences_highlight_delay, 0);
+    assert_eq!(
+        s.editor.semantic_highlighting,
+        nv_settings::SemanticHighlighting::ConfiguredByTheme
+    );
     assert!(q.on_trigger_characters && q.accept_on_enter && !q.replace);
     assert!(q.accept_on_commit_character);
     assert!(q.filter_graceful && q.match_on_word_start_only);
@@ -306,6 +310,24 @@ fn hover_enabled_takes_on_off_or_a_bool() {
     assert!(!enabled(json!(false)));
     assert!(enabled(json!(true)));
     assert!(enabled(json!(7)));
+}
+
+#[test]
+fn semantic_highlighting_takes_a_bool_or_configured_by_theme() {
+    use nv_settings::SemanticHighlighting;
+    let parse = |v: serde_json::Value| {
+        let layer = Layer::from_value(json!({ "editor.semanticHighlighting.enabled": v })).unwrap();
+        Settings::from_layers(&[&Layer::defaults(), &layer], None)
+            .editor
+            .semantic_highlighting
+    };
+    assert_eq!(parse(json!(true)), SemanticHighlighting::On);
+    assert_eq!(parse(json!(false)), SemanticHighlighting::Off);
+    assert_eq!(parse(json!("on")), SemanticHighlighting::ConfiguredByTheme);
+    assert!(parse(json!(true)).enabled(false));
+    assert!(!parse(json!(false)).enabled(true));
+    assert!(SemanticHighlighting::ConfiguredByTheme.enabled(true));
+    assert!(!SemanticHighlighting::ConfiguredByTheme.enabled(false));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! builds the `RenderPlan`; paint draws background → current line → selections → text →
 //! cursors (clipped to the text area) → line numbers → scrollbar.
 use crate::{
-    EditorStyle, EditorView,
+    EditorStyle, EditorView, SemanticPaint,
     cache::LayoutKey,
     cache::MinimapRowsKey,
     plan::{self, LineKind, LineMeasure, Metrics, QuickDiffKind, RectKind, RenderPlan, ViewState},
@@ -82,10 +82,18 @@ fn run_font(style: &EditorStyle, bold: bool, italic: bool) -> Font {
     f
 }
 
-fn text_runs(style: &EditorStyle, runs: &[plan::Run]) -> Vec<TextRun> {
+fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run]) -> Vec<TextRun> {
     runs.iter()
         .map(|r| {
-            let t = style.token(r.highlight);
+            let mut t = style.token(r.highlight);
+            let mut struck = r.struck;
+            if let Some(p) = r.semantic.and_then(|n| palette.get(n as usize)) {
+                t.color = p.color.or(t.color);
+                t.bold = p.bold.unwrap_or(t.bold);
+                t.italic = p.italic.unwrap_or(t.italic);
+                t.underline = p.underline.unwrap_or(t.underline);
+                struck |= p.strikethrough.unwrap_or(false);
+            }
             let mut color = t.color.unwrap_or(style.foreground);
             // `color: var(--vscode-editorLink-activeForeground) !important`.
             if r.link {
@@ -104,9 +112,13 @@ fn text_runs(style: &EditorStyle, runs: &[plan::Run]) -> Vec<TextRun> {
                     thickness: px(1.),
                     wavy: false,
                 }),
-                strikethrough: r.struck.then_some(StrikethroughStyle {
+                strikethrough: struck.then_some(StrikethroughStyle {
                     thickness: px(1.),
-                    color: Some(style.diagnostics.deprecated),
+                    color: Some(if r.struck {
+                        style.diagnostics.deprecated
+                    } else {
+                        color
+                    }),
                 }),
             }
         })
@@ -281,6 +293,7 @@ impl Element for EditorElement {
                 tab_size: view.editor.options.tab_size,
                 marked: marked.clone(),
                 diagnostics: view.editor.diagnostics_generation(),
+                semantic: view.editor.semantic_generation(),
                 link: view.link.clone(),
             };
             // A blink or a repaint reuses the last frame's rows: no row text, highlight query
@@ -303,6 +316,7 @@ impl Element for EditorElement {
                             let inline = plan::line_inline(
                                 &line,
                                 view.editor.diagnostics(),
+                                view.editor.semantic_tokens(),
                                 key.link.as_ref(),
                             );
                             let cache_key = LayoutKey {
@@ -313,7 +327,11 @@ impl Element for EditorElement {
                                 inline: inline.iter().map(|(r, s)| (r.start, r.end, *s)).collect(),
                             };
                             let s = view.cache.get_or_insert_with(cache_key, || {
-                                let runs = text_runs(&style, &plan::runs_with(&line, m, &inline));
+                                let runs = text_runs(
+                                    &style,
+                                    &view.semantic_palette,
+                                    &plan::runs_with(&line, m, &inline),
+                                );
                                 shape(window, &style, line.text.clone(), &runs)
                             });
                             (line, s)

@@ -3,10 +3,12 @@ mod color;
 mod import;
 mod registry;
 mod scopes;
+mod semantic;
 
 pub use color::Rgba;
 pub use registry::{ColorRegistry, RegistryType};
 pub use scopes::{CAPTURE_COUNT, known_captures, scopes_for_capture};
+pub use semantic::SemanticStyle;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +65,10 @@ pub struct Theme {
     default_style: TokenStyle,
     /// Malformed entries skipped during import, including the include chain.
     skipped: usize,
+    /// `semanticHighlighting`, the last file in the include chain that sets it deciding.
+    semantic_highlighting: Option<bool>,
+    /// `semanticTokenColors`, included files' first.
+    semantic_rules: Vec<semantic::SemanticRule>,
 }
 
 const EMBEDDED: &[(&str, &str)] = &[
@@ -448,7 +454,7 @@ fn split_selector(selector: &str) -> Option<(&str, Vec<&str>)> {
 }
 
 /// vscode-textmate's `_matchesScope` (`t===e||e.startsWith(t)&&"."===e[t.length]`).
-fn matches_scope(scope: &str, selector: &str) -> bool {
+pub(crate) fn matches_scope(scope: &str, selector: &str) -> bool {
     scope
         .strip_prefix(selector)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))

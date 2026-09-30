@@ -42,6 +42,8 @@ pub enum InlineStyle {
     Deprecated,
     /// The cmd+hover link of Go to Definition (`goto-definition-link`).
     Link,
+    /// A semantic token, by its style number ([`crate::SemanticToken::style`]).
+    Semantic(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

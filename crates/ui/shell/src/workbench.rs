@@ -187,6 +187,8 @@ pub struct Workbench {
     pub(crate) code_actions: crate::code_actions::CodeActionState,
     /// The occurrences of the word at the cursor.
     pub(crate) word_highlight: crate::word_highlights::WordHighlightState,
+    /// Each document's server's semantic tokens.
+    pub(crate) semantic_tokens: crate::semantic_tokens::SemanticTokensState,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -387,6 +389,7 @@ impl Workbench {
             rename: None,
             code_actions: Default::default(),
             word_highlight: Default::default(),
+            semantic_tokens: Default::default(),
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }

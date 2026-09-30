@@ -15,7 +15,7 @@
 //!   rename and
 //!   rename, formatting (trailing whitespace), code actions (`lazy`'s edit comes from
 //!   `codeAction/resolve`), `fake.applyEdit`, semantic
-//!   tokens, workspace symbols;
+//!   tokens (full, and deltas against the last result), workspace symbols;
 //! - `fake/documentText` returns its copy of a document, so tests can check sync.
 //!
 //! Options (command-line arguments): `--full-sync`, `--bare` (text sync only),
@@ -32,8 +32,8 @@ use lsp_types::{
     CompletionList, Diagnostic, DiagnosticSeverity, DiagnosticTag, DocumentHighlight,
     DocumentHighlightKind, Documentation, Hover, HoverContents, InsertTextFormat, Location,
     MarkupContent, MarkupKind, NumberOrString, ParameterInformation, ParameterLabel, Position,
-    Range, SemanticToken, SemanticTokens, SignatureHelp, SignatureInformation, SymbolInformation,
-    SymbolKind, TextEdit, Uri, WorkspaceEdit,
+    Range, SemanticToken, SemanticTokens, SemanticTokensDelta, SemanticTokensEdit, SignatureHelp,
+    SignatureInformation, SymbolInformation, SymbolKind, TextEdit, Uri, WorkspaceEdit,
 };
 use serde_json::{Value, json};
 use std::{
@@ -135,6 +135,7 @@ pub fn serve(
         next_id: 0,
         pending: HashMap::new(),
         result_id: 0,
+        semantic: HashMap::new(),
     };
     let mut input = input;
     loop {
@@ -212,6 +213,8 @@ struct Server<W: Write> {
     next_id: u64,
     pending: HashMap<String, Pending>,
     result_id: u64,
+    /// Each document's last semantic tokens, by result id, for deltas.
+    semantic: HashMap<String, (String, Vec<SemanticToken>)>,
 }
 
 impl<W: Write> Server<W> {
@@ -475,7 +478,7 @@ impl<W: Write> Server<W> {
             "executeCommandProvider": {"commands": ["fake.applyEdit"]},
             "semanticTokensProvider": {
                 "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
-                "full": true
+                "full": {"delta": true}
             },
             "workspaceSymbolProvider": true
         })
@@ -673,12 +676,26 @@ impl<W: Write> Server<W> {
                 js(&format_edits(&text, range))
             }
             "textDocument/codeAction" => js(&code_actions(&uri, &text, params)),
-            "textDocument/semanticTokens/full" => {
+            "textDocument/semanticTokens/full" | "textDocument/semanticTokens/full/delta" => {
+                let _ = self.log(format!("{method} {}", params["previousResultId"]));
                 self.result_id += 1;
-                js(&SemanticTokens {
-                    result_id: Some(self.result_id.to_string()),
-                    data: semantic_tokens(&text, &self.defined_kinds()),
-                })
+                let id = self.result_id.to_string();
+                let data = semantic_tokens(&text, &self.defined_kinds());
+                let previous = self
+                    .semantic
+                    .insert(uri.clone(), (id.clone(), data.clone()));
+                match previous {
+                    Some((old_id, old)) if params["previousResultId"] == old_id.as_str() => {
+                        js(&SemanticTokensDelta {
+                            result_id: Some(id),
+                            edits: token_edits(&old, &data),
+                        })
+                    }
+                    _ => js(&SemanticTokens {
+                        result_id: Some(id),
+                        data,
+                    }),
+                }
             }
             "workspace/symbol" => {
                 let query = params["query"].as_str().unwrap_or_default().to_lowercase();
@@ -1115,6 +1132,26 @@ fn resolve_code_action(params: &Value) -> Value {
             json!({"changes": {uri: [{"range": data["range"], "newText": "extracted"}]}});
     }
     action
+}
+
+/// One edit turning `old` into `new`: the tokens between their common prefix and suffix
+/// (in the five-number units of `SemanticTokensEdit`).
+fn token_edits(old: &[SemanticToken], new: &[SemanticToken]) -> Vec<SemanticTokensEdit> {
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if prefix == old.len() && prefix == new.len() {
+        return Vec::new();
+    }
+    vec![SemanticTokensEdit {
+        start: (prefix * 5) as u32,
+        delete_count: ((old.len() - prefix - suffix) * 5) as u32,
+        data: Some(new[prefix..new.len() - suffix].to_vec()),
+    }]
 }
 
 /// Tokens in LSP's relative encoding: keywords, defined words (declaration where defined).

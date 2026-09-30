@@ -98,7 +98,7 @@ fn owner(id: ServerId) -> String {
 }
 
 /// The VS Code language id of a file: its language contribution, else the editor's.
-fn language_id(path: &Path, editor: &nv_editor::Editor) -> String {
+pub(crate) fn language_id(path: &Path, editor: &nv_editor::Editor) -> String {
     nv_icon_theme::languages()
         .language_for_path(path)
         .unwrap_or(editor.language().id)
@@ -189,6 +189,7 @@ impl Workbench {
         lsp.hub.open(&path, &language, &rope);
         self.lsp_drain(cx);
         self.show_diagnostics(&path, cx);
+        self.semantic_tokens_request(id, cx);
     }
 
     /// Send a document's edits since the last call.
@@ -204,7 +205,11 @@ impl Workbench {
             let changes = v.update_editor(cx, |ed| ed.take_changes());
             (changes, v.editor().rope().clone())
         });
+        let edited = !changes.is_empty();
         lsp.hub.change(&path, &changes, &rope);
+        if edited {
+            self.semantic_tokens_changed(id, cx);
+        }
     }
 
     /// A document was written; saved under a new path it opens again there.
@@ -239,6 +244,7 @@ impl Workbench {
         if self.peek.as_ref().is_some_and(|s| s.doc == id) {
             self.peek = None;
         }
+        self.semantic_tokens_closed(id);
         let Some(lsp) = &mut self.lsp else { return };
         if let Some(path) = lsp.open.remove(&id) {
             lsp.hub.close(&path);
@@ -275,6 +281,8 @@ impl Workbench {
         if events.is_empty() {
             return;
         }
+        // `None`: no refresh; `Some(keep)`: every document asks for its tokens again.
+        let mut refresh: Option<bool> = None;
         for event in events {
             match event {
                 HubEvent::Diagnostics {
@@ -316,8 +324,17 @@ impl Workbench {
                     }
                 }
                 HubEvent::Request { server, request } => self.answer(&server, request, cx),
-                HubEvent::CapabilitiesChanged | HubEvent::Refresh { .. } => {}
+                // A new or restarted server knows no earlier result.
+                HubEvent::CapabilitiesChanged => refresh = Some(false),
+                HubEvent::Refresh { method, .. } => {
+                    if method == "workspace/semanticTokens/refresh" {
+                        refresh = Some(refresh.unwrap_or(true));
+                    }
+                }
             }
+        }
+        if let Some(keep) = refresh {
+            self.semantic_tokens_refresh(keep, cx);
         }
         cx.notify();
     }
