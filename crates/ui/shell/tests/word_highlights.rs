@@ -1,0 +1,149 @@
+//! Occurrence highlights over the fake server: resting the cursor on a word marks its
+//! occurrences by kind; F7 and Shift+F7 walk them; typing, leaving the word and
+//! `editor.occurrencesHighlight: off` clear them; a file without a server gets every
+//! whole-word match.
+mod support;
+
+use gpui::TestAppContext;
+use nv_editor_view::WordHighlight;
+use std::{ops::Range, time::Duration};
+use support::Harness;
+use support::fake::{ready, setup, until};
+
+fn keys(h: &Harness, cx: &mut TestAppContext, keys: &str) {
+    cx.simulate_keystrokes(h.any, keys);
+    cx.run_until_parked();
+}
+
+fn cursor_at(h: &Harness, cx: &mut TestAppContext, offset: usize) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(
+                        offset,
+                    )))
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn head(h: &Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view()
+                .unwrap()
+                .read(cx)
+                .editor()
+                .selections()
+                .primary()
+                .head
+        })
+        .unwrap()
+}
+
+fn marked(h: &Harness, cx: &mut TestAppContext) -> Vec<(Range<usize>, WordHighlight)> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view()
+                .unwrap()
+                .read(cx)
+                .word_highlights()
+                .to_vec()
+        })
+        .unwrap()
+}
+
+/// Let the cursor rest past the 50ms delay, then wait for the answer.
+fn rest(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    what: &str,
+    done: impl Fn(&[(Range<usize>, WordHighlight)]) -> bool,
+) {
+    cx.executor().advance_clock(Duration::from_millis(50));
+    until(cx, what, |cx| done(&marked(h, cx)));
+}
+
+#[gpui::test]
+fn resting_on_a_word_marks_its_writes_and_reads(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\napple + apple;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 5);
+    rest(&h, cx, "the highlights", |m| m.len() == 3);
+    assert_eq!(
+        marked(&h, cx),
+        [
+            (4..9, WordHighlight::Write),
+            (15..20, WordHighlight::Read),
+            (23..28, WordHighlight::Read)
+        ]
+    );
+    assert!(h.context_true(cx, "hasWordHighlights"));
+    // F7 walks them, wrapping around, and they stay.
+    keys(&h, cx, "f7");
+    assert_eq!(head(&h, cx), 15);
+    keys(&h, cx, "f7");
+    keys(&h, cx, "f7");
+    assert_eq!(head(&h, cx), 4);
+    keys(&h, cx, "shift-f7");
+    assert_eq!(head(&h, cx), 23);
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(marked(&h, cx).len(), 3);
+    // Leaving the word clears them.
+    cursor_at(&h, cx, 13);
+    rest(&h, cx, "no highlights", |m| m.is_empty());
+    assert!(!h.context_true(cx, "hasWordHighlights"));
+}
+
+#[gpui::test]
+fn typing_clears_the_highlights(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\napple;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 9);
+    rest(&h, cx, "the highlights", |m| m.len() == 2);
+    cx.simulate_input(h.any, "s");
+    cx.run_until_parked();
+    assert!(marked(&h, cx).is_empty());
+    // Typing on does not bring them back.
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(marked(&h, cx).is_empty());
+}
+
+#[gpui::test]
+fn without_a_server_every_whole_word_match_is_marked(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("notes.txt", "apple pineapple apple_x Apple apple\n");
+    h.open(cx, &p);
+    cursor_at(&h, cx, 1);
+    rest(&h, cx, "the textual highlights", |m| !m.is_empty());
+    assert_eq!(
+        marked(&h, cx),
+        [(0..5, WordHighlight::Text), (30..35, WordHighlight::Text)]
+    );
+}
+
+#[gpui::test]
+fn occurrences_highlight_off_marks_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"editor.occurrencesHighlight": "off"}"#).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+    let p = h.file("notes.txt", "apple apple\n");
+    h.open(cx, &p);
+    cursor_at(&h, cx, 1);
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(marked(&h, cx).is_empty());
+}

@@ -372,6 +372,19 @@ pub struct ViewState {
     pub link: Option<Range<usize>>,
     /// Ranges drawn like find matches in [`RectKind::MatchHighlight`], buffer bytes.
     pub highlights: Vec<Range<usize>>,
+    /// The occurrences of the word at the cursor, buffer bytes.
+    pub word_highlights: Vec<(Range<usize>, WordHighlight)>,
+}
+
+/// An occurrence highlight's kind (LSP `DocumentHighlightKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordHighlight {
+    /// `wordHighlight`.
+    Read,
+    /// `wordHighlightStrong`.
+    Write,
+    /// `wordHighlightText`.
+    Text,
 }
 
 /// A quick diff mark's shape (`dirty-diff-added`, `-modified`, `-deleted`).
@@ -442,6 +455,10 @@ pub enum RectKind {
     CurrentFindMatch,
     /// A range the view highlights ([`ViewState::highlights`]: a peek's references).
     MatchHighlight,
+    /// Occurrences of the word at the cursor ([`ViewState::word_highlights`]).
+    WordHighlight,
+    WordHighlightStrong,
+    WordHighlightText,
     /// A snippet placeholder (`snippet-placeholder`), at least 2px wide.
     SnippetTabstop,
     /// The final tabstop (`finish-snippet-placeholder`).
@@ -976,6 +993,21 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         .take_while(|(r, _)| !lines.is_empty() && r.start <= last_byte)
     {
         range_rects(r, RectKind::Text(*kind), &mut rects);
+    }
+    // Occurrence highlights go under the find matches.
+    let begin = state
+        .word_highlights
+        .partition_point(|(r, _)| r.end < first_byte);
+    for (r, k) in state.word_highlights[begin..]
+        .iter()
+        .take_while(|(r, _)| !lines.is_empty() && r.start <= last_byte)
+    {
+        let kind = match k {
+            WordHighlight::Read => RectKind::WordHighlight,
+            WordHighlight::Write => RectKind::WordHighlightStrong,
+            WordHighlight::Text => RectKind::WordHighlightText,
+        };
+        range_rects(r, kind, &mut rects);
     }
     let begin = state.find_matches.partition_point(|r| r.end < first_byte);
     for r in state.find_matches[begin..]

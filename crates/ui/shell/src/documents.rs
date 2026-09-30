@@ -1740,6 +1740,7 @@ impl Workbench {
                 self.hover_hide(cx);
                 self.parameter_hints_cancel(cx);
                 self.code_action_blurred(id, cx);
+                self.word_highlight_stop(cx);
             }
             _ => {}
         }
@@ -1749,6 +1750,7 @@ impl Workbench {
             self.suggest_changed(id, window, cx);
             self.parameter_hints_changed(id, window, cx);
             self.code_action_changed(id, window, cx);
+            self.word_highlight_changed(id, window, cx);
             self.marker_cursor_moved(id, cx);
             self.refresh_name(id, cx);
             self.schedule_quick_diff(id, window, cx);
@@ -1760,6 +1762,9 @@ impl Workbench {
                 // Undone back to what was saved, and the file changed meanwhile.
                 self.reload_document(id, false, window, cx);
             }
+        }
+        if ev == EditorEvent::Focused {
+            self.word_highlight_focused(id, window, cx);
         }
         if ev == EditorEvent::Focused
             && let Some(group) = self

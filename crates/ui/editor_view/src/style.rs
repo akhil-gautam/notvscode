@@ -56,6 +56,10 @@ pub struct EditorStyle {
     /// `peekViewEditor.matchHighlight*`).
     pub match_highlight: Hsla,
     pub match_highlight_border: Option<Hsla>,
+    /// `editor.wordHighlightBackground`, `…StrongBackground` and `…TextBackground`.
+    pub word_highlight: Hsla,
+    pub word_highlight_strong: Hsla,
+    pub word_highlight_text: Hsla,
     pub message: MessageStyle,
     /// `editor.snippetTabstopHighlightBackground` and its border, and
     /// `editor.snippetFinalTabstopHighlightBorder` (1px outlines).
@@ -351,6 +355,9 @@ impl EditorStyle {
             gutter_background: None,
             match_highlight: color("editor.rangeHighlightBackground"),
             match_highlight_border: theme.color("editor.rangeHighlightBorder").map(hsla),
+            word_highlight: color("editor.wordHighlightBackground"),
+            word_highlight_strong: color("editor.wordHighlightStrongBackground"),
+            word_highlight_text: color("editor.wordHighlightTextBackground"),
             message: MessageStyle {
                 background: color("editorHoverWidget.background"),
                 foreground: color("editorHoverWidget.foreground"),
@@ -383,6 +390,9 @@ impl EditorStyle {
             FindMatch => Some(self.find.match_highlight),
             CurrentFindMatch => Some(self.find.match_background),
             MatchHighlight => Some(self.match_highlight),
+            WordHighlight => Some(self.word_highlight),
+            WordHighlightStrong => Some(self.word_highlight_strong),
+            WordHighlightText => Some(self.word_highlight_text),
             SnippetTabstop | SnippetFinalTabstop => None,
             Cursor => Some(self.cursor),
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),

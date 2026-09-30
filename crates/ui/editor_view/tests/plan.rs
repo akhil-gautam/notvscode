@@ -5,8 +5,8 @@ use nv_editor::{
 };
 use nv_editor_view::plan::{
     Decorations, LineKind, LineMeasure, Metrics, MonoMeasure, QuickDiffKind, QuickDiffMark,
-    RectKind, RenderPlan, TextKind, ViewState, build_plan, marked_in_line, rows_to_shape, runs_for,
-    visible_rows,
+    RectKind, RenderPlan, TextKind, ViewState, WordHighlight, build_plan, marked_in_line,
+    rows_to_shape, runs_for, visible_rows,
 };
 use std::rc::Rc;
 
@@ -553,5 +553,39 @@ fn snippet_placeholders_are_painted_at_least_two_pixels_wide() {
             (SnippetTabstop, 43.2, 2.0),
             (SnippetFinalTabstop, 50.4, 2.0),
         ]
+    );
+}
+
+#[test]
+fn word_highlights_are_painted_by_kind_under_the_find_matches() {
+    let mut ed = editor("|ab ab\ncd ab");
+    let state = ViewState {
+        find_matches: std::iter::once(3..5).collect(),
+        word_highlights: vec![
+            (0..2, WordHighlight::Write),
+            (3..5, WordHighlight::Read),
+            (9..11, WordHighlight::Text),
+        ],
+        ..focused()
+    };
+    let snap = plan(&mut ed, &state).snapshot();
+    let kinds: Vec<&str> = snap
+        .lines()
+        .filter_map(|l| l.split(' ').next())
+        .filter(|k| k.starts_with("Word") || k.starts_with("Find"))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "WordHighlightStrong",
+            "WordHighlight",
+            "WordHighlightText",
+            "FindMatch"
+        ],
+        "{snap}"
+    );
+    assert!(
+        snap.contains("WordHighlightText x=87.6 y=18.0 w=14.4"),
+        "{snap}"
     );
 }

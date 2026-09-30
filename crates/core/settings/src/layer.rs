@@ -103,6 +103,8 @@ impl Layer {
             "editor.parameterHints.cycle": true,
             "editor.lightbulb.enabled": "onCode",
             "editor.codeActionWidget.showHeaders": true,
+            "editor.occurrencesHighlight": "singleFile",
+            "editor.occurrencesHighlightDelay": 0,
             "workbench.colorTheme": "Dark 2026",
             "workbench.iconTheme": "vs-seti",
             "workbench.editor.preventPinnedEditorClose": "keyboardAndMouse",

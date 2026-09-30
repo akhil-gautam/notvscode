@@ -247,6 +247,8 @@ pub struct EditorView {
     pub(crate) mouse_hover: Option<usize>,
     /// [`EditorView::set_highlights`].
     pub(crate) highlights: Vec<Range<usize>>,
+    /// [`EditorView::set_word_highlights`].
+    pub(crate) word_highlights: Vec<(Range<usize>, crate::plan::WordHighlight)>,
     /// The colour of each zone's arrow.
     pub(crate) zone_arrows: Vec<(nv_editor::ZoneId, gpui::Hsla)>,
     _subscriptions: Vec<Subscription>,
@@ -295,6 +297,7 @@ impl EditorView {
             content_widgets: Vec::new(),
             mouse_hover: None,
             highlights: Vec::new(),
+            word_highlights: Vec::new(),
             style,
             marked: None,
             range_highlight: None,
@@ -358,6 +361,21 @@ impl EditorView {
     pub fn set_highlights(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
         self.highlights = ranges;
         cx.notify();
+    }
+
+    /// The occurrences of the word at the cursor (VS Code's word highlighter); an edit
+    /// does not move them, so the owner clears them on one.
+    pub fn set_word_highlights(
+        &mut self,
+        highlights: Vec<(Range<usize>, crate::plan::WordHighlight)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.word_highlights = highlights;
+        cx.notify();
+    }
+
+    pub fn word_highlights(&self) -> &[(Range<usize>, crate::plan::WordHighlight)] {
+        &self.word_highlights
     }
 
     /// Replace the whole editor (a file finished loading into its placeholder): the view's

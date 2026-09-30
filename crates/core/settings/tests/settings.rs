@@ -51,6 +51,8 @@ fn defaults_are_vs_code_macos_defaults() {
     assert!(s.editor.parameter_hints.enabled && s.editor.parameter_hints.cycle);
     assert_eq!(s.editor.lightbulb, nv_settings::Lightbulb::OnCode);
     assert!(s.editor.code_action_headers);
+    assert!(s.editor.occurrences_highlight);
+    assert_eq!(s.editor.occurrences_highlight_delay, 0);
     assert!(q.on_trigger_characters && q.accept_on_enter && !q.replace);
     assert!(q.accept_on_commit_character);
     assert!(q.filter_graceful && q.match_on_word_start_only);

@@ -1,0 +1,350 @@
+//! Occurrence highlights (VS Code `wordHighlighter.ts`). When the cursor comes to rest on a
+//! word (50ms after it moves, or when the editor gains focus), the document's server's
+//! `textDocument/documentHighlight` marks the word's occurrences: writes strongly, reads
+//! and text matches lightly. Without a server, or when it answers nothing, every whole-word,
+//! case-sensitive match of the word is marked. Moving within a marked occurrence keeps them;
+//! typing, an edit, leaving the word, or the editor losing focus clears them. F7 and
+//! Shift+F7 go to the next and previous one, wrapping around.
+use crate::{
+    definition::word_at,
+    documents::{DocId, update_workbench},
+    workbench::Workbench,
+};
+use gpui::{Context, Entity, Window};
+use nv_editor_view::{EditorView, WordHighlight};
+use nv_keymap::ContextKeys;
+use nv_lsp::lsp::{
+    DocumentHighlight, DocumentHighlightKind, DocumentHighlightParams, TextDocumentIdentifier,
+    TextDocumentPositionParams, request::DocumentHighlightRequest,
+};
+use std::{ops::Range, time::Duration};
+
+/// `runDelayer`: the cursor rests this long before the occurrences are asked for.
+const RUN_DELAY: Duration = Duration::from_millis(50);
+
+#[derive(Default)]
+pub(crate) struct WordHighlightState {
+    /// Numbers runs: a wait or reply of an older one does nothing.
+    epoch: u64,
+    /// A run is waiting or asking.
+    running: bool,
+    shown: Option<Shown>,
+    /// The document and text version the last change event saw: a new version is an
+    /// edit, which clears the highlights instead of looking again.
+    seen: Option<(DocId, u64)>,
+}
+
+struct Shown {
+    doc: DocId,
+    view: Entity<EditorView>,
+    ranges: Vec<Range<usize>>,
+}
+
+/// `Bqo`: LSP `Write` is `wordHighlightStrong`, `Read` is `wordHighlight`, `Text` (the
+/// default) is `wordHighlightText`.
+fn kind_of(h: &DocumentHighlight) -> WordHighlight {
+    match h.kind {
+        Some(DocumentHighlightKind::WRITE) => WordHighlight::Write,
+        Some(DocumentHighlightKind::READ) => WordHighlight::Read,
+        _ => WordHighlight::Text,
+    }
+}
+
+/// `TextualDocumentHighlightProvider`: every whole-word, case-sensitive match of `word`
+/// (`findMatches` goes line by line, so a line break bounds a word too).
+fn textual(text: &str, word: &str, separators: &str) -> Vec<(Range<usize>, WordHighlight)> {
+    if word.is_empty() {
+        return Vec::new();
+    }
+    let edge = |c: Option<char>| {
+        c.is_none_or(|c| {
+            matches!(c, '\n' | '\r')
+                || nv_editor::words::classify(c, separators) != nv_editor::words::CharClass::Regular
+        })
+    };
+    text.match_indices(word)
+        .map(|(start, w)| start..start + w.len())
+        .filter(|r| edge(text[..r.start].chars().next_back()) && edge(text[r.end..].chars().next()))
+        .map(|r| (r, WordHighlight::Text))
+        .collect()
+}
+
+impl Workbench {
+    /// The occurrences marked in document `id`'s editor.
+    pub fn word_highlights(&self, id: DocId) -> Vec<Range<usize>> {
+        self.word_highlight
+            .shown
+            .as_ref()
+            .filter(|s| s.doc == id)
+            .map(|s| s.ranges.clone())
+            .unwrap_or_default()
+    }
+
+    /// The editor of document `id` changed: an edit clears the highlights, a cursor move
+    /// looks again once the cursor rests (`_onPositionChanged`).
+    pub(crate) fn word_highlight_changed(
+        &mut self,
+        id: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc(id) else { return };
+        let version = doc.view.read(cx).editor().version();
+        let edited = self
+            .word_highlight
+            .seen
+            .is_some_and(|(d, v)| d == id && v != version);
+        self.word_highlight.seen = Some((id, version));
+        if edited {
+            self.word_highlight_stop(cx);
+            return;
+        }
+        self.word_highlight_schedule(id, window, cx);
+    }
+
+    /// The editor of document `id` gained focus (`onDidFocusEditorText`).
+    pub(crate) fn word_highlight_focused(
+        &mut self,
+        id: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.word_highlight.running {
+            self.word_highlight_schedule(id, window, cx);
+        }
+    }
+
+    fn word_highlight_schedule(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        self.word_highlight.epoch += 1;
+        self.word_highlight.running = true;
+        let epoch = self.word_highlight.epoch;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(RUN_DELAY).await;
+            update_workbench(&this, cx, move |wb, window, cx| {
+                if wb.word_highlight.epoch == epoch {
+                    wb.word_highlight_run(id, window, cx);
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// `editor.action.wordHighlight.trigger`.
+    pub fn trigger_word_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_document().map(|d| d.id) {
+            self.word_highlight.shown = None;
+            self.word_highlight_run(id, window, cx);
+        }
+    }
+
+    /// `_run`: the word under a one-line selection, unless the cursor is still in one of
+    /// the marked occurrences.
+    fn word_highlight_run(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        self.word_highlight.running = false;
+        let Some(doc) = self.doc(id).filter(|d| !d.loading) else {
+            return;
+        };
+        let view = doc.view.clone();
+        let path = doc.path.clone();
+        let (rope, head, word, version, language, separators) = {
+            let v = view.read(cx);
+            let editor = v.editor();
+            let rope = editor.rope().clone();
+            let sel = editor.selections().primary();
+            let one_line = rope.byte_to_line(sel.start()) == rope.byte_to_line(sel.end());
+            let word = word_at(editor, sel.start())
+                .filter(|w| one_line && w.start <= sel.start() && sel.end() <= w.end);
+            let focused = v.is_focused();
+            if !focused || word.is_none() {
+                self.word_highlight_stop(cx);
+                return;
+            }
+            (
+                rope,
+                sel.head,
+                word,
+                editor.version(),
+                editor.language().id,
+                editor.options.word_separators.clone(),
+            )
+        };
+        let Some(word) = word else { return };
+        let settings = &self.settings.for_language(language).editor;
+        let delay = Duration::from_millis(settings.occurrences_highlight_delay);
+        if !settings.occurrences_highlight {
+            self.word_highlight_stop(cx);
+            return;
+        }
+        if let Some(s) = &self.word_highlight.shown
+            && s.doc == id
+            && s.ranges.iter().any(|r| r.start <= head && head <= r.end)
+        {
+            return;
+        }
+        self.word_highlight_stop(cx);
+        let epoch = self.word_highlight.epoch;
+        let request =
+            match (&path, self.server_for(id)) {
+                (Some(path), Some(server))
+                    if server
+                        .capabilities
+                        .document_highlight_provider
+                        .as_ref()
+                        .is_some_and(|p| !matches!(p, nv_lsp::lsp::OneOf::Left(false))) =>
+                {
+                    Some(server.server.request::<DocumentHighlightRequest>(
+                        DocumentHighlightParams {
+                            text_document_position_params: TextDocumentPositionParams {
+                                text_document: TextDocumentIdentifier {
+                                    uri: nv_lsp::path_to_uri(path),
+                                },
+                                position: nv_lsp::to_position(&rope, head),
+                            },
+                            work_done_progress_params: Default::default(),
+                            partial_result_params: Default::default(),
+                        },
+                    ))
+                }
+                _ => None,
+            };
+        let text = rope.slice(word).into_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = match request {
+                Some(r) => match r.await {
+                    Ok(h) => h,
+                    Err(err) => {
+                        if !err.is_cancelled() {
+                            tracing::warn!(%err, "document highlights failed");
+                        }
+                        None
+                    }
+                },
+                None => None,
+            };
+            // `editor.occurrencesHighlightDelay` (from the reply, not the cursor move).
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            update_workbench(&this, cx, move |wb, _, cx| {
+                let Some(doc) = wb.doc(id) else { return };
+                if wb.word_highlight.epoch != epoch
+                    || doc.view.read(cx).editor().version() != version
+                {
+                    return;
+                }
+                let highlights = match reply {
+                    // The first provider with an answer: the server's, even an empty one.
+                    Some(h) => h
+                        .iter()
+                        .map(|h| (nv_lsp::to_byte_range(&rope, &h.range), kind_of(h)))
+                        .filter(|(r, _)| r.start <= r.end && r.end <= rope.len_bytes())
+                        .collect(),
+                    None => textual(&rope.to_string(), &text, &separators),
+                };
+                wb.word_highlight_show(id, highlights, cx);
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    fn word_highlight_show(
+        &mut self,
+        id: DocId,
+        highlights: Vec<(Range<usize>, WordHighlight)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc(id) else { return };
+        let view = doc.view.clone();
+        let mut ranges: Vec<Range<usize>> = highlights.iter().map(|(r, _)| r.clone()).collect();
+        ranges.sort_by_key(|r| (r.start, r.end));
+        view.update(cx, |v, cx| v.set_word_highlights(highlights, cx));
+        self.word_highlight.shown = (!ranges.is_empty()).then_some(Shown {
+            doc: id,
+            view,
+            ranges,
+        });
+        cx.notify();
+    }
+
+    /// `_stopAll`: clear the highlights and drop any run.
+    pub(crate) fn word_highlight_stop(&mut self, cx: &mut Context<Self>) {
+        self.word_highlight.epoch += 1;
+        self.word_highlight.running = false;
+        if let Some(s) = self.word_highlight.shown.take() {
+            s.view
+                .update(cx, |v, cx| v.set_word_highlights(Vec::new(), cx));
+            cx.notify();
+        }
+    }
+
+    /// `editor.action.wordHighlight.next` and `.prev`.
+    pub fn word_highlight_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(s) = &self.word_highlight.shown else {
+            return;
+        };
+        let view = s.view.clone();
+        let ranges = s.ranges.clone();
+        let head = view.read(cx).editor().selections().primary().head;
+        let n = ranges.len() as isize;
+        let current = ranges
+            .iter()
+            .position(|r| r.start <= head && head <= r.end)
+            .map_or(-1, |i| i as isize);
+        let next = (current + delta).rem_euclid(n);
+        let target = ranges[next as usize].clone();
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |e| {
+                e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(
+                    target.start,
+                )));
+                e.reveal_offset_center_if_outside(target.start);
+            })
+        });
+    }
+
+    /// `hasWordHighlights`, for document `id`.
+    pub(crate) fn write_word_highlight_context(&self, id: DocId, keys: &mut ContextKeys) {
+        let has = self
+            .word_highlight
+            .shown
+            .as_ref()
+            .is_some_and(|s| s.doc == id);
+        keys.set_bool("hasWordHighlights", has);
+    }
+}
+
+pub(crate) fn register_word_highlight_commands(
+    reg: &mut nv_command::Registry<crate::globals::AppHandler>,
+) {
+    type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
+    let commands: [(&'static str, &'static str, Run); 3] = [
+        (
+            "editor.action.wordHighlight.next",
+            "Go to Next Symbol Highlight",
+            |wb, _, cx| wb.word_highlight_step(1, cx),
+        ),
+        (
+            "editor.action.wordHighlight.prev",
+            "Go to Previous Symbol Highlight",
+            |wb, _, cx| wb.word_highlight_step(-1, cx),
+        ),
+        (
+            "editor.action.wordHighlight.trigger",
+            "Trigger Symbol Highlight",
+            |wb, window, cx| wb.trigger_word_highlight(window, cx),
+        ),
+    ];
+    for (id, title, run) in commands {
+        reg.register(
+            nv_command::CommandMeta {
+                id: nv_command::CommandId(id),
+                title,
+                category: None,
+            },
+            std::rc::Rc::new(move |_, _window, cx| Workbench::update_active(cx, run)),
+        )
+        .expect("unique");
+    }
+}

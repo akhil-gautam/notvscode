@@ -367,6 +367,7 @@ impl Element for EditorElement {
                 decorations: view.decorations.clone(),
                 link: view.link.clone(),
                 highlights: view.highlights.clone(),
+                word_highlights: view.word_highlights.clone(),
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
             let plan = Rc::new(plan::build_plan(
@@ -576,6 +577,9 @@ impl Element for EditorElement {
                         | RectKind::RangeHighlight
                         | RectKind::FindScope
                         | RectKind::Text(_)
+                        | RectKind::WordHighlight
+                        | RectKind::WordHighlightStrong
+                        | RectKind::WordHighlightText
                         | RectKind::FindMatch
                         | RectKind::CurrentFindMatch
                 ) {

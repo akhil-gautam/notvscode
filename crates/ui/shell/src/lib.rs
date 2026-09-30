@@ -52,6 +52,7 @@ pub mod theme_ext;
 pub mod theme_picker;
 pub mod user;
 pub mod window;
+pub mod word_highlights;
 pub mod workbench;
 
 pub use folder::load_storage;
@@ -73,7 +74,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 102] = [
+pub const CONTEXT_KEYS: [&str; 103] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -176,6 +177,7 @@ pub const CONTEXT_KEYS: [&str; 102] = [
     "parameterHintsVisible",
     "parameterHintsMultipleSignatures",
     "codeActionMenuVisible",
+    "hasWordHighlights",
 ];
 
 pub fn init(cx: &mut App) {

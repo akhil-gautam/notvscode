@@ -112,6 +112,11 @@ pub struct EditorSettings {
     pub lightbulb: Lightbulb,
     /// `editor.codeActionWidget.showHeaders`.
     pub code_action_headers: bool,
+    /// `editor.occurrencesHighlight` is not `off` (`multiFile` highlights only the
+    /// focused file).
+    pub occurrences_highlight: bool,
+    /// `editor.occurrencesHighlightDelay`, in ms.
+    pub occurrences_highlight_delay: u64,
 }
 
 /// `editor.lightbulb.enabled`: never, with the cursor on code (not between spaces), or
@@ -478,6 +483,14 @@ impl Settings {
                 ],
             ),
             code_action_headers: r.bool("editor.codeActionWidget.showHeaders"),
+            occurrences_highlight: r.one_of(
+                "editor.occurrencesHighlight",
+                &[("off", false), ("singleFile", true), ("multiFile", true)],
+            ),
+            // Its schema's range.
+            occurrences_highlight_delay: r
+                .num("editor.occurrencesHighlightDelay")
+                .clamp(0.0, 2000.0) as u64,
         };
         let workbench = WorkbenchSettings {
             color_theme: r.string("workbench.colorTheme"),

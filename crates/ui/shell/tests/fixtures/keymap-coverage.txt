@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 259 implemented, 744 deferred
-# when keys: 98 implemented, 337 deferred
+# commands: 261 implemented, 742 deferred
+# when keys: 99 implemented, 336 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -94,6 +94,8 @@ implemented editor.action.showHover
 implemented editor.action.startFindReplaceAction
 implemented editor.action.triggerParameterHints
 implemented editor.action.triggerSuggest
+implemented editor.action.wordHighlight.next
+implemented editor.action.wordHighlight.prev
 implemented explorer.openAndPassFocus
 implemented explorer.openToSide
 implemented filesExplorer.cancelCut
@@ -416,8 +418,6 @@ deferred editor.action.webvieweditor.findNext
 deferred editor.action.webvieweditor.findPrevious
 deferred editor.action.webvieweditor.hideFind
 deferred editor.action.webvieweditor.showFind
-deferred editor.action.wordHighlight.next
-deferred editor.action.wordHighlight.prev
 deferred editor.cancelOperation
 deferred editor.changeDropType
 deferred editor.changePasteType
@@ -1052,6 +1052,7 @@ when-implemented hasNextTabstop
 when-implemented hasPrevTabstop
 when-implemented hasSearchResult
 when-implemented hasUndecidedChatEditingResource
+when-implemented hasWordHighlights
 when-implemented inChat
 when-implemented inChatInput
 when-implemented inQuickOpen
@@ -1246,7 +1247,6 @@ when-deferred hasOtherSuggestions
 when-deferred hasSnippetCompletions
 when-deferred hasSpeechProvider
 when-deferred hasSymbols
-when-deferred hasWordHighlights
 when-deferred historyNavigationBackwardsEnabled
 when-deferred historyNavigationForwardsEnabled
 when-deferred historyNavigationWidgetFocus

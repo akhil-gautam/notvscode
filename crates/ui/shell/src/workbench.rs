@@ -185,6 +185,8 @@ pub struct Workbench {
     pub(crate) rename: Option<crate::rename::RenameSession>,
     /// The code action list and light bulb.
     pub(crate) code_actions: crate::code_actions::CodeActionState,
+    /// The occurrences of the word at the cursor.
+    pub(crate) word_highlight: crate::word_highlights::WordHighlightState,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -384,6 +386,7 @@ impl Workbench {
             parameter_hints: Default::default(),
             rename: None,
             code_actions: Default::default(),
+            word_highlight: Default::default(),
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }
@@ -489,6 +492,7 @@ impl Workbench {
             self.write_suggest_context(doc.id, &mut view, cx);
             self.write_parameter_hints_context(doc.id, &mut view);
             self.write_code_action_context(doc.id, &mut view);
+            self.write_word_highlight_context(doc.id, &mut view);
         }
         self.write_diff_context(&mut view, cx);
         ContextKeys::layered(&[
