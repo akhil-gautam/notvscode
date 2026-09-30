@@ -1,0 +1,489 @@
+//! The explorer's tree: the root folder's entries, loaded one directory at a time, sorted
+//! folders-first by [`compare_file_names`], flattened into rows for the list, with VS Code's
+//! list keyboard navigation. Nodes are keyed by absolute path so watcher batches map onto
+//! them directly. The model does no IO except through [`read_dir_entries`], which callers
+//! run off the UI thread and feed back with [`FileTree::set_children`].
+use crate::{ExcludeSet, GitIgnore, compare_file_names};
+use std::{
+    cmp::Ordering,
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Dir,
+}
+
+/// One directory entry as read from disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirEntryInfo {
+    pub name: String,
+    /// True for directories and for symlinks to directories.
+    pub is_dir: bool,
+    pub is_symlink: bool,
+}
+
+/// List `dir` (not recursive). Entries whose type cannot be read are skipped.
+pub fn read_dir_entries(dir: &Path) -> io::Result<Vec<DirEntryInfo>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let Ok(entry) = entry else { continue };
+        let Ok(ft) = entry.file_type() else { continue };
+        let is_symlink = ft.is_symlink();
+        let is_dir = if is_symlink {
+            entry.path().is_dir()
+        } else {
+            ft.is_dir()
+        };
+        out.push(DirEntryInfo {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            is_dir,
+            is_symlink,
+        });
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug)]
+struct Node {
+    name: String,
+    kind: EntryKind,
+    is_symlink: bool,
+    /// Sorted children; `None` until the directory is loaded.
+    children: Option<Vec<PathBuf>>,
+    expanded: bool,
+    /// Hidden by `files.exclude` (or by .gitignore with `explorer.excludeGitIgnore`).
+    excluded: bool,
+    /// Matched by .gitignore (drawn dimmed).
+    ignored: bool,
+}
+
+/// A visible row of the tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub path: PathBuf,
+    pub name: String,
+    /// 0 for the root folder's direct children.
+    pub depth: usize,
+    pub kind: EntryKind,
+    pub expanded: bool,
+    /// Expanded but not loaded yet.
+    pub loading: bool,
+    pub ignored: bool,
+    pub is_symlink: bool,
+}
+
+pub struct FileTree {
+    root: PathBuf,
+    nodes: BTreeMap<PathBuf, Node>,
+    exclude: ExcludeSet,
+    gitignore: GitIgnore,
+    hide_ignored: bool,
+    selected: Option<PathBuf>,
+}
+
+fn sort_entries(nodes: &BTreeMap<PathBuf, Node>, a: &Path, b: &Path) -> Ordering {
+    let (x, y) = (&nodes[a], &nodes[b]);
+    let dir_first = (y.kind == EntryKind::Dir).cmp(&(x.kind == EntryKind::Dir));
+    dir_first.then_with(|| compare_file_names(&x.name, &y.name))
+}
+
+impl FileTree {
+    pub fn new(root: &Path, exclude: ExcludeSet, gitignore: GitIgnore, hide_ignored: bool) -> Self {
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            root.to_path_buf(),
+            Node {
+                name: root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| root.display().to_string()),
+                kind: EntryKind::Dir,
+                is_symlink: false,
+                children: None,
+                expanded: true,
+                excluded: false,
+                ignored: false,
+            },
+        );
+        Self {
+            root: root.to_path_buf(),
+            nodes,
+            exclude,
+            gitignore,
+            hide_ignored,
+            selected: None,
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        self.nodes.contains_key(path)
+    }
+
+    pub fn kind(&self, path: &Path) -> Option<EntryKind> {
+        self.nodes.get(path).map(|n| n.kind)
+    }
+
+    /// A directory in the tree whose entries have not been read.
+    pub fn needs_load(&self, dir: &Path) -> bool {
+        self.nodes
+            .get(dir)
+            .is_some_and(|n| n.kind == EntryKind::Dir && n.children.is_none())
+    }
+
+    pub fn is_expanded(&self, dir: &Path) -> bool {
+        self.nodes.get(dir).is_some_and(|n| n.expanded)
+    }
+
+    fn rel(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default()
+    }
+
+    /// Replace the listing of `dir` (ignored when `dir` is not a folder in the tree).
+    /// Surviving entries keep their loaded children and expansion; vanished ones are
+    /// dropped with their subtrees (a vanished selection moves to `dir`).
+    pub fn set_children(&mut self, dir: &Path, entries: Vec<DirEntryInfo>) {
+        if self.nodes.get(dir).is_none_or(|n| n.kind != EntryKind::Dir) {
+            return;
+        }
+        let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+        let mut kids = Vec::with_capacity(entries.len());
+        for e in entries {
+            let path = dir.join(&e.name);
+            let kind = if e.is_dir {
+                EntryKind::Dir
+            } else {
+                EntryKind::File
+            };
+            let rel = self.rel(&path);
+            let ignored = self.gitignore.is_ignored(&path, e.is_dir);
+            let excluded = self
+                .exclude
+                .is_excluded(&rel, &|n| names.iter().any(|s| s == n))
+                || (self.hide_ignored && ignored);
+            match self.nodes.get_mut(&path) {
+                Some(n) if n.kind == kind => {
+                    n.excluded = excluded;
+                    n.ignored = ignored;
+                    n.is_symlink = e.is_symlink;
+                }
+                _ => {
+                    self.remove_subtree(&path);
+                    self.nodes.insert(
+                        path.clone(),
+                        Node {
+                            name: e.name,
+                            kind,
+                            is_symlink: e.is_symlink,
+                            children: None,
+                            expanded: false,
+                            excluded,
+                            ignored,
+                        },
+                    );
+                }
+            }
+            kids.push(path);
+        }
+        let old = self
+            .nodes
+            .get_mut(dir)
+            .and_then(|n| n.children.take())
+            .unwrap_or_default();
+        for gone in old.iter().filter(|p| !kids.contains(p)) {
+            self.remove_subtree(gone);
+        }
+        kids.sort_by(|a, b| sort_entries(&self.nodes, a, b));
+        if let Some(n) = self.nodes.get_mut(dir) {
+            n.children = Some(kids);
+        }
+        if let Some(sel) = &self.selected
+            && !self.nodes.contains_key(sel)
+        {
+            self.selected = Some(dir.to_path_buf());
+        }
+    }
+
+    fn remove_subtree(&mut self, path: &Path) {
+        if let Some(node) = self.nodes.remove(path) {
+            for child in node.children.unwrap_or_default() {
+                self.remove_subtree(&child);
+            }
+        }
+    }
+
+    /// Change the exclude rules (settings changed). Recomputed for every loaded entry; no
+    /// directory needs re-reading.
+    pub fn set_filter(&mut self, exclude: ExcludeSet, gitignore: GitIgnore, hide_ignored: bool) {
+        self.exclude = exclude;
+        self.gitignore = gitignore;
+        self.hide_ignored = hide_ignored;
+        self.refilter();
+    }
+
+    fn refilter(&mut self) {
+        let dirs: Vec<PathBuf> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.children.is_some())
+            .map(|(p, _)| p.clone())
+            .collect();
+        for dir in dirs {
+            let kids = self.nodes[&dir].children.clone().unwrap_or_default();
+            let names: Vec<String> = kids.iter().map(|k| self.nodes[k].name.clone()).collect();
+            for kid in kids {
+                let is_dir = self.nodes[&kid].kind == EntryKind::Dir;
+                let rel = self.rel(&kid);
+                let ignored = self.gitignore.is_ignored(&kid, is_dir);
+                let excluded = self
+                    .exclude
+                    .is_excluded(&rel, &|n| names.iter().any(|s| s == n))
+                    || (self.hide_ignored && ignored);
+                if let Some(n) = self.nodes.get_mut(&kid) {
+                    n.ignored = ignored;
+                    n.excluded = excluded;
+                }
+            }
+        }
+    }
+
+    /// Expand `dir`. True when it still has to be loaded (call [`read_dir_entries`] and
+    /// [`FileTree::set_children`]).
+    pub fn expand(&mut self, dir: &Path) -> bool {
+        match self.nodes.get_mut(dir) {
+            Some(n) if n.kind == EntryKind::Dir => {
+                n.expanded = true;
+                n.children.is_none()
+            }
+            _ => false,
+        }
+    }
+
+    pub fn collapse(&mut self, dir: &Path) {
+        if dir == self.root {
+            return;
+        }
+        if let Some(n) = self.nodes.get_mut(dir) {
+            n.expanded = false;
+        }
+    }
+
+    /// Toggle a folder; true when expanding needs a load.
+    pub fn toggle(&mut self, dir: &Path) -> bool {
+        if self.is_expanded(dir) {
+            self.collapse(dir);
+            false
+        } else {
+            self.expand(dir)
+        }
+    }
+
+    /// `workbench.files.action.collapseExplorerFolders`.
+    pub fn collapse_all(&mut self) {
+        let root = self.root.clone();
+        for (p, n) in self.nodes.iter_mut() {
+            if *p != root {
+                n.expanded = false;
+            }
+        }
+    }
+
+    /// The visible rows: the root's children, and the children of every expanded folder
+    /// whose ancestors are all expanded, depth first. Excluded entries are skipped.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut out = Vec::new();
+        self.push_rows(&self.root, 0, &mut out);
+        out
+    }
+
+    fn push_rows(&self, dir: &Path, depth: usize, out: &mut Vec<Row>) {
+        let Some(kids) = self.nodes.get(dir).and_then(|n| n.children.as_ref()) else {
+            return;
+        };
+        for kid in kids {
+            let n = &self.nodes[kid];
+            if n.excluded {
+                continue;
+            }
+            out.push(Row {
+                path: kid.clone(),
+                name: n.name.clone(),
+                depth,
+                kind: n.kind,
+                expanded: n.kind == EntryKind::Dir && n.expanded,
+                loading: n.kind == EntryKind::Dir && n.expanded && n.children.is_none(),
+                ignored: n.ignored,
+                is_symlink: n.is_symlink,
+            });
+            if n.kind == EntryKind::Dir && n.expanded {
+                self.push_rows(kid, depth + 1, out);
+            }
+        }
+    }
+
+    /// Folders to re-read for a watcher batch: the loaded parents of the changed paths
+    /// (first seen first), or every loaded folder on a rescan. A changed `.gitignore` also
+    /// refreshes the dimming.
+    pub fn dirs_to_reload(&mut self, changed: &[PathBuf], rescan: bool) -> Vec<PathBuf> {
+        let mut gitignore_changed = false;
+        for p in changed {
+            if p.file_name().is_some_and(|n| n == ".gitignore")
+                && let Some(dir) = p.parent()
+            {
+                self.gitignore.invalidate(dir);
+                gitignore_changed = true;
+            }
+        }
+        if gitignore_changed {
+            self.refilter();
+        }
+        if rescan {
+            return self
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.children.is_some())
+                .map(|(p, _)| p.clone())
+                .collect();
+        }
+        let mut out: Vec<PathBuf> = Vec::new();
+        for p in changed {
+            let Some(parent) = p.parent() else { continue };
+            if self.nodes.get(parent).is_some_and(|n| n.children.is_some())
+                && !out.iter().any(|o| o == parent)
+            {
+                out.push(parent.to_path_buf());
+            }
+        }
+        out
+    }
+
+    // ---- selection and keyboard navigation (VS Code list semantics) ------------------
+
+    pub fn selected(&self) -> Option<&Path> {
+        self.selected.as_deref()
+    }
+
+    pub fn select(&mut self, path: &Path) {
+        if self.nodes.contains_key(path) && path != self.root {
+            self.selected = Some(path.to_path_buf());
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+    }
+
+    fn selected_index(&self, rows: &[Row]) -> Option<usize> {
+        let sel = self.selected.as_ref()?;
+        rows.iter().position(|r| &r.path == sel)
+    }
+
+    fn select_row(&mut self, rows: &[Row], ix: usize) {
+        if let Some(r) = rows.get(ix) {
+            self.selected = Some(r.path.clone());
+        }
+    }
+
+    /// `list.focusDown`: the next row (the first when nothing is selected).
+    pub fn key_down(&mut self) {
+        let rows = self.rows();
+        let ix = match self.selected_index(&rows) {
+            Some(i) => (i + 1).min(rows.len().saturating_sub(1)),
+            None => 0,
+        };
+        self.select_row(&rows, ix);
+    }
+
+    /// `list.focusUp`.
+    pub fn key_up(&mut self) {
+        let rows = self.rows();
+        let ix = match self.selected_index(&rows) {
+            Some(i) => i.saturating_sub(1),
+            None => 0,
+        };
+        self.select_row(&rows, ix);
+    }
+
+    /// `list.focusFirst` / `list.focusLast`.
+    pub fn key_home(&mut self) {
+        let rows = self.rows();
+        self.select_row(&rows, 0);
+    }
+    pub fn key_end(&mut self) {
+        let rows = self.rows();
+        self.select_row(&rows, rows.len().saturating_sub(1));
+    }
+
+    /// `list.expand` (right): expand a collapsed folder, or move into an expanded one.
+    /// Returns a folder that needs loading.
+    pub fn key_right(&mut self) -> Option<PathBuf> {
+        let sel = self.selected.clone()?;
+        let node = self.nodes.get(&sel)?;
+        if node.kind != EntryKind::Dir {
+            return None;
+        }
+        if !node.expanded {
+            return self.expand(&sel).then_some(sel);
+        }
+        let first = self.rows().into_iter().skip_while(|r| r.path != sel).nth(1);
+        if let Some(r) = first.filter(|r| r.path.parent() == Some(sel.as_path())) {
+            self.selected = Some(r.path);
+        }
+        None
+    }
+
+    /// `list.collapse` (left): collapse an expanded folder, or move to the parent folder.
+    pub fn key_left(&mut self) {
+        let Some(sel) = self.selected.clone() else {
+            return;
+        };
+        if self.is_expanded(&sel) && self.kind(&sel) == Some(EntryKind::Dir) {
+            self.collapse(&sel);
+            return;
+        }
+        if let Some(parent) = sel.parent()
+            && parent != self.root
+            && self.nodes.contains_key(parent)
+        {
+            self.selected = Some(parent.to_path_buf());
+        }
+    }
+
+    /// `workbench.files.action.showActiveFileInExplorer`: expand every ancestor of `path`
+    /// and select it. Returns the outermost ancestor that still has to be loaded (call
+    /// again after loading it); empty when done or when `path` is outside the root.
+    pub fn reveal(&mut self, path: &Path) -> Vec<PathBuf> {
+        if !path.starts_with(&self.root) || path == self.root {
+            return Vec::new();
+        }
+        let mut ancestors: Vec<PathBuf> = path
+            .ancestors()
+            .skip(1)
+            .take_while(|a| *a != self.root)
+            .map(Path::to_path_buf)
+            .collect();
+        ancestors.reverse();
+        if self.needs_load(&self.root.clone()) {
+            return vec![self.root.clone()];
+        }
+        for dir in ancestors {
+            if !self.nodes.contains_key(&dir) {
+                return Vec::new();
+            }
+            if self.expand(&dir) {
+                return vec![dir];
+            }
+        }
+        self.select(path);
+        Vec::new()
+    }
+}

@@ -1,0 +1,312 @@
+//! The explorer's tree model: VS Code sort order, lazy directories, flattened rows,
+//! keyboard navigation, excludes and .gitignore dimming, and refreshing from watcher
+//! batches without losing expansion.
+use nv_settings::Settings;
+use nv_workspace::{
+    DirEntryInfo, EntryKind, ExcludeSet, FileTree, GitIgnore, compare_file_names, read_dir_entries,
+};
+use std::{
+    cmp::Ordering,
+    path::{Path, PathBuf},
+};
+
+fn root() -> PathBuf {
+    PathBuf::from("/ws")
+}
+
+fn e(name: &str) -> DirEntryInfo {
+    let is_dir = name.ends_with('/');
+    DirEntryInfo {
+        name: name.trim_end_matches('/').to_string(),
+        is_dir,
+        is_symlink: false,
+    }
+}
+
+fn entries(names: &[&str]) -> Vec<DirEntryInfo> {
+    names.iter().map(|n| e(n)).collect()
+}
+
+fn tree() -> FileTree {
+    FileTree::new(
+        &root(),
+        ExcludeSet::default(),
+        GitIgnore::new(&root(), false),
+        false,
+    )
+}
+
+/// Rows as an indented listing: "▸ dir", "▾ dir", "  file".
+fn listing(t: &FileTree) -> Vec<String> {
+    t.rows()
+        .iter()
+        .map(|r| {
+            let mark = match (r.kind, r.expanded) {
+                (EntryKind::Dir, true) => "▾ ",
+                (EntryKind::Dir, false) => "▸ ",
+                (EntryKind::File, _) => "  ",
+            };
+            format!("{}{mark}{}", "  ".repeat(r.depth), r.name)
+        })
+        .collect()
+}
+
+#[test]
+fn names_sort_like_vs_code_explorer() {
+    let mut names = vec![
+        "b.txt",
+        "B.md",
+        "a10.txt",
+        "a2.txt",
+        "_private",
+        "README.md",
+        "-dash",
+        ".env",
+        "Ärger",
+        "a1.txt",
+        "ab",
+    ];
+    names.sort_by(|a, b| compare_file_names(a, b));
+    assert_eq!(
+        names,
+        [
+            "_private",
+            "-dash",
+            ".env",
+            "a1.txt",
+            "a2.txt",
+            "a10.txt",
+            "ab",
+            "Ärger",
+            "B.md",
+            "b.txt",
+            "README.md"
+        ]
+    );
+    // Equal under collation: the tie is broken by the raw string, so the order is total.
+    assert_eq!(compare_file_names("a", "A"), "a".cmp("A"));
+    assert_eq!(compare_file_names("x", "x"), Ordering::Equal);
+}
+
+#[test]
+fn folders_come_first_and_directories_load_lazily() {
+    let mut t = tree();
+    assert!(t.needs_load(&root()));
+    t.set_children(
+        &root(),
+        entries(&["main.rs", "src/", "Cargo.toml", "assets/"]),
+    );
+    assert_eq!(
+        listing(&t),
+        ["▸ assets", "▸ src", "  Cargo.toml", "  main.rs"]
+    );
+    let src = root().join("src");
+    assert!(
+        t.expand(&src),
+        "expanding an unloaded folder asks for a load"
+    );
+    assert_eq!(listing(&t)[1], "▾ src");
+    assert!(t.rows()[1].loading);
+    t.set_children(&src, entries(&["lib.rs", "bin/"]));
+    assert_eq!(
+        listing(&t),
+        [
+            "▸ assets",
+            "▾ src",
+            "  ▸ bin",
+            "    lib.rs",
+            "  Cargo.toml",
+            "  main.rs"
+        ]
+    );
+    assert!(!t.rows()[1].loading);
+    assert!(!t.expand(&src), "already loaded");
+    t.collapse(&src);
+    assert_eq!(
+        listing(&t),
+        ["▸ assets", "▸ src", "  Cargo.toml", "  main.rs"]
+    );
+    // Collapsed folders keep their children and their own expanded descendants.
+    t.expand(&src);
+    assert_eq!(listing(&t).len(), 6);
+}
+
+#[test]
+fn keyboard_navigation_follows_vs_code_lists() {
+    let mut t = tree();
+    t.set_children(&root(), entries(&["src/", "z.txt"]));
+    let src = root().join("src");
+    t.set_children(&src, entries(&["a.rs", "b.rs"]));
+    t.select(&src);
+    // Right on a collapsed folder expands it; again moves into it.
+    assert_eq!(t.key_right(), None);
+    assert!(t.is_expanded(&src));
+    t.key_right();
+    assert_eq!(t.selected(), Some(src.join("a.rs").as_path()));
+    t.key_down();
+    assert_eq!(t.selected(), Some(src.join("b.rs").as_path()));
+    t.key_down();
+    assert_eq!(t.selected(), Some(root().join("z.txt").as_path()));
+    t.key_down(); // stays on the last row
+    assert_eq!(t.selected(), Some(root().join("z.txt").as_path()));
+    t.key_up();
+    t.key_up();
+    // Left on a file goes to its folder; left on an expanded folder collapses it.
+    t.key_left();
+    assert_eq!(t.selected(), Some(src.as_path()));
+    t.key_left();
+    assert!(!t.is_expanded(&src));
+    t.key_left(); // top-level folder: nowhere to go
+    assert_eq!(t.selected(), Some(src.as_path()));
+    t.key_end();
+    assert_eq!(t.selected(), Some(root().join("z.txt").as_path()));
+    t.key_home();
+    assert_eq!(t.selected(), Some(src.as_path()));
+}
+
+#[test]
+fn right_on_an_unloaded_folder_reports_the_load() {
+    let mut t = tree();
+    t.set_children(&root(), entries(&["src/"]));
+    t.select(&root().join("src"));
+    assert_eq!(t.key_right(), Some(root().join("src")));
+}
+
+#[test]
+fn nothing_selected_then_down_selects_the_first_row() {
+    let mut t = tree();
+    t.set_children(&root(), entries(&["a", "b"]));
+    t.key_down();
+    assert_eq!(t.selected(), Some(root().join("a").as_path()));
+}
+
+#[test]
+fn files_exclude_hides_and_gitignore_dims() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path().to_path_buf();
+    std::fs::write(r.join(".gitignore"), "target/\n").unwrap();
+    let mut t = FileTree::new(
+        &r,
+        ExcludeSet::new(&Settings::default().files.exclude),
+        GitIgnore::new(&r, false),
+        false,
+    );
+    t.set_children(
+        &r,
+        entries(&[".git/", "target/", "src/", ".gitignore", ".DS_Store"]),
+    );
+    assert_eq!(listing(&t), ["▸ src", "▸ target", "  .gitignore"]);
+    let rows = t.rows();
+    assert!(rows.iter().find(|r| r.name == "target").unwrap().ignored);
+    assert!(!rows.iter().find(|r| r.name == "src").unwrap().ignored);
+    // `explorer.excludeGitIgnore`: ignored entries disappear; excludes can change live.
+    t.set_filter(ExcludeSet::default(), GitIgnore::new(&r, false), true);
+    assert_eq!(
+        listing(&t),
+        ["▸ .git", "▸ src", "  .DS_Store", "  .gitignore"]
+    );
+}
+
+#[test]
+fn watcher_batches_reload_loaded_parents_and_keep_expansion() {
+    let mut t = tree();
+    t.set_children(&root(), entries(&["src/", "old.txt"]));
+    let src = root().join("src");
+    t.expand(&src);
+    t.set_children(&src, entries(&["deep/", "a.rs"]));
+    let deep = src.join("deep");
+    t.expand(&deep);
+    t.set_children(&deep, entries(&["x.rs"]));
+    let unloaded = root().join("never/opened/file");
+    let reload = t.dirs_to_reload(
+        &[
+            src.join("b.rs"),
+            src.join("a.rs"),
+            root().join("new.txt"),
+            unloaded,
+        ],
+        false,
+    );
+    assert_eq!(reload, [src.clone(), root()]);
+    // The reload drops old.txt and adds new.txt; src stays expanded with its children.
+    t.set_children(&root(), entries(&["src/", "new.txt"]));
+    t.set_children(&src, entries(&["deep/", "a.rs", "b.rs"]));
+    assert_eq!(
+        listing(&t),
+        [
+            "▾ src",
+            "  ▾ deep",
+            "      x.rs",
+            "    a.rs",
+            "    b.rs",
+            "  new.txt"
+        ]
+    );
+    // A rescan reloads every loaded folder.
+    assert_eq!(
+        t.dirs_to_reload(&[], true),
+        [root(), src.clone(), deep.clone()]
+    );
+}
+
+#[test]
+fn a_deleted_selected_file_moves_the_selection_to_its_parent() {
+    let mut t = tree();
+    t.set_children(&root(), entries(&["src/"]));
+    let src = root().join("src");
+    t.expand(&src);
+    t.set_children(&src, entries(&["a.rs"]));
+    t.select(&src.join("a.rs"));
+    t.set_children(&src, entries(&[]));
+    assert_eq!(t.selected(), Some(src.as_path()));
+}
+
+#[test]
+fn reveal_expands_ancestors_and_selects() {
+    let mut t = tree();
+    t.set_children(&root(), entries(&["src/"]));
+    let file = root().join("src/deep/x.rs");
+    // Unloaded ancestors are reported, outermost first.
+    assert_eq!(t.reveal(&file), vec![root().join("src")]);
+    t.set_children(&root().join("src"), entries(&["deep/"]));
+    assert_eq!(t.reveal(&file), vec![root().join("src/deep")]);
+    t.set_children(&root().join("src/deep"), entries(&["x.rs"]));
+    assert!(t.reveal(&file).is_empty());
+    assert_eq!(t.selected(), Some(file.as_path()));
+    assert_eq!(listing(&t), ["▾ src", "  ▾ deep", "      x.rs"]);
+    // Outside the root: nothing to do.
+    assert!(t.reveal(Path::new("/elsewhere/a")).is_empty());
+    t.collapse_all();
+    assert_eq!(listing(&t), ["▸ src"]);
+}
+
+#[test]
+fn read_dir_entries_lists_a_real_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::write(dir.path().join("f.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(dir.path().join("sub"), dir.path().join("link")).unwrap();
+    let mut got = read_dir_entries(dir.path()).unwrap();
+    got.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(
+        got,
+        [
+            DirEntryInfo {
+                name: "f.txt".into(),
+                is_dir: false,
+                is_symlink: false
+            },
+            DirEntryInfo {
+                name: "link".into(),
+                is_dir: true,
+                is_symlink: true
+            },
+            DirEntryInfo {
+                name: "sub".into(),
+                is_dir: true,
+                is_symlink: false
+            },
+        ]
+    );
+    assert!(read_dir_entries(&dir.path().join("missing")).is_err());
+}
