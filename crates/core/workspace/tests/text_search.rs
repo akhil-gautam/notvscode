@@ -360,3 +360,33 @@ fn many_matches_on_a_long_line_are_linear() {
         t.elapsed()
     );
 }
+
+/// Files are sniffed for binary content from their first 8 KiB before the rest is read,
+/// and files over the size limit are skipped instead of read whole by every worker.
+#[test]
+fn files_are_sniffed_first_and_huge_files_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    let mut long = "x".repeat(20_000);
+    long.push_str("\nneedle\n");
+    write(r, "long.txt", &long);
+    let mut big = "y".repeat(5_000);
+    big.push_str(" needle");
+    write(r, "big.txt", &big);
+    let mut bin = b"needle".to_vec();
+    bin.extend([0u8; 16]);
+    std::fs::write(r.join("bin.dat"), bin).unwrap();
+    let opts = SearchOptions {
+        max_file_size: 4_096,
+        ..defaults()
+    };
+    let (files, _) = run(r, &q("needle"), &opts);
+    assert_eq!(rels(r, &files), Vec::<String>::new());
+    let opts = SearchOptions {
+        max_file_size: 1 << 20,
+        ..defaults()
+    };
+    let (files, _) = run(r, &q("needle"), &opts);
+    assert_eq!(rels(r, &files), ["big.txt", "long.txt"]);
+    assert_eq!(files[1].matches[0].line, 1);
+}

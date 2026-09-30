@@ -19,6 +19,9 @@ use std::{
 pub const MAX_RESULTS: usize = 20_000;
 /// Longest preview line kept (the rest of a minified line is cut).
 pub const MAX_PREVIEW_BYTES: usize = 10_000;
+/// Files larger than this are not searched: every walker thread would otherwise read a
+/// multi-GB log into memory before looking at it.
+pub const MAX_SEARCH_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// ripgrep's binary detection window: a NUL byte here means "binary, skip".
 const BINARY_SNIFF: usize = 8 * 1024;
 
@@ -120,6 +123,8 @@ pub struct SearchOptions {
     /// `search.useIgnoreFiles`.
     pub use_ignore_files: bool,
     pub max_results: usize,
+    /// Larger files are skipped ([`MAX_SEARCH_FILE_BYTES`]).
+    pub max_file_size: u64,
 }
 
 impl SearchOptions {
@@ -139,6 +144,7 @@ impl SearchOptions {
                 .collect(),
             use_ignore_files,
             max_results: MAX_RESULTS,
+            max_file_size: MAX_SEARCH_FILE_BYTES,
         }
     }
 }
@@ -276,15 +282,33 @@ fn globset(patterns: &[String]) -> GlobSet {
     b.build().unwrap_or_else(|_| GlobSet::empty())
 }
 
-fn read_text(path: &Path) -> Option<String> {
+/// The file's text, or `None` for a binary file (a NUL in the first 8 KiB, read before the
+/// rest), one over `max_size`, or one that cannot be read.
+fn read_text(path: &Path, max_size: u64) -> Option<String> {
     let mut f = std::fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    f.read_to_end(&mut bytes).ok()?;
-    if bytes[..bytes.len().min(BINARY_SNIFF)].contains(&0) {
+    let size = f.metadata().ok()?.len();
+    if size > max_size {
         return None;
     }
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-    Some(String::from_utf8_lossy(bytes).into_owned())
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0).saturating_add(1));
+    (&mut f)
+        .take(BINARY_SNIFF as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    // The file may have grown since `metadata`: read no more than the limit.
+    f.take(max_size.saturating_sub(bytes.len() as u64))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.starts_with(b"\xEF\xBB\xBF") {
+        bytes.drain(..3);
+    }
+    Some(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    })
 }
 
 /// Search every file under `root`, calling `on_file` (from worker threads) for each file
@@ -364,7 +388,7 @@ pub fn search(
             if has_includes && !includes.is_match(&r) {
                 return WalkState::Continue;
             }
-            let Some(text) = read_text(path) else {
+            let Some(text) = read_text(path, options.max_file_size) else {
                 return WalkState::Continue;
             };
             let left = options
