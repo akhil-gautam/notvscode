@@ -9,6 +9,7 @@ publish.workspace = true
 nv_review.workspace = true
 nv_threads.workspace = true
 pulldown-cmark.workspace = true
+unicode-segmentation.workspace = true
 
 [lints]
 workspace = true

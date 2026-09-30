@@ -3677,6 +3677,7 @@ dependencies = [
  "nv_review",
  "nv_threads",
  "pulldown-cmark",
+ "unicode-segmentation",
 ]
 
 [[package]]
