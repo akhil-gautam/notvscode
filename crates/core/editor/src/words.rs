@@ -1,5 +1,6 @@
-//! VS Code word rules (`wordOperations.ts`): chars are whitespace, separators
-//! (`editor.wordSeparators`) or regular; a word is a maximal run of one non-whitespace class.
+//! VS Code word rules (`wordOperations.ts`): chars are whitespace (space and tab only, as in
+//! `WordCharacterClassifier`), separators (`editor.wordSeparators`) or regular; a word is a
+//! maximal run of one non-whitespace class.
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,8 +10,12 @@ pub enum CharClass {
     Regular,
 }
 
+fn is_space(c: char) -> bool {
+    c == ' ' || c == '\t'
+}
+
 pub fn classify(c: char, separators: &str) -> CharClass {
-    if c.is_whitespace() {
+    if is_space(c) {
         CharClass::Whitespace
     } else if separators.contains(c) {
         CharClass::Separator
@@ -58,20 +63,34 @@ fn class_at(line: &str, col: usize, separators: &str) -> Option<CharClass> {
         .map(|c| classify(c, separators))
 }
 
-/// A one-char separator followed by a regular char (`.` in `a.b`) is skipped by word moves.
-fn is_skippable(line: &str, t: &Token, separators: &str) -> bool {
-    t.class == CharClass::Separator
-        && t.chars == 1
-        && class_at(line, t.end, separators) == Some(CharClass::Regular)
+fn class_before(line: &str, col: usize, separators: &str) -> Option<CharClass> {
+    line.get(..col)?
+        .chars()
+        .next_back()
+        .map(|c| classify(c, separators))
 }
 
-/// `cursorWordLeft` target within the line (0 when there is no word before `col`).
-pub fn word_start_left(line: &str, col: usize, separators: &str) -> usize {
+/// A one-char separator token whose neighbour in the direction of travel is a regular char
+/// (VS Code's `nextCharClass === Regular`): the char after it moving right, the char before
+/// it moving left. Word moves step over it (`.` in `a.b`).
+fn is_skippable(line: &str, t: &Token, separators: &str, left: bool) -> bool {
+    let next = if left {
+        class_before(line, t.start, separators)
+    } else {
+        class_at(line, t.end, separators)
+    };
+    t.class == CharClass::Separator && t.chars == 1 && next == Some(CharClass::Regular)
+}
+
+/// `cursorWordLeft` target within the line (0 when there is no word before `col`). VS Code's
+/// WordStartFast skips a one-char separator only with a single cursor (`!hasMulticursor`).
+pub fn word_start_left(line: &str, col: usize, separators: &str, multi_cursor: bool) -> usize {
     let toks = tokens(line, separators);
     let prev = |c: usize| toks.iter().rev().find(|t| t.start < c);
     let mut t = prev(col);
     if let Some(tok) = t
-        && is_skippable(line, tok, separators)
+        && !multi_cursor
+        && is_skippable(line, tok, separators, true)
     {
         t = prev(tok.start);
     }
@@ -84,7 +103,7 @@ pub fn word_end_right(line: &str, col: usize, separators: &str) -> usize {
     let next = |c: usize| toks.iter().find(|t| t.end > c);
     let mut t = next(col);
     if let Some(tok) = t
-        && is_skippable(line, tok, separators)
+        && is_skippable(line, tok, separators, false)
     {
         t = next(tok.end);
     }
@@ -95,7 +114,7 @@ fn whitespace_run_before(line: &str, col: usize) -> usize {
     line[..col]
         .chars()
         .rev()
-        .take_while(|c| c.is_whitespace())
+        .take_while(|&c| is_space(c))
         .map(char::len_utf8)
         .sum()
 }
@@ -103,7 +122,7 @@ fn whitespace_run_before(line: &str, col: usize) -> usize {
 fn whitespace_run_after(line: &str, col: usize) -> usize {
     line[col..]
         .chars()
-        .take_while(|c| c.is_whitespace())
+        .take_while(|&c| is_space(c))
         .map(char::len_utf8)
         .sum()
 }

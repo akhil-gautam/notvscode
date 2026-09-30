@@ -1,64 +1,106 @@
-//! Headless test DSL. `|` is a cursor; `«…»` is a selection whose head is the `|` inside it
-//! (`«abc|»` forward, `«|abc»` reversed; `«abc»` = forward). Rendering is canonical: selections
-//! always carry their `|`. The last range in text order is primary.
+//! Headless test DSL. `|` is a cursor; `«…»` is a selection whose head is the `|` right after
+//! `«` (reversed) or right before `»` (forward); `«abc»` without a `|` is forward. The last
+//! range in text order is primary unless one head is written `‖` instead of `|`. `\|`, `\‖`,
+//! `\«`, `\»` and `\\` are literal characters. Malformed markup panics. Rendering is
+//! canonical: selections always carry their head mark, and a primary that is not the last
+//! range is marked `‖`.
 use crate::{Editor, EditorOptions};
 use nv_command::Args;
 use nv_syntax::LanguageRegistry;
 use nv_text::{Buffer, SelRange, Selections};
 
+const MARKS: [char; 5] = ['|', '‖', '«', '»', '\\'];
+
 pub fn parse(marked: &str) -> (String, Selections) {
     let mut text = String::new();
     let mut ranges = Vec::new();
+    let mut primary: Option<usize> = None;
+    // (start, head mark position) of the open selection
     let mut open: Option<(usize, Option<usize>)> = None;
-    for c in marked.chars() {
+    let mut chars = marked.chars();
+    while let Some(c) = chars.next() {
         match c {
-            '«' => open = Some((text.len(), None)),
+            '\\' => match chars.next() {
+                Some(e) if MARKS.contains(&e) => text.push(e),
+                other => panic!("bad escape \\{other:?} in {marked:?}"),
+            },
+            '«' => {
+                assert!(open.is_none(), "nested « in {marked:?}");
+                open = Some((text.len(), None));
+            }
             '»' => {
-                let (start, head) = open.take().expect("» without «");
+                let (start, head) = open
+                    .take()
+                    .unwrap_or_else(|| panic!("» without « in {marked:?}"));
                 let end = text.len();
-                ranges.push(if head == Some(start) && start != end {
-                    SelRange::new(end, start)
-                } else {
-                    SelRange::new(start, end)
+                ranges.push(match head {
+                    Some(h) if h == start && start != end => SelRange::new(end, start),
+                    Some(h) if h != end => panic!("head inside a selection in {marked:?}"),
+                    _ => SelRange::new(start, end),
                 });
             }
-            '|' => match &mut open {
-                Some((_, head)) => *head = Some(text.len()),
-                None => ranges.push(SelRange::cursor(text.len())),
-            },
+            '|' | '‖' => {
+                if c == '‖' {
+                    assert!(primary.is_none(), "two primary marks in {marked:?}");
+                    primary = Some(ranges.len());
+                }
+                match &mut open {
+                    Some((_, Some(_))) => panic!("two heads in one selection in {marked:?}"),
+                    Some((_, head)) => *head = Some(text.len()),
+                    None => ranges.push(SelRange::cursor(text.len())),
+                }
+            }
             c => text.push(c),
         }
     }
     assert!(open.is_none(), "unclosed « in {marked:?}");
     assert!(!ranges.is_empty(), "no cursor in {marked:?}");
-    let primary = ranges.len() - 1;
+    let primary = primary.unwrap_or(ranges.len() - 1);
     (text, Selections::from_ranges(ranges, primary))
 }
 
 pub fn render(text: &str, selections: &Selections) -> String {
+    let last = selections.len() - 1;
     let mut marks: Vec<(usize, u8, &str)> = Vec::new();
-    for r in selections.ranges() {
+    for (i, r) in selections.ranges().iter().enumerate() {
+        let head = if i == selections.primary_index() && i != last {
+            "‖"
+        } else {
+            "|"
+        };
         if r.is_empty() {
-            marks.push((r.head, 1, "|"));
+            marks.push((r.head, 1, head));
         } else if r.is_reversed() {
-            marks.push((r.start(), 0, "«|"));
+            marks.push((r.start(), 0, "«"));
+            marks.push((r.start(), 0, head));
             marks.push((r.end(), 2, "»"));
         } else {
             marks.push((r.start(), 0, "«"));
-            marks.push((r.end(), 2, "|»"));
+            marks.push((r.end(), 2, head));
+            marks.push((r.end(), 2, "»"));
         }
     }
-    // At equal offsets a closing mark comes before an opening one.
+    // At equal offsets a closing mark comes before a cursor before an opening one; the sort is
+    // stable, so a selection's own marks keep their order.
     marks.sort_by_key(|(at, order, _)| (*at, 2 - *order));
     let mut out = String::new();
-    let mut last = 0;
+    let mut last_at = 0;
     for (at, _, mark) in marks {
-        out.push_str(&text[last..at]);
+        push_escaped(&mut out, &text[last_at..at]);
         out.push_str(mark);
-        last = at;
+        last_at = at;
     }
-    out.push_str(&text[last..]);
+    push_escaped(&mut out, &text[last_at..]);
     out
+}
+
+fn push_escaped(out: &mut String, text: &str) {
+    for c in text.chars() {
+        if MARKS.contains(&c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
 }
 
 /// A plain-text editor with default options.

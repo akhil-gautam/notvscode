@@ -38,32 +38,49 @@ impl Editor {
         }
     }
 
-    /// Press. Shift extends the primary selection; alt adds a cursor (or removes the one
-    /// already at `offset`).
+    /// Press. Shift extends the primary selection from the unit of the last plain click (VS
+    /// Code's `selectionStart`); alt adds a cursor, or with several cursors removes the one
+    /// whose selection contains the click (`createCursor`). The primary never changes on alt.
     pub fn mouse_down(&mut self, offset: usize, kind: ClickKind, shift: bool, alt: bool) {
         let offset = self.rope().clip(offset, Bias::Left);
         let unit = self.click_unit(offset, kind);
         if shift {
-            let anchor = self.selections.primary().anchor;
-            let head = if offset < anchor {
-                unit.start
-            } else {
-                unit.end
+            let origin = match &self.selection_start {
+                Some((origin, sel)) if *sel == self.selections => origin.clone(),
+                _ => {
+                    let anchor = self.selections.primary().anchor;
+                    anchor..anchor
+                }
             };
-            self.set_selections(Selections::single(SelRange::new(anchor, head)));
+            let range = if !origin.is_empty() && offset <= origin.start {
+                SelRange::new(origin.end, unit.start)
+            } else {
+                SelRange::new(
+                    origin.start,
+                    if offset < origin.start {
+                        unit.start
+                    } else {
+                        unit.end
+                    },
+                )
+            };
+            self.set_selections(Selections::single(range));
+            self.selection_start = Some((origin.clone(), self.selections.clone()));
             self.drag = Some(Drag {
                 kind,
-                origin: anchor..anchor,
+                origin,
+                dragged: range.range(),
             });
             return;
         }
         if alt {
-            let mut sel = self.selections.clone();
-            let existing = sel
+            let sel = &self.selections;
+            let hit = sel
                 .ranges()
                 .iter()
-                .position(|r| r.is_empty() && r.head == offset);
-            if let (Some(ix), true, ClickKind::Single) = (existing, sel.len() > 1, kind) {
+                .position(|r| r.start() <= offset && offset <= r.end());
+            if let (Some(ix), true, ClickKind::Single) = (hit, sel.len() > 1, kind) {
+                let primary = sel.primary_index();
                 let ranges: Vec<SelRange> = sel
                     .ranges()
                     .iter()
@@ -71,20 +88,35 @@ impl Editor {
                     .filter(|(i, _)| *i != ix)
                     .map(|(_, r)| *r)
                     .collect();
-                let last = ranges.len() - 1;
-                self.set_selections(Selections::from_ranges(ranges, last));
+                // Removing the primary itself promotes the next cursor in text order.
+                let primary = if ix < primary { primary - 1 } else { primary };
+                let primary = primary.min(ranges.len() - 1);
+                self.set_selections(Selections::from_ranges(ranges, primary));
                 self.drag = None;
                 return;
             }
-            sel.push(SelRange::new(unit.start, unit.end));
-            self.set_selections(sel);
-        } else {
-            self.set_selections(Selections::single(SelRange::new(unit.start, unit.end)));
+            let mut ranges = sel.ranges().to_vec();
+            let primary = sel.primary_index();
+            let added = SelRange::new(unit.start, unit.end);
+            ranges.push(added);
+            self.set_selections(Selections::from_ranges(ranges, primary));
+            self.drag = Some(Drag {
+                kind,
+                origin: unit.clone(),
+                dragged: unit,
+            });
+            return;
         }
-        self.drag = Some(Drag { kind, origin: unit });
+        self.set_selections(Selections::single(SelRange::new(unit.start, unit.end)));
+        self.selection_start = Some((unit.clone(), self.selections.clone()));
+        self.drag = Some(Drag {
+            kind,
+            origin: unit.clone(),
+            dragged: unit,
+        });
     }
 
-    /// Drag with the button held: the primary selection spans the pressed unit and the unit
+    /// Drag with the button held: the dragged selection spans the pressed unit and the unit
     /// under `offset`, pointing toward the mouse.
     pub fn mouse_drag(&mut self, offset: usize) {
         let Some(drag) = self.drag.clone() else {
@@ -99,8 +131,24 @@ impl Editor {
         };
         let mut ranges: Vec<SelRange> = self.selections.ranges().to_vec();
         let primary = self.selections.primary_index();
-        ranges[primary] = range;
+        let ix = ranges
+            .iter()
+            .position(|r| r.range() == drag.dragged)
+            .unwrap_or(primary);
+        ranges[ix] = range;
         self.selections = Selections::from_ranges(ranges, primary);
+        let dragged = self
+            .selections
+            .ranges()
+            .iter()
+            .find(|r| r.start() <= range.start() && range.end() <= r.end())
+            .map_or(range.range(), SelRange::range);
+        if let Some(d) = &mut self.drag {
+            d.dragged = dragged;
+        }
+        if let Some((_, sel)) = &mut self.selection_start {
+            *sel = self.selections.clone();
+        }
     }
 
     pub fn mouse_up(&mut self) {

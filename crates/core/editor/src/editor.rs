@@ -66,7 +66,17 @@ pub(crate) struct FindSession {
 #[derive(Clone, Debug)]
 pub(crate) struct Drag {
     pub kind: crate::ClickKind,
+    /// The unit the selection grows from (VS Code's `selectionStart`).
     pub origin: Range<usize>,
+    /// The selection being dragged: the primary, or the cursor an alt-click added.
+    pub dragged: Range<usize>,
+}
+
+/// What `cursorUndo` / `cursorRedo` restore (VS Code keeps the scroll position too).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CursorState {
+    pub selections: Selections,
+    pub scroll_row: f32,
 }
 
 pub struct Editor {
@@ -78,11 +88,15 @@ pub struct Editor {
     language: LanguageInfo,
     scroll_row: f32,
     viewport_rows: u32,
-    pub(crate) cursor_history: Vec<Selections>,
+    pub(crate) cursor_history: Vec<CursorState>,
+    pub(crate) cursor_redo: Vec<CursorState>,
     /// Offsets of closing chars the editor auto-inserted (for overtype and pair delete).
     pub(crate) autoclosed: Vec<usize>,
     pub(crate) find_session: Option<FindSession>,
     pub(crate) drag: Option<Drag>,
+    /// The unit of the last plain click and the selections it (and its drag) produced; a
+    /// shift-click extends from that unit while the selections are unchanged.
+    pub(crate) selection_start: Option<(Range<usize>, Selections)>,
 }
 
 impl Editor {
@@ -106,9 +120,11 @@ impl Editor {
             scroll_row: 0.0,
             viewport_rows: 40,
             cursor_history: Vec::new(),
+            cursor_redo: Vec::new(),
             autoclosed: Vec::new(),
             find_session: None,
             drag: None,
+            selection_start: None,
         }
     }
 
@@ -161,11 +177,19 @@ impl Editor {
     }
 
     pub(crate) fn push_cursor_history(&mut self) {
-        if self.cursor_history.last() != Some(&self.selections) {
-            self.cursor_history.push(self.selections.clone());
+        if self.cursor_history.last().map(|s| &s.selections) != Some(&self.selections) {
+            self.cursor_history.push(self.cursor_state());
+            self.cursor_redo.clear();
             if self.cursor_history.len() > CURSOR_HISTORY_LIMIT {
                 self.cursor_history.remove(0);
             }
+        }
+    }
+
+    pub(crate) fn cursor_state(&self) -> CursorState {
+        CursorState {
+            selections: self.selections.clone(),
+            scroll_row: self.scroll_row,
         }
     }
 
@@ -314,6 +338,7 @@ impl Editor {
     pub(crate) fn sync_changes(&mut self) {
         for change in self.buffer.take_changes() {
             self.cursor_history.clear();
+            self.cursor_redo.clear();
             if let Some(s) = &mut self.syntax {
                 s.edit(&change.changes, &change.text_after);
             }
@@ -340,14 +365,15 @@ impl Editor {
             return Ok(false);
         };
         let before = self.selections.clone();
-        if cmd.kind == CommandKind::Movement {
+        let moves = matches!(cmd.kind, CommandKind::Movement | CommandKind::FindMatch);
+        if moves || cmd.kind == CommandKind::CursorHistory {
             self.buffer.break_undo_group();
         }
         (cmd.run)(self, args)?;
-        if cmd.meta.id.0 != "editor.action.addSelectionToNextFindMatch" {
+        if cmd.kind != CommandKind::FindMatch {
             self.find_session = None;
         }
-        if cmd.kind == CommandKind::Movement && self.selections != before {
+        if moves && self.selections != before {
             let now = std::mem::replace(&mut self.selections, before);
             self.push_cursor_history();
             self.selections = now;
@@ -355,7 +381,10 @@ impl Editor {
         }
         // Backstop: no command may leave an offset outside the text or inside a char.
         self.selections = clip_selections(self.rope(), &self.selections);
-        self.reveal_primary();
+        // cursorUndo / cursorRedo restore their own scroll position.
+        if cmd.kind != CommandKind::CursorHistory {
+            self.reveal_primary();
+        }
         Ok(true)
     }
 }

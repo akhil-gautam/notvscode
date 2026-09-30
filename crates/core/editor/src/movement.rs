@@ -80,8 +80,9 @@ fn horizontal(ed: &mut Editor, select: bool, left: bool) -> R {
 
 /// Moves `delta` display rows keeping the goal column (v1 stores a visual column in
 /// `goal_x`; there is no pixel x headlessly). Plain moves start from the selection edge in the
-/// direction of travel. Past the first row → document start; past the last → document end.
-fn vertical(ed: &mut Editor, select: bool, delta: i64) -> R {
+/// direction of travel. Past the first row → document start; past the last → document end,
+/// keeping the goal unless the move started at that document edge (VS Code `vertical`).
+pub(crate) fn vertical(ed: &mut Editor, select: bool, delta: i64) -> R {
     let last_row = ed.display_map.row_count(ed.rope()).saturating_sub(1) as i64;
     let len = ed.rope().len_bytes();
     move_each(ed, select, |ed, r| {
@@ -94,18 +95,32 @@ fn vertical(ed: &mut Editor, select: bool, delta: i64) -> R {
         let goal = r.goal_x.unwrap_or(p.column as f32);
         let row = p.row as i64 + delta;
         if row < 0 {
-            return (0, None);
+            return (0, (from != 0).then_some(goal));
         }
         if row > last_row {
-            return (len, None);
+            return (len, (from != len).then_some(goal));
         }
-        let target = DisplayPoint::new(row as u32, goal.round() as u32);
-        (ed.offset_at(target, Bias::Left), Some(goal))
+        (nearest_offset(ed, row as u32, goal), Some(goal))
     });
     Ok(())
 }
 
+/// The boundary on display `row` nearest to visual column `goal`, ties to the left (VS Code
+/// `columnFromVisibleColumn`).
+pub(crate) fn nearest_offset(ed: &Editor, row: u32, goal: f32) -> usize {
+    let target = DisplayPoint::new(row, goal.round() as u32);
+    let left = ed.offset_at(target, Bias::Left);
+    let right = ed.offset_at(target, Bias::Right);
+    let column = |o: usize| ed.display_point(o).column as f32;
+    if right != left && column(right) - goal < goal - column(left) {
+        right
+    } else {
+        left
+    }
+}
+
 fn word(ed: &mut Editor, select: bool, left: bool) -> R {
+    let multi_cursor = ed.selections.len() > 1;
     move_each(ed, select, |ed, r| {
         let seps = ed.options.word_separators.as_str();
         let mut row = ed.row_of(r.head);
@@ -120,7 +135,7 @@ fn word(ed: &mut Editor, select: bool, left: bool) -> R {
         }
         let line = ed.line_text(row);
         let target = if left {
-            words::word_start_left(&line, col, seps)
+            words::word_start_left(&line, col, seps, multi_cursor)
         } else {
             words::word_end_right(&line, col, seps)
         };
@@ -156,13 +171,11 @@ fn doc_edge(ed: &mut Editor, select: bool, top: bool) -> R {
     Ok(())
 }
 
-/// Moves a page (visible rows − 1, at least 1) and scrolls the viewport by the same amount.
+/// Moves VS Code's `pageSize` rows: `max(1, visible rows - 2)`. The viewport does not page;
+/// `Editor::run` reveals the cursor with a minimal scroll, as VS Code's `revealAllCursors`.
 fn page(ed: &mut Editor, select: bool, down: bool) -> R {
-    let rows = ed.viewport_rows().saturating_sub(1).max(1) as i64;
-    vertical(ed, select, if down { rows } else { -rows })?;
-    let scroll = ed.scroll_row() + if down { rows as f32 } else { -(rows as f32) };
-    ed.set_scroll_row(scroll);
-    Ok(())
+    let rows = ed.viewport_rows().saturating_sub(2).max(1) as i64;
+    vertical(ed, select, if down { rows } else { -rows })
 }
 
 pub fn cursor_left(ed: &mut Editor, _: &Args) -> R {

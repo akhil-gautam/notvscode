@@ -109,7 +109,7 @@ fn line_keys() {
 fn selection_and_history_keys() {
     check("a|b", "cmd+a", "«ab|»");
     check("x| x", "cmd+d cmd+d y", "y| y|");
-    check("a|\nb", "alt+cmd+down", "a|\nb|");
+    check("a|\nb", "alt+cmd+down", "a‖\nb|");
     check("«a|»b", "escape", "a|b");
     check("a|b|", "escape", "ab|");
     check("|ab", "right right cmd+u", "a|b");

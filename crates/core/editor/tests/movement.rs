@@ -103,17 +103,25 @@ fn top_and_bottom_cover_the_document() {
 }
 
 #[test]
-fn page_moves_by_visible_rows_minus_one_and_scroll() {
+fn page_moves_by_visible_rows_minus_two_with_a_minimal_reveal() {
+    // VS Code: pageSize = max(1, floor(height / lineHeight) - 2); the cursor moves that many
+    // rows and the viewport only scrolls enough to reveal it.
     let text: String = (0..100).map(|i| format!("{i}\n")).collect();
     let mut ed = editor(&format!("|{text}"));
     ed.set_viewport_rows(10);
     ed.run("cursorPageDown", &nv_command::Args::none()).unwrap();
-    assert_eq!(ed.cursor_position(), (10, 1));
-    assert_eq!(ed.scroll_row(), 9.0);
+    assert_eq!(ed.cursor_position(), (9, 1));
+    assert_eq!(ed.scroll_row(), 0.0);
+    ed.run("cursorPageDown", &nv_command::Args::none()).unwrap();
+    assert_eq!(ed.cursor_position(), (17, 1));
+    assert_eq!(ed.scroll_row(), 7.0);
     ed.run("cursorPageUpSelect", &nv_command::Args::none())
         .unwrap();
-    assert_eq!(ed.cursor_position(), (1, 1));
-    assert_eq!(ed.scroll_row(), 0.0);
+    assert_eq!(ed.cursor_position(), (9, 1));
+    assert_eq!(ed.scroll_row(), 7.0);
+    ed.set_viewport_rows(2);
+    ed.run("cursorPageUp", &nv_command::Args::none()).unwrap();
+    assert_eq!(ed.cursor_position(), (8, 1), "a page is at least one row");
 }
 
 #[test]
@@ -130,4 +138,49 @@ fn movement_reveals_the_primary_cursor() {
     ed.set_viewport_rows(10);
     ed.run("cursorBottom", &nv_command::Args::none()).unwrap();
     assert_eq!(ed.scroll_row(), 91.0);
+}
+
+#[test]
+fn word_left_skips_a_one_char_separator_only_after_a_regular_char() {
+    // VS Code WordStartFast: the separator is skipped when the char *before* it is regular.
+    assert_eq!(run("foo(a, |b)", "cursorWordLeft"), "foo(|a, b)");
+    assert_eq!(run("    .|map", "cursorWordLeft"), "    |.map");
+    assert_eq!(run("x = -|1", "cursorWordLeft"), "x = |-1");
+    assert_eq!(run("a.|b", "cursorWordLeft"), "|a.b");
+}
+
+#[test]
+fn word_left_does_not_skip_separators_with_multiple_cursors() {
+    assert_eq!(run("a.|b a.|b", "cursorWordLeft"), "a|.b a|.b");
+}
+
+#[test]
+fn only_space_and_tab_are_word_whitespace() {
+    // NBSP and U+3000 are regular chars for VS Code's WordCharacterClassifier.
+    assert_eq!(run("a\u{a0}b|", "cursorWordLeft"), "|a\u{a0}b");
+    assert_eq!(run("|a\u{3000}b", "cursorWordEndRight"), "a\u{3000}b|");
+    assert_eq!(run("a\t|b", "cursorWordLeft"), "|a\tb");
+}
+
+#[test]
+fn vertical_moves_keep_the_goal_column_at_the_document_edges() {
+    let mut ed = editor("abc|\nxyz");
+    assert_eq!(exec(&mut ed, "cursorUp"), "|abc\nxyz");
+    assert_eq!(exec(&mut ed, "cursorDown"), "abc\nxyz|");
+    let mut ed = editor("abc\nx|yz");
+    assert_eq!(exec(&mut ed, "cursorDown"), "abc\nxyz|");
+    assert_eq!(exec(&mut ed, "cursorUp"), "a|bc\nxyz");
+    // Already at the edge: the goal column is dropped.
+    let mut ed = editor("ab|c\nxyz");
+    exec(&mut ed, "cursorUp");
+    exec(&mut ed, "cursorUp");
+    assert_eq!(exec(&mut ed, "cursorDown"), "abc\n|xyz");
+}
+
+#[test]
+fn vertical_moves_land_on_the_nearest_boundary_ties_left() {
+    // Goal column 3 inside a 4-wide tab: the boundary after the tab is nearer.
+    assert_eq!(run("abc|\n\tx", "cursorDown"), "abc\n\t|x");
+    assert_eq!(run("a|\n\tx", "cursorDown"), "a\n|\tx");
+    assert_eq!(run("ab|\n\tx", "cursorDown"), "ab\n|\tx");
 }

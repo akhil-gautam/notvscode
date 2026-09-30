@@ -1,8 +1,7 @@
 //! Select all, Cmd+D, add cursor above/below, Escape.
-use crate::{Editor, EditorError, editor::FindSession, words};
+use crate::{Editor, EditorError, editor::FindSession, movement, words};
 use nv_command::Args;
-use nv_display::DisplayPoint;
-use nv_text::{Bias, SelRange, Selections};
+use nv_text::{SelRange, Selections};
 
 type R = Result<(), EditorError>;
 
@@ -82,28 +81,25 @@ pub fn add_selection_to_next_find_match(ed: &mut Editor, _: &Args) -> R {
 }
 
 /// Alt+Cmd+Up/Down: a cursor on the adjacent row at each head's visual column (kept as the
-/// goal); the cursor added from the primary becomes primary.
+/// goal, nearest boundary). The primary stays put (VS Code `addCursorDown` emits every
+/// original state first); read-only editors ignore it, as VS Code does.
 fn insert_cursor(ed: &mut Editor, down: bool) -> R {
+    if ed.options.read_only {
+        return Ok(());
+    }
     let last_row = ed.display_map.row_count(ed.rope()).saturating_sub(1) as i64;
     let mut ranges: Vec<SelRange> = ed.selections.ranges().to_vec();
-    let mut primary = ed.selections.primary_index();
-    for (i, r) in ed.selections.ranges().iter().enumerate() {
+    for r in ed.selections.ranges() {
         let p = ed.display_point(r.head);
         let goal = r.goal_x.unwrap_or(p.column as f32);
         let row = p.row as i64 + if down { 1 } else { -1 };
         if !(0..=last_row).contains(&row) {
             continue;
         }
-        let at = ed.offset_at(
-            DisplayPoint::new(row as u32, goal.round() as u32),
-            Bias::Left,
-        );
+        let at = movement::nearest_offset(ed, row as u32, goal);
         ranges.push(SelRange::cursor(at).with_goal_x(Some(goal)));
-        if i == ed.selections.primary_index() {
-            primary = ranges.len() - 1;
-        }
     }
-    ed.selections = Selections::from_ranges(ranges, primary);
+    ed.selections = Selections::from_ranges(ranges, ed.selections.primary_index());
     Ok(())
 }
 

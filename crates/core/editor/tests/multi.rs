@@ -20,8 +20,8 @@ fn cmd_d_expands_to_the_word_then_adds_whole_word_case_sensitive_matches() {
 #[test]
 fn cmd_d_from_a_user_selection_is_case_insensitive_substring_and_wraps() {
     let mut ed = editor("Foo foobar «foo|»");
-    assert_eq!(exec(&mut ed, CMD_D), "«Foo|» foobar «foo|»");
-    assert_eq!(exec(&mut ed, CMD_D), "«Foo|» «foo|»bar «foo|»");
+    assert_eq!(exec(&mut ed, CMD_D), "«Foo‖» foobar «foo|»");
+    assert_eq!(exec(&mut ed, CMD_D), "«Foo|» «foo‖»bar «foo|»");
 }
 
 #[test]
@@ -39,18 +39,20 @@ fn cmd_d_on_whitespace_does_nothing() {
 }
 
 #[test]
-fn insert_cursor_below_and_above_keep_the_column() {
+fn insert_cursor_below_and_above_keep_the_column_and_the_primary() {
+    // VS Code `addCursorDown` emits each original state first, so the primary stays put.
     assert_eq!(
         run("abc|\nx\nabcd", "editor.action.insertCursorBelow"),
-        "abc|\nx|\nabcd"
+        "abc‖\nx|\nabcd"
     );
     let mut ed = editor("abc|\nx\nabcd");
     exec(&mut ed, "editor.action.insertCursorBelow");
     assert_eq!(
         exec(&mut ed, "editor.action.insertCursorBelow"),
-        "abc|\nx|\nabc|d"
+        "abc‖\nx|\nabc|d"
     );
     assert_eq!(run("ab|", "editor.action.insertCursorAbove"), "ab|");
+    assert_eq!(run("x\nab|", "editor.action.insertCursorAbove"), "x|\nab|");
 }
 
 #[test]

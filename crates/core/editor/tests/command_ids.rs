@@ -53,6 +53,7 @@ const EXPECTED: &[&str] = &[
     "cancelSelection",
     "removeSecondaryCursors",
     "cursorUndo",
+    "cursorRedo",
     "undo",
     "redo",
 ];
@@ -65,7 +66,12 @@ fn command_ids_match_the_golden_list() {
 }
 
 /// Real VS Code commands with no default macOS binding (`type` comes from text input).
-const UNBOUND_ON_MACOS: &[&str] = &["type", "cursorWordRight", "cursorWordRightSelect"];
+const UNBOUND_ON_MACOS: &[&str] = &[
+    "type",
+    "cursorWordRight",
+    "cursorWordRightSelect",
+    "cursorRedo",
+];
 
 #[test]
 fn every_bound_command_id_appears_in_the_default_keymap() {

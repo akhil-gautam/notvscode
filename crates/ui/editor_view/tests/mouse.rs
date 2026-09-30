@@ -89,7 +89,8 @@ fn shift_and_alt_clicks(cx: &mut TestAppContext) {
     assert_eq!(text(&view, cx), "ab«cde|»f");
     click(cx, at(0, 0), 1, Modifiers::default());
     click(cx, at(0, 3), 1, Modifiers::alt());
-    assert_eq!(text(&view, cx), "|abc|def");
+    // Alt-click keeps the first cursor primary (VS Code `createCursor`).
+    assert_eq!(text(&view, cx), "‖abc|def");
 }
 
 #[gpui::test]

@@ -5,13 +5,18 @@ use nv_command::{Args, CommandId, CommandMeta, Registry};
 pub type CommandFn = fn(&mut Editor, &Args) -> Result<(), EditorError>;
 
 /// How `Editor::run` treats a command: movement commands end the undo group, are recorded
-/// for `cursorUndo`, and forget auto-closed pairs.
+/// for `cursorUndo`, forget auto-closed pairs and end a Cmd+D find session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandKind {
     Movement,
+    /// A movement that continues the Cmd+D find session (VS Code's multi-cursor session
+    /// ignores the selection changes it makes itself).
+    FindMatch,
     Edit,
-    /// Undo, redo and cursor undo manage history themselves.
+    /// Undo and redo manage history themselves.
     History,
+    /// `cursorUndo` / `cursorRedo`: end the undo group and restore their own scroll position.
+    CursorHistory,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -38,7 +43,7 @@ const fn cmd(
     }
 }
 
-use CommandKind::{Edit, History, Movement};
+use CommandKind::{CursorHistory, Edit, FindMatch, History, Movement};
 
 pub const COMMANDS: &[EditorCommand] = &[
     // movement
@@ -263,7 +268,7 @@ pub const COMMANDS: &[EditorCommand] = &[
     cmd(
         "editor.action.addSelectionToNextFindMatch",
         "Add Selection To Next Find Match",
-        Movement,
+        FindMatch,
         multi::add_selection_to_next_find_match,
     ),
     cmd(
@@ -291,7 +296,18 @@ pub const COMMANDS: &[EditorCommand] = &[
         multi::remove_secondary_cursors,
     ),
     // history
-    cmd("cursorUndo", "Cursor Undo", History, history::cursor_undo),
+    cmd(
+        "cursorUndo",
+        "Cursor Undo",
+        CursorHistory,
+        history::cursor_undo,
+    ),
+    cmd(
+        "cursorRedo",
+        "Cursor Redo",
+        CursorHistory,
+        history::cursor_redo,
+    ),
     cmd("undo", "Undo", History, history::undo),
     cmd("redo", "Redo", History, history::redo),
 ];
