@@ -436,6 +436,7 @@ impl EditorView {
     /// Run an editor command by VS Code id. False when `id` is not an editor command.
     pub fn run_command(&mut self, id: &str, args: &Args, cx: &mut Context<Self>) -> bool {
         self.marked = None;
+        self.flush_find_search(cx);
         self.update_editor(cx, |ed| match ed.run(id, args) {
             Ok(found) => found,
             Err(err) => {

@@ -261,3 +261,35 @@ fn the_inputs_follow_a_theme_switch(cx: &mut TestAppContext) {
         assert_eq!(input.placeholder, placeholder);
     }
 }
+
+/// A command right after typing a backtracking pattern, inside the pause before it is
+/// searched, acts on that pattern, not on the one before it: pasting `a(?=b)` over `a` and
+/// pressing Alt+Cmd+Enter replaces only the `a` before `b`.
+#[gpui::test]
+fn a_command_inside_the_typing_pause_uses_the_typed_pattern(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_text(&h, cx, "a ab a\n");
+    cx.simulate_keystrokes(h.any, "alt-cmd-f alt-cmd-r");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "a");
+    cx.run_until_parked();
+    assert_eq!(found(&h, cx).0, "1 of 3");
+    h.click(cx, "find-toggle-replace");
+    h.click(cx, "find-toggle-replace");
+    cx.simulate_input(h.any, "X");
+    h.click(cx, "find-input");
+    assert!(h.context_true(cx, "findInputFocussed"));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a(?=b)".into()));
+    cx.simulate_keystrokes(h.any, "cmd-a cmd-v");
+    // Within the pause: nothing searched it yet.
+    assert_eq!(find_input(&h, cx), "a");
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "a Xb a\n");
+    assert_eq!(find_input(&h, cx), "a(?=b)");
+    // Enter in the pause moves to the typed pattern's match.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a(?= )".into()));
+    cx.simulate_keystrokes(h.any, "cmd-a cmd-v enter");
+    cx.run_until_parked();
+    assert_eq!(found(&h, cx), ("1 of 1".to_string(), 0..1));
+}

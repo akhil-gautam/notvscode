@@ -73,6 +73,9 @@ pub(crate) struct FindWidget {
     pub replace_focused: bool,
     /// Bumped by each change of the find input; a delayed search runs only if unchanged.
     search_epoch: u64,
+    /// The find input's text waiting for typing to pause ([`FIND_ON_TYPE_DELAY`]) before it
+    /// is searched; a command searches it first.
+    pending_search: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -125,6 +128,7 @@ impl FindWidget {
             find_focused: false,
             replace_focused: false,
             search_epoch: 0,
+            pending_search: None,
             _subscriptions: subs,
         }
     }
@@ -209,22 +213,32 @@ impl EditorView {
     fn find_input_changed(&mut self, text: String, cx: &mut Context<Self>) {
         self.find_widget.search_epoch += 1;
         if !self.editor.find_uses_backtracking(&text) {
+            self.find_widget.pending_search = None;
             self.update_editor(cx, |e| e.set_find_search(&text));
             cx.notify();
             return;
         }
+        self.find_widget.pending_search = Some(text);
         let (epoch, window) = (self.find_widget.search_epoch, self.window);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FIND_ON_TYPE_DELAY).await;
             busy::update_when_free(window, &this, cx, |view, cx| {
                 if view.find_widget.search_epoch == epoch {
-                    view.update_editor(cx, |e| e.set_find_search(&text));
-                    cx.notify();
+                    view.flush_find_search(cx);
                 }
             })
             .await;
         })
         .detach();
+    }
+
+    /// Search the find input's text now if it is still waiting for typing to pause, so a
+    /// command (Enter, Replace All, …) never acts on the pattern before it.
+    pub(crate) fn flush_find_search(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.find_widget.pending_search.take() {
+            self.update_editor(cx, |e| e.set_find_search(&text));
+            cx.notify();
+        }
     }
 
     fn find_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
