@@ -2,12 +2,12 @@
 //! `createRegExp` and ripgrep arguments (`rg --hidden --no-require-git --crlf`, literal
 //! unless regex, case-insensitive unless "Match Case", whole word as `\b` around word
 //! characters); files are walked with ripgrep's walker; "files to include/exclude" expand
-//! like VS Code's query builder. Regexes use the `regex` crate: no look-around or
-//! backreferences (VS Code falls back to PCRE2 for those).
+//! like VS Code's query builder. Regexes use `regex`, falling back to `fancy-regex` for
+//! look-around and backreferences as VS Code falls back to PCRE2 (see `nv_regex`).
 use crate::ExcludeSet;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+pub use nv_regex::{Captures, SearchRegex};
 use nv_settings::ExcludeValue;
-use regex::{Captures, Regex, RegexBuilder};
 use std::{
     io::Read,
     ops::Range,
@@ -44,7 +44,7 @@ pub enum SearchError {
 }
 
 /// VS Code `strings.createRegExp` for the search view.
-pub fn compile(q: &TextQuery) -> Result<Regex, SearchError> {
+pub fn compile(q: &TextQuery) -> Result<SearchRegex, SearchError> {
     if q.pattern.is_empty() {
         return Err(SearchError::Empty);
     }
@@ -62,12 +62,7 @@ pub fn compile(q: &TextQuery) -> Result<Regex, SearchError> {
             source.push_str("\\b");
         }
     }
-    RegexBuilder::new(&source)
-        .case_insensitive(!q.match_case)
-        .multi_line(true)
-        .crlf(true)
-        .build()
-        .map_err(|e| SearchError::Regex(e.to_string()))
+    SearchRegex::new(&source, !q.match_case).map_err(SearchError::Regex)
 }
 
 /// Split a "files to include/exclude" box on commas outside braces and expand each glob
@@ -231,7 +226,7 @@ fn floor_char_boundary(s: &str, mut i: usize) -> usize {
 /// Matches of `re` in `text`, grouped by the line each match starts on (a match that spans
 /// lines is clipped to its first line), at most `limit` matches. Lines end at `\n` (a
 /// `\r` before it is not part of the line). One pass: each line's end is found once.
-pub fn search_text(text: &str, re: &Regex, limit: usize) -> Vec<LineMatch> {
+pub fn search_text(text: &str, re: &SearchRegex, limit: usize) -> Vec<LineMatch> {
     let bytes = text.as_bytes();
     let mut out: Vec<LineMatch> = Vec::new();
     let mut count = 0;
@@ -240,37 +235,37 @@ pub fn search_text(text: &str, re: &Regex, limit: usize) -> Vec<LineMatch> {
     let mut line_end: Option<usize> = None;
     let mut scanned = 0usize;
     for m in re.find_iter(text) {
-        if m.start() == m.end() {
+        if m.is_empty() {
             continue;
         }
         if count >= limit {
             break;
         }
         // Advance the line counter to the match start.
-        for (i, b) in bytes[scanned..m.start()].iter().enumerate() {
+        for (i, b) in bytes[scanned..m.start].iter().enumerate() {
             if *b == b'\n' {
                 line += 1;
                 line_start = scanned + i + 1;
                 line_end = None;
             }
         }
-        scanned = m.start();
+        scanned = m.start;
         let end = *line_end.get_or_insert_with(|| {
-            let lf = bytes[m.start()..]
+            let lf = bytes[m.start..]
                 .iter()
                 .position(|&b| b == b'\n')
-                .map_or(text.len(), |i| m.start() + i);
+                .map_or(text.len(), |i| m.start + i);
             if lf > line_start && bytes[lf - 1] == b'\r' {
                 lf - 1
             } else {
                 lf
             }
         });
-        let range = (m.start() - line_start)..(m.end().min(end).max(m.start()) - line_start);
+        let range = (m.start - line_start)..(m.end.min(end).max(m.start) - line_start);
         match out.last_mut() {
             Some(last) if last.line == line => last.ranges.push(range),
             _ => {
-                let line_text = &text[line_start..end.max(m.start())];
+                let line_text = &text[line_start..end.max(m.start)];
                 let preview_start = if line_text.len() > MAX_PREVIEW_BYTES {
                     floor_char_boundary(line_text, range.start.saturating_sub(PREVIEW_LEAD_BYTES))
                 } else {
@@ -500,7 +495,7 @@ pub fn expand_replacement(replacement: &str, caps: &Captures) -> String {
                 i += 2;
             }
             ('$', Some('&')) => {
-                out.push_str(caps.get(0).map_or("", |m| m.as_str()));
+                out.push_str(caps.get(0).unwrap_or(""));
                 i += 2;
             }
             ('$', Some(d)) if d.is_ascii_digit() => {
@@ -514,7 +509,7 @@ pub fn expand_replacement(replacement: &str, caps: &Captures) -> String {
                 };
                 let n: usize = num.parse().unwrap_or(usize::MAX);
                 match caps.get(n) {
-                    Some(m) => out.push_str(m.as_str()),
+                    Some(m) => out.push_str(m),
                     None if n < caps.len() => {}
                     None => out.extend(&b[i..i + used]),
                 }
@@ -561,7 +556,7 @@ pub fn lcut(text: &str, n: usize, prefix: &str) -> String {
 /// gets exactly the replacements the Search view previews.
 pub fn replace_in_text(
     text: &str,
-    re: &Regex,
+    re: &SearchRegex,
     replacement: &str,
     is_regex: bool,
 ) -> (String, usize) {
@@ -581,21 +576,19 @@ pub fn replace_in_text(
 /// buffer is edited instead of the disk).
 pub fn replacement_edits(
     text: &str,
-    re: &Regex,
+    re: &SearchRegex,
     replacement: &str,
     is_regex: bool,
 ) -> Vec<(Range<usize>, String)> {
     re.captures_iter(text)
-        .filter_map(|caps| {
-            let m = caps.get(0)?;
-            (!m.is_empty()).then(|| {
-                let with = if is_regex {
-                    expand_replacement(replacement, &caps)
-                } else {
-                    replacement.to_string()
-                };
-                (m.range(), with)
-            })
+        .filter(|caps| !caps.range().is_empty())
+        .map(|caps| {
+            let with = if is_regex {
+                expand_replacement(replacement, &caps)
+            } else {
+                replacement.to_string()
+            };
+            (caps.range(), with)
         })
         .collect()
 }
@@ -604,7 +597,7 @@ pub fn replacement_edits(
 /// endings. Returns the number of replacements (0 leaves the file untouched).
 pub fn replace_in_file(
     path: &Path,
-    re: &Regex,
+    re: &SearchRegex,
     replacement: &str,
     is_regex: bool,
 ) -> Result<usize, SearchError> {

@@ -433,3 +433,36 @@ fn an_exact_limit_is_not_reported_as_hit() {
     assert_eq!(files.len(), 3);
     assert!(!limit);
 }
+
+/// Look-around and backreferences work in the Search view too (VS Code falls back to
+/// PCRE2; here a backtracking engine takes over when `regex` rejects the pattern).
+#[test]
+fn lookaround_and_backreferences_search_and_replace() {
+    let re = |p: &str| {
+        compile(&TextQuery {
+            is_regex: true,
+            match_case: true,
+            ..q(p)
+        })
+        .unwrap()
+    };
+    let text = "let foo = 1;\nfoobar(foo);\n";
+    assert_eq!(
+        search_text(text, &re("foo(?!bar)"), 100)
+            .into_iter()
+            .map(|m| (m.line, m.ranges))
+            .collect::<Vec<_>>(),
+        [(0, vec![4..7]), (1, vec![7..10])]
+    );
+    assert_eq!(
+        replace_in_text("aa bb ab", &re("(\\w)\\1"), "<$1>", true),
+        ("<a> <b> ab".to_string(), 2)
+    );
+    assert!(
+        compile(&TextQuery {
+            is_regex: true,
+            ..q("(?<=a")
+        })
+        .is_err()
+    );
+}

@@ -32,6 +32,8 @@ libc = "0.2"
 trash = "5"
 unicode-segmentation = "1"
 regex = "1"
+# The fallback for look-around and backreferences (crates/core/regex).
+fancy-regex = "0.19"
 tempfile = "3"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
@@ -47,6 +49,7 @@ nv_display = { path = "crates/core/display" }
 nv_editor = { path = "crates/core/editor" }
 nv_fs = { path = "crates/core/fs" }
 nv_syntax = { path = "crates/core/syntax" }
+nv_regex = { path = "crates/core/regex" }
 nv_jsonc = { path = "crates/core/jsonc" }
 nv_icon_theme = { path = "crates/core/icon_theme" }
 nv_settings = { path = "crates/core/settings" }

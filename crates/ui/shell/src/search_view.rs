@@ -24,7 +24,6 @@ use nv_workspace::OpenMode;
 use nv_workspace::search::{
     self, FileResult, LineMatch, SearchOptions, SearchSummary, TextQuery, expand_glob_list,
 };
-use regex::Regex;
 use std::{
     collections::HashSet,
     ops::Range,
@@ -136,18 +135,14 @@ pub fn replace_messages(matches: usize, files: usize, with: &str) -> (String, St
 
 /// The text replacing one match: `$1` groups for a regex, the case of the match with
 /// Preserve Case.
-fn replacement_for(caps: &regex::Captures, with: &str, is_regex: bool, preserve: bool) -> String {
+fn replacement_for(caps: &search::Captures, with: &str, is_regex: bool, preserve: bool) -> String {
     let text = if is_regex {
         search::expand_replacement(with, caps)
     } else {
         with.to_string()
     };
     if preserve {
-        let groups: Vec<Option<String>> = caps
-            .iter()
-            .map(|m| m.map(|m| m.as_str().to_string()))
-            .collect();
-        nv_editor::find::case_preserved(&groups, &text)
+        nv_editor::find::case_preserved(&caps.strings(), &text)
     } else {
         text
     }
@@ -155,15 +150,18 @@ fn replacement_for(caps: &regex::Captures, with: &str, is_regex: bool, preserve:
 
 fn replacement_edits(
     text: &str,
-    re: &Regex,
+    re: &search::SearchRegex,
     with: &str,
     is_regex: bool,
     preserve: bool,
 ) -> Vec<(Range<usize>, String)> {
     re.captures_iter(text)
-        .filter_map(|caps| {
-            let m = caps.get(0)?;
-            (!m.is_empty()).then(|| (m.range(), replacement_for(&caps, with, is_regex, preserve)))
+        .filter(|caps| !caps.range().is_empty())
+        .map(|caps| {
+            (
+                caps.range(),
+                replacement_for(&caps, with, is_regex, preserve),
+            )
         })
         .collect()
 }

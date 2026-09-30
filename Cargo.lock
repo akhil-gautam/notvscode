@@ -1517,6 +1517,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d301f5bf187b3c295fce6468d3875037a0bccc5f6b151c63cac2f85babf21912"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3450,6 +3461,7 @@ dependencies = [
  "nv_command",
  "nv_display",
  "nv_keymap",
+ "nv_regex",
  "nv_syntax",
  "nv_text",
  "regex",
@@ -3544,6 +3556,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_regex"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex",
+ "regex",
+]
+
+[[package]]
 name = "nv_settings"
 version = "0.1.0"
 dependencies = [
@@ -3574,7 +3594,6 @@ dependencies = [
  "nv_theme",
  "nv_widgets",
  "nv_workspace",
- "regex",
  "serde_json",
  "tempfile",
  "tracing",
@@ -3636,6 +3655,7 @@ dependencies = [
  "ignore",
  "libc",
  "nv_fs",
+ "nv_regex",
  "nv_settings",
  "nv_text",
  "regex",

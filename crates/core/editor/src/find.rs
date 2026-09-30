@@ -1,14 +1,15 @@
 //! In-editor find and replace: VS Code's `FindReplaceState`, `FindModel` and
 //! `ReplacePattern` over the editor. The view renders the widget from [`FindState`] and
 //! [`MatchInfo`] and paints [`Editor::find_matches`]; every action is a registered command.
-//! Regexes use the `regex` crate (no look-around or backreferences, unlike JS).
+//! Regexes use `regex`, and `fancy-regex` for the look-around and backreferences JS has
+//! (see `nv_regex`).
 use crate::{
     Editor, EditorError,
     words::{self, CharClass},
 };
 use nv_command::Args;
+use nv_regex::SearchRegex;
 use nv_text::{Assoc, Bias, SelRange, Selections, UndoGroup};
-use regex::{Captures, Regex, RegexBuilder};
 use std::ops::Range;
 
 type R = Result<(), EditorError>;
@@ -135,7 +136,7 @@ pub fn escape_regexp_characters(s: &str) -> String {
 }
 
 /// VS Code `SearchParams.parseSearchRequest`: `None` for an empty search string.
-fn compile(state: &FindState) -> Result<Option<Regex>, String> {
+fn compile(state: &FindState) -> Result<Option<SearchRegex>, String> {
     if state.search.is_empty() {
         return Ok(None);
     }
@@ -144,13 +145,7 @@ fn compile(state: &FindState) -> Result<Option<Regex>, String> {
     } else {
         regex::escape(&state.search)
     };
-    RegexBuilder::new(&source)
-        .case_insensitive(!state.match_case)
-        .multi_line(true)
-        .crlf(true)
-        .build()
-        .map(Some)
-        .map_err(|e| e.to_string())
+    SearchRegex::new(&source, !state.match_case).map(Some)
 }
 
 /// VS Code `isValidMatch` for "Match Whole Word": each end touches the haystack edge, a
@@ -190,7 +185,7 @@ fn haystacks(text: &str, scope: Option<&[Range<usize>]>) -> Vec<Range<usize>> {
 }
 
 struct Query<'a> {
-    re: Regex,
+    re: SearchRegex,
     whole_word: bool,
     seps: &'a str,
     /// Search the text as a whole (with LF line breaks) instead of line by line.
@@ -314,12 +309,10 @@ fn search(
                 true
             };
             let more = if with_groups {
-                q.re.captures_iter(hay).all(|caps| match caps.get(0) {
-                    Some(m) => push(m.range(), groups(&caps)),
-                    None => true,
-                })
+                q.re.captures_iter(hay)
+                    .all(|caps| push(caps.range(), caps.strings()))
             } else {
-                q.re.find_iter(hay).all(|m| push(m.range(), Vec::new()))
+                q.re.find_iter(hay).all(|r| push(r, Vec::new()))
             };
             if !more {
                 return out;
@@ -348,12 +341,6 @@ fn find_all_captures(
     scope: Option<&[Range<usize>]>,
 ) -> Vec<(Range<usize>, Vec<Option<String>>)> {
     search(text, q, scope, usize::MAX, true)
-}
-
-fn groups(caps: &Captures) -> Vec<Option<String>> {
-    caps.iter()
-        .map(|g| g.map(|g| g.as_str().to_string()))
-        .collect()
 }
 
 /// First match starting at or after `pos`, wrapping to the first (`matchAfterPosition`).

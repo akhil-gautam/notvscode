@@ -378,3 +378,25 @@ fn multiline_searches_match_crlf_line_breaks() {
     exec(&mut ed, "editor.action.replaceAll");
     assert_eq!(ed.text(), "[b] [b]");
 }
+
+/// Look-around and backreferences, which JS regexes (and so VS Code) support, fall back to
+/// a backtracking engine instead of reporting an invalid regex.
+#[test]
+fn lookaround_and_backreferences_fall_back_to_a_backtracking_engine() {
+    let mut ed = editor("|ab cb abab foobar foobaz");
+    exec(&mut ed, "editor.action.startFindReplaceAction");
+    exec(&mut ed, "toggleFindRegex");
+    ed.set_find_search("(?<=a)b");
+    assert_eq!(ed.find_matches(), &[1..2, 7..8, 9..10]);
+    assert_eq!(ed.find_match_info().error, None);
+    ed.set_find_search("foo(?!bar)");
+    assert_eq!(ed.find_matches(), &[18..21]);
+    ed.set_find_search("(ab)\\1");
+    assert_eq!(ed.find_matches(), &[6..10]);
+    ed.set_find_replace("<$1>");
+    exec(&mut ed, "editor.action.replaceAll");
+    assert_eq!(ed.text(), "ab cb <ab> foobar foobaz");
+    // Still an error when neither engine accepts it.
+    ed.set_find_search("(?<=a");
+    assert!(ed.find_match_info().error.is_some());
+}

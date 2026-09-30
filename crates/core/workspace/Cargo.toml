@@ -10,6 +10,7 @@ globset.workspace = true
 ignore.workspace = true
 libc.workspace = true
 nv_fs.workspace = true
+nv_regex.workspace = true
 nv_settings.workspace = true
 nv_text.workspace = true
 regex.workspace = true
