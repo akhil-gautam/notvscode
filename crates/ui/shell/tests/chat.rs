@@ -242,6 +242,57 @@ fn enter_in_a_picker_opened_from_the_keyboard_picks_instead_of_sending(cx: &mut 
 }
 
 #[gpui::test]
+fn changing_the_folder_mid_request_asks_first(cx: &mut TestAppContext) {
+    let h = support::setup_chat(cx, |_| {
+        support::steps(json!([{"do": "text", "text": "Working"}, {"do": "sleep", "ms": 30000}]))
+    });
+    let panel = h.panel(cx);
+    let folder = h.dir.join("project");
+    fs::create_dir(&folder).unwrap();
+    send(&h, cx, "hello");
+    h.until(cx, "the agent is working", |p, _| {
+        p.is_busy() && said(p) == "Working"
+    });
+    let open = folder.clone();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_folder(open.clone(), window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        cx.has_pending_prompt(),
+        "a running request is not dropped unasked"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(panel.read_with(cx, |p, _| p.cwd().to_path_buf()), h.dir);
+    assert!(
+        panel.read_with(cx, |p, _| p.is_busy()),
+        "the request goes on"
+    );
+
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(open, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Yes");
+    cx.run_until_parked();
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.cwd(), folder);
+        assert!(!p.is_busy() && p.session().is_none());
+    });
+
+    // Idle, the folder changes without asking.
+    h.window
+        .update(cx, |wb, window, cx| wb.close_folder(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(panel.read_with(cx, |p, _| p.cwd().to_path_buf()), h.dir);
+}
+
+#[gpui::test]
 fn without_a_folder_agents_work_in_home(cx: &mut TestAppContext) {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let folder = std::path::PathBuf::from("/work/project");

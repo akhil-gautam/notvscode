@@ -248,6 +248,16 @@ impl Workbench {
             cx.notify();
             return;
         }
+        if self.folder.as_ref() == Some(&folder) {
+            // The chat keeps working in it.
+            return self.open_folder_now(folder, window, cx);
+        }
+        crate::chat::confirm_workspace_change(self, window, cx, move |wb, window, cx| {
+            wb.open_folder_now(folder, window, cx)
+        });
+    }
+
+    fn open_folder_now(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         update_storage(cx, |s| s.add_recent_folder(folder.clone()));
         self.folder = Some(folder.clone());
         self.context.set("workbenchState", "folder");
@@ -266,6 +276,15 @@ impl Workbench {
     /// back to an empty window. Cancel at the prompt keeps the folder open (VS Code's dirty
     /// confirmation vetoes the close).
     pub fn close_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.folder.is_none() {
+            return;
+        }
+        crate::chat::confirm_workspace_change(self, window, cx, |wb, window, cx| {
+            wb.close_folder_now(window, cx)
+        });
+    }
+
+    fn close_folder_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.folder.is_none() {
             return;
         }

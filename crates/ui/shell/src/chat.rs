@@ -2,13 +2,14 @@
 //! commands (`workbench.action.chat.*`, `chatEditing.*`) and the editors the panel reads and
 //! writes through ([`WorkbenchDocuments`]).
 use crate::{
+    documents::update_workbench,
     globals::{AppHandler, ThemeExt, ThemeGlobal},
     layout as l,
     workbench::Workbench,
 };
 use gpui::{
-    App, AppContext, Context, Div, Entity, Focusable, Global, Hsla, MouseButton, Stateful,
-    Subscription, WeakEntity, Window, div, prelude::*, px,
+    App, AppContext, Context, Div, Entity, Focusable, Global, Hsla, MouseButton, PromptLevel,
+    Stateful, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use nv_agent_host::{PermissionChoice, ReviewDecision};
 use nv_agent_panel::{
@@ -89,6 +90,33 @@ pub fn agent_cwd(folder: Option<&Path>, cx: &App) -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_default()
+}
+
+/// Opening or closing a folder stops a running chat request (the chat starts over there): ask
+/// first, as VS Code does before changing the workspace while a session is in progress.
+pub(crate) fn confirm_workspace_change(
+    wb: &mut Workbench,
+    window: &mut Window,
+    cx: &mut Context<Workbench>,
+    change: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+) {
+    if !wb.agent_panel.read(cx).is_busy() {
+        return change(wb, window, cx);
+    }
+    // VS Code's `confirm` for it: a question with its default Yes / Cancel.
+    let answer = window.prompt(
+        PromptLevel::Info,
+        "A session is in progress. Are you sure you want to change the workspace?",
+        Some("The session will stop if you change the workspace."),
+        &["Yes", "Cancel"],
+        cx,
+    );
+    cx.spawn_in(window, async move |this, cx| {
+        if answer.await == Ok(0) {
+            update_workbench(&this, cx, change).await;
+        }
+    })
+    .detach();
 }
 
 /// The window opened or closed a folder: the chat starts over there.
