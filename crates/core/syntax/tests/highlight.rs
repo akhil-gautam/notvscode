@@ -64,6 +64,91 @@ fn rust_storage_keywords_get_the_storage_captures() {
 }
 
 #[test]
+fn javascript_storage_keywords_get_the_storage_captures() {
+    // VS Code's JavaScript grammar: var/let/const, function, class, get/set and `=>` are
+    // storage.type; static, async and extends storage.modifier; export stays
+    // keyword.control.export.
+    let src = "export const a = 1;\nlet b; var c;\nfunction f() {}\n\
+               class K extends B { static s = 1; get g() {} set g(v) {} async m() {} }\n\
+               const h = () => 0;\n";
+    for lang in ["javascript", "typescript", "typescriptreact"] {
+        let spans = names(src, lang);
+        for kw in [
+            "const", "let", "var", "function", "class", "get", "set", "=>",
+        ] {
+            assert!(
+                has(&spans, kw, "keyword.storage.type"),
+                "{lang} {kw}: {spans:?}"
+            );
+        }
+        for kw in ["static", "async", "extends"] {
+            assert!(
+                has(&spans, kw, "keyword.storage.modifier"),
+                "{lang} {kw}: {spans:?}"
+            );
+        }
+        assert!(
+            has(&spans, "export", "keyword.control"),
+            "{lang}: {spans:?}"
+        );
+    }
+}
+
+#[test]
+fn typescript_storage_keywords_get_the_storage_captures() {
+    // VS Code's TypeScript grammar: interface, type (aliases), enum, namespace/module are
+    // storage.type; abstract/declare/override/public/protected/private/readonly and
+    // implements storage.modifier.
+    let src = "interface I {}\ntype T = number;\nenum E { A }\nnamespace N {}\n\
+               declare const d: number;\n\
+               abstract class C implements I { private readonly x = 1; public y = 2; \
+               protected z = 3; override w = 4; }\n";
+    for lang in ["typescript", "typescriptreact"] {
+        let spans = names(src, lang);
+        for kw in ["interface", "type", "enum", "namespace"] {
+            assert!(
+                has(&spans, kw, "keyword.storage.type"),
+                "{lang} {kw}: {spans:?}"
+            );
+        }
+        for kw in [
+            "abstract",
+            "declare",
+            "implements",
+            "private",
+            "readonly",
+            "public",
+            "protected",
+            "override",
+        ] {
+            assert!(
+                has(&spans, kw, "keyword.storage.modifier"),
+                "{lang} {kw}: {spans:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn python_storage_keywords_get_the_storage_captures() {
+    // MagicPython: `(async )def`, class and lambda are storage.type; global/nonlocal
+    // storage.modifier.declaration.
+    let spans = names(
+        "async def f():\n    global g\n    nonlocal n\n    return lambda: 0\nclass K: pass\n",
+        "python",
+    );
+    for kw in ["def", "async", "class", "lambda"] {
+        assert!(has(&spans, kw, "keyword.storage.type"), "{kw}: {spans:?}");
+    }
+    for kw in ["global", "nonlocal"] {
+        assert!(
+            has(&spans, kw, "keyword.storage.modifier"),
+            "{kw}: {spans:?}"
+        );
+    }
+}
+
+#[test]
 fn spans_are_sorted_disjoint_and_clamped_to_the_range() {
     let src = "let a = \"hello world\"; // c\n";
     let reg = LanguageRegistry::builtin();

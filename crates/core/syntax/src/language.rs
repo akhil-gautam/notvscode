@@ -140,9 +140,26 @@ const RUST_EXTRA: &str = r#"["if" "else" "match" "loop" "while" "for" "in" "retu
 (float_literal) @number
 (boolean_literal) @boolean
 "#;
-const JS_EXTRA: &str = r#"["if" "else" "switch" "case" "default" "for" "in" "of" "while" "do" "return" "break" "continue" "try" "catch" "finally" "throw" "await" "yield" "import" "export" "from"] @keyword.control
+/// VS Code's JavaScript/TypeScript grammars scope `var`/`let`/`const`, `function`, `class`,
+/// `get`/`set` and `=>` as `storage.type` and `static`/`async`/`extends` as
+/// `storage.modifier`; `export` is `keyword.control.export`.
+const JS_EXTRA: &str = r#"["var" "let" "const" "function" "class" "get" "set" "=>"] @keyword.storage.type
+["static" "async" "extends"] @keyword.storage.modifier
+["if" "else" "switch" "case" "default" "for" "in" "of" "while" "do" "return" "break" "continue" "try" "catch" "finally" "throw" "await" "yield" "import" "export" "from"] @keyword.control
 "#;
-const PY_EXTRA: &str = r#"["if" "elif" "else" "for" "in" "while" "return" "break" "continue" "try" "except" "finally" "raise" "with" "yield" "await" "import" "from" "pass"] @keyword.control
+/// TypeScript only: `interface`, type aliases' `type`, `enum`, `namespace`/`module` and
+/// `accessor` are `storage.type`; `abstract`/`declare`/`override`/`public`/`protected`/
+/// `private`/`readonly` and `implements` are `storage.modifier`.
+const TS_EXTRA: &str = r#"["interface" "enum" "namespace" "module" "accessor"] @keyword.storage.type
+(type_alias_declaration "type" @keyword.storage.type)
+["abstract" "declare" "override" "public" "protected" "private" "readonly" "implements"] @keyword.storage.modifier
+"#;
+/// MagicPython scopes `(async) def`, `class` and `lambda` as `storage.type` and
+/// `global`/`nonlocal` as `storage.modifier.declaration`.
+const PY_EXTRA: &str = r#"["def" "class" "lambda"] @keyword.storage.type
+(function_definition "async" @keyword.storage.type)
+["global" "nonlocal"] @keyword.storage.modifier
+["if" "elif" "else" "for" "in" "while" "return" "break" "continue" "try" "except" "finally" "raise" "with" "yield" "await" "import" "from" "pass"] @keyword.control
 "#;
 
 fn rust_highlights() -> String {
@@ -158,14 +175,14 @@ fn javascript_highlights() -> String {
 /// tree-sitter-typescript's query only adds TS-specific patterns on top of JavaScript's.
 fn typescript_highlights() -> String {
     format!(
-        "{JS_EXTRA}{}\n{}",
+        "{TS_EXTRA}{JS_EXTRA}{}\n{}",
         tree_sitter_javascript::HIGHLIGHT_QUERY,
         tree_sitter_typescript::HIGHLIGHTS_QUERY
     )
 }
 fn tsx_highlights() -> String {
     format!(
-        "{JS_EXTRA}{}\n{}\n{}",
+        "{TS_EXTRA}{JS_EXTRA}{}\n{}\n{}",
         tree_sitter_javascript::HIGHLIGHT_QUERY,
         tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
         tree_sitter_typescript::HIGHLIGHTS_QUERY
