@@ -10,7 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Changed paths (deduplicated, first-seen order) from one quiet period.
+/// Changed paths (deduplicated, first-seen order) from one quiet period, spelled under the
+/// directory the watch was asked for (FSEvents reports canonical paths, so a watch of
+/// `/tmp/x` or of a symlinked folder would otherwise report `/private/tmp/x/...`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WatchBatch {
     pub paths: Vec<PathBuf>,
@@ -63,12 +65,40 @@ impl Watcher {
             RecursiveMode::NonRecursive
         };
         inner.watch(dir, mode).map_err(err)?;
-        let root = dir.to_path_buf();
+        let root = Root {
+            given: dir.to_path_buf(),
+            canonical: dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()),
+            recursive,
+        };
         std::thread::Builder::new()
             .name("nv-fs-watch".into())
-            .spawn(move || debounce_loop(rx, &root, recursive, debounce, on_batch))
+            .spawn(move || debounce_loop(rx, &root, debounce, on_batch))
             .map_err(|e| err(notify::Error::io(e)))?;
         Ok(Self { _inner: inner })
+    }
+}
+
+/// The watched directory as the caller spelled it and as the OS reports it.
+struct Root {
+    given: PathBuf,
+    canonical: PathBuf,
+    recursive: bool,
+}
+
+impl Root {
+    /// `path` under [`Root::given`], or `None` when a non-recursive watch should drop it.
+    fn map(&self, path: PathBuf) -> Option<PathBuf> {
+        let rel = path
+            .strip_prefix(&self.canonical)
+            .or_else(|_| path.strip_prefix(&self.given));
+        let Ok(rel) = rel else {
+            return self.recursive.then_some(path);
+        };
+        // FSEvents streams are recursive; a non-recursive watch keeps direct children.
+        if !self.recursive && rel.components().count() > 1 {
+            return None;
+        }
+        Some(self.given.join(rel))
     }
 }
 
@@ -79,11 +109,11 @@ struct Pending {
 }
 
 impl Pending {
-    fn add(&mut self, ev: notify::Result<notify::Event>, root: &Path, recursive: bool) {
+    fn add(&mut self, ev: notify::Result<notify::Event>, root: &Root) {
         let ev = match ev {
             Ok(ev) => ev,
             Err(err) => {
-                tracing::warn!(%err, root = %root.display(), "watch error; rescanning");
+                tracing::warn!(%err, root = %root.given.display(), "watch error; rescanning");
                 self.batch.rescan = true;
                 return;
             }
@@ -94,11 +124,7 @@ impl Pending {
         if matches!(ev.kind, EventKind::Access(_)) {
             return;
         }
-        for path in ev.paths {
-            // FSEvents streams are recursive; a non-recursive watch keeps direct children.
-            if !recursive && path != root && path.parent() != Some(root) {
-                continue;
-            }
+        for path in ev.paths.into_iter().filter_map(|p| root.map(p)) {
             if self.seen.insert(path.clone()) {
                 self.batch.paths.push(path);
             }
@@ -114,8 +140,7 @@ impl Pending {
 
 fn debounce_loop(
     rx: mpsc::Receiver<notify::Result<notify::Event>>,
-    root: &Path,
-    recursive: bool,
+    root: &Root,
     debounce: Duration,
     on_batch: impl Fn(WatchBatch),
 ) {
@@ -123,12 +148,12 @@ fn debounce_loop(
     let max_latency = debounce * 10;
     // Ends when the watcher (and with it the event sender) is dropped.
     while let Ok(first) = rx.recv() {
-        pending.add(first, root, recursive);
+        pending.add(first, root);
         let started = Instant::now();
         let disconnected = loop {
             match rx.recv_timeout(debounce) {
                 Ok(ev) => {
-                    pending.add(ev, root, recursive);
+                    pending.add(ev, root);
                     if started.elapsed() >= max_latency {
                         break false;
                     }

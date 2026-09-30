@@ -98,6 +98,27 @@ fn non_recursive_watch_ignores_subdirectories() {
 }
 
 #[test]
+fn a_watch_through_a_symlink_reports_paths_under_the_given_folder() {
+    // FSEvents reports canonical paths; the watch is asked for through a symlink (like
+    // /tmp → /private/tmp or a symlinked project folder).
+    let (_d, dir) = tempdir();
+    std::fs::create_dir_all(dir.join("real/sub")).unwrap();
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(dir.join("real"), &link).unwrap();
+    for recursive in [false, true] {
+        let (_w, rx) = watch(&link, recursive);
+        let top = link.join(format!("top-{recursive}.txt"));
+        std::fs::write(&top, "x").unwrap();
+        wait_for(&rx, &top);
+        if recursive {
+            let nested = link.join("sub/inner.txt");
+            std::fs::write(&nested, "x").unwrap();
+            wait_for(&rx, &nested);
+        }
+    }
+}
+
+#[test]
 fn a_dropped_watcher_goes_quiet() {
     let (_d, dir) = tempdir();
     let (w, rx) = watch(&dir, true);
