@@ -1,4 +1,4 @@
-use nv_icon_theme::{IconTheme, SETI_FONT, languages};
+use nv_icon_theme::{IconTheme, NOTICE, SETI_FONT, languages};
 use nv_theme::Rgba;
 use std::path::Path;
 
@@ -250,4 +250,24 @@ fn the_bundled_font_maps_m_so_gpui_loads_it() {
             .iter()
             .all(|&g| g != m[0])
     );
+}
+
+#[test]
+fn the_notice_carries_seti_uis_mit_licence() {
+    // The users' notice (About) quotes the same permission notice as assets/fonts/NOTICE.md.
+    let file = include_str!("../../../../assets/fonts/NOTICE.md");
+    let seti = &file[file.find("## Seti").expect("a Seti section")..];
+    let paragraphs: Vec<&str> = seti
+        .split("\n\n")
+        .filter(|p| {
+            p.starts_with("Permission")
+                || p.starts_with("The above")
+                || p.starts_with("THE SOFTWARE")
+        })
+        .collect();
+    assert_eq!(paragraphs.len(), 3);
+    for p in paragraphs {
+        assert!(NOTICE.contains(p.trim()), "{p}");
+    }
+    assert!(NOTICE.contains("Copyright (c) 2014 Jesse Weed"));
 }

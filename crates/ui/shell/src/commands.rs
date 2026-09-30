@@ -198,7 +198,11 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
 /// the clipboard. Below them, the third-party notices the bundled assets' licences ask for.
 fn show_about(window: &mut gpui::Window, cx: &mut App) {
     let version = format!("Version: {}", env!("CARGO_PKG_VERSION"));
-    let detail = format!("{version}\n\nThird-party notices:\n{}", nv_icons::NOTICE);
+    let detail = format!(
+        "{version}\n\nThird-party notices:\n{}\n\n{}",
+        nv_icons::NOTICE,
+        nv_icon_theme::NOTICE
+    );
     let answer = window.prompt(
         gpui::PromptLevel::Info,
         "notvscode",

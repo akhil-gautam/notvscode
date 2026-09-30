@@ -15,6 +15,29 @@ pub const SETI_FONT_FAMILY: &str = "seti";
 pub const SETI_FONT: &[u8] = include_bytes!("../../../../assets/fonts/seti.ttf");
 const SETI_JSON: &str = include_str!("../../../../assets/icon-themes/vs-seti-icon-theme.json");
 
+/// The Seti font's and icon theme's attribution for users: MIT asks for the copyright and
+/// permission notice in every copy. `assets/fonts/NOTICE.md` has the full notice.
+pub const NOTICE: &str = "Seti file icons (font and icon theme) from Seti UI \
+(https://github.com/jesseweed/seti-ui), Copyright (c) 2014 Jesse Weed, as bundled in VS Code's \
+theme-seti extension, Copyright (c) Microsoft Corporation, both under the MIT License. This \
+copy of the font is modified: an empty \"m\" glyph is added.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software \
+and associated documentation files (the \"Software\"), to deal in the Software without \
+restriction, including without limitation the rights to use, copy, modify, merge, publish, \
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the \
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or \
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, \
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR \
+PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR \
+ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, \
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE \
+SOFTWARE.";
+
 /// VS Code's `workbench.iconTheme` default.
 pub const DEFAULT_ICON_THEME: &str = "vs-seti";
 

@@ -314,3 +314,28 @@ fn next_and_previous_editor_cycle_through_tabs(cx: &mut TestAppContext) {
     assert_eq!(active(cx), Some(1));
     assert_eq!(h.title(cx), "b.txt");
 }
+
+/// MIT asks for the copyright and permission notice in every copy: the bundled Seti font and
+/// icon theme are credited where users see it, next to Codicons.
+#[gpui::test]
+fn about_credits_the_seti_icons(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.update(|cx| cx.dispatch_action(&RunCommand("workbench.action.showAboutDialog")));
+    cx.run_until_parked();
+    let (_, detail) = cx.pending_prompt().expect("the About dialog");
+    for part in [
+        "Codicons",
+        "Seti UI",
+        "Copyright (c) 2014 Jesse Weed",
+        "Microsoft Corporation",
+        "MIT License",
+        "Permission is hereby granted, free of charge",
+        "WITHOUT WARRANTY OF ANY KIND",
+        "an empty \"m\" glyph is added",
+    ] {
+        assert!(detail.contains(part), "About lacks {part:?}: {detail}");
+    }
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    let _ = h;
+}
