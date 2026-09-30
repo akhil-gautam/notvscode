@@ -228,7 +228,8 @@ fn a_timeout_disables_syntax_until_the_next_edit() {
     assert_eq!(s.disabled(), Some(&DisabledReason::Timeout));
     assert!(s.tree().is_none());
     assert!(s.highlights(0..100).is_empty());
-    s.set_parse_timeout(PARSE_TIMEOUT);
+    // The legs that must succeed never race a wall clock.
+    s.set_parse_timeout(Duration::MAX);
     assert!(s.tree().is_none(), "no retry without an edit");
     edit(&mut b, 0..0, " ");
     for c in b.take_changes() {
@@ -252,13 +253,24 @@ fn repeated_timeouts_back_off_before_retrying() {
         s.tree().is_some()
     };
     assert!(!type_one(&mut b, &mut s), "first retry times out again");
-    s.set_parse_timeout(PARSE_TIMEOUT);
+    s.set_parse_timeout(Duration::MAX);
     assert!(
         !type_one(&mut b, &mut s),
         "after two timeouts, wait two edits"
     );
     assert!(type_one(&mut b, &mut s));
     assert_eq!(s.disabled(), None);
+}
+
+#[test]
+fn a_timeout_too_large_for_the_clock_means_no_deadline() {
+    let reg = LanguageRegistry::builtin();
+    let lang = reg.by_id("rust").unwrap();
+    let rope = Rope::from_str("fn main() {}\n");
+    let mut s = SyntaxState::with_parse_timeout(lang, &rope, Duration::MAX);
+    assert!(s.tree().is_some());
+    s.set_parse_timeout(PARSE_TIMEOUT);
+    assert!(s.tree().is_some());
 }
 
 #[test]

@@ -133,9 +133,10 @@ impl SyntaxState {
             return;
         }
         self.disabled = None;
-        let deadline = Instant::now() + self.parse_timeout;
+        // A timeout past the clock's range means no deadline.
+        let deadline = Instant::now().checked_add(self.parse_timeout);
         let mut on_progress = |_: &ParseState| {
-            if Instant::now() > deadline {
+            if deadline.is_some_and(|d| Instant::now() > d) {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())

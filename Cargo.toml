@@ -79,6 +79,15 @@ proc-macro2 = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
 serde_json = { opt-level = 3 }
+# tree-sitter and the grammars' C parsers: open-time parses run on the main thread.
+tree-sitter = { opt-level = 3 }
+tree-sitter-rust = { opt-level = 3 }
+tree-sitter-typescript = { opt-level = 3 }
+tree-sitter-javascript = { opt-level = 3 }
+tree-sitter-json = { opt-level = 3 }
+tree-sitter-md = { opt-level = 3 }
+tree-sitter-python = { opt-level = 3 }
+tree-sitter-toml-ng = { opt-level = 3 }
 
 [profile.release]
 debug = "limited"
