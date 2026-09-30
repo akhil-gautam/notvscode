@@ -1,6 +1,6 @@
 //! Editor group commands: split, focus a group by index or direction, move editors within
-//! and between groups, close groups and their editors, keep (pin) a preview editor, and
-//! open an editor by its tab index. VS Code ids and titles.
+//! and between groups, close groups and their editors (all, others, to the right), keep
+//! (pin) a preview editor, and open an editor by its tab index. VS Code ids and titles.
 use crate::{commands::meta, documents::DocId, globals::AppHandler, workbench::Workbench};
 use gpui::{Context, Window};
 use nv_command::Registry;
@@ -224,18 +224,38 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
             wb.close_docs(g, docs, w, cx)
         },
     );
+    // Both pin the editor they keep, as VS Code does.
     register(
         reg,
         "workbench.action.closeOtherEditors",
         "Close Other Editors in Group",
         |wb, w, cx| {
             let g = wb.groups.active_index();
-            let active = wb.groups.active_doc();
+            let Some(active) = wb.groups.active_doc() else {
+                return;
+            };
+            wb.groups.pin(active);
             let docs = wb
                 .group_docs(g)
                 .into_iter()
-                .filter(|d| Some(*d) != active)
+                .filter(|d| *d != active)
                 .collect();
+            wb.close_docs(g, docs, w, cx)
+        },
+    );
+    register(
+        reg,
+        "workbench.action.closeEditorsToTheRight",
+        "Close Editors to the Right in Group",
+        |wb, w, cx| {
+            let g = wb.groups.active_index();
+            let Some(at) = wb.groups.active_group().active_index() else {
+                return;
+            };
+            if let Some(active) = wb.groups.active_doc() {
+                wb.groups.pin(active);
+            }
+            let docs = wb.group_docs(g).split_off(at + 1);
             wb.close_docs(g, docs, w, cx)
         },
     );

@@ -224,3 +224,60 @@ fn groups_share_the_editor_card_and_the_sash_resizes_them(cx: &mut TestAppContex
         .unwrap();
     assert!((sizes[0] - 0.25).abs() < 0.02, "{sizes:?}");
 }
+
+fn palette_labels(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.quick
+                .as_ref()
+                .map(|q| {
+                    q.picker
+                        .read(cx)
+                        .items()
+                        .iter()
+                        .map(|i| i.label.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .unwrap()
+}
+
+/// `workbench.action.closeEditorsToTheRight` (palette only; VS Code binds no key): the
+/// tabs right of the active one close, dirty ones asking first, and the active editor is
+/// pinned. Close Other Editors pins the editor it keeps too.
+#[gpui::test]
+fn close_editors_to_the_right_and_close_others_pin_the_kept_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_with(&h, cx, "a.txt", OpenMode::Pinned);
+    open_with(&h, cx, "b.txt", OpenMode::Preview);
+    open_all(&h, cx, &["c.txt", "d.txt"]);
+    cx.simulate_input(h.any, "y");
+    keys(&h, cx, "ctrl-2");
+    assert_eq!(show(&h, cx), ">[a.txt *~b.txt c.txt d.txt]");
+    keys(&h, cx, "cmd-shift-p");
+    cx.simulate_input(h.any, "close editors to the right");
+    assert_eq!(
+        palette_labels(&h, cx),
+        ["View: Close Editors to the Right in Group"]
+    );
+    keys(&h, cx, "enter");
+    // c.txt was clean and is gone; d.txt asks first.
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert_eq!(show(&h, cx), ">[a.txt *b.txt]");
+    assert_eq!(h.tabs(cx), 2);
+    // Nothing to the right: nothing happens.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.closeEditorsToTheRight", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(show(&h, cx), ">[a.txt *b.txt]");
+    open_with(&h, cx, "e.txt", OpenMode::Preview);
+    assert_eq!(show(&h, cx), ">[a.txt b.txt *~e.txt]");
+    keys(&h, cx, "alt-cmd-t");
+    assert_eq!(show(&h, cx), ">[*e.txt]");
+}
