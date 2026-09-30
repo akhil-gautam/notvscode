@@ -71,6 +71,10 @@ pub enum OpError {
         source_path: PathBuf,
         target: PathBuf,
     },
+    /// The folder open in the explorer (or one that contains it) is never changed by an
+    /// explorer operation; VS Code disables these actions on a root.
+    #[error("The workspace folder '{}' cannot be deleted, moved or renamed.", .path.display())]
+    WorkspaceRoot { path: PathBuf },
     #[error("{}: {source}", .path.display())]
     Io {
         path: PathBuf,
@@ -168,6 +172,16 @@ fn is_equal_or_parent(path: &Path, ancestor: &Path) -> bool {
     path.starts_with(ancestor) || path.ancestors().any(|a| same_file(a, ancestor))
 }
 
+/// Refuse to change `path` when it is the workspace folder or one of its ancestors.
+fn guard_root(path: &Path, workspace: &Path) -> Result<(), OpError> {
+    if is_equal_or_parent(workspace, path) {
+        return Err(OpError::WorkspaceRoot {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
 /// VS Code `validateFileName` for a name typed in folder `parent`; `renaming` is the entry
 /// being renamed (its own name, in any case, is not a conflict). `None` = acceptable.
 pub fn validate_name(parent: &Path, name: &str, renaming: Option<&Path>) -> Option<NameProblem> {
@@ -224,8 +238,10 @@ pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, OpError> {
     Ok(path)
 }
 
-/// `renameFile`: a new name in the same folder (a case-only change is allowed).
-pub fn rename(from: &Path, new_name: &str) -> Result<PathBuf, OpError> {
+/// `renameFile`: a new name in the same folder (a case-only change is allowed). `workspace`
+/// is the folder open in the explorer, which is never renamed.
+pub fn rename(from: &Path, new_name: &str, workspace: &Path) -> Result<PathBuf, OpError> {
+    guard_root(from, workspace)?;
     let parent = from.parent().unwrap_or(Path::new("/"));
     std::fs::symlink_metadata(from).map_err(io_err(from))?;
     let to = check(parent, new_name, Some(from))?;
@@ -252,8 +268,14 @@ pub fn rename(from: &Path, new_name: &str) -> Result<PathBuf, OpError> {
 
 /// Drop `from` onto folder `target` (explorer drag and drop). An entry of the same name in
 /// `target` is a [`OpError::Conflict`] unless `overwrite`; a folder cannot move into
-/// itself. Moving into its current folder does nothing.
-pub fn move_into(from: &Path, target: &Path, overwrite: bool) -> Result<PathBuf, OpError> {
+/// itself, and the workspace folder never moves. Moving into its current folder does nothing.
+pub fn move_into(
+    from: &Path,
+    target: &Path,
+    overwrite: bool,
+    workspace: &Path,
+) -> Result<PathBuf, OpError> {
+    guard_root(from, workspace)?;
     let name = from
         .file_name()
         .ok_or_else(|| io_err(from)(io::Error::from(io::ErrorKind::InvalidInput)))?;
@@ -283,6 +305,7 @@ pub fn move_into(from: &Path, target: &Path, overwrite: bool) -> Result<PathBuf,
                 target: to,
             });
         }
+        guard_root(&to, workspace)?;
         // Set the replaced entry aside rather than deleting it, so a failed move loses nothing.
         aside = Some(set_aside(&to)?);
     }
@@ -298,15 +321,20 @@ pub fn move_into(from: &Path, target: &Path, overwrite: bool) -> Result<PathBuf,
         });
     }
     if let Some(aside) = aside
-        && let Err(err) = delete_permanently(&aside)
+        && let Err(err) = remove_entry(&aside)
     {
         tracing::warn!(aside = %aside.display(), %err, "moved, but the replaced entry was not deleted");
     }
     Ok(to)
 }
 
-/// `deleteFile`: remove a file or a folder with its contents.
-pub fn delete_permanently(path: &Path) -> Result<(), OpError> {
+/// `deleteFile`: remove a file or a folder with its contents (never the workspace folder).
+pub fn delete_permanently(path: &Path, workspace: &Path) -> Result<(), OpError> {
+    guard_root(path, workspace)?;
+    remove_entry(path)
+}
+
+fn remove_entry(path: &Path) -> Result<(), OpError> {
     let meta = std::fs::symlink_metadata(path).map_err(io_err(path))?;
     if meta.is_dir() {
         std::fs::remove_dir_all(path)
@@ -317,8 +345,9 @@ pub fn delete_permanently(path: &Path) -> Result<(), OpError> {
 }
 
 /// `moveFileToTrash`. On macOS through `NSFileManager.trashItemAtURL` (no Finder
-/// automation prompt, no sound).
-pub fn move_to_trash(path: &Path) -> Result<(), OpError> {
+/// automation prompt, no sound). Never the workspace folder.
+pub fn move_to_trash(path: &Path, workspace: &Path) -> Result<(), OpError> {
+    guard_root(path, workspace)?;
     #[allow(unused_mut)]
     let mut ctx = trash::TrashContext::default();
     #[cfg(target_os = "macos")]

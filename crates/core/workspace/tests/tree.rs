@@ -262,6 +262,24 @@ fn a_deleted_selected_file_moves_the_selection_to_its_parent() {
 }
 
 #[test]
+fn a_vanished_selection_never_falls_to_the_root() {
+    let mut t = tree();
+    t.set_children(&root(), entries(&["src/", "a.txt"]));
+    let src = root().join("src");
+    t.expand(&src);
+    t.set_children(&src, entries(&["x.rs"]));
+    t.select(&root().join("a.txt"));
+    t.set_children(&root(), entries(&["src/"]));
+    assert_eq!(t.selected(), None);
+    // A selection deep inside a folder that vanished from the root, too.
+    t.select(&src.join("x.rs"));
+    t.set_children(&root(), entries(&[]));
+    assert_eq!(t.selected(), None);
+    t.select(&root());
+    assert_eq!(t.selected(), None, "the root is never selectable");
+}
+
+#[test]
 fn reveal_expands_ancestors_and_selects() {
     let mut t = tree();
     t.set_children(&root(), entries(&["src/"]));

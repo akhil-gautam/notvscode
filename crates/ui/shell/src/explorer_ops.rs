@@ -209,7 +209,11 @@ impl Workbench {
 
     /// End the inline edit; `commit` creates or renames when the name is acceptable.
     fn finish_edit(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.explorer.as_mut().and_then(|e| e.edit.take()) else {
+        let Some(explorer) = self.explorer.as_mut() else {
+            return;
+        };
+        let workspace = explorer.tree.root().to_path_buf();
+        let Some(edit) = explorer.edit.take() else {
             return;
         };
         let name = edit.input.read(cx).text().to_string();
@@ -232,7 +236,7 @@ impl Workbench {
                 };
                 r.map(|p| (parent.clone(), None, p))
             }
-            EditKind::Rename { path } => nv_workspace::rename(path, &name).map(|p| {
+            EditKind::Rename { path } => nv_workspace::rename(path, &name, &workspace).map(|p| {
                 (
                     path.parent().unwrap_or(Path::new("/")).to_path_buf(),
                     Some(path.clone()),
@@ -337,10 +341,13 @@ impl Workbench {
                 return;
             }
             update_workbench(&this, cx, |wb, window, cx| {
+                let Some(workspace) = wb.explorer_root() else {
+                    return;
+                };
                 let result = if trash {
-                    nv_workspace::move_to_trash(&path)
+                    nv_workspace::move_to_trash(&path, &workspace)
                 } else {
-                    nv_workspace::delete_permanently(&path)
+                    nv_workspace::delete_permanently(&path, &workspace)
                 };
                 match result {
                     Ok(()) => {
@@ -385,7 +392,8 @@ impl Workbench {
                 return;
             }
             let conflict = update_workbench(&this, cx, |wb, window, cx| {
-                match nv_workspace::move_into(&from, &target, false) {
+                let workspace = wb.explorer_root()?;
+                match nv_workspace::move_into(&from, &target, false, &workspace) {
                     Ok(to) => {
                         wb.after_move(&from, &target, to, window, cx);
                         None
@@ -410,7 +418,10 @@ impl Workbench {
                 return;
             }
             update_workbench(&this, cx, |wb, window, cx| {
-                match nv_workspace::move_into(&from, &target, true) {
+                let Some(workspace) = wb.explorer_root() else {
+                    return;
+                };
+                match nv_workspace::move_into(&from, &target, true, &workspace) {
                     Ok(to) => wb.after_move(&from, &target, to, window, cx),
                     Err(err) => wb.show_op_error(err, window, cx),
                 }
@@ -418,6 +429,11 @@ impl Workbench {
             .await;
         })
         .detach();
+    }
+
+    /// The folder shown in the explorer, which file operations never change.
+    fn explorer_root(&self) -> Option<PathBuf> {
+        self.explorer.as_ref().map(|e| e.tree.root().to_path_buf())
     }
 
     fn after_move(

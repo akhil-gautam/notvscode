@@ -61,7 +61,7 @@ fn renaming_to_the_same_name_or_only_its_case_is_allowed() {
     assert_eq!(validate_name(&dir, "Main.rs", Some(&file)), None);
     // APFS is case-insensitive: "main.rs" finds the same file, which is not a conflict.
     assert_eq!(validate_name(&dir, "main.rs", Some(&file)), None);
-    let renamed = rename(&file, "main.rs").unwrap();
+    let renamed = rename(&file, "main.rs", &dir).unwrap();
     assert_eq!(renamed, dir.join("main.rs"));
     let names: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
@@ -96,13 +96,13 @@ fn rename_keeps_the_parent_and_refuses_to_overwrite() {
     std::fs::write(dir.join("a.txt"), "a").unwrap();
     std::fs::write(dir.join("b.txt"), "b").unwrap();
     assert!(matches!(
-        rename(&dir.join("a.txt"), "b.txt"),
+        rename(&dir.join("a.txt"), "b.txt", &dir),
         Err(OpError::Name(NameProblem::Exists(_)))
     ));
-    let c = rename(&dir.join("a.txt"), "c.txt").unwrap();
+    let c = rename(&dir.join("a.txt"), "c.txt", &dir).unwrap();
     assert_eq!(std::fs::read_to_string(c).unwrap(), "a");
     assert!(matches!(
-        rename(&dir.join("missing.txt"), "d.txt"),
+        rename(&dir.join("missing.txt"), "d.txt", &dir),
         Err(OpError::Io { .. })
     ));
 }
@@ -114,24 +114,24 @@ fn move_into_a_folder_reports_conflicts_and_cycles() {
     std::fs::create_dir_all(dir.join("src/inner")).unwrap();
     std::fs::write(dir.join("f.txt"), "1").unwrap();
     std::fs::write(dir.join("dst/f.txt"), "old").unwrap();
-    let conflict = move_into(&dir.join("f.txt"), &dir.join("dst"), false).unwrap_err();
+    let conflict = move_into(&dir.join("f.txt"), &dir.join("dst"), false, &dir).unwrap_err();
     assert_eq!(
         conflict.to_string(),
         "A file or folder with the name 'f.txt' already exists in the destination folder. Do you want to replace it?"
     );
     assert!(matches!(conflict, OpError::Conflict { .. }));
-    let moved = move_into(&dir.join("f.txt"), &dir.join("dst"), true).unwrap();
+    let moved = move_into(&dir.join("f.txt"), &dir.join("dst"), true, &dir).unwrap();
     assert_eq!(std::fs::read_to_string(moved).unwrap(), "1");
     assert!(matches!(
-        move_into(&dir.join("src"), &dir.join("src/inner"), false),
+        move_into(&dir.join("src"), &dir.join("src/inner"), false, &dir),
         Err(OpError::IntoItself { .. })
     ));
     // Moving into its own parent is a no-op.
     assert_eq!(
-        move_into(&dir.join("src"), &dir, false).unwrap(),
+        move_into(&dir.join("src"), &dir, false, &dir).unwrap(),
         dir.join("src")
     );
-    let moved_dir = move_into(&dir.join("src"), &dir.join("dst"), false).unwrap();
+    let moved_dir = move_into(&dir.join("src"), &dir.join("dst"), false, &dir).unwrap();
     assert!(moved_dir.join("inner").is_dir());
 }
 
@@ -141,10 +141,10 @@ fn delete_permanently_removes_files_and_folders() {
     std::fs::create_dir_all(dir.join("d/e")).unwrap();
     std::fs::write(dir.join("d/e/f"), "").unwrap();
     std::fs::write(dir.join("g"), "").unwrap();
-    delete_permanently(&dir.join("d")).unwrap();
-    delete_permanently(&dir.join("g")).unwrap();
+    delete_permanently(&dir.join("d"), &dir).unwrap();
+    delete_permanently(&dir.join("g"), &dir).unwrap();
     assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
-    assert!(delete_permanently(Path::new("/definitely/not/here")).is_err());
+    assert!(delete_permanently(Path::new("/definitely/not/here"), &dir).is_err());
 }
 
 /// Moves a real file to the user's Trash, so it only runs on request:
@@ -155,7 +155,7 @@ fn move_to_trash_moves_the_file_out() {
     let (_d, dir) = tmp();
     let f = dir.join("nv-workspace-trash-test.txt");
     std::fs::write(&f, "").unwrap();
-    nv_workspace::move_to_trash(&f).unwrap();
+    nv_workspace::move_to_trash(&f, &dir).unwrap();
     assert!(!f.exists());
 }
 
@@ -166,7 +166,7 @@ fn move_over_a_folder_that_contains_the_source_is_refused_and_keeps_the_tree() {
     std::fs::create_dir_all(dir.join("b/a/b")).unwrap();
     std::fs::write(dir.join("b/a/b/src.txt"), "src").unwrap();
     std::fs::write(dir.join("b/keep.txt"), "keep").unwrap();
-    let err = move_into(&dir.join("b/a/b"), &dir, true).unwrap_err();
+    let err = move_into(&dir.join("b/a/b"), &dir, true, &dir).unwrap_err();
     assert!(matches!(err, OpError::ReplacesAncestor { .. }), "{err:?}");
     assert_eq!(
         err.to_string(),
@@ -199,7 +199,7 @@ fn a_failed_move_with_replace_keeps_the_replaced_entry() {
     if std::fs::write(dir.join("ro/probe"), "").is_ok() {
         return; // root ignores the mode, so nothing can make the rename fail here
     }
-    let result = move_into(&dir.join("ro/f.txt"), &dir.join("dst"), true);
+    let result = move_into(&dir.join("ro/f.txt"), &dir.join("dst"), true, &dir);
     std::fs::set_permissions(dir.join("ro"), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(result, Err(OpError::Io { .. })), "{result:?}");
     assert_eq!(
@@ -223,7 +223,7 @@ fn move_with_replace_replaces_a_folder_and_leaves_no_set_aside_copy() {
     std::fs::create_dir_all(dir.join("src/pkg")).unwrap();
     std::fs::create_dir_all(dir.join("dst/pkg/old")).unwrap();
     std::fs::write(dir.join("src/pkg/new.txt"), "n").unwrap();
-    let moved = move_into(&dir.join("src/pkg"), &dir.join("dst"), true).unwrap();
+    let moved = move_into(&dir.join("src/pkg"), &dir.join("dst"), true, &dir).unwrap();
     assert!(moved.join("new.txt").is_file());
     assert!(!moved.join("old").exists());
     let left: Vec<String> = std::fs::read_dir(dir.join("dst"))
@@ -231,4 +231,36 @@ fn move_with_replace_replaces_a_folder_and_leaves_no_set_aside_copy() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(left, ["pkg"]);
+}
+
+#[test]
+fn the_workspace_folder_and_its_ancestors_are_never_deleted_moved_or_renamed() {
+    let (_d, dir) = tmp();
+    let ws = dir.join("ws");
+    std::fs::create_dir_all(ws.join("sub")).unwrap();
+    std::fs::write(ws.join("keep.txt"), "keep").unwrap();
+    fn is_root<T>(r: Result<T, OpError>) -> bool {
+        matches!(r, Err(OpError::WorkspaceRoot { .. }))
+    }
+    for p in [&ws, &dir] {
+        assert!(is_root(delete_permanently(p, &ws)), "{p:?}");
+        assert!(is_root(nv_workspace::move_to_trash(p, &ws)), "{p:?}");
+        assert!(is_root(rename(p, "other", &ws)), "{p:?}");
+        assert!(is_root(move_into(p, &ws.join("sub"), true, &ws)), "{p:?}");
+    }
+    // The same folder spelled differently (a trailing `.` component) is still the root.
+    assert!(is_root(delete_permanently(&ws.join("."), &ws)));
+    assert_eq!(
+        delete_permanently(&ws, &ws).unwrap_err().to_string(),
+        format!(
+            "The workspace folder '{}' cannot be deleted, moved or renamed.",
+            ws.display()
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("keep.txt")).unwrap(),
+        "keep"
+    );
+    // Entries inside the workspace are fine.
+    delete_permanently(&ws.join("keep.txt"), &ws).unwrap();
 }

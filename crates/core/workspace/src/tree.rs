@@ -150,7 +150,8 @@ impl FileTree {
 
     /// Replace the listing of `dir` (ignored when `dir` is not a folder in the tree).
     /// Surviving entries keep their loaded children and expansion; vanished ones are
-    /// dropped with their subtrees (a vanished selection moves to `dir`).
+    /// dropped with their subtrees (a vanished selection moves to `dir`, or is cleared when
+    /// `dir` is the root).
     pub fn set_children(&mut self, dir: &Path, entries: Vec<DirEntryInfo>) {
         if self.nodes.get(dir).is_none_or(|n| n.kind != EntryKind::Dir) {
             return;
@@ -209,7 +210,8 @@ impl FileTree {
         if let Some(sel) = &self.selected
             && !self.nodes.contains_key(sel)
         {
-            self.selected = Some(dir.to_path_buf());
+            // The root is never selectable: a delete of `selected()` must not reach it.
+            self.selected = (dir != self.root).then(|| dir.to_path_buf());
         }
     }
 
