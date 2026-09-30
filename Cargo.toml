@@ -46,6 +46,7 @@ nv_editor = { path = "crates/core/editor" }
 nv_fs = { path = "crates/core/fs" }
 nv_syntax = { path = "crates/core/syntax" }
 nv_jsonc = { path = "crates/core/jsonc" }
+nv_icon_theme = { path = "crates/core/icon_theme" }
 nv_settings = { path = "crates/core/settings" }
 nv_workspace = { path = "crates/core/workspace" }
 nv_keymap = { path = "crates/core/keymap" }

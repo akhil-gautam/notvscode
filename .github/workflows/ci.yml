@@ -21,8 +21,8 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo test -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_settings -p nv_workspace
-      - run: cargo clippy -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_settings -p nv_workspace --all-targets -- -D warnings
+      - run: cargo test -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace
+      - run: cargo clippy -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace --all-targets -- -D warnings
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses sources advisories

@@ -37,3 +37,13 @@ Section 5 -- Disclaimer of Warranties and Limitation of Liability.
 ```
 
 The app shows this attribution, the licence, the warranty notice and the modification in its About dialog (`nv_icons::NOTICE`).
+
+## Seti
+
+`seti.upstream.ttf` is the Seti file-icon font shipped in VS Code 1.139.1 (`extensions/theme-seti/icons/seti.woff`, sha256 `b127762058f89b37b08d76185e3b0558f5c28859e39a3840a27cb28b9739d6e2`), converted from WOFF to TrueType with fontTools 4.62.1 (`TTFont(woff, recalcTimestamp=False, recalcBBoxes=False); font.flavor = None; font.save(ttf)`, reproducible); glyphs unchanged. `seti.ttf` is derived from it by `python3 tools/patch-codicon.py assets/fonts/seti.upstream.ttf assets/fonts/seti.ttf` (the same empty 'm' glyph, so gpui loads it); every icon glyph, codepoint and metric is unchanged. From Seti UI (https://github.com/jesseweed/seti-ui), Copyright (c) 2014 Jesse Weed, MIT License:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

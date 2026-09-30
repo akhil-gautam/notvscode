@@ -3486,6 +3486,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_icon_theme"
+version = "0.1.0"
+dependencies = [
+ "globset",
+ "nv_theme",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "nv_icons"
 version = "0.1.0"
 dependencies = [

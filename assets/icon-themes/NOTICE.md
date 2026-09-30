@@ -1,0 +1,3 @@
+`vs-seti-icon-theme.json` is copied verbatim from VS Code 1.139.1 (`extensions/theme-seti/icons/vs-seti-icon-theme.json`, microsoft/vscode, MIT, © Microsoft; generated from Seti UI, https://github.com/jesseweed/seti-ui, MIT, © 2014 Jesse Weed — see `assets/fonts/NOTICE.md`).
+
+`languages.json` is the file-to-language association table of VS Code 1.139.1's bundled extensions (microsoft/vscode, MIT, © Microsoft): every `contributes.languages[]` entry's `extensions`, `filenames` and `filenamePatterns` (lowercased; the first registration wins, in extension-folder order) plus each language's first alias, extracted from `extensions/*/package.json` with a short Python script.
