@@ -472,6 +472,21 @@ fn an_exact_limit_is_not_reported_as_hit() {
     assert!(!limit);
 }
 
+/// One file holding more matches than the limit hits it (the file's search is not cut at
+/// exactly the limit, which would read as "all of them").
+#[test]
+fn one_file_over_the_limit_hits_it() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "a.txt", "todo todo todo todo\n");
+    let opts = SearchOptions {
+        max_results: 3,
+        ..defaults()
+    };
+    let (files, limit) = run(dir.path(), &q("todo"), &opts);
+    assert!(limit);
+    assert_eq!(files[0].matches[0].ranges.len(), 3);
+}
+
 /// Look-around and backreferences work in the Search view too (VS Code falls back to
 /// PCRE2; here a backtracking engine takes over when `regex` rejects the pattern).
 #[test]
@@ -635,4 +650,36 @@ fn a_file_whose_regex_gives_up_is_reported_and_left_alone() {
         Err(SearchError::TooExpensive)
     );
     assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+}
+
+/// Replace All edits exactly the matches the Search view showed and the user confirmed:
+/// a match that is new, has moved or reads differently since the search is left alone.
+#[test]
+fn only_the_confirmed_matches_are_replaced() {
+    let re = compile(&TextQuery {
+        is_regex: true,
+        ..q("h(a)y")
+    })
+    .unwrap();
+    let shown = search_text("needle hay hay\nhay\n", &re, 100).unwrap();
+    // One more match on line 0, one moved on line 1, one past the shown ones.
+    let now = "needle hay hay hay\n hay\nhay\n";
+    let found = nv_workspace::search::confirmed_captures(now, &re, &shown).unwrap();
+    assert_eq!(
+        found.iter().map(|m| m.range.clone()).collect::<Vec<_>>(),
+        [7..10, 11..14]
+    );
+    assert_eq!(found[0].groups[1].as_deref(), Some("a"));
+    // The same position reading differently is not the match that was shown.
+    let words = compile(&TextQuery {
+        is_regex: true,
+        ..q("\\w+")
+    })
+    .unwrap();
+    let shown = search_text("foo bar\n", &words, 100).unwrap();
+    let found = nv_workspace::search::confirmed_captures("foo baz\n", &words, &shown).unwrap();
+    assert_eq!(
+        found.iter().map(|m| m.range.clone()).collect::<Vec<_>>(),
+        [0..3]
+    );
 }

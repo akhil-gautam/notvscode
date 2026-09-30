@@ -4,7 +4,7 @@
 //! match count, one row per match, Replace All after confirmation. Open editors are
 //! searched and replaced in their buffers, so unsaved text counts.
 use crate::{
-    documents::update_workbench,
+    documents::{DocId, update_workbench},
     file_icons::file_icon,
     folder,
     globals::{AppHandler, ThemeExt},
@@ -44,6 +44,8 @@ pub const NO_RESULTS_MESSAGE: &str =
     "No results found. Review your configured exclusions and check your gitignore files - ";
 pub const NO_FOLDER_MESSAGE: &str =
     "You have not opened or specified a folder. Only open files are currently searched - ";
+/// VS Code `searchMaxResultsWarning`.
+pub const LIMIT_HIT_MESSAGE: &str = "The result set only contains a subset of all matches. Be more specific in your search to narrow down the results.";
 
 /// Which view the primary side bar shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,6 +69,10 @@ pub struct SearchView {
     /// "Use Exclude Settings and Ignore Files".
     pub use_excludes: bool,
     pub results: Vec<FileResult>,
+    /// The query that found `results`: Replace All replaces those matches, found by it.
+    pub results_query: Option<TextQuery>,
+    /// The version of each open editor's text when `results` were found.
+    results_versions: Vec<(DocId, u64)>,
     pub summary: Option<SearchSummary>,
     /// A regex that does not compile, or a failed search.
     pub error: Option<String>,
@@ -82,6 +88,15 @@ pub struct SearchView {
     epoch: u64,
     cancel: Arc<AtomicBool>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What a Replace All confirmation was asked about: the results shown, the query that
+/// found them and the replacement.
+struct ReplaceAll {
+    query: TextQuery,
+    files: Vec<FileResult>,
+    with: String,
+    preserve_case: bool,
 }
 
 /// Flips one of the search options.
@@ -146,24 +161,6 @@ fn replacement_for(m: &search::TextMatch, with: &str, is_regex: bool, preserve: 
     } else {
         text
     }
-}
-
-fn replacement_edits(
-    text: &str,
-    re: &search::TextPattern,
-    with: &str,
-    is_regex: bool,
-    preserve: bool,
-) -> Result<Vec<(Range<usize>, String)>, search::SearchError> {
-    Ok(re
-        .captures(text)?
-        .into_iter()
-        .filter(|m| !m.range.is_empty())
-        .map(|m| {
-            let with = replacement_for(&m, with, is_regex, preserve);
-            (m.range, with)
-        })
-        .collect())
 }
 
 fn apply_edits(text: &str, edits: &[(Range<usize>, String)]) -> String {
@@ -262,6 +259,8 @@ impl Workbench {
             details_visible: false,
             use_excludes: true,
             results: Vec::new(),
+            results_query: None,
+            results_versions: Vec::new(),
             summary: None,
             error: None,
             notice: None,
@@ -330,6 +329,11 @@ impl Workbench {
     pub fn run_search(&mut self, cx: &mut Context<Self>) {
         let folder = self.folder.clone();
         let settings = self.settings.settings().clone();
+        let versions: Vec<(DocId, u64)> = self
+            .documents
+            .iter()
+            .map(|d| (d.id, d.view.read(cx).editor().version()))
+            .collect();
         let docs: Vec<(PathBuf, String)> = self
             .documents
             .iter()
@@ -345,6 +349,7 @@ impl Workbench {
         let query = s.text_query(cx);
         if query.pattern.is_empty() {
             s.results.clear();
+            s.results_query = None;
             s.summary = None;
             s.error = None;
             s.searching = false;
@@ -355,6 +360,7 @@ impl Workbench {
             Ok(re) => re,
             Err(err) => {
                 s.results.clear();
+                s.results_query = None;
                 s.summary = None;
                 s.error = Some(err.to_string());
                 cx.notify();
@@ -372,6 +378,7 @@ impl Workbench {
         options.excludes = expand_glob_list(s.exclude.read(cx).text());
         options.use_exclude_settings_and_ignore_files = s.use_excludes;
         let (epoch, cancel) = (s.epoch, s.cancel.clone());
+        let searched = query.clone();
         let task = cx.background_executor().spawn(async move {
             let found = Mutex::new(Vec::new());
             let mut summary = SearchSummary::default();
@@ -432,9 +439,15 @@ impl Workbench {
                 match outcome {
                     Ok((results, summary)) => {
                         s.results = results;
+                        s.results_query = Some(searched);
+                        s.results_versions = versions;
                         s.summary = Some(summary);
                     }
-                    Err(err) => s.error = Some(err),
+                    Err(err) => {
+                        s.results.clear();
+                        s.results_query = None;
+                        s.error = Some(err);
+                    }
                 }
                 cx.notify();
             })
@@ -451,19 +464,53 @@ impl Workbench {
         }
     }
 
-    /// `search.action.replaceAll`: confirm, then replace in every result file.
+    /// Whether the results shown are not what the query in the view finds now: the query
+    /// or an option changed, or an open editor was edited, since they were found.
+    fn search_results_stale(&self, cx: &App) -> bool {
+        let Some(s) = &self.search else { return false };
+        s.results_query.as_ref() != Some(&s.text_query(cx))
+            || s.results_versions.iter().any(|(id, version)| {
+                self.doc(*id)
+                    .is_some_and(|d| d.view.read(cx).editor().version() != *version)
+            })
+    }
+
+    /// `search.action.replaceAll`: confirm, then replace the results shown. Results that
+    /// are stale (the query changed, or an open editor was edited) are searched again
+    /// first, so what is confirmed is what the view shows; nothing is replaced while a
+    /// search runs.
     pub fn replace_all_in_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stale = self.search_results_stale(cx);
         let Some(s) = &self.search else { return };
-        if !s.replace_visible || s.results.is_empty() {
+        if !s.replace_visible || s.searching {
             return;
         }
-        let with = s.replace.read(cx).text().to_string();
-        let (matches, files) = (s.match_count(), s.results.len());
-        let (question, report) = replace_messages(matches, files, &with);
+        if stale {
+            self.run_search(cx);
+            return;
+        }
+        let Some(query) = s.results_query.clone() else {
+            return;
+        };
+        if s.results.is_empty() {
+            return;
+        }
+        let job = ReplaceAll {
+            query,
+            files: s.results.clone(),
+            with: s.replace.read(cx).text().to_string(),
+            preserve_case: s.preserve_case,
+        };
+        let (question, _) = replace_messages(s.match_count(), s.results.len(), &job.with);
+        // VS Code replaces only the results shown when the limit was hit: say so.
+        let detail = s
+            .summary
+            .is_some_and(|s| s.limit_hit)
+            .then_some(LIMIT_HIT_MESSAGE);
         let answer = window.prompt(
             PromptLevel::Info,
             &question,
-            None,
+            detail,
             &["Replace", "Cancel"],
             cx,
         );
@@ -471,76 +518,90 @@ impl Workbench {
             if answer.await != Ok(0) {
                 return;
             }
-            update_workbench(&this, cx, |wb, window, cx| {
-                wb.do_replace_all(&with, report, window, cx)
-            })
-            .await;
+            update_workbench(&this, cx, move |wb, _, cx| wb.do_replace_all(job, cx)).await;
         })
         .detach();
     }
 
-    fn do_replace_all(
-        &mut self,
-        with: &str,
-        report: String,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(s) = &self.search else { return };
-        let query = s.text_query(cx);
-        let Ok(re) = search::compile(&query) else {
+    /// Replace the confirmed matches of `job`: in an open editor's buffer (one undo step),
+    /// else on disk. A match that has moved or changed since is left alone.
+    fn do_replace_all(&mut self, job: ReplaceAll, cx: &mut Context<Self>) {
+        let Ok(re) = search::compile(&job.query) else {
             return;
         };
-        let (is_regex, preserve) = (s.regex, s.preserve_case);
-        let paths: Vec<PathBuf> = s.results.iter().map(|f| f.path.clone()).collect();
+        let edits_for = |text: &str, f: &FileResult| {
+            search::confirmed_captures(text, &re, &f.matches).map(|found| {
+                found
+                    .iter()
+                    .map(|m| {
+                        let with =
+                            replacement_for(m, &job.with, job.query.is_regex, job.preserve_case);
+                        (m.range.clone(), with)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let (mut replaced, mut files) = (0, 0);
         let mut failed = None;
-        for path in paths {
-            if let Some(doc) = self
-                .documents
-                .iter()
-                .find(|d| !d.loading && d.path.as_ref() == Some(&path))
-            {
+        for f in &job.files {
+            let key = f.path.canonicalize().ok();
+            if let Some(doc) = self.documents.iter().find(|d| {
+                !d.loading && (d.path.as_ref() == Some(&f.path) || (key.is_some() && d.key == key))
+            }) {
                 let text = doc.view.read(cx).editor().text();
-                let edits = match replacement_edits(&text, &re, with, is_regex, preserve) {
+                let edits = match edits_for(&text, f) {
                     Ok(edits) => edits,
                     Err(err) => {
                         failed = Some(err.to_string());
                         continue;
                     }
                 };
-                doc.view.update(cx, |v, cx| {
-                    v.update_editor(cx, |e| {
-                        if let Err(err) = e.apply_replacements(&edits) {
-                            tracing::warn!(%err, "replace in editor failed");
-                        }
-                    })
+                if edits.is_empty() {
+                    continue;
+                }
+                let applied = doc.view.update(cx, |v, cx| {
+                    v.update_editor(cx, |e| e.apply_replacements(&edits))
                 });
+                match applied {
+                    Ok(()) => {
+                        replaced += edits.len();
+                        files += 1;
+                    }
+                    Err(err) => failed = Some(err.to_string()),
+                }
                 continue;
             }
-            let result = nv_fs::load(&path)
+            let result = nv_fs::load(&f.path)
                 .map_err(|e| e.to_string())
                 .and_then(|loaded| {
                     let text = loaded.rope.to_string();
-                    let edits = replacement_edits(&text, &re, with, is_regex, preserve)
-                        .map_err(|e| e.to_string())?;
+                    let edits = edits_for(&text, f).map_err(|e| e.to_string())?;
                     if edits.is_empty() {
-                        return Ok(());
+                        return Ok(0);
                     }
                     let out = apply_edits(&text, &edits);
-                    nv_fs::save(&path, &nv_text::Rope::from_str(&out), &loaded.meta)
-                        .map(|_| ())
+                    nv_fs::save(&f.path, &nv_text::Rope::from_str(&out), &loaded.meta)
+                        .map(|_| edits.len())
                         .map_err(|e| e.to_string())
                 });
-            if let Err(err) = result {
-                tracing::warn!(path = %path.display(), %err, "replace failed");
-                failed = Some(err);
+            match result {
+                Ok(0) => {}
+                Ok(n) => {
+                    replaced += n;
+                    files += 1;
+                }
+                Err(err) => {
+                    tracing::warn!(path = %f.path.display(), %err, "replace failed");
+                    failed = Some(err);
+                }
             }
         }
         if let Some(s) = &mut self.search {
             s.results.clear();
+            s.results_query = None;
             s.summary = None;
             s.selected = None;
-            s.notice = Some(report);
+            s.notice = Some(replace_messages(replaced, files, &job.with).1);
             s.error = failed;
         }
         cx.notify();
@@ -836,7 +897,7 @@ impl Workbench {
             ],
         );
         let replace_row = s.replace_visible.then(|| {
-            let can_replace = !s.results.is_empty();
+            let can_replace = !s.results.is_empty() && !s.searching;
             div()
                 .mt(px(l::SEARCH_ROW_GAP))
                 .flex()
@@ -1094,7 +1155,7 @@ impl Workbench {
         if summary.limit_hit {
             children.push(
                 div()
-                    .child(" - The result set only contains a subset of all matches. Be more specific in your search to narrow down the results.")
+                    .child(format!(" - {LIMIT_HIT_MESSAGE}"))
                     .into_any_element(),
             );
         }

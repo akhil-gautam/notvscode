@@ -458,28 +458,29 @@ fn floor_char_boundary(s: &str, mut i: usize) -> usize {
     i
 }
 
-/// Matches of `re` in `text`, grouped by the line each match starts on (a match that spans
-/// lines is clipped to its first line), at most `limit` matches. Lines end at `\n` (a
+/// Called with a match's line, the line's text, the match in it, the match in the whole
+/// text and its groups; returns whether to go on.
+type LineMatchVisitor<'a> =
+    dyn FnMut(u32, &str, Range<usize>, Range<usize>, Vec<Option<String>>) -> bool + 'a;
+
+/// Call `f` with each non-empty match of `re` in `text`: the 0-based line it starts on,
+/// that line's text, the match clipped to the line (a range in it), the match in `text`
+/// and its groups (when `with_groups`), until `f` returns `false`. Lines end at `\n` (a
 /// `\r` before it is not part of the line). One pass: each line's end is found once.
-pub fn search_text(
+fn visit_line_matches(
     text: &str,
     re: &TextPattern,
-    limit: usize,
-) -> Result<Vec<LineMatch>, SearchError> {
+    with_groups: bool,
+    f: &mut LineMatchVisitor,
+) -> Result<(), SearchError> {
     let bytes = text.as_bytes();
-    let mut out: Vec<LineMatch> = Vec::new();
-    let mut count = 0;
     let mut line = 0u32;
     let mut line_start = 0usize;
     let mut line_end: Option<usize> = None;
     let mut scanned = 0usize;
-    let mut preview = Preview::default();
-    re.visit(text, false, &mut |m, _| {
+    re.visit(text, with_groups, &mut |m, groups| {
         if m.is_empty() {
             return true;
-        }
-        if count >= limit {
-            return false;
         }
         // Advance the line counter to the match start.
         let skipped = &bytes[scanned..m.start];
@@ -502,6 +503,24 @@ pub fn search_text(
         });
         let range = (m.start - line_start)..(m.end.min(end).max(m.start) - line_start);
         let line_text = &text[line_start..end.max(m.start)];
+        f(line, line_text, range, m, groups)
+    })
+}
+
+/// Matches of `re` in `text`, grouped by the line each match starts on (a match that spans
+/// lines is clipped to its first line), at most `limit` matches.
+pub fn search_text(
+    text: &str,
+    re: &TextPattern,
+    limit: usize,
+) -> Result<Vec<LineMatch>, SearchError> {
+    let mut out: Vec<LineMatch> = Vec::new();
+    let mut count = 0;
+    let mut preview = Preview::default();
+    visit_line_matches(text, re, false, &mut |line, line_text, range, _, _| {
+        if count >= limit {
+            return false;
+        }
         if out.last().is_none_or(|last| last.line != line) {
             out.push(LineMatch {
                 line,
@@ -516,6 +535,39 @@ pub fn search_text(
             last.ranges.push(range);
         }
         count += 1;
+        true
+    })?;
+    Ok(out)
+}
+
+/// The matches of `re` in `text` (with their groups) that are among `confirmed`, the
+/// lines of a [`search_text`] result the user saw: at the same line and range, reading
+/// as shown. Replace All edits exactly these, as VS Code replaces the matches of its
+/// result model, so a match that is new, has moved or reads differently since the search
+/// is left alone.
+pub fn confirmed_captures(
+    text: &str,
+    re: &TextPattern,
+    confirmed: &[LineMatch],
+) -> Result<Vec<TextMatch>, SearchError> {
+    let mut out = Vec::new();
+    let mut next = 0;
+    visit_line_matches(text, re, true, &mut |line, line_text, range, m, groups| {
+        while confirmed.get(next).is_some_and(|c| c.line < line) {
+            next += 1;
+        }
+        let Some(shown) = confirmed.get(next).filter(|c| c.line == line) else {
+            return next < confirmed.len();
+        };
+        let reads_as_shown = shown.ranges.iter().enumerate().any(|(i, r)| {
+            *r == range
+                && shown
+                    .preview_range(i)
+                    .is_some_and(|p| line_text[range.clone()].starts_with(&shown.text[p]))
+        });
+        if reads_as_shown {
+            out.push(TextMatch { range: m, groups });
+        }
         true
     })?;
     Ok(out)
@@ -647,7 +699,8 @@ pub fn search(
             let left = options
                 .max_results
                 .saturating_sub(matches.load(Ordering::Relaxed));
-            let found = match search_text(&text, &re, left.max(1)) {
+            // One past what is left, so a file holding more than that hits the limit.
+            let found = match search_text(&text, &re, left.saturating_add(1)) {
                 Ok(found) => found,
                 Err(_) => {
                     too_expensive.fetch_add(1, Ordering::Relaxed);

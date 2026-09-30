@@ -362,3 +362,177 @@ fn the_activity_bar_switches_views_and_hides_the_active_one(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(view(&h, cx), (true, SidebarView::Explorer));
 }
+
+fn insert_at_start(h: &Harness, cx: &mut TestAppContext, name: &str, text: &str) {
+    let (name, text) = (name.to_string(), text.to_string());
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb
+                .documents
+                .iter()
+                .find(|d| d.file_name() == name)
+                .map(|d| d.view.clone())
+                .unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.apply_replacements(&[(0..0, text)]).unwrap())
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn set_input(h: &Harness, cx: &mut TestAppContext, which: &str, text: &str) {
+    let (which, text) = (which.to_string(), text.to_string());
+    h.window
+        .update(cx, |wb, _, cx| {
+            let s = wb.search.as_ref().unwrap();
+            let input = match which.as_str() {
+                "query" => s.query.clone(),
+                "replace" => s.replace.clone(),
+                "include" => s.include.clone(),
+                _ => s.exclude.clone(),
+            };
+            input.update(cx, |i, cx| i.set_text(text, cx));
+        })
+        .unwrap();
+}
+
+/// Replace All replaces the results the user saw and confirmed. A query changed since
+/// the search (still waiting for its debounce, or still searching) is searched first
+/// instead of replacing what it would match unseen.
+#[gpui::test]
+fn replace_all_replaces_the_shown_results_not_a_changed_query(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::write(ws.join("hay.txt"), "needle hay hay hay\n").unwrap();
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    assert_eq!(summary(&h, cx), Some((4, 3)));
+    h.click(cx, "search-toggle-replace");
+    set_input(&h, cx, "replace", "X");
+    // The query changes to `hay`; Replace All comes before its search.
+    set_input(&h, cx, "query", "hay");
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        None,
+        "nothing to confirm yet"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("hay.txt")).unwrap(),
+        "needle hay hay hay\n"
+    );
+    // It searched instead: the next Replace All replaces what is shown now.
+    assert_eq!(summary(&h, cx), Some((4, 2)));
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("Replace 4 occurrences across 2 files with 'X'?".to_string())
+    );
+    // A search finishing while the question is up does not change what is replaced.
+    set_input(&h, cx, "query", "needle");
+    cx.executor().advance_clock(SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(ws.join("hay.txt")).unwrap(),
+        "needle X X X\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("notes.md")).unwrap(),
+        "Needle in a Xstack, needle again\n"
+    );
+}
+
+/// An open editor edited since the search is searched again before anything is replaced,
+/// and edits made while the question is up keep what was not shown.
+#[gpui::test]
+fn replace_all_after_an_edit_replaces_only_shown_matches(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("b.txt"));
+    cx.simulate_input(h.any, "needle ");
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    assert_eq!(summary(&h, cx), Some((4, 3)));
+    h.click(cx, "search-toggle-replace");
+    set_input(&h, cx, "replace", "pin");
+    // Edit the open file: a new match nobody has seen.
+    insert_at_start(&h, cx, "b.txt", "needle ");
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        None,
+        "searched again first"
+    );
+    assert_eq!(summary(&h, cx), Some((5, 3)));
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("Replace 5 occurrences across 3 files with 'pin'?".to_string())
+    );
+    // Typed while the question is up: moves nothing that was shown, adds one more.
+    insert_at_start(&h, cx, "b.txt", "needle ");
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    let b = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.documents
+                .iter()
+                .find(|d| d.file_name() == "b.txt")
+                .map(|d| d.view.read(cx).editor().text())
+        })
+        .unwrap();
+    assert_eq!(b.as_deref(), Some("pin pin needle nothing here\n"));
+}
+
+/// With the result limit hit, Replace All replaces only the results shown, and says so
+/// when it asks.
+#[gpui::test]
+fn replace_all_at_the_result_limit_replaces_only_what_is_shown(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    let many = "needle ".repeat(nv_workspace::search::MAX_RESULTS + 5);
+    std::fs::write(ws.join("many.txt"), format!("{many}\n")).unwrap();
+    std::fs::remove_file(ws.join("notes.md")).unwrap();
+    std::fs::remove_file(ws.join("src/main.rs")).unwrap();
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    let limit_hit = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.search.as_ref()?.summary.map(|s| s.limit_hit)
+        })
+        .unwrap();
+    assert_eq!(limit_hit, Some(true));
+    h.click(cx, "search-toggle-replace");
+    set_input(&h, cx, "replace", "x");
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(
+        question,
+        format!(
+            "Replace {} occurrences across 1 file with 'x'?",
+            nv_workspace::search::MAX_RESULTS
+        )
+    );
+    assert!(detail.contains("The result set only contains a subset of all matches."));
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    let text = std::fs::read_to_string(ws.join("many.txt")).unwrap();
+    assert_eq!(text.matches("needle").count(), 5);
+    assert_eq!(
+        text.matches("x ").count(),
+        nv_workspace::search::MAX_RESULTS
+    );
+}
