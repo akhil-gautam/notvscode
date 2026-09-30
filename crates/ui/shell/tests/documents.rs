@@ -187,8 +187,8 @@ fn one_files_open_does_not_clear_anothers_error(cx: &mut TestAppContext) {
 
 #[gpui::test(iterations = 50)]
 fn saves_of_one_document_run_one_at_a_time(cx: &mut TestAppContext) {
-    // VS Code `SaveSequentializer`: a save while another is running queues after it, and
-    // runs with the text as it is then.
+    // Both saves reach the sequentializer after both edits (a save resolves its path in a
+    // task first), so they join one write of "12a"; the queue itself is tested below.
     let h = setup(cx);
     let a = h.file("a.txt", "a");
     h.open(cx, &a);
@@ -207,6 +207,65 @@ fn saves_of_one_document_run_one_at_a_time(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "12a");
     assert!(!h.edited(cx), "the last save wrote the current text");
+}
+
+#[gpui::test(iterations = 20)]
+fn a_save_during_a_write_queues_and_runs_when_that_write_finishes(cx: &mut TestAppContext) {
+    // VS Code `doSave`: `if(this.saveSequentializer.isRunning())return …
+    // this.saveSequentializer.queue(()=>this.doSave(e))`. Save 1 is in flight when the
+    // document changes and save 2 is issued; save 2 must queue, and its write starts when
+    // save 1's finishes, with the text as it is then.
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    let type_and_save = |cx: &mut TestAppContext, text: &str| {
+        h.window
+            .update(cx, |wb, window, cx| {
+                let view = wb.active_view().unwrap();
+                view.update(cx, |v, cx| {
+                    v.update_editor(cx, |ed| ed.input_text(None, text))
+                })
+                .unwrap();
+                wb.save_active(window, cx);
+            })
+            .unwrap();
+    };
+    let saves = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                let doc = wb.active_document().unwrap();
+                (doc.save_in_flight(), doc.save_queued())
+            })
+            .unwrap()
+    };
+    let tick_until = |cx: &mut TestAppContext, want: (bool, bool)| {
+        for _ in 0..1_000 {
+            if saves(cx) == want {
+                return;
+            }
+            assert!(cx.executor().tick(), "stalled before {want:?}");
+        }
+        panic!("never reached {want:?}");
+    };
+
+    type_and_save(cx, "1");
+    tick_until(cx, (true, false));
+    type_and_save(cx, "2");
+    // Foreground tasks run in order, so save 2 reaches the sequentializer before save 1's
+    // write can report back.
+    tick_until(cx, (true, true));
+    // Save 1 finishes and the queued save starts its own write, which has not run yet.
+    tick_until(cx, (true, false));
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        "1a",
+        "save 1 wrote its snapshot"
+    );
+    cx.run_until_parked();
+    assert_eq!(saves(cx), (false, false));
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "12a");
+    assert!(!h.edited(cx), "the queued save wrote the current text");
+    assert_eq!(h.title(cx), "a.txt");
 }
 
 #[gpui::test]

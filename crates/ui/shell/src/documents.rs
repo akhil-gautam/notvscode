@@ -113,6 +113,16 @@ impl Document {
             .sum()
     }
 
+    /// A write of this document is in flight (its `SaveSequentializer` is running).
+    pub fn save_in_flight(&self) -> bool {
+        self.saves.running.is_some()
+    }
+
+    /// A save is queued to run after the write in flight.
+    pub fn save_queued(&self) -> bool {
+        self.saves.queued.is_some()
+    }
+
     pub fn is_dirty(&self, cx: &App) -> bool {
         let ed = self.view.read(cx).editor();
         if self.loading {
