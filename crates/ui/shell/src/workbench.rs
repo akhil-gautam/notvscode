@@ -101,6 +101,9 @@ pub struct Workbench {
     pub(crate) explorer_hovered: bool,
     /// The next editor to open does not take focus (a single click in the tree).
     pub(crate) preserve_focus: bool,
+    /// The active editor the tree last revealed: `explorer.autoReveal` follows changes of
+    /// the active editor, not every focus of it.
+    pub(crate) revealed_editor: Option<(DocId, PathBuf)>,
     /// Which view the side bar shows.
     pub sidebar_view: crate::search_view::SidebarView,
     /// The Search view (created when first shown).
@@ -224,6 +227,7 @@ impl Workbench {
             explorer_focused: false,
             explorer_hovered: false,
             preserve_focus: false,
+            revealed_editor: None,
             sidebar_view: Default::default(),
             search: None,
             pending_selection: None,

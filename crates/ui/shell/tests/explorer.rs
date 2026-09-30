@@ -336,3 +336,79 @@ fn rows_indent_like_vs_code_trees(cx: &mut TestAppContext) {
     let row = x(&h, cx, "search-row-1");
     assert_eq!(x(&h, cx, "search-preview-1") - row, 16. + 16. + 6.);
 }
+
+/// Shift+Cmd+E with the Explorer already focused gives focus back to the editor (VS Code's
+/// `registerOpenViewContainerAction`: open unless visible and focused, else focus the
+/// active group).
+#[gpui::test]
+fn show_explorer_again_goes_back_to_the_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("A.txt"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "filesExplorerFocus"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "editorTextFocus"));
+    assert!(h.context_true(cx, "foldersViewVisible"), "the view stays");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "filesExplorerFocus"));
+}
+
+/// The tree follows the active editor when the active editor changes, not on every
+/// focus of it: a selection moved with the keys stays.
+#[gpui::test]
+fn auto_reveal_follows_editor_changes_only(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("A.txt"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    assert_eq!(selected(&h, cx).as_deref(), Some("A.txt"));
+    cx.simulate_keystrokes(h.any, "up");
+    assert_eq!(selected(&h, cx).as_deref(), Some(".gitignore"));
+    // Back to the editor (the same one): the selection stays where the keys put it.
+    cx.simulate_keystrokes(h.any, "cmd-1");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "editorTextFocus"));
+    assert_eq!(selected(&h, cx).as_deref(), Some(".gitignore"));
+    // Another editor: revealed.
+    h.open(cx, &ws.join("b.txt"));
+    assert_eq!(selected(&h, cx).as_deref(), Some("b.txt"));
+}
+
+/// The focused selection's outline takes no room (VS Code: `outline-offset: -1px`), and
+/// Page Down moves by the rows the tree shows.
+#[gpui::test]
+fn the_focus_outline_is_drawn_over_the_row_and_pages_fit_the_view(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    for i in 0..80 {
+        std::fs::write(ws.join(format!("f{i:02}.txt")), "").unwrap();
+    }
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&[], true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    assert_eq!(selected(&h, cx).as_deref(), Some("docs"));
+    let x = |h: &Harness, cx: &mut TestAppContext, selector: &'static str| {
+        f32::from(h.bounds(cx, selector).expect(selector).origin.x)
+    };
+    assert_eq!(
+        x(&h, cx, "explorer-twistie-0") - x(&h, cx, "explorer-row-0"),
+        8.
+    );
+    assert!(h.bounds(cx, "explorer-focus-outline").is_some());
+    let list = h.bounds(cx, "explorer-tree").expect("drawn");
+    let page = (f32::from(list.size.height) / 22.).floor() as usize;
+    assert!(page > 3 && page < 80, "{page}");
+    cx.simulate_keystrokes(h.any, "pagedown");
+    let rows = tree(&h, cx);
+    assert_eq!(selected(&h, cx).as_deref(), Some(rows[page - 1].trim()));
+}

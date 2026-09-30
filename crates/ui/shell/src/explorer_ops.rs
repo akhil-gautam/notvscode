@@ -250,23 +250,21 @@ impl Workbench {
                     self.repoint_documents(from, &to, cx);
                     self.sync_editor_state(window, cx);
                 }
-                // Names with `/` create folders on the way: reload from the first one.
-                let reload = to
-                    .ancestors()
-                    .find(|a| a.parent() == Some(parent.as_path()))
-                    .map(|_| parent.clone())
-                    .unwrap_or(parent);
+                // Names with `/` create folders on the way: the parent's listing shows the
+                // first one, and the reveal loads the rest.
                 if let Some(e) = &mut self.explorer {
                     e.pending_reveal = Some(to.clone());
                 }
-                self.load_dir(reload, window, cx);
+                self.load_dir(parent, window, cx);
+                // Quick Open's index learns the new name now, not when the watcher fires.
+                let changed: Vec<PathBuf> = from.iter().cloned().chain([to.clone()]).collect();
+                self.update_file_index(&changed);
                 let new_file = matches!(edit.kind, EditKind::New { folder: false, .. });
                 if new_file {
                     self.open_path(to, window, cx);
                 } else {
                     window.focus(&self.explorer_focus, cx);
                 }
-                self.on_disk_changes(&[], false, window, cx);
             }
             Err(err) => self.show_op_error(err, window, cx),
         }
@@ -305,7 +303,8 @@ impl Workbench {
     }
 
     /// `moveFileToTrash` (Cmd+Backspace) and `deleteFile` (Alt+Cmd+Backspace), confirmed
-    /// with VS Code's dialog.
+    /// with VS Code's dialog. With unsaved editors at or under the entry, VS Code's
+    /// "unsaved changes" warning is the confirmation, and those editors close with it.
     pub fn delete_selected(&mut self, trash: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.explorer.as_ref().map(|e| &e.tree) else {
             return;
@@ -315,7 +314,27 @@ impl Workbench {
         };
         let is_dir = tree.kind(&path) == Some(EntryKind::Dir);
         let name = crate::folder::folder_name(&path);
-        let (message, detail, button, level) = if trash {
+        let dirty: Vec<DocId> = self
+            .documents_under(&path)
+            .into_iter()
+            .filter(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
+            .collect();
+        let button = if trash { "Move to Trash" } else { "Delete" };
+        let (message, detail, level) = if !dirty.is_empty() {
+            (
+                match (is_dir, dirty.len()) {
+                    (false, _) => format!(
+                        "You are deleting {name} with unsaved changes. Do you want to continue?"
+                    ),
+                    (true, 1) => "You are deleting a folder with unsaved changes in 1 file. Do you want to continue?".to_string(),
+                    (true, n) => format!(
+                        "You are deleting a folder with unsaved changes in {n} files. Do you want to continue?"
+                    ),
+                },
+                "Your changes will be lost if you don't save them.",
+                PromptLevel::Warning,
+            )
+        } else if trash {
             (
                 if is_dir {
                     format!("Are you sure you want to delete '{name}' and its contents?")
@@ -323,7 +342,6 @@ impl Workbench {
                     format!("Are you sure you want to delete '{name}'?")
                 },
                 "You can restore this file from the Trash.",
-                "Move to Trash",
                 PromptLevel::Info,
             )
         } else {
@@ -336,7 +354,6 @@ impl Workbench {
                     format!("Are you sure you want to permanently delete '{name}'?")
                 },
                 "This action is irreversible!",
-                "Delete",
                 PromptLevel::Warning,
             )
         };
@@ -357,9 +374,16 @@ impl Workbench {
                 match result {
                     Ok(()) => {
                         let parent = path.parent().map(Path::to_path_buf);
+                        // The row after the deleted one, whatever was selected meanwhile.
                         if let Some(e) = &mut wb.explorer {
+                            e.tree.select(&path);
                             e.tree.key_down();
                         }
+                        // Their changes are lost, as the warning said.
+                        for id in dirty {
+                            wb.forget_document(id);
+                        }
+                        wb.sync_editor_state(window, cx);
                         let changed = vec![path.clone()];
                         wb.on_disk_changes(&changed, false, window, cx);
                         if let Some(parent) = parent {
@@ -383,7 +407,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if from.parent() == Some(target.as_path()) || from == target {
+        // Already there, or into its own subtree (VS Code offers no drop target there).
+        if from.parent() == Some(target.as_path()) || target.starts_with(&from) {
             return;
         }
         let message = format!(

@@ -124,7 +124,10 @@ impl Workbench {
             _watcher: watcher,
         });
         self.load_dir(root, window, cx);
-        if let Some(path) = self.active_document().and_then(|d| d.path.clone()) {
+        self.revealed_editor = self
+            .active_document()
+            .and_then(|d| Some((d.id, d.path.clone()?)));
+        if let Some((_, path)) = self.revealed_editor.clone() {
             self.reveal_in_explorer(path, window, cx);
         }
     }
@@ -296,7 +299,21 @@ impl Workbench {
         ctx.set_bool("treeElementHasChild", has_child);
     }
 
-    /// `workbench.view.explorer` (Shift+Cmd+E): show the side bar and focus the tree.
+    /// `workbench.view.explorer` (Shift+Cmd+E): show and focus the Explorer, or, when it
+    /// is showing and has focus, focus the active editor (VS Code's
+    /// `registerOpenViewContainerAction`).
+    pub fn show_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let showing =
+            self.sidebar_visible && self.sidebar_view == crate::search_view::SidebarView::Explorer;
+        if showing && self.explorer_focus.contains_focused(window, cx) {
+            self.focus_active_editor(window, cx);
+            cx.notify();
+            return;
+        }
+        self.focus_explorer(window, cx);
+    }
+
+    /// Show the side bar's Explorer and focus the tree.
     pub fn focus_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_visible = true;
         self.sidebar_view = crate::search_view::SidebarView::Explorer;
@@ -412,7 +429,9 @@ impl Workbench {
         };
         let header_fg = color(t, "sideBarSectionHeader.foreground");
         let name = crate::folder::folder_name(explorer.tree.root()).to_uppercase();
-        let show_actions = self.explorer_focused || self.explorer_hovered;
+        // While focus is within the view (the tree, or its inline box) or the pointer is.
+        let show_actions =
+            self.explorer_focused || explorer.edit.is_some() || self.explorer_hovered;
         let action = |id: &'static str, i: Icon, command: &'static str| {
             div()
                 .id(id)
@@ -516,6 +535,7 @@ impl Workbench {
             ),
         )
         .track_scroll(&explorer.scroll)
+        .debug_selector(|| "explorer-tree".into())
         .flex_1();
         let root = explorer.tree.root().to_path_buf();
         let message = self.render_edit_message(&rows, cx);
@@ -598,7 +618,11 @@ impl Workbench {
                 .left(px(l::TREE_TWISTIE_SHIFT))
                 .child(icon(i, px(16.), row_fg))
         });
-        let icon_path = path.clone().unwrap_or_else(|| PathBuf::from(&name));
+        // The box's icon follows the name being typed (VS Code's `updateLabel`).
+        let icon_path = match edit.filter(|_| editing) {
+            Some(e) => PathBuf::from(e.input.read(cx).text()),
+            None => path.clone().unwrap_or_else(|| PathBuf::from(&name)),
+        };
         let label: AnyElement = match edit.filter(|_| editing) {
             Some(e) => {
                 let border = if e
@@ -641,10 +665,22 @@ impl Workbench {
             .mx(px(l::LIST_ROW_INSET))
             .flex()
             .items_center()
+            .relative()
             .rounded(px(l::LIST_ROW_RADIUS))
             .text_color(row_fg)
             .when(is_sel, |d| d.bg(k.sel_bg))
-            .when(is_sel && focused, |d| d.border_1().border_color(k.outline))
+            // `outline: 1px solid; outline-offset: -1px`: drawn over the row, taking no room.
+            .when(is_sel && focused, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "explorer-focus-outline".into())
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(l::LIST_ROW_RADIUS))
+                        .border_1()
+                        .border_color(k.outline),
+                )
+            })
             .when(!is_sel && !editing, |d| d.hover(|d| d.bg(k.hover)))
             .child(div().flex_none().w(px(l::tree_indent(depth))))
             .child(
@@ -819,8 +855,16 @@ fn register(
     .expect("unique");
 }
 
-/// Rows a page move covers (the tree's height over the row height, VS Code's page size).
-const PAGE_ROWS: usize = 20;
+impl Workbench {
+    /// Rows a page move covers: the rows the tree shows (its height over the row height,
+    /// VS Code's page size).
+    fn explorer_page_rows(&self) -> usize {
+        let height = self.explorer.as_ref().map_or(0., |e| {
+            f32::from(e.scroll.0.borrow().base_handle.bounds().size.height)
+        });
+        ((height / l::LIST_ROW_HEIGHT).floor() as usize).max(1)
+    }
+}
 
 pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
     register(reg, "list.focusDown", "Focus Down", None, |wb, w, cx| {
@@ -853,8 +897,9 @@ pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
         "Focus Page Down",
         None,
         |wb, w, cx| {
+            let page = wb.explorer_page_rows();
             wb.tree_command(w, cx, |t| {
-                for _ in 0..PAGE_ROWS - 1 {
+                for _ in 0..page.saturating_sub(1).max(1) {
                     t.key_down();
                 }
                 None
@@ -867,8 +912,9 @@ pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
         "Focus Page Up",
         None,
         |wb, w, cx| {
+            let page = wb.explorer_page_rows();
             wb.tree_command(w, cx, |t| {
-                for _ in 0..PAGE_ROWS - 1 {
+                for _ in 0..page.saturating_sub(1).max(1) {
                     t.key_up();
                 }
                 None
@@ -945,7 +991,7 @@ pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
         "workbench.view.explorer",
         "Show Explorer",
         Some("View"),
-        Workbench::focus_explorer,
+        Workbench::show_explorer,
     );
     register(
         reg,

@@ -499,12 +499,15 @@ impl Workbench {
                 (loaded, true)
             }
             Err(err) => {
-                self.preserve_focus = false;
                 tracing::warn!(%err, "open failed");
                 let path = self
                     .doc(id)
                     .and_then(|d| d.path.clone())
                     .unwrap_or_default();
+                // A search result's selection waits for no file that failed to open.
+                if self.pending_selection.as_ref().is_some_and(|p| p.0 == path) {
+                    self.pending_selection = None;
+                }
                 self.message = Some(StatusMessage {
                     text: err.to_string(),
                     source: MessageSource::Open(path),
@@ -615,14 +618,20 @@ impl Workbench {
                 None => window.focus(&self.focus_handle, cx),
             }
         }
-        // `explorer.autoReveal`: the tree follows the active editor.
-        if let Some(path) = self.active_document().and_then(|d| d.path.clone())
-            && self
-                .explorer
-                .as_ref()
-                .is_some_and(|e| e.tree.selected() != Some(path.as_path()))
-        {
-            self.reveal_in_explorer(path, window, cx);
+        // `explorer.autoReveal`: the tree follows the active editor when it changes.
+        let active = self
+            .active_document()
+            .and_then(|d| Some((d.id, d.path.clone()?)));
+        if active.is_some() && active != self.revealed_editor {
+            self.revealed_editor = active.clone();
+            if let Some((_, path)) = active
+                && self
+                    .explorer
+                    .as_ref()
+                    .is_some_and(|e| e.tree.selected() != Some(path.as_path()))
+            {
+                self.reveal_in_explorer(path, window, cx);
+            }
         }
         if let Some(id) = self.groups.active_doc() {
             self.mru.retain(|&d| d != id);

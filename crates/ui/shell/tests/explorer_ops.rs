@@ -328,3 +328,101 @@ fn a_drop_that_replaces_asks_again_and_closes_the_replaced_editor(cx: &mut TestA
         [("docs/b.txt".to_string(), false, "b".to_string())]
     );
 }
+
+/// Deleting a file with unsaved changes says so first (VS Code's `dirtyMessageFileDelete`)
+/// and that one question is the confirmation; the unsaved editor goes with the file.
+#[gpui::test]
+fn deleting_an_unsaved_file_warns_about_its_changes(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("b.txt"));
+    cx.simulate_input(h.any, "edit ");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "b.txt");
+    cx.simulate_keystrokes(h.any, "cmd-backspace");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "You are deleting b.txt with unsaved changes. Do you want to continue?".to_string(),
+            "Your changes will be lost if you don't save them.".to_string()
+        ))
+    );
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt(), "no second question");
+    assert!(!ws.join("b.txt").exists());
+    assert!(documents(&h, cx, &ws).is_empty());
+    // A folder counts its unsaved files.
+    h.open(cx, &ws.join("src/main.rs"));
+    cx.simulate_input(h.any, "x");
+    h.open(cx, &ws.join("src/deep/inner.rs"));
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "src");
+    cx.simulate_keystrokes(h.any, "alt-cmd-backspace");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some(
+            "You are deleting a folder with unsaved changes in 2 files. Do you want to continue?"
+                .to_string()
+        )
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(ws.join("src").exists());
+}
+
+/// After a delete the selection moves on from the deleted row, even when it was moved
+/// while the question was up.
+#[gpui::test]
+fn a_delete_selects_the_row_after_the_deleted_one(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "A.txt");
+    cx.simulate_keystrokes(h.any, "cmd-backspace");
+    select(&h, cx, "docs");
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+    assert!(!ws.join("A.txt").exists());
+    assert_eq!(selected(&h, cx).as_deref(), Some("b.txt"));
+}
+
+/// A folder dropped into its own subtree is refused before any question (VS Code shows
+/// no drop target there); new and renamed files reach Quick Open's index at once.
+#[gpui::test]
+fn a_folder_cannot_be_dropped_into_itself_and_new_files_are_indexed(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "src");
+    cx.simulate_keystrokes(h.any, "right");
+    cx.run_until_parked();
+    let rows = tree(&h, cx);
+    assert_eq!(rows[2], "  deep/");
+    drag_row(&h, cx, "explorer-row-1", "explorer-row-2"); // src/ onto src/deep/
+    assert!(!cx.has_pending_prompt());
+    assert!(ws.join("src/deep").is_dir());
+    let indexed = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.indexed_files())
+            .unwrap()
+            .unwrap_or_default()
+    };
+    select(&h, cx, "docs");
+    run(&h, cx, "explorer.newFile");
+    cx.simulate_input(h.any, "fresh.md");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert!(indexed(&h, cx).contains(&"docs/fresh.md".to_string()));
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "docs/fresh.md");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "renamed.md");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    let files = indexed(&h, cx);
+    assert!(files.contains(&"docs/renamed.md".to_string()), "{files:?}");
+    assert!(!files.contains(&"docs/fresh.md".to_string()));
+}
