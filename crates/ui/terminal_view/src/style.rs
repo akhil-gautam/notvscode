@@ -16,6 +16,8 @@ pub struct TerminalStyle {
     pub letter_spacing: f32,
     pub font_weight: FontWeight,
     pub font_weight_bold: FontWeight,
+    /// `terminal.integrated.fontLigatures.enabled`.
+    pub font_ligatures: bool,
     /// `terminal.integrated.cursorWidth`, for the `line` cursor.
     pub cursor_width: Pixels,
     pub palette: TerminalPalette,
@@ -97,6 +99,7 @@ impl TerminalStyle {
             letter_spacing: settings.letter_spacing,
             font_weight: FontWeight(settings.font_weight as f32),
             font_weight_bold: FontWeight(settings.font_weight_bold as f32),
+            font_ligatures: settings.font_ligatures,
             cursor_width: px(settings.cursor_width),
             palette: TerminalPalette::from_theme(theme, location),
             frame: FrameOptions::from_settings(settings, true),

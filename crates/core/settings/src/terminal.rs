@@ -91,6 +91,8 @@ pub struct TerminalSettings {
     /// `terminal.integrated.tabs.location` is `left` (default `right`).
     pub tabs_location_left: bool,
     pub ignore_bracketed_paste_mode: bool,
+    /// `terminal.integrated.fontLigatures.enabled`.
+    pub font_ligatures: bool,
 }
 
 impl TerminalSettings {
@@ -137,7 +139,8 @@ pub(crate) fn defaults() -> Value {
         "terminal.integrated.tabs.enabled": true,
         "terminal.integrated.tabs.hideCondition": "singleTerminal",
         "terminal.integrated.tabs.location": "right",
-        "terminal.integrated.ignoreBracketedPasteMode": false
+        "terminal.integrated.ignoreBracketedPasteMode": false,
+        "terminal.integrated.fontLigatures.enabled": false
     })
 }
 
@@ -288,5 +291,6 @@ pub(crate) fn read(r: &mut Reader) -> TerminalSettings {
         ),
         tabs_location_left: r.one_of(&key("tabs.location"), &[("left", true), ("right", false)]),
         ignore_bracketed_paste_mode: r.bool(&key("ignoreBracketedPasteMode")),
+        font_ligatures: r.bool(&key("fontLigatures.enabled")),
     }
 }

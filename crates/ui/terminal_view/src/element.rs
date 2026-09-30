@@ -4,15 +4,16 @@
 use crate::{TerminalStyle, TerminalView, style::hsla, view::Measured};
 use gpui::{
     App, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, Font,
-    FontStyle, GlobalElementId, Hsla, IntoElement, LayoutId, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, ShapedLine, SharedString, StrikethroughStyle, Style, TextRun,
-    UnderlineStyle, Window, fill, font, point, px, relative, size,
+    FontFeatures, FontStyle, GlobalElementId, Hsla, IntoElement, LayoutId, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, ShapedLine, SharedString, StrikethroughStyle, Style,
+    TextRun, UnderlineStyle, Window, fill, font, point, px, relative, size,
 };
 use nv_terminal::{
     frame::{Frame, FrameCell, FrameCursor, FrameCursorShape, Underline},
     links::TerminalLink,
     metrics::{PADDING_LEFT, PADDING_TOP, SCROLLBAR_WIDTH},
 };
+use std::sync::Arc;
 
 pub struct TerminalElement {
     view: Entity<TerminalView>,
@@ -32,8 +33,13 @@ pub(crate) fn content_origin(bounds: Bounds<Pixels>) -> gpui::Point<Pixels> {
     )
 }
 
+/// A cell's font. Without `terminal.integrated.fontLigatures.enabled` ligatures and
+/// contextual alternates are off, as in xterm.js, which draws each cell on its own.
 pub(crate) fn cell_font(style: &TerminalStyle, bold: bool, italic: bool) -> Font {
     let mut f = font(style.font_family.clone());
+    if !style.font_ligatures {
+        f.features = FontFeatures(Arc::new(vec![("calt".into(), 0), ("liga".into(), 0)]));
+    }
     f.weight = if bold {
         style.font_weight_bold
     } else {
@@ -469,5 +475,29 @@ impl Element for TerminalElement {
                 view.update(cx, |v, cx| v.on_mouse_up(ev, window, cx));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ligatures_are_off_unless_enabled() {
+        // xterm.js draws cell by cell, so `->` or `!=` never join unless
+        // `terminal.integrated.fontLigatures.enabled` is on.
+        let mut style = TerminalStyle::from_theme(&nv_theme::Theme::dark_2026());
+        let off = cell_font(&style, false, false).features;
+        assert_eq!(
+            off.tag_value_list(),
+            [("calt".to_string(), 0), ("liga".to_string(), 0)]
+        );
+        style.font_ligatures = true;
+        assert!(
+            cell_font(&style, true, false)
+                .features
+                .tag_value_list()
+                .is_empty()
+        );
     }
 }

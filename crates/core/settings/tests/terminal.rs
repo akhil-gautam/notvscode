@@ -42,6 +42,8 @@ fn defaults_are_vs_code_macos_defaults() {
     assert_eq!(t.tabs_hide_condition, TabsHideCondition::SingleTerminal);
     assert!(!t.tabs_location_left);
     assert!(!t.ignore_bracketed_paste_mode);
+    assert!(!t.font_ligatures);
+    assert!(terminal(r#"{"terminal.integrated.fontLigatures.enabled": true}"#).font_ligatures);
     let names: Vec<&str> = t.profiles.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["bash", "fish", "pwsh", "tmux", "zsh"]);
     assert_eq!(
