@@ -2,16 +2,59 @@
 //! `regex` crate (linear time); when it rejects one that JS accepts (look-around,
 //! backreferences), `fancy-regex` takes over, since VS Code users paste JS regexes (VS
 //! Code's own search falls back to PCRE2 the same way). Both run with multi-line `^`/`$`
-//! and CRLF-aware line anchors. A backtracking search that gives up (its step limit) ends
-//! the matches quietly; nothing here panics on a pattern or a text.
+//! and CRLF-aware line anchors. A search gets one [`Budget`] for all the lines and matches
+//! it runs over: when the backtracker hits its step limit or the budget's time runs out,
+//! the search stops and the budget says so, and callers report [`TOO_EXPENSIVE`] instead
+//! of showing partial results. Nothing here panics on a pattern or a text.
 //!
 //! Searches run line by line unless the pattern can match a line break (VS Code
 //! `isMultilineRegexSource`), as VS Code's editor find and its ripgrep search do; a
 //! multi-line search sees `\r\n` as `\n` ([`segments`]).
-use std::{borrow::Cow, ops::Range};
+use std::{
+    borrow::Cow,
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 /// `regex`'s default compiled-size limit, applied to the fallback's delegated parts too.
 const SIZE_LIMIT: usize = 10 * (1 << 20);
+/// Backtracking steps one match attempt may take (fancy-regex's default, set explicitly):
+/// tens of milliseconds.
+const BACKTRACK_LIMIT: usize = 1_000_000;
+
+/// Shown when a search used up its [`Budget`].
+pub const TOO_EXPENSIVE: &str = "The regular expression takes too long to evaluate (too much backtracking). Try a simpler pattern.";
+
+/// What one search may spend in the backtracking engine, shared by every line, match and
+/// call of that search. The linear engine never uses it up.
+#[derive(Clone, Debug)]
+pub struct Budget {
+    deadline: Option<Instant>,
+    exhausted: bool,
+}
+
+impl Budget {
+    /// A budget of `time` from now.
+    pub fn new(time: Duration) -> Self {
+        Budget {
+            deadline: Instant::now().checked_add(time),
+            exhausted: false,
+        }
+    }
+
+    /// The backtracker hit its step limit or the time ran out: the search stopped early.
+    pub fn is_exhausted(&self) -> bool {
+        self.exhausted
+    }
+
+    /// Whether the backtracker may run another match attempt.
+    fn allows(&mut self) -> bool {
+        if !self.exhausted && self.deadline.is_some_and(|d| Instant::now() >= d) {
+            self.exhausted = true;
+        }
+        !self.exhausted
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum SearchRegex {
@@ -74,6 +117,7 @@ impl SearchRegex {
                 .multi_line(true)
                 .crlf(true)
                 .delegate_size_limit(SIZE_LIMIT)
+                .backtrack_limit(BACKTRACK_LIMIT)
                 .build()
                 .map(SearchRegex::Fancy)
                 .map_err(|_| err),
@@ -86,23 +130,41 @@ impl SearchRegex {
         matches!(self, SearchRegex::Fancy(_))
     }
 
-    /// Non-overlapping matches, left to right.
-    pub fn find_iter<'r, 'h>(&'r self, hay: &'h str) -> Box<dyn Iterator<Item = Range<usize>> + 'r>
+    /// Non-overlapping matches, left to right. The backtracker stops when `budget` runs
+    /// out (see [`Budget::is_exhausted`]).
+    pub fn find_iter<'r, 'h>(
+        &'r self,
+        hay: &'h str,
+        budget: &'r mut Budget,
+    ) -> Box<dyn Iterator<Item = Range<usize>> + 'r>
     where
         'h: 'r,
     {
         match self {
             SearchRegex::Plain(re) => Box::new(re.find_iter(hay).map(|m| m.range())),
             SearchRegex::Fancy(re) => {
-                Box::new(re.find_iter(hay).map_while(Result::ok).map(|m| m.range()))
+                let mut matches = re.find_iter(hay);
+                Box::new(std::iter::from_fn(move || {
+                    if !budget.allows() {
+                        return None;
+                    }
+                    match matches.next()? {
+                        Ok(m) => Some(m.range()),
+                        Err(_) => {
+                            budget.exhausted = true;
+                            None
+                        }
+                    }
+                }))
             }
         }
     }
 
-    /// Non-overlapping matches with their groups, left to right.
+    /// Non-overlapping matches with their groups, left to right, within `budget`.
     pub fn captures_iter<'r, 'h>(
         &'r self,
         hay: &'h str,
+        budget: &'r mut Budget,
     ) -> Box<dyn Iterator<Item = Captures<'h>> + 'r>
     where
         'h: 'r,
@@ -112,32 +174,44 @@ impl SearchRegex {
                 hay,
                 groups: c.iter().map(|g| g.map(|g| g.range())).collect(),
             })),
-            SearchRegex::Fancy(re) => Box::new(re.captures_iter(hay).map_while(Result::ok).map(
-                move |c| Captures {
-                    hay,
-                    groups: (0..c.len()).map(|i| c.get(i).map(|g| g.range())).collect(),
-                },
-            )),
+            SearchRegex::Fancy(re) => {
+                let mut matches = re.captures_iter(hay);
+                Box::new(std::iter::from_fn(move || {
+                    if !budget.allows() {
+                        return None;
+                    }
+                    match matches.next()? {
+                        Ok(c) => Some(Captures {
+                            hay,
+                            groups: (0..c.len()).map(|i| c.get(i).map(|g| g.range())).collect(),
+                        }),
+                        Err(_) => {
+                            budget.exhausted = true;
+                            None
+                        }
+                    }
+                }))
+            }
         }
     }
 
     /// The leftmost match starting at or after `start`, which sees the text before it
-    /// (for `^`, `\b` and look-behind).
-    pub fn find_at(&self, hay: &str, start: usize) -> Option<Range<usize>> {
+    /// (for `^`, `\b` and look-behind), within `budget`.
+    pub fn find_at(&self, hay: &str, start: usize, budget: &mut Budget) -> Option<Range<usize>> {
         match self {
             SearchRegex::Plain(re) => re.find_at(hay, start).map(|m| m.range()),
-            SearchRegex::Fancy(re) => re
-                .find_from_pos(hay, start)
-                .ok()
-                .flatten()
-                .map(|m| m.range()),
-        }
-    }
-
-    pub fn is_match(&self, hay: &str) -> bool {
-        match self {
-            SearchRegex::Plain(re) => re.is_match(hay),
-            SearchRegex::Fancy(re) => re.is_match(hay).unwrap_or(false),
+            SearchRegex::Fancy(re) => {
+                if !budget.allows() {
+                    return None;
+                }
+                match re.find_from_pos(hay, start) {
+                    Ok(m) => m.map(|m| m.range()),
+                    Err(_) => {
+                        budget.exhausted = true;
+                        None
+                    }
+                }
+            }
         }
     }
 }
@@ -239,14 +313,16 @@ impl<'t> Segment<'t> {
     }
 }
 
-/// The segments a search of `text[h]` runs over: each line, or for a `multiline` pattern
-/// the whole range with CRLF read as LF.
-pub fn segments(text: &str, h: Range<usize>, multiline: bool) -> Vec<Segment<'_>> {
+/// The segments a search of `text[h]` runs over, lazily: each line, or for a `multiline`
+/// pattern the whole range with CRLF read as LF.
+pub fn segments(
+    text: &str,
+    h: Range<usize>,
+    multiline: bool,
+) -> Box<dyn Iterator<Item = Segment<'_>> + '_> {
     if multiline {
-        vec![Segment::lf_normalized(text, h)]
+        Box::new(std::iter::once(Segment::lf_normalized(text, h)))
     } else {
-        line_ranges(text, h)
-            .map(|r| Segment::borrowed(text, r))
-            .collect()
+        Box::new(line_ranges(text, h).map(|r| Segment::borrowed(text, r)))
     }
 }

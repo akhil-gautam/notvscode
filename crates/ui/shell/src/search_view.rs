@@ -154,15 +154,16 @@ fn replacement_edits(
     with: &str,
     is_regex: bool,
     preserve: bool,
-) -> Vec<(Range<usize>, String)> {
-    re.captures(text)
+) -> Result<Vec<(Range<usize>, String)>, search::SearchError> {
+    Ok(re
+        .captures(text)?
         .into_iter()
         .filter(|m| !m.range.is_empty())
         .map(|m| {
             let with = replacement_for(&m, with, is_regex, preserve);
             (m.range, with)
         })
-        .collect()
+        .collect())
 }
 
 fn apply_edits(text: &str, edits: &[(Range<usize>, String)]) -> String {
@@ -393,7 +394,14 @@ impl Workbench {
                 if known.is_none() && folder.as_ref().is_some_and(|root| !path.starts_with(root)) {
                     continue;
                 }
-                let matches = search::search_text(&text, &re, options.max_results);
+                let matches = match search::search_text(&text, &re, options.max_results) {
+                    Ok(matches) => matches,
+                    Err(_) => {
+                        // Given up: the editor's text is left out, like a file on disk.
+                        summary.too_expensive += 1;
+                        Vec::new()
+                    }
+                };
                 match (known, matches.is_empty()) {
                     (Some(i), true) => {
                         results.remove(i);
@@ -493,7 +501,13 @@ impl Workbench {
                 .find(|d| !d.loading && d.path.as_ref() == Some(&path))
             {
                 let text = doc.view.read(cx).editor().text();
-                let edits = replacement_edits(&text, &re, with, is_regex, preserve);
+                let edits = match replacement_edits(&text, &re, with, is_regex, preserve) {
+                    Ok(edits) => edits,
+                    Err(err) => {
+                        failed = Some(err.to_string());
+                        continue;
+                    }
+                };
                 doc.view.update(cx, |v, cx| {
                     v.update_editor(cx, |e| {
                         if let Err(err) = e.apply_replacements(&edits) {
@@ -507,7 +521,8 @@ impl Workbench {
                 .map_err(|e| e.to_string())
                 .and_then(|loaded| {
                     let text = loaded.rope.to_string();
-                    let edits = replacement_edits(&text, &re, with, is_regex, preserve);
+                    let edits = replacement_edits(&text, &re, with, is_regex, preserve)
+                        .map_err(|e| e.to_string())?;
                     if edits.is_empty() {
                         return Ok(());
                     }
@@ -1036,6 +1051,14 @@ impl Workbench {
             return Some(text(vec![div().child(notice.clone()).into_any_element()]));
         }
         let summary = s.summary?;
+        // Files whose regex gave up are left out: say so rather than show "No results".
+        if summary.too_expensive > 0 && summary.matches == 0 {
+            return Some(text(vec![
+                div()
+                    .child(nv_editor::find::TOO_EXPENSIVE)
+                    .into_any_element(),
+            ]));
+        }
         if summary.matches == 0 {
             if self.folder.is_none() {
                 return Some(text(vec![
@@ -1061,6 +1084,13 @@ impl Workbench {
                 .child(results_message(summary.matches, summary.files))
                 .into_any_element(),
         ];
+        if summary.too_expensive > 0 {
+            children.push(
+                div()
+                    .child(format!(" - {}", nv_editor::find::TOO_EXPENSIVE))
+                    .into_any_element(),
+            );
+        }
         if summary.limit_hit {
             children.push(
                 div()

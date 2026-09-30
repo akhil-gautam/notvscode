@@ -177,6 +177,38 @@ fn regex_matches_lines_and_bad_regexes_report_an_error() {
     assert_eq!(info.label(), "No results");
 }
 
+/// The probe: `(a|a)*\1b` over 200 lines of `a`s froze find for 19 s (each line had its
+/// own backtracking allowance), then said "No results". One budget covers the whole
+/// search now: it stops at the first line that hits the backtrack limit and reports it.
+#[test]
+fn a_regex_that_backtracks_too_much_reports_an_error_quickly() {
+    let line = "a".repeat(40);
+    let text: String = std::iter::repeat_n(line.as_str(), 200)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut ed = editor(&format!("|{text}"));
+    exec(&mut ed, "editor.action.startFindReplaceAction");
+    exec(&mut ed, "toggleFindRegex");
+    let t = std::time::Instant::now();
+    ed.set_find_search("(a|a)*\\1b");
+    let info = ed.find_match_info();
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(info.count, 0);
+    assert_eq!(info.error.as_deref(), Some(nv_editor::find::TOO_EXPENSIVE));
+    // Replace All edits nothing.
+    ed.set_find_replace("x");
+    exec(&mut ed, "editor.action.replaceAll");
+    assert_eq!(ed.text(), text);
+    // A simpler pattern clears the error.
+    ed.set_find_search("a+");
+    let info = ed.find_match_info();
+    assert_eq!((info.count, info.error), (200, None));
+}
+
 #[test]
 fn empty_regex_matches_advance_line_by_line() {
     let mut ed = editor("|a\nb\nc");

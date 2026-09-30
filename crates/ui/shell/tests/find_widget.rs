@@ -153,3 +153,39 @@ fn the_close_button_hides_the_widget(cx: &mut TestAppContext) {
     assert!(!h.context_true(cx, "findWidgetVisible"));
     assert!(h.context_true(cx, "editorTextFocus"));
 }
+
+/// A regex that backtracks too much stops at once and says so under the find input
+/// (VS Code's input validation message), instead of freezing and showing "No results".
+#[gpui::test]
+fn a_regex_that_takes_too_long_shows_an_error_under_the_input(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let line = "a".repeat(40);
+    let text = format!("{}\n", vec![line.as_str(); 200].join("\n"));
+    open_text(&h, cx, &text);
+    cx.simulate_keystrokes(h.any, "cmd-f alt-cmd-r");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "(a|a)*\\1b");
+    cx.run_until_parked();
+    assert_eq!(find_input(&h, cx), "(a|a)*\\1b");
+    let error = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.find_match_info().error)
+            })
+        })
+        .unwrap();
+    assert_eq!(error.as_deref(), Some(nv_editor::find::TOO_EXPENSIVE));
+    let input = h.bounds(cx, "find-input").expect("drawn");
+    let message = h
+        .bounds(cx, "find-input-message")
+        .expect("the message is drawn");
+    assert_eq!(message.origin.x, input.origin.x);
+    assert!(message.origin.y >= input.origin.y + input.size.height - px(1.));
+    // Fixing the pattern takes the message away.
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "a+");
+    cx.run_until_parked();
+    assert!(h.bounds(cx, "find-input-message").is_none());
+}

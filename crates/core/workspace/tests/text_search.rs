@@ -22,6 +22,7 @@ fn q(pattern: &str) -> TextQuery {
 fn ranges(text: &str, query: &TextQuery) -> Vec<(u32, Vec<std::ops::Range<usize>>)> {
     let re = compile(query).unwrap();
     search_text(text, &re, 1000)
+        .unwrap()
         .into_iter()
         .map(|m| (m.line, m.ranges))
         .collect()
@@ -239,19 +240,24 @@ fn replacements_expand_groups_and_escapes_in_regex_mode() {
         .unwrap()
     };
     assert_eq!(
-        replace_in_text("a=1, b=2", &re("(\\w)=(\\d)"), "$2:$1", true),
+        replace_in_text("a=1, b=2", &re("(\\w)=(\\d)"), "$2:$1", true).unwrap(),
         ("1:a, 2:b".to_string(), 2)
     );
     assert_eq!(
-        replace_in_text("ab", &re("b"), "[$&]\\n\\t\\\\", true).0,
+        replace_in_text("ab", &re("b"), "[$&]\\n\\t\\\\", true)
+            .unwrap()
+            .0,
         "a[b]\n\t\\"
     );
     // $9 without a group 9 stays literal, like VS Code.
-    assert_eq!(replace_in_text("ab", &re("b"), "$9", true).0, "a$9");
+    assert_eq!(
+        replace_in_text("ab", &re("b"), "$9", true).unwrap().0,
+        "a$9"
+    );
     // Literal mode: the replacement is taken as is.
     let lit = compile(&q("a")).unwrap();
     assert_eq!(
-        replace_in_text("Aa", &lit, "$1\\n", false),
+        replace_in_text("Aa", &lit, "$1\\n", false).unwrap(),
         ("$1\\n$1\\n".to_string(), 2)
     );
 }
@@ -299,17 +305,18 @@ fn replace_skips_empty_matches_like_the_search() {
     .unwrap();
     assert_eq!(
         search_text("ab12", &re, 100)
+            .unwrap()
             .into_iter()
             .map(|m| m.ranges)
             .collect::<Vec<_>>(),
         [vec![2..4]]
     );
     assert_eq!(
-        replace_in_text("ab12", &re, "#", true),
+        replace_in_text("ab12", &re, "#", true).unwrap(),
         ("ab#".to_string(), 1)
     );
     assert_eq!(
-        nv_workspace::search::replacement_edits("ab12", &re, "#", true),
+        nv_workspace::search::replacement_edits("ab12", &re, "#", true).unwrap(),
         [(2..4, "#".to_string())]
     );
     let dir = tempfile::tempdir().unwrap();
@@ -331,7 +338,7 @@ fn long_lines_give_every_match_its_own_preview_window() {
     line.push_str(&"é".repeat(10_000));
     line.push_str("needle needle\nnext needle\n");
     let re = compile(&q("needle")).unwrap();
-    let found = search_text(&line, &re, 100);
+    let found = search_text(&line, &re, 100).unwrap();
     assert_eq!(found.len(), 2);
     let m = &found[0];
     assert_eq!(m.ranges, [12_000..12_006, 32_006..32_012, 32_013..32_019]);
@@ -367,7 +374,7 @@ fn many_matches_on_a_long_line_are_linear() {
     let line = "ab ".repeat(700_000);
     let re = compile(&q("ab")).unwrap();
     let t = std::time::Instant::now();
-    let found = search_text(&line, &re, 20_000);
+    let found = search_text(&line, &re, 20_000).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].ranges.len(), 20_000);
     assert!(
@@ -417,9 +424,24 @@ fn search_paths_expand_like_parse_search_paths() {
     assert_eq!(expand_glob_list("./"), ["**"]);
     assert_eq!(expand_glob_list("src/"), ["**/src/**", "**/src"]);
     assert_eq!(expand_glob_list(".ts"), ["**/*.ts/**", "**/*.ts"]);
-    assert!(expand_glob_list("../other").is_empty());
+    assert_eq!(expand_glob_list("../other"), ["../other"]);
     let dir = tree();
     let root = dir.path();
+    // A search path outside the folder only: nothing here is searched (it searched every
+    // file when the dropped path left the include list empty).
+    let outside = SearchOptions {
+        includes: expand_glob_list("../other"),
+        ..defaults()
+    };
+    assert!(run(root, &q("todo"), &outside).0.is_empty());
+    let mixed = SearchOptions {
+        includes: expand_glob_list("../other, ./src"),
+        ..defaults()
+    };
+    assert_eq!(
+        rels(root, &run(root, &q("todo"), &mixed).0),
+        ["src/lib.rs", "src/main.rs"]
+    );
     for include in ["./src", "src/", "./src/", ".rs"] {
         let opts = SearchOptions {
             includes: expand_glob_list(include),
@@ -465,13 +487,14 @@ fn lookaround_and_backreferences_search_and_replace() {
     let text = "let foo = 1;\nfoobar(foo);\n";
     assert_eq!(
         search_text(text, &re("foo(?!bar)"), 100)
+            .unwrap()
             .into_iter()
             .map(|m| (m.line, m.ranges))
             .collect::<Vec<_>>(),
         [(0, vec![4..7]), (1, vec![7..10])]
     );
     assert_eq!(
-        replace_in_text("aa bb ab", &re("(\\w)\\1"), "<$1>", true),
+        replace_in_text("aa bb ab", &re("(\\w)\\1"), "<$1>", true).unwrap(),
         ("<a> <b> ab".to_string(), 2)
     );
     assert!(
@@ -497,11 +520,12 @@ fn regexes_search_and_replace_line_by_line_unless_multiline() {
     };
     let text = "a  \n\n\t\nb \r\n\r\nc";
     assert_eq!(
-        replace_in_text(text, &re(r"\s+$"), "", true),
+        replace_in_text(text, &re(r"\s+$"), "", true).unwrap(),
         ("a\n\n\nb\r\n\r\nc".to_string(), 3)
     );
     assert_eq!(
         search_text(text, &re(r"\s+$"), 100)
+            .unwrap()
             .into_iter()
             .map(|m| (m.line, m.ranges))
             .collect::<Vec<_>>(),
@@ -509,26 +533,36 @@ fn regexes_search_and_replace_line_by_line_unless_multiline() {
     );
     // `.*` stays on its line; `^` and `$` are the line's.
     assert_eq!(
-        replace_in_text("ab\ncd\n", &re("^.*$"), "[$&]", true).0,
+        replace_in_text("ab\ncd\n", &re("^.*$"), "[$&]", true)
+            .unwrap()
+            .0,
         "[ab]\n[cd]\n"
     );
     // Multi-line patterns see the text whole, with CRLF read as LF.
     assert_eq!(
-        replace_in_text("xa\r\nby", &re(r"a\nb"), "-", true),
+        replace_in_text("xa\r\nby", &re(r"a\nb"), "-", true).unwrap(),
         ("x-y".to_string(), 1)
     );
     assert_eq!(
-        replace_in_text("xa\r\nby", &re(r"a\s+b"), "-", true).1,
+        replace_in_text("xa\r\nby", &re(r"a\s+b"), "-", true)
+            .unwrap()
+            .1,
         0,
         "\\s alone is not multi-line"
     );
-    assert_eq!(replace_in_text("xa\r\nby", &re(r"a\W+b"), "-", true).1, 1);
     assert_eq!(
-        replace_in_text("xa\r\nby", &compile(&q("a\nb")).unwrap(), "-", false),
+        replace_in_text("xa\r\nby", &re(r"a\W+b"), "-", true)
+            .unwrap()
+            .1,
+        1
+    );
+    assert_eq!(
+        replace_in_text("xa\r\nby", &compile(&q("a\nb")).unwrap(), "-", false).unwrap(),
         ("x-y".to_string(), 1)
     );
     assert_eq!(
         search_text("1\r\n2 a\r\nb\r\n", &re(r"a\nb"), 100)
+            .unwrap()
             .into_iter()
             .map(|m| (m.line, m.ranges))
             .collect::<Vec<_>>(),
@@ -540,4 +574,65 @@ fn regexes_search_and_replace_line_by_line_unless_multiline() {
     std::fs::write(&p, "keep  \n\n\nme\n").unwrap();
     assert_eq!(replace_in_file(&p, &re(r"\s+$"), "", true).unwrap(), 1);
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "keep\n\n\nme\n");
+}
+
+/// A regex that backtracks too much gives up per file with one budget for all its lines:
+/// the file is reported (`too_expensive`) instead of silently losing matches, other files
+/// are still searched, and replace touches nothing in it. Whole-text (multi-line) searches
+/// give up the same way instead of stopping at the first error.
+#[test]
+fn a_file_whose_regex_gives_up_is_reported_and_left_alone() {
+    let re = |p: &str| {
+        compile(&TextQuery {
+            is_regex: true,
+            ..q(p)
+        })
+        .unwrap()
+    };
+    let text = format!("{}\n", vec!["a".repeat(40); 200].join("\n"));
+    for p in [r"(a|a)*\1b", r"(a|a)*\1b\n"] {
+        assert_eq!(
+            search_text(&text, &re(p), 100),
+            Err(SearchError::TooExpensive),
+            "{p}"
+        );
+        assert_eq!(
+            replace_in_text(&text, &re(p), "x", true),
+            Err(SearchError::TooExpensive)
+        );
+    }
+    assert_eq!(
+        SearchError::TooExpensive.to_string(),
+        nv_regex::TOO_EXPENSIVE
+    );
+    let dir = tree();
+    let root = dir.path();
+    write(root, "src/aaa.txt", &text);
+    write(root, "src/ok.txt", "b\n");
+    let t = std::time::Instant::now();
+    let found = Mutex::new(Vec::new());
+    let summary = search(
+        root,
+        &TextQuery {
+            is_regex: true,
+            ..q(r"(a|a)*\1b|^b$")
+        },
+        &defaults(),
+        &AtomicBool::new(false),
+        &|f| found.lock().unwrap().push(f),
+    )
+    .unwrap();
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(summary.too_expensive, 1);
+    assert_eq!(rels(root, &found.into_inner().unwrap()), ["src/ok.txt"]);
+    let p = root.join("src/aaa.txt");
+    assert_eq!(
+        replace_in_file(&p, &re(r"(a|a)*\1b"), "x", true),
+        Err(SearchError::TooExpensive)
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
 }

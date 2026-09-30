@@ -8,13 +8,14 @@
 use crate::ExcludeSet;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 pub use nv_regex::SearchRegex;
-use nv_regex::Segment;
+use nv_regex::{Budget, Segment};
 use nv_settings::ExcludeValue;
 use std::{
     io::Read,
     ops::Range,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    time::Duration,
 };
 
 /// VS Code `search.maxResults`.
@@ -44,7 +45,15 @@ pub enum SearchError {
     Regex(String),
     #[error("{0}")]
     Io(String),
+    /// The backtracking engine used up a file's [`Budget`]: its matches would be
+    /// incomplete, so none are reported and nothing is replaced.
+    #[error("{}", nv_regex::TOO_EXPENSIVE)]
+    TooExpensive,
 }
+
+/// Time the backtracking engine may spend on one file (every line of it) before the file's
+/// search gives up with [`SearchError::TooExpensive`].
+const FILE_BUDGET: Duration = Duration::from_secs(1);
 
 /// A compiled Search view query. Unless the pattern can match a line break (VS Code
 /// `isMultilineRegexSource`, or a literal with a line break) it runs line by line, as
@@ -119,37 +128,54 @@ impl TextPattern {
     }
 
     /// Call `f` with each non-empty match in `text` (byte ranges into `text`, with its
-    /// groups when `with_groups`), left to right, until it returns `false`.
+    /// groups when `with_groups`), left to right, until it returns `false`. The whole text
+    /// shares one budget; [`SearchError::TooExpensive`] when it runs out.
     fn visit(
         &self,
         text: &str,
         with_groups: bool,
         f: &mut dyn FnMut(Range<usize>, Vec<Option<String>>) -> bool,
+    ) -> Result<(), SearchError> {
+        let mut budget = Budget::new(FILE_BUDGET);
+        self.visit_within(text, with_groups, f, &mut budget);
+        if budget.is_exhausted() {
+            return Err(SearchError::TooExpensive);
+        }
+        Ok(())
+    }
+
+    fn visit_within(
+        &self,
+        text: &str,
+        with_groups: bool,
+        f: &mut dyn FnMut(Range<usize>, Vec<Option<String>>) -> bool,
+        budget: &mut Budget,
     ) {
-        let mut run = |seg: Segment| {
+        let mut run = |seg: Segment, budget: &mut Budget| {
             let hay = seg.text();
             let map = |r: Range<usize>| seg.original(r.start)..seg.original(r.end);
-            if with_groups {
+            let more = if with_groups {
                 self.re
-                    .captures_iter(hay)
+                    .captures_iter(hay, budget)
                     .filter(|caps| !caps.range().is_empty())
                     .all(|caps| f(map(caps.range()), caps.strings()))
             } else {
                 self.re
-                    .find_iter(hay)
+                    .find_iter(hay, budget)
                     .filter(|r| !r.is_empty())
                     .all(|r| f(map(r), Vec::new()))
-            }
+            };
+            more && !budget.is_exhausted()
         };
         let whole = 0..text.len();
         if self.multiline {
-            run(Segment::lf_normalized(text, whole));
+            run(Segment::lf_normalized(text, whole), budget);
         } else if self.single_line_literal {
-            run(Segment::borrowed(text, whole));
+            run(Segment::borrowed(text, whole), budget);
         } else if self.skip_lines {
             let mut pos = 0;
             while pos < text.len() {
-                let Some(m) = self.re.find_at(text, pos) else {
+                let Some(m) = self.re.find_at(text, pos, budget) else {
                     return;
                 };
                 // The line holding the match's start (a match starting at a line break
@@ -170,14 +196,14 @@ impl TextPattern {
                     start
                 };
                 let (line, next) = line_at(text, start);
-                if !run(Segment::borrowed(text, line)) {
+                if !run(Segment::borrowed(text, line), budget) {
                     return;
                 }
                 pos = next;
             }
         } else {
             for line in nv_regex::line_ranges(text, whole) {
-                if !run(Segment::borrowed(text, line)) {
+                if !run(Segment::borrowed(text, line), budget) {
                     return;
                 }
             }
@@ -185,23 +211,23 @@ impl TextPattern {
     }
 
     /// Every match in `text`, left to right.
-    pub fn find_iter(&self, text: &str) -> Vec<Range<usize>> {
+    pub fn find_iter(&self, text: &str) -> Result<Vec<Range<usize>>, SearchError> {
         let mut out = Vec::new();
         self.visit(text, false, &mut |r, _| {
             out.push(r);
             true
-        });
-        out
+        })?;
+        Ok(out)
     }
 
     /// Every match in `text` with its groups, left to right.
-    pub fn captures(&self, text: &str) -> Vec<TextMatch> {
+    pub fn captures(&self, text: &str) -> Result<Vec<TextMatch>, SearchError> {
         let mut out = Vec::new();
         self.visit(text, true, &mut |range, groups| {
             out.push(TextMatch { range, groups });
             true
-        });
-        out
+        })?;
+        Ok(out)
     }
 }
 
@@ -241,7 +267,8 @@ pub fn compile(q: &TextQuery) -> Result<TextPattern, SearchError> {
 /// Split a "files to include/exclude" box on commas outside braces and expand each glob
 /// like VS Code's `QueryBuilder.parseSearchPaths`: `./x` is the folder-relative path and
 /// everything under it, anything else matches at any depth (`**/x` and `**/x/**`) with
-/// trailing slashes trimmed and a leading `.` read as `*.` (`.ts` is `*.ts`).
+/// trailing slashes trimmed and a leading `.` read as `*.` (`.ts` is `*.ts`); `../x`, outside
+/// the folder, is kept as is and matches nothing.
 pub fn expand_glob_list(input: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let (mut depth, mut cur) = (0usize, String::new());
@@ -278,8 +305,11 @@ pub fn expand_glob_list(input: &str) -> Vec<String> {
             }
             continue;
         }
-        // `../x` is a search path outside the folder: nothing searched here matches it.
+        // `../x` is a search path outside the folder: nothing searched here matches it. It
+        // stays in the list (no folder-relative path starts with `..`), so an include of
+        // only such paths searches nothing instead of everything.
         if p == ".." || p.starts_with("../") {
+            out.push(p);
             continue;
         }
         let p = p.trim_start_matches('/').trim_end_matches('/');
@@ -416,6 +446,9 @@ pub struct SearchSummary {
     pub matches: usize,
     /// Stopped at `max_results`.
     pub limit_hit: bool,
+    /// Files whose search used up its regex budget ([`SearchError::TooExpensive`]); their
+    /// matches are left out.
+    pub too_expensive: usize,
 }
 
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {
@@ -428,7 +461,11 @@ fn floor_char_boundary(s: &str, mut i: usize) -> usize {
 /// Matches of `re` in `text`, grouped by the line each match starts on (a match that spans
 /// lines is clipped to its first line), at most `limit` matches. Lines end at `\n` (a
 /// `\r` before it is not part of the line). One pass: each line's end is found once.
-pub fn search_text(text: &str, re: &TextPattern, limit: usize) -> Vec<LineMatch> {
+pub fn search_text(
+    text: &str,
+    re: &TextPattern,
+    limit: usize,
+) -> Result<Vec<LineMatch>, SearchError> {
     let bytes = text.as_bytes();
     let mut out: Vec<LineMatch> = Vec::new();
     let mut count = 0;
@@ -480,8 +517,8 @@ pub fn search_text(text: &str, re: &TextPattern, limit: usize) -> Vec<LineMatch>
         }
         count += 1;
         true
-    });
-    out
+    })?;
+    Ok(out)
 }
 
 fn globset(patterns: &[String]) -> GlobSet {
@@ -549,6 +586,7 @@ pub fn search(
     let matches = AtomicUsize::new(0);
     let files = AtomicUsize::new(0);
     let limit_hit = AtomicBool::new(false);
+    let too_expensive = AtomicUsize::new(0);
     let rel = |p: &Path| -> Option<String> {
         Some(
             p.strip_prefix(root)
@@ -609,17 +647,20 @@ pub fn search(
             let left = options
                 .max_results
                 .saturating_sub(matches.load(Ordering::Relaxed));
-            if left == 0 {
-                // The limit is hit only by a match past it, not by any further file.
-                if search_text(&text, &re, 1).is_empty() {
+            let found = match search_text(&text, &re, left.max(1)) {
+                Ok(found) => found,
+                Err(_) => {
+                    too_expensive.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
                 }
-                limit_hit.store(true, Ordering::Relaxed);
-                return WalkState::Quit;
-            }
-            let found = search_text(&text, &re, left);
+            };
             if found.is_empty() {
                 return WalkState::Continue;
+            }
+            if left == 0 {
+                // The limit is hit only by a match past it, not by any further file.
+                limit_hit.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
             }
             let n: usize = found.iter().map(|m| m.ranges.len()).sum();
             let before = matches.fetch_add(n, Ordering::Relaxed);
@@ -654,6 +695,7 @@ pub fn search(
         files: files.load(Ordering::Relaxed),
         matches: matches.load(Ordering::Relaxed),
         limit_hit: limit_hit.load(Ordering::Relaxed),
+        too_expensive: too_expensive.load(Ordering::Relaxed),
     })
 }
 
@@ -751,14 +793,15 @@ pub fn lcut(text: &str, n: usize, prefix: &str) -> String {
 
 /// Replace every match in `text`. Returns the new text and the number of replacements.
 /// Empty matches are skipped, as in [`search_text`] and [`replacement_edits`], so the disk
-/// gets exactly the replacements the Search view previews.
+/// gets exactly the replacements the Search view previews. A search that gives up
+/// ([`SearchError::TooExpensive`]) replaces nothing.
 pub fn replace_in_text(
     text: &str,
     re: &TextPattern,
     replacement: &str,
     is_regex: bool,
-) -> (String, usize) {
-    let edits = replacement_edits(text, re, replacement, is_regex);
+) -> Result<(String, usize), SearchError> {
+    let edits = replacement_edits(text, re, replacement, is_regex)?;
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for (r, with) in &edits {
@@ -767,7 +810,7 @@ pub fn replace_in_text(
         at = r.end;
     }
     out.push_str(&text[at..]);
-    (out, edits.len())
+    Ok((out, edits.len()))
 }
 
 /// The replacements for `text` as byte-range edits (for a file open in an editor, whose
@@ -777,8 +820,9 @@ pub fn replacement_edits(
     re: &TextPattern,
     replacement: &str,
     is_regex: bool,
-) -> Vec<(Range<usize>, String)> {
-    re.captures(text)
+) -> Result<Vec<(Range<usize>, String)>, SearchError> {
+    Ok(re
+        .captures(text)?
         .into_iter()
         .filter(|m| !m.range.is_empty())
         .map(|m| {
@@ -789,7 +833,7 @@ pub fn replacement_edits(
             };
             (m.range, with)
         })
-        .collect()
+        .collect())
 }
 
 /// Replace every match in the file at `path` on disk, keeping its encoding and line
@@ -801,7 +845,7 @@ pub fn replace_in_file(
     is_regex: bool,
 ) -> Result<usize, SearchError> {
     let loaded = nv_fs::load(path).map_err(|e| SearchError::Io(e.to_string()))?;
-    let (text, count) = replace_in_text(&loaded.rope.to_string(), re, replacement, is_regex);
+    let (text, count) = replace_in_text(&loaded.rope.to_string(), re, replacement, is_regex)?;
     if count > 0 {
         nv_fs::save(path, &nv_text::Rope::from_str(&text), &loaded.meta)
             .map_err(|e| SearchError::Io(e.to_string()))?;
@@ -843,7 +887,11 @@ mod tests {
                 ..fast.clone()
             };
             for t in texts {
-                assert_eq!(fast.captures(t), slow.captures(t), "{p:?} on {t:?}");
+                assert_eq!(
+                    fast.captures(t).unwrap(),
+                    slow.captures(t).unwrap(),
+                    "{p:?} on {t:?}"
+                );
             }
         }
         for p in [r"\Afoo", r"foo\z", r"(?-m)^foo", r"(?i-m:^foo)", r"(?<=a)b"] {

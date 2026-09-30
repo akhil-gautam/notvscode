@@ -94,6 +94,10 @@ pub struct FindStyle {
     pub disabled: Hsla,
     pub error_foreground: Hsla,
     pub error_border: Hsla,
+    /// `inputValidation.errorBackground` / `inputValidation.errorForeground`: the message
+    /// under the find input.
+    pub error_background: Hsla,
+    pub error_message_foreground: Hsla,
     pub input_selection: Hsla,
     /// `editor.findMatchBackground`: the current match.
     pub match_background: Hsla,
@@ -131,6 +135,8 @@ impl FindStyle {
             disabled: color("disabledForeground"),
             error_foreground: color("errorForeground"),
             error_border: color("inputValidation.errorBorder"),
+            error_background: color("inputValidation.errorBackground"),
+            error_message_foreground: color("inputValidation.errorForeground"),
             input_selection: color("editor.selectionBackground"),
             match_background: color("editor.findMatchBackground"),
             match_highlight: color("editor.findMatchHighlightBackground"),

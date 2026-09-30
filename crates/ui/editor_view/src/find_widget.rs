@@ -31,6 +31,8 @@ const PART_MARGIN_RIGHT: f32 = 25.;
 const PART_MARGIN_TOP: f32 = 3.;
 /// `.monaco-inputbox { min-height: 25px }`.
 pub const FIND_INPUT_HEIGHT: f32 = 25.;
+/// `.monaco-inputbox-message { padding: 0.4em; font-size: 12px; line-height: 17px }`.
+const MESSAGE_PADDING: f32 = 4.8;
 /// What is left of the find part after the count and the three buttons.
 pub const FIND_INPUT_WIDTH: f32 = FIND_WIDGET_WIDTH
     - PADDING_LEFT
@@ -268,9 +270,31 @@ impl EditorView {
                 .children(options)
         };
         let w = &self.find_widget;
+        // VS Code's input validation message: a bad regex, or one that took too long.
+        let message = info.error.clone().map(|err| {
+            gpui::deferred(
+                div()
+                    .debug_selector(|| "find-input-message".into())
+                    .absolute()
+                    .top(px(FIND_INPUT_HEIGHT - 1.))
+                    .left_0()
+                    .w(px(FIND_INPUT_WIDTH))
+                    .p(px(MESSAGE_PADDING))
+                    .bg(s.error_background)
+                    .border_1()
+                    .border_color(s.error_border)
+                    .text_color(s.error_message_foreground)
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .child(err),
+            )
+            .with_priority(1)
+        });
         let find_part = div()
             .flex()
             .items_center()
+            .relative()
+            .children(message)
             .child(input_box(
                 "find-input",
                 &w.find,

@@ -170,6 +170,50 @@ fn a_bad_regex_reports_instead_of_searching(cx: &mut TestAppContext) {
     assert_eq!(summary(&h, cx), Some((3, 2)));
 }
 
+/// A file whose regex backtracks too much is left out and the view says so, instead of
+/// silently showing fewer matches (or "No results").
+#[gpui::test]
+fn a_regex_that_gives_up_on_a_file_is_reported(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::write(
+        ws.join("aaa.txt"),
+        format!("{}\n", vec!["a".repeat(40); 200].join("\n")),
+    )
+    .unwrap();
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "(a|a)*\\1b|needle");
+    h.click(cx, "search-regex");
+    cx.run_until_parked();
+    let too_expensive = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.search.as_ref()?.summary.map(|s| s.too_expensive)
+            })
+            .unwrap()
+    };
+    assert_eq!(too_expensive(&h, cx), Some(1));
+    assert_eq!(
+        summary(&h, cx),
+        Some((3, 2)),
+        "the other files are searched"
+    );
+    assert!(h.bounds(cx, "search-message").is_some());
+    // Nothing else matches: the message replaces "No results".
+    h.window
+        .update(cx, |wb, _, cx| {
+            let q = wb.search.as_ref().unwrap().query.clone();
+            q.update(cx, |i, cx| i.set_text("(a|a)*\\1b", cx));
+        })
+        .unwrap();
+    cx.executor().advance_clock(SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    assert_eq!(too_expensive(&h, cx), Some(1));
+    assert_eq!(summary(&h, cx), Some((0, 0)));
+    assert!(h.bounds(cx, "search-message").is_some());
+}
+
 #[gpui::test]
 fn a_click_on_a_match_previews_it_selected_and_f4_steps(cx: &mut TestAppContext) {
     let h = setup(cx);

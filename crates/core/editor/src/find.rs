@@ -8,10 +8,11 @@ use crate::{
     words::{self, CharClass},
 };
 use nv_command::Args;
+pub use nv_regex::TOO_EXPENSIVE;
 pub use nv_regex::is_multiline_regex_source;
-use nv_regex::{SearchRegex, Segment};
+use nv_regex::{Budget, SearchRegex, Segment};
 use nv_text::{Assoc, Bias, SelRange, Selections, UndoGroup};
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 type R = Result<(), EditorError>;
 
@@ -54,7 +55,8 @@ pub struct MatchInfo {
     pub position: usize,
     /// Matches found, at most [`MATCHES_LIMIT`].
     pub count: usize,
-    /// The regex does not compile (the find input shows it as an error).
+    /// The regex does not compile, or the search gave up ([`TOO_EXPENSIVE`]); the find
+    /// input shows it as an error.
     pub error: Option<String>,
 }
 
@@ -196,23 +198,36 @@ struct Query<'a> {
     single_line_literal: bool,
 }
 
-fn segments<'t>(text: &'t str, q: &Query, h: Range<usize>) -> Vec<Segment<'t>> {
+fn segments<'t>(
+    text: &'t str,
+    q: &Query,
+    h: Range<usize>,
+) -> Box<dyn Iterator<Item = Segment<'t>> + 't> {
     if q.single_line_literal {
-        return vec![Segment::borrowed(text, h)];
+        return Box::new(std::iter::once(Segment::borrowed(text, h)));
     }
     nv_regex::segments(text, h, q.multiline)
 }
 
+/// A match with its capture groups.
+type GroupMatch = (Range<usize>, Vec<Option<String>>);
+
+/// Time one search (every line of it) may spend in the backtracking engine before it
+/// stops with [`TOO_EXPENSIVE`]; it runs on the UI thread.
+const FIND_BUDGET: Duration = Duration::from_millis(500);
+
 /// Every match (at most `limit`, counting rejected whole-word candidates like VS Code's
-/// loop), with its groups when `with_groups`.
+/// loop), with its groups when `with_groups`. [`TOO_EXPENSIVE`] when the backtracking
+/// engine used up the search's budget.
 fn search(
     text: &str,
     q: &Query,
     scope: Option<&[Range<usize>]>,
     limit: usize,
     with_groups: bool,
-) -> Vec<(Range<usize>, Vec<Option<String>>)> {
+) -> Result<Vec<GroupMatch>, String> {
     let mut out = Vec::new();
+    let mut budget = Budget::new(FIND_BUDGET);
     for h in haystacks(text, scope) {
         for seg in segments(text, q, h) {
             let hay = seg.text();
@@ -226,17 +241,21 @@ fn search(
                 true
             };
             let more = if with_groups {
-                q.re.captures_iter(hay)
+                q.re.captures_iter(hay, &mut budget)
                     .all(|caps| push(caps.range(), caps.strings()))
             } else {
-                q.re.find_iter(hay).all(|r| push(r, Vec::new()))
+                q.re.find_iter(hay, &mut budget)
+                    .all(|r| push(r, Vec::new()))
             };
+            if budget.is_exhausted() {
+                return Err(TOO_EXPENSIVE.to_string());
+            }
             if !more {
-                return out;
+                return Ok(out);
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn find_all(
@@ -244,11 +263,11 @@ fn find_all(
     q: &Query,
     scope: Option<&[Range<usize>]>,
     limit: usize,
-) -> Vec<Range<usize>> {
-    search(text, q, scope, limit, false)
+) -> Result<Vec<Range<usize>>, String> {
+    Ok(search(text, q, scope, limit, false)?
         .into_iter()
         .map(|(r, _)| r)
-        .collect()
+        .collect())
 }
 
 /// Matches with their capture groups (`None` for a group that did not take part).
@@ -256,7 +275,7 @@ fn find_all_captures(
     text: &str,
     q: &Query,
     scope: Option<&[Range<usize>]>,
-) -> Vec<(Range<usize>, Vec<Option<String>>)> {
+) -> Result<Vec<GroupMatch>, String> {
     search(text, q, scope, usize::MAX, true)
 }
 
@@ -627,9 +646,11 @@ impl Editor {
         if self.find.key.as_ref() != Some(&key) {
             let text = self.text();
             let scope = self.find_scope();
-            let (matches, error) = match self.query() {
-                Ok(Some(q)) => (find_all(&text, &q, scope.as_deref(), MATCHES_LIMIT), None),
-                Ok(None) => (Vec::new(), None),
+            let (matches, error) = match self.query().and_then(|q| {
+                q.map(|q| find_all(&text, &q, scope.as_deref(), MATCHES_LIMIT))
+                    .transpose()
+            }) {
+                Ok(matches) => (matches.unwrap_or_default(), None),
                 Err(e) => (Vec::new(), Some(e)),
             };
             self.find.matches = matches;
@@ -648,7 +669,7 @@ impl Editor {
         let text = self.text();
         let scope = self.find_scope();
         match self.query() {
-            Ok(Some(q)) => find_all(&text, &q, scope.as_deref(), usize::MAX),
+            Ok(Some(q)) => find_all(&text, &q, scope.as_deref(), usize::MAX).unwrap_or_default(),
             _ => Vec::new(),
         }
     }
@@ -973,8 +994,12 @@ pub fn replace_one(ed: &mut Editor, _: &Args) -> R {
     let sel = ed.selections.primary().range();
     let text = ed.text();
     let scope = ed.find_scope();
+    // A search that gave up edits nothing (its error is on the find input).
     let found = match ed.query() {
-        Ok(Some(q)) => find_all_captures(&text, &q, scope.as_deref()),
+        Ok(Some(q)) => match find_all_captures(&text, &q, scope.as_deref()) {
+            Ok(found) => found,
+            Err(_) => return Ok(()),
+        },
         _ => return Ok(()),
     };
     let target = found
@@ -1011,8 +1036,12 @@ pub fn replace_all(ed: &mut Editor, _: &Args) -> R {
     }
     let text = ed.text();
     let scope = ed.find_scope();
+    // A search that gave up edits nothing (its error is on the find input).
     let found = match ed.query() {
-        Ok(Some(q)) => find_all_captures(&text, &q, scope.as_deref()),
+        Ok(Some(q)) => match find_all_captures(&text, &q, scope.as_deref()) {
+            Ok(found) => found,
+            Err(_) => return Ok(()),
+        },
         _ => return Ok(()),
     };
     let pattern = replace_pattern(&ed.find.state);
