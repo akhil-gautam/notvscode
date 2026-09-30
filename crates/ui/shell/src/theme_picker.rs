@@ -33,6 +33,8 @@ pub struct ThemePick {
 impl Workbench {
     /// `workbench.action.selectTheme`.
     pub fn select_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Opened over itself: the theme to go back to is the saved one, not the preview.
+        self.restore_theme(cx);
         let pick = ThemePick {
             rows: Vec::new(),
             original: cx.theme().name.clone(),

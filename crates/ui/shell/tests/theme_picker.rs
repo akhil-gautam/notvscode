@@ -91,6 +91,27 @@ fn focus_previews_after_a_delay_and_escape_restores(cx: &mut TestAppContext) {
     assert!(!h.context_true(cx, "inQuickOpen"));
 }
 
+/// Another quick input opened over a preview cancels the picker, as VS Code's `onDidHide`
+/// without an accept does: the saved theme comes back.
+#[gpui::test]
+fn another_quick_input_over_a_preview_restores_the_theme(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    for keys in ["cmd-shift-p", "cmd-p", "ctrl-r", "cmd-k cmd-t"] {
+        cx.simulate_keystrokes(h.any, "cmd-k cmd-t down");
+        wait_for_preview(cx);
+        assert_eq!(theme_name(cx), "Dark Modern");
+        cx.simulate_keystrokes(h.any, keys);
+        cx.run_until_parked();
+        assert_eq!(theme_name(cx), "Dark 2026", "{keys}");
+        assert!(h.context_true(cx, "inQuickOpen"));
+        wait_for_preview(cx);
+        assert_eq!(theme_name(cx), "Dark 2026", "{keys}: no late preview");
+        cx.simulate_keystrokes(h.any, "escape");
+        cx.run_until_parked();
+        assert_eq!(theme_name(cx), "Dark 2026", "{keys}, then escape");
+    }
+}
+
 #[gpui::test]
 fn enter_saves_the_theme_and_the_default_removes_it(cx: &mut TestAppContext) {
     let h = setup(cx);

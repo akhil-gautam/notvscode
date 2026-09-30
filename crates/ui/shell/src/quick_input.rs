@@ -100,7 +100,8 @@ pub fn file_glyph(path: &std::path::Path, label_size: f32, cx: &App) -> Option<G
 }
 
 impl Workbench {
-    /// Open a quick input for `kind` (replacing any open one).
+    /// Open a quick input for `kind`, replacing any open one: that one is cancelled, so
+    /// its preview is undone (VS Code hides it without an accept).
     pub fn show_quick(
         &mut self,
         placeholder: &str,
@@ -108,6 +109,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.restore_access_preview(cx);
+        self.restore_theme(cx);
         let style = quick_pick_style(cx);
         let placeholder = placeholder.to_string();
         let picker = cx.new(|cx| QuickPick::new(placeholder, style, window, cx));
