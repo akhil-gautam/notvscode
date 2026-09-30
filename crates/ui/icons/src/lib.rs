@@ -128,6 +128,8 @@ icons! {
     GitBranchConflicts = "git-branch-conflicts", 0xEC6E;
     GitCommit = "git-commit", 0xEAFC;
     Tag = "tag", 0xEA66;
+    Discard = "discard", 0xEAE2;
+    Remove = "remove", 0xEB3B;
 }
 
 impl Icon {

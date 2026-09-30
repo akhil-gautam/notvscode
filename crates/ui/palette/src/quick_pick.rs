@@ -158,6 +158,8 @@ pub enum QuickPickEvent {
     ActiveChanged(Option<usize>),
     /// Enter or a click on row `usize`.
     Accepted(usize),
+    /// Enter in an input box ([`QuickPick::set_input_box`]): the text typed.
+    Submitted(String),
     /// Focus left the widget (VS Code's quick input closes on focus loss). The widget never
     /// closes itself.
     Dismissed,
@@ -173,6 +175,8 @@ pub struct QuickPick {
     message: Option<String>,
     /// Rows that fit in the list at the last layout (Page Up / Page Down move by this).
     page: usize,
+    /// An input box (VS Code's `showInputBox`): no rows, Enter submits the text.
+    input_box: bool,
     _subs: [Subscription; 2],
 }
 
@@ -207,6 +211,7 @@ impl QuickPick {
             scroll: UniformListScrollHandle::new(),
             message: None,
             page: 1,
+            input_box: false,
             _subs: [changed, blurred],
         }
     }
@@ -233,6 +238,10 @@ impl QuickPick {
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text = text.into();
         self.input.update(cx, |i, cx| i.set_placeholder(text, cx));
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
     }
 
     pub fn set_message(&mut self, message: Option<String>, cx: &mut Context<Self>) {
@@ -288,9 +297,19 @@ impl QuickPick {
         }
     }
 
-    /// Emit [`QuickPickEvent::Accepted`] for the active row; nothing without one.
+    /// Make this an input box: Enter emits [`QuickPickEvent::Submitted`].
+    pub fn set_input_box(&mut self, input_box: bool, cx: &mut Context<Self>) {
+        self.input_box = input_box;
+        cx.notify();
+    }
+
+    /// Emit [`QuickPickEvent::Accepted`] for the active row (nothing without one), or in an
+    /// input box [`QuickPickEvent::Submitted`] with the text.
     pub fn accept(&mut self, cx: &mut Context<Self>) {
-        if let Some(a) = self.active {
+        if self.input_box {
+            let text = self.query(cx);
+            cx.emit(QuickPickEvent::Submitted(text));
+        } else if let Some(a) = self.active {
             cx.emit(QuickPickEvent::Accepted(a));
         }
     }

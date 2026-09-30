@@ -10,8 +10,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    InteractiveText, StyledText, Subscription, UniformListScrollHandle, Window, div, prelude::*,
-    px, uniform_list,
+    InteractiveText, SharedString, StyledText, Subscription, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
 };
 use nv_icons::{Icon, icon};
 use nv_scm::{GroupKind, Resource};
@@ -216,6 +216,8 @@ pub struct ScmView {
     pub collapsed: HashSet<GroupKind>,
     /// The selected row's file.
     pub selected: Option<(GroupKind, PathBuf)>,
+    /// The row under the pointer (its actions show, as on the selected row).
+    pub(crate) hovered: Option<usize>,
     pub(crate) scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -272,6 +274,7 @@ impl Workbench {
             input_focused: false,
             collapsed: HashSet::new(),
             selected: None,
+            hovered: None,
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         });
@@ -438,6 +441,7 @@ impl Workbench {
                     .when(!has_changes, |d| d.opacity(0.4))
                     .when(has_changes, |d| {
                         d.hover(|d| d.bg(color(t, "button.hoverBackground")))
+                            .on_click(cx.listener(|wb, _, window, cx| wb.commit_scm(window, cx)))
                     })
                     .child(icon(
                         Icon::Check,
@@ -515,7 +519,18 @@ impl Workbench {
             })
             .on_click(cx.listener(move |wb, ev: &ClickEvent, window, cx| {
                 wb.click_scm_row(row, ev.click_count() >= 2, window, cx)
+            }))
+            .on_hover(cx.listener(move |wb, hovered: &bool, _, cx| {
+                if let Some(v) = &mut wb.scm.view {
+                    if *hovered {
+                        v.hovered = Some(ix);
+                    } else if v.hovered == Some(ix) {
+                        v.hovered = None;
+                    }
+                }
+                cx.notify();
             }));
+        let show_actions = selected || view.is_some_and(|v| v.hovered == Some(ix));
         match row {
             ScmRow::Group(kind) => {
                 let count = self.scm.state().map_or(0, |s| s.group(kind).len());
@@ -546,6 +561,9 @@ impl Workbench {
                         .text_ellipsis()
                         .child(kind.label()),
                 )
+                .when(show_actions, |d| {
+                    d.children(self.render_group_actions(ix, kind, cx))
+                })
                 .child(
                     div()
                         .debug_selector(move || format!("scm-count-{}", kind.id()))
@@ -606,6 +624,9 @@ impl Workbench {
                             .when(strike, |d| d.line_through())
                             .child(dir),
                     )
+                    .when(show_actions, |d| {
+                        d.children(self.render_resource_actions(ix, kind, r.clone(), cx))
+                    })
                     .child(
                         div()
                             .debug_selector(move || format!("scm-letter-{ix}"))
@@ -622,5 +643,147 @@ impl Workbench {
                     )
             }
         }
+    }
+}
+
+impl Workbench {
+    /// A row's inline action button (`.actions .action-label`: a 16px icon, 2px padding).
+    fn scm_action(
+        &self,
+        id: String,
+        i: Icon,
+        cx: &Context<Self>,
+        f: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let t = cx.theme();
+        let selector = id.clone();
+        div()
+            .id(SharedString::from(id))
+            .debug_selector(move || selector.clone())
+            .flex_none()
+            .size(px(l::SCM_ACTION_SIZE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(l::LIST_ROW_RADIUS))
+            .hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
+            .child(icon(i, px(l::TOOLBAR_ICON), color(t, "icon.foreground")))
+            .on_click(cx.listener(move |wb, _, window, cx| {
+                cx.stop_propagation();
+                f(wb, window, cx)
+            }))
+    }
+
+    /// A group's inline actions (`scm/resourceGroup/context` `inline`).
+    fn render_group_actions(
+        &self,
+        ix: usize,
+        kind: GroupKind,
+        cx: &Context<Self>,
+    ) -> Vec<gpui::Stateful<gpui::Div>> {
+        let id = |name: &str| format!("scm-row-{ix}-{name}");
+        match kind {
+            GroupKind::Merge => {
+                vec![
+                    self.scm_action(id("stage-all"), Icon::Add, cx, |wb, w, cx| {
+                        wb.stage_group(GroupKind::Merge, w, cx)
+                    }),
+                ]
+            }
+            GroupKind::Index => {
+                vec![
+                    self.scm_action(id("unstage-all"), Icon::Remove, cx, |wb, w, cx| {
+                        wb.unstage_all(w, cx)
+                    }),
+                ]
+            }
+            GroupKind::WorkingTree => vec![
+                self.scm_action(id("discard-all"), Icon::Discard, cx, |wb, w, cx| {
+                    wb.discard_all(w, cx)
+                }),
+                self.scm_action(id("stage-all"), Icon::Add, cx, |wb, w, cx| {
+                    wb.stage_group(GroupKind::WorkingTree, w, cx)
+                }),
+            ],
+        }
+    }
+
+    /// A file's inline actions (`scm/resourceState/context` `inline`): Open File, then
+    /// Discard and Stage, Unstage, or Stage.
+    fn render_resource_actions(
+        &self,
+        ix: usize,
+        kind: GroupKind,
+        r: Resource,
+        cx: &Context<Self>,
+    ) -> Vec<gpui::Stateful<gpui::Div>> {
+        let id = |name: &str| format!("scm-row-{ix}-{name}");
+        let one = move || vec![r.clone()];
+        let mut actions = vec![{
+            let one = one.clone();
+            self.scm_action(id("open"), Icon::GoToFile, cx, move |wb, w, cx| {
+                wb.open_scm_files(one(), w, cx)
+            })
+        }];
+        match kind {
+            GroupKind::WorkingTree => {
+                let discard = one.clone();
+                actions.push(self.scm_action(
+                    id("discard"),
+                    Icon::Discard,
+                    cx,
+                    move |wb, w, cx| wb.discard_resources(discard(), w, cx),
+                ));
+                actions.push(
+                    self.scm_action(id("stage"), Icon::Add, cx, move |wb, w, cx| {
+                        wb.stage_resources(one(), w, cx)
+                    }),
+                );
+            }
+            GroupKind::Merge => {
+                actions.push(
+                    self.scm_action(id("stage"), Icon::Add, cx, move |wb, w, cx| {
+                        wb.stage_resources(one(), w, cx)
+                    }),
+                );
+            }
+            GroupKind::Index => {
+                actions.push(
+                    self.scm_action(id("unstage"), Icon::Remove, cx, move |wb, w, cx| {
+                        wb.unstage_resources(one(), w, cx)
+                    }),
+                );
+            }
+        }
+        actions
+    }
+
+    /// The side bar title's actions with a repository open (`scm/title` `navigation`):
+    /// Commit and Refresh.
+    pub(crate) fn render_scm_actions(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        if self.scm.repository().is_none() {
+            return Vec::new();
+        }
+        let t = cx.theme();
+        [
+            ("scm-title-commit", Icon::Check, "git.commit"),
+            ("scm-title-refresh", Icon::Refresh, "git.refresh"),
+        ]
+        .into_iter()
+        .map(|(id, i, command)| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .size(px(l::TOOLBAR_BUTTON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(l::LIST_ROW_RADIUS))
+                .hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
+                .child(icon(i, px(l::TOOLBAR_ICON), color(t, "icon.foreground")))
+                .on_click(cx.listener(move |wb, _, window, cx| wb.run_command(command, window, cx)))
+                .into_any_element()
+        })
+        .collect()
     }
 }

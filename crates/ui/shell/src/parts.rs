@@ -526,6 +526,9 @@ impl Workbench {
                             .when(self.sidebar_view == SidebarView::Search, |d| {
                                 d.children(self.render_search_actions(cx))
                             })
+                            .when(self.sidebar_view == SidebarView::Scm, |d| {
+                                d.children(self.render_scm_actions(cx))
+                            })
                             .child(toolbar_button(
                                 "explorer-more",
                                 Icon::Ellipsis,

@@ -409,9 +409,12 @@ fn escape_gives_focus_back_to_the_panel(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let focused = |cx: &mut TestAppContext| {
         h.window
-            .update(cx, |wb, window, _| wb.panel_focus.is_focused(window))
+            .update(cx, |wb, window, cx| {
+                wb.panel_focus.contains_focused(window, cx)
+            })
             .unwrap()
     };
+    // The Terminal view (the default) puts the focus in its terminal, inside the panel.
     assert!(focused(cx), "the panel has the focus after it opens");
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
     assert!(in_quick_open(cx, h.window));

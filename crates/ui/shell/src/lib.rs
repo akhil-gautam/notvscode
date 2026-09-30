@@ -26,6 +26,7 @@ pub mod path_commands;
 pub mod quick_input;
 pub mod quick_open;
 pub mod scm;
+pub mod scm_ops;
 pub mod scm_view;
 pub mod search_view;
 pub mod settings;

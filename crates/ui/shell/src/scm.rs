@@ -42,6 +42,10 @@ pub struct Scm {
     refresh_again: bool,
     /// The Changes view's widgets, made when the view first shows.
     pub view: Option<crate::scm_view::ScmView>,
+    /// The smart commit question's "Always" (`Some(true)`) or "Never" (`Some(false)`)
+    /// answer, kept for the session (VS Code writes `git.enableSmartCommit` /
+    /// `git.suggestSmartCommit`).
+    pub smart_commit: Option<bool>,
 }
 
 impl Scm {
@@ -266,7 +270,93 @@ fn register(
     .expect("unique");
 }
 
+/// `scm.acceptInput` is the input's keybinding target, not a palette command.
+pub const HIDDEN_SCM_COMMANDS: [&str; 1] = ["scm.acceptInput"];
+
 pub fn register_scm_commands(reg: &mut Registry<AppHandler>) {
+    use nv_scm::GroupKind::*;
+    register(
+        reg,
+        "git.stage",
+        "Stage Changes",
+        Some("Git"),
+        |wb, w, cx| {
+            let files = wb.scm_targets(&[WorkingTree, Merge]);
+            wb.stage_resources(files, w, cx)
+        },
+    );
+    register(
+        reg,
+        "git.stageAll",
+        "Stage All Changes",
+        Some("Git"),
+        |wb, w, cx| wb.stage_group(WorkingTree, w, cx),
+    );
+    register(
+        reg,
+        "git.stageAllMerge",
+        "Stage All Merge Changes",
+        Some("Git"),
+        |wb, w, cx| wb.stage_group(Merge, w, cx),
+    );
+    register(
+        reg,
+        "git.unstage",
+        "Unstage Changes",
+        Some("Git"),
+        |wb, w, cx| {
+            let files = wb.scm_targets(&[Index]);
+            wb.unstage_resources(files, w, cx)
+        },
+    );
+    register(
+        reg,
+        "git.unstageAll",
+        "Unstage All Changes",
+        Some("Git"),
+        Workbench::unstage_all,
+    );
+    register(
+        reg,
+        "git.clean",
+        "Discard Changes",
+        Some("Git"),
+        |wb, w, cx| {
+            let files = wb.scm_targets(&[WorkingTree]);
+            wb.discard_resources(files, w, cx)
+        },
+    );
+    register(
+        reg,
+        "git.cleanAll",
+        "Discard All Changes",
+        Some("Git"),
+        Workbench::discard_all,
+    );
+    register(
+        reg,
+        "git.commit",
+        "Commit",
+        Some("Git"),
+        Workbench::commit_scm,
+    );
+    register(
+        reg,
+        "scm.acceptInput",
+        "Accept",
+        None,
+        Workbench::commit_scm,
+    );
+    register(
+        reg,
+        "git.openFile",
+        "Open File",
+        Some("Git"),
+        |wb, w, cx| {
+            let files = wb.scm_targets(&[Merge, Index, WorkingTree]);
+            wb.open_scm_files(files, w, cx)
+        },
+    );
     register(
         reg,
         "workbench.view.scm",

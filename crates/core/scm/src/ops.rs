@@ -100,6 +100,20 @@ impl Repository {
         self.git_input(&args, message.as_bytes()).map(|_| ())
     }
 
+    /// `git.commit` with nothing to commit, answered "Create Empty Commit":
+    /// `--allow-empty`.
+    pub fn commit_empty(&self, message: &str) -> Result<(), ScmError> {
+        let args = [
+            "commit",
+            "--quiet",
+            "--allow-empty-message",
+            "--allow-empty",
+            "--file",
+            "-",
+        ];
+        self.git_input(&args, message.as_bytes()).map(|_| ())
+    }
+
     /// Branches, remote branches and tags, most recently committed first
     /// (`git.branchSortOrder`: `committerdate`). A remote's `HEAD` alias is left out.
     pub fn refs(&self) -> Result<Vec<Ref>, ScmError> {

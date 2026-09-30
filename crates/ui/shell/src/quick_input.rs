@@ -28,6 +28,16 @@ pub enum QuickKind {
     Access(crate::quick_open::Access),
     /// Preferences: Color Theme.
     Theme(crate::theme_picker::ThemePick),
+    /// A free text box (VS Code's `showInputBox`); Enter submits the text for `InputPurpose`.
+    Input(InputPurpose),
+}
+
+/// What an input box's text is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InputPurpose {
+    /// A commit message (the Changes input was empty); `all` and `empty` as in
+    /// [`Workbench::run_commit`].
+    CommitMessage { all: bool, empty: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,7 +179,13 @@ impl Workbench {
     /// side bar's views and the panel while they are showing. Anything else (an editor,
     /// possibly of a tab closed meanwhile) falls back to the active editor.
     fn restorable_focus(&self, handle: &gpui::FocusHandle, cx: &App) -> bool {
-        if self.panel_visible && *handle == self.panel_focus {
+        if self.panel_visible
+            && (*handle == self.panel_focus
+                || self
+                    .terminals
+                    .all()
+                    .any(|t| *handle == t.view.focus_handle(cx)))
+        {
             return true;
         }
         if !self.sidebar_visible {
@@ -218,6 +234,7 @@ impl Workbench {
         match ev {
             QuickPickEvent::QueryChanged(q) => self.refresh_quick(q, cx),
             QuickPickEvent::Accepted(row) => self.accept_quick_row(row, window, cx),
+            QuickPickEvent::Submitted(text) => self.submit_input(text, window, cx),
             QuickPickEvent::ActiveChanged(Some(row)) => {
                 self.preview_access_row(row, cx);
                 self.preview_theme_row(row, cx);
@@ -245,6 +262,10 @@ impl Workbench {
                 *rows = new_rows;
             }
             picker.update(cx, |p, cx| p.set_items(items, Some(0), cx));
+            return;
+        }
+        if let QuickKind::Input(_) = &q.kind {
+            picker.update(cx, |p, cx| p.set_items(Vec::new(), None, cx));
             return;
         }
         if let QuickKind::Theme(_) = &q.kind {
@@ -278,6 +299,7 @@ impl Workbench {
                 }
             }
             QuickKind::Theme(_) => self.accept_theme_row(row, window, cx),
+            QuickKind::Input(_) => {}
             QuickKind::OpenRecent { entries, rows } => {
                 let Some(&ix) = rows.get(row) else { return };
                 let entry = entries[ix].clone();
@@ -293,6 +315,39 @@ impl Workbench {
                     return;
                 }
                 self.open_file_or_folder(entry.path, window, cx);
+            }
+        }
+    }
+
+    /// An input box (`showInputBox`): `placeholder` in the box, `prompt` under it.
+    pub fn show_input_box(
+        &mut self,
+        placeholder: &str,
+        prompt: &str,
+        purpose: InputPurpose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_quick(placeholder, QuickKind::Input(purpose), window, cx);
+        let message = format!("{prompt} (Press 'Enter' to confirm or 'Escape' to cancel)");
+        if let Some(q) = &self.quick {
+            q.picker.update(cx, |p, cx| {
+                p.set_input_box(true, cx);
+                p.set_message(Some(message), cx);
+            });
+        }
+    }
+
+    /// Enter in an input box: close it and use the text.
+    fn submit_input(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let purpose = match self.quick.as_ref().map(|q| &q.kind) {
+            Some(QuickKind::Input(purpose)) => purpose.clone(),
+            _ => return,
+        };
+        self.close_quick(window, cx);
+        match purpose {
+            InputPurpose::CommitMessage { all, empty } => {
+                self.run_commit(text, all, empty, false, window, cx)
             }
         }
     }

@@ -39,6 +39,12 @@ fn stage_unstage_and_commit() {
     let dash = repo.write("-n.txt", "dash\n");
     r.stage(std::slice::from_ref(&dash)).unwrap();
     assert_eq!(r.state().unwrap().index[0].status, Status::IndexAdded);
+    r.commit("third", false).unwrap();
+    // An empty commit needs asking for.
+    let err = r.commit("nothing", false).unwrap_err();
+    assert!(err.to_string().starts_with("Git: "), "{err}");
+    r.commit_empty("nothing").unwrap();
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "nothing\n");
     // Paths outside the repository are ignored.
     r.stage(&["/definitely/elsewhere.txt".into()]).unwrap();
 }

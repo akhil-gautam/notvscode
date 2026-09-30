@@ -9,48 +9,11 @@ use nv_shell::{
     scm::{ScmStatus, badge_text},
     scm_view::{ScmRow, WelcomeLine, parse_welcome, welcome_command},
 };
-use std::path::Path;
-use support::{Harness, setup};
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("git runs");
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// `dir` as a repository on `main` with a local identity and no hooks or signing.
-fn init_repo(dir: &Path) {
-    git(dir, &["init", "-q", "-b", "main"]);
-    for (k, v) in [
-        ("user.name", "Test"),
-        ("user.email", "test@example.com"),
-        ("commit.gpgsign", "false"),
-        ("core.hooksPath", "/dev/null"),
-    ] {
-        git(dir, &["config", k, v]);
-    }
-}
-
-fn commit_all(dir: &Path, message: &str) {
-    git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-q", "-m", message]);
-}
-
-fn open_folder(h: &Harness, cx: &mut TestAppContext, dir: &Path) {
-    let dir = dir.to_path_buf();
-    h.window
-        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
-        .unwrap();
-    cx.run_until_parked();
-}
+use support::{
+    Harness,
+    git::{changed_repo, commit_all, git, init_repo, open_folder},
+    setup,
+};
 
 fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
     h.window
@@ -258,23 +221,6 @@ fn rows(h: &Harness, cx: &mut TestAppContext) -> Vec<(ScmRow, Option<(String, St
                 .collect()
         })
         .unwrap()
-}
-
-/// A repository with a staged file, a modified one, a deleted one and an untracked one.
-fn changed_repo(h: &Harness, cx: &mut TestAppContext) {
-    init_repo(&h.dir);
-    h.file("a.txt", "one\n");
-    h.file("b.txt", "bee\n");
-    commit_all(&h.dir, "first");
-    h.file("a.txt", "two\n");
-    std::fs::remove_file(h.dir.join("b.txt")).unwrap();
-    h.file("c.txt", "staged\n");
-    git(&h.dir, &["add", "c.txt"]);
-    std::fs::create_dir_all(h.dir.join("d")).unwrap();
-    h.file("d/e.txt", "new\n");
-    open_folder(h, cx, &h.dir);
-    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
-    cx.run_until_parked();
 }
 
 #[gpui::test]

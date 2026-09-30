@@ -1,0 +1,307 @@
+//! Source Control operations: stage, unstage, discard and commit from the Changes view's
+//! rows, its commands and Cmd+Enter, with VS Code's prompts. The repositories are real.
+mod support;
+
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use nv_scm::{GroupKind, Status};
+use support::{
+    Harness,
+    git::{changed_repo, commit_all, git, init_repo, open_folder},
+    setup,
+};
+
+fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// Each group's files, relative to the repository.
+fn groups(h: &Harness, cx: &mut TestAppContext) -> Vec<Vec<(String, Status)>> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let state = wb.scm.state().cloned().unwrap_or_default();
+            GroupKind::ALL
+                .iter()
+                .map(|&k| {
+                    state
+                        .group(k)
+                        .iter()
+                        .map(|r| {
+                            let rel = r.path.strip_prefix(&h.dir).unwrap();
+                            (rel.display().to_string(), r.status)
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+fn staged(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    groups(h, cx)[1].iter().map(|(p, _)| p.clone()).collect()
+}
+
+fn hover(h: &Harness, cx: &mut TestAppContext, selector: &'static str) {
+    let bounds = h.bounds(cx, selector).expect("drawn");
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    vcx.run_until_parked();
+}
+
+fn last_commit(h: &Harness) -> String {
+    git(&h.dir, &["log", "-1", "--format=%s"])
+        .trim()
+        .to_string()
+}
+
+#[gpui::test]
+fn row_actions_stage_and_unstage(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    // Rows: 0 Staged Changes, 1 c.txt, 2 Changes, 3 a.txt, 4 b.txt, 5 d/e.txt.
+    assert!(
+        h.bounds(cx, "scm-row-3-stage").is_none(),
+        "hidden until hovered"
+    );
+    h.click(cx, "scm-row-3");
+    h.click(cx, "scm-row-3-stage");
+    assert_eq!(staged(&h, cx), vec!["a.txt", "c.txt"]);
+    // A deleted file (now row 4, below the two staged files) stages as a deletion.
+    hover(&h, cx, "scm-row-4");
+    h.click(cx, "scm-row-4-stage");
+    assert_eq!(groups(&h, cx)[1][1], ("b.txt".into(), Status::IndexDeleted));
+    hover(&h, cx, "scm-row-0");
+    h.click(cx, "scm-row-0-unstage-all");
+    assert!(staged(&h, cx).is_empty());
+    assert_eq!(groups(&h, cx)[2].len(), 4);
+    // Stage All takes the untracked file too.
+    hover(&h, cx, "scm-row-0");
+    h.click(cx, "scm-row-0-stage-all");
+    assert_eq!(staged(&h, cx), vec!["a.txt", "b.txt", "c.txt", "d/e.txt"]);
+    assert!(groups(&h, cx)[2].is_empty());
+}
+
+#[gpui::test]
+fn commands_act_on_the_active_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h.open(cx, &h.dir.join("a.txt"));
+    run(&h, cx, "git.stage");
+    assert_eq!(staged(&h, cx), vec!["a.txt", "c.txt"]);
+    run(&h, cx, "git.unstage");
+    assert_eq!(staged(&h, cx), vec!["c.txt"]);
+    // A file with no changes is left alone.
+    h.file("clean.txt", "x\n");
+    git(&h.dir, &["add", "clean.txt"]);
+    git(&h.dir, &["commit", "-q", "-m", "clean"]);
+    run(&h, cx, "git.refresh");
+    h.open(cx, &h.dir.join("clean.txt"));
+    run(&h, cx, "git.stage");
+    assert!(cx.pending_prompt().is_none());
+    assert!(h.status_message(cx).is_none());
+}
+
+#[gpui::test]
+fn discard_asks_like_vs_code(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h.click(cx, "scm-row-3");
+    h.click(cx, "scm-row-3-discard");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "Are you sure you want to discard changes in 'a.txt'?".into(),
+            String::new()
+        ))
+    );
+    cx.simulate_prompt_answer("Discard File");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("a.txt")).unwrap(),
+        "one\n"
+    );
+    // A deleted file is restored.
+    h.click(cx, "scm-row-3");
+    h.click(cx, "scm-row-3-discard");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("Are you sure you want to restore 'b.txt'?".into())
+    );
+    cx.simulate_prompt_answer("Restore File");
+    cx.run_until_parked();
+    assert!(h.dir.join("b.txt").exists());
+    // An untracked file would go to the Trash; cancelled, it stays.
+    h.click(cx, "scm-row-3");
+    h.click(cx, "scm-row-3-discard");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "Are you sure you want to DELETE the following untracked file: 'e.txt'?".into(),
+            "You can restore this file from the Trash.".into()
+        ))
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(h.dir.join("d/e.txt").exists());
+}
+
+#[gpui::test]
+fn discard_all_can_keep_the_untracked_files(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    run(&h, cx, "git.cleanAll");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some(
+            "Are you sure you want to DELETE the following untracked file: 'e.txt'? You can restore this file from the Trash.\n\nAre you sure you want to discard ALL changes in 2 files?\n\nThis is IRREVERSIBLE!\nYour current working set will be FOREVER LOST if you proceed."
+                .into()
+        )
+    );
+    cx.simulate_prompt_answer("Discard All 2 Tracked Files");
+    cx.run_until_parked();
+    assert_eq!(
+        groups(&h, cx)[2],
+        vec![("d/e.txt".into(), Status::Untracked)]
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("a.txt")).unwrap(),
+        "one\n"
+    );
+    assert!(h.dir.join("b.txt").exists());
+}
+
+#[gpui::test]
+fn cmd_enter_commits_the_staged_changes(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    cx.simulate_input(h.any, "Add c");
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(last_commit(&h), "Add c");
+    assert!(staged(&h, cx).is_empty());
+    let input = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.scm
+                .view
+                .as_ref()
+                .unwrap()
+                .input
+                .read(cx)
+                .text()
+                .to_string()
+        })
+        .unwrap();
+    assert_eq!(input, "", "the input empties after the commit");
+    assert_eq!(groups(&h, cx)[2].len(), 3, "unstaged changes stay");
+}
+
+#[gpui::test]
+fn smart_commit_offers_to_commit_everything(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "two\n");
+    h.file("new.txt", "new\n");
+    open_folder(&h, cx, &h.dir);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "Everything");
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("There are no staged changes to commit.\n\nWould you like to stage all your changes and commit them directly?".into())
+    );
+    cx.simulate_prompt_answer("Yes");
+    cx.run_until_parked();
+    assert_eq!(last_commit(&h), "Everything");
+    assert!(
+        groups(&h, cx).iter().all(Vec::is_empty),
+        "untracked files too"
+    );
+    // "Never" stops asking, and commits nothing.
+    h.file("a.txt", "three\n");
+    run(&h, cx, "git.refresh");
+    cx.simulate_input(h.any, "Not this");
+    run(&h, cx, "git.commit");
+    cx.simulate_prompt_answer("Never");
+    cx.run_until_parked();
+    run(&h, cx, "git.commit");
+    assert!(cx.pending_prompt().is_none());
+    assert_eq!(last_commit(&h), "Everything");
+}
+
+#[gpui::test]
+fn an_empty_message_is_asked_for(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h.click(cx, "scm-commit-button");
+    let (placeholder, message) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let q = wb.quick.as_ref().expect("an input box opens");
+            let picker = q.picker.read(cx);
+            (picker.placeholder(cx), picker.message().map(str::to_string))
+        })
+        .unwrap();
+    assert_eq!(placeholder, "Message (commit on \"main\")");
+    assert_eq!(
+        message.as_deref(),
+        Some("Please provide a commit message (Press 'Enter' to confirm or 'Escape' to cancel)")
+    );
+    cx.simulate_input(h.any, "Typed later");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(last_commit(&h), "Typed later");
+    assert!(h.window.update(cx, |wb, _, _| wb.quick.is_none()).unwrap());
+}
+
+#[gpui::test]
+fn nothing_to_commit_offers_an_empty_commit(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "Empty");
+    run(&h, cx, "git.commit");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("There are no changes to commit.".into())
+    );
+    cx.simulate_prompt_answer("Create Empty Commit");
+    cx.run_until_parked();
+    assert_eq!(last_commit(&h), "Empty");
+}
+
+#[gpui::test]
+fn git_errors_show_in_the_status_bar(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    // A pre-commit hook that refuses.
+    let hooks = h.dir.join(".hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(
+        &h.dir,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    cx.simulate_input(h.any, "Blocked");
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(h.status_message(cx).as_deref(), Some("Git: hook says no"));
+    assert_eq!(last_commit(&h), "first");
+    // The title bar's Refresh runs git.refresh.
+    h.click(cx, "scm-title-refresh");
+    h.bounds(cx, "scm-title-commit")
+        .expect("Commit is a title action");
+}

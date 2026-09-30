@@ -175,6 +175,8 @@ pub const SCM_ROW_PADDING_RIGHT: f32 = tokens::SPACING_4;
 pub const SCM_BUTTON_ROW_HEIGHT: f32 = 28.;
 pub const SCM_BUTTON_HEIGHT: f32 = 26.;
 pub const SCM_LETTER_WIDTH: f32 = 16.;
+/// An inline action: a 16px icon with 2px padding.
+pub const SCM_ACTION_SIZE: f32 = 20.;
 pub const SCM_LETTER_FONT: f32 = 11.;
 pub const SCM_COUNT_MARGIN: f32 = tokens::SPACING_6;
 /// A resource's folder (`.label-description`): 0.9em, 6px after the name.

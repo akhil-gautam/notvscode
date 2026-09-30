@@ -1,0 +1,480 @@
+//! What the Source Control view does to the repository, with VS Code's Git extension's
+//! prompts: stage, unstage, discard (untracked files go to the Trash), and commit with its
+//! smart commit and empty commit questions. Git runs on the background executor; its error
+//! shows in the status bar and the status is read again after every operation.
+use crate::{documents::update_workbench, quick_input::InputPurpose, workbench::Workbench};
+use gpui::{Context, PromptLevel, Window};
+use nv_scm::{GroupKind, Repository, Resource, ScmError, Status};
+use std::path::PathBuf;
+
+/// The trailer of VS Code's discard-everything warnings.
+const WORKING_SET_LOST: &str =
+    "\n\nThis is IRREVERSIBLE!\nYour current working set will be FOREVER LOST if you proceed.";
+
+fn paths(resources: &[Resource]) -> Vec<PathBuf> {
+    resources.iter().map(|r| r.path.clone()).collect()
+}
+
+fn base_name(r: &Resource) -> String {
+    crate::folder::folder_name(&r.path)
+}
+
+fn is_untracked(r: &Resource) -> bool {
+    matches!(r.status, Status::Untracked | Status::Ignored)
+}
+
+/// VS Code's untracked-files dialog with `git.discardUntrackedChangesToTrash` on: the
+/// message, its detail and the button.
+fn untracked_dialog(untracked: &[Resource]) -> (String, &'static str, String) {
+    if let [one] = untracked {
+        (
+            format!(
+                "Are you sure you want to DELETE the following untracked file: '{}'?",
+                base_name(one)
+            ),
+            "You can restore this file from the Trash.",
+            "Move to Trash".into(),
+        )
+    } else {
+        (
+            format!(
+                "Are you sure you want to DELETE the {} untracked files?",
+                untracked.len()
+            ),
+            "You can restore these files from the Trash.",
+            "Move to Trash".into(),
+        )
+    }
+}
+
+/// VS Code's tracked-files dialog: restoring deleted files, else discarding changes.
+fn tracked_dialog(tracked: &[Resource]) -> (String, String) {
+    let deleted = tracked.iter().all(|r| r.status == Status::Deleted);
+    match (deleted, tracked) {
+        (true, [one]) => (
+            format!("Are you sure you want to restore '{}'?", base_name(one)),
+            "Restore File".into(),
+        ),
+        (true, _) => (
+            format!(
+                "Are you sure you want to restore ALL {} files?",
+                tracked.len()
+            ),
+            format!("Restore All {} Files", tracked.len()),
+        ),
+        (false, [one]) => (
+            format!(
+                "Are you sure you want to discard changes in '{}'?",
+                base_name(one)
+            ),
+            "Discard File".into(),
+        ),
+        (false, _) => (
+            format!(
+                "Are you sure you want to discard ALL changes in {} files?{WORKING_SET_LOST}",
+                tracked.len()
+            ),
+            format!("Discard All {} Files", tracked.len()),
+        ),
+    }
+}
+
+impl Workbench {
+    /// Run `op` against the open repository on the background executor; then `done` (when
+    /// it worked) or its error, and a status refresh either way.
+    pub(crate) fn run_git(
+        &mut self,
+        op: impl FnOnce(&Repository) -> Result<(), ScmError> + Send + 'static,
+        done: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.scm.repository().cloned() else {
+            return;
+        };
+        let task = cx.background_executor().spawn(async move { op(&repo) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            update_workbench(&this, cx, |wb, window, cx| {
+                match result {
+                    Ok(()) => done(wb, window, cx),
+                    Err(err) => wb.show_error(err.to_string()),
+                }
+                wb.refresh_scm(window, cx);
+                cx.notify();
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// The files a command without a row acts on: the selected file when the Changes list
+    /// has focus, else the active editor's file, where either is in one of `groups`.
+    pub fn scm_targets(&self, groups: &[GroupKind]) -> Vec<Resource> {
+        let Some(state) = self.scm.state() else {
+            return Vec::new();
+        };
+        let find = |kind: GroupKind, path: &std::path::Path| {
+            state.group(kind).iter().find(|r| r.path == path).cloned()
+        };
+        if let Some(v) = &self.scm.view
+            && v.list_focused
+            && let Some((kind, path)) = &v.selected
+            && groups.contains(kind)
+        {
+            return find(*kind, path).into_iter().collect();
+        }
+        let Some(path) = self.active_document().and_then(|d| d.path.clone()) else {
+            return Vec::new();
+        };
+        groups
+            .iter()
+            .find_map(|&kind| find(kind, &path))
+            .into_iter()
+            .collect()
+    }
+
+    fn scm_group(&self, kind: GroupKind) -> Vec<Resource> {
+        self.scm
+            .state()
+            .map(|s| s.group(kind).to_vec())
+            .unwrap_or_default()
+    }
+
+    /// `git.stage`: `git add -A` (a deleted file's removal is staged too).
+    pub fn stage_resources(
+        &mut self,
+        resources: Vec<Resource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if resources.is_empty() {
+            return;
+        }
+        let paths = paths(&resources);
+        self.run_git(move |r| r.stage(&paths), |_, _, _| {}, window, cx);
+    }
+
+    /// `git.unstage`.
+    pub fn unstage_resources(
+        &mut self,
+        resources: Vec<Resource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if resources.is_empty() {
+            return;
+        }
+        let paths = paths(&resources);
+        self.run_git(move |r| r.unstage(&paths), |_, _, _| {}, window, cx);
+    }
+
+    /// `git.clean`: confirm like VS Code, then give tracked files their staged text back
+    /// and move untracked ones to the Trash.
+    pub fn discard_resources(
+        &mut self,
+        resources: Vec<Resource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if resources.is_empty() {
+            return;
+        }
+        let (untracked, tracked): (Vec<Resource>, Vec<Resource>) =
+            resources.iter().cloned().partition(is_untracked);
+        let (message, detail, buttons): (String, Option<&str>, Vec<String>) =
+            match (untracked.is_empty(), tracked.is_empty()) {
+                (true, _) => {
+                    let (message, button) = tracked_dialog(&tracked);
+                    (message, None, vec![button])
+                }
+                (false, true) => {
+                    let (message, detail, button) = untracked_dialog(&untracked);
+                    (message, Some(detail), vec![button])
+                }
+                (false, false) => {
+                    let (message, detail, _) = untracked_dialog(&untracked);
+                    let question = match tracked.as_slice() {
+                        [one] => format!(
+                            "Are you sure you want to discard changes in '{}'?",
+                            base_name(one)
+                        ),
+                        _ => format!(
+                            "Are you sure you want to discard ALL changes in {} files?",
+                            tracked.len()
+                        ),
+                    };
+                    let only_tracked = match tracked.len() {
+                        1 => "Discard 1 Tracked File".to_string(),
+                        n => format!("Discard All {n} Tracked Files"),
+                    };
+                    (
+                        format!("{message} {detail}\n\n{question}{WORKING_SET_LOST}"),
+                        None,
+                        vec![
+                            only_tracked,
+                            format!("Discard All {} Files", resources.len()),
+                        ],
+                    )
+                }
+            };
+        let mut labels: Vec<&str> = buttons.iter().map(String::as_str).collect();
+        labels.push("Cancel");
+        let answer = window.prompt(PromptLevel::Warning, &message, detail, &labels, cx);
+        let mixed = buttons.len() == 2;
+        cx.spawn_in(window, async move |this, cx| {
+            let (tracked, untracked) = match answer.await {
+                Ok(0) if mixed => (tracked, Vec::new()),
+                Ok(0) => (tracked, untracked),
+                Ok(1) if mixed => (tracked, untracked),
+                _ => return,
+            };
+            update_workbench(&this, cx, |wb, window, cx| {
+                wb.discard_confirmed(tracked, untracked, window, cx)
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    fn discard_confirmed(
+        &mut self,
+        tracked: Vec<Resource>,
+        untracked: Vec<Resource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.scm.repository().map(|r| r.root().to_path_buf()) else {
+            return;
+        };
+        self.run_git(
+            move |r| r.clean(&tracked),
+            move |wb, window, cx| {
+                let failed: Vec<Resource> = untracked
+                    .into_iter()
+                    .filter(|u| {
+                        nv_workspace::move_to_trash(&u.path, &root)
+                            .inspect_err(|err| tracing::info!(%err, "not moved to the Trash"))
+                            .is_err()
+                    })
+                    .collect();
+                if !failed.is_empty() {
+                    wb.delete_after_trash_failed(failed, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The Trash refused some files: offer to delete them for good (`git clean`).
+    fn delete_after_trash_failed(
+        &mut self,
+        failed: Vec<Resource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let button = match failed.len() {
+            1 => "Delete File".to_string(),
+            n => format!("Delete All {n} Files"),
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Failed to delete using the Trash. Do you want to permanently delete instead?",
+            None,
+            &[button.as_str(), "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            update_workbench(&this, cx, |wb, window, cx| {
+                wb.run_git(move |r| r.clean(&failed), |_, _, _| {}, window, cx)
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// `git.commit` (and `scm.acceptInput`, Cmd+Enter in the input): VS Code's
+    /// `smartCommit`. With nothing staged it offers to commit every change; with nothing to
+    /// commit, an empty commit; without a message it asks for one.
+    pub fn commit_scm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.scm.state() else {
+            return;
+        };
+        let (no_index, no_working) = (state.index.is_empty(), state.working_tree.is_empty());
+        if no_working || !no_index {
+            self.commit_checked(false, window, cx);
+            return;
+        }
+        match self.scm.smart_commit {
+            Some(true) => return self.commit_checked(true, window, cx),
+            Some(false) => return,
+            None => {}
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "There are no staged changes to commit.\n\nWould you like to stage all your changes and commit them directly?",
+            None,
+            &["Yes", "Always", "Never", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            update_workbench(&this, cx, |wb, window, cx| match answer {
+                Ok(0) => wb.commit_checked(true, window, cx),
+                // `git.enableSmartCommit` / `git.suggestSmartCommit`, for this session.
+                Ok(1) => {
+                    wb.scm.smart_commit = Some(true);
+                    wb.commit_checked(true, window, cx);
+                }
+                Ok(2) => wb.scm.smart_commit = Some(false),
+                _ => {}
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// Nothing to commit (`all` or not): offer an empty commit, unless a merge is being
+    /// concluded.
+    fn commit_checked(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.scm.state() else {
+            return;
+        };
+        let nothing = state.index.is_empty() && (state.working_tree.is_empty() || !all);
+        if !nothing || state.merge_in_progress {
+            self.commit_message(all, false, window, cx);
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Info,
+            "There are no changes to commit.",
+            None,
+            &["Create Empty Commit", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            update_workbench(&this, cx, |wb, window, cx| {
+                wb.commit_message(false, true, window, cx)
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// The message: the input's text, else asked for in the quick input (VS Code with
+    /// `git.useEditorAsCommitInput` off).
+    fn commit_message(
+        &mut self,
+        all: bool,
+        empty: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self
+            .scm
+            .view
+            .as_ref()
+            .map(|v| v.input.read(cx).text().to_string())
+            .unwrap_or_default();
+        if !text.trim().is_empty() {
+            self.run_commit(text, all, empty, true, window, cx);
+            return;
+        }
+        let name = self
+            .scm
+            .state()
+            .map(|s| s.head.short_name())
+            .unwrap_or_default();
+        let placeholder = if name.is_empty() {
+            "Commit message".to_string()
+        } else {
+            format!("Message (commit on \"{name}\")")
+        };
+        self.show_input_box(
+            &placeholder,
+            "Please provide a commit message",
+            InputPurpose::CommitMessage { all, empty },
+            window,
+            cx,
+        );
+    }
+
+    /// Commit `message`; `all` also stages untracked files first (`git.smartCommitChanges`:
+    /// `all`). The input empties when its text was the message.
+    pub(crate) fn run_commit(
+        &mut self,
+        message: String,
+        all: bool,
+        empty: bool,
+        from_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if message.trim().is_empty() {
+            return;
+        }
+        let untracked: Vec<PathBuf> = if all {
+            self.scm_group(GroupKind::WorkingTree)
+                .into_iter()
+                .filter(is_untracked)
+                .map(|r| r.path)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.run_git(
+            move |r| {
+                if !untracked.is_empty() {
+                    r.stage(&untracked)?;
+                }
+                if empty {
+                    r.commit_empty(&message)
+                } else {
+                    r.commit(&message, all)
+                }
+            },
+            move |wb, _, cx| {
+                if from_input && let Some(v) = &wb.scm.view {
+                    v.input.update(cx, |i, cx| i.set_text("", cx));
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// `git.stageAll` and friends: every file in `kind`.
+    pub fn stage_group(&mut self, kind: GroupKind, window: &mut Window, cx: &mut Context<Self>) {
+        let files = self.scm_group(kind);
+        self.stage_resources(files, window, cx);
+    }
+
+    pub fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let files = self.scm_group(GroupKind::Index);
+        self.unstage_resources(files, window, cx);
+    }
+
+    pub fn discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let files = self.scm_group(GroupKind::WorkingTree);
+        self.discard_resources(files, window, cx);
+    }
+
+    /// `git.openFile`: the file itself, not its changes.
+    pub fn open_scm_files(
+        &mut self,
+        resources: Vec<Resource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for r in resources.into_iter().filter(|r| r.path.is_file()) {
+            self.open_path(r.path, window, cx);
+        }
+    }
+}

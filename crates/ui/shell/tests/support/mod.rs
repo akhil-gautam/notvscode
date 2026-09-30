@@ -1,6 +1,8 @@
 //! Shared harness for the shell's file tests: a workbench window with a temp directory.
 #![allow(dead_code)] // each test binary uses a different subset
 
+pub mod git;
+
 use gpui::{AnyWindowHandle, TestAppContext, WindowHandle};
 use nv_agent_host::{AgentRef, AgentSession, Input};
 use nv_agent_panel::{AgentPanel, Agents, Launcher};
@@ -157,6 +159,13 @@ impl Harness {
     /// The window's edited dot (some document is dirty).
     pub fn edited(&self, cx: &mut TestAppContext) -> bool {
         self.window.update(cx, |wb, _, _| wb.edited).unwrap()
+    }
+
+    /// The status bar's message (the last error).
+    pub fn status_message(&self, cx: &mut TestAppContext) -> Option<String> {
+        self.window
+            .update(cx, |wb, _, _| wb.status_message())
+            .unwrap()
     }
 
     pub fn status(&self, cx: &mut TestAppContext) -> Vec<String> {
