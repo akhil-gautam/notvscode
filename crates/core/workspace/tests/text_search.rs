@@ -390,3 +390,29 @@ fn files_are_sniffed_first_and_huge_files_skipped() {
     assert_eq!(rels(r, &files), ["big.txt", "long.txt"]);
     assert_eq!(files[1].matches[0].line, 1);
 }
+
+/// VS Code `parseSearchPaths`: `./dir` is the folder and everything in it, trailing
+/// slashes are trimmed, and a leading `.` segment gets a `*` (`.ts` means `*.ts`).
+#[test]
+fn search_paths_expand_like_parse_search_paths() {
+    assert_eq!(expand_glob_list("./src"), ["src", "src/**"]);
+    assert_eq!(expand_glob_list("./src/"), ["src", "src/**"]);
+    assert_eq!(expand_glob_list("./src/*.rs"), ["src/*.rs", "src/*.rs/**"]);
+    assert_eq!(expand_glob_list("./"), ["**"]);
+    assert_eq!(expand_glob_list("src/"), ["**/src/**", "**/src"]);
+    assert_eq!(expand_glob_list(".ts"), ["**/*.ts/**", "**/*.ts"]);
+    assert!(expand_glob_list("../other").is_empty());
+    let dir = tree();
+    let root = dir.path();
+    for include in ["./src", "src/", "./src/", ".rs"] {
+        let opts = SearchOptions {
+            includes: expand_glob_list(include),
+            ..defaults()
+        };
+        assert_eq!(
+            rels(root, &run(root, &q("todo"), &opts).0),
+            ["src/lib.rs", "src/main.rs"],
+            "{include}"
+        );
+    }
+}

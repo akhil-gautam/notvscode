@@ -71,8 +71,9 @@ pub fn compile(q: &TextQuery) -> Result<Regex, SearchError> {
 }
 
 /// Split a "files to include/exclude" box on commas outside braces and expand each glob
-/// like VS Code's `QueryBuilder`: `./x` is relative to the folder, anything else matches at
-/// any depth (`**/x` and `**/x/**`).
+/// like VS Code's `QueryBuilder.parseSearchPaths`: `./x` is the folder-relative path and
+/// everything under it, anything else matches at any depth (`**/x` and `**/x/**`) with
+/// trailing slashes trimmed and a leading `.` read as `*.` (`.ts` is `*.ts`).
 pub fn expand_glob_list(input: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let (mut depth, mut cur) = (0usize, String::new());
@@ -95,11 +96,34 @@ pub fn expand_glob_list(input: &str) -> Vec<String> {
         if p.is_empty() {
             continue;
         }
-        if let Some(rel) = p.strip_prefix("./") {
+        // A search path (`./x`): the folder-relative path, and everything under it unless
+        // it already ends in `**` (VS Code `resolveOneSearchPathPattern`).
+        if let Some(rel) = p.strip_prefix("./").or((p == ".").then_some("")) {
+            let rel = rel.trim_end_matches('/');
+            if rel.is_empty() {
+                out.push("**".to_string());
+                continue;
+            }
             out.push(rel.to_string());
+            if !rel.ends_with("**") {
+                out.push(format!("{rel}/**"));
+            }
             continue;
         }
-        let p = p.trim_start_matches('/');
+        // `../x` is a search path outside the folder: nothing searched here matches it.
+        if p == ".." || p.starts_with("../") {
+            continue;
+        }
+        let p = p.trim_start_matches('/').trim_end_matches('/');
+        if p.is_empty() {
+            continue;
+        }
+        // ".js" means "*.js".
+        let p = if p.starts_with('.') {
+            format!("*{p}")
+        } else {
+            p.to_string()
+        };
         for g in [format!("**/{p}/**"), format!("**/{p}")] {
             let g = g.replace("**/**", "**");
             if !out.contains(&g) {
