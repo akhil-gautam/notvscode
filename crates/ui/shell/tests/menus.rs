@@ -225,9 +225,43 @@ fn about_shows_the_version(cx: &mut TestAppContext) {
     let h = setup(cx);
     cx.update(|cx| cx.dispatch_action(&RunCommand("workbench.action.showAboutDialog")));
     cx.run_until_parked();
-    assert!(cx.has_pending_prompt());
+    let (message, detail) = cx.pending_prompt().expect("the About dialog");
+    assert_eq!(message, "notvscode");
+    let version = format!("Version: {}", env!("CARGO_PKG_VERSION"));
+    assert!(detail.starts_with(&version), "{detail}");
     cx.simulate_prompt_answer("OK");
     cx.run_until_parked();
+    let _ = h;
+}
+
+/// CC-BY-4.0 §3(a)(1): the bundled, modified Codicons font is credited where users see it,
+/// with its licence, a pointer to the warranty disclaimer, and the modification.
+#[gpui::test]
+fn about_credits_the_codicons_font(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.update(|cx| cx.dispatch_action(&RunCommand("workbench.action.showAboutDialog")));
+    cx.run_until_parked();
+    let (_, detail) = cx.pending_prompt().expect("the About dialog");
+    for part in [
+        "Third-party notices",
+        "Codicons",
+        "Microsoft Corporation",
+        "CC-BY-4.0",
+        "modified",
+        "https://github.com/microsoft/vscode-codicons",
+        "https://creativecommons.org/licenses/by/4.0/",
+        "without warranties",
+    ] {
+        assert!(detail.contains(part), "About lacks {part:?}: {detail}");
+    }
+    // Copy still copies the version details alone, as VS Code's does.
+    cx.simulate_prompt_answer("Copy");
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(
+        copied,
+        Some(format!("Version: {}", env!("CARGO_PKG_VERSION")))
+    );
     let _ = h;
 }
 

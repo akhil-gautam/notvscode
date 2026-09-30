@@ -168,9 +168,10 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
 }
 
 /// VS Code's About dialog: the product name, then its version details; Copy puts them on
-/// the clipboard.
+/// the clipboard. Below them, the third-party notices the bundled assets' licences ask for.
 fn show_about(window: &mut gpui::Window, cx: &mut App) {
-    let detail = format!("Version: {}", env!("CARGO_PKG_VERSION"));
+    let version = format!("Version: {}", env!("CARGO_PKG_VERSION"));
+    let detail = format!("{version}\n\nThird-party notices:\n{}", nv_icons::NOTICE);
     let answer = window.prompt(
         gpui::PromptLevel::Info,
         "notvscode",
@@ -182,7 +183,7 @@ fn show_about(window: &mut gpui::Window, cx: &mut App) {
     cx.spawn(async move |cx| {
         if answer.await == Ok(0) {
             nv_widgets::busy::update_window_when_free(window, cx, |_, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(detail))
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(version))
             })
             .await;
         }

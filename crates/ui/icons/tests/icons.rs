@@ -339,3 +339,12 @@ fn names_and_codepoints_are_unique() {
     assert_eq!(Icon::Files.glyph(), '\u{EAF0}');
     assert_eq!(Icon::Close.name(), "close");
 }
+
+/// CC-BY-4.0 §3(a)(1)(A)(iii): the notice keeps the licence's warranty disclaimer.
+#[test]
+fn the_font_notice_carries_the_warranty_disclaimer() {
+    let notice = include_str!("../../../../assets/fonts/NOTICE.md");
+    assert!(notice.contains("Section 5 -- Disclaimer of Warranties and Limitation of Liability."));
+    assert!(notice.contains("THE LICENSOR OFFERS THE LICENSED MATERIAL AS-IS"));
+    assert!(nv_icons::NOTICE.contains("without warranties"));
+}

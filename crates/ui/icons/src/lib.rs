@@ -10,6 +10,13 @@ pub const FONT_FAMILY: &str = "codicon";
 /// (`tools/patch-codicon.py`; CC-BY-4.0, see `assets/fonts/NOTICE.md`).
 pub const FONT: &[u8] = include_bytes!("../../../../assets/fonts/codicon.ttf");
 
+/// The font's attribution for users (CC-BY-4.0 §3(a)(1)): creator, licence and its link, the
+/// warranty disclaimer, and the modification. `assets/fonts/NOTICE.md` has the full notice.
+pub const NOTICE: &str = "Codicons font © Microsoft Corporation \
+(https://github.com/microsoft/vscode-codicons), licensed under CC-BY-4.0 \
+(https://creativecommons.org/licenses/by/4.0/) and provided as is, without warranties. \
+This copy is modified: an empty \"m\" glyph is added.";
+
 macro_rules! icons {
     ($($variant:ident = $name:literal, $cp:literal;)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
