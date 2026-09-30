@@ -154,6 +154,35 @@ fn bindings_for_command_lists_display_strings() {
     );
 }
 
+#[test]
+fn the_primary_binding_is_the_last_one_whose_when_holds() {
+    // VS Code `KeybindingResolver.lookupPrimaryKeybinding`: from the highest precedence down,
+    // the first whose `when` matches the context; else the highest precedence one.
+    let mut km = Keymap::new();
+    let json = r#"[
+      { "key": "shift+cmd+w", "command": "close.window" },
+      { "key": "cmd+w", "command": "close.window", "when": "!editorIsOpen" }
+    ]"#;
+    km.load_layer(Layer::Default, json, &all);
+    let mut ctx = ContextKeys::new();
+    assert_eq!(
+        km.primary_binding_for("close.window", &ctx).as_deref(),
+        Some("cmd+w")
+    );
+    ctx.set_bool("editorIsOpen", true);
+    assert_eq!(
+        km.primary_binding_for("close.window", &ctx).as_deref(),
+        Some("shift+cmd+w")
+    );
+    let json = r#"[{ "key": "cmd+q", "command": "only.when", "when": "never" }]"#;
+    km.load_layer(Layer::User, json, &all);
+    assert_eq!(
+        km.primary_binding_for("only.when", &ctx).as_deref(),
+        Some("cmd+q")
+    );
+    assert_eq!(km.primary_binding_for("unbound", &ctx), None);
+}
+
 fn good_pair_with(bad: &str) -> String {
     format!(
         r#"[

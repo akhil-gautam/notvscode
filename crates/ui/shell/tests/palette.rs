@@ -182,6 +182,24 @@ fn plumbing_commands_are_hidden_and_keybindings_use_glyphs(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn key_caps_show_the_binding_whose_when_holds(cx: &mut TestAppContext) {
+    // VS Code `lookupKeybinding`: Close Window shows ⇧⌘W while an editor is open (its cmd+w
+    // needs `!editorIsOpen`), ⌘W when none is.
+    let h = support::setup(cx);
+    let caps = |cx: &mut TestAppContext| {
+        cx.simulate_keystrokes(h.any, "cmd-shift-p");
+        cx.simulate_input(h.any, "Close Window");
+        let caps = palette_state(cx, h.window).unwrap().1;
+        cx.simulate_keystrokes(h.any, "escape");
+        caps
+    };
+    assert_eq!(caps(cx).as_deref(), Some("⌘W"));
+    let p = h.file("a.txt", "a");
+    h.open(cx, &p);
+    assert_eq!(caps(cx).as_deref(), Some("⇧⌘W"));
+}
+
+#[gpui::test]
 fn a_new_query_scrolls_back_to_the_top(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");

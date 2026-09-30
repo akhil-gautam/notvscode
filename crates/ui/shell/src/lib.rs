@@ -31,11 +31,12 @@ use std::sync::Arc;
 /// and the focused editor's (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 11] = [
+pub const CONTEXT_KEYS: [&str; 12] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
     "inQuickOpen",
+    "editorIsOpen",
     "editorTextFocus",
     "editorFocus",
     "textInputFocus",

@@ -73,6 +73,18 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
         )
         .expect("unique");
     }
+    // VS Code `CloseWindowAction`: `title:{...O(23752,"Close Window")}`, no category.
+    reg.register(
+        CommandMeta {
+            id: CommandId("workbench.action.closeWindow"),
+            title: "Close Window",
+            category: None,
+        },
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.close_window(window, cx))
+        }),
+    )
+    .expect("unique");
     reg.register(
         meta("workbench.action.quit", "Quit", "Application"),
         Rc::new(|_, _window, cx: &mut App| cx.defer(crate::documents::quit)),

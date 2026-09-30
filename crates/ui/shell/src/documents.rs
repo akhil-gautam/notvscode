@@ -784,6 +784,14 @@ impl Workbench {
         false
     }
 
+    /// `workbench.action.closeWindow`: close this window, asking about dirty editors first
+    /// (the same prompt as its close button).
+    pub fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.should_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
     /// Window title, edited dot and status bar after any editor change. (Context keys are
     /// read from the focused editor on each keystroke, see [`Workbench::context`].)
     pub fn sync_editor_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {

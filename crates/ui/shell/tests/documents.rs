@@ -94,6 +94,39 @@ fn closing_clean_and_dirty_editors(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cmd_w_with_no_editor_open_closes_the_window(cx: &mut TestAppContext) {
+    // VS Code: `cmd+w` runs `workbench.action.closeWindow` when
+    // `!editorIsOpen && !multipleEditorGroups`.
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    assert!(h.context_true(cx, "editorIsOpen"));
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    assert_eq!(h.tabs(cx), 0);
+    assert!(!h.context_true(cx, "editorIsOpen"));
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    cx.run_until_parked();
+    assert!(h.window.update(cx, |_, _, _| ()).is_err(), "window closed");
+}
+
+#[gpui::test]
+fn close_window_asks_about_dirty_editors_first(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "shift-cmd-w");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(h.tabs(cx), 1, "cancel keeps the window");
+    cx.simulate_keystrokes(h.any, "shift-cmd-w");
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert!(h.window.update(cx, |_, _, _| ()).is_err(), "window closed");
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
+}
+
+#[gpui::test]
 fn dont_save_discards(cx: &mut TestAppContext) {
     let h = setup(cx);
     let a = h.file("a.txt", "a");

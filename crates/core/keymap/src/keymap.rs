@@ -261,13 +261,28 @@ impl Keymap {
             .iter()
             .rev()
             .filter(|b| b.command == command)
-            .map(|b| {
-                b.keys
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
+            .map(display)
             .collect()
     }
+
+    /// The binding a command's label shows (VS Code `lookupPrimaryKeybinding`): from the
+    /// highest precedence down, the first whose `when` holds in `ctx`; else the highest
+    /// precedence one.
+    pub fn primary_binding_for(&self, command: &str, ctx: &ContextKeys) -> Option<String> {
+        let mut bindings = self.bindings.iter().rev().filter(|b| b.command == command);
+        let first = bindings.clone().next()?;
+        let primary = bindings
+            .find(|b| b.when.as_ref().is_none_or(|w| w.eval(ctx)))
+            .unwrap_or(first);
+        Some(display(primary))
+    }
+}
+
+/// A binding's keys as display text (`cmd+k cmd+s`).
+fn display(b: &Binding) -> String {
+    b.keys
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
 }

@@ -181,6 +181,8 @@ impl Workbench {
     /// keys, then this window's, then the focused editor's (VS Code's context hierarchy).
     pub fn context(&self, cx: &App) -> ContextKeys {
         let mut view = ContextKeys::new();
+        // VS Code `editorIsOpen`: the (single) editor group has an editor.
+        view.set_bool("editorIsOpen", !self.documents.is_empty());
         if let Some(doc) = self.documents.iter().find(|d| d.view.read(cx).is_focused()) {
             doc.view.read(cx).write_context(&mut view);
         }
@@ -200,6 +202,8 @@ impl Workbench {
     /// Quick Open showing `value`: `>` lists commands; no prefix is the files mode (its
     /// provider comes with the workspace).
     pub fn open_quick_open(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Key caps as VS Code's `lookupKeybinding` shows them: in this window's context.
+        let ctx = self.context(cx);
         let items: Vec<PaletteItem> = {
             let commands = cx.global::<Commands>();
             let keymap = &cx.global::<KeymapGlobal>().keymap;
@@ -212,9 +216,8 @@ impl Workbench {
                     label: e.meta.display_title(),
                     category: e.meta.category,
                     keybinding: keymap
-                        .bindings_for(e.meta.id.0)
-                        .first()
-                        .map(|k| nv_keymap::mac_label(k)),
+                        .primary_binding_for(e.meta.id.0, &ctx)
+                        .map(|k| nv_keymap::mac_label(&k)),
                 })
                 .collect()
         };

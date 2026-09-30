@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 72 implemented, 931 deferred
-# when keys: 10 implemented, 425 deferred
+# commands: 73 implemented, 930 deferred
+# when keys: 11 implemented, 424 deferred
 implemented cancelSelection
 implemented cursorBottom
 implemented cursorBottomSelect
@@ -59,6 +59,7 @@ implemented tab
 implemented undo
 implemented workbench.action.closeActiveEditor
 implemented workbench.action.closeQuickOpen
+implemented workbench.action.closeWindow
 implemented workbench.action.files.newUntitledFile
 implemented workbench.action.files.openFile
 implemented workbench.action.files.openFileFolder
@@ -774,7 +775,6 @@ deferred workbench.action.closeGroup
 deferred workbench.action.closeModalEditor
 deferred workbench.action.closeOtherEditors
 deferred workbench.action.closeUnmodifiedEditors
-deferred workbench.action.closeWindow
 deferred workbench.action.compareEditor.nextChange
 deferred workbench.action.compareEditor.openSide
 deferred workbench.action.compareEditor.previousChange
@@ -1008,6 +1008,7 @@ deferred workbench.view.search
 when-implemented editorFocus
 when-implemented editorHasMultipleSelections
 when-implemented editorHasSelection
+when-implemented editorIsOpen
 when-implemented editorLangId
 when-implemented editorReadonly
 when-implemented editorTextFocus
@@ -1156,7 +1157,6 @@ when-deferred editorHasRenameProvider
 when-deferred editorHasSignatureHelpProvider
 when-deferred editorHoverFocused
 when-deferred editorHoverVisible
-when-deferred editorIsOpen
 when-deferred editorPartMaximizedEditorGroup
 when-deferred editorPartModal
 when-deferred editorPartModalNavigation
