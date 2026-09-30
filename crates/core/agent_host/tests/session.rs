@@ -795,3 +795,48 @@ fn allow_once_never_becomes_allow_always() {
     h.until("the turn ends", |s| !s.is_busy());
     assert_eq!(h.said(), "Allowed with always.Done.");
 }
+
+/// Whether process `pid` exists (a zombie counts).
+fn alive(pid: u32) -> bool {
+    std::process::Command::new("/bin/ps")
+        .args(["-o", "pid=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+}
+
+#[test]
+fn dropping_a_session_stops_its_terminals() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("pid");
+    let script = steps(json!([
+        {"do": "terminal", "id": "t", "command": format!("sleep 30 & echo $! > '{}'; sleep 30; :", file.display())}
+    ]));
+    let mut h = Harness::start(script, dir, None, None);
+    h.session.prompt("run").expect("prompt");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let background: u32 = loop {
+        if let Some(pid) = fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "the command did not start");
+        match h.rx.try_recv() {
+            Ok(input) => {
+                let events = h.session.handle(input, &mut h.docs);
+                h.events.extend(events);
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    drop(h);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(background) {
+        assert!(
+            Instant::now() < deadline,
+            "the terminal outlived its session"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
