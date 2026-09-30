@@ -618,8 +618,18 @@ fn heading_parts(cx: &Cx, heading: Node) -> (usize, String) {
             text = cx.text(part);
         }
     }
-    let text = text.trim().trim_end_matches('#').trim().to_string();
-    (level, text)
+    (level, strip_closing_sequence(text.trim()).to_string())
+}
+
+/// CommonMark's optional closing sequence: trailing `#`s preceded by a space or tab (or
+/// making up the whole content). `# C#` keeps its `#`.
+fn strip_closing_sequence(text: &str) -> &str {
+    let open = text.trim_end_matches('#');
+    if open.len() < text.len() && (open.is_empty() || open.ends_with([' ', '\t'])) {
+        open.trim_end()
+    } else {
+        text
+    }
 }
 
 /// `end` without the one line break before it.

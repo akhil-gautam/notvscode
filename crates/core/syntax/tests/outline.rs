@@ -162,6 +162,12 @@ fn markdown_headings_become_sections() {
     );
     // The section keeps its trailing blank line, not the line break before "# Next".
     assert_eq!(syms[0].range, 0..src.find("# Next").unwrap() - 1);
+    // A closing `#` sequence needs a space before it (CommonMark): `C#` keeps its `#`.
+    let src = "# C#\n\n# F# and C#\n\n# Issue #\n\n## Part ##  \n\n# ###\n";
+    assert_eq!(
+        outline(&symbols("markdown", src)),
+        "# C#:String\n# F# and C#:String\n# Issue:String\n  ## Part:String\n# :String\n"
+    );
 }
 
 #[test]
