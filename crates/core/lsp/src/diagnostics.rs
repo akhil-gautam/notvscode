@@ -305,6 +305,25 @@ impl MarkerNav {
         })
     }
 
+    /// `MarkerList.find`: from `path`'s first marker on, the first whose range contains
+    /// `position` (VS Code compares positions only, so the walk can run into the next file).
+    pub fn find(&self, path: &Path, position: Position) -> Option<Selected<'_>> {
+        let first = self.markers.iter().position(|(_, m)| m.path == path)?;
+        let at = position_key(position);
+        self.markers
+            .iter()
+            .enumerate()
+            .skip(first)
+            .find(|(_, (_, m))| {
+                position_key(m.range.start) <= at && at <= position_key(m.range.end)
+            })
+            .map(|(ix, (_, m))| Selected {
+                marker: m,
+                index: ix + 1,
+                total: self.markers.len(),
+            })
+    }
+
     /// Start over from the cursor the next time.
     pub fn reset(&mut self) {
         self.next = -1;

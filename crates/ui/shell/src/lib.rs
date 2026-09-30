@@ -21,6 +21,7 @@ pub mod keys;
 pub mod labels;
 pub mod layout;
 pub mod lsp;
+pub mod marker_widget;
 pub mod menus;
 pub mod palette_commands;
 pub mod panel;
@@ -61,7 +62,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 85] = [
+pub const CONTEXT_KEYS: [&str; 86] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -147,6 +148,7 @@ pub const CONTEXT_KEYS: [&str; 85] = [
     "editorHasReferenceProvider",
     "editorHasRenameProvider",
     "editorHasSignatureHelpProvider",
+    "markersNavigationVisible",
 ];
 
 pub fn init(cx: &mut App) {

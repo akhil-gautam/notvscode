@@ -713,6 +713,7 @@ impl Workbench {
         self.apply_pending_goto(cx);
         self.apply_pending_selection(cx);
         self.apply_pending_lsp_selection(cx);
+        self.apply_pending_marker_nav(window, cx);
         self.sync_editor_state(window, cx);
     }
 
@@ -812,6 +813,7 @@ impl Workbench {
         self.apply_pending_goto(cx);
         self.apply_pending_selection(cx);
         self.apply_pending_lsp_selection(cx);
+        self.apply_pending_marker_nav(window, cx);
         self.sync_editor_state(window, cx);
     }
 
@@ -1701,6 +1703,7 @@ impl Workbench {
         }
         if ev == EditorEvent::Changed {
             self.lsp_changed(id, cx);
+            self.marker_cursor_moved(id, cx);
             self.refresh_name(id, cx);
             self.schedule_quick_diff(id, window, cx);
             if self.doc(id).is_some_and(|d| d.is_dirty(cx)) {

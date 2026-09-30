@@ -55,6 +55,8 @@ pub struct Prepaint {
     animating: bool,
     /// The shown scrollbars and the minimap, where the pointer is the arrow.
     arrow_hitboxes: Vec<Hitbox>,
+    /// Each zone arrow's colour.
+    zone_arrows: Vec<(nv_editor::ZoneId, Hsla)>,
 }
 
 struct Shaped<'a>(&'a [(DisplayLine, ShapedLine)]);
@@ -121,6 +123,31 @@ fn plain_run(style: &EditorStyle, len: usize, color: Hsla) -> TextRun {
         background_color: None,
         underline: None,
         strikethrough: None,
+    }
+}
+
+/// VS Code's zone arrow: a CSS border triangle `round(lineHeight / 3)` tall, its tip at
+/// the zone's top, twice as wide as it is tall.
+fn paint_zone_arrows(
+    window: &mut Window,
+    origin: gpui::Point<Pixels>,
+    line_height: Pixels,
+    plan: &RenderPlan,
+    colors: &[(nv_editor::ZoneId, Hsla)],
+) {
+    let h = (line_height.as_f32() / 3.0).round();
+    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+    for z in &plan.zones {
+        let (Some(x), Some((_, color))) = (z.arrow, colors.iter().find(|(id, _)| *id == z.id))
+        else {
+            continue;
+        };
+        let mut path = PathBuilder::fill();
+        path.add_polygon(&[at(x, z.y), at(x + h, z.y + h), at(x - h, z.y + h)], true);
+        match path.build() {
+            Ok(path) => window.paint_path(path, *color),
+            Err(err) => tracing::warn!(%err, "failed to build a zone arrow"),
+        }
     }
 }
 
@@ -445,6 +472,7 @@ impl Element for EditorElement {
                 sliders,
                 animating,
                 arrow_hitboxes,
+                zone_arrows: view.zone_arrows.clone(),
             }
         })
     }
@@ -540,6 +568,7 @@ impl Element for EditorElement {
                 }
             }
             paint_squiggles(window, style, origin, &plan.squiggles);
+            paint_zone_arrows(window, origin, lh, plan, &prepaint.zone_arrows);
             for (row, line) in plan.rows.iter().zip(&prepaint.lines) {
                 let at = point(
                     origin.x + px(plan.text_x - plan.scroll_x),

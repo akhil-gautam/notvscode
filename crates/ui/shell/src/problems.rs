@@ -44,7 +44,7 @@ pub fn line_col(range: &lsp::Range) -> String {
     )
 }
 
-fn severity_icon(s: Severity) -> (Icon, &'static str) {
+pub(crate) fn severity_icon(s: Severity) -> (Icon, &'static str) {
     match s {
         Severity::Error => (Icon::Error, "problemsErrorIcon.foreground"),
         Severity::Warning => (Icon::Warning, "problemsWarningIcon.foreground"),

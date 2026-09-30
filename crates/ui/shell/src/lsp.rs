@@ -233,6 +233,9 @@ impl Workbench {
 
     /// A document closed.
     pub(crate) fn lsp_closed(&mut self, id: DocId) {
+        if self.marker_nav.as_ref().is_some_and(|s| s.doc == id) {
+            self.marker_nav = None;
+        }
         let Some(lsp) = &mut self.lsp else { return };
         if let Some(path) = lsp.open.remove(&id) {
             lsp.hub.close(&path);
@@ -277,6 +280,7 @@ impl Workbench {
                         lsp.diagnostics.set(&path, &owner(server_id), &diagnostics);
                     }
                     self.show_diagnostics(&path, cx);
+                    self.markers_changed(cx);
                 }
                 HubEvent::Stopped { server_id } => {
                     let changed = match &mut self.lsp {
@@ -286,6 +290,7 @@ impl Workbench {
                     for path in changed {
                         self.show_diagnostics(&path, cx);
                     }
+                    self.markers_changed(cx);
                 }
                 HubEvent::Missing { language, server } => {
                     tracing::info!(%language, %server, "language server not installed");
@@ -485,6 +490,10 @@ impl Workbench {
         for (key, value) in provider_keys(caps) {
             keys.set_bool(key, value);
         }
+        keys.set_bool(
+            "markersNavigationVisible",
+            self.markers_navigation_visible(id),
+        );
     }
 }
 

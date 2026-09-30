@@ -15,6 +15,8 @@ pub(crate) struct Zone {
     /// The end of the line the zone follows; it moves with edits.
     anchor: usize,
     rows: f32,
+    /// Where the zone's arrow points, if it has one; it moves with edits.
+    arrow: Option<usize>,
 }
 
 /// Where a zone is in the vertical layout.
@@ -26,6 +28,8 @@ pub struct ZoneLayout {
     /// The layout row where the zone starts (just below `after_row`).
     pub top: f32,
     pub rows: f32,
+    /// The buffer offset the zone's arrow points at.
+    pub arrow: Option<usize>,
 }
 
 impl Editor {
@@ -42,6 +46,7 @@ impl Editor {
             id,
             anchor,
             rows: rows.max(0.0),
+            arrow: None,
         });
         id
     }
@@ -51,6 +56,15 @@ impl Editor {
             z.rows = rows.max(0.0);
         }
         self.set_scroll_row(self.scroll_row());
+    }
+
+    /// Point the zone's arrow at `offset` (VS Code `ZoneWidget` `showArrow`), or remove it.
+    pub fn set_zone_arrow(&mut self, id: ZoneId, offset: Option<usize>) {
+        let len = self.rope().len_bytes();
+        let offset = offset.map(|o| self.rope().clip(o.min(len), nv_text::Bias::Left));
+        if let Some(z) = self.zones.iter_mut().find(|z| z.id == id) {
+            z.arrow = offset;
+        }
     }
 
     /// `false` when there is no such zone.
@@ -63,22 +77,23 @@ impl Editor {
 
     /// The zones, top to bottom (zones after one row in the order they were added).
     pub fn zones(&self) -> Vec<ZoneLayout> {
-        let mut out: Vec<(u32, ZoneId, f32)> = self
+        let mut out: Vec<(u32, &Zone)> = self
             .zones
             .iter()
-            .map(|z| (self.display_point(z.anchor).row, z.id, z.rows))
+            .map(|z| (self.display_point(z.anchor).row, z))
             .collect();
-        out.sort_by_key(|(row, id, _)| (*row, *id));
+        out.sort_by_key(|(row, z)| (*row, z.id));
         let mut above = 0.0;
         out.into_iter()
-            .map(|(after_row, id, rows)| {
+            .map(|(after_row, z)| {
                 let top = after_row as f32 + 1.0 + above;
-                above += rows;
+                above += z.rows;
                 ZoneLayout {
-                    id,
+                    id: z.id,
                     after_row,
                     top,
-                    rows,
+                    rows: z.rows,
+                    arrow: z.arrow,
                 }
             })
             .collect()
@@ -150,6 +165,7 @@ impl Editor {
     pub(crate) fn map_zones(&mut self, changes: &ChangeSet) {
         for z in &mut self.zones {
             z.anchor = changes.map(z.anchor, Assoc::Before);
+            z.arrow = z.arrow.map(|a| changes.map(a, Assoc::Before));
         }
     }
 }

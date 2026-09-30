@@ -566,6 +566,9 @@ pub struct ZoneRect {
     pub id: ZoneId,
     pub y: f32,
     pub h: f32,
+    /// The x of the arrow's tip at the zone's top, when the zone has one and its line is
+    /// laid out.
+    pub arrow: Option<f32>,
 }
 
 /// Marked text inside `line`, as text indices.
@@ -1049,6 +1052,16 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             id: z.id,
             y: (z.top - scroll) * m.line_height,
             h: z.rows * m.line_height,
+            arrow: z.arrow.and_then(|offset| {
+                let l = lines[line_of(offset)?];
+                let mut col = offset - l.buffer_start;
+                // VS Code moves an arrow at column 1 to column 2.
+                if col == 0 {
+                    col = l.text.chars().next().map_or(0, char::len_utf8);
+                }
+                let x = measure.x_for_index(l, l.text_index(col)).round();
+                Some(origin_x + x)
+            }),
         })
         .filter(|z| z.y < m.height && z.y + z.h > 0.0)
         .collect();
@@ -1309,7 +1322,11 @@ impl RenderPlan {
             );
         }
         for z in &self.zones {
-            let _ = writeln!(out, "Zone {} y={:.1} h={:.1}", z.id.0, z.y, z.h);
+            let _ = write!(out, "Zone {} y={:.1} h={:.1}", z.id.0, z.y, z.h);
+            if let Some(x) = z.arrow {
+                let _ = write!(out, " arrow={x:.1}");
+            }
+            out.push('\n');
         }
         out
     }

@@ -246,3 +246,31 @@ fn the_problems_view_lists_files_by_their_worst_problem_then_path() {
         ]
     );
 }
+
+#[test]
+fn find_returns_the_marker_containing_a_position_from_the_file_on() {
+    let mut store = DiagnosticStore::default();
+    store.set(
+        &p("a.rs"),
+        "1",
+        &[diag(0, 2, 5, W, "a-warn"), diag(1, 0, 3, E, "a-err")],
+    );
+    store.set(&p("b.rs"), "1", &[diag(4, 0, 9, E, "b-err")]);
+    let nav = MarkerNav::new(&store, None);
+    let found = nav.find(&p("a.rs"), Position::new(0, 5)).unwrap();
+    // Errors sort first: a-err is 1 of 3, a-warn 2 of 3.
+    assert_eq!(
+        (found.marker.message.as_str(), found.index, found.total),
+        ("a-warn", 2, 3)
+    );
+    assert!(nav.find(&p("a.rs"), Position::new(0, 6)).is_none());
+    assert!(nav.find(&p("c.rs"), Position::new(0, 0)).is_none());
+    // Positions only: a position in a.rs can match b.rs's marker after it (VS Code's quirk).
+    assert_eq!(
+        nav.find(&p("a.rs"), Position::new(4, 1))
+            .unwrap()
+            .marker
+            .message,
+        "b-err"
+    );
+}

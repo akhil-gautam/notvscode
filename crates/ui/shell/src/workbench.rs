@@ -161,6 +161,10 @@ pub struct Workbench {
     /// A range (from a server, or the Problems view) to select once its file is active.
     pub(crate) pending_lsp_selection: Option<(PathBuf, nv_lsp::lsp::Range)>,
     pub problems: crate::problems::ProblemsView,
+    /// The problem navigator (F8), if it was opened.
+    pub(crate) marker_nav: Option<crate::marker_widget::MarkerSession>,
+    /// F8 opened another file at a problem: its path, and the walk's direction and scope.
+    pub(crate) pending_marker_nav: Option<(PathBuf, bool, bool)>,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -348,6 +352,8 @@ impl Workbench {
             lsp,
             pending_lsp_selection: None,
             problems: Default::default(),
+            marker_nav: None,
+            pending_marker_nav: None,
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }

@@ -1,13 +1,14 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 213 implemented, 790 deferred
-# when keys: 82 implemented, 353 deferred
+# commands: 218 implemented, 785 deferred
+# when keys: 83 implemented, 352 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
 implemented chatEditing.acceptAllFiles
 implemented chatEditing.discardAllFiles
 implemented closeFindWidget
+implemented closeMarkersNavigation
 implemented copyFilePath
 implemented copyRelativeFilePath
 implemented cursorBottom
@@ -55,6 +56,10 @@ implemented editor.action.insertCursorAbove
 implemented editor.action.insertCursorBelow
 implemented editor.action.insertLineAfter
 implemented editor.action.insertLineBefore
+implemented editor.action.marker.next
+implemented editor.action.marker.nextInFiles
+implemented editor.action.marker.prev
+implemented editor.action.marker.prevInFiles
 implemented editor.action.moveLinesDownAction
 implemented editor.action.moveLinesUpAction
 implemented editor.action.nextMatchFindAction
@@ -258,7 +263,6 @@ deferred chatEditor.action.toggleDiff
 deferred chatEditor.action.undoHunk
 deferred clearFilterCodeActionWidget
 deferred closeBreakpointWidget
-deferred closeMarkersNavigation
 deferred closeParameterHints
 deferred closeQuickDiff
 deferred closeReferenceSearch
@@ -346,10 +350,6 @@ deferred editor.action.insertCursorAtEndOfEachLineSelected
 deferred editor.action.joinLines
 deferred editor.action.jumpToBracket
 deferred editor.action.linkedEditing
-deferred editor.action.marker.next
-deferred editor.action.marker.nextInFiles
-deferred editor.action.marker.prev
-deferred editor.action.marker.prevInFiles
 deferred editor.action.moveSelectionToNextFindMatch
 deferred editor.action.nextCommentThreadAction
 deferred editor.action.nextCommentedRangeAction
@@ -1056,6 +1056,7 @@ when-implemented isInDiffEditor
 when-implemented isMacNative
 when-implemented listFocus
 when-implemented listHasSelectionOrFocus
+when-implemented markersNavigationVisible
 when-implemented matchFocus
 when-implemented multipleEditorGroups
 when-implemented openFolderWorkspaceSupport
@@ -1307,7 +1308,6 @@ when-deferred listScrollAtBoundary
 when-deferred listSupportsFind
 when-deferred listSupportsMultiselect
 when-deferred markdownEditorFocus
-when-deferred markersNavigationVisible
 when-deferred messageVisible
 when-deferred mostRecentReplEditor
 when-deferred navigableContainerFocused

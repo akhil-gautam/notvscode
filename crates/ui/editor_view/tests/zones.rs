@@ -110,7 +110,9 @@ fn click(cx: &mut VisualTestContext, position: Point<Pixels>) {
 fn a_zone_widget_covers_its_zone_and_clicks_below_it_hit_the_moved_rows(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, "|ab\ncd\nef");
     let probe = cx.update(|_, cx| cx.new(|_| Probe));
-    let id = view.update(cx, |v, cx| v.add_zone_widget(0, 2.0, probe.into(), cx));
+    let id = view.update(cx, |v, cx| {
+        v.add_zone_widget(0, 2.0, probe.into(), None, cx)
+    });
     cx.run_until_parked();
     let bounds = cx.debug_bounds("zone-probe").expect("the widget renders");
     assert_eq!((bounds.origin.x, bounds.origin.y), (px(0.0), px(18.0)));
@@ -132,4 +134,25 @@ fn a_zone_widget_covers_its_zone_and_clicks_below_it_hit_the_moved_rows(cx: &mut
     assert!(cx.debug_bounds("zone-probe").is_none());
     click(cx, point(px(66.0 + 1.0), px(18.0 + 5.0)));
     assert_eq!(view.read_with(cx, |v, _| marked(v.editor())), "ab\n|cd\nef");
+}
+
+#[test]
+fn a_zone_arrow_points_at_its_column_and_follows_edits() {
+    let mut ed = editor("|abc\nd");
+    let id = ed.add_zone(2, 1.0);
+    ed.set_zone_arrow(id, Some(2));
+    let snapshot = |ed: &mut nv_editor::Editor| {
+        let lines = ed.display_lines(editor_visible_rows(ed, &M));
+        build_plan(ed, &lines, &M, &MonoMeasure(7.2), &ViewState::default()).snapshot()
+    };
+    // 66 + round(2 × 7.2).
+    assert!(snapshot(&mut ed).contains("Zone 1 y=18.0 h=18.0 arrow=80.0"));
+    // An arrow at column 1 moves to column 2 (VS Code).
+    ed.set_zone_arrow(id, Some(0));
+    assert!(snapshot(&mut ed).contains("arrow=73.0"));
+    ed.set_zone_arrow(id, Some(2));
+    nv_editor::testing::type_into(&mut ed, "xy");
+    // Typing before it moves it on: column 4, 66 + round(28.8).
+    let after = snapshot(&mut ed);
+    assert!(after.contains("arrow=95.0"), "{after}");
 }

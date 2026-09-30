@@ -220,6 +220,8 @@ pub struct EditorView {
     pub(crate) decorations: Rc<Decorations>,
     /// The views shown in the editor's view zones.
     pub(crate) zone_views: Vec<(nv_editor::ZoneId, gpui::AnyView)>,
+    /// The colour of each zone's arrow.
+    pub(crate) zone_arrows: Vec<(nv_editor::ZoneId, gpui::Hsla)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -257,6 +259,7 @@ impl EditorView {
             minimap_drag: None,
             decorations: Rc::default(),
             zone_views: Vec::new(),
+            zone_arrows: Vec::new(),
             style,
             marked: None,
             range_highlight: None,
@@ -321,6 +324,9 @@ impl EditorView {
     /// version, so a shaped row of the old one would otherwise be reused.
     pub fn set_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
         self.editor = editor;
+        // The zones were the old editor's.
+        self.zone_views.clear();
+        self.zone_arrows.clear();
         self.cache.clear();
         self.forget_rows();
         self.marked = None;
