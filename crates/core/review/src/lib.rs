@@ -91,14 +91,37 @@ pub enum ReviewAction {
     Delete { path: PathBuf },
     /// The agent deleted the file and the deletion was undone.
     Restore { path: PathBuf, text: String },
+    /// A change that is not text was undone: the file gets back its exact bytes.
+    RestoreBytes { path: PathBuf, bytes: Vec<u8> },
+}
+
+impl ReviewAction {
+    pub fn path(&self) -> &std::path::Path {
+        match self {
+            Self::Edit { path, .. }
+            | Self::Delete { path }
+            | Self::Restore { path, .. }
+            | Self::RestoreBytes { path, .. } => path,
+        }
+    }
+}
+
+/// A change where either side is not UTF-8 text: shown without hunks and kept or undone
+/// whole, so undoing it puts back the file's exact bytes. `None`: no file on that side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opaque {
+    pub before: Option<Vec<u8>>,
+    pub after: Option<Vec<u8>>,
 }
 
 /// One file in the review. `None` text means the file does not exist on that side.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileReview {
     pub path: PathBuf,
     pub baseline: Option<String>,
     pub current: Option<String>,
+    /// Set when the change is not text; `baseline` and `current` are then unused.
+    pub opaque: Option<Opaque>,
 }
 
 impl FileReview {
@@ -110,20 +133,37 @@ impl FileReview {
     }
 
     pub fn hunks(&self) -> Vec<Hunk> {
+        if self.opaque.is_some() {
+            return Vec::new();
+        }
         hunks(self.old_text(), self.new_text())
     }
 
     /// Nothing left to decide.
     pub fn is_settled(&self) -> bool {
-        self.baseline == self.current
+        match &self.opaque {
+            Some(o) => o.before == o.after,
+            None => self.baseline == self.current,
+        }
     }
 
     pub fn created(&self) -> bool {
-        self.baseline.is_none() && self.current.is_some()
+        match &self.opaque {
+            Some(o) => o.before.is_none() && o.after.is_some(),
+            None => self.baseline.is_none() && self.current.is_some(),
+        }
     }
 
     pub fn deleted(&self) -> bool {
-        self.baseline.is_some() && self.current.is_none()
+        match &self.opaque {
+            Some(o) => o.before.is_some() && o.after.is_none(),
+            None => self.baseline.is_some() && self.current.is_none(),
+        }
+    }
+
+    /// The change is not text (no hunks; kept or undone whole).
+    pub fn is_opaque(&self) -> bool {
+        self.opaque.is_some()
     }
 
     /// Lines added and removed, for the working set's `+N -M`.
@@ -149,7 +189,7 @@ impl FileReview {
 
     /// Undo hunk `index`: the current text goes back to the baseline's version of it.
     pub fn undo(&mut self, index: usize) -> Option<ReviewAction> {
-        if self.deleted() || self.hunks().len() == 1 {
+        if self.opaque.is_some() || self.deleted() || self.hunks().len() == 1 {
             return self.undo_all();
         }
         let h = self.hunks().into_iter().nth(index)?;
@@ -167,6 +207,7 @@ impl FileReview {
     }
 
     pub fn keep_all(&mut self) {
+        self.opaque = None;
         self.baseline = self.current.clone();
     }
 
@@ -175,6 +216,18 @@ impl FileReview {
     pub fn undo_all(&mut self) -> Option<ReviewAction> {
         if self.is_settled() {
             return None;
+        }
+        if let Some(o) = self.opaque.take() {
+            self.current = self.baseline.clone();
+            return Some(match o.before {
+                Some(bytes) => ReviewAction::RestoreBytes {
+                    path: self.path.clone(),
+                    bytes,
+                },
+                None => ReviewAction::Delete {
+                    path: self.path.clone(),
+                },
+            });
         }
         let action = match (&self.baseline, &self.current) {
             (None, Some(_)) => ReviewAction::Delete {
@@ -224,19 +277,58 @@ impl ReviewSet {
     /// before the agent's first change the user has not yet decided on.
     pub fn record(&mut self, path: PathBuf, before: Option<String>, after: Option<String>) {
         match self.file_mut(&path) {
-            Some(f) => f.current = after,
+            Some(f) => match &mut f.opaque {
+                Some(o) => o.after = after.map(String::into_bytes),
+                None => f.current = after,
+            },
             None => self.files.push(FileReview {
                 path,
                 baseline: before,
                 current: after,
+                opaque: None,
+            }),
+        }
+        self.files.retain(|f| !f.is_settled());
+    }
+
+    /// [`record`](Self::record) for exact file contents: a side that is not UTF-8 makes the
+    /// change opaque, keeping the bytes the file had before the agent's first change.
+    pub fn record_bytes(&mut self, path: PathBuf, before: Option<Vec<u8>>, after: Option<Vec<u8>>) {
+        let text = |b: &Option<Vec<u8>>| match b {
+            Some(b) => std::str::from_utf8(b).ok().map(|s| Some(s.to_string())),
+            None => Some(None),
+        };
+        let existing = self.file(&path).map(|f| f.opaque.is_some());
+        if existing != Some(true)
+            && let (Some(old), Some(new)) = (text(&before), text(&after))
+        {
+            return self.record(path, old, new);
+        }
+        match self.file_mut(&path) {
+            Some(f) => {
+                let before = match f.opaque.take() {
+                    Some(o) => o.before,
+                    None => f.baseline.take().map(String::into_bytes),
+                };
+                f.baseline = None;
+                f.current = None;
+                f.opaque = Some(Opaque { before, after });
+            }
+            None => self.files.push(FileReview {
+                path,
+                opaque: Some(Opaque { before, after }),
+                ..FileReview::default()
             }),
         }
         self.files.retain(|f| !f.is_settled());
     }
 
     /// The file's text changed outside the agent (the user typed, or the file was reloaded).
+    /// An opaque change has no text to follow and is left as it is.
     pub fn sync_current(&mut self, path: &std::path::Path, text: Option<String>) {
-        if let Some(f) = self.file_mut(path) {
+        if let Some(f) = self.file_mut(path)
+            && f.opaque.is_none()
+        {
             f.current = text;
         }
         self.files.retain(|f| !f.is_settled());

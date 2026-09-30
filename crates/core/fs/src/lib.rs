@@ -386,6 +386,39 @@ pub fn save_checked_unless(
     if meta.read_only {
         return Err(FsError::ReadOnly(path.to_path_buf()));
     }
+    replace(
+        path,
+        |file| write_contents(file, rope, meta),
+        expected,
+        abandon,
+    )
+}
+
+/// Writes `bytes` to `path` the way [`save`] writes a document: atomically, keeping the
+/// file's permissions and symlink, falling back to an in-place write only when the directory
+/// refuses a temp file. For files that are not open in an editor (an agent's write, undoing
+/// one).
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    replace(
+        path,
+        |file| {
+            file.write_all(bytes)?;
+            file.flush()
+        },
+        None,
+        &|| false,
+    )
+    .map(|_| ())
+}
+
+/// Replaces `path`'s contents with what `write` puts in a file; see [`save`]. A stamp that
+/// is not `expected` is [`FsError::Stale`]; `abandon` is asked right before the rename.
+fn replace(
+    path: &Path,
+    write: impl Fn(&mut fs::File) -> io::Result<()>,
+    expected: Option<DiskStamp>,
+    abandon: &dyn Fn() -> bool,
+) -> Result<Option<DiskStamp>, FsError> {
     if let Some(expected) = expected
         && let Some(now) = stamp(path)
         && now != expected
@@ -407,12 +440,12 @@ pub fn save_checked_unless(
     let mut tmp = match temp_file_in(dir, existing.is_none()) {
         Ok(tmp) => tmp,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied && existing.is_some() => {
-            write_in_place(&target, rope, meta).map_err(io)?;
+            write_in_place(&target, &write).map_err(io)?;
             return Ok(stamp(&target));
         }
         Err(e) => return Err(io(e)),
     };
-    write_contents(tmp.as_file_mut(), rope, meta).map_err(io)?;
+    write(tmp.as_file_mut()).map_err(io)?;
     tmp.as_file().sync_all().map_err(io)?;
     if let Some(existing) = existing {
         fs::set_permissions(tmp.path(), existing.permissions()).map_err(io)?;
@@ -444,12 +477,15 @@ fn temp_file_in(dir: &Path, new_file: bool) -> io::Result<tempfile::NamedTempFil
     builder.tempfile_in(dir)
 }
 
-fn write_in_place(target: &Path, rope: &Rope, meta: &FileMeta) -> io::Result<()> {
+fn write_in_place(
+    target: &Path,
+    write: impl Fn(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .truncate(true)
         .open(target)?;
-    write_contents(&mut file, rope, meta)?;
+    write(&mut file)?;
     file.sync_all()
 }
 

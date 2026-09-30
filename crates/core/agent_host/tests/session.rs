@@ -669,6 +669,97 @@ fn worktrees_need_a_repository_with_commits() {
 }
 
 #[test]
+fn a_write_to_a_file_that_is_not_utf8_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    let latin1 = cwd.join("latin1.txt");
+    fs::write(&latin1, b"caf\xe9\n").expect("write");
+    let script = steps(json!([
+        {"do": "write", "path": latin1, "content": "cafe\n"}
+    ]));
+    let mut h = Harness::start(script, dir, None, None);
+    h.turn("write");
+    assert!(
+        h.said().starts_with("write failed:"),
+        "the agent is told: {:?}",
+        h.said()
+    );
+    assert_eq!(fs::read(&latin1).expect("read"), b"caf\xe9\n");
+    assert!(h.session.review().is_empty());
+}
+
+#[test]
+fn writes_to_files_not_open_replace_them_atomically() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    let file = cwd.join("run.sh");
+    fs::write(&file, "echo old\n").expect("write");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let before = fs::metadata(&file).expect("meta");
+    let script = steps(json!([
+        {"do": "write", "path": file, "content": "echo new\n"}
+    ]));
+    let mut h = Harness::start(script, dir, None, None);
+    h.turn("write");
+    assert_eq!(h.said(), "");
+    let after = fs::metadata(&file).expect("meta");
+    assert_eq!(fs::read_to_string(&file).expect("read"), "echo new\n");
+    assert_ne!(
+        before.ino(),
+        after.ino(),
+        "a new file renamed over the old one, never truncated in place"
+    );
+    assert_eq!(after.permissions().mode() & 0o777, 0o755);
+}
+
+#[test]
+fn a_non_utf8_file_the_agent_rewrites_itself_undoes_to_its_exact_bytes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    git_repo(&cwd);
+    let latin1 = cwd.join("latin1.txt");
+    fs::write(&latin1, b"caf\xe9\n").expect("write");
+    for args in [&["add", "latin1.txt"][..], &["commit", "-qm", "latin1"]] {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&cwd)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(ok.status.success(), "git {args:?}");
+    }
+    let mut h = Harness::start(
+        steps(json!([
+            {"do": "disk", "path": latin1, "content": "cafe\n"},
+            {"do": "text", "text": "Edited."}
+        ])),
+        dir,
+        None,
+        None,
+    );
+    h.turn("edit");
+    h.until("the turn's changes are collected", |s| {
+        !s.review().is_empty()
+    });
+    let file = h.session.review().file(&latin1).expect("reviewed");
+    assert!(
+        !file.created(),
+        "the file existed before the agent's change"
+    );
+    let mut docs = Docs::default();
+    h.session
+        .review_decision(
+            nv_agent_host::ReviewDecision::UndoFile(latin1.clone()),
+            &mut docs,
+        )
+        .expect("undo");
+    assert_eq!(fs::read(&latin1).expect("still there"), b"caf\xe9\n");
+    assert!(h.session.review().is_empty());
+}
+
+#[test]
 fn allow_once_never_becomes_allow_always() {
     let script = steps(json!([
         {"do": "tool", "id": "rm", "title": "rm -rf build", "kind": "delete"},

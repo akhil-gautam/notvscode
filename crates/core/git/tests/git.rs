@@ -38,6 +38,12 @@ fn repo() -> (tempfile::TempDir, Repo) {
     (dir, repo)
 }
 
+/// `path`'s text in `tree`, for tests on UTF-8 files.
+fn text(repo: &Repo, tree: &str, path: &Path) -> Option<String> {
+    let bytes = repo.read(tree, path).expect("read")?;
+    Some(String::from_utf8(bytes).expect("utf-8"))
+}
+
 #[test]
 fn discover_finds_the_root_from_a_subdirectory() {
     let (_d, repo) = repo();
@@ -83,14 +89,14 @@ fn checkpoints_see_edits_new_and_deleted_files() {
         ]
     );
     assert_eq!(
-        repo.read(&before.0, Path::new("main.rs")).as_deref(),
+        text(&repo, &before.0, Path::new("main.rs")).as_deref(),
         Some("fn main() {}\n")
     );
     assert_eq!(
-        repo.read(&after.0, Path::new("new file.rs")).as_deref(),
+        text(&repo, &after.0, Path::new("new file.rs")).as_deref(),
         Some("// new\n")
     );
-    assert_eq!(repo.read(&after.0, Path::new("lib.rs")), None);
+    assert_eq!(text(&repo, &after.0, Path::new("lib.rs")), None);
     assert_eq!(
         repo.checkpoint().expect("again"),
         after,
@@ -110,7 +116,7 @@ fn checkpoints_leave_the_users_index_alone() {
     let cp = repo.checkpoint().expect("checkpoint");
     assert_eq!(git(&root, &["status", "--porcelain"]), status);
     assert_eq!(
-        repo.read(&cp.0, Path::new("main.rs")).as_deref(),
+        text(&repo, &cp.0, Path::new("main.rs")).as_deref(),
         Some("unstaged\n")
     );
     assert_eq!(git(&root, &["show", ":main.rs"]), "staged");
@@ -124,7 +130,10 @@ fn checkpoints_work_before_the_first_commit() {
     let repo = Repo::discover(dir.path()).expect("repo");
     assert_eq!(repo.head(), None);
     let cp = repo.checkpoint().expect("checkpoint");
-    assert_eq!(repo.read(&cp.0, Path::new("a.txt")).as_deref(), Some("a\n"));
+    assert_eq!(
+        text(&repo, &cp.0, Path::new("a.txt")).as_deref(),
+        Some("a\n")
+    );
 }
 
 #[test]
@@ -178,5 +187,21 @@ fn an_unmerged_session_branch_is_kept() {
     assert!(
         repo.add_worktree(&path, "notvscode/t2", "HEAD").is_err(),
         "branch exists"
+    );
+}
+
+#[test]
+fn reads_give_exact_bytes_and_absent_is_not_an_error() {
+    let (_d, repo) = repo();
+    fs::write(repo.root().join("latin1.txt"), b"caf\xe9\n").expect("write");
+    let cp = repo.checkpoint().expect("checkpoint");
+    assert_eq!(
+        repo.read(&cp.0, Path::new("latin1.txt")).expect("read"),
+        Some(b"caf\xe9\n".to_vec())
+    );
+    assert_eq!(repo.read(&cp.0, Path::new("nope.txt")).expect("read"), None);
+    assert!(
+        repo.read("0000000000000000000000000000000000000000", Path::new("a"))
+            .is_err()
     );
 }

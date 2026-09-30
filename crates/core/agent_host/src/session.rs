@@ -12,7 +12,7 @@ use nv_acp::{
 };
 use nv_adapters::ProcessLaunch;
 use nv_agents::{AgentSpec, Protocol};
-use nv_git::{Checkpoint, Repo};
+use nv_git::{ChangeKind, Checkpoint, Repo};
 use nv_jsonrpc::{CONNECTION_CLOSED, CloseInfo, Incoming, Peer, RequestId, RpcError};
 use nv_review::{ReviewSet, edits_between};
 use nv_threads::{NoticeLevel, Stop, Thread, ThreadEvent, ThreadLog, ThreadStore, now_ms};
@@ -141,7 +141,7 @@ enum InputKind {
         result: Result<Checkpoint, String>,
     },
     TurnDiff {
-        files: Vec<(PathBuf, Option<String>, Option<String>)>,
+        files: Vec<FileChange>,
     },
 }
 
@@ -531,7 +531,7 @@ impl AgentSession {
             InputKind::TurnDiff { files } => {
                 let mut changed = Vec::new();
                 for (path, before, after) in files {
-                    self.review.record(path.clone(), before, after);
+                    self.review.record_bytes(path.clone(), before, after);
                     changed.push(path);
                 }
                 if !changed.is_empty() {
@@ -648,7 +648,15 @@ impl AgentSession {
                 (Some(open), after)
             }
             None => {
-                let before = std::fs::read_to_string(path).ok();
+                // Only a file that is not there is new; one that cannot be read, or is not
+                // text, is left alone rather than overwritten with no way back.
+                let before = match std::fs::read(path) {
+                    Ok(bytes) => Some(String::from_utf8(bytes).map_err(|_| {
+                        fail("not UTF-8 text; refusing to overwrite it".to_string())
+                    })?),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(fail(e.to_string())),
+                };
                 let after = match &before {
                     Some(b) => match_line_endings(b, content),
                     None => content.to_string(),
@@ -656,7 +664,7 @@ impl AgentSession {
                 if let Some(dir) = path.parent() {
                     std::fs::create_dir_all(dir).map_err(|e| fail(e.to_string()))?;
                 }
-                std::fs::write(path, &after).map_err(|e| fail(e.to_string()))?;
+                nv_fs::write_atomic(path, after.as_bytes()).map_err(|e| fail(e.to_string()))?;
                 (before, after)
             }
         };
@@ -933,17 +941,23 @@ fn canonical(path: &Path) -> PathBuf {
     }
 }
 
-type FileChange = (PathBuf, Option<String>, Option<String>);
+/// A file's exact bytes before and after a turn (`None`: no file on that side).
+type FileChange = (PathBuf, Option<Vec<u8>>, Option<Vec<u8>>);
 
 fn turn_diff(repo: &Repo, before: &Checkpoint) -> Result<Vec<FileChange>, nv_git::GitError> {
     let after = repo.checkpoint()?;
-    Ok(repo
-        .changes(&before.0, &after.0)?
+    repo.changes(&before.0, &after.0)?
         .into_iter()
         .map(|c| {
-            let old = repo.read(&before.0, &c.path);
-            let new = repo.read(&after.0, &c.path);
-            (repo.root().join(&c.path), old, new)
+            let old = match c.kind {
+                ChangeKind::Added => None,
+                _ => repo.read(&before.0, &c.path)?,
+            };
+            let new = match c.kind {
+                ChangeKind::Deleted => None,
+                _ => repo.read(&after.0, &c.path)?,
+            };
+            Ok((repo.root().join(&c.path), old, new))
         })
-        .collect())
+        .collect()
 }

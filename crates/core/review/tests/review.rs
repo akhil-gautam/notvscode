@@ -21,6 +21,7 @@ fn file(old: Option<&str>, new: Option<&str>) -> FileReview {
         path: PathBuf::from("/w/main.rs"),
         baseline: old.map(str::to_string),
         current: new.map(str::to_string),
+        opaque: None,
     }
 }
 
@@ -169,6 +170,48 @@ fn lines() -> impl Strategy<Value = String> {
         0..12,
     )
     .prop_map(|v| v.concat())
+}
+
+#[test]
+fn a_change_that_is_not_text_undoes_to_the_exact_bytes() {
+    let mut set = ReviewSet::default();
+    let p = PathBuf::from("/w/latin1.txt");
+    set.record_bytes(
+        p.clone(),
+        Some(b"caf\xe9\n".to_vec()),
+        Some(b"cafe\n".to_vec()),
+    );
+    let f = set.file(&p).expect("reviewed");
+    assert!(f.is_opaque() && f.hunks().is_empty() && !f.created() && !f.deleted());
+    assert_eq!(f.stats(), (0, 0));
+    // A later text change keeps the original bytes as the baseline.
+    set.record(p.clone(), Some("cafe\n".into()), Some("cafe!\n".into()));
+    assert_eq!(
+        set.undo_hunk(&p, 0),
+        Some(ReviewAction::RestoreBytes {
+            path: p.clone(),
+            bytes: b"caf\xe9\n".to_vec(),
+        })
+    );
+    assert!(set.is_empty());
+
+    set.record_bytes(p.clone(), None, Some(vec![0xff]));
+    assert!(set.file(&p).is_some_and(|f| f.created()));
+    set.sync_current(&p, None);
+    assert_eq!(set.undo_all(), [ReviewAction::Delete { path: p.clone() }]);
+
+    // Text first, then the agent writes bytes that are not UTF-8.
+    set.record_bytes(p.clone(), Some(b"a\n".to_vec()), Some(b"b\n".to_vec()));
+    set.record_bytes(p.clone(), Some(b"b\n".to_vec()), Some(vec![0xfe]));
+    assert_eq!(
+        set.undo_file(&p),
+        Some(ReviewAction::RestoreBytes {
+            path: p.clone(),
+            bytes: b"a\n".to_vec(),
+        })
+    );
+    set.record_bytes(p.clone(), Some(vec![0xfe]), Some(vec![0xfe]));
+    assert!(set.is_empty(), "no change, nothing to review");
 }
 
 proptest! {

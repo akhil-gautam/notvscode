@@ -57,7 +57,7 @@ fn apply(action: ReviewAction, docs: &mut dyn HostDelegate) -> Result<Option<Pat
             }
             let text = std::fs::read_to_string(&path).map_err(|e| fail(&path, e.to_string()))?;
             let text = apply_text_edits(&text, &edits).map_err(|e| fail(&path, e))?;
-            std::fs::write(&path, text).map_err(|e| fail(&path, e.to_string()))?;
+            nv_fs::write_atomic(&path, text.as_bytes()).map_err(|e| fail(&path, e.to_string()))?;
             Ok(Some(path))
         }
         ReviewAction::Delete { path } => match std::fs::remove_file(&path) {
@@ -65,14 +65,19 @@ fn apply(action: ReviewAction, docs: &mut dyn HostDelegate) -> Result<Option<Pat
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
             Err(e) => Err(fail(&path, e.to_string())),
         },
-        ReviewAction::Restore { path, text } => {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| fail(&path, e.to_string()))?;
-            }
-            std::fs::write(&path, text).map_err(|e| fail(&path, e.to_string()))?;
-            Ok(Some(path))
-        }
+        ReviewAction::Restore { path, text } => restore(path, text.as_bytes()),
+        ReviewAction::RestoreBytes { path, bytes } => restore(path, &bytes),
     }
+}
+
+/// Put back a file the agent deleted or changed into something that is not text.
+fn restore(path: PathBuf, bytes: &[u8]) -> Result<Option<PathBuf>, String> {
+    let fail = |e: String| format!("{}: {e}", path.display());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| fail(e.to_string()))?;
+    }
+    nv_fs::write_atomic(&path, bytes).map_err(|e| fail(e.to_string()))?;
+    Ok(Some(path))
 }
 
 impl AgentSession {

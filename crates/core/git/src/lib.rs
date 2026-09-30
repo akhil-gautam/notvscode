@@ -169,12 +169,22 @@ impl Repo {
         Ok(changes)
     }
 
-    /// The text of `path` (relative to the root) in tree-ish `tree`; `None` if it is absent
-    /// there or not UTF-8.
-    pub fn read(&self, tree: &str, path: &Path) -> Option<String> {
+    /// The exact bytes of `path` (relative to the root) in tree-ish `tree`; `None` if it is
+    /// absent there. Any other failure is an error, never mistaken for "absent".
+    pub fn read(&self, tree: &str, path: &Path) -> Result<Option<Vec<u8>>, GitError> {
         let spec = format!("{tree}:{}", path.to_string_lossy());
-        let out = self.git(&["cat-file", "blob", &spec]).ok()?;
-        String::from_utf8(out.stdout).ok()
+        match self.git(&["cat-file", "blob", &spec]) {
+            Ok(out) => Ok(Some(out.stdout)),
+            Err(e) => {
+                let p = path.to_string_lossy();
+                let listed = self.git(&["ls-tree", "-z", "--name-only", tree, "--", &p])?;
+                if listed.stdout.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(e)
+                }
+            }
+        }
     }
 
     /// Where a session worktree for this repository lives: beside the repository, never
