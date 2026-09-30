@@ -14,7 +14,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -32,9 +32,30 @@ pub struct UserSettings {
 }
 impl Global for UserSettings {}
 
-/// Font names the platform has, read once (listing the system fonts is slow).
-struct FontNames(Vec<String>);
+/// Font names the platform has, read once (listing the system fonts is slow): in the
+/// background from [`warm_font_names`], or by the first editor if that has not finished.
+#[derive(Clone, Default)]
+struct FontNames(Arc<OnceLock<Vec<String>>>);
 impl Global for FontNames {}
+
+/// Start listing the platform's fonts in the background (at startup), so the first editor
+/// does not wait for it on the main thread.
+pub(crate) fn warm_font_names(cx: &mut App) {
+    let names = cx.default_global::<FontNames>().clone();
+    let text_system = cx.text_system().clone();
+    cx.background_executor()
+        .spawn(async move {
+            names.0.get_or_init(|| text_system.all_font_names());
+        })
+        .detach();
+}
+
+/// The font list has been read. For tests.
+#[doc(hidden)]
+pub fn font_names_ready(cx: &App) -> bool {
+    cx.try_global::<FontNames>()
+        .is_some_and(|n| n.0.get().is_some())
+}
 
 /// The user settings text, or `None` before [`load_user_settings`] ran or without a file.
 pub fn user_settings_text(cx: &App) -> Option<String> {
@@ -278,6 +299,8 @@ pub fn reload_user_settings(cx: &mut App) {
 /// Switch to the embedded theme `id` (`workbench.colorTheme`); an unknown id falls back to
 /// VS Code's default. Does nothing when that theme is already current.
 pub fn set_theme_by_id(cx: &mut App, id: &str) {
+    // A label names the same theme as its id (`Dark (Visual Studio)`).
+    let id = nv_theme::builtin_theme_id(id).unwrap_or(id);
     if cx.global::<ThemeGlobal>().0.name == id {
         return;
     }
@@ -314,27 +337,27 @@ pub fn for_each_workbench(
 }
 
 /// The first family of VS Code's comma-separated `editor.fontFamily` that the platform has
-/// (quotes stripped; the generic `monospace` is Menlo on macOS). Falls back to Menlo.
+/// (quotes stripped; the generic `monospace` is Menlo on macOS), matched ignoring case and
+/// spelled as the platform names it. Falls back to Menlo.
 pub fn resolve_font_family(families: &str, available: &[String]) -> String {
     families
         .split(',')
         .map(|f| f.trim().trim_matches(|c| c == '\'' || c == '"').trim())
         .filter(|f| !f.is_empty())
         .map(|f| if f == "monospace" { "Menlo" } else { f })
-        .find(|f| available.iter().any(|a| a.eq_ignore_ascii_case(f)))
-        .unwrap_or("Menlo")
+        .find_map(|f| available.iter().find(|a| a.eq_ignore_ascii_case(f)))
+        .map_or("Menlo", String::as_str)
         .to_string()
 }
 
 /// The editor style for `settings` under the current theme.
 pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
-    if cx.try_global::<FontNames>().is_none() {
-        let names = cx.text_system().all_font_names();
-        cx.set_global(FontNames(names));
-    }
+    let names = cx.default_global::<FontNames>().clone();
+    let text_system = cx.text_system().clone();
+    // Waits for the background listing if it is running.
+    let names = names.0.get_or_init(|| text_system.all_font_names());
     let mut style = EditorStyle::from_theme(&cx.global::<ThemeGlobal>().0);
-    style.font_family =
-        resolve_font_family(&settings.editor.font_family, &cx.global::<FontNames>().0).into();
+    style.font_family = resolve_font_family(&settings.editor.font_family, names).into();
     style.font_size = px(settings.editor.font_size);
     style.line_height = px(settings.editor.line_height);
     let minimap = &settings.editor.minimap;

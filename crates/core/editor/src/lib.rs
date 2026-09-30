@@ -7,6 +7,7 @@ mod editor;
 pub mod find;
 mod goto;
 mod history;
+pub mod indentation;
 mod input;
 pub mod language_config;
 mod lines;
@@ -24,4 +25,5 @@ pub use editor::{
 };
 pub use find::{FindFocus, FindState, MATCHES_LIMIT, MatchInfo, ReplacePattern};
 pub use goto::GotoLine;
+pub use indentation::{GuessedIndentation, guess_indentation};
 pub use mouse::ClickKind;

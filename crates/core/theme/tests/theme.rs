@@ -270,4 +270,11 @@ fn builtin_themes_load_by_id_and_label() {
     );
     assert!(Theme::builtin(nv_theme::DEFAULT_THEME_ID).is_some());
     assert!(Theme::builtin("Solarized Dark").is_none());
+    // The id a setting names, by id or label, without building the theme.
+    assert_eq!(
+        nv_theme::builtin_theme_id("Dark (Visual Studio)"),
+        Some("Visual Studio Dark")
+    );
+    assert_eq!(nv_theme::builtin_theme_id("Dark+"), Some("Dark+"));
+    assert_eq!(nv_theme::builtin_theme_id("Solarized Dark"), None);
 }

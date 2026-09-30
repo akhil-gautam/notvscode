@@ -118,6 +118,19 @@ pub struct BuiltinTheme {
     file: &'static str,
 }
 
+/// The embedded theme a `workbench.colorTheme` value names, by id or else by label.
+fn builtin_theme(id: &str) -> Option<&'static BuiltinTheme> {
+    BUILTIN_THEMES
+        .iter()
+        .find(|b| b.id == id)
+        .or_else(|| BUILTIN_THEMES.iter().find(|b| b.label == id))
+}
+
+/// The id (and so the loaded theme's name) of the embedded theme `id` names, by id or label.
+pub fn builtin_theme_id(id: &str) -> Option<&'static str> {
+    builtin_theme(id).map(|b| b.id)
+}
+
 const fn builtin(
     id: &'static str,
     label: &'static str,
@@ -210,10 +223,7 @@ impl Theme {
     /// The embedded theme whose `workbench.colorTheme` id is `id`. VS Code also accepts a
     /// theme's label (settings written before themes had ids), so labels match too.
     pub fn builtin(id: &str) -> Option<Theme> {
-        let b = BUILTIN_THEMES
-            .iter()
-            .find(|b| b.id == id)
-            .or_else(|| BUILTIN_THEMES.iter().find(|b| b.label == id))?;
+        let b = builtin_theme(id)?;
         let json = embedded(b.file)?;
         match Self::from_json(b.id, &json, &embedded) {
             Ok(t) => Some(t),

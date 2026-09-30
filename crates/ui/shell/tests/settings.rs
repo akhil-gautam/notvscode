@@ -47,6 +47,16 @@ fn font_family_picks_the_first_installed_family() {
     );
     assert_eq!(resolve_font_family("Nope, monospace", &fonts), "Menlo");
     assert_eq!(resolve_font_family("", &fonts), "Menlo");
+    // Matched ignoring case, spelled as the platform names it.
+    assert_eq!(resolve_font_family("fira code", &fonts), "Fira Code");
+}
+
+#[gpui::test]
+fn the_font_list_is_read_in_the_background_at_startup(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    assert!(!cx.update(|cx| nv_shell::settings::font_names_ready(cx)));
+    cx.run_until_parked();
+    assert!(cx.update(|cx| nv_shell::settings::font_names_ready(cx)));
 }
 
 #[gpui::test]
@@ -275,4 +285,41 @@ fn the_user_settings_watch_follows_a_folder_created_later(cx: &mut TestAppContex
     cx.run_until_parked();
     assert_eq!(watched(cx), vec![h.dir.join("user")]);
     assert_eq!(theme_name(cx), "Light Modern");
+}
+
+#[gpui::test]
+fn detect_indentation_guesses_and_other_changes_leave_it_alone(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let rs = h.file("two.rs", "fn a() {\n  b();\n}\n");
+    h.open(cx, &rs);
+    let indent = |h: &Harness, cx: &mut TestAppContext| {
+        let (_, _, _, tab, spaces) = font(h, cx);
+        (tab, spaces)
+    };
+    // `editor.detectIndentation` (on by default) guesses from the text.
+    assert_eq!(indent(&h, cx), (2, true));
+    assert!(h.status(cx).contains(&"Spaces: 2".to_string()));
+    // An editor's own indentation (Indent Using…) survives changes that leave the
+    // indentation settings alone, such as a theme switch (VS Code `_setModelOptionsForModel`).
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| v.update_editor(cx, |ed| ed.set_tab_size(3)))
+        })
+        .unwrap();
+    let path = with_user_settings(cx, &h, r#"{ "workbench.colorTheme": "Light Modern" }"#);
+    assert_eq!(indent(&h, cx), (3, true));
+    // Changing an indentation setting detects again, or with detection off applies it.
+    std::fs::write(&path, r#"{ "editor.tabSize": 8 }"#).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert_eq!(indent(&h, cx), (2, true));
+    std::fs::write(
+        &path,
+        r#"{ "editor.detectIndentation": false, "editor.tabSize": 8 }"#,
+    )
+    .unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert_eq!(indent(&h, cx), (8, true));
 }

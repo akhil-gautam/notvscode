@@ -53,7 +53,40 @@ pub struct Document {
     saves: Saves,
     /// Bumped by every edit; an `afterDelay` auto save only runs if it is unchanged.
     autosave_epoch: u64,
+    /// The indentation settings last applied to the editor.
+    indentation: Option<IndentSettings>,
     _subscription: Subscription,
+}
+
+/// `editor.detectIndentation`, `editor.tabSize` and `editor.insertSpaces`. VS Code touches
+/// an editor's indentation only when these change (`_setModelOptionsForModel`), so a
+/// detected or chosen indentation survives other settings changes and theme switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IndentSettings {
+    detect: bool,
+    tab_size: u32,
+    insert_spaces: bool,
+}
+
+impl IndentSettings {
+    fn of(settings: &nv_settings::Settings) -> Self {
+        Self {
+            detect: settings.editor.detect_indentation,
+            tab_size: settings.editor.tab_size,
+            insert_spaces: settings.editor.insert_spaces,
+        }
+    }
+
+    /// The editor's tab size and spaces: guessed from its text when detecting (the settings
+    /// are the defaults), else the settings.
+    fn resolve(self, rope: &nv_text::Rope) -> (u32, bool) {
+        if self.detect {
+            let guess = nv_editor::guess_indentation(rope, self.tab_size, self.insert_spaces);
+            (guess.tab_size, guess.insert_spaces)
+        } else {
+            (self.tab_size, self.insert_spaces)
+        }
+    }
 }
 
 /// VS Code's `SaveSequentializer` (a `TaskSequentializer`) for one document: the write in
@@ -399,6 +432,7 @@ impl Workbench {
             name: String::new(),
             saves: Saves::default(),
             autosave_epoch: 0,
+            indentation: None,
             _subscription: subscription,
         };
         doc.name = doc_name(&doc, cx);
@@ -492,10 +526,12 @@ impl Workbench {
         let settings = self
             .settings
             .for_language(language.as_ref().map_or("plaintext", |l| l.config.id));
+        let indentation = IndentSettings::of(&settings);
+        let (tab_size, insert_spaces) = indentation.resolve(&loaded.rope);
         let options = EditorOptions {
             read_only: loaded.meta.read_only,
-            tab_size: settings.editor.tab_size,
-            insert_spaces: settings.editor.insert_spaces,
+            tab_size,
+            insert_spaces,
             ..EditorOptions::default()
         };
         let editor = Editor::new(Buffer::from_rope(loaded.rope), language, options);
@@ -507,6 +543,7 @@ impl Workbench {
         doc.meta = loaded.meta;
         doc.loading = false;
         doc.new_file = new_file;
+        doc.indentation = Some(indentation);
         let view = doc.view.clone();
         view.update(cx, |v, cx| {
             v.set_editor(editor, cx);
@@ -1117,18 +1154,26 @@ impl Workbench {
 
     /// Re-apply the merged settings (and the current theme) to every open editor.
     pub fn apply_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        for doc in &self.documents {
+        for doc in &mut self.documents {
             let language = doc.view.read(cx).editor().language().id;
             let settings = self.settings.for_language(language);
             let style = crate::settings::editor_style(&settings, cx);
             let blinks = crate::settings::cursor_blinks(&settings);
+            let indentation = IndentSettings::of(&settings);
+            let reindent = !doc.loading && doc.indentation != Some(indentation);
+            if reindent {
+                doc.indentation = Some(indentation);
+            }
             doc.view.update(cx, |v, cx| {
                 v.set_style(style, cx);
                 v.set_cursor_blinking(blinks, cx);
-                v.update_editor(cx, |ed| {
-                    ed.set_tab_size(settings.editor.tab_size);
-                    ed.options.insert_spaces = settings.editor.insert_spaces;
-                });
+                if reindent {
+                    v.update_editor(cx, |ed| {
+                        let (tab_size, insert_spaces) = indentation.resolve(ed.rope());
+                        ed.set_tab_size(tab_size);
+                        ed.options.insert_spaces = insert_spaces;
+                    });
+                }
             });
         }
         self.refilter_explorer();

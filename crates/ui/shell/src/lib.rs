@@ -100,6 +100,7 @@ pub fn init(cx: &mut App) {
     {
         tracing::warn!(%err, "seti file icon font not registered");
     }
+    settings::warm_font_names(cx);
 
     let mut ctx = ContextKeys::new();
     ctx.set_bool("isMac", true);
