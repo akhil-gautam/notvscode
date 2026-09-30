@@ -122,6 +122,16 @@ impl FindWidget {
     }
 }
 
+impl FindWidget {
+    /// The inputs take the find style's colours (a theme switch).
+    pub fn set_style(&self, style: &FindStyle, cx: &mut gpui::App) {
+        let st = input_style(style);
+        for input in [&self.find, &self.replace] {
+            input.update(cx, |i, cx| i.set_style(st, cx));
+        }
+    }
+}
+
 impl EditorView {
     fn set_widget_focus(
         &mut self,
@@ -138,6 +148,15 @@ impl EditorView {
         self.track_widget_focus(window, cx);
         cx.emit(crate::EditorEvent::Changed);
         cx.notify();
+    }
+
+    /// The find and replace inputs' styles. For tests.
+    #[doc(hidden)]
+    pub fn find_input_styles(&self, cx: &gpui::App) -> [TextInputStyle; 2] {
+        [
+            self.find_widget.find.read(cx).style(),
+            self.find_widget.replace.read(cx).style(),
+        ]
     }
 
     /// Focus is in the text or in the find widget (VS Code's `editorFocus`).

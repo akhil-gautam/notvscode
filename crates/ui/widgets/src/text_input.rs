@@ -61,6 +61,16 @@ impl TextInput {
         &self.content
     }
 
+    pub fn style(&self) -> TextInputStyle {
+        self.style
+    }
+
+    /// Restyle (a theme switch).
+    pub fn set_style(&mut self, style: TextInputStyle, cx: &mut Context<Self>) {
+        self.style = style;
+        cx.notify();
+    }
+
     /// Shown while the input is empty.
     pub fn set_placeholder(
         &mut self,

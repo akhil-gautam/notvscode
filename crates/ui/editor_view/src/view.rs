@@ -276,8 +276,9 @@ impl EditorView {
     }
 
     /// A new font or theme: shaped rows and measured widths are stale (VS Code also resets
-    /// its max line width when the font changes).
+    /// its max line width when the font changes), and the find widget's inputs restyle.
     pub fn set_style(&mut self, style: EditorStyle, cx: &mut Context<Self>) {
+        self.find_widget.set_style(&style.find, cx);
         self.style = style;
         self.cache.clear();
         self.forget_rows();

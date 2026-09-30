@@ -189,3 +189,33 @@ fn a_regex_that_takes_too_long_shows_an_error_under_the_input(cx: &mut TestAppCo
     cx.run_until_parked();
     assert!(h.bounds(cx, "find-input-message").is_none());
 }
+
+#[gpui::test]
+fn the_inputs_follow_a_theme_switch(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_text(&h, cx, "abc\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.run_until_parked();
+    let styles = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let v = wb.active_view().unwrap().read(cx);
+                let find = v.style().find.clone();
+                let inputs = v.find_input_styles(cx);
+                (find.input_foreground, find.placeholder, inputs)
+            })
+            .unwrap()
+    };
+    let (dark_fg, _, _) = styles(&h, cx);
+    let path = h.dir.join("settings.json");
+    std::fs::write(&path, r#"{ "workbench.colorTheme": "Light Modern" }"#).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+    let (fg, placeholder, inputs) = styles(&h, cx);
+    assert_ne!(fg, dark_fg, "the theme changed");
+    for input in inputs {
+        assert_eq!(input.foreground, fg);
+        assert_eq!(input.cursor, fg);
+        assert_eq!(input.placeholder, placeholder);
+    }
+}
