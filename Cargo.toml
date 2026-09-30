@@ -52,6 +52,7 @@ tree-sitter-json = "0.24"
 tree-sitter-md = "0.5"
 tree-sitter-python = "0.25"
 tree-sitter-toml-ng = "0.7"
+lsp-types = "0.97"
 
 nv_acp = { path = "crates/core/acp" }
 nv_adapters = { path = "crates/core/adapters" }
@@ -75,6 +76,7 @@ nv_terminal = { path = "crates/core/terminal" }
 nv_scm = { path = "crates/core/scm" }
 nv_keymap = { path = "crates/core/keymap" }
 nv_review = { path = "crates/core/review" }
+nv_lsp = { path = "crates/core/lsp" }
 nv_theme = { path = "crates/core/theme" }
 nv_threads = { path = "crates/core/threads" }
 nv_text = { path = "crates/core/text" }
