@@ -46,3 +46,32 @@ fn a_later_batch_starts_where_the_last_one_ended() {
     assert_eq!(replay(&middle, &second), ed.text());
     assert_eq!(ed.text(), "a1");
 }
+
+#[test]
+fn outside_edits_are_one_undo_step_and_logged() {
+    let mut ed = editor("ab|c def");
+    ed.track_changes();
+    ed.apply_edits(&[
+        nv_text::TextEdit {
+            range: 4..7,
+            new_text: "XYZW".into(),
+        },
+        nv_text::TextEdit {
+            range: 0..1,
+            new_text: "".into(),
+        },
+    ])
+    .unwrap();
+    assert_eq!(nv_editor::testing::marked(&ed), "b|c XYZW");
+    assert_eq!(replay("abc def", &ed.take_changes()), "bc XYZW");
+    exec(&mut ed, "undo");
+    assert_eq!(ed.text(), "abc def");
+    let mut ro = editor("|abc");
+    ro.options.read_only = true;
+    ro.apply_edits(&[nv_text::TextEdit {
+        range: 0..1,
+        new_text: "z".into(),
+    }])
+    .unwrap();
+    assert_eq!(ro.text(), "abc", "read-only editors ignore outside edits");
+}

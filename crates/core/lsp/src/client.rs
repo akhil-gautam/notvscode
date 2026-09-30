@@ -327,7 +327,7 @@ impl LanguageServer {
     pub fn request<R: Request>(
         &self,
         params: R::Params,
-    ) -> impl Future<Output = Result<R::Result, RequestError>> + Send + 'static {
+    ) -> impl Future<Output = Result<R::Result, RequestError>> + Send + 'static + use<R> {
         let socket = self.socket.clone();
         async move {
             socket

@@ -90,6 +90,7 @@ icons! {
     SymbolEvent = "symbol-event", 0xEA86;
     SymbolOperator = "symbol-operator", 0xEB64;
     SymbolTypeParameter = "symbol-type-parameter", 0xEA92;
+    Info = "info", 0xEA74;
     NewFile = "new-file", 0xEA7F;
     NewFolder = "new-folder", 0xEA80;
     Refresh = "refresh", 0xEB37;

@@ -708,6 +708,7 @@ impl Workbench {
         self.documents[ix].new_file = new_file;
         self.install_loaded(ix, &path, loaded, cx);
         self.refresh_name(id, cx);
+        self.lsp_open(id, cx);
         self.clear_message(&MessageSource::Open(path));
         self.apply_pending_goto(cx);
         self.apply_pending_selection(cx);
@@ -738,6 +739,7 @@ impl Workbench {
         if let Some(id) = id
             && !self.groups.is_open(id)
         {
+            self.lsp_closed(id);
             self.documents.retain(|d| d.id != id);
             self.mru.retain(|&d| d != id);
         }
@@ -1337,6 +1339,7 @@ impl Workbench {
                         d.new_file = false;
                     }
                     self.refresh_name(id, cx);
+                    self.lsp_saved(id, cx);
                     // Saved over a file another tab shows (the save panel asked about the
                     // overwrite): one document holds a file, so that tab goes.
                     let key = self.documents[ix].key.clone();
@@ -1695,6 +1698,7 @@ impl Workbench {
             return;
         }
         if ev == EditorEvent::Changed {
+            self.lsp_changed(id, cx);
             self.refresh_name(id, cx);
             self.schedule_quick_diff(id, window, cx);
             if self.doc(id).is_some_and(|d| d.is_dirty(cx)) {

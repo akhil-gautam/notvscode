@@ -156,6 +156,8 @@ pub struct Workbench {
     pub(crate) picker_ignore_once: Option<(usize, usize)>,
     /// The chat view, in the secondary side bar.
     pub agent_panel: Entity<AgentPanel>,
+    /// The window's language servers (none without [`crate::lsp::LspConfig`]).
+    pub(crate) lsp: Option<crate::lsp::LspState>,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -265,6 +267,7 @@ impl Workbench {
         ];
         let mut context = ContextKeys::new();
         context.set("workbenchState", "empty");
+        let lsp = crate::lsp::LspState::new(window, cx);
         let mut settings = SettingsStore::new();
         if let Err(err) = settings.set_user(crate::settings::user_settings_text(cx).as_deref()) {
             tracing::warn!(%err, "user settings not applied");
@@ -339,6 +342,7 @@ impl Workbench {
             picker_focused: false,
             context_menu: None,
             picker_ignore_once: None,
+            lsp,
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }
@@ -438,6 +442,7 @@ impl Workbench {
             .find(|d| d.view.read(cx).contains_focus())
         {
             doc.view.read(cx).write_context(&mut view);
+            self.write_lsp_context(doc.id, &mut view);
         }
         self.write_diff_context(&mut view, cx);
         ContextKeys::layered(&[

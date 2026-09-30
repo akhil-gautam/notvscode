@@ -1151,7 +1151,8 @@ impl Workbench {
     fn render_status_bar(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
         let fg = hsla_of(c.status_foreground);
         let message = crate::keys::pending_chord_status(&cx.global::<KeymapGlobal>().pending)
-            .or_else(|| self.status_message());
+            .or_else(|| self.status_message())
+            .or_else(|| self.lsp_notice(cx));
         // One status item: the item box, then its label box (margin, padding).
         let item = |selector: String,
                     child: AnyElement,
@@ -1175,14 +1176,22 @@ impl Workbench {
                 .debug_selector(move || selector.into())
                 .into_any_element()
         };
-        // VS Code's label text is `$(error) 0 $(warning) 0`: the spaces separate the parts.
-        let problems = div()
+        // VS Code's label text is `$(error) 0 $(warning) 0` (then `$(info) N` when there
+        // are infos): the spaces separate the parts.
+        let counts = self.problem_counts();
+        let mut problems = div()
             .flex()
             .items_center()
             .child(ic(Icon::Error, "status-errors-icon"))
-            .child(" 0 ")
+            .child(format!(" {} ", nv_lsp::pack_number(counts.errors)))
             .child(ic(Icon::Warning, "status-warnings-icon"))
-            .child(" 0");
+            .child(format!(" {}", nv_lsp::pack_number(counts.warnings)));
+        if counts.infos > 0 {
+            problems = problems
+                .child(" ")
+                .child(ic(Icon::Info, "status-infos-icon"))
+                .child(format!(" {}", nv_lsp::pack_number(counts.infos)));
+        }
         let mut left = vec![ic(Icon::Remote, "status-remote-icon")];
         // The checkout item (`$(git-branch) main*`) comes before the problems.
         if let Some((i, label)) = self.scm_branch() {

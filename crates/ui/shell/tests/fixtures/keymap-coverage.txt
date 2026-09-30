@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
 # commands: 213 implemented, 790 deferred
-# when keys: 73 implemented, 362 deferred
+# when keys: 82 implemented, 353 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -1016,8 +1016,17 @@ when-implemented chatSessionHasActiveRequest
 when-implemented chatSessionOptionsValid
 when-implemented chatSessionRequestInProgress
 when-implemented editorFocus
+when-implemented editorHasCodeActionsProvider
+when-implemented editorHasCompletionItemProvider
+when-implemented editorHasDefinitionProvider
+when-implemented editorHasDocumentFormattingProvider
+when-implemented editorHasDocumentSelectionFormattingProvider
+when-implemented editorHasImplementationProvider
 when-implemented editorHasMultipleSelections
+when-implemented editorHasReferenceProvider
+when-implemented editorHasRenameProvider
 when-implemented editorHasSelection
+when-implemented editorHasSignatureHelpProvider
 when-implemented editorIsOpen
 when-implemented editorLangId
 when-implemented editorReadonly
@@ -1198,15 +1207,6 @@ when-deferred editor.hasSelection
 when-deferred editorColumnSelection
 when-deferred editorDictation.inProgress
 when-deferred editorHasCallHierarchyProvider
-when-deferred editorHasCodeActionsProvider
-when-deferred editorHasCompletionItemProvider
-when-deferred editorHasDefinitionProvider
-when-deferred editorHasDocumentFormattingProvider
-when-deferred editorHasDocumentSelectionFormattingProvider
-when-deferred editorHasImplementationProvider
-when-deferred editorHasReferenceProvider
-when-deferred editorHasRenameProvider
-when-deferred editorHasSignatureHelpProvider
 when-deferred editorHoverFocused
 when-deferred editorHoverVisible
 when-deferred editorPartMaximizedEditorGroup

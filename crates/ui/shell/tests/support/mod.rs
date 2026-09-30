@@ -29,7 +29,12 @@ pub struct Harness {
 
 /// A workbench whose chat view has no agents.
 pub fn setup(cx: &mut TestAppContext) -> Harness {
-    setup_with(cx, None::<fn(&Path) -> Script>)
+    start(cx, None::<fn(&Path) -> Script>, |_| {})
+}
+
+/// [`setup`], with `configure` run after `init` and before the window opens.
+pub fn setup_with(cx: &mut TestAppContext, configure: impl FnOnce(&mut gpui::App)) -> Harness {
+    start(cx, None::<fn(&Path) -> Script>, configure)
 }
 
 /// A workbench whose chat view runs the fake agent in the temp directory, on the script
@@ -37,10 +42,14 @@ pub fn setup(cx: &mut TestAppContext) -> Harness {
 pub fn setup_chat(cx: &mut TestAppContext, script: impl FnOnce(&Path) -> Script) -> Harness {
     // The fake agent answers from its own threads.
     cx.executor().allow_parking();
-    setup_with(cx, Some(script))
+    start(cx, Some(script), |_| {})
 }
 
-fn setup_with(cx: &mut TestAppContext, script: Option<impl FnOnce(&Path) -> Script>) -> Harness {
+fn start(
+    cx: &mut TestAppContext,
+    script: Option<impl FnOnce(&Path) -> Script>,
+    configure: impl FnOnce(&mut gpui::App),
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().canonicalize().unwrap();
     let script = script.map(|f| f(&path));
@@ -64,6 +73,7 @@ fn setup_with(cx: &mut TestAppContext, script: Option<impl FnOnce(&Path) -> Scri
     cx.update(|cx| {
         nv_shell::init(cx);
         cx.set_global(host);
+        configure(cx);
     });
     let window = cx.add_window(Workbench::new);
     // The test platform does not activate new windows; focus events need an active one.

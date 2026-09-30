@@ -354,6 +354,27 @@ fn crashes_spread_over_more_than_three_minutes_keep_restarting() {
 }
 
 #[test]
+fn another_workspace_folder_moves_documents_to_servers_rooted_there() {
+    let mut hub = hub(&[]);
+    let p = PathBuf::from("/other/src/a.fake");
+    hub.open(&p, "fake", &Rope::from_str("x"));
+    ready(&mut hub, &p);
+    let before = hub.server_for(&p).unwrap().server.id();
+    hub.set_workspace(Some(PathBuf::from("/other")));
+    ready(&mut hub, &p);
+    assert_ne!(hub.server_for(&p).unwrap().server.id(), before);
+    assert_eq!(server_text(&hub, &p).as_deref(), Some("x"));
+    assert_eq!(hub.running(), vec!["Fake"], "the old server stopped");
+    let running = hub.running().len();
+    hub.set_workspace(Some(PathBuf::from("/other")));
+    assert_eq!(
+        hub.running().len(),
+        running,
+        "the same folder changes nothing"
+    );
+}
+
+#[test]
 fn restart_all_replaces_every_server() {
     let mut hub = hub(&[]);
     let p = path("a.fake");

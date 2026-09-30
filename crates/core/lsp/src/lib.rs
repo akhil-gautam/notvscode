@@ -3,6 +3,7 @@
 //! the hub that runs them for a window's documents. No UI dependencies; the shell drives it.
 pub mod client;
 pub mod diagnostics;
+pub mod edit;
 pub mod hub;
 pub mod launch;
 pub mod position;
@@ -17,6 +18,7 @@ pub use client::{
 pub use diagnostics::{
     Counts, DiagnosticStore, Marker, MarkerNav, Related, Selected, Severity, pack_number,
 };
+pub use edit::{EditError, text_edits, workspace_edit_files};
 pub use hub::{Document, HubConfig, HubEvent, LspHub, MAX_RESTARTS, RESTART_WINDOW, ServerRef};
 pub use launch::{Launcher, ProcessLauncher, ServerCommand, Transport};
 pub use lsp_types as lsp;

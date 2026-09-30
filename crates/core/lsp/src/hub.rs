@@ -204,9 +204,31 @@ impl LspHub {
     }
 
     /// The workspace folder: files inside it share one server per language, rooted there.
-    /// A file outside it gets a server rooted at its own folder.
+    /// A file outside it gets a server rooted at its own folder. When it changes, every
+    /// server stops and the documents open again in servers for the new roots (VS Code
+    /// starts a new extension host for another folder).
     pub fn set_workspace(&mut self, folder: Option<PathBuf>) {
+        if self.workspace == folder {
+            return;
+        }
         self.workspace = folder;
+        if self.servers.is_empty() && self.documents.is_empty() {
+            return;
+        }
+        self.shutdown();
+        self.failed.clear();
+        let docs: Vec<(PathBuf, String)> = self
+            .documents
+            .iter()
+            .map(|(p, d)| (p.clone(), d.language.clone()))
+            .collect();
+        for (path, language) in docs {
+            let server = self.server_of(&path, &language);
+            if let Some(doc) = self.documents.get_mut(&path) {
+                doc.server = server;
+            }
+        }
+        self.events.push(HubEvent::CapabilitiesChanged);
     }
 
     pub fn document(&self, path: &Path) -> Option<&Document> {

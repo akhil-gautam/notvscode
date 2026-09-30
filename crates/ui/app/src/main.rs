@@ -12,6 +12,7 @@ fn main() {
         cx.set_global(nv_shell::chat::AgentHostGlobal::installed());
         nv_shell::terminal_panel::enable_pty(cx);
         nv_shell::keyboard::use_system_layout(cx);
+        nv_shell::lsp::enable_language_servers(cx);
         if let Some(path) = nv_shell::user_keybindings_path() {
             nv_shell::load_user_keybindings(cx, &path);
         }
