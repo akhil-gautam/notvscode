@@ -349,10 +349,22 @@ impl Peer {
         {
             let mut pending = self.lock_pending();
             if self.is_closed() {
-                let _ = self.inner.events.try_send(Incoming::Response {
+                let closed = Incoming::Response {
                     id: id.clone(),
                     result: Err(RpcError::new(CONNECTION_CLOSED, "the connection closed")),
-                });
+                };
+                // The caller may be the one draining the channel: never block it, but never
+                // drop the answer either.
+                if let Err(async_channel::TrySendError::Full(closed)) =
+                    self.inner.events.try_send(closed)
+                {
+                    let events = self.inner.events.clone();
+                    let _ = thread::Builder::new()
+                        .name("jsonrpc-closed".into())
+                        .spawn(move || {
+                            let _ = events.send_blocking(closed);
+                        });
+                }
                 return id;
             }
             pending.insert(id.clone(), Pending::InBand);
