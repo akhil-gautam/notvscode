@@ -208,3 +208,101 @@ fn a_chat_saved_mid_turn_reopens_with_that_turn_ended(cx: &mut TestAppContext) {
         !p.is_busy() && said(p) == "again"
     });
 }
+
+#[gpui::test]
+fn quitting_the_app_ends_the_turn_and_stops_what_the_agent_started(cx: &mut TestAppContext) {
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = ThreadStore::new(store_dir.path());
+    let pid_dir = tempfile::tempdir().unwrap();
+    let file = pid_dir.path().join("pid");
+    let mut h = setup_with(
+        cx,
+        steps(json!([
+            {"do": "terminal", "id": "t", "command": format!("sleep 30 & echo $! > '{}'; sleep 30; :", file.display())}
+        ])),
+        Some(agents()),
+        Some(store.clone()),
+    );
+    send(&mut h, "Run it");
+    h.until("the command runs", |_, _| file.exists());
+    let background: i32 = loop {
+        if let Some(pid) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            break pid;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let id = h.read(|p, _| p.thread().id.clone());
+    h.cx.quit();
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", &background.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while alive() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the command outlived the app"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let saved = store.load(&id).expect("saved");
+    assert!(!saved.in_turn(), "the turn was ended and saved");
+}
+
+#[gpui::test]
+fn closing_the_panel_ends_the_turn_and_stops_what_the_agent_started(cx: &mut TestAppContext) {
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = ThreadStore::new(store_dir.path());
+    let pid_dir = tempfile::tempdir().unwrap();
+    let file = pid_dir.path().join("pid");
+    let mut h = setup_with(
+        cx,
+        steps(json!([
+            {"do": "terminal", "id": "t", "command": format!("sleep 30 & echo $! > '{}'; sleep 30; :", file.display())}
+        ])),
+        Some(agents()),
+        Some(store.clone()),
+    );
+    send(&mut h, "Run it");
+    h.until("the command runs", |_, _| file.exists());
+    let background: i32 = loop {
+        if let Some(pid) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            break pid;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let id = h.read(|p, _| p.thread().id.clone());
+    // The window goes, and with it the panel: its session is dropped, not shut down.
+    h.cx.update(|window, _| window.remove_window());
+    let Harness { panel, mut cx, .. } = h;
+    drop(panel);
+    // The app releases the panel at the end of its next update.
+    let app: &mut TestAppContext = &mut cx;
+    app.update(|_| {});
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", &background.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while alive() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the command outlived the panel"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let saved = store.load(&id).expect("saved");
+    assert!(!saved.in_turn(), "the turn was ended and saved");
+}

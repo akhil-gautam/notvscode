@@ -28,6 +28,9 @@ use std::{
 /// Parsed markdown by (entry, block): the text length it was parsed at, the blocks.
 pub(crate) type MarkdownCache = HashMap<(usize, usize), (usize, Rc<Vec<Block>>)>;
 
+/// How long an agent gets to exit on EOF when the app quits, before its group is killed.
+const QUIT_GRACE: Duration = Duration::from_millis(500);
+
 /// How often a running turn re-renders on its own (terminal output streams in without
 /// session input).
 const TICK: Duration = Duration::from_millis(500);
@@ -185,6 +188,14 @@ impl AgentPanel {
                 ChatInputEvent::Submit => this.submit(cx),
             },
         );
+        // Quitting (cmd+q, the Quit menu, the system logging out) stops the agent and what it
+        // started before the app exits; nothing is left running to finish that later.
+        let quit = cx.on_app_quit(|this: &mut Self, _| {
+            if let Conversation::Live(session) = &mut this.conversation {
+                session.shutdown_now(QUIT_GRACE);
+            }
+            async {}
+        });
         let thread = Thread::new(cwd.clone(), now_ms());
         AgentPanel {
             focus_handle: cx.focus_handle(),
@@ -218,7 +229,7 @@ impl AgentPanel {
             in_input: false,
             pump: None,
             ticker: None,
-            _subs: vec![sub],
+            _subs: vec![sub, quit],
         }
     }
 

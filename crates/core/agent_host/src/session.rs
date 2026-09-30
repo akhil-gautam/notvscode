@@ -527,6 +527,14 @@ impl AgentSession {
         self.client.peer().shutdown();
     }
 
+    /// [`AgentSession::shutdown`] for when the app quits: the turn ends and is saved, the
+    /// terminals are killed, and the agent gets `grace` to exit on EOF before its process
+    /// group is killed, all before this returns.
+    pub fn shutdown_now(&mut self, grace: std::time::Duration) {
+        self.shutdown();
+        self.client.peer().shutdown_blocking(grace);
+    }
+
     /// The agent's process id (`None` for an agent bridged in process or connected over
     /// streams).
     pub fn pid(&self) -> Option<u32> {

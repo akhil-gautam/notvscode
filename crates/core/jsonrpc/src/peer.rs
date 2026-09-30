@@ -410,6 +410,14 @@ impl Peer {
         shutdown(&self.inner);
     }
 
+    /// [`Peer::shutdown`], finished before returning: the child gets `grace` to exit on EOF,
+    /// then its process group is killed. For when the app quits and no thread is left to
+    /// finish a delayed kill.
+    pub fn shutdown_blocking(&self, grace: Duration) {
+        let _ = self.inner.out.send(Outgoing::CloseInput);
+        stop_after(&self.inner, grace);
+    }
+
     /// Kill the child and its process group now (no-op for stream peers).
     pub fn kill(&self) {
         let _ = self.inner.out.send(Outgoing::CloseInput);
@@ -437,23 +445,26 @@ fn shutdown(inner: &Arc<Inner>) {
     let inner = inner.clone();
     let _ = thread::Builder::new()
         .name("jsonrpc-shutdown".into())
-        .spawn(move || {
-            let deadline = Instant::now() + SHUTDOWN_GRACE;
-            loop {
-                let mut guard = inner.child.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(child) = guard.as_mut() else { return };
-                match child.try_wait() {
-                    Ok(Some(_)) | Err(_) => return,
-                    Ok(None) if Instant::now() >= deadline => {
-                        child.kill();
-                        return;
-                    }
-                    Ok(None) => {}
-                }
-                drop(guard);
-                thread::sleep(Duration::from_millis(20));
+        .spawn(move || stop_after(&inner, SHUTDOWN_GRACE));
+}
+
+/// Wait up to `grace` for the child to exit, then kill its process group.
+fn stop_after(inner: &Inner, grace: Duration) {
+    let deadline = Instant::now() + grace;
+    loop {
+        let mut guard = inner.child.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(child) = guard.as_mut() else { return };
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) if Instant::now() >= deadline => {
+                child.kill();
+                return;
             }
-        });
+            Ok(None) => {}
+        }
+        drop(guard);
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// What [`read_line`] found.

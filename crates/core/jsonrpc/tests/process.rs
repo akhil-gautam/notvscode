@@ -268,3 +268,49 @@ fn an_endless_line_is_counted_without_being_kept() {
     let info = closed(&rx);
     assert_eq!(info.malformed_lines, 1);
 }
+
+#[test]
+fn a_blocking_shutdown_has_killed_a_child_that_ignores_eof_when_it_returns() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("pid");
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c").arg(format!(
+        "trap '' HUP; sleep 30 & echo $! > '{}'; while :; do sleep 1; done",
+        file.display()
+    ));
+    let (peer, _rx) = Peer::spawn(cmd).expect("spawn");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let background: i32 = loop {
+        if let Some(pid) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "the child did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let started = Instant::now();
+    peer.shutdown_blocking(Duration::from_millis(200));
+    assert!(
+        started.elapsed() >= Duration::from_millis(200),
+        "it waited for the exit"
+    );
+    // The group was signalled before the call returned: nothing to wait for but the kernel.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let alive = || {
+        Command::new("kill")
+            .args(["-0", &background.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    while alive() {
+        assert!(
+            Instant::now() < deadline,
+            "the child's command outlived the shutdown"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
