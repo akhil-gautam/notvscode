@@ -3,7 +3,8 @@
 //! batches without losing expansion.
 use nv_settings::Settings;
 use nv_workspace::{
-    DirEntryInfo, EntryKind, ExcludeSet, FileTree, GitIgnore, compare_file_names, read_dir_entries,
+    DirEntryInfo, EntryKind, ExcludeSet, FileTree, GitIgnore, compare_file_names,
+    compare_file_names_default, read_dir_entries,
 };
 use std::{
     cmp::Ordering,
@@ -53,6 +54,11 @@ fn listing(t: &FileTree) -> Vec<String> {
 
 #[test]
 fn names_sort_like_vs_code_explorer() {
+    // VS Code 1.139.1 `explorer.sortOrder: "default"` compares with
+    // `function Uft(s,o){let e=$Ue.value.collator;...zX(e,s,o)}` where
+    // `$Ue=...Collator(void 0,{numeric:!0})` and
+    // `function zX(s,o,e){let t=s.compare(o,e);return t!==0?t:o.length!==e.length?o.length<e.length?-1:1:0}`.
+    // Expected order from node's Intl with those options.
     let mut names = vec![
         "b.txt",
         "B.md",
@@ -60,32 +66,81 @@ fn names_sort_like_vs_code_explorer() {
         "a2.txt",
         "_private",
         "README.md",
+        "readme.md",
         "-dash",
         ".env",
         "Ärger",
+        "arger",
+        "Arger",
         "a1.txt",
         "ab",
+        "a",
+        "A",
+        "foo1",
+        "foo01",
+        "foo001",
+        "aB",
+        "Ab",
+        "Readme.md",
+        "rEADME.md",
+        "é",
+        "e",
+        "E",
+        "É",
+        "a.b",
+        "a-b",
+        "a_b",
+        "a b",
     ];
-    names.sort_by(|a, b| compare_file_names(a, b));
+    names.sort_by(|a, b| compare_file_names_default(a, b));
     assert_eq!(
         names,
         [
             "_private",
             "-dash",
             ".env",
+            "a",
+            "A",
+            "a b",
+            "a_b",
+            "a-b",
+            "a.b",
             "a1.txt",
             "a2.txt",
             "a10.txt",
             "ab",
+            "aB",
+            "Ab",
+            "arger",
+            "Arger",
             "Ärger",
             "B.md",
             "b.txt",
+            "e",
+            "E",
+            "é",
+            "É",
+            "foo1",
+            "foo01",
+            "foo001",
+            "readme.md",
+            "rEADME.md",
+            "Readme.md",
             "README.md"
         ]
     );
-    // Equal under collation: the tie is broken by the raw string, so the order is total.
+    // Lowercase first, then the shorter name; still a total order.
+    assert_eq!(compare_file_names_default("a", "A"), Ordering::Less);
+    assert_eq!(
+        compare_file_names_default("readme.md", "README.md"),
+        Ordering::Less
+    );
+    assert_eq!(compare_file_names_default("foo1", "foo01"), Ordering::Less);
+    assert_eq!(compare_file_names_default("x01y1", "x1y01"), Ordering::Less);
+    assert_eq!(compare_file_names_default("x", "x"), Ordering::Equal);
+    // Quick Open's `compareFileNames` stays case-insensitive with raw-string ties.
     assert_eq!(compare_file_names("a", "A"), "a".cmp("A"));
-    assert_eq!(compare_file_names("x", "x"), Ordering::Equal);
+    assert_eq!(compare_file_names("foo01", "foo1"), Ordering::Less);
 }
 
 #[test]

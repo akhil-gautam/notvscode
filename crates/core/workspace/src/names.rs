@@ -1,8 +1,13 @@
-//! VS Code's `compareFileNames`: `Intl.Collator(undefined, {numeric: true, sensitivity:
-//! 'base'})`, ties broken by the raw strings. The collation is approximated for file
-//! names: ICU root order for ASCII (whitespace, punctuation, symbols, digits, letters),
-//! digit runs by value, letters case-insensitive with Latin-1 accents folded to their base
-//! letter; other characters sort after the letters by code point.
+//! VS Code's file name orders. `compareFileNames` (Quick Open's tie-break):
+//! `Intl.Collator(undefined, {numeric: true, sensitivity: 'base'})`, ties broken by the raw
+//! strings. `compareFileNamesDefault` (the explorer's default order): the same collator at
+//! variant sensitivity, ties broken by length (shorter first).
+//!
+//! The collation is approximated for file names. Primary: ICU root order
+//! for ASCII (whitespace, punctuation, symbols, digits, letters), digit runs by value
+//! (leading zeros ignored), letters case-insensitive with Latin-1 accents folded to their
+//! base letter; other characters sort after the letters by code point. Then, left to
+//! right, unaccented before accented, then lowercase before uppercase.
 use std::cmp::Ordering;
 
 /// ICU root primary order of the printable ASCII non-alphanumerics.
@@ -88,7 +93,39 @@ fn collate(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// The explorer's name order (`explorer.sortOrder: "default"`, within folders or files).
+/// Per collation element (a character, or a whole digit run): (accented, uppercase), the
+/// secondary and tertiary weights.
+fn accents_and_case(s: &str) -> (Vec<bool>, Vec<bool>) {
+    let (mut accents, mut case) = (Vec::new(), Vec::new());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            while chars.next_if(char::is_ascii_digit).is_some() {}
+            accents.push(false);
+            case.push(false);
+            continue;
+        }
+        accents.push(fold(c) != c.to_lowercase().next().unwrap_or(c));
+        case.push(c.is_uppercase());
+    }
+    (accents, case)
+}
+
+/// VS Code `compareFileNames`: case- and accent-insensitive, ties by the raw strings.
 pub fn compare_file_names(a: &str, b: &str) -> Ordering {
     collate(a, b).then_with(|| a.cmp(b))
+}
+
+/// VS Code `compareFileNamesDefault`, the explorer's name order (`explorer.sortOrder:
+/// "default"`, within folders or files): `a` before `A`, `readme.md` before `README.md`,
+/// `foo1` before `foo01`. Names the collator finds equal and of the same length fall back to
+/// the raw strings, so the order is total.
+pub fn compare_file_names_default(a: &str, b: &str) -> Ordering {
+    collate(a, b)
+        .then_with(|| {
+            let ((x2, x3), (y2, y3)) = (accents_and_case(a), accents_and_case(b));
+            x2.cmp(&y2).then_with(|| x3.cmp(&y3))
+        })
+        .then_with(|| a.encode_utf16().count().cmp(&b.encode_utf16().count()))
+        .then_with(|| a.cmp(b))
 }

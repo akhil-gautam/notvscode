@@ -19,7 +19,7 @@ pub use file_index::{
 };
 pub use gitignore::GitIgnore;
 pub use groups::{EditorGroups, Group, GroupId, MIN_GROUP_FRACTION, OpenMode, Tab};
-pub use names::compare_file_names;
+pub use names::{compare_file_names, compare_file_names_default};
 pub use ops::{
     NameProblem, OpError, Severity, create_file, create_folder, delete_permanently, move_into,
     move_to_trash, rename, validate_name,

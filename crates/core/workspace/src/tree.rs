@@ -1,9 +1,9 @@
 //! The explorer's tree: the root folder's entries, loaded one directory at a time, sorted
-//! folders-first by [`compare_file_names`], flattened into rows for the list, with VS Code's
+//! folders-first by [`compare_file_names_default`], flattened into rows for the list, with VS Code's
 //! list keyboard navigation. Nodes are keyed by absolute path so watcher batches map onto
 //! them directly. The model does no IO except through [`read_dir_entries`], which callers
 //! run off the UI thread and feed back with [`FileTree::set_children`].
-use crate::{ExcludeSet, GitIgnore, compare_file_names};
+use crate::{ExcludeSet, GitIgnore, compare_file_names_default};
 use std::{
     cmp::Ordering,
     collections::BTreeMap,
@@ -88,7 +88,7 @@ pub struct FileTree {
 fn sort_entries(nodes: &BTreeMap<PathBuf, Node>, a: &Path, b: &Path) -> Ordering {
     let (x, y) = (&nodes[a], &nodes[b]);
     let dir_first = (y.kind == EntryKind::Dir).cmp(&(x.kind == EntryKind::Dir));
-    dir_first.then_with(|| compare_file_names(&x.name, &y.name))
+    dir_first.then_with(|| compare_file_names_default(&x.name, &y.name))
 }
 
 impl FileTree {
