@@ -425,6 +425,33 @@ pub fn expand_replacement(replacement: &str, caps: &Captures) -> String {
     out
 }
 
+/// VS Code `lcut`: the end of `text` (leading whitespace trimmed) at most about `n` chars
+/// long, cut at a word boundary and marked with `prefix`. The Search view shows this much
+/// of a line before its match.
+pub fn lcut(text: &str, n: usize, prefix: &str) -> String {
+    let trimmed = text.trim_start();
+    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+    let len = chars.len();
+    if len < n {
+        return trimmed.to_string();
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    // `\b` positions: between a word and a non-word char (and at the ends next to words).
+    let mut cut = 0;
+    for i in 1..len {
+        if is_word(chars[i - 1].1) != is_word(chars[i].1) {
+            if len - i < n {
+                break;
+            }
+            cut = i;
+        }
+    }
+    if cut == 0 {
+        return trimmed.to_string();
+    }
+    format!("{prefix}{}", trimmed[chars[cut].0..].trim_start())
+}
+
 /// Replace every match in `text`. Returns the new text and the number of replacements.
 pub fn replace_in_text(
     text: &str,

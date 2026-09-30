@@ -275,7 +275,12 @@ impl Workbench {
         ctx.set_bool("listHasSelectionOrFocus", focused && selected.is_some());
         ctx.set_bool("filesExplorerFocus", focused && tree.is_some());
         ctx.set_bool("explorerViewletFocus", focused);
-        ctx.set_bool("foldersViewVisible", self.sidebar_visible && tree.is_some());
+        ctx.set_bool(
+            "foldersViewVisible",
+            self.sidebar_visible
+                && self.sidebar_view == crate::search_view::SidebarView::Explorer
+                && tree.is_some(),
+        );
         ctx.set_bool("explorerResourceIsFolder", is_dir);
         ctx.set_bool("explorerResourceIsRoot", false);
         ctx.set_bool("explorerResourceReadonly", false);
@@ -290,6 +295,7 @@ impl Workbench {
     /// `workbench.view.explorer` (Shift+Cmd+E): show the side bar and focus the tree.
     pub fn focus_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_visible = true;
+        self.sidebar_view = crate::search_view::SidebarView::Explorer;
         window.focus(&self.explorer_focus, cx);
         if let Some(e) = &mut self.explorer
             && e.tree.selected().is_none()
@@ -961,6 +967,7 @@ pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
         |wb, w, cx| {
             if let Some(path) = wb.active_document().and_then(|d| d.path.clone()) {
                 wb.sidebar_visible = true;
+                wb.sidebar_view = crate::search_view::SidebarView::Explorer;
                 wb.reveal_in_explorer(path, w, cx);
             }
         },

@@ -90,6 +90,12 @@ pub struct Workbench {
     pub(crate) explorer_hovered: bool,
     /// The next editor to open does not take focus (a single click in the tree).
     pub(crate) preserve_focus: bool,
+    /// Which view the side bar shows.
+    pub sidebar_view: crate::search_view::SidebarView,
+    /// The Search view (created when first shown).
+    pub search: Option<crate::search_view::SearchView>,
+    /// A search match to select once its file is the active editor (path, line, range).
+    pub(crate) pending_selection: Option<(PathBuf, u32, std::ops::Range<usize>)>,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -197,6 +203,9 @@ impl Workbench {
             explorer_focused: false,
             explorer_hovered: false,
             preserve_focus: false,
+            sidebar_view: Default::default(),
+            search: None,
+            pending_selection: None,
             _focus_subscriptions: focus_subscriptions,
         }
     }
@@ -275,6 +284,7 @@ impl Workbench {
         let mut view = ContextKeys::new();
         crate::groups::write_group_context(self, &mut view);
         self.write_explorer_context(&mut view);
+        self.write_search_context(&mut view);
         if let Some(doc) = self.documents.iter().find(|d| d.view.read(cx).is_focused()) {
             doc.view.read(cx).write_context(&mut view);
         }

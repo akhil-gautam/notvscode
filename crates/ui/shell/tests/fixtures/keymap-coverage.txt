@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 145 implemented, 858 deferred
-# when keys: 29 implemented, 406 deferred
+# commands: 155 implemented, 848 deferred
+# when keys: 33 implemented, 402 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -83,12 +83,19 @@ implemented outdent
 implemented redo
 implemented removeSecondaryCursors
 implemented renameFile
+implemented search.action.focusNextSearchResult
+implemented search.action.focusPreviousSearchResult
+implemented search.action.replaceAll
 implemented tab
 implemented toggleFindCaseSensitive
 implemented toggleFindInSelection
 implemented toggleFindRegex
 implemented toggleFindWholeWord
 implemented togglePreserveCase
+implemented toggleSearchCaseSensitive
+implemented toggleSearchPreserveCase
+implemented toggleSearchRegex
+implemented toggleSearchWholeWord
 implemented undo
 implemented workbench.action.closeActiveEditor
 implemented workbench.action.closeAllEditors
@@ -103,6 +110,7 @@ implemented workbench.action.files.openFile
 implemented workbench.action.files.openFileFolder
 implemented workbench.action.files.save
 implemented workbench.action.files.saveAs
+implemented workbench.action.findInFiles
 implemented workbench.action.focusEighthEditorGroup
 implemented workbench.action.focusFifthEditorGroup
 implemented workbench.action.focusFirstEditorGroup
@@ -140,6 +148,7 @@ implemented workbench.action.quickOpen
 implemented workbench.action.quickOpenSelectNext
 implemented workbench.action.quickOpenSelectPrevious
 implemented workbench.action.quit
+implemented workbench.action.search.toggleQueryDetails
 implemented workbench.action.selectTheme
 implemented workbench.action.showCommands
 implemented workbench.action.splitEditor
@@ -147,6 +156,7 @@ implemented workbench.action.toggleAuxiliaryBar
 implemented workbench.action.togglePanel
 implemented workbench.action.toggleSidebarVisibility
 implemented workbench.view.explorer
+implemented workbench.view.search
 deferred acceptAlternativeSelectedSuggestion
 deferred acceptRenameInput
 deferred acceptRenameInputWithPreview
@@ -639,8 +649,6 @@ deferred scrollPageUp
 deferred search.action.cancel
 deferred search.action.copyMatch
 deferred search.action.copyPath
-deferred search.action.focusNextSearchResult
-deferred search.action.focusPreviousSearchResult
 deferred search.action.focusQueryEditorWidget
 deferred search.action.focusSearchFromResults
 deferred search.action.openInEditor
@@ -648,7 +656,6 @@ deferred search.action.openResult
 deferred search.action.openResultToSide
 deferred search.action.remove
 deferred search.action.replace
-deferred search.action.replaceAll
 deferred search.action.replaceAllInFile
 deferred search.action.replaceAllInFolder
 deferred search.action.restrictSearchToFolder
@@ -708,14 +715,10 @@ deferred testing.toggleTestingPeekHistory
 deferred toggleExplainMode
 deferred togglePeekWidgetFocus
 deferred toggleQuickDiffWidgetFocus
-deferred toggleSearchCaseSensitive
 deferred toggleSearchEditorCaseSensitive
 deferred toggleSearchEditorContextLines
 deferred toggleSearchEditorRegex
 deferred toggleSearchEditorWholeWord
-deferred toggleSearchPreserveCase
-deferred toggleSearchRegex
-deferred toggleSearchWholeWord
 deferred toggleSectionCodeAction
 deferred toggleSuggestionDetails
 deferred toggleSuggestionFocus
@@ -837,7 +840,6 @@ deferred workbench.action.files.openLocalFileFolder
 deferred workbench.action.files.revealActiveFileInWindows
 deferred workbench.action.files.saveLocalFile
 deferred workbench.action.files.saveWithoutFormatting
-deferred workbench.action.findInFiles
 deferred workbench.action.focusAboveGroup
 deferred workbench.action.focusBelowGroup
 deferred workbench.action.focusNextPart
@@ -887,7 +889,6 @@ deferred workbench.action.remote.showMenu
 deferred workbench.action.reopenClosedEditor
 deferred workbench.action.replaceInFiles
 deferred workbench.action.restoreAuxiliaryBar
-deferred workbench.action.search.toggleQueryDetails
 deferred workbench.action.showAllEditors
 deferred workbench.action.showAllSymbols
 deferred workbench.action.showHover
@@ -1004,7 +1005,6 @@ deferred workbench.statusBar.focusPrevious
 deferred workbench.view.debug
 deferred workbench.view.extensions
 deferred workbench.view.scm
-deferred workbench.view.search
 when-implemented activeEditorGroupEmpty
 when-implemented editorFocus
 when-implemented editorHasMultipleSelections
@@ -1021,12 +1021,16 @@ when-implemented explorerResourceReadonly
 when-implemented explorerViewletFocus
 when-implemented filesExplorerFocus
 when-implemented foldersViewVisible
+when-implemented hasSearchResult
 when-implemented inQuickOpen
 when-implemented isMacNative
 when-implemented listFocus
 when-implemented listHasSelectionOrFocus
 when-implemented multipleEditorGroups
 when-implemented openFolderWorkspaceSupport
+when-implemented replaceActive
+when-implemented searchViewletFocus
+when-implemented searchViewletVisible
 when-implemented textInputFocus
 when-implemented treeElementCanCollapse
 when-implemented treeElementCanExpand
@@ -1203,7 +1207,6 @@ when-deferred hasAIResultProviderKey
 when-deferred hasNextTabstop
 when-deferred hasOtherSuggestions
 when-deferred hasPrevTabstop
-when-deferred hasSearchResult
 when-deferred hasSnippetCompletions
 when-deferred hasSpeechProvider
 when-deferred hasSymbols
@@ -1336,7 +1339,6 @@ when-deferred references-view.canNavigate
 when-deferred relatedInformationFocus
 when-deferred remoteFileDialogVisible
 when-deferred renameInputVisible
-when-deferred replaceActive
 when-deferred replaceInputBoxFocus
 when-deferred replaceInputFocussed
 when-deferred resource
@@ -1352,8 +1354,6 @@ when-deferred scopedVoiceChatGettingReady
 when-deferred scopedVoiceChatInProgress
 when-deferred searchInputBoxFocus
 when-deferred searchState
-when-deferred searchViewletFocus
-when-deferred searchViewletVisible
 when-deferred selectionAnchorSet
 when-deferred settingFirstRowFocus
 when-deferred settingRowFocus

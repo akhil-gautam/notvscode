@@ -102,6 +102,7 @@ impl Workbench {
             return;
         };
         self.sidebar_visible = true;
+        self.sidebar_view = crate::search_view::SidebarView::Explorer;
         if let Some(e) = &mut self.explorer
             && e.tree.expand(&parent)
         {

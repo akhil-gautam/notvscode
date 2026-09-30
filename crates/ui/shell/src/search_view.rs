@@ -1,0 +1,1375 @@
+//! The Search view (`workbench.view.search`, Shift+Cmd+F): VS Code's search and replace
+//! widget (Match Case, Whole Word, Regex, Preserve Case; files to include/exclude), search
+//! as you type after `search.searchOnTypeDebouncePeriod`, results grouped by file with a
+//! match count, one row per match, Replace All after confirmation. Open editors are
+//! searched and replaced in their buffers, so unsaved text counts.
+use crate::{
+    file_icons::file_icon,
+    folder,
+    globals::{AppHandler, ThemeExt},
+    layout as l,
+    theme_ext::color,
+    workbench::Workbench,
+};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent,
+    PromptLevel, SharedString, StyledText, Subscription, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
+};
+use nv_command::Registry;
+use nv_icons::{Icon, icon};
+use nv_widgets::{TextInput, TextInputEvent, TextInputStyle};
+use nv_workspace::OpenMode;
+use nv_workspace::search::{
+    self, FileResult, LineMatch, SearchOptions, SearchSummary, TextQuery, expand_glob_list,
+};
+use regex::Regex;
+use std::{
+    collections::HashSet,
+    ops::Range,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+    time::Duration,
+};
+
+/// `search.searchOnTypeDebouncePeriod`.
+pub const SEARCH_ON_TYPE_DELAY: Duration = Duration::from_millis(300);
+/// Chars of a line shown before its match (`lcut(before, 26, '…')`).
+const PREVIEW_BEFORE: usize = 26;
+/// Chars of a line shown after its match.
+const PREVIEW_AFTER: usize = 250;
+
+pub const NO_RESULTS_MESSAGE: &str =
+    "No results found. Review your configured exclusions and check your gitignore files - ";
+pub const NO_FOLDER_MESSAGE: &str =
+    "You have not opened or specified a folder. Only open files are currently searched - ";
+
+/// Which view the primary side bar shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidebarView {
+    #[default]
+    Explorer,
+    Search,
+}
+
+pub struct SearchView {
+    pub query: Entity<TextInput>,
+    pub replace: Entity<TextInput>,
+    pub include: Entity<TextInput>,
+    pub exclude: Entity<TextInput>,
+    pub match_case: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+    pub preserve_case: bool,
+    pub replace_visible: bool,
+    pub details_visible: bool,
+    /// "Use Exclude Settings and Ignore Files".
+    pub use_excludes: bool,
+    pub results: Vec<FileResult>,
+    pub summary: Option<SearchSummary>,
+    /// A regex that does not compile, or a failed search.
+    pub error: Option<String>,
+    /// "Replaced 3 occurrences across 2 files." after Replace All.
+    pub notice: Option<String>,
+    pub collapsed: HashSet<PathBuf>,
+    /// The selected result row (a match's file index, line index and range index).
+    pub selected: Option<(usize, Option<(usize, usize)>)>,
+    pub searching: bool,
+    pub(crate) focus: FocusHandle,
+    pub(crate) focused: bool,
+    scroll: UniformListScrollHandle,
+    epoch: u64,
+    cancel: Arc<AtomicBool>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Flips one of the search options.
+type SearchToggle = fn(&mut SearchView);
+
+/// A row of the results list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResultRow {
+    File(usize),
+    Match(usize, usize, usize),
+}
+
+fn input_style(cx: &App) -> TextInputStyle {
+    let t = cx.theme();
+    TextInputStyle {
+        background: gpui::transparent_black(),
+        foreground: color(t, "input.foreground"),
+        placeholder: color(t, "input.placeholderForeground"),
+        selection: color(t, "editor.selectionBackground"),
+        cursor: color(t, "editorCursor.foreground"),
+    }
+}
+
+/// "3 results in 2 files" with VS Code's four singular/plural forms.
+pub fn results_message(matches: usize, files: usize) -> String {
+    let r = if matches == 1 { "result" } else { "results" };
+    let f = if files == 1 { "file" } else { "files" };
+    format!("{matches} {r} in {files} {f}")
+}
+
+/// Replace All's question and its report afterwards (VS Code's eight forms each).
+pub fn replace_messages(matches: usize, files: usize, with: &str) -> (String, String) {
+    let o = if matches == 1 {
+        "occurrence"
+    } else {
+        "occurrences"
+    };
+    let f = if files == 1 { "file" } else { "files" };
+    if with.is_empty() {
+        (
+            format!("Replace {matches} {o} across {files} {f}?"),
+            format!("Replaced {matches} {o} across {files} {f}."),
+        )
+    } else {
+        (
+            format!("Replace {matches} {o} across {files} {f} with '{with}'?"),
+            format!("Replaced {matches} {o} across {files} {f} with '{with}'."),
+        )
+    }
+}
+
+/// The text replacing one match: `$1` groups for a regex, the case of the match with
+/// Preserve Case.
+fn replacement_for(caps: &regex::Captures, with: &str, is_regex: bool, preserve: bool) -> String {
+    let text = if is_regex {
+        search::expand_replacement(with, caps)
+    } else {
+        with.to_string()
+    };
+    if preserve {
+        let groups: Vec<Option<String>> = caps
+            .iter()
+            .map(|m| m.map(|m| m.as_str().to_string()))
+            .collect();
+        nv_editor::find::case_preserved(&groups, &text)
+    } else {
+        text
+    }
+}
+
+fn replacement_edits(
+    text: &str,
+    re: &Regex,
+    with: &str,
+    is_regex: bool,
+    preserve: bool,
+) -> Vec<(Range<usize>, String)> {
+    re.captures_iter(text)
+        .filter_map(|caps| {
+            let m = caps.get(0)?;
+            (!m.is_empty()).then(|| (m.range(), replacement_for(&caps, with, is_regex, preserve)))
+        })
+        .collect()
+}
+
+fn apply_edits(text: &str, edits: &[(Range<usize>, String)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (r, with) in edits {
+        out.push_str(&text[at..r.start]);
+        out.push_str(with);
+        at = r.end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+impl SearchView {
+    fn text_query(&self, cx: &App) -> TextQuery {
+        TextQuery {
+            pattern: self.query.read(cx).text().to_string(),
+            is_regex: self.regex,
+            match_case: self.match_case,
+            whole_word: self.whole_word,
+        }
+    }
+
+    fn rows(&self) -> Vec<ResultRow> {
+        let mut rows = Vec::new();
+        for (fi, f) in self.results.iter().enumerate() {
+            rows.push(ResultRow::File(fi));
+            if self.collapsed.contains(&f.path) {
+                continue;
+            }
+            for (li, m) in f.matches.iter().enumerate() {
+                for ri in 0..m.ranges.len() {
+                    rows.push(ResultRow::Match(fi, li, ri));
+                }
+            }
+        }
+        rows
+    }
+
+    fn match_count(&self) -> usize {
+        self.results
+            .iter()
+            .flat_map(|f| &f.matches)
+            .map(|m| m.ranges.len())
+            .sum()
+    }
+}
+
+impl Workbench {
+    fn ensure_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            return;
+        }
+        let style = input_style(cx);
+        let make = |placeholder: &str, cx: &mut Context<Self>| {
+            let placeholder = placeholder.to_string();
+            cx.new(|cx| TextInput::new(placeholder, style, cx))
+        };
+        let query = make("Search", cx);
+        let replace = make("Replace", cx);
+        let include = make("e.g. *.ts, src/**/include", cx);
+        let exclude = make("e.g. *.ts, src/**/exclude", cx);
+        let focus = cx.focus_handle();
+        let mut subs = Vec::new();
+        for input in [&query, &include, &exclude] {
+            subs.push(cx.subscribe(input, |wb, _, ev: &TextInputEvent, cx| {
+                if *ev == TextInputEvent::Changed {
+                    wb.schedule_search(cx);
+                }
+            }));
+        }
+        subs.push(cx.subscribe(&replace, |_, _, _: &TextInputEvent, cx| cx.notify()));
+        subs.push(cx.on_focus_in(&focus, window, |wb, _, cx| {
+            if let Some(s) = &mut wb.search {
+                s.focused = true;
+            }
+            cx.notify();
+        }));
+        subs.push(cx.on_focus_out(&focus, window, |wb, _, _, cx| {
+            if let Some(s) = &mut wb.search {
+                s.focused = false;
+            }
+            cx.notify();
+        }));
+        self.search = Some(SearchView {
+            query,
+            replace,
+            include,
+            exclude,
+            match_case: false,
+            whole_word: false,
+            regex: false,
+            preserve_case: false,
+            replace_visible: false,
+            details_visible: false,
+            use_excludes: true,
+            results: Vec::new(),
+            summary: None,
+            error: None,
+            notice: None,
+            collapsed: HashSet::new(),
+            selected: None,
+            searching: false,
+            focus,
+            focused: false,
+            scroll: UniformListScrollHandle::new(),
+            epoch: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            _subscriptions: subs,
+        });
+    }
+
+    /// `workbench.view.search`: show the Search view and focus its input.
+    pub fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_search(window, cx);
+        self.sidebar_visible = true;
+        self.sidebar_view = SidebarView::Search;
+        if let Some(s) = &self.search {
+            let q = s.query.clone();
+            window.focus(&q.focus_handle(cx), cx);
+            q.update(cx, |i, cx| i.select_all(cx));
+        }
+        cx.notify();
+    }
+
+    /// `workbench.action.findInFiles`: the Search view, seeded with the editor's selection
+    /// (when it is on one line).
+    pub fn find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = self.active_view().and_then(|v| {
+            let ed = v.read(cx).editor();
+            let r = ed.selections().primary().range();
+            let text = ed.rope().slice(r).into_owned();
+            (!text.is_empty() && !text.contains('\n')).then_some(text)
+        });
+        self.show_search(window, cx);
+        if let (Some(seed), Some(s)) = (seed, &self.search) {
+            let q = s.query.clone();
+            q.update(cx, |i, cx| {
+                i.set_text(seed, cx);
+                i.select_all(cx);
+            });
+        }
+    }
+
+    /// Search after the typing pause.
+    fn schedule_search(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = &mut self.search else { return };
+        s.epoch += 1;
+        let epoch = s.epoch;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_ON_TYPE_DELAY).await;
+            this.update(cx, |wb, cx| {
+                if wb.search.as_ref().is_some_and(|s| s.epoch == epoch) {
+                    wb.run_search(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Search now (Enter, a toggle, Refresh).
+    pub fn run_search(&mut self, cx: &mut Context<Self>) {
+        let folder = self.folder.clone();
+        let settings = self.settings.settings().clone();
+        let docs: Vec<(PathBuf, String)> = self
+            .documents
+            .iter()
+            .filter(|d| !d.loading)
+            .filter_map(|d| Some((d.path.clone()?, d.view.read(cx).editor().text())))
+            .collect();
+        let Some(s) = &mut self.search else { return };
+        s.epoch += 1;
+        s.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        s.cancel = Arc::new(AtomicBool::new(false));
+        s.notice = None;
+        s.selected = None;
+        let query = s.text_query(cx);
+        if query.pattern.is_empty() {
+            s.results.clear();
+            s.summary = None;
+            s.error = None;
+            s.searching = false;
+            cx.notify();
+            return;
+        }
+        let re = match search::compile(&query) {
+            Ok(re) => re,
+            Err(err) => {
+                s.results.clear();
+                s.summary = None;
+                s.error = Some(err.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        s.error = None;
+        s.searching = true;
+        let mut options = SearchOptions::new(
+            &settings.files.exclude,
+            &settings.search.exclude,
+            settings.search.use_ignore_files,
+        );
+        options.includes = expand_glob_list(s.include.read(cx).text());
+        options.excludes = expand_glob_list(s.exclude.read(cx).text());
+        options.use_exclude_settings_and_ignore_files = s.use_excludes;
+        let (epoch, cancel) = (s.epoch, s.cancel.clone());
+        let task = cx.background_executor().spawn(async move {
+            let found = Mutex::new(Vec::new());
+            let mut summary = SearchSummary::default();
+            if let Some(root) = &folder {
+                let push = |f: FileResult| {
+                    if let Ok(mut v) = found.lock() {
+                        v.push(f);
+                    }
+                };
+                match search::search(root, &query, &options, &cancel, &push) {
+                    Ok(s) => summary = s,
+                    Err(err) => return Err(err.to_string()),
+                }
+            }
+            let mut results = found.into_inner().unwrap_or_default();
+            // Open editors count with their unsaved text: those in the folder, and every
+            // one without a folder.
+            for (path, text) in docs {
+                let known = results.iter().position(|f| f.path == path);
+                if known.is_none() && folder.as_ref().is_some_and(|root| !path.starts_with(root)) {
+                    continue;
+                }
+                let matches = search::search_text(&text, &re, options.max_results);
+                match (known, matches.is_empty()) {
+                    (Some(i), true) => {
+                        results.remove(i);
+                    }
+                    (Some(i), false) => results[i].matches = matches,
+                    (None, false) => results.push(FileResult { path, matches }),
+                    (None, true) => {}
+                }
+            }
+            results.sort_by(|a, b| a.path.cmp(&b.path));
+            summary.files = results.len();
+            summary.matches = results
+                .iter()
+                .flat_map(|f| &f.matches)
+                .map(|m| m.ranges.len())
+                .sum();
+            Ok((results, summary))
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            this.update(cx, |wb, cx| {
+                let Some(s) = &mut wb.search else { return };
+                if s.epoch != epoch {
+                    return;
+                }
+                s.searching = false;
+                match outcome {
+                    Ok((results, summary)) => {
+                        s.results = results;
+                        s.summary = Some(summary);
+                    }
+                    Err(err) => s.error = Some(err),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn toggle_search_option(&mut self, f: SearchToggle, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.search {
+            f(s);
+            self.run_search(cx);
+        }
+    }
+
+    /// `search.action.replaceAll`: confirm, then replace in every result file.
+    pub fn replace_all_in_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &self.search else { return };
+        if !s.replace_visible || s.results.is_empty() {
+            return;
+        }
+        let with = s.replace.read(cx).text().to_string();
+        let (matches, files) = (s.match_count(), s.results.len());
+        let (question, report) = replace_messages(matches, files, &with);
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &question,
+            None,
+            &["Replace", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            this.update_in(cx, |wb, window, cx| {
+                wb.do_replace_all(&with, report, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn do_replace_all(
+        &mut self,
+        with: &str,
+        report: String,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = &self.search else { return };
+        let query = s.text_query(cx);
+        let Ok(re) = search::compile(&query) else {
+            return;
+        };
+        let (is_regex, preserve) = (s.regex, s.preserve_case);
+        let paths: Vec<PathBuf> = s.results.iter().map(|f| f.path.clone()).collect();
+        let mut failed = None;
+        for path in paths {
+            if let Some(doc) = self
+                .documents
+                .iter()
+                .find(|d| !d.loading && d.path.as_ref() == Some(&path))
+            {
+                let text = doc.view.read(cx).editor().text();
+                let edits = replacement_edits(&text, &re, with, is_regex, preserve);
+                doc.view.update(cx, |v, cx| {
+                    v.update_editor(cx, |e| {
+                        if let Err(err) = e.apply_replacements(&edits) {
+                            tracing::warn!(%err, "replace in editor failed");
+                        }
+                    })
+                });
+                continue;
+            }
+            let result = nv_fs::load(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|loaded| {
+                    let text = loaded.rope.to_string();
+                    let edits = replacement_edits(&text, &re, with, is_regex, preserve);
+                    if edits.is_empty() {
+                        return Ok(());
+                    }
+                    let out = apply_edits(&text, &edits);
+                    nv_fs::save(&path, &nv_text::Rope::from_str(&out), &loaded.meta)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                });
+            if let Err(err) = result {
+                tracing::warn!(path = %path.display(), %err, "replace failed");
+                failed = Some(err);
+            }
+        }
+        if let Some(s) = &mut self.search {
+            s.results.clear();
+            s.summary = None;
+            s.selected = None;
+            s.notice = Some(report);
+            s.error = failed;
+        }
+        cx.notify();
+    }
+
+    /// Open a result: a match selects its text (preview, focus stays in the view unless
+    /// `pin`); a file row toggles its matches.
+    fn open_search_row(
+        &mut self,
+        row: ResultRow,
+        pin: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = &mut self.search else { return };
+        match row {
+            ResultRow::File(fi) => {
+                s.selected = Some((fi, None));
+                if let Some(f) = s.results.get(fi) {
+                    let p = f.path.clone();
+                    if !s.collapsed.remove(&p) {
+                        s.collapsed.insert(p);
+                    }
+                }
+                cx.notify();
+            }
+            ResultRow::Match(fi, li, ri) => {
+                s.selected = Some((fi, Some((li, ri))));
+                let Some(f) = s.results.get(fi) else { return };
+                let Some(m) = f.matches.get(li) else { return };
+                let Some(range) = m.ranges.get(ri).cloned() else {
+                    return;
+                };
+                let (path, line) = (f.path.clone(), m.line);
+                self.pending_selection = Some((path.clone(), line, range));
+                self.preserve_focus = !pin;
+                let mode = if pin {
+                    OpenMode::Pinned
+                } else {
+                    OpenMode::Preview
+                };
+                self.open_path_with(path, mode, window, cx);
+            }
+        }
+    }
+
+    /// A search result's match, selected once its file is the active editor.
+    pub(crate) fn apply_pending_selection(&mut self, cx: &mut Context<Self>) {
+        // A file still loading gets its selection when the text arrives.
+        let Some((path, view)) = self
+            .active_document()
+            .filter(|d| !d.loading)
+            .and_then(|d| Some((d.path.clone()?, d.view.clone())))
+        else {
+            return;
+        };
+        if self.pending_selection.as_ref().is_none_or(|p| p.0 != path) {
+            return;
+        }
+        let Some((_, line, range)) = self.pending_selection.take() else {
+            return;
+        };
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |e| {
+                let rope = e.rope();
+                if (line as usize) < rope.len_lines() {
+                    let start = rope.line_to_byte(line as usize);
+                    e.select_and_reveal(start + range.start..start + range.end);
+                }
+            })
+        });
+    }
+
+    /// `search.action.focusNextSearchResult` (F4) / previous (Shift+F4): select and open
+    /// the next match.
+    pub fn step_search_result(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = &self.search else { return };
+        let matches: Vec<ResultRow> = {
+            let mut v = Vec::new();
+            for (fi, f) in s.results.iter().enumerate() {
+                for (li, m) in f.matches.iter().enumerate() {
+                    for ri in 0..m.ranges.len() {
+                        v.push(ResultRow::Match(fi, li, ri));
+                    }
+                }
+            }
+            v
+        };
+        if matches.is_empty() {
+            return;
+        }
+        let current = s.selected.and_then(|(fi, m)| {
+            let (li, ri) = m?;
+            matches
+                .iter()
+                .position(|r| *r == ResultRow::Match(fi, li, ri))
+        });
+        let n = matches.len();
+        let next = match current {
+            Some(i) if forward => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
+            None if forward => 0,
+            None => n - 1,
+        };
+        let row = matches[next];
+        if let (ResultRow::Match(fi, ..), Some(s)) = (row, &mut self.search)
+            && let Some(p) = s.results.get(fi).map(|f| f.path.clone())
+        {
+            s.collapsed.remove(&p);
+        }
+        self.open_search_row(row, false, window, cx);
+    }
+
+    /// An activity bar click: show that view, or hide the side bar when it already shows.
+    pub(crate) fn click_activity(
+        &mut self,
+        view: SidebarView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_visible && self.sidebar_view == view {
+            self.sidebar_visible = false;
+            cx.notify();
+            return;
+        }
+        match view {
+            SidebarView::Explorer => self.focus_explorer(window, cx),
+            SidebarView::Search => self.show_search(window, cx),
+        }
+    }
+
+    /// The Search view's title actions: Refresh, Clear Search Results, Collapse All.
+    pub(crate) fn render_search_actions(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let t = cx.theme();
+        let has_results = self.search.as_ref().is_some_and(|s| !s.results.is_empty());
+        let has_query = self
+            .search
+            .as_ref()
+            .is_some_and(|s| !s.query.read(cx).text().is_empty());
+        [
+            (
+                "search-refresh",
+                Icon::Refresh,
+                "search.action.refreshSearchResults",
+                has_query,
+            ),
+            (
+                "search-clear",
+                Icon::ClearAll,
+                "search.action.clearSearchResults",
+                has_query,
+            ),
+            (
+                "search-collapse",
+                Icon::CollapseAll,
+                "search.action.collapseSearchResults",
+                has_results,
+            ),
+        ]
+        .into_iter()
+        .map(|(id, i, command, enabled)| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .size(px(l::TOOLBAR_BUTTON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(l::LIST_ROW_RADIUS))
+                .when(enabled, |d| {
+                    d.hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
+                        .on_click(
+                            cx.listener(move |wb, _, window, cx| {
+                                wb.run_command(command, window, cx)
+                            }),
+                        )
+                })
+                .child(icon(
+                    i,
+                    px(16.),
+                    if enabled {
+                        color(t, "icon.foreground")
+                    } else {
+                        color(t, "disabledForeground")
+                    },
+                ))
+                .into_any_element()
+        })
+        .collect()
+    }
+
+    pub(crate) fn write_search_context(&self, ctx: &mut nv_keymap::ContextKeys) {
+        let s = self.search.as_ref();
+        let visible = self.sidebar_visible && self.sidebar_view == SidebarView::Search;
+        ctx.set_bool("searchViewletVisible", visible);
+        ctx.set_bool("searchViewletFocus", s.is_some_and(|s| s.focused));
+        ctx.set_bool(
+            "replaceActive",
+            visible && s.is_some_and(|s| s.replace_visible),
+        );
+        ctx.set_bool("hasSearchResult", s.is_some_and(|s| !s.results.is_empty()));
+    }
+
+    fn on_search_input_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "enter" && !ev.keystroke.modifiers.modified() {
+            cx.stop_propagation();
+            self.run_search(cx);
+        }
+    }
+
+    pub(crate) fn render_search(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let Some(s) = &self.search else {
+            return div().into_any_element();
+        };
+        let t = cx.theme();
+        let fg = color(t, "sideBar.foreground");
+        let icon_fg = color(t, "icon.foreground");
+        let toggle = |id: &'static str, i: Icon, on: bool, f: fn(&mut SearchView)| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .flex_none()
+                .size(px(l::FIND_TOGGLE_SIZE))
+                .ml(px(l::FIND_TOGGLE_GAP))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(l::FIND_TOGGLE_RADIUS))
+                .border_1()
+                .when(on, |d| {
+                    d.bg(color(t, "inputOption.activeBackground"))
+                        .border_color(color(t, "inputOption.activeBorder"))
+                })
+                .when(!on, |d| {
+                    d.border_color(gpui::transparent_black())
+                        .hover(|d| d.bg(color(t, "inputOption.hoverBackground")))
+                })
+                .child(icon(
+                    i,
+                    px(16.),
+                    if on {
+                        color(t, "inputOption.activeForeground")
+                    } else {
+                        icon_fg
+                    },
+                ))
+                .on_click(cx.listener(move |wb, _, _, cx| wb.toggle_search_option(f, cx)))
+        };
+        let input_box = |id: &'static str, input: &Entity<TextInput>, toggles: Vec<AnyElement>| {
+            let focused = input.focus_handle(cx).is_focused(window);
+            div()
+                .debug_selector(move || id.to_string())
+                .flex_1()
+                .min_w_0()
+                .h(px(l::FIND_INPUT_HEIGHT))
+                .pl(px(l::FIND_INPUT_PADDING))
+                .pr(px(l::FIND_TOGGLE_GAP))
+                .flex()
+                .items_center()
+                .rounded(px(l::FIND_INPUT_RADIUS))
+                .bg(color(t, "input.background"))
+                .border_1()
+                .border_color(if focused {
+                    color(t, "focusBorder")
+                } else {
+                    color(t, "input.border")
+                })
+                .child(div().flex_1().min_w_0().child(input.clone()))
+                .children(toggles)
+        };
+        let search_row = input_box(
+            "search-input",
+            &s.query,
+            vec![
+                toggle(
+                    "search-match-case",
+                    Icon::CaseSensitive,
+                    s.match_case,
+                    |s| s.match_case = !s.match_case,
+                )
+                .into_any_element(),
+                toggle("search-whole-word", Icon::WholeWord, s.whole_word, |s| {
+                    s.whole_word = !s.whole_word
+                })
+                .into_any_element(),
+                toggle("search-regex", Icon::Regex, s.regex, |s| s.regex = !s.regex)
+                    .into_any_element(),
+            ],
+        );
+        let replace_row = s.replace_visible.then(|| {
+            let can_replace = !s.results.is_empty();
+            div()
+                .mt(px(l::SEARCH_ROW_GAP))
+                .flex()
+                .items_center()
+                .child(input_box(
+                    "replace-input",
+                    &s.replace,
+                    vec![
+                        toggle(
+                            "search-preserve-case",
+                            Icon::PreserveCase,
+                            s.preserve_case,
+                            |s| s.preserve_case = !s.preserve_case,
+                        )
+                        .into_any_element(),
+                    ],
+                ))
+                .child(
+                    div()
+                        .id("search-replace-all")
+                        .debug_selector(|| "search-replace-all".into())
+                        .flex_none()
+                        .size(px(l::TOOLBAR_BUTTON))
+                        .ml(px(l::FIND_TOGGLE_GAP))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(l::FIND_TOGGLE_RADIUS))
+                        .when(can_replace, |d| {
+                            d.hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
+                        })
+                        .child(icon(
+                            Icon::ReplaceAll,
+                            px(16.),
+                            if can_replace {
+                                icon_fg
+                            } else {
+                                color(t, "disabledForeground")
+                            },
+                        ))
+                        .on_click(
+                            cx.listener(|wb, _, window, cx| wb.replace_all_in_search(window, cx)),
+                        ),
+                )
+        });
+        let replace_toggle = div()
+            .id("search-toggle-replace")
+            .debug_selector(|| "search-toggle-replace".into())
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(px(l::SEARCH_REPLACE_TOGGLE_WIDTH))
+            .flex()
+            .items_start()
+            .pt(px(5.))
+            .justify_center()
+            .rounded(px(l::FIND_TOGGLE_RADIUS))
+            .hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
+            .child(icon(
+                if s.replace_visible {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                px(16.),
+                icon_fg,
+            ))
+            .on_click(cx.listener(|wb, _, _, cx| {
+                if let Some(s) = &mut wb.search {
+                    s.replace_visible = !s.replace_visible;
+                }
+                cx.notify();
+            }));
+        let details_toggle = div()
+            .id("search-toggle-details")
+            .debug_selector(|| "search-toggle-details".into())
+            .flex_none()
+            .w(px(l::SEARCH_DETAILS_TOGGLE_WIDTH))
+            .h(px(16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(l::FIND_TOGGLE_RADIUS))
+            .hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
+            .child(icon(Icon::Ellipsis, px(16.), icon_fg))
+            .on_click(cx.listener(|wb, _, _, cx| {
+                if let Some(s) = &mut wb.search {
+                    s.details_visible = !s.details_visible;
+                }
+                cx.notify();
+            }));
+        let label = |text: &'static str| {
+            div()
+                .text_size(px(11.))
+                .py(px(4.))
+                .text_color(fg)
+                .child(text)
+        };
+        let details = s.details_visible.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .child(label("files to include"))
+                .child(
+                    div()
+                        .flex()
+                        .child(input_box("search-include", &s.include, vec![])),
+                )
+                .child(label("files to exclude"))
+                .child(div().flex().child(input_box(
+                    "search-exclude",
+                    &s.exclude,
+                    vec![
+                            toggle("search-use-excludes", Icon::Exclude, s.use_excludes, |s| {
+                                s.use_excludes = !s.use_excludes
+                            })
+                            .into_any_element(),
+                        ],
+                )))
+        });
+        let widgets = div()
+            .relative()
+            .mt(px(l::SEARCH_WIDGETS_PADDING_Y))
+            .mb(px(l::SEARCH_WIDGETS_PADDING_Y))
+            .ml(px(l::SEARCH_WIDGETS_MARGIN_LEFT))
+            .mr(px(l::SEARCH_WIDGETS_MARGIN_RIGHT))
+            .child(replace_toggle)
+            .child(
+                div()
+                    .ml(px(l::SEARCH_REPLACE_TOGGLE_WIDTH + 2.))
+                    .flex()
+                    .flex_col()
+                    .on_key_down(
+                        cx.listener(|wb, ev: &KeyDownEvent, _, cx| wb.on_search_input_key(ev, cx)),
+                    )
+                    .child(div().flex().child(search_row))
+                    .children(replace_row)
+                    .child(
+                        div()
+                            .mt(px(l::SEARCH_ROW_GAP))
+                            .flex()
+                            .justify_end()
+                            .child(details_toggle),
+                    )
+                    .children(details),
+            );
+        let message = self.render_search_message(s, cx);
+        let rows = s.rows();
+        let list = uniform_list(
+            "search-results",
+            rows.len(),
+            cx.processor(
+                move |wb: &mut Workbench, range: Range<usize>, _window, cx| {
+                    let Some(s) = &wb.search else {
+                        return Vec::new();
+                    };
+                    let rows = s.rows();
+                    range
+                        .filter_map(|ix| Some(wb.render_search_row(ix, *rows.get(ix)?, cx)))
+                        .collect()
+                },
+            ),
+        )
+        .track_scroll(&s.scroll)
+        .flex_1();
+        div()
+            .id("search-view")
+            .debug_selector(|| "search-view".into())
+            .track_focus(&s.focus)
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(widgets)
+            .children(message)
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_search_message(&self, s: &SearchView, cx: &Context<Self>) -> Option<AnyElement> {
+        let t = cx.theme();
+        let fg = color(t, "sideBar.foreground");
+        let link = color(t, "textLink.foreground");
+        let text = |children: Vec<AnyElement>| {
+            div()
+                .debug_selector(|| "search-message".into())
+                .px(px(l::SEARCH_MESSAGE_PADDING_X))
+                .pb(px(4.))
+                .flex()
+                .flex_wrap()
+                .text_color(fg)
+                .children(children)
+                .into_any_element()
+        };
+        let link_to =
+            |id: &'static str,
+             label: &'static str,
+             f: fn(&mut Workbench, &mut Window, &mut Context<Workbench>)| {
+                div()
+                    .id(id)
+                    .text_color(link)
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| f(wb, window, cx)))
+                    .into_any_element()
+            };
+        if let Some(err) = &s.error {
+            return Some(text(vec![div().child(err.clone()).into_any_element()]));
+        }
+        if let Some(notice) = &s.notice {
+            return Some(text(vec![div().child(notice.clone()).into_any_element()]));
+        }
+        let summary = s.summary?;
+        if summary.matches == 0 {
+            if self.folder.is_none() {
+                return Some(text(vec![
+                    div().child(NO_FOLDER_MESSAGE).into_any_element(),
+                    link_to(
+                        "search-open-folder",
+                        "Open Folder",
+                        Workbench::open_folder_dialog,
+                    ),
+                ]));
+            }
+            return Some(text(vec![
+                div().child(NO_RESULTS_MESSAGE).into_any_element(),
+                link_to(
+                    "search-open-settings",
+                    "Open Settings",
+                    Workbench::open_user_settings,
+                ),
+            ]));
+        }
+        let mut children = vec![
+            div()
+                .child(results_message(summary.matches, summary.files))
+                .into_any_element(),
+        ];
+        if summary.limit_hit {
+            children.push(
+                div()
+                    .child(" - The result set only contains a subset of all matches. Be more specific in your search to narrow down the results.")
+                    .into_any_element(),
+            );
+        }
+        Some(text(children))
+    }
+
+    fn render_search_row(
+        &self,
+        ix: usize,
+        row: ResultRow,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let t = cx.theme();
+        let s = self.search.as_ref();
+        let fg = color(t, "sideBar.foreground");
+        let dim = color(t, "descriptionForeground");
+        let selected = s.and_then(|s| s.selected)
+            == Some(match row {
+                ResultRow::File(fi) => (fi, None),
+                ResultRow::Match(fi, li, ri) => (fi, Some((li, ri))),
+            });
+        let base = div()
+            .id(("search-row", ix))
+            .debug_selector(move || format!("search-row-{ix}"))
+            .h(px(l::LIST_ROW_HEIGHT))
+            .mx(px(l::LIST_ROW_INSET))
+            .flex()
+            .items_center()
+            .rounded(px(l::LIST_ROW_RADIUS))
+            .text_color(fg)
+            .when(selected, |d| {
+                d.bg(color(t, "list.inactiveSelectionBackground"))
+            })
+            .when(!selected, |d| {
+                d.hover(|d| d.bg(color(t, "list.hoverBackground")))
+            })
+            .on_click(cx.listener(move |wb, ev: &ClickEvent, window, cx| {
+                wb.open_search_row(row, ev.click_count() >= 2, window, cx)
+            }));
+        let Some(s) = s else { return base };
+        match row {
+            ResultRow::File(fi) => {
+                let Some(f) = s.results.get(fi) else {
+                    return base;
+                };
+                let collapsed = s.collapsed.contains(&f.path);
+                let name = folder::folder_name(&f.path);
+                let dir = f
+                    .path
+                    .parent()
+                    .map(|p| match &self.folder {
+                        Some(root) => p
+                            .strip_prefix(root)
+                            .map(|r| r.display().to_string())
+                            .unwrap_or_else(|_| folder::tildify(p)),
+                        None => folder::tildify(p),
+                    })
+                    .unwrap_or_default();
+                let count: usize = f.matches.iter().map(|m| m.ranges.len()).sum();
+                base.child(
+                    div()
+                        .flex_none()
+                        .w(px(l::TREE_TWISTIE_WIDTH))
+                        .mr(px(l::TREE_TWISTIE_PADDING))
+                        .flex()
+                        .justify_center()
+                        .child(icon(
+                            if collapsed {
+                                Icon::ChevronRight
+                            } else {
+                                Icon::ChevronDown
+                            },
+                            px(16.),
+                            fg,
+                        )),
+                )
+                .child(file_icon(&f.path, 13., fg, cx))
+                .child(div().flex_none().child(name))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .ml(px(6.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.))
+                        .text_color(dim)
+                        .child(dir),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || format!("search-count-{fi}"))
+                        .flex_none()
+                        .mr(px(4.))
+                        .min_w(px(l::BADGE_MIN_WIDTH))
+                        .h(px(l::BADGE_HEIGHT))
+                        .px(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(l::BADGE_HEIGHT / 2.))
+                        .bg(color(t, "badge.background"))
+                        .text_color(color(t, "badge.foreground"))
+                        .text_size(px(11.))
+                        .child(count.to_string()),
+                )
+            }
+            ResultRow::Match(fi, li, ri) => {
+                let Some(m) = s.results.get(fi).and_then(|f| f.matches.get(li)) else {
+                    return base;
+                };
+                let replace = s
+                    .replace_visible
+                    .then(|| s.replace.read(cx).text().to_string());
+                base.child(div().flex_none().w(px(l::TREE_INDENT
+                    + l::TREE_TWISTIE_WIDTH
+                    + l::TREE_TWISTIE_PADDING)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(match_preview(m, ri, replace.as_deref(), cx)),
+                    )
+            }
+        }
+    }
+}
+
+/// The match row's text: up to 26 chars before (cut at a word, `…`), the match
+/// highlighted, the rest of the line; with Replace open, the match struck through and the
+/// replacement after it.
+fn match_preview(m: &LineMatch, ri: usize, replace: Option<&str>, cx: &App) -> StyledText {
+    let t = cx.theme();
+    let Some(r) = m.ranges.get(ri).cloned() else {
+        return StyledText::new(String::new());
+    };
+    let line = &m.text;
+    let (start, end) = (r.start.min(line.len()), r.end.min(line.len()));
+    if !line.is_char_boundary(start) || !line.is_char_boundary(end) {
+        return StyledText::new(line.clone());
+    }
+    let before = search::lcut(&line[..start], PREVIEW_BEFORE, "…");
+    let matched = &line[start..end];
+    let after: String = line[end..].chars().take(PREVIEW_AFTER).collect();
+    let mut text = before.clone();
+    let mut highlights = Vec::new();
+    let match_start = text.len();
+    text.push_str(matched);
+    let find_bg: Hsla = color(t, "editor.findMatchHighlightBackground");
+    match replace {
+        Some(with) => {
+            highlights.push((
+                match_start..text.len(),
+                gpui::HighlightStyle {
+                    background_color: Some(color(t, "diffEditor.removedTextBackground")),
+                    strikethrough: Some(gpui::StrikethroughStyle {
+                        thickness: px(1.),
+                        color: None,
+                    }),
+                    ..Default::default()
+                },
+            ));
+            let at = text.len();
+            text.push_str(with);
+            if !with.is_empty() {
+                highlights.push((
+                    at..text.len(),
+                    gpui::HighlightStyle {
+                        background_color: Some(color(t, "diffEditor.insertedTextBackground")),
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+        None => highlights.push((
+            match_start..text.len(),
+            gpui::HighlightStyle {
+                background_color: Some(find_bg),
+                ..Default::default()
+            },
+        )),
+    }
+    text.push_str(&after);
+    StyledText::new(SharedString::from(text)).with_highlights(highlights)
+}
+
+fn register(
+    reg: &mut Registry<AppHandler>,
+    id: &'static str,
+    title: &'static str,
+    category: Option<&'static str>,
+    f: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + Copy + 'static,
+) {
+    reg.register(
+        nv_command::CommandMeta {
+            id: nv_command::CommandId(id),
+            title,
+            category,
+        },
+        Rc::new(move |_, _window, cx| Workbench::update_active(cx, f)),
+    )
+    .expect("unique");
+}
+
+pub fn register_search_commands(reg: &mut Registry<AppHandler>) {
+    register(
+        reg,
+        "workbench.view.search",
+        "Show Search",
+        Some("View"),
+        Workbench::show_search,
+    );
+    register(
+        reg,
+        "workbench.action.findInFiles",
+        "Find in Files",
+        Some("Search"),
+        Workbench::find_in_files,
+    );
+    let toggles: [(&str, &str, SearchToggle); 4] = [
+        ("toggleSearchCaseSensitive", "Toggle Case Sensitive", |s| {
+            s.match_case = !s.match_case
+        }),
+        ("toggleSearchWholeWord", "Toggle Whole Word", |s| {
+            s.whole_word = !s.whole_word
+        }),
+        ("toggleSearchRegex", "Toggle Use Regular Expression", |s| {
+            s.regex = !s.regex
+        }),
+        ("toggleSearchPreserveCase", "Toggle Preserve Case", |s| {
+            s.preserve_case = !s.preserve_case
+        }),
+    ];
+    for (id, title, f) in toggles {
+        register(reg, id, title, Some("Search"), move |wb, _, cx| {
+            wb.toggle_search_option(f, cx)
+        });
+    }
+    register(
+        reg,
+        "search.action.replaceAll",
+        "Replace All",
+        Some("Search"),
+        Workbench::replace_all_in_search,
+    );
+    register(
+        reg,
+        "search.action.refreshSearchResults",
+        "Refresh",
+        Some("Search"),
+        |wb, _, cx| wb.run_search(cx),
+    );
+    register(
+        reg,
+        "search.action.clearSearchResults",
+        "Clear Search Results",
+        Some("Search"),
+        |wb, _, cx| {
+            if let Some(s) = &wb.search {
+                let q = s.query.clone();
+                q.update(cx, |i, cx| i.set_text("", cx));
+            }
+            wb.run_search(cx);
+        },
+    );
+    register(
+        reg,
+        "search.action.collapseSearchResults",
+        "Collapse All",
+        Some("Search"),
+        |wb, _, cx| {
+            if let Some(s) = &mut wb.search {
+                s.collapsed = s.results.iter().map(|f| f.path.clone()).collect();
+            }
+            cx.notify();
+        },
+    );
+    register(
+        reg,
+        "workbench.action.search.toggleQueryDetails",
+        "Toggle Query Details",
+        Some("Search"),
+        |wb, _, cx| {
+            if let Some(s) = &mut wb.search {
+                s.details_visible = !s.details_visible;
+            }
+            cx.notify();
+        },
+    );
+    register(
+        reg,
+        "search.action.focusNextSearchResult",
+        "Focus Next Search Result",
+        Some("Search"),
+        |wb, w, cx| wb.step_search_result(true, w, cx),
+    );
+    register(
+        reg,
+        "search.action.focusPreviousSearchResult",
+        "Focus Previous Search Result",
+        Some("Search"),
+        |wb, w, cx| wb.step_search_result(false, w, cx),
+    );
+}

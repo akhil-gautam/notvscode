@@ -17,6 +17,7 @@ pub mod menus;
 pub mod parts;
 pub mod quick_input;
 pub mod quick_open;
+pub mod search_view;
 pub mod settings;
 pub mod theme_ext;
 pub mod theme_picker;
@@ -42,7 +43,7 @@ use std::sync::Arc;
 /// and the focused editor's (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 30] = [
+pub const CONTEXT_KEYS: [&str; 34] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -73,6 +74,10 @@ pub const CONTEXT_KEYS: [&str; 30] = [
     "viewContainer.workbench.view.explorer.enabled",
     "explorerResourceReadonly",
     "explorerResourceMoveableToTrash",
+    "searchViewletVisible",
+    "searchViewletFocus",
+    "replaceActive",
+    "hasSearchResult",
 ];
 
 pub fn init(cx: &mut App) {

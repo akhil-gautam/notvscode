@@ -268,3 +268,21 @@ fn replace_in_file_keeps_crlf_and_the_bom() {
     );
     assert_eq!(replace_in_file(&p, &re, "new", false).unwrap(), 0);
 }
+
+#[test]
+fn lcut_keeps_the_end_at_a_word_boundary() {
+    use nv_workspace::search::lcut;
+    assert_eq!(lcut("   short", 26, "…"), "short");
+    assert_eq!(
+        lcut(
+            "let result = compute_something(alpha, beta, gamma) + ",
+            26,
+            "…"
+        ),
+        "…compute_something(alpha, beta, gamma) + "
+    );
+    assert_eq!(
+        lcut("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 26, "…"),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+}

@@ -7,7 +7,7 @@ use crate::{
     words::{self, CharClass},
 };
 use nv_command::Args;
-use nv_text::{Assoc, SelRange, Selections, UndoGroup};
+use nv_text::{Assoc, Bias, SelRange, Selections, UndoGroup};
 use regex::{Captures, Regex, RegexBuilder};
 use std::ops::Range;
 
@@ -757,6 +757,33 @@ impl Editor {
         }
         self.find.focus_request = focus;
         self.find.start = self.selections.primary().head;
+    }
+
+    /// Replace byte ranges of the text (sorted, not overlapping) as one undo step: the
+    /// Search view's Replace All in a file open in an editor.
+    pub fn apply_replacements(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+    ) -> Result<(), EditorError> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+        self.buffer.break_undo_group();
+        self.edit(edits, UndoGroup::Break)?;
+        self.buffer.break_undo_group();
+        Ok(())
+    }
+
+    /// Select `range` and bring it mid-viewport if it is off screen (opening a search
+    /// result).
+    pub fn select_and_reveal(&mut self, range: Range<usize>) {
+        let len = self.rope().len_bytes();
+        let (start, end) = (
+            self.rope().clip(range.start.min(len), Bias::Left),
+            self.rope().clip(range.end.min(len), Bias::Right),
+        );
+        self.set_selections(Selections::single(SelRange::new(start, end)));
+        self.reveal_offset_center_if_outside(start);
     }
 
     /// Scroll so `offset`'s row sits mid-viewport, unless it is already visible

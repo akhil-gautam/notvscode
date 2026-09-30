@@ -135,6 +135,30 @@ pub const LIST_ROW_INSET: f32 = 5.;
 pub const LIST_ROW_PADDING: f32 = 8.;
 pub const LIST_ROW_RADIUS: f32 = tokens::RADIUS_SMALL;
 
+// Search view (`searchview.css`, `findInput.css`, `countBadge.css`).
+/// `.search-widgets-container`: `margin: 0 12px 0 2px; padding: 6px 0`.
+pub const SEARCH_WIDGETS_MARGIN_LEFT: f32 = 2.;
+pub const SEARCH_WIDGETS_MARGIN_RIGHT: f32 = 12.;
+pub const SEARCH_WIDGETS_PADDING_Y: f32 = 6.;
+/// `.toggle-replace-button` (the inputs start 18px in).
+pub const SEARCH_REPLACE_TOGGLE_WIDTH: f32 = 16.;
+/// `.replace-container { margin-top: 6px }`.
+pub const SEARCH_ROW_GAP: f32 = 6.;
+/// `.query-details .more`: 25 × 16.
+pub const SEARCH_DETAILS_TOGGLE_WIDTH: f32 = 25.;
+/// `.search-view .message { padding: 0 22px }`.
+pub const SEARCH_MESSAGE_PADDING_X: f32 = 22.;
+/// The find input box and its option toggles (`.monaco-custom-toggle`: 20 × 20, 2px apart).
+pub const FIND_INPUT_HEIGHT: f32 = 26.;
+pub const FIND_INPUT_PADDING: f32 = 4.;
+pub const FIND_INPUT_RADIUS: f32 = tokens::RADIUS_SMALL;
+pub const FIND_TOGGLE_SIZE: f32 = 20.;
+pub const FIND_TOGGLE_GAP: f32 = 2.;
+pub const FIND_TOGGLE_RADIUS: f32 = 3.;
+/// `.monaco-count-badge`: 18px high, at least 18px wide, 11px text.
+pub const BADGE_HEIGHT: f32 = 18.;
+pub const BADGE_MIN_WIDTH: f32 = 18.;
+
 /// Secondary side bar (chat) card width (measured x 1144..1436).
 pub const AUX_BAR_WIDTH: f32 = 292.;
 /// Panel card height when shown (VS Code's initial panel size is not in the reference).

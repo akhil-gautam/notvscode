@@ -1,0 +1,320 @@
+//! The Search view: search as you type over the folder and open editors, the option
+//! toggles, result rows that open the match, F4 stepping, and Replace All.
+mod support;
+
+use gpui::TestAppContext;
+use nv_shell::search_view::{SEARCH_ON_TYPE_DELAY, SidebarView};
+use support::{Harness, setup};
+
+fn workspace(h: &Harness, cx: &mut TestAppContext) -> std::path::PathBuf {
+    let ws = h.dir.join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    for (f, text) in [
+        ("src/main.rs", "fn main() {\n    let needle = 1;\n}\n"),
+        ("notes.md", "Needle in a haystack, needle again\n"),
+        ("b.txt", "nothing here\n"),
+    ] {
+        std::fs::write(ws.join(f), text).unwrap();
+    }
+    let dir = ws.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    ws
+}
+
+/// Type `query` into the focused search input and wait out the search-on-type delay.
+fn search_for(h: &Harness, cx: &mut TestAppContext, query: &str) {
+    cx.simulate_input(h.any, query);
+    cx.executor().advance_clock(SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+}
+
+/// Result rows as `"name (count)"` for files and `"  line: text"` for matches.
+fn results(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let Some(s) = &wb.search else {
+                return Vec::new();
+            };
+            let mut rows = Vec::new();
+            for f in &s.results {
+                let n: usize = f.matches.iter().map(|m| m.ranges.len()).sum();
+                let name = f.path.file_name().unwrap().to_string_lossy().to_string();
+                rows.push(format!("{name} ({n})"));
+                for m in &f.matches {
+                    for r in &m.ranges {
+                        rows.push(format!("  {}: {}", m.line + 1, &m.text[r.clone()]));
+                    }
+                }
+            }
+            rows
+        })
+        .unwrap()
+}
+
+fn summary(h: &Harness, cx: &mut TestAppContext) -> Option<(usize, usize)> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let s = wb.search.as_ref()?.summary?;
+            Some((s.matches, s.files))
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn find_in_files_searches_as_you_type(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.sidebar_view).unwrap(),
+        SidebarView::Search
+    );
+    assert!(h.context_true(cx, "searchViewletVisible"));
+    assert!(h.context_true(cx, "searchViewletFocus"));
+    assert!(!h.context_true(cx, "foldersViewVisible"));
+    let input = h.bounds(cx, "search-input").expect("drawn");
+    assert_eq!(input.size.height, gpui::px(26.));
+    let toggle = h.bounds(cx, "search-match-case").expect("drawn");
+    assert_eq!(toggle.size.width, gpui::px(20.));
+    // Nothing is searched until typing pauses.
+    cx.simulate_input(h.any, "needle");
+    cx.run_until_parked();
+    assert_eq!(summary(&h, cx), None);
+    cx.executor().advance_clock(SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    assert_eq!(summary(&h, cx), Some((3, 2)));
+    assert_eq!(
+        results(&h, cx),
+        [
+            "notes.md (2)",
+            "  1: Needle",
+            "  1: needle",
+            "main.rs (1)",
+            "  2: needle"
+        ]
+    );
+    assert!(h.context_true(cx, "hasSearchResult"));
+    assert_eq!(
+        nv_shell::search_view::results_message(3, 2),
+        "3 results in 2 files"
+    );
+    assert_eq!(
+        nv_shell::search_view::results_message(1, 1),
+        "1 result in 1 file"
+    );
+    h.bounds(cx, "search-message").expect("the count is shown");
+    // Match Case narrows the results immediately.
+    h.click(cx, "search-match-case");
+    assert_eq!(summary(&h, cx), Some((2, 2)));
+    cx.simulate_keystrokes(h.any, "alt-cmd-c");
+    cx.run_until_parked();
+    assert_eq!(summary(&h, cx), Some((3, 2)), "alt+cmd+c toggles it back");
+}
+
+#[gpui::test]
+fn open_editors_are_searched_with_their_unsaved_text(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("b.txt"));
+    cx.simulate_input(h.any, "needle ");
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    assert_eq!(summary(&h, cx), Some((4, 3)));
+    assert_eq!(results(&h, cx)[0], "b.txt (1)");
+}
+
+#[gpui::test]
+fn without_a_folder_only_open_files_are_searched(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "one needle\n");
+    h.file("other.txt", "needle not open\n");
+    h.open(cx, &a);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    assert_eq!(results(&h, cx), ["a.txt (1)", "  1: needle"]);
+    search_for(&h, cx, "zzz");
+    assert_eq!(summary(&h, cx), Some((0, 0)));
+    h.bounds(cx, "search-message").expect("no results message");
+    assert!(nv_shell::search_view::NO_FOLDER_MESSAGE.starts_with("You have not opened"));
+}
+
+#[gpui::test]
+fn a_bad_regex_reports_instead_of_searching(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "need(le");
+    assert_eq!(summary(&h, cx), Some((0, 0)), "a plain search for the text");
+    h.click(cx, "search-regex");
+    let error = h
+        .window
+        .update(cx, |wb, _, _| wb.search.as_ref()?.error.clone())
+        .unwrap();
+    assert!(error.is_some());
+    assert!(results(&h, cx).is_empty());
+    h.window
+        .update(cx, |wb, _, cx| {
+            let q = wb.search.as_ref().unwrap().query.clone();
+            q.update(cx, |i, cx| i.set_text("need(le)", cx));
+        })
+        .unwrap();
+    cx.executor().advance_clock(SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    assert_eq!(summary(&h, cx), Some((3, 2)));
+}
+
+#[gpui::test]
+fn a_click_on_a_match_previews_it_selected_and_f4_steps(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    h.click(cx, "search-row-2");
+    cx.run_until_parked();
+    let (name, preview, sel) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let group = wb.groups.active_group();
+            let tab = &group.tabs()[group.active_index().unwrap()];
+            let doc = wb.doc(tab.doc).unwrap();
+            let ed = doc.view.read(cx).editor();
+            let r = ed.selections().primary().range();
+            (doc.file_name(), tab.preview, r)
+        })
+        .unwrap();
+    assert_eq!((name.as_str(), preview), ("notes.md", true));
+    assert_eq!(sel, 22..28, "the second match on the line");
+    assert!(h.context_true(cx, "searchViewletFocus"), "focus stays");
+    cx.simulate_keystrokes(h.any, "f4");
+    cx.run_until_parked();
+    let (name, sel) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let doc = wb.active_document().unwrap();
+            let r = doc.view.read(cx).editor().selections().primary().range();
+            (doc.file_name(), r)
+        })
+        .unwrap();
+    assert_eq!(name, "main.rs");
+    assert_eq!(sel, 20..26);
+    // A file row collapses and expands its matches.
+    h.click(cx, "search-row-0");
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.search.as_ref().unwrap().collapsed.len())
+            .unwrap(),
+        1
+    );
+}
+
+#[gpui::test]
+fn replace_all_asks_then_edits_open_editors_and_files(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("notes.md"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    h.click(cx, "search-toggle-replace");
+    assert!(h.context_true(cx, "replaceActive"));
+    h.window
+        .update(cx, |wb, _, cx| {
+            let r = wb.search.as_ref().unwrap().replace.clone();
+            r.update(cx, |i, cx| i.set_text("pin", cx));
+        })
+        .unwrap();
+    h.click(cx, "search-preserve-case");
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("Replace 3 occurrences across 2 files with 'pin'?".to_string())
+    );
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    // The open editor is edited in its buffer (and left unsaved); others on disk.
+    assert_eq!(h.text(cx), "Pin in a haystack, pin again\n");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("notes.md")).unwrap(),
+        "Needle in a haystack, needle again\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("src/main.rs")).unwrap(),
+        "fn main() {\n    let pin = 1;\n}\n"
+    );
+    let notice = h
+        .window
+        .update(cx, |wb, _, _| wb.search.as_ref()?.notice.clone())
+        .unwrap();
+    assert_eq!(
+        notice.as_deref(),
+        Some("Replaced 3 occurrences across 2 files with 'pin'.")
+    );
+    assert!(results(&h, cx).is_empty());
+    assert_eq!(
+        nv_shell::search_view::replace_messages(1, 1, "").0,
+        "Replace 1 occurrence across 1 file?"
+    );
+}
+
+#[gpui::test]
+fn includes_and_excludes_filter_files(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    h.click(cx, "search-toggle-details");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let i = wb.search.as_ref().unwrap().include.clone();
+            i.update(cx, |i, cx| i.set_text("*.rs", cx));
+        })
+        .unwrap();
+    cx.executor().advance_clock(SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    assert_eq!(results(&h, cx), ["main.rs (1)", "  2: needle"]);
+    h.window
+        .update(cx, |wb, _, cx| {
+            let s = wb.search.as_ref().unwrap();
+            let (i, e) = (s.include.clone(), s.exclude.clone());
+            i.update(cx, |i, cx| i.set_text("", cx));
+            e.update(cx, |i, cx| i.set_text("src", cx));
+        })
+        .unwrap();
+    cx.executor().advance_clock(SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    assert_eq!(summary(&h, cx), Some((2, 1)));
+}
+
+#[gpui::test]
+fn the_activity_bar_switches_views_and_hides_the_active_one(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    let view = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| (wb.sidebar_visible, wb.sidebar_view))
+            .unwrap()
+    };
+    h.click(cx, "activity-search-large");
+    assert_eq!(view(&h, cx), (true, SidebarView::Search));
+    h.bounds(cx, "search-view").expect("drawn");
+    h.click(cx, "activity-search-large");
+    assert_eq!(view(&h, cx), (false, SidebarView::Search));
+    h.click(cx, "activity-files");
+    assert_eq!(view(&h, cx), (true, SidebarView::Explorer));
+    assert!(h.context_true(cx, "foldersViewVisible"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    assert_eq!(view(&h, cx), (true, SidebarView::Explorer));
+}

@@ -3573,6 +3573,7 @@ dependencies = [
  "nv_theme",
  "nv_widgets",
  "nv_workspace",
+ "regex",
  "serde_json",
  "tempfile",
  "tracing",

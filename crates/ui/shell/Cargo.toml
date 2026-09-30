@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+regex.workspace = true
 futures.workspace = true
 gpui.workspace = true
 nv_command.workspace = true

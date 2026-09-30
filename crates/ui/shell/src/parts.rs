@@ -1,6 +1,7 @@
 //! The workbench's parts drawn as VS Code 1.139's floating cards: title bar, activity bar and
 //! side bar card, editor card (tabs, breadcrumbs, editor), panel card, secondary side bar card
 //! and status bar. Geometry and window-activation colours come from [`crate::layout`].
+use crate::search_view::SidebarView;
 use crate::{documents::DocId, file_icons::file_icon};
 use crate::{
     globals::{KeymapGlobal, ThemeExt, dispatch_command},
@@ -359,10 +360,15 @@ impl Workbench {
             )
     }
 
-    fn render_left_card(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_left_card(
+        &self,
+        c: &ShellColors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = cx.theme();
         let radius = px(l::CARD_RADIUS);
-        let explorer_active = self.sidebar_visible;
+        let shown = self.sidebar_visible.then_some(self.sidebar_view);
         let item = move |i: Icon, active: bool| {
             let fg = if active {
                 color(t, "modernActivityBarItem.activeForeground")
@@ -370,6 +376,7 @@ impl Workbench {
                 color(t, "activityBar.inactiveForeground")
             };
             div()
+                .id(i.name())
                 .debug_selector(move || format!("activity-{}", i.name()))
                 .h(px(l::ACTIVITY_ITEM_HEIGHT))
                 .w_full()
@@ -399,36 +406,47 @@ impl Workbench {
                         .child(icon(i, px(l::ACTIVITY_ICON), fg)),
                 )
         };
-        let activity_bar = div()
-            .debug_selector(|| "activity-bar".into())
-            .flex_none()
-            .w(px(l::ACTIVITY_BAR_WIDTH))
-            .h_full()
-            .flex()
-            .flex_col()
-            .justify_between()
-            .bg(hsla_of(c.activity_bar_background))
-            .border_1()
-            .border_color(hsla_of(c.activity_bar_border))
-            .rounded_l(radius)
-            .when(!self.sidebar_visible, |d| d.rounded_r(radius))
-            // The item rows start at the card's top edge and end at its bottom edge, over
-            // the 1pt border (measured: first icon centered at y 57 = 35 + 22).
-            .child(
-                div().flex().flex_col().mt(px(-l::tokens::STROKE)).children(
-                    ACTIVITY_ITEMS
-                        .iter()
-                        .map(|(i, _)| item(*i, *i == Icon::Files && explorer_active)),
-                ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .mb(px(-l::tokens::STROKE))
-                    .children(ACTIVITY_BOTTOM_ITEMS.iter().map(|(i, _)| item(*i, false))),
-            );
-        let explorer = self.render_explorer(c, cx);
+        let activity_bar =
+            div()
+                .debug_selector(|| "activity-bar".into())
+                .flex_none()
+                .w(px(l::ACTIVITY_BAR_WIDTH))
+                .h_full()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .bg(hsla_of(c.activity_bar_background))
+                .border_1()
+                .border_color(hsla_of(c.activity_bar_border))
+                .rounded_l(radius)
+                .when(!self.sidebar_visible, |d| d.rounded_r(radius))
+                // The item rows start at the card's top edge and end at its bottom edge, over
+                // the 1pt border (measured: first icon centered at y 57 = 35 + 22).
+                .child(div().flex().flex_col().mt(px(-l::tokens::STROKE)).children(
+                    ACTIVITY_ITEMS.iter().map(|(i, _)| {
+                        let view = match i {
+                            Icon::Files => Some(SidebarView::Explorer),
+                            Icon::SearchLarge => Some(SidebarView::Search),
+                            _ => None,
+                        };
+                        item(*i, view.is_some() && view == shown).when_some(view, |d, view| {
+                            d.on_click(cx.listener(move |wb, _, window, cx| {
+                                wb.click_activity(view, window, cx)
+                            }))
+                        })
+                    }),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .mb(px(-l::tokens::STROKE))
+                        .children(ACTIVITY_BOTTOM_ITEMS.iter().map(|(i, _)| item(*i, false))),
+                );
+        let (title, body) = match self.sidebar_view {
+            SidebarView::Explorer => ("Explorer", self.render_explorer(c, cx)),
+            SidebarView::Search => ("Search", self.render_search(window, cx)),
+        };
         let sidebar = div()
             .debug_selector(|| "sidebar".into())
             .flex_none()
@@ -459,16 +477,24 @@ impl Workbench {
                     .child(
                         div()
                             .debug_selector(|| "sidebar-title-label".into())
-                            .child("Explorer"),
+                            .child(title),
                     )
-                    .child(toolbar_button(
-                        "explorer-more",
-                        Icon::Ellipsis,
-                        color(t, "icon.foreground"),
-                        color(t, "toolbar.hoverBackground"),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .when(self.sidebar_view == SidebarView::Search, |d| {
+                                d.children(self.render_search_actions(cx))
+                            })
+                            .child(toolbar_button(
+                                "explorer-more",
+                                Icon::Ellipsis,
+                                color(t, "icon.foreground"),
+                                color(t, "toolbar.hoverBackground"),
+                            )),
+                    ),
             )
-            .child(explorer);
+            .child(body);
         div()
             .debug_selector(|| "left-card".into())
             .flex_none()
@@ -1066,7 +1092,7 @@ impl Render for Workbench {
         self.renders += 1;
         let c = self.shell_colors(window, cx);
         let title_bar = self.render_title_bar(&c, window, cx);
-        let left = self.render_left_card(&c, cx);
+        let left = self.render_left_card(&c, window, cx);
         let editor = self.render_editor_card(&c, cx);
         let panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
         let aux = self.aux_visible.then(|| self.render_aux_card(&c, cx));
