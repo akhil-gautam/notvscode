@@ -700,7 +700,9 @@ impl AgentPanel {
     /// follow [`AgentPanel::watch_focus`]. The chat input is a text input, so it also sets
     /// `textInputFocus` (never the editor's `editorTextFocus`).
     pub fn write_context(&self, ctx: &mut ContextKeys, cx: &App) {
-        let (in_chat, in_input) = (self.in_chat, self.in_input);
+        // An open picker menu has the keyboard, as VS Code's picker widget takes focus: enter
+        // and escape go to it, not to the input's commands.
+        let (in_chat, in_input) = (self.in_chat, self.in_input && self.menu.is_none());
         let input = self.input.read(cx);
         let has_text = !input.text().is_empty();
         let session = self.session();

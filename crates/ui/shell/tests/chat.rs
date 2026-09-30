@@ -200,6 +200,48 @@ fn the_chat_works_in_the_open_folder(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn enter_in_a_picker_opened_from_the_keyboard_picks_instead_of_sending(cx: &mut TestAppContext) {
+    let h = support::setup_chat(cx, |_| {
+        let mut script = support::steps(json!([{"do": "text", "text": "Hi there"}]));
+        script.models = vec![
+            ("fast".into(), "Fast".into()),
+            ("smart".into(), "Smart".into()),
+        ];
+        script
+    });
+    let panel = h.panel(cx);
+    send(&h, cx, "hello");
+    h.until(cx, "the agent answers", |p, _| {
+        !p.is_busy() && said(p) == "Hi there"
+    });
+    cx.simulate_input(h.any, "draft");
+    cx.simulate_keystrokes(h.any, "alt-cmd-.");
+    assert!(
+        h.bounds(cx, "chat-picker-menu").is_some(),
+        "the model menu is open"
+    );
+    cx.simulate_keystrokes(h.any, "down enter");
+    let model = |p: &AgentPanel| {
+        p.pickers()
+            .into_iter()
+            .find(|x| x.title == "Open Model Picker")
+            .map(|x| x.current)
+    };
+    h.until(cx, "the model changes", |p, _| {
+        model(p).as_deref() == Some("smart")
+    });
+    panel.read_with(cx, |p, cx| {
+        assert_eq!(
+            p.thread().user_messages().count(),
+            1,
+            "the draft was not sent"
+        );
+        assert_eq!(p.input().read(cx).text(), "draft");
+    });
+    assert!(h.bounds(cx, "chat-picker-menu").is_none());
+}
+
+#[gpui::test]
 fn without_a_folder_agents_work_in_home(cx: &mut TestAppContext) {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let folder = std::path::PathBuf::from("/work/project");
