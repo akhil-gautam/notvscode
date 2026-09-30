@@ -4,6 +4,7 @@ mod support;
 
 use gpui::TestAppContext;
 use nv_shell::load_user_keybindings;
+use std::time::Duration;
 use support::setup;
 
 #[gpui::test]
@@ -147,6 +148,52 @@ fn open_errors_show_in_the_status_bar(cx: &mut TestAppContext) {
     assert_eq!(h.tabs(cx), 0);
     let message = h.window.update(cx, |wb, _, _| wb.status_message()).unwrap();
     assert!(message.unwrap().contains("nope.rs"));
+}
+
+#[gpui::test]
+fn a_load_that_finishes_while_the_app_is_busy_still_opens(cx: &mut TestAppContext) {
+    // AppKit runs the main queue inside nested run loops (an app activation, a window
+    // animation) while gpui is updating the app: a load's completion that runs then finds
+    // the app busy. It must arrive later, not leave the tab on its placeholder for good.
+    let h = setup(cx);
+    let a = h.file("a.rs", "fn a() {}\n");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_paths(vec![a.clone()], true, window, cx);
+            cx.background_executor().run_until_parked();
+        })
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "fn a() {}\n");
+    assert_eq!(h.status(cx).last().map(String::as_str), Some("Rust"));
+    let loading = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().map(|d| d.loading))
+        .unwrap();
+    assert_eq!(loading, Some(false));
+}
+
+#[gpui::test]
+fn a_command_line_path_that_cannot_be_read_shows_why(cx: &mut TestAppContext) {
+    // Only a missing file opens as a new one; any other load error closes the tab and says
+    // so in the status bar.
+    let h = setup(cx);
+    let folder = h.dir.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_paths(vec![folder.clone()], true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(h.tabs(cx), 0);
+    let message = h.window.update(cx, |wb, _, _| wb.status_message()).unwrap();
+    let message = message.expect("an error in the status bar");
+    assert!(
+        message.contains("folder") && message.contains("directory"),
+        "{message}"
+    );
 }
 
 #[gpui::test]

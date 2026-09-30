@@ -8,14 +8,17 @@ use crate::{
     workbench::{MessageSource, StatusMessage, Workbench},
 };
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, PathPromptOptions, PromptLevel, Subscription,
-    Task, Window, WindowHandle,
+    App, AppContext, AsyncWindowContext, Context, Entity, Focusable, PathPromptOptions,
+    PromptLevel, Subscription, Task, WeakEntity, Window, WindowHandle,
 };
 use nv_editor::{Editor, EditorOptions};
 use nv_editor_view::{EditorEvent, EditorStyle, EditorView};
 use nv_fs::{FileMeta, FsError, Loaded};
 use nv_text::{Buffer, LineEnding};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// A document's identity for work that finishes later (a load, a save, a prompt): tabs move
 /// and close meanwhile.
@@ -207,8 +210,10 @@ impl Workbench {
             let Ok(Ok(Some(paths))) = rx.await else {
                 return;
             };
-            this.update_in(cx, |wb, window, cx| wb.open_paths(paths, false, window, cx))
-                .ok();
+            update_workbench(&this, cx, |wb, window, cx| {
+                wb.open_paths(paths, false, window, cx)
+            })
+            .await;
         })
         .detach();
     }
@@ -265,10 +270,10 @@ impl Workbench {
             });
             cx.spawn_in(window, async move |this, cx| {
                 let (key, result) = task.await;
-                this.update_in(cx, |wb, window, cx| {
+                update_workbench(&this, cx, |wb, window, cx| {
                     wb.finish_open(id, key, result, create_missing, window, cx)
                 })
-                .ok();
+                .await;
             })
             .detach();
         }
@@ -518,8 +523,10 @@ impl Workbench {
                 },
                 (None, None) => return false,
             };
-            let Ok(done) = this.update_in(cx, |wb, window, cx| wb.write(id, path, window, cx))
-            else {
+            let write = |wb: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
+                wb.write(id, path, window, cx)
+            };
+            let Some(done) = update_workbench(&this, cx, write).await else {
                 return false;
             };
             done.await.unwrap_or(false)
@@ -589,10 +596,10 @@ impl Workbench {
                     })
                 })
                 .await;
-            this.update_in(cx, |wb, window, cx| {
+            update_workbench(&this, cx, |wb, window, cx| {
                 wb.finish_write(id, version, result, window, cx)
             })
-            .ok();
+            .await;
         })
         .detach();
     }
@@ -673,7 +680,7 @@ impl Workbench {
         );
         cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else { return };
-            let saved = this.update_in(cx, |wb, window, cx| match choice {
+            let saved = update_workbench(&this, cx, |wb, window, cx| match choice {
                 0 => Some(wb.save_document(id, false, window, cx)),
                 1 => {
                     if let Some(ix) = wb.index_of(id) {
@@ -682,17 +689,18 @@ impl Workbench {
                     None
                 }
                 _ => None,
-            });
-            let Ok(Some(saved)) = saved else { return };
+            })
+            .await;
+            let Some(Some(saved)) = saved else { return };
             if saved.await {
-                this.update_in(cx, |wb, window, cx| {
+                update_workbench(&this, cx, |wb, window, cx| {
                     if let Some(ix) = wb.index_of(id)
                         && !wb.documents[ix].is_dirty(cx)
                     {
                         wb.remove_document(ix, window, cx);
                     }
                 })
-                .ok();
+                .await;
             }
         })
         .detach();
@@ -755,25 +763,28 @@ impl Workbench {
             match choice {
                 0 => {
                     for (id, _) in &dirty {
-                        let Ok(task) = this.update_in(cx, |wb, window, cx| {
-                            wb.save_document(*id, false, window, cx)
-                        }) else {
+                        let save =
+                            |wb: &mut Workbench,
+                             window: &mut Window,
+                             cx: &mut Context<Workbench>| {
+                                wb.save_document(*id, false, window, cx)
+                            };
+                        let Some(task) = update_workbench(&this, cx, save).await else {
                             return;
                         };
                         if !task.await {
                             return;
                         }
                     }
-                    this.update_in(cx, |wb, window, cx| {
+                    update_workbench(&this, cx, |wb, window, cx| {
                         if !wb.has_dirty(cx) {
                             proceed(wb, window, cx);
                         }
                     })
-                    .ok();
+                    .await;
                 }
                 1 => {
-                    this.update_in(cx, |wb, window, cx| proceed(wb, window, cx))
-                        .ok();
+                    update_workbench(&this, cx, |wb, window, cx| proceed(wb, window, cx)).await;
                 }
                 _ => {}
             }
@@ -920,4 +931,35 @@ fn save_confirm_text(dirty: &[(DocId, String)]) -> (String, String, &'static str
 /// itself while the file does not exist).
 fn dedupe_key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// How long work that finished waits before trying a busy app again: about a frame.
+const BUSY_RETRY: Duration = Duration::from_millis(16);
+
+/// `this.update_in` for work that finishes later (a load, a write, a prompt's answer) and
+/// must not be lost. AppKit runs the main queue inside nested run loops (an activation, a
+/// window animation) while gpui is updating the app, and an update from a task fails then
+/// although the workbench is fine: a dropped load would leave its tab on the placeholder
+/// and a dropped write its save in flight, for good. Tries again each frame until the
+/// update runs, or until the workbench is gone (`None`).
+async fn update_workbench<R>(
+    this: &WeakEntity<Workbench>,
+    cx: &mut AsyncWindowContext,
+    update: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) -> R,
+) -> Option<R> {
+    let mut update = Some(update);
+    loop {
+        let result = this.update_in(cx, |wb, window, cx| {
+            let update = update.take().expect("an update runs once");
+            update(wb, window, cx)
+        });
+        match result {
+            Ok(result) => return Some(result),
+            Err(_) if this.upgrade().is_none() => return None,
+            Err(err) => {
+                tracing::debug!(%err, "the app is busy; updating the workbench next frame");
+                cx.background_executor().timer(BUSY_RETRY).await;
+            }
+        }
+    }
 }
