@@ -18,7 +18,6 @@ pub struct GitIgnore {
     /// Directory → its `.gitignore` (None: the directory has none).
     per_dir: HashMap<PathBuf, Option<Gitignore>>,
     info_exclude: Option<Gitignore>,
-    use_global: bool,
     global: Option<Gitignore>,
 }
 
@@ -40,7 +39,6 @@ impl GitIgnore {
             root: root.to_path_buf(),
             per_dir: HashMap::new(),
             info_exclude: load(root, &root.join(".git/info/exclude")),
-            use_global: global,
             global: global
                 .then(Gitignore::global)
                 .and_then(|(g, _)| (!g.is_empty()).then_some(g)),
@@ -52,10 +50,12 @@ impl GitIgnore {
         self.root.join(".git/info/exclude")
     }
 
-    /// Forget every cached rule and re-read `.git/info/exclude` and the global file (a
-    /// rescan: changes may have been missed).
+    /// Forget every cached `.gitignore` and re-read `.git/info/exclude` (a rescan: changes
+    /// may have been missed). The global excludes file, outside the folder and read once,
+    /// is kept: rescans come in batches, and each would otherwise read git's config again.
     pub fn invalidate_all(&mut self) {
-        *self = Self::new(&self.root, self.use_global);
+        self.per_dir.clear();
+        self.reload_info_exclude();
     }
 
     /// Forget the cached rules of `dir` (its `.gitignore` changed); `dir == root` also
