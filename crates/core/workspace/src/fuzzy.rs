@@ -332,7 +332,6 @@ pub struct ItemScore {
 #[derive(Default)]
 pub struct Scorer {
     label: Vec<char>,
-    description: Vec<char>,
     joined: Vec<char>,
     dp: Dp,
 }
@@ -340,6 +339,7 @@ pub struct Scorer {
 impl Scorer {
     fn score_single(
         &mut self,
+        description: &str,
         has_path: bool,
         piece: &QueryPiece,
         prefer_label: bool,
@@ -347,7 +347,7 @@ impl Scorer {
     ) -> ItemScore {
         let fuzzy = allow_non_contiguous && !piece.expect_contiguous_match;
         let label = &self.label;
-        if prefer_label || self.description.is_empty() {
+        if prefer_label || description.is_empty() {
             let label_score = self.dp.run(label, piece, fuzzy);
             if label_score > 0 {
                 let q = &piece.normalized_lowercase;
@@ -373,9 +373,9 @@ impl Scorer {
                 };
             }
         }
-        if !self.description.is_empty() {
+        if !description.is_empty() {
             self.joined.clear();
-            self.joined.extend_from_slice(&self.description);
+            self.joined.extend(description.chars());
             if has_path {
                 self.joined.push('/');
             }
@@ -416,17 +416,15 @@ impl Scorer {
         }
         self.label.clear();
         self.label.extend(item.label.chars());
-        self.description.clear();
-        self.description.extend(item.description.chars());
         let has_path = !item.path.is_empty();
         if has_path && is_path_identity(&query.path_normalized_lowercase, item.path) {
             return ItemScore {
                 score: PATH_IDENTITY_SCORE,
                 label_match: std::iter::once(0..self.label.len()).collect(),
-                description_match: if self.description.is_empty() {
+                description_match: if item.description.is_empty() {
                     Vec::new()
                 } else {
-                    std::iter::once(0..self.description.len()).collect()
+                    std::iter::once(0..item.description.chars().count()).collect()
                 },
             };
         }
@@ -434,7 +432,13 @@ impl Scorer {
         if query.values.len() > 1 {
             let mut total = ItemScore::default();
             for piece in &query.values {
-                let s = self.score_single(has_path, piece, prefer_label, allow_non_contiguous);
+                let s = self.score_single(
+                    item.description,
+                    has_path,
+                    piece,
+                    prefer_label,
+                    allow_non_contiguous,
+                );
                 if s.score == 0 {
                     return ItemScore::default();
                 }
@@ -446,7 +450,13 @@ impl Scorer {
             total.description_match = normalize_matches(total.description_match);
             return total;
         }
-        self.score_single(has_path, &query.piece, prefer_label, allow_non_contiguous)
+        self.score_single(
+            item.description,
+            has_path,
+            &query.piece,
+            prefer_label,
+            allow_non_contiguous,
+        )
     }
 }
 
