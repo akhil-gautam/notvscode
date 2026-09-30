@@ -8,6 +8,7 @@ use crate::{
     ExcludeSet, GitIgnore,
     fuzzy::{self, ItemScore, PreparedQuery, ScoredItem},
 };
+use regex::Regex;
 use std::{
     collections::BTreeSet,
     ops::Range,
@@ -47,8 +48,9 @@ pub struct QuickOpenResults {
     pub files: Vec<FileMatch>,
 }
 
-/// A Quick Open query split from a trailing `:line[:column]` (or `#line`), like VS Code's
-/// "Go to file and line".
+/// A Quick Open query split from a trailing line (and column) suffix, like VS Code's "Go to
+/// file and line": `:12`, `:12:5`, `#12`, `(12,5)`, `:12:5-13:2` (the range end is not
+/// kept; the editor goes to its start), and a bare `:` or `#` (the file's start).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickOpenQuery {
     pub filter: String,
@@ -56,35 +58,47 @@ pub struct QuickOpenQuery {
     pub column: Option<u32>,
 }
 
+/// VS Code `quickAccess.ts` `LINE_COLON_PATTERN` (`\d` is ASCII in JS).
+static LINE_COLON_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(
+        r"\s?[#:\(](?:line )?([0-9]*)(?:[#:,]([0-9]*))?(?:-([0-9]*)(?:[#:,]([0-9]*))?)?\)?:?\s*$",
+    )
+    .expect("valid pattern")
+});
+
+/// VS Code `extractRangeFromFilter(filter, ['@'])`.
 pub fn parse_quick_open_query(query: &str) -> QuickOpenQuery {
     let q = query.trim();
-    let split_num = |s: &str, sep: char| -> Option<(String, u32)> {
-        let (head, tail) = s.rsplit_once(sep)?;
-        let n = tail.parse::<u32>().ok()?;
-        Some((head.to_string(), n))
-    };
-    if let Some((head, col)) = split_num(q, ':')
-        && let Some((file, line)) = split_num(&head, ':')
-    {
-        return QuickOpenQuery {
-            filter: file,
-            line: Some(line),
-            column: Some(col),
-        };
-    }
-    for sep in [':', '#'] {
-        if let Some((file, line)) = split_num(q, sep) {
-            return QuickOpenQuery {
-                filter: file,
-                line: Some(line),
-                column: None,
-            };
-        }
-    }
-    QuickOpenQuery {
+    let plain = || QuickOpenQuery {
         filter: q.to_string(),
         line: None,
         column: None,
+    };
+    // Go to Symbol's `@` wins unless a line suffix follows it.
+    if let Some(at) = q.find('@')
+        && (at == 0 || !LINE_COLON_PATTERN.is_match(&q[at + 1..]))
+    {
+        return plain();
+    }
+    let Some(caps) = LINE_COLON_PATTERN.captures(q) else {
+        return plain();
+    };
+    // JS `parseInt`: digits or nothing; an overlong number saturates.
+    let number = |i: usize| {
+        caps.get(i)
+            .map(|m| m.as_str())
+            .filter(|d| !d.is_empty())
+            .map(|d| d.parse::<u32>().unwrap_or(u32::MAX))
+    };
+    let (line, column) = match number(1) {
+        Some(line) => (line, number(2)),
+        // "something:" or "something#": the start of the file.
+        None => (1, None),
+    };
+    QuickOpenQuery {
+        filter: q[..caps.get(0).map_or(q.len(), |m| m.start())].to_string(),
+        line: Some(line),
+        column,
     }
 }
 

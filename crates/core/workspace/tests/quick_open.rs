@@ -299,3 +299,31 @@ fn history_matches_the_file_name_unless_the_query_has_a_slash() {
     assert_eq!(labels(&r.recent), ["src/a.rs"]);
     assert_eq!(r.recent[0].description_highlights, [0..3]);
 }
+
+/// VS Code's `extractRangeFromFilter` pattern:
+/// `/\s?[#:\(](?:line )?(\d*)(?:[#:,](\d*))?(?:-(\d*)(?:[#:,](\d*))?)?\)?:?\s*$/`.
+#[test]
+fn quick_open_line_suffixes_follow_vs_code() {
+    let q = |s: &str| {
+        let q = parse_quick_open_query(s);
+        (q.filter, q.line, q.column)
+    };
+    let f = |s: &str| s.to_string();
+    assert_eq!(q("main.rs(12,5)"), (f("main.rs"), Some(12), Some(5)));
+    assert_eq!(q("main.rs(12)"), (f("main.rs"), Some(12), None));
+    assert_eq!(q("main.rs:12:"), (f("main.rs"), Some(12), None));
+    assert_eq!(q("main.rs:12,5"), (f("main.rs"), Some(12), Some(5)));
+    assert_eq!(q("main.rs#12:5"), (f("main.rs"), Some(12), Some(5)));
+    assert_eq!(q("main.rs :12"), (f("main.rs"), Some(12), None));
+    assert_eq!(q("main.rs:12:5-13:2"), (f("main.rs"), Some(12), Some(5)));
+    assert_eq!(q("main.rs:12-14"), (f("main.rs"), Some(12), None));
+    // Typing the colon before the number already lists the file (at its start).
+    assert_eq!(q("main.rs:"), (f("main.rs"), Some(1), None));
+    assert_eq!(q("main.rs#"), (f("main.rs"), Some(1), None));
+    assert_eq!(q("a:b:12"), (f("a:b"), Some(12), None));
+    assert_eq!(q("main.rs line 12"), (f("main.rs line 12"), None, None));
+    assert_eq!(q("x.rs:99999999999"), (f("x.rs"), Some(u32::MAX), None));
+    // `@` (Go to Symbol) is left alone unless a line suffix follows it.
+    assert_eq!(q("@foo:1"), (f("@foo:1"), None, None));
+    assert_eq!(q("a@b"), (f("a@b"), None, None));
+}
