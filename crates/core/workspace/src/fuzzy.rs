@@ -7,7 +7,8 @@
 use crate::compare_file_names;
 use std::{cmp::Ordering, ops::Range};
 
-const PATH_IDENTITY_SCORE: u32 = 1 << 18;
+/// The score of an item whose path is the query (VS Code `PATH_IDENTITY_SCORE`).
+pub const PATH_IDENTITY_SCORE: u32 = 1 << 18;
 const LABEL_PREFIX_SCORE_THRESHOLD: u32 = 1 << 17;
 const LABEL_SCORE_THRESHOLD: u32 = 1 << 16;
 
@@ -24,6 +25,8 @@ pub struct PreparedQuery {
     pub piece: QueryPiece,
     /// The query with `\` turned into `/` (compared against full paths).
     pub path_normalized: String,
+    /// `path_normalized` lowercased (the path identity check).
+    pub path_normalized_lowercase: String,
     /// The space-separated pieces when there is more than one.
     pub values: Vec<QueryPiece>,
     pub contains_path_separator: bool,
@@ -75,6 +78,7 @@ pub fn prepare_query(original: &str) -> PreparedQuery {
     };
     PreparedQuery {
         contains_path_separator: path_normalized.contains('/'),
+        path_normalized_lowercase: path_normalized.to_lowercase(),
         piece,
         path_normalized,
         values,
@@ -135,64 +139,136 @@ pub fn score_fuzzy(
     piece: &QueryPiece,
     allow_non_contiguous: bool,
 ) -> (u32, Vec<usize>) {
-    let query = &piece.normalized;
-    let query_lower = &piece.normalized_lowercase;
-    let (n, m) = (target.len(), query.len());
-    if n == 0 || m == 0 || n < m {
-        return (0, Vec::new());
+    let mut dp = Dp::default();
+    let score = dp.run(target, piece, allow_non_contiguous);
+    (score, std::mem::take(&mut dp.positions))
+}
+
+/// Whether `query_lower` is a subsequence of `target` lowercased (`/` and `\` alike): the
+/// necessary condition for [`score_fuzzy`] to score above 0, checked without allocating.
+pub fn could_match(query_lower: &[char], target: &str) -> bool {
+    if target.is_ascii() && query_lower.iter().all(char::is_ascii) {
+        let mut q = query_lower.iter().map(|&c| c as u8);
+        let Some(mut want) = q.next() else {
+            return true;
+        };
+        for b in target.bytes() {
+            let b = if b == b'\\' {
+                b'/'
+            } else {
+                b.to_ascii_lowercase()
+            };
+            if b == want {
+                match q.next() {
+                    Some(next) => want = next,
+                    None => return true,
+                }
+            }
+        }
+        return false;
     }
-    let target_lower: Vec<char> = target.iter().copied().map(lower).collect();
-    let mut scores = vec![0u32; n * m];
-    let mut matches = vec![0u32; n * m];
-    for qi in 0..m {
-        let offset = qi * n;
-        for ti in 0..n {
-            let current = offset + ti;
-            let left = if ti > 0 { scores[current - 1] } else { 0 };
-            let (diag, sequence) = if qi > 0 && ti > 0 {
-                let d = offset - n + ti - 1;
-                (scores[d], matches[d])
-            } else {
-                (0, 0)
-            };
-            let score = if diag == 0 && qi > 0 {
-                0
-            } else {
-                char_score(
-                    query[qi],
-                    query_lower[qi],
-                    target,
-                    &target_lower,
-                    ti,
-                    sequence,
-                )
-            };
-            let valid = score > 0 && diag + score >= left;
-            if valid
-                && (allow_non_contiguous
-                    || qi > 0
-                    || starts_with_at(&target_lower, query_lower, ti))
-            {
-                matches[current] = sequence + 1;
-                scores[current] = diag + score;
-            } else {
-                matches[current] = 0;
-                scores[current] = left;
+    let mut q = query_lower.iter();
+    let Some(mut want) = q.next() else {
+        return true;
+    };
+    for c in target.chars() {
+        let c = if c == '\\' { '/' } else { lower(c) };
+        if c == *want {
+            match q.next() {
+                Some(next) => want = next,
+                None => return true,
             }
         }
     }
-    let mut positions = Vec::new();
-    let (mut qi, mut ti) = (m as isize - 1, n as isize - 1);
-    while qi >= 0 && ti >= 0 {
-        let current = qi as usize * n + ti as usize;
-        if matches[current] != 0 {
-            positions.push(ti as usize);
-            qi -= 1;
+    false
+}
+
+/// The buffers of one `scoreFuzzy` run, kept across runs.
+#[derive(Default)]
+struct Dp {
+    target_lower: Vec<char>,
+    scores: Vec<u32>,
+    matches: Vec<u32>,
+    /// The matched positions of the last run.
+    positions: Vec<usize>,
+}
+
+impl Dp {
+    fn run(&mut self, target: &[char], piece: &QueryPiece, allow_non_contiguous: bool) -> u32 {
+        let query = &piece.normalized;
+        let query_lower = &piece.normalized_lowercase;
+        let (n, m) = (target.len(), query.len());
+        self.positions.clear();
+        if n == 0 || m == 0 || n < m {
+            return 0;
         }
-        ti -= 1;
+        self.target_lower.clear();
+        self.target_lower.extend(target.iter().copied().map(lower));
+        let target_lower = &self.target_lower;
+        // Every query char must appear in order for any score (the table would end at 0).
+        let mut qi = 0;
+        for &c in target_lower {
+            if qi < m && consider_as_equal(query_lower[qi], c) {
+                qi += 1;
+            }
+        }
+        if qi < m {
+            return 0;
+        }
+        self.scores.clear();
+        self.scores.resize(n * m, 0);
+        self.matches.clear();
+        self.matches.resize(n * m, 0);
+        let (scores, matches) = (&mut self.scores, &mut self.matches);
+        for qi in 0..m {
+            let offset = qi * n;
+            for ti in 0..n {
+                let current = offset + ti;
+                let left = if ti > 0 { scores[current - 1] } else { 0 };
+                let (diag, sequence) = if qi > 0 && ti > 0 {
+                    let d = offset - n + ti - 1;
+                    (scores[d], matches[d])
+                } else {
+                    (0, 0)
+                };
+                let score = if diag == 0 && qi > 0 {
+                    0
+                } else {
+                    char_score(
+                        query[qi],
+                        query_lower[qi],
+                        target,
+                        target_lower,
+                        ti,
+                        sequence,
+                    )
+                };
+                let valid = score > 0 && diag + score >= left;
+                if valid
+                    && (allow_non_contiguous
+                        || qi > 0
+                        || starts_with_at(target_lower, query_lower, ti))
+                {
+                    matches[current] = sequence + 1;
+                    scores[current] = diag + score;
+                } else {
+                    matches[current] = 0;
+                    scores[current] = left;
+                }
+            }
+        }
+        let (mut qi, mut ti) = (m as isize - 1, n as isize - 1);
+        while qi >= 0 && ti >= 0 {
+            let current = qi as usize * n + ti as usize;
+            if matches[current] != 0 {
+                self.positions.push(ti as usize);
+                qi -= 1;
+            }
+            ti -= 1;
+        }
+        self.positions.reverse();
+        scores[m * n - 1]
     }
-    positions.reverse();
-    (scores[m * n - 1], positions)
 }
 
 /// Score one query piece against a plain label (Go to Symbol's names and containers): the
@@ -251,69 +327,139 @@ pub struct ItemScore {
     pub description_match: Vec<Range<usize>>,
 }
 
-fn score_single(
-    label: &[char],
-    description: &[char],
-    has_path: bool,
-    piece: &QueryPiece,
-    prefer_label: bool,
-    allow_non_contiguous: bool,
-) -> ItemScore {
-    let fuzzy = allow_non_contiguous && !piece.expect_contiguous_match;
-    if prefer_label || description.is_empty() {
-        let (label_score, positions) = score_fuzzy(label, piece, fuzzy);
-        if label_score > 0 {
-            let q = &piece.normalized_lowercase;
-            let prefix = label.len() >= q.len()
-                && label[..q.len()]
-                    .iter()
-                    .copied()
-                    .map(lower)
-                    .eq(q.iter().copied());
-            let (base, label_match) = if prefix {
-                let boost = ((q.len() as f64 / label.len() as f64) * 100.0).round() as u32;
-                (
-                    LABEL_PREFIX_SCORE_THRESHOLD + boost,
-                    std::iter::once(0..q.len()).collect(),
-                )
-            } else {
-                (LABEL_SCORE_THRESHOLD, create_matches(&positions))
-            };
-            return ItemScore {
-                score: base + label_score,
-                label_match,
-                description_match: Vec::new(),
-            };
-        }
-    }
-    if !description.is_empty() {
-        let mut prefix: Vec<char> = description.to_vec();
-        if has_path {
-            prefix.push('/');
-        }
-        let split = prefix.len();
-        let joined: Vec<char> = prefix.iter().chain(label).copied().collect();
-        let (score, positions) = score_fuzzy(&joined, piece, fuzzy);
-        if score > 0 {
-            let (mut label_match, mut description_match) = (Vec::new(), Vec::new());
-            for h in create_matches(&positions) {
-                if h.start < split && h.end > split {
-                    label_match.push(0..h.end - split);
-                    description_match.push(h.start..split);
-                } else if h.start >= split {
-                    label_match.push(h.start - split..h.end - split);
+/// Scores many items with the same buffers (Quick Open scores every indexed file on each
+/// keystroke). [`score_item`] is one use of a fresh scorer.
+#[derive(Default)]
+pub struct Scorer {
+    label: Vec<char>,
+    description: Vec<char>,
+    joined: Vec<char>,
+    dp: Dp,
+}
+
+impl Scorer {
+    fn score_single(
+        &mut self,
+        has_path: bool,
+        piece: &QueryPiece,
+        prefer_label: bool,
+        allow_non_contiguous: bool,
+    ) -> ItemScore {
+        let fuzzy = allow_non_contiguous && !piece.expect_contiguous_match;
+        let label = &self.label;
+        if prefer_label || self.description.is_empty() {
+            let label_score = self.dp.run(label, piece, fuzzy);
+            if label_score > 0 {
+                let q = &piece.normalized_lowercase;
+                let prefix = label.len() >= q.len()
+                    && label[..q.len()]
+                        .iter()
+                        .copied()
+                        .map(lower)
+                        .eq(q.iter().copied());
+                let (base, label_match) = if prefix {
+                    let boost = ((q.len() as f64 / label.len() as f64) * 100.0).round() as u32;
+                    (
+                        LABEL_PREFIX_SCORE_THRESHOLD + boost,
+                        std::iter::once(0..q.len()).collect(),
+                    )
                 } else {
-                    description_match.push(h);
-                }
+                    (LABEL_SCORE_THRESHOLD, create_matches(&self.dp.positions))
+                };
+                return ItemScore {
+                    score: base + label_score,
+                    label_match,
+                    description_match: Vec::new(),
+                };
             }
+        }
+        if !self.description.is_empty() {
+            self.joined.clear();
+            self.joined.extend_from_slice(&self.description);
+            if has_path {
+                self.joined.push('/');
+            }
+            let split = self.joined.len();
+            self.joined.extend_from_slice(label);
+            let score = self.dp.run(&self.joined, piece, fuzzy);
+            if score > 0 {
+                let (mut label_match, mut description_match) = (Vec::new(), Vec::new());
+                for h in create_matches(&self.dp.positions) {
+                    if h.start < split && h.end > split {
+                        label_match.push(0..h.end - split);
+                        description_match.push(h.start..split);
+                    } else if h.start >= split {
+                        label_match.push(h.start - split..h.end - split);
+                    } else {
+                        description_match.push(h);
+                    }
+                }
+                return ItemScore {
+                    score,
+                    label_match,
+                    description_match,
+                };
+            }
+        }
+        ItemScore::default()
+    }
+
+    /// VS Code `scoreItemFuzzy`.
+    pub fn score_item(
+        &mut self,
+        item: ScoredItem,
+        query: &PreparedQuery,
+        allow_non_contiguous: bool,
+    ) -> ItemScore {
+        if query.is_empty() {
+            return ItemScore::default();
+        }
+        self.label.clear();
+        self.label.extend(item.label.chars());
+        self.description.clear();
+        self.description.extend(item.description.chars());
+        let has_path = !item.path.is_empty();
+        if has_path && is_path_identity(&query.path_normalized_lowercase, item.path) {
             return ItemScore {
-                score,
-                label_match,
-                description_match,
+                score: PATH_IDENTITY_SCORE,
+                label_match: std::iter::once(0..self.label.len()).collect(),
+                description_match: if self.description.is_empty() {
+                    Vec::new()
+                } else {
+                    std::iter::once(0..self.description.len()).collect()
+                },
             };
         }
+        let prefer_label = !has_path || !query.contains_path_separator;
+        if query.values.len() > 1 {
+            let mut total = ItemScore::default();
+            for piece in &query.values {
+                let s = self.score_single(has_path, piece, prefer_label, allow_non_contiguous);
+                if s.score == 0 {
+                    return ItemScore::default();
+                }
+                total.score += s.score;
+                total.label_match.extend(s.label_match);
+                total.description_match.extend(s.description_match);
+            }
+            total.label_match = normalize_matches(total.label_match);
+            total.description_match = normalize_matches(total.description_match);
+            return total;
+        }
+        self.score_single(has_path, &query.piece, prefer_label, allow_non_contiguous)
     }
-    ItemScore::default()
+}
+
+/// `query.toLowerCase() === path.toLowerCase()`, without allocating for ASCII paths.
+fn is_path_identity(query_lowercase: &str, path: &str) -> bool {
+    if path.is_ascii() {
+        return path.len() == query_lowercase.len()
+            && path
+                .bytes()
+                .map(|b| b.to_ascii_lowercase())
+                .eq(query_lowercase.bytes());
+    }
+    path.to_lowercase() == query_lowercase
 }
 
 /// VS Code `scoreItemFuzzy`.
@@ -322,54 +468,7 @@ pub fn score_item(
     query: &PreparedQuery,
     allow_non_contiguous: bool,
 ) -> ItemScore {
-    if query.is_empty() {
-        return ItemScore::default();
-    }
-    let label: Vec<char> = item.label.chars().collect();
-    let description: Vec<char> = item.description.chars().collect();
-    let has_path = !item.path.is_empty();
-    if has_path && query.path_normalized.to_lowercase() == item.path.to_lowercase() {
-        return ItemScore {
-            score: PATH_IDENTITY_SCORE,
-            label_match: std::iter::once(0..label.len()).collect(),
-            description_match: if description.is_empty() {
-                Vec::new()
-            } else {
-                std::iter::once(0..description.len()).collect()
-            },
-        };
-    }
-    let prefer_label = !has_path || !query.contains_path_separator;
-    if query.values.len() > 1 {
-        let mut total = ItemScore::default();
-        for piece in &query.values {
-            let s = score_single(
-                &label,
-                &description,
-                has_path,
-                piece,
-                prefer_label,
-                allow_non_contiguous,
-            );
-            if s.score == 0 {
-                return ItemScore::default();
-            }
-            total.score += s.score;
-            total.label_match.extend(s.label_match);
-            total.description_match.extend(s.description_match);
-        }
-        total.label_match = normalize_matches(total.label_match);
-        total.description_match = normalize_matches(total.description_match);
-        return total;
-    }
-    score_single(
-        &label,
-        &description,
-        has_path,
-        &query.piece,
-        prefer_label,
-        allow_non_contiguous,
-    )
+    Scorer::default().score_item(item, query, allow_non_contiguous)
 }
 
 fn match_length(m: &[Range<usize>]) -> Option<usize> {

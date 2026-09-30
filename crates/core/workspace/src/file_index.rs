@@ -10,7 +10,7 @@ use crate::{
 };
 use regex::Regex;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     ops::{Bound, Range},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -376,17 +376,122 @@ impl FileIndex {
                 files: Vec::new(),
             };
         }
-        let files = self
-            .files
-            .iter()
-            .map(|rel| self.root.join(rel))
-            .filter(|p| !recent.iter().any(|r| r.path == *p))
-            .map(|p| self.candidate(&p))
-            .collect();
+        let skip: HashSet<&Path> = recent.iter().map(|r| r.path.as_path()).collect();
         QuickOpenResults {
-            files: rank(files, &prepared, true, false, limit.min(MAX_FILE_RESULTS)),
+            files: self.rank_files(&prepared, &skip, limit.min(MAX_FILE_RESULTS)),
             recent,
         }
+    }
+
+    /// [`rank`] over the whole index, fast enough for every keystroke: files that cannot
+    /// match are dropped by a subsequence check before anything is allocated, survivors
+    /// are scored with reused buffers into one string arena per thread, spread over the
+    /// cores, and only the top `limit` are fully sorted.
+    fn rank_files(
+        &self,
+        query: &PreparedQuery,
+        skip: &HashSet<&Path>,
+        limit: usize,
+    ) -> Vec<FileMatch> {
+        let prefix = self.root.join("").to_string_lossy().into_owned();
+        let pieces: Vec<&[char]> = if query.values.len() > 1 {
+            query
+                .values
+                .iter()
+                .map(|p| p.normalized_lowercase.as_slice())
+                .collect()
+        } else {
+            vec![query.piece.normalized_lowercase.as_slice()]
+        };
+        // A query naming a file by its full path (the identity match) need not be a
+        // subsequence of the root-relative path.
+        let identity = query
+            .path_normalized_lowercase
+            .strip_prefix(&prefix.to_lowercase())
+            .map(str::to_string);
+        let files: Vec<&str> = self.files.iter().map(String::as_str).collect();
+        let threads = if files.len() < PARALLEL_MIN_FILES {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+        };
+        let chunk = files.len().div_ceil(threads).max(1);
+        let score_chunk = |rels: &[&str]| -> ScoredChunk {
+            let mut scorer = fuzzy::Scorer::default();
+            let mut arena = String::new();
+            let mut scored = Vec::new();
+            for rel in rels {
+                let possible = pieces.iter().all(|p| fuzzy::could_match(p, rel))
+                    || identity
+                        .as_deref()
+                        .is_some_and(|id| rel.to_lowercase() == id);
+                if !possible {
+                    continue;
+                }
+                let start = arena.len();
+                arena.push_str(&prefix);
+                arena.push_str(rel);
+                let full = &arena[start..];
+                if !skip.is_empty() && skip.contains(Path::new(full)) {
+                    arena.truncate(start);
+                    continue;
+                }
+                let s = scorer.score_item(file_item(full, prefix.len()), query, true);
+                if s.score == 0 {
+                    arena.truncate(start);
+                    continue;
+                }
+                scored.push((start..arena.len(), s));
+            }
+            (arena, scored)
+        };
+        let chunks: Vec<ScoredChunk> = if threads == 1 {
+            vec![score_chunk(&files)]
+        } else {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = files
+                    .chunks(chunk)
+                    .map(|rels| scope.spawn(|| score_chunk(rels)))
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            })
+        };
+        let mut all: Vec<(ScoredItem, &ItemScore)> = chunks
+            .iter()
+            .flat_map(|(arena, scored)| {
+                scored
+                    .iter()
+                    .map(|(r, s)| (file_item(&arena[r.clone()], prefix.len()), s))
+            })
+            .collect();
+        let cmp = |(a, sa): &(ScoredItem, &ItemScore), (b, sb): &(ScoredItem, &ItemScore)| {
+            fuzzy::compare_items(*a, sa, *b, sb, query)
+        };
+        if all.len() > limit && limit > 0 {
+            // `compare_items` orders by (path identity, score) first: whatever ranks below
+            // the `limit`-th best key cannot make the cut, so the full comparator only sees
+            // the ties at the boundary.
+            let key = |s: &ItemScore| (s.score == fuzzy::PATH_IDENTITY_SCORE, s.score);
+            let mut keys: Vec<(bool, u32)> = all.iter().map(|(_, s)| key(s)).collect();
+            let (_, cut, _) = keys.select_nth_unstable_by(limit - 1, |a, b| b.cmp(a));
+            let cut = *cut;
+            all.retain(|(_, s)| key(s) >= cut);
+        }
+        if all.len() > limit && limit > 0 {
+            all.select_nth_unstable_by(limit - 1, cmp);
+            all.truncate(limit);
+        }
+        all.sort_by(cmp);
+        all.into_iter()
+            .take(limit)
+            .map(|(item, score)| FileMatch {
+                path: PathBuf::from(item.path),
+                label: item.label.to_string(),
+                description: item.description.to_string(),
+                label_highlights: byte_ranges(item.label, &score.label_match),
+                description_highlights: byte_ranges(item.description, &score.description_match),
+            })
+            .collect()
     }
 
     fn candidate(&self, path: &Path) -> Candidate {
@@ -408,6 +513,25 @@ impl FileIndex {
     }
 }
 
+/// One thread's scored files: their full paths in one arena string, and each one's range
+/// in it with its score.
+type ScoredChunk = (String, Vec<(Range<usize>, ItemScore)>);
+
+/// Below this many files one thread ranks the index.
+const PARALLEL_MIN_FILES: usize = 4096;
+
+/// An indexed file as Quick Open scores it: `full` is the root prefix (`prefix_len` bytes)
+/// then the root-relative path; the label is the file name, the description its folder.
+fn file_item(full: &str, prefix_len: usize) -> ScoredItem<'_> {
+    let rel = &full[prefix_len..];
+    let (description, label) = rel.rsplit_once('/').unwrap_or(("", rel));
+    ScoredItem {
+        label,
+        description,
+        path: full,
+    }
+}
+
 fn walk_files(dir: &Path) -> Vec<PathBuf> {
     ignore::WalkBuilder::new(dir)
         .standard_filters(false)
@@ -417,4 +541,60 @@ fn walk_files(dir: &Path) -> Vec<PathBuf> {
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
         .map(|e| e.into_path())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fast index ranking returns exactly what scoring and sorting every file does.
+    #[test]
+    fn fast_ranking_matches_the_plain_ranking() {
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut next = move |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        let words = [
+            "src", "Lib", "main", "index", "Widget", "a_b", "x-y", "ReadMe", "é",
+        ];
+        let files: Vec<String> = (0..6_000)
+            .map(|i| {
+                let depth = next(4);
+                let mut p = String::new();
+                for _ in 0..depth {
+                    p.push_str(words[next(9) as usize]);
+                    p.push('/');
+                }
+                format!("{p}{}{}.rs", words[next(9) as usize], i % 50)
+            })
+            .collect();
+        let ix = FileIndex::from_paths(Path::new("/ws"), files);
+        for q in [
+            "m",
+            "src",
+            "wi",
+            "lib/main",
+            "a b",
+            "RM",
+            "\"index\"",
+            "é",
+            "/ws/src/main1.rs",
+        ] {
+            let prepared = fuzzy::prepare_query(q);
+            let plain = rank(
+                ix.files()
+                    .map(|rel| ix.candidate(&ix.root.join(rel)))
+                    .collect(),
+                &prepared,
+                true,
+                false,
+                MAX_FILE_RESULTS,
+            );
+            let fast = ix.rank_files(&prepared, &HashSet::new(), MAX_FILE_RESULTS);
+            assert_eq!(fast, plain, "query {q}");
+        }
+    }
 }
