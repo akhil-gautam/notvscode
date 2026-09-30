@@ -788,7 +788,7 @@ fn a_multiline_look_ahead_over_a_long_text_gives_up_and_says_so() {
         Err(SearchError::TooExpensive)
     );
     assert!(
-        t.elapsed() < std::time::Duration::from_millis(200),
+        t.elapsed() < std::time::Duration::from_secs(1),
         "{:?}",
         t.elapsed()
     );

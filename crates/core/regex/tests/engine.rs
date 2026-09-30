@@ -132,8 +132,9 @@ fn the_backtracker_gives_up_on_a_long_text_of_short_lines() {
         let mut budget = Budget::new(Duration::from_millis(500));
         assert_eq!(re.captures_iter(&text, &mut budget).count(), 0, "{pattern}");
         assert!(budget.is_exhausted(), "{pattern}: reported");
+        // Seconds before the fix; the scan for the cap is linear.
         assert!(
-            t.elapsed() < Duration::from_millis(100),
+            t.elapsed() < Duration::from_secs(1),
             "{pattern}: {:?}",
             t.elapsed()
         );

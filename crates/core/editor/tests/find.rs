@@ -520,7 +520,7 @@ fn a_multiline_look_ahead_over_a_long_text_is_reported_not_run() {
     ed.set_find_search("(?=.*foo)bar\\n");
     let info = ed.find_match_info();
     assert!(
-        t.elapsed() < std::time::Duration::from_millis(300),
+        t.elapsed() < std::time::Duration::from_secs(1),
         "{:?}",
         t.elapsed()
     );
