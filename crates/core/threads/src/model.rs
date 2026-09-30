@@ -191,8 +191,10 @@ pub enum Entry {
     Agent {
         run: usize,
         parts: Vec<Part>,
+        /// `None` while the turn streams.
         stop: Option<Stop>,
         at: u64,
+        ended_at: Option<u64>,
     },
     Notice {
         run: Option<usize>,
@@ -314,14 +316,20 @@ impl Thread {
         })
     }
 
+    /// Tool call `id` of the current turn (tool ids are only unique within a session, and a
+    /// thread spans sessions).
     fn tool_call_mut(&mut self, id: &str) -> Option<&mut ToolCall> {
-        self.entries.iter_mut().rev().find_map(|e| match e {
-            Entry::Agent { parts, .. } => parts.iter_mut().rev().find_map(|p| match p {
-                Part::Tool(t) if t.id == id => Some(t),
+        self.entries
+            .iter_mut()
+            .rev()
+            .take_while(|e| !matches!(e, Entry::User { .. }))
+            .find_map(|e| match e {
+                Entry::Agent { parts, .. } => parts.iter_mut().rev().find_map(|p| match p {
+                    Part::Tool(t) if t.id == id => Some(t),
+                    _ => None,
+                }),
                 _ => None,
-            }),
-            _ => None,
-        })
+            })
     }
 
     /// The parts of the streaming agent entry, starting one if the thread has none.
@@ -334,6 +342,7 @@ impl Thread {
                 parts: Vec::new(),
                 stop: None,
                 at: self.updated_at,
+                ended_at: None,
             });
         }
         match self.entries.last_mut() {
@@ -399,7 +408,7 @@ impl Thread {
                 None => self.open_parts().push(Part::Tool(call.clone())),
             },
             ThreadEvent::ToolCallUpdate(patch) => {
-                if self.tool_call(&patch.id).is_none() {
+                if self.tool_call_mut(&patch.id).is_none() {
                     // ACP lets an update introduce a call; start it from the patch.
                     self.open_parts().push(Part::Tool(ToolCall {
                         id: patch.id.clone(),
@@ -436,8 +445,12 @@ impl Thread {
             ThreadEvent::Commands { names } => self.commands = names.clone(),
             ThreadEvent::TurnEnded { stop, at } => {
                 self.open_parts();
-                if let Some(Entry::Agent { stop: s, .. }) = self.entries.last_mut() {
+                if let Some(Entry::Agent {
+                    stop: s, ended_at, ..
+                }) = self.entries.last_mut()
+                {
                     *s = Some(stop.clone());
+                    *ended_at = Some(*at);
                 }
                 // Calls a cancelled or failed turn never finished cannot finish now.
                 let aborted = matches!(stop, Stop::Cancelled | Stop::Error { .. });
@@ -469,6 +482,103 @@ impl Thread {
 
     fn touch(&mut self, at: u64) {
         self.updated_at = self.updated_at.max(at);
+    }
+
+    /// Events that rebuild this thread from an empty one with the same id, cwd and creation
+    /// time: what the store rewrites a log to when it compacts it (streamed chunks become one
+    /// event per part).
+    pub fn events(&self) -> Vec<ThreadEvent> {
+        let mut out = Vec::new();
+        if let Some(w) = &self.worktree {
+            out.push(ThreadEvent::Worktree(w.clone()));
+        }
+        let mut runs = 0;
+        let mut start_runs = |upto: usize, out: &mut Vec<ThreadEvent>| {
+            while runs <= upto && runs < self.runs.len() {
+                let run = &self.runs[runs];
+                out.push(ThreadEvent::RunStarted {
+                    agent_id: run.agent_id.clone(),
+                    agent_name: run.agent_name.clone(),
+                    at: run.started_at,
+                });
+                if let Some(session_id) = &run.session_id {
+                    out.push(ThreadEvent::SessionBound {
+                        session_id: session_id.clone(),
+                    });
+                }
+                runs += 1;
+            }
+        };
+        for entry in &self.entries {
+            match entry {
+                Entry::User { run, text, at } => {
+                    start_runs(*run, &mut out);
+                    out.push(ThreadEvent::UserMessage {
+                        text: text.clone(),
+                        at: *at,
+                    });
+                }
+                Entry::Agent {
+                    run,
+                    parts,
+                    stop,
+                    ended_at,
+                    ..
+                } => {
+                    start_runs(*run, &mut out);
+                    if parts.is_empty() && stop.is_none() {
+                        continue;
+                    }
+                    for part in parts {
+                        out.push(match part {
+                            Part::Text { text } => ThreadEvent::AgentText { text: text.clone() },
+                            Part::Thought { text } => {
+                                ThreadEvent::AgentThought { text: text.clone() }
+                            }
+                            Part::Tool(call) => ThreadEvent::ToolCall(call.clone()),
+                        });
+                    }
+                    if let Some(stop) = stop {
+                        out.push(ThreadEvent::TurnEnded {
+                            stop: stop.clone(),
+                            at: ended_at.unwrap_or_default(),
+                        });
+                    }
+                }
+                Entry::Notice {
+                    run,
+                    level,
+                    text,
+                    at,
+                } => {
+                    if let Some(run) = run {
+                        start_runs(*run, &mut out);
+                    }
+                    out.push(ThreadEvent::Notice {
+                        level: *level,
+                        text: text.clone(),
+                        at: *at,
+                    });
+                }
+            }
+        }
+        start_runs(usize::MAX, &mut out);
+        if !self.title.is_empty() {
+            out.push(ThreadEvent::Titled {
+                title: self.title.clone(),
+            });
+        }
+        if !self.plan.is_empty() {
+            out.push(ThreadEvent::Plan {
+                items: self.plan.clone(),
+            });
+        }
+        if !self.commands.is_empty() {
+            out.push(ThreadEvent::Commands {
+                names: self.commands.clone(),
+            });
+        }
+        out
     }
 
     /// The user's messages, oldest first.

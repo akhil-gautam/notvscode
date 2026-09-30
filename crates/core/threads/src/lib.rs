@@ -3,9 +3,13 @@
 //! dependencies.
 pub mod acp;
 pub mod model;
+pub mod store;
 
 pub use model::{
     Entry, Location, NoticeLevel, Part, PlanItem, PlanStatus, Run, Stop, TITLE_MAX_CHARS, Thread,
     ThreadEvent, ToolCall, ToolCallPatch, ToolContent, ToolKind, ToolStatus, WorktreeInfo, now_ms,
     title_from,
+};
+pub use store::{
+    FORMAT_VERSION, Header, StoreError, ThreadLog, ThreadStore, ThreadSummary, default_dir,
 };
