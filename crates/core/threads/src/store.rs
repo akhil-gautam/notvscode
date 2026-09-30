@@ -106,7 +106,9 @@ impl ThreadStore {
         Ok(ThreadLog { file, path })
     }
 
-    /// Replace the log of `thread` with its compact form ([`Thread::events`]), atomically.
+    /// Replace the log of `thread` with its compact form ([`Thread::events`]), atomically and
+    /// durably: the new log is on disk before it replaces the old one, so a power loss leaves
+    /// one or the other, never an empty file.
     pub fn rewrite(&self, thread: &Thread) -> Result<(), StoreError> {
         let path = self.path(&thread.id)?;
         fs::create_dir_all(&self.dir)?;
@@ -120,8 +122,15 @@ impl ThreadStore {
             bytes.extend(line(&event)?);
         }
         let tmp = self.dir.join(format!(".{}.jsonl.tmp", thread.id));
-        fs::write(&tmp, &bytes)?;
+        let mut file = File::create(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
         fs::rename(&tmp, &path)?;
+        // The rename itself is durable once the directory is.
+        if let Err(e) = File::open(&self.dir).and_then(|d| d.sync_all()) {
+            tracing::debug!("cannot sync {}: {e}", self.dir.display());
+        }
         Ok(())
     }
 
