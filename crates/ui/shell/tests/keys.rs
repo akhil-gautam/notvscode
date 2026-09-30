@@ -146,9 +146,10 @@ fn keystrokes_map_through_the_current_layout(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn the_system_layout_reads_every_key() {
-    let layout = nv_shell::keyboard::system_layout();
-    assert_eq!(layout.keys().len(), nv_keymap::MAC_KEY_CODES.len());
-    let typed = layout.keys().iter().filter(|k| !k.value.is_empty()).count();
-    assert!(typed >= 40, "only {typed} keys type something");
+fn off_the_main_thread_the_layout_is_not_read() {
+    // libtest runs this on a worker thread; the live read is `tests/keyboard_ffi.rs`.
+    assert!(nv_shell::keyboard::current_layout().is_none());
+    assert!(nv_shell::keyboard::current_layout_id().is_none());
+    let us = nv_keymap::KeyboardLayout::us();
+    assert_eq!(nv_shell::keyboard::system_layout().keys(), us.keys());
 }

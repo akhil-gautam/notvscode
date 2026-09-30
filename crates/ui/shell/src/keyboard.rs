@@ -3,6 +3,7 @@
 //! [`use_system_layout`] to follow the macOS input source, including live switches.
 use gpui::{App, Global};
 use nv_keymap::KeyboardLayout;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub struct KeyboardLayoutGlobal(pub KeyboardLayout);
 impl Global for KeyboardLayoutGlobal {}
@@ -10,6 +11,10 @@ impl Global for KeyboardLayoutGlobal {}
 /// Reads the current macOS keyboard layout now and again whenever the user switches input
 /// source. Falls back to US where the layout cannot be read (non-macOS, or an input source
 /// without key layout data).
+///
+/// Not read: the ISO key (virtual key code 10, VS Code's `IntlBackslash`, which has no US
+/// name to bind) and the option layer (VS Code's `withAltGr`), which `KeyboardLayout` does
+/// not model yet.
 pub fn use_system_layout(cx: &mut App) {
     cx.set_global(KeyboardLayoutGlobal(system_layout()));
     cx.on_keyboard_layout_change(|cx| {
@@ -18,12 +23,38 @@ pub fn use_system_layout(cx: &mut App) {
     .detach();
 }
 
+/// The current input source's layout, or US (logged once) when it cannot be read.
 pub fn system_layout() -> KeyboardLayout {
-    #[cfg(target_os = "macos")]
-    if let Some(layout) = mac::current_layout() {
+    if let Some(layout) = current_layout() {
         return layout;
     }
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            "keyboard layout unavailable (no key layout data, or not the main thread); \
+             keys are mapped as US"
+        );
+    }
     KeyboardLayout::us()
+}
+
+/// The current macOS input source's layout read through `UCKeyTranslate`. `None` off
+/// macOS, off the main thread (the Text Input Sources API is main-thread only), or for an
+/// input source without `uchr` key layout data.
+pub fn current_layout() -> Option<KeyboardLayout> {
+    #[cfg(target_os = "macos")]
+    return mac::current_layout();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// The current input source's id (e.g. `com.apple.keylayout.US`), under the same
+/// conditions as [`current_layout`].
+pub fn current_layout_id() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return mac::current_layout_id();
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -54,12 +85,54 @@ mod mac {
         ) -> i32;
         fn LMGetKbdType() -> u8;
         static kTISPropertyUnicodeKeyLayoutData: CFTypeRef;
+        static kTISPropertyInputSourceID: CFTypeRef;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
+        fn CFDataGetLength(data: CFTypeRef) -> isize;
+        fn CFStringGetCString(s: CFTypeRef, buf: *mut u8, len: isize, encoding: u32) -> u8;
         fn CFRelease(cf: CFTypeRef);
+    }
+
+    unsafe extern "C" {
+        fn pthread_main_np() -> i32;
+    }
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    fn on_main_thread() -> bool {
+        // SAFETY: no arguments, no preconditions.
+        unsafe { pthread_main_np() != 0 }
+    }
+
+    pub fn current_layout_id() -> Option<String> {
+        if !on_main_thread() {
+            return None;
+        }
+        // SAFETY: as in `current_layout`; the id is a CFString owned by the source.
+        unsafe {
+            let source = TISCopyCurrentKeyboardLayoutInputSource();
+            if source.is_null() {
+                return None;
+            }
+            let id = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
+            let mut buf = [0u8; 256];
+            let ok = !id.is_null()
+                && CFStringGetCString(
+                    id,
+                    buf.as_mut_ptr(),
+                    buf.len() as isize,
+                    K_CF_STRING_ENCODING_UTF8,
+                ) != 0;
+            CFRelease(source);
+            if !ok {
+                return None;
+            }
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            String::from_utf8(buf[..end].to_vec()).ok()
+        }
     }
 
     // `EventModifiers >> 8`, as UCKeyTranslate wants them.
@@ -72,6 +145,9 @@ mod mac {
     const SPACE: u16 = 49;
 
     pub fn current_layout() -> Option<KeyboardLayout> {
+        if !on_main_thread() {
+            return None;
+        }
         // SAFETY: the input source is a +1 CF object released below; the layout data it
         // owns stays valid until then, and UCKeyTranslate writes at most `buf.len()` units.
         unsafe {
@@ -80,11 +156,16 @@ mod mac {
                 return None;
             }
             let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
-            if data.is_null() {
+            // An empty or pointer-less CFData would hand UCKeyTranslate a NULL layout.
+            let layout = if data.is_null() || CFDataGetLength(data) <= 0 {
+                std::ptr::null()
+            } else {
+                CFDataGetBytePtr(data) as *const c_void
+            };
+            if layout.is_null() {
                 CFRelease(source);
                 return None;
             }
-            let layout = CFDataGetBytePtr(data) as *const c_void;
             let kbd = LMGetKbdType() as u32;
             let chars = |code: u16, mods: u32| -> String {
                 let mut dead = 0u32;
@@ -119,18 +200,37 @@ mod mac {
                 }
                 String::from_utf16_lossy(&buf[..len.min(buf.len())])
             };
-            let table = |base: u32| -> Vec<PhysicalKey> {
-                MAC_KEY_CODES
-                    .iter()
-                    .map(|(code, name)| PhysicalKey {
+            let plain: Vec<PhysicalKey> = MAC_KEY_CODES
+                .iter()
+                .map(|(code, name)| PhysicalKey {
+                    code: name,
+                    value: chars(*code, NO_MOD),
+                    with_shift: chars(*code, SHIFT),
+                })
+                .collect();
+            // What gpui_macos names a key while cmd is down (`events.rs`): the cmd layer,
+            // and for shift the cmd+shift layer only where it differs from the cmd layer
+            // (US cmd+shift+1 is "1" there, so gpui reports the plain shift layer's "!").
+            let with_cmd: Vec<PhysicalKey> = MAC_KEY_CODES
+                .iter()
+                .zip(&plain)
+                .map(|((code, name), p)| {
+                    let cmd = chars(*code, CMD);
+                    let both = chars(*code, CMD | SHIFT);
+                    let with_shift = if both != cmd {
+                        both
+                    } else if cmd.to_ascii_uppercase() != cmd {
+                        cmd.to_ascii_uppercase()
+                    } else {
+                        p.with_shift.clone()
+                    };
+                    PhysicalKey {
                         code: name,
-                        value: chars(*code, base),
-                        with_shift: chars(*code, base | SHIFT),
-                    })
-                    .collect()
-            };
-            let plain = table(NO_MOD);
-            let with_cmd = table(CMD);
+                        value: cmd,
+                        with_shift,
+                    }
+                })
+                .collect();
             CFRelease(source);
             let cmd = (with_cmd != plain).then_some(with_cmd);
             Some(KeyboardLayout::new(plain, cmd))

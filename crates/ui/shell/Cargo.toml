@@ -28,3 +28,8 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
+
+# The Text Input Sources API is main-thread only; libtest runs tests on worker threads.
+[[test]]
+name = "keyboard_ffi"
+harness = false
