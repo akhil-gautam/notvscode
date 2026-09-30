@@ -16,7 +16,7 @@ use nv_agent_host::{AgentSession, HostDelegate, HostEvent, Input, PermissionChoi
 use nv_chat::markdown::Block;
 use nv_keymap::ContextKeys;
 use nv_text::TextEdit;
-use nv_threads::{NoticeLevel, Thread, ThreadStore, now_ms};
+use nv_threads::{NoticeLevel, Thread, ThreadStore, ThreadSummary, now_ms};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -132,6 +132,8 @@ pub struct AgentPanel {
     pub(crate) hunks_open: HashSet<PathBuf>,
     /// The picker menu that is open.
     pub(crate) menu: Option<OpenMenu>,
+    /// The history page's list (`None` until loaded).
+    pub(crate) history: Option<Vec<ThreadSummary>>,
     pump: Option<Task<()>>,
     ticker: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -190,6 +192,7 @@ impl AgentPanel {
             working_set_expanded: false,
             hunks_open: HashSet::new(),
             menu: None,
+            history: None,
             pump: None,
             ticker: None,
             _subs: vec![sub],
@@ -353,8 +356,20 @@ impl AgentPanel {
 
     /// `workbench.action.chat.newChat`: stop the agent and start over with an empty thread.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_thread(cx);
+        self.input.update(cx, |i, cx| i.set_text("", cx));
+        window.focus(&self.input.focus_handle(cx), cx);
+    }
+
+    /// Start over with an empty thread (the agent stays picked).
+    pub(crate) fn clear_thread(&mut self, cx: &mut Context<Self>) {
+        self.show_thread(Thread::new(self.cwd.clone(), now_ms()), cx);
+    }
+
+    /// Make `thread` the conversation, stopping the agent on the current one.
+    pub(crate) fn show_thread(&mut self, thread: Thread, cx: &mut Context<Self>) {
         self.stop_session();
-        self.conversation = Conversation::Idle(Thread::new(self.cwd.clone(), now_ms()));
+        self.conversation = Conversation::Idle(thread);
         self.expanded.clear();
         self.markdown_cache.borrow_mut().clear();
         self.hunks_open.clear();
@@ -362,8 +377,6 @@ impl AgentPanel {
         self.queued = None;
         self.notices.clear();
         self.page = Page::Chat;
-        self.input.update(cx, |i, cx| i.set_text("", cx));
-        window.focus(&self.input.focus_handle(cx), cx);
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
     }

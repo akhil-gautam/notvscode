@@ -220,9 +220,12 @@ impl AgentPanel {
 impl Render for AgentPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
-        let body = match self.page {
-            Page::Chat => self.render_transcript(cx),
-            Page::History => self.render_transcript(cx),
+        let (body, input) = match self.page {
+            Page::Chat => (
+                self.render_transcript(cx),
+                Some(self.render_input_part(window, cx)),
+            ),
+            Page::History => (self.render_history(cx), None),
         };
         div()
             .id("agent-panel")
@@ -237,6 +240,6 @@ impl Render for AgentPanel {
             .line_height(px(m::LINE_HEIGHT))
             .text_color(c.foreground)
             .child(body)
-            .child(self.render_input_part(window, cx))
+            .children(input)
     }
 }

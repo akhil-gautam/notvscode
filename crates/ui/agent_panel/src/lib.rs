@@ -3,6 +3,7 @@
 //! chat commands on it and supplies its editors as [`Documents`].
 pub mod codicon;
 pub mod colors;
+pub mod history;
 pub mod input;
 pub mod launcher;
 pub mod markdown;

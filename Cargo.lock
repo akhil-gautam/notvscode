@@ -3664,6 +3664,7 @@ name = "nv_agent_panel"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "chrono",
  "gpui",
  "nv_acp",
  "nv_agent_host",
