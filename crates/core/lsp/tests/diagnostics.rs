@@ -1,0 +1,215 @@
+use nv_lsp::lsp::{self, DiagnosticSeverity, DiagnosticTag, NumberOrString, Position};
+use nv_lsp::{Counts, DiagnosticStore, MarkerNav, Severity, pack_number};
+use std::path::{Path, PathBuf};
+
+fn diag(
+    line: u32,
+    col: u32,
+    end: u32,
+    severity: Option<DiagnosticSeverity>,
+    msg: &str,
+) -> lsp::Diagnostic {
+    lsp::Diagnostic {
+        range: lsp::Range::new(Position::new(line, col), Position::new(line, end)),
+        severity,
+        message: msg.to_string(),
+        ..Default::default()
+    }
+}
+
+const E: Option<DiagnosticSeverity> = Some(DiagnosticSeverity::ERROR);
+const W: Option<DiagnosticSeverity> = Some(DiagnosticSeverity::WARNING);
+const I: Option<DiagnosticSeverity> = Some(DiagnosticSeverity::INFORMATION);
+const H: Option<DiagnosticSeverity> = Some(DiagnosticSeverity::HINT);
+
+fn p(name: &str) -> PathBuf {
+    PathBuf::from("/ws").join(name)
+}
+
+#[test]
+fn lsp_diagnostics_become_markers_like_vscode_languageclient_makes_them() {
+    let mut d = diag(3, 1, 2, None, "no severity");
+    d.code = Some(NumberOrString::Number(42));
+    d.source = Some("rustc".into());
+    d.tags = Some(vec![DiagnosticTag::UNNECESSARY, DiagnosticTag::DEPRECATED]);
+    d.range.end.line = 1; // before the start line
+    let m = nv_lsp::Marker::from_lsp(&p("a.rs"), "1", &d).unwrap();
+    assert_eq!(m.severity, Severity::Error, "no severity is an error");
+    assert_eq!(m.code.as_deref(), Some("42"));
+    assert_eq!(m.source.as_deref(), Some("rustc"));
+    assert!(m.unnecessary && m.deprecated);
+    assert_eq!(
+        m.range.end,
+        Position::new(3, 2),
+        "the end moves to the start line"
+    );
+    assert!(nv_lsp::Marker::from_lsp(&p("a.rs"), "1", &diag(0, 0, 1, E, "")).is_none());
+}
+
+#[test]
+fn owners_replace_their_own_markers_and_counts_skip_hints() {
+    let mut store = DiagnosticStore::default();
+    store.set(
+        &p("a.rs"),
+        "1",
+        &[diag(0, 0, 1, E, "e"), diag(1, 0, 1, W, "w")],
+    );
+    store.set(
+        &p("a.rs"),
+        "2",
+        &[diag(2, 0, 1, I, "i"), diag(3, 0, 1, H, "h")],
+    );
+    store.set(&p("b.rs"), "1", &[diag(0, 0, 1, E, "e2")]);
+    assert_eq!(
+        store.counts(),
+        Counts {
+            errors: 2,
+            warnings: 1,
+            infos: 1
+        }
+    );
+    store.set(&p("a.rs"), "1", &[diag(5, 0, 1, W, "w2")]);
+    let messages: Vec<&str> = store
+        .markers(&p("a.rs"))
+        .iter()
+        .map(|m| m.message.as_str())
+        .collect();
+    assert_eq!(messages, ["w2", "i", "h"], "most severe first");
+    let v = store.version();
+    assert_eq!(store.remove_owner("1"), vec![p("a.rs"), p("b.rs")]);
+    assert!(store.version() > v);
+    assert_eq!(store.files().collect::<Vec<_>>(), vec![p("a.rs").as_path()]);
+    store.set(&p("a.rs"), "2", &[]);
+    assert_eq!(store.files().count(), 0);
+    assert_eq!(store.counts().total(), 0);
+}
+
+#[test]
+fn the_status_bar_packs_big_counts() {
+    assert_eq!(pack_number(0), "0");
+    assert_eq!(pack_number(999), "999");
+    assert_eq!(pack_number(1000), "1K");
+    assert_eq!(pack_number(9999), "9K");
+    assert_eq!(pack_number(10000), "10K+");
+}
+
+fn no_words(_: Position) -> Option<(u32, u32)> {
+    None
+}
+
+fn walk(nav: &mut MarkerNav, forward: bool, path: &Path, at: Position) -> String {
+    assert!(nav.step(forward, path, at, no_words) || nav.selected().is_some());
+    let s = nav.selected().unwrap();
+    format!("{} {}/{}", s.marker.message, s.index, s.total)
+}
+
+fn store() -> DiagnosticStore {
+    let mut store = DiagnosticStore::default();
+    store.set(
+        &p("a.rs"),
+        "1",
+        &[
+            diag(1, 0, 3, W, "a-warn-1"),
+            diag(5, 0, 3, E, "a-err-5"),
+            diag(9, 0, 3, I, "a-info-9"),
+            diag(2, 0, 3, H, "a-hint-2"),
+        ],
+    );
+    store.set(&p("b.rs"), "1", &[diag(0, 0, 3, E, "b-err-0")]);
+    store
+}
+
+#[test]
+fn f8_walks_errors_first_then_warnings_then_infos_across_files() {
+    let store = store();
+    let mut nav = MarkerNav::new(&store, None);
+    // The cursor at the top of a.rs: the first marker at or after it in list order.
+    let top = Position::new(0, 0);
+    assert_eq!(walk(&mut nav, true, &p("a.rs"), top), "a-err-5 1/4");
+    assert_eq!(walk(&mut nav, true, &p("a.rs"), top), "a-warn-1 2/4");
+    assert_eq!(walk(&mut nav, true, &p("a.rs"), top), "a-info-9 3/4");
+    assert_eq!(walk(&mut nav, true, &p("a.rs"), top), "b-err-0 4/4");
+    assert_eq!(
+        walk(&mut nav, true, &p("a.rs"), top),
+        "a-err-5 1/4",
+        "wraps"
+    );
+    assert_eq!(walk(&mut nav, false, &p("a.rs"), top), "b-err-0 4/4");
+}
+
+#[test]
+fn the_walk_starts_at_the_cursor() {
+    let store = store();
+    let mut nav = MarkerNav::new(&store, None);
+    // Inside the error: that is the one shown.
+    assert_eq!(
+        walk(&mut nav, true, &p("a.rs"), Position::new(5, 2)),
+        "a-err-5 1/4"
+    );
+    nav.reset();
+    // Backwards from inside it: the same one.
+    assert_eq!(
+        walk(&mut nav, false, &p("a.rs"), Position::new(5, 2)),
+        "a-err-5 1/4"
+    );
+    nav.reset();
+    // Backwards from line 1: the first marker in list order at or after the cursor is the
+    // error on line 5, so one before it in the list (VS Code's `_initIdx` compares positions
+    // in list order, which is by severity first) wraps to the last marker.
+    assert_eq!(
+        walk(&mut nav, false, &p("a.rs"), Position::new(1, 0)),
+        "b-err-0 4/4"
+    );
+    nav.reset();
+    // From a file without markers: the next file in URI order.
+    assert_eq!(
+        walk(&mut nav, true, &p("aa.rs"), Position::new(0, 0)),
+        "b-err-0 4/4"
+    );
+    nav.reset();
+    assert_eq!(
+        walk(&mut nav, false, &p("aa.rs"), Position::new(0, 0)),
+        "a-info-9 3/4"
+    );
+}
+
+#[test]
+fn next_in_one_file_ignores_other_files_and_an_empty_list_goes_nowhere() {
+    let store = store();
+    let mut nav = MarkerNav::new(&store, Some(&p("b.rs")));
+    assert_eq!(
+        walk(&mut nav, true, &p("b.rs"), Position::new(0, 0)),
+        "b-err-0 1/1"
+    );
+    let empty = DiagnosticStore::default();
+    let mut nav = MarkerNav::new(&empty, None);
+    assert!(!nav.step(true, &p("a.rs"), Position::new(0, 0), no_words));
+    assert!(nav.selected().is_none());
+}
+
+#[test]
+fn an_empty_marker_covers_the_word_at_its_position() {
+    let mut store = DiagnosticStore::default();
+    store.set(&p("a.rs"), "1", &[diag(0, 4, 4, E, "empty")]);
+    let mut nav = MarkerNav::new(&store, None);
+    // The cursor at column 6 is inside the word 4..8 around the empty marker.
+    let word = |_: Position| Some((4, 8));
+    assert!(nav.step(true, &p("a.rs"), Position::new(0, 6), word));
+    assert_eq!(nav.selected().unwrap().marker.message, "empty");
+}
+
+#[test]
+fn refresh_restarts_the_walk_only_when_markers_changed() {
+    let mut store = store();
+    let mut nav = MarkerNav::new(&store, None);
+    walk(&mut nav, true, &p("a.rs"), Position::new(0, 0));
+    assert!(!nav.refresh(&store));
+    assert!(nav.selected().is_some());
+    store.set(&p("b.rs"), "1", &[]);
+    assert!(nav.refresh(&store));
+    assert!(nav.selected().is_none());
+    assert_eq!(
+        walk(&mut nav, true, &p("a.rs"), Position::new(0, 0)),
+        "a-err-5 1/3"
+    );
+}

@@ -55,6 +55,7 @@ pub enum HubEvent {
     Diagnostics {
         path: PathBuf,
         server: String,
+        server_id: ServerId,
         version: Option<i32>,
         diagnostics: Vec<Diagnostic>,
     },
@@ -65,6 +66,8 @@ pub enum HubEvent {
     },
     /// A server became ready or went away: what the documents' servers can do changed.
     CapabilitiesChanged,
+    /// A server stopped or crashed: its diagnostics go.
+    Stopped { server_id: ServerId },
     /// A document's language has a server, but its program is not installed. Sent once per
     /// server.
     Missing { language: String, server: String },
@@ -355,6 +358,9 @@ impl LspHub {
             {
                 let old = self.servers.remove(ix);
                 old.server.stop();
+                self.events.push(HubEvent::Stopped {
+                    server_id: old.server.id(),
+                });
             }
             let paths: Vec<PathBuf> = self
                 .documents
@@ -383,6 +389,9 @@ impl LspHub {
     pub fn shutdown(&mut self) {
         for instance in self.servers.drain(..) {
             instance.server.stop();
+            self.events.push(HubEvent::Stopped {
+                server_id: instance.server.id(),
+            });
         }
         for doc in self.documents.values_mut() {
             doc.server = None;
@@ -417,6 +426,7 @@ impl LspHub {
             ServerEvent::InitializeFailed(message) => {
                 let instance = self.servers.remove(ix);
                 instance.server.kill();
+                self.events.push(HubEvent::Stopped { server_id: id });
                 self.give_up(&instance, format!("{name} failed to start: {message}"));
             }
             ServerEvent::Diagnostics(params) => {
@@ -426,6 +436,7 @@ impl LspHub {
                 self.events.push(HubEvent::Diagnostics {
                     path,
                     server: name,
+                    server_id: id,
                     version: params.version,
                     diagnostics: params.diagnostics,
                 });
@@ -459,6 +470,7 @@ impl LspHub {
                         doc.opened = false;
                     }
                 }
+                self.events.push(HubEvent::Stopped { server_id: id });
                 self.events.push(HubEvent::CapabilitiesChanged);
                 if info.requested {
                     return;

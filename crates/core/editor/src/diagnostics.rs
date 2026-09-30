@@ -1,0 +1,135 @@
+//! Diagnostic decorations: where squiggles go, kept in place while the text is edited until
+//! the server sends new ones (VS Code's `MarkerDecorations`).
+use crate::{Editor, words};
+use nv_text::{Assoc, ChangeSet};
+use std::ops::Range;
+
+/// VS Code's `MarkerSeverity`, lowest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    Hint,
+    Info,
+    Warning,
+    Error,
+}
+
+/// A diagnostic as reported: a byte range into the current text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub range: Range<usize>,
+    pub severity: Severity,
+    /// The `Unnecessary` tag: faded text.
+    pub unnecessary: bool,
+    /// The `Deprecated` tag: struck-through text.
+    pub deprecated: bool,
+}
+
+/// The squiggle under a decoration (VS Code's `squiggly-*` class names).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Squiggle {
+    Error,
+    Warning,
+    Info,
+    Hint,
+    /// A hint tagged unnecessary: no squiggle, the text fades.
+    Unnecessary,
+}
+
+/// How the decorated text itself is drawn (VS Code's `squiggly-inline-*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InlineStyle {
+    Unnecessary,
+    Deprecated,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticDecoration {
+    pub range: Range<usize>,
+    pub squiggle: Option<Squiggle>,
+    pub inline: Option<InlineStyle>,
+    /// Paint order: errors over warnings over infos over hints.
+    pub z: u8,
+}
+
+impl Editor {
+    /// Replace the diagnostic decorations (a server published new diagnostics).
+    pub fn set_diagnostics(&mut self, diagnostics: &[Diagnostic]) {
+        let mut decorations: Vec<DiagnosticDecoration> =
+            diagnostics.iter().map(|d| self.decoration_for(d)).collect();
+        decorations.sort_by_key(|d| (d.range.start, d.z));
+        self.diagnostics = decorations;
+    }
+
+    /// The diagnostic decorations in text order.
+    pub fn diagnostics(&self) -> &[DiagnosticDecoration] {
+        &self.diagnostics
+    }
+
+    /// VS Code `MarkerDecorations._createDecorationRange` and `_createDecorationOption`.
+    fn decoration_for(&self, d: &Diagnostic) -> DiagnosticDecoration {
+        let rope = self.rope();
+        let len = rope.len_bytes();
+        let start = rope.clip(d.range.start.min(len), nv_text::Bias::Left);
+        let mut end = rope
+            .clip(d.range.end.min(len), nv_text::Bias::Right)
+            .max(start);
+        let row = self.row_of(start);
+        let line_start = self.line_start(row);
+        let line = self.line_text(row);
+        if d.severity == Severity::Hint && !d.unnecessary && !d.deprecated {
+            // A plain hint's dots cover two characters from its start.
+            let col = start - line_start;
+            let two: usize = line[col.min(line.len())..]
+                .chars()
+                .take(2)
+                .map(char::len_utf8)
+                .sum();
+            end = start + two;
+        }
+        if start == end {
+            let last_non_ws = line.trim_end_matches([' ', '\t']).len();
+            let col = start - line_start;
+            if last_non_ws > 0
+                && col < last_non_ws
+                && let Some(w) = words::word_at(&line, col, &self.options.word_separators)
+            {
+                return self.decoration(d, line_start + w.start..line_start + w.end);
+            }
+        }
+        self.decoration(d, start..end)
+    }
+
+    fn decoration(&self, d: &Diagnostic, range: Range<usize>) -> DiagnosticDecoration {
+        let (squiggle, z) = match d.severity {
+            Severity::Hint if d.deprecated => (None, 0),
+            Severity::Hint if d.unnecessary => (Some(Squiggle::Unnecessary), 0),
+            Severity::Hint => (Some(Squiggle::Hint), 0),
+            Severity::Info => (Some(Squiggle::Info), 10),
+            Severity::Warning => (Some(Squiggle::Warning), 20),
+            Severity::Error => (Some(Squiggle::Error), 30),
+        };
+        // The deprecated class is set after the unnecessary one and wins.
+        let inline = if d.deprecated {
+            Some(InlineStyle::Deprecated)
+        } else if d.unnecessary {
+            Some(InlineStyle::Unnecessary)
+        } else {
+            None
+        };
+        DiagnosticDecoration {
+            range,
+            squiggle,
+            inline,
+            z,
+        }
+    }
+
+    /// Move the decorations with an edit; they never grow when typing at their edges.
+    pub(crate) fn map_diagnostics(&mut self, changes: &ChangeSet) {
+        for d in &mut self.diagnostics {
+            let start = changes.map(d.range.start, Assoc::After);
+            let end = changes.map(d.range.end, Assoc::Before).max(start);
+            d.range = start..end;
+        }
+    }
+}

@@ -2,6 +2,7 @@
 //! URIs, incremental text sync, the client that runs one server, the table of servers, and
 //! the hub that runs them for a window's documents. No UI dependencies; the shell drives it.
 pub mod client;
+pub mod diagnostics;
 pub mod hub;
 pub mod launch;
 pub mod position;
@@ -12,6 +13,9 @@ pub mod uri;
 pub use client::{
     ExitInfo, LanguageServer, Reply, RequestError, ServerEvent, ServerId, ServerRequest,
     StartOptions,
+};
+pub use diagnostics::{
+    Counts, DiagnosticStore, Marker, MarkerNav, Related, Selected, Severity, pack_number,
 };
 pub use hub::{Document, HubConfig, HubEvent, LspHub, MAX_RESTARTS, RESTART_WINDOW, ServerRef};
 pub use launch::{Launcher, ProcessLauncher, ServerCommand, Transport};

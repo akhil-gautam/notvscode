@@ -361,6 +361,13 @@ fn restart_all_replaces_every_server() {
     ready(&mut hub, &p);
     let before = hub.server_for(&p).unwrap().server.id();
     hub.restart(None);
+    let events = hub.take_events();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, HubEvent::Stopped { server_id } if *server_id == before)),
+        "the old server's diagnostics go: {events:?}"
+    );
     ready(&mut hub, &p);
     assert_ne!(hub.server_for(&p).unwrap().server.id(), before);
     assert_eq!(server_text(&hub, &p).as_deref(), Some("x"));

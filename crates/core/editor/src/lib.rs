@@ -2,6 +2,7 @@
 //! VS Code command id. No UI dependencies: the view feeds it offsets and paints its state.
 mod clipboard;
 mod commands;
+pub mod diagnostics;
 mod editing;
 mod editor;
 pub mod find;
@@ -20,6 +21,7 @@ pub mod words;
 
 pub use clipboard::ClipboardPayload;
 pub use commands::{COMMANDS, CommandFn, CommandKind, EditorCommand, find_command, registry};
+pub use diagnostics::{Diagnostic, DiagnosticDecoration, InlineStyle, Severity, Squiggle};
 pub use editor::{
     DEFAULT_WORD_SEPARATORS, Editor, EditorError, EditorOptions, LanguageInfo, PLAIN_TEXT,
 };

@@ -139,6 +139,7 @@ pub struct Editor {
     /// The edits since the last [`Editor::take_changes`], when someone keeps a copy of the
     /// text in step (a language server).
     tracked: Option<Vec<ChangeSet>>,
+    pub(crate) diagnostics: Vec<crate::diagnostics::DiagnosticDecoration>,
 }
 
 impl Editor {
@@ -170,6 +171,7 @@ impl Editor {
             find: Default::default(),
             symbols: None,
             tracked: None,
+            diagnostics: Vec::new(),
         }
     }
 
@@ -562,6 +564,7 @@ impl Editor {
             self.autoclosed
                 .retain(|&pos| !deletes(&change.changes, pos));
             self.map_find_scope(&change.changes);
+            self.map_diagnostics(&change.changes);
             for pos in &mut self.autoclosed {
                 *pos = change.changes.map(*pos, Assoc::After);
             }
