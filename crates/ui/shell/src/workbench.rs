@@ -167,6 +167,10 @@ pub struct Workbench {
     pub(crate) pending_marker_nav: Option<(PathBuf, bool, bool)>,
     /// Bumped by each cmd+hover: a definition reply for an older one is dropped.
     pub(crate) link_request: u64,
+    /// The peek (Peek Definition, Go to References), if it is open.
+    pub(crate) peek: Option<crate::peek::PeekSession>,
+    /// F4 opened another file: the peek opens there with these locations.
+    pub(crate) pending_peek: Option<(PathBuf, nv_lsp::ReferencesModel, &'static str)>,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -357,6 +361,8 @@ impl Workbench {
             marker_nav: None,
             pending_marker_nav: None,
             link_request: 0,
+            peek: None,
+            pending_peek: None,
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }
@@ -450,6 +456,7 @@ impl Workbench {
         self.write_panel_context(&mut view);
         self.write_terminal_context(&mut view, cx);
         self.write_scm_context(&mut view);
+        self.write_peek_context(&mut view);
         if let Some(doc) = self
             .documents
             .iter()

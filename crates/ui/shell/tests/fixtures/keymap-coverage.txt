@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 221 implemented, 782 deferred
-# when keys: 84 implemented, 351 deferred
+# commands: 228 implemented, 775 deferred
+# when keys: 85 implemented, 350 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -9,6 +9,7 @@ implemented chatEditing.acceptAllFiles
 implemented chatEditing.discardAllFiles
 implemented closeFindWidget
 implemented closeMarkersNavigation
+implemented closeReferenceSearch
 implemented copyFilePath
 implemented copyRelativeFilePath
 implemented cursorBottom
@@ -52,6 +53,7 @@ implemented editor.action.copyLinesDownAction
 implemented editor.action.copyLinesUpAction
 implemented editor.action.deleteLines
 implemented editor.action.goToImplementation
+implemented editor.action.goToReferences
 implemented editor.action.indentLines
 implemented editor.action.insertCursorAbove
 implemented editor.action.insertCursorBelow
@@ -66,6 +68,8 @@ implemented editor.action.moveLinesUpAction
 implemented editor.action.nextMatchFindAction
 implemented editor.action.nextSelectionMatchFindAction
 implemented editor.action.outdentLines
+implemented editor.action.peekDefinition
+implemented editor.action.peekImplementation
 implemented editor.action.previousMatchFindAction
 implemented editor.action.previousSelectionMatchFindAction
 implemented editor.action.replaceAll
@@ -83,6 +87,8 @@ implemented filesExplorer.cut
 implemented filesExplorer.findInFolder
 implemented filesExplorer.openFilePreserveFocus
 implemented filesExplorer.paste
+implemented goToNextReference
+implemented goToPreviousReference
 implemented leaveEditorMessage
 implemented list.clear
 implemented list.collapse
@@ -102,6 +108,7 @@ implemented redo
 implemented removeSecondaryCursors
 implemented renameFile
 implemented revealFileInOS
+implemented revealReference
 implemented scm.acceptInput
 implemented search.action.copyMatch
 implemented search.action.copyPath
@@ -268,7 +275,6 @@ deferred clearFilterCodeActionWidget
 deferred closeBreakpointWidget
 deferred closeParameterHints
 deferred closeQuickDiff
-deferred closeReferenceSearch
 deferred closeReplaceInFilesWidget
 deferred collapseSectionCodeAction
 deferred commentsClearFilterText
@@ -335,7 +341,6 @@ deferred editor.action.formatDocument.none
 deferred editor.action.formatSelection
 deferred editor.action.goToBottomHover
 deferred editor.action.goToFocusedStickyScrollLine
-deferred editor.action.goToReferences
 deferred editor.action.goToTopHover
 deferred editor.action.hideColorPicker
 deferred editor.action.inPlaceReplace.down
@@ -360,8 +365,6 @@ deferred editor.action.organizeImports
 deferred editor.action.pageDownHover
 deferred editor.action.pageUpHover
 deferred editor.action.pasteAsText
-deferred editor.action.peekDefinition
-deferred editor.action.peekImplementation
 deferred editor.action.previousCommentThreadAction
 deferred editor.action.previousCommentedRangeAction
 deferred editor.action.previousCommentingRange
@@ -457,8 +460,6 @@ deferred focusSuggestion
 deferred git.revertSelectedRanges
 deferred git.stageSelectedRanges
 deferred git.unstageSelectedRanges
-deferred goToNextReference
-deferred goToPreviousReference
 deferred hideCodeActionWidget
 deferred hideSuggestWidget
 deferred history.showNext
@@ -680,7 +681,6 @@ deferred repl.execute
 deferred repl.focusLastItemExecuted
 deferred repl.input.focus
 deferred rerunSearchEditorSearch
-deferred revealReference
 deferred saveAll
 deferred scm.clearInput
 deferred scm.clearValidation
@@ -1061,6 +1061,7 @@ when-implemented matchFocus
 when-implemented messageVisible
 when-implemented multipleEditorGroups
 when-implemented openFolderWorkspaceSupport
+when-implemented referenceSearchVisible
 when-implemented replaceActive
 when-implemented replaceInputFocussed
 when-implemented scmRepository
@@ -1352,7 +1353,6 @@ when-deferred quickInputType
 when-deferred refactorPreview.enabled
 when-deferred refactorPreview.hasCheckedChanges
 when-deferred reference-list.hasResult
-when-deferred referenceSearchVisible
 when-deferred references-view.canNavigate
 when-deferred relatedInformationFocus
 when-deferred remoteFileDialogVisible

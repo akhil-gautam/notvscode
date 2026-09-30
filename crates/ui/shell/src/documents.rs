@@ -714,6 +714,7 @@ impl Workbench {
         self.apply_pending_selection(cx);
         self.apply_pending_lsp_selection(cx);
         self.apply_pending_marker_nav(window, cx);
+        self.apply_pending_peek(window, cx);
         self.sync_editor_state(window, cx);
     }
 
@@ -814,6 +815,7 @@ impl Workbench {
         self.apply_pending_selection(cx);
         self.apply_pending_lsp_selection(cx);
         self.apply_pending_marker_nav(window, cx);
+        self.apply_pending_peek(window, cx);
         self.sync_editor_state(window, cx);
     }
 

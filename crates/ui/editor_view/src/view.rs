@@ -234,6 +234,8 @@ pub struct EditorView {
     /// A cmd+press at this offset (a link click if the button comes up there).
     pub(crate) link_down: Option<usize>,
     pub(crate) message: Option<crate::message::OverlayMessage>,
+    /// [`EditorView::set_highlights`].
+    pub(crate) highlights: Vec<Range<usize>>,
     /// The colour of each zone's arrow.
     pub(crate) zone_arrows: Vec<(nv_editor::ZoneId, gpui::Hsla)>,
     _subscriptions: Vec<Subscription>,
@@ -279,6 +281,7 @@ impl EditorView {
             link_hover: None,
             link_down: None,
             message: None,
+            highlights: Vec::new(),
             style,
             marked: None,
             range_highlight: None,
@@ -335,6 +338,12 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         self.editor.set_diagnostics(diagnostics);
+        cx.notify();
+    }
+
+    /// Ranges to highlight (a peek preview's references); they are not moved by edits.
+    pub fn set_highlights(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
+        self.highlights = ranges;
         cx.notify();
     }
 

@@ -1,0 +1,168 @@
+//! The peek widget (alt+F12, shift+F12) over the fake server.
+mod support;
+
+use gpui::TestAppContext;
+use nv_lsp::lsp::{Position, Range};
+use nv_shell::peek::{PeekRow, preview_text};
+use support::Harness;
+use support::fake::{marked, ready, setup, until};
+
+fn cursor_at(h: &Harness, cx: &mut TestAppContext, offset: usize) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(
+                        offset,
+                    )))
+                })
+            });
+        })
+        .unwrap();
+}
+
+fn keys(h: &Harness, cx: &mut TestAppContext, keys: &str) {
+    cx.simulate_keystrokes(h.any, keys);
+    cx.run_until_parked();
+}
+
+fn is_open(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window
+        .update(cx, |wb, _, _| wb.peek_widget().is_some())
+        .unwrap()
+}
+
+/// The peek's meta title, rows, selected location and its preview's text with the cursor.
+fn peek(h: &Harness, cx: &mut TestAppContext) -> (String, Vec<PeekRow>, Option<usize>, String) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let w = wb.peek_widget().expect("the peek is open");
+            let w = w.read(cx);
+            let preview = nv_editor::testing::marked(w.preview().read(cx).editor());
+            (w.meta(), w.rows(), w.selected(), preview)
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_row_previews_the_line_from_a_word_before_the_location() {
+    let rope = nv_text::Rope::from_str("    let value = compute(other_value);  \n");
+    let range = Range::new(Position::new(0, 24), Position::new(0, 35));
+    // Eight chars back is inside `compute`, so the preview starts at its start.
+    assert_eq!(
+        preview_text(&rope, &range),
+        ("compute(other_value);".to_string(), 8..19)
+    );
+    let start = Range::new(Position::new(0, 4), Position::new(0, 7));
+    assert_eq!(
+        preview_text(&rope, &start),
+        ("let value = compute(other_value);".to_string(), 0..3)
+    );
+}
+
+#[gpui::test]
+fn peek_definition_shows_the_definition_in_the_preview_and_escape_closes(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn foo() {}\nfoo();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 13);
+    keys(&h, cx, "alt-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    let (meta, rows, selected, preview) = peek(&h, cx);
+    assert_eq!(meta, "Definitions (1)");
+    assert_eq!(rows, vec![PeekRow::Reference(0)]);
+    assert_eq!(selected, Some(0));
+    assert_eq!(preview, "fn |foo() {}\nfoo();\n");
+    assert!(h.context_true(cx, "referenceSearchVisible"));
+    assert!(h.bounds(cx, "peek-widget").is_some());
+    assert!(h.bounds(cx, "peek-tree").is_some());
+    // The editor's cursor stays where it was.
+    assert_eq!(marked(&h, cx), "fn foo() {}\nf|oo();\n");
+    keys(&h, cx, "escape");
+    assert!(!is_open(&h, cx));
+    assert!(h.bounds(cx, "peek-widget").is_none());
+    assert!(
+        h.context_true(cx, "editorTextFocus"),
+        "the editor has the focus back"
+    );
+}
+
+#[gpui::test]
+fn go_to_references_peeks_and_the_list_navigates_and_opens(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn foo\nfoo\nx foo\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 8);
+    keys(&h, cx, "shift-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    let (meta, rows, selected, preview) = peek(&h, cx);
+    assert_eq!(meta, "References (3)");
+    assert_eq!(rows.len(), 3, "one file: its locations alone");
+    assert_eq!(selected, Some(1), "the nearest to the cursor");
+    assert_eq!(preview, "fn foo\n|foo\nx foo\n");
+    keys(&h, cx, "down");
+    let (_, _, selected, preview) = peek(&h, cx);
+    assert_eq!(selected, Some(2));
+    assert_eq!(preview, "fn foo\nfoo\nx |foo\n");
+    keys(&h, cx, "enter");
+    assert!(!is_open(&h, cx));
+    assert_eq!(marked(&h, cx), "fn foo\nfoo\nx |foo\n");
+}
+
+#[gpui::test]
+fn locations_in_several_files_group_by_file_and_f4_walks_the_editor(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let b = h.file("b.rs", "use foo\n");
+    let a = h.file("a.rs", "fn foo\nfoo\n");
+    h.open(cx, &b);
+    h.open(cx, &a);
+    ready(&h, cx);
+    cursor_at(&h, cx, 8);
+    keys(&h, cx, "shift-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    let (meta, rows, selected, _) = peek(&h, cx);
+    assert_eq!(meta, "References (3)");
+    assert_eq!(
+        rows,
+        vec![
+            PeekRow::File(0),
+            PeekRow::Reference(0),
+            PeekRow::Reference(1),
+            PeekRow::File(1),
+            PeekRow::Reference(2),
+        ]
+    );
+    assert_eq!(selected, Some(1));
+    // A click on a file row folds it.
+    h.click(cx, "peek-row-3");
+    let (_, rows, _, _) = peek(&h, cx);
+    assert_eq!(rows.len(), 4);
+    // F4: the editor goes to the next location, in b.rs, and the peek follows.
+    keys(&h, cx, "f4");
+    until(cx, "b.rs with the peek", |cx| {
+        marked(&h, cx) == "use |foo\n" && is_open(&h, cx)
+    });
+    let (_, _, selected, preview) = peek(&h, cx);
+    assert_eq!(selected, Some(2));
+    assert_eq!(preview, "use |foo\n");
+    keys(&h, cx, "shift-f4");
+    until(cx, "back in a.rs", |cx| {
+        marked(&h, cx) == "fn foo\n|foo\n" && is_open(&h, cx)
+    });
+}
+
+#[gpui::test]
+fn f12_on_the_definition_itself_goes_to_its_references(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn foo\nfoo\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 4);
+    keys(&h, cx, "f12");
+    // The only reference besides the declaration opens directly.
+    until(cx, "the use", |cx| marked(&h, cx) == "fn foo\n|foo\n");
+    assert!(!is_open(&h, cx));
+}

@@ -236,6 +236,9 @@ impl Workbench {
         if self.marker_nav.as_ref().is_some_and(|s| s.doc == id) {
             self.marker_nav = None;
         }
+        if self.peek.as_ref().is_some_and(|s| s.doc == id) {
+            self.peek = None;
+        }
         let Some(lsp) = &mut self.lsp else { return };
         if let Some(path) = lsp.open.remove(&id) {
             lsp.hub.close(&path);

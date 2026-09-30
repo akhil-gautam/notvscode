@@ -83,3 +83,41 @@ fn links_go_to_their_selection_range_and_reference_at_finds_the_origin() {
             .is_none()
     );
 }
+
+#[test]
+fn nearest_prefers_the_same_file_then_the_closest_and_next_wraps_across_files() {
+    let model = ReferencesModel::from_locations(Some(vec![
+        loc("a.rs", r(1, 0, 1)),
+        loc("a.rs", r(8, 0, 1)),
+        loc("b.rs", r(0, 0, 1)),
+        loc("b.rs", r(5, 0, 1)),
+        loc("c.rs", r(2, 0, 1)),
+    ]));
+    assert_eq!(
+        model.nearest_reference(&p("b.rs"), Position::new(4, 0)),
+        Some(3)
+    );
+    assert_eq!(
+        model.nearest_reference(&p("a.rs"), Position::new(4, 0)),
+        Some(0)
+    );
+    assert_eq!(model.next_or_previous(0, true), Some(1));
+    assert_eq!(
+        model.next_or_previous(1, true),
+        Some(2),
+        "on to the next file"
+    );
+    assert_eq!(model.next_or_previous(4, true), Some(0), "round the list");
+    assert_eq!(
+        model.next_or_previous(2, false),
+        Some(1),
+        "the previous file's last"
+    );
+    assert_eq!(model.next_or_previous(0, false), Some(4));
+    let one_file = ReferencesModel::from_locations(Some(vec![
+        loc("a.rs", r(1, 0, 1)),
+        loc("a.rs", r(2, 0, 1)),
+    ]));
+    assert_eq!(one_file.next_or_previous(1, true), Some(0));
+    assert_eq!(one_file.next_or_previous(9, true), None);
+}

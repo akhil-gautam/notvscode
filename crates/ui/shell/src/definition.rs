@@ -1,14 +1,19 @@
-//! Go to Definition, Declaration, Type Definition and Implementations (F12, cmd+F12 and
-//! cmd+click; VS Code `SymbolNavigationAction`): the server's first location opens, pinned,
-//! with the cursor at its start; with none, the editor says so above the cursor. With cmd
-//! held, the word under the pointer is underlined as a link when it has a definition.
+//! Go to Definition, Declaration, Type Definition, Implementations and References (F12,
+//! cmd+F12, shift+F12, cmd+click; VS Code `SymbolNavigationAction`): one location opens,
+//! pinned, with the cursor at its start; several open the peek (`editor.gotoLocation.*`
+//! defaults to `peek`), as the Peek commands always do; with none, the editor says so above
+//! the cursor. When the only definition is the word itself, Go to References runs instead
+//! (`alternativeDefinitionCommand`). With cmd held, the word under the pointer is underlined
+//! as a link when it has a definition.
 use crate::{documents::DocId, documents::update_workbench, workbench::Workbench};
 use futures::future::BoxFuture;
 use gpui::{Context, Window};
 use nv_lsp::lsp::{
-    self, GotoDefinitionParams, GotoDefinitionResponse, ServerCapabilities, TextDocumentIdentifier,
-    TextDocumentPositionParams,
-    request::{GotoDeclaration, GotoDefinition, GotoImplementation, GotoTypeDefinition},
+    self, GotoDefinitionParams, GotoDefinitionResponse, ReferenceContext, ReferenceParams,
+    ServerCapabilities, TextDocumentIdentifier, TextDocumentPositionParams,
+    request::{
+        GotoDeclaration, GotoDefinition, GotoImplementation, GotoTypeDefinition, References,
+    },
 };
 use nv_lsp::{LanguageServer, ReferencesModel, RequestError};
 use std::ops::Range;
@@ -20,6 +25,7 @@ pub enum GotoKind {
     Declaration,
     TypeDefinition,
     Implementation,
+    References,
 }
 
 type Reply = Result<Option<GotoDefinitionResponse>, RequestError>;
@@ -51,6 +57,33 @@ impl GotoKind {
                 Some(_) => true,
                 None => false,
             },
+            GotoKind::References => match &c.references_provider {
+                Some(OneOf::Left(b)) => *b,
+                Some(OneOf::Right(_)) => true,
+                None => false,
+            },
+        }
+    }
+
+    /// The peek's title (`ReferencesModel` title).
+    fn title(self) -> &'static str {
+        match self {
+            GotoKind::Definition => "Definitions",
+            GotoKind::Declaration => "Declarations",
+            GotoKind::TypeDefinition => "Type Definitions",
+            GotoKind::Implementation => "Implementations",
+            GotoKind::References => "References",
+        }
+    }
+
+    /// `editor.gotoLocation.alternative*Command`: what runs when the only location is the
+    /// word itself (Go to References for definitions, declarations and type definitions).
+    fn alternative(self) -> Option<GotoKind> {
+        match self {
+            GotoKind::Definition | GotoKind::Declaration | GotoKind::TypeDefinition => {
+                Some(GotoKind::References)
+            }
+            GotoKind::Implementation | GotoKind::References => None,
         }
     }
 
@@ -67,6 +100,7 @@ impl GotoKind {
                 "No implementation found for '{0}'",
                 "No implementation found",
             ),
+            GotoKind::References => ("No references found for '{0}'", "No references found"),
         };
         match word {
             Some(w) => with.replace("{0}", w),
@@ -84,6 +118,32 @@ impl GotoKind {
             GotoKind::Declaration => Box::pin(server.request::<GotoDeclaration>(params)),
             GotoKind::TypeDefinition => Box::pin(server.request::<GotoTypeDefinition>(params)),
             GotoKind::Implementation => Box::pin(server.request::<GotoImplementation>(params)),
+            GotoKind::References => {
+                // `getReferencesAtPosition(compact)`: two locations with the declaration and
+                // one without means the one without.
+                let request = |include: bool| {
+                    server.request::<References>(ReferenceParams {
+                        text_document_position: params.text_document_position_params.clone(),
+                        work_done_progress_params: Default::default(),
+                        partial_result_params: Default::default(),
+                        context: ReferenceContext {
+                            include_declaration: include,
+                        },
+                    })
+                };
+                let (all, without) = (request(true), request(false));
+                Box::pin(async move {
+                    let all = all.await?;
+                    let locations = match all {
+                        Some(all) if all.len() == 2 => match without.await {
+                            Ok(Some(one)) if one.len() == 1 => one,
+                            _ => all,
+                        },
+                        other => other.unwrap_or_default(),
+                    };
+                    Ok(Some(GotoDefinitionResponse::Array(locations)))
+                })
+            }
         }
     }
 }
@@ -101,11 +161,23 @@ pub(crate) fn word_at(editor: &nv_editor::Editor, offset: usize) -> Option<Range
     Some(start + w.start..start + w.end)
 }
 
+/// How a location request's reply is shown.
+#[derive(Clone, Copy, Debug, Default)]
+struct Nav {
+    /// Always in the peek (the Peek commands).
+    peek: bool,
+    /// No message without results (a cmd+click).
+    mute: bool,
+    /// This is the alternative command already (it does not run its own).
+    alternative: bool,
+}
+
 /// What a location request was asked about; a reply for an editor whose text or cursor
 /// has changed since is dropped (VS Code's `EditorStateCancellationTokenSource`).
 #[derive(Clone, Debug)]
 struct Origin {
     doc: DocId,
+    path: std::path::PathBuf,
     offset: usize,
     version: u64,
     head: usize,
@@ -139,6 +211,7 @@ impl Workbench {
         };
         let origin = Origin {
             doc: id,
+            path,
             offset,
             version: editor.version(),
             head: editor.selections().primary().head,
@@ -160,17 +233,30 @@ impl Workbench {
         };
         let id = doc.id;
         let head = doc.view.read(cx).editor().selections().primary().head;
-        self.goto_location_at(kind, id, head, false, window, cx);
+        self.goto_location_at(kind, id, head, Nav::default(), window, cx);
     }
 
-    /// Go to `kind`'s location for `offset` in `id`; `mute` leaves out the no-result message
-    /// (a cmd+click).
+    /// The Peek commands: the locations always open in the peek.
+    pub fn peek_location(&mut self, kind: GotoKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.active_document() else {
+            return;
+        };
+        let id = doc.id;
+        let head = doc.view.read(cx).editor().selections().primary().head;
+        let nav = Nav {
+            peek: true,
+            ..Nav::default()
+        };
+        self.goto_location_at(kind, id, head, nav, window, cx);
+    }
+
+    /// Go to `kind`'s location for `offset` in `id`.
     fn goto_location_at(
         &mut self,
         kind: GotoKind,
         id: DocId,
         offset: usize,
-        mute: bool,
+        nav: Nav,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -180,7 +266,7 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let reply = request.await;
             update_workbench(&this, cx, move |wb, window, cx| {
-                wb.on_locations(kind, origin, reply, mute, window, cx)
+                wb.on_locations(kind, origin, reply, nav, window, cx)
             })
             .await;
         })
@@ -192,7 +278,7 @@ impl Workbench {
         kind: GotoKind,
         origin: Origin,
         reply: Reply,
-        mute: bool,
+        nav: Nav,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -212,7 +298,9 @@ impl Workbench {
         };
         let model = ReferencesModel::from_response(response);
         let Some(first) = model.first_reference().cloned() else {
-            if !mute && let Some(doc) = self.doc(origin.doc) {
+            if !nav.mute
+                && let Some(doc) = self.doc(origin.doc)
+            {
                 let view = doc.view.clone();
                 view.update(cx, |v, cx| {
                     let word = word_at(v.editor(), origin.offset)
@@ -222,6 +310,27 @@ impl Workbench {
             }
             return;
         };
+        let position = self
+            .doc(origin.doc)
+            .map(|d| nv_lsp::to_position(d.view.read(cx).editor().rope(), origin.head));
+        let at_origin = position.is_some_and(|p| model.reference_at(&origin.path, p).is_some());
+        if model.references.len() == 1
+            && at_origin
+            && !nav.alternative
+            && let Some(alternative) = kind.alternative()
+        {
+            let nav = Nav {
+                alternative: true,
+                ..nav
+            };
+            self.goto_location_at(alternative, origin.doc, origin.offset, nav, window, cx);
+            return;
+        }
+        if nav.peek || model.references.len() > 1 {
+            let head = origin.head;
+            self.peek_locations(origin.doc, head..head, model, kind.title(), window, cx);
+            return;
+        }
         self.open_reference(&first.path, first.range, window, cx);
     }
 
@@ -307,7 +416,11 @@ impl Workbench {
         if let Some(doc) = self.doc(id) {
             doc.view.update(cx, |v, cx| v.set_link(None, cx));
         }
-        self.goto_location_at(GotoKind::Definition, id, offset, true, window, cx);
+        let nav = Nav {
+            mute: true,
+            ..Nav::default()
+        };
+        self.goto_location_at(GotoKind::Definition, id, offset, nav, window, cx);
     }
 }
 
@@ -319,24 +432,64 @@ pub(crate) fn register_definition_commands(
             "editor.action.revealDefinition",
             "Go to Definition",
             GotoKind::Definition,
+            false,
+        ),
+        (
+            "editor.action.peekDefinition",
+            "Peek Definition",
+            GotoKind::Definition,
+            true,
         ),
         (
             "editor.action.revealDeclaration",
             "Go to Declaration",
             GotoKind::Declaration,
+            false,
+        ),
+        (
+            "editor.action.peekDeclaration",
+            "Peek Declaration",
+            GotoKind::Declaration,
+            true,
         ),
         (
             "editor.action.goToTypeDefinition",
             "Go to Type Definition",
             GotoKind::TypeDefinition,
+            false,
+        ),
+        (
+            "editor.action.peekTypeDefinition",
+            "Peek Type Definition",
+            GotoKind::TypeDefinition,
+            true,
         ),
         (
             "editor.action.goToImplementation",
             "Go to Implementations",
             GotoKind::Implementation,
+            false,
+        ),
+        (
+            "editor.action.peekImplementation",
+            "Peek Implementations",
+            GotoKind::Implementation,
+            true,
+        ),
+        (
+            "editor.action.goToReferences",
+            "Go to References",
+            GotoKind::References,
+            false,
+        ),
+        (
+            "editor.action.referenceSearch.trigger",
+            "Peek References",
+            GotoKind::References,
+            true,
         ),
     ];
-    for (id, title, kind) in commands {
+    for (id, title, kind, peek) in commands {
         reg.register(
             nv_command::CommandMeta {
                 id: nv_command::CommandId(id),
@@ -345,7 +498,11 @@ pub(crate) fn register_definition_commands(
             },
             std::rc::Rc::new(move |_, _window, cx| {
                 Workbench::update_active(cx, move |wb, window, cx| {
-                    wb.goto_location(kind, window, cx)
+                    if peek {
+                        wb.peek_location(kind, window, cx)
+                    } else {
+                        wb.goto_location(kind, window, cx)
+                    }
                 })
             }),
         )

@@ -366,6 +366,7 @@ impl Element for EditorElement {
                 minimap_max_column,
                 decorations: view.decorations.clone(),
                 link: view.link.clone(),
+                highlights: view.highlights.clone(),
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
             let plan = Rc::new(plan::build_plan(
@@ -532,6 +533,10 @@ impl Element for EditorElement {
         };
         let plan = &prepaint.plan;
         window.paint_quad(fill(bounds, style.background));
+        if let Some(gutter) = style.gutter_background {
+            let area = Bounds::new(origin, size(px(plan.text_x), bounds.size.height));
+            window.paint_quad(fill(area, gutter));
+        }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for r in &plan.rects {
                 if matches!(
@@ -575,6 +580,16 @@ impl Element for EditorElement {
                         | RectKind::CurrentFindMatch
                 ) {
                     paint(window, r);
+                }
+                // `box-sizing: border-box` with a 2px border.
+                if r.kind == RectKind::MatchHighlight {
+                    let mut q = quad(r);
+                    q.background = style.match_highlight.into();
+                    if let Some(border) = style.match_highlight_border {
+                        q.border_widths = gpui::Edges::all(px(2.));
+                        q.border_color = border;
+                    }
+                    window.paint_quad(q);
                 }
             }
             paint_squiggles(window, style, origin, &plan.squiggles);

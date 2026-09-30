@@ -370,6 +370,8 @@ pub struct ViewState {
     pub decorations: Rc<Decorations>,
     /// The cmd+hover link, buffer bytes.
     pub link: Option<Range<usize>>,
+    /// Ranges drawn like find matches in [`RectKind::MatchHighlight`], buffer bytes.
+    pub highlights: Vec<Range<usize>>,
 }
 
 /// A quick diff mark's shape (`dirty-diff-added`, `-modified`, `-deleted`).
@@ -438,6 +440,8 @@ pub enum RectKind {
     FindMatch,
     /// `currentFindMatch`.
     CurrentFindMatch,
+    /// A range the view highlights ([`ViewState::highlights`]: a peek's references).
+    MatchHighlight,
     Cursor,
     ScrollbarThumb,
     HorizontalScrollbarThumb,
@@ -980,6 +984,14 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             RectKind::FindMatch
         };
         range_rects(r, kind, &mut rects);
+    }
+    // Ranges the peek widget and the like mark, drawn like find matches.
+    let begin = state.highlights.partition_point(|r| r.end < first_byte);
+    for r in state.highlights[begin..]
+        .iter()
+        .take_while(|r| !lines.is_empty() && r.start <= last_byte)
+    {
+        range_rects(r, RectKind::MatchHighlight, &mut rects);
     }
     // Quick diff marks, a row at a time like VS Code's line decorations.
     let mark_x = gutter.decorations_left + QUICK_DIFF_LEFT;

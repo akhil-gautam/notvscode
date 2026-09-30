@@ -49,6 +49,13 @@ pub struct EditorStyle {
     pub glyph_margin: bool,
     /// `editorLink.activeForeground`: the cmd+hover link.
     pub link: Hsla,
+    /// The gutter's own background (a peek's `peekViewEditorGutter.background`); the
+    /// editor's otherwise.
+    pub gutter_background: Option<Hsla>,
+    /// [`crate::plan::RectKind::MatchHighlight`]'s fill and 2px border (a peek's
+    /// `peekViewEditor.matchHighlight*`).
+    pub match_highlight: Hsla,
+    pub match_highlight_border: Option<Hsla>,
     pub message: MessageStyle,
 }
 
@@ -336,6 +343,9 @@ impl EditorStyle {
             folding: true,
             glyph_margin: true,
             link: color("editorLink.activeForeground"),
+            gutter_background: None,
+            match_highlight: color("editor.rangeHighlightBackground"),
+            match_highlight_border: theme.color("editor.rangeHighlightBorder").map(hsla),
             message: MessageStyle {
                 background: color("editorHoverWidget.background"),
                 foreground: color("editorHoverWidget.foreground"),
@@ -357,6 +367,7 @@ impl EditorStyle {
             FindScope => Some(self.find.range_highlight),
             FindMatch => Some(self.find.match_highlight),
             CurrentFindMatch => Some(self.find.match_background),
+            MatchHighlight => Some(self.match_highlight),
             Cursor => Some(self.cursor),
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),
             Line(crate::plan::LineKind::Inserted) => Some(self.diff.inserted_line),

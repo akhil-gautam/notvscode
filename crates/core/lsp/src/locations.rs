@@ -112,6 +112,65 @@ impl ReferencesModel {
         })
     }
 
+    /// `nearestReference`: the one whose URI shares the longest prefix with `path`'s, then
+    /// the closest to `position` (lines weigh 100 columns).
+    pub fn nearest_reference(&self, path: &Path, position: Position) -> Option<usize> {
+        let uri = path_to_uri(path).as_str().to_string();
+        let prefix = |r: &Reference| {
+            let other = path_to_uri(&r.path).as_str().to_string();
+            uri.bytes()
+                .zip(other.bytes())
+                .take_while(|(a, b)| a == b)
+                .count()
+        };
+        let distance = |r: &Reference| {
+            (r.range.start.line.abs_diff(position.line) as u64) * 100
+                + r.range.start.character.abs_diff(position.character) as u64
+        };
+        // The first of equals wins (a stable sort).
+        (0..self.references.len()).min_by(|&a, &b| {
+            let (ra, rb) = (&self.references[a], &self.references[b]);
+            prefix(rb)
+                .cmp(&prefix(ra))
+                .then_with(|| distance(ra).cmp(&distance(rb)))
+        })
+    }
+
+    /// `nextOrPreviousReference`: within the file, then on to the next file's first (or the
+    /// previous file's last), round the list.
+    pub fn next_or_previous(&self, index: usize, next: bool) -> Option<usize> {
+        let groups = self.group_ranges();
+        let g = groups.iter().position(|r| r.contains(&index))?;
+        let group = &groups[g];
+        let (count, at) = (group.len(), index - group.start);
+        if groups.len() == 1 || (next && at + 1 < count) || (!next && at > 0) {
+            let at = if next {
+                (at + 1) % count
+            } else {
+                (at + count - 1) % count
+            };
+            return Some(group.start + at);
+        }
+        let n = groups.len();
+        Some(if next {
+            groups[(g + 1) % n].start
+        } else {
+            groups[(g + n - 1) % n].end - 1
+        })
+    }
+
+    /// Each file's references, as index ranges.
+    pub fn group_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+        for (i, r) in self.references.iter().enumerate() {
+            match out.last_mut() {
+                Some(g) if self.references[g.start].path == r.path => g.end = i + 1,
+                _ => out.push(i..i + 1),
+            }
+        }
+        out
+    }
+
     /// The references by file, in order.
     pub fn groups(&self) -> Vec<(&Path, Vec<&Reference>)> {
         let mut groups: Vec<(&Path, Vec<&Reference>)> = Vec::new();
