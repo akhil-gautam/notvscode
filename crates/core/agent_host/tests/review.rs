@@ -221,3 +221,31 @@ fn text_edits_apply_in_order_and_bad_ranges_are_errors() {
     }];
     assert!(apply_text_edits("é", &split).is_err());
 }
+
+#[test]
+fn a_failed_undo_keeps_the_file_in_the_working_set() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Harness::new(
+        &[("a.txt", BEFORE)],
+        |cwd| json!([{"do": "write", "path": cwd.join("a.txt"), "content": AFTER}]),
+    );
+    h.turn();
+    let a = h.path("a.txt");
+    // Neither the folder nor the file can be written now.
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o444)).expect("chmod");
+    fs::set_permissions(&h.cwd, fs::Permissions::from_mode(0o555)).expect("chmod");
+    let result = h
+        .session
+        .review_decision(ReviewDecision::UndoFile(a.clone()), &mut h.docs);
+    fs::set_permissions(&h.cwd, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let err = result.expect_err("the undo could not be written");
+    assert!(err.contains("a.txt"), "{err}");
+    assert_eq!(h.read("a.txt"), AFTER);
+    let file = h
+        .session
+        .review()
+        .file(&a)
+        .expect("still in the working set");
+    assert_eq!(file.baseline.as_deref(), Some(BEFORE));
+    assert_eq!(file.current.as_deref(), Some(AFTER));
+}

@@ -83,7 +83,8 @@ fn restore(path: PathBuf, bytes: &[u8]) -> Result<Option<PathBuf>, String> {
 impl AgentSession {
     /// Carry out a Keep or Undo. The files involved are first re-read (editor or disk), so the
     /// decision applies to what the user sees. Returns the files changed on disk, for open
-    /// editors to reload; an error names the file that could not be put back.
+    /// editors to reload; an error names the file that could not be put back, and that file
+    /// stays in the working set as it was.
     pub fn review_decision(
         &mut self,
         decision: ReviewDecision,
@@ -103,6 +104,7 @@ impl AgentSession {
             self.review_mut().sync_current(path, text);
         }
         let review = self.review_mut();
+        let undecided = review.files.clone();
         let actions: Vec<ReviewAction> = match decision {
             ReviewDecision::KeepHunk(p, i) => {
                 review.keep_hunk(&p, i);
@@ -123,16 +125,32 @@ impl AgentSession {
         let mut changed = Vec::new();
         let mut errors = Vec::new();
         for action in actions {
+            let path = action.path().to_path_buf();
             match apply(action, docs) {
                 Ok(Some(path)) => changed.push(path),
                 Ok(None) => {}
-                Err(e) => errors.push(e),
+                Err(e) => {
+                    errors.push(e);
+                    self.keep_undecided(&path, &undecided);
+                }
             }
         }
         if errors.is_empty() {
             Ok(changed)
         } else {
             Err(errors.join("\n"))
+        }
+    }
+
+    /// An undo that could not be written leaves `path`'s entry as it was before it.
+    fn keep_undecided(&mut self, path: &Path, undecided: &[nv_review::FileReview]) {
+        let Some(entry) = undecided.iter().find(|f| f.path == path) else {
+            return;
+        };
+        let files = &mut self.review_mut().files;
+        match files.iter_mut().find(|f| f.path == path) {
+            Some(f) => *f = entry.clone(),
+            None => files.push(entry.clone()),
         }
     }
 }
