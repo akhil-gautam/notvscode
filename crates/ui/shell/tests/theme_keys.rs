@@ -1,0 +1,126 @@
+//! Every theme colour key the UI crates name exists in VS Code 1.139.1's colour registry. A
+//! key the registry lacks resolves to nothing and draws in the magenta fallback.
+use gpui::TestAppContext;
+use nv_shell::Commands;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
+/// Dotted string literals in the UI sources that are neither colour keys nor command ids.
+const NOT_COLOR_KEYS: [&str; 1] = ["keybindings.json"];
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The contents of every `"..."` literal (escapes kept as written); `//` comments skipped.
+fn string_literals(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let mut chars = line.chars().peekable();
+        let mut lit: Option<String> = None;
+        let mut prev = ' ';
+        while let Some(c) = chars.next() {
+            match &mut lit {
+                Some(s) => match c {
+                    '\\' => {
+                        s.push(c);
+                        if let Some(n) = chars.next() {
+                            s.push(n);
+                        }
+                    }
+                    '"' => out.push(lit.take().unwrap()),
+                    _ => s.push(c),
+                },
+                None => {
+                    if c == '/' && chars.peek() == Some(&'/') {
+                        break;
+                    }
+                    // Skip char literals such as '"'.
+                    if c == '"' && prev != '\'' {
+                        lit = Some(String::new());
+                    }
+                }
+            }
+            prev = c;
+        }
+    }
+    out
+}
+
+fn looks_like_key(s: &str) -> bool {
+    let mut parts = s.split('.');
+    let first = parts.next().unwrap_or("");
+    first.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.contains('.')
+        && s.split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+#[gpui::test]
+fn every_theme_key_used_by_the_ui_is_in_the_color_registry(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    let commands: BTreeSet<&'static str> = cx.update(|cx| {
+        cx.global::<Commands>()
+            .0
+            .iter()
+            .map(|e| e.meta.id.0)
+            .collect()
+    });
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let registry: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("assets/themes/color-registry.json")).unwrap(),
+    )
+    .unwrap();
+    let known: BTreeSet<&str> = registry
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert!(known.len() > 900, "registry has {} keys", known.len());
+
+    let mut files = Vec::new();
+    for krate in ["app", "editor_view", "icons", "palette", "shell", "widgets"] {
+        rust_files(&root.join("crates/ui").join(krate).join("src"), &mut files);
+    }
+    let mut checked = BTreeSet::new();
+    let mut unknown = Vec::new();
+    for file in &files {
+        for lit in string_literals(&std::fs::read_to_string(file).unwrap()) {
+            if !looks_like_key(&lit)
+                || commands.contains(lit.as_str())
+                || NOT_COLOR_KEYS.contains(&lit.as_str())
+            {
+                continue;
+            }
+            if known.contains(lit.as_str()) {
+                checked.insert(lit);
+            } else {
+                unknown.push(format!("{}: {lit}", file.display()));
+            }
+        }
+    }
+    assert!(
+        unknown.is_empty(),
+        "not in color-registry.json:\n{}",
+        unknown.join("\n")
+    );
+    // The scan really sees the colour lookups.
+    for key in [
+        "editor.background",
+        "tab.activeBackground",
+        "quickInput.background",
+    ] {
+        assert!(checked.contains(key), "{key} not found by the scan");
+    }
+}

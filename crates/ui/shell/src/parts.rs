@@ -472,10 +472,11 @@ impl Workbench {
                         .min_h_0()
                         .child(view),
                 ),
+            // `.editor-group-watermark .shortcuts dl{color:var(--vscode-descriptionForeground)}`.
             _ => card
                 .items_center()
                 .justify_center()
-                .text_color(color(t, "editorWatermark.foreground"))
+                .text_color(color(t, "descriptionForeground"))
                 .child("Show All Commands ⇧⌘P"),
         }
     }
