@@ -289,3 +289,45 @@ fn unknown_tool_kinds_read_as_other() {
             .expect("parse");
     assert_eq!(c.kind, ToolKind::Other);
 }
+
+#[test]
+fn a_notice_during_a_turn_does_not_end_or_split_it() {
+    let notice = ThreadEvent::Notice {
+        level: NoticeLevel::Warning,
+        text: "could not resume the session; started a new one".into(),
+        at: 4,
+    };
+    let mut t = thread(&[
+        started(),
+        user("go"),
+        text("a"),
+        ThreadEvent::ToolCall(call("c1", ToolStatus::InProgress)),
+        notice,
+        text("b"),
+    ]);
+    assert!(t.in_turn(), "the agent is still working");
+    t.apply(&ended(Stop::Cancelled));
+    assert!(!t.in_turn());
+    let agents: Vec<usize> = t
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e, Entry::Agent { .. }))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(agents.len(), 1, "one agent entry: {:?}", t.entries);
+    let Entry::Agent { stop, parts, .. } = &t.entries[agents[0]] else {
+        unreachable!()
+    };
+    assert_eq!(stop, &Some(Stop::Cancelled));
+    assert!(
+        matches!(&parts[..], [Part::Text { text: a }, Part::Tool(_), Part::Text { text: b }] if a == "a" && b == "b"),
+        "the text after the notice joins the same response: {parts:?}"
+    );
+    assert!(
+        parts
+            .iter()
+            .all(|p| !matches!(p, Part::Tool(c) if !c.status.is_done())),
+        "every call failed: {parts:?}"
+    );
+}

@@ -297,12 +297,21 @@ impl Thread {
         self.runs.last()
     }
 
-    /// True while the last agent entry has not ended (a turn is streaming).
+    /// True while the last agent entry has not ended (a turn is streaming). Notices recorded
+    /// during a turn do not end it.
     pub fn in_turn(&self) -> bool {
         matches!(
-            self.entries.last(),
+            self.turn_entry().map(|i| &self.entries[i]),
             Some(Entry::Agent { stop: None, .. }) | Some(Entry::User { .. })
         )
+    }
+
+    /// The index of the last entry that is not a notice: the turn's user message or agent
+    /// response.
+    fn turn_entry(&self) -> Option<usize> {
+        self.entries
+            .iter()
+            .rposition(|e| !matches!(e, Entry::Notice { .. }))
     }
 
     /// The last tool call with `id`, anywhere in the thread.
@@ -332,22 +341,31 @@ impl Thread {
             })
     }
 
+    /// The index of the streaming agent entry (notices recorded since do not close it),
+    /// starting one if the thread has none.
+    fn open_entry(&mut self) -> usize {
+        if let Some(i) = self.turn_entry()
+            && matches!(self.entries[i], Entry::Agent { stop: None, .. })
+        {
+            return i;
+        }
+        let run = self.current_run();
+        self.entries.push(Entry::Agent {
+            run,
+            parts: Vec::new(),
+            stop: None,
+            at: self.updated_at,
+            ended_at: None,
+        });
+        self.entries.len() - 1
+    }
+
     /// The parts of the streaming agent entry, starting one if the thread has none.
     fn open_parts(&mut self) -> &mut Vec<Part> {
-        let run = self.current_run();
-        let open = matches!(self.entries.last(), Some(Entry::Agent { stop: None, .. }));
-        if !open {
-            self.entries.push(Entry::Agent {
-                run,
-                parts: Vec::new(),
-                stop: None,
-                at: self.updated_at,
-                ended_at: None,
-            });
-        }
-        match self.entries.last_mut() {
-            Some(Entry::Agent { parts, .. }) => parts,
-            _ => unreachable!("an open agent entry was just ensured"),
+        let i = self.open_entry();
+        match &mut self.entries[i] {
+            Entry::Agent { parts, .. } => parts,
+            _ => unreachable!("open_entry returns an agent entry"),
         }
     }
 
@@ -444,22 +462,25 @@ impl Thread {
             ThreadEvent::Plan { items } => self.plan = items.clone(),
             ThreadEvent::Commands { names } => self.commands = names.clone(),
             ThreadEvent::TurnEnded { stop, at } => {
-                self.open_parts();
-                if let Some(Entry::Agent {
-                    stop: s, ended_at, ..
-                }) = self.entries.last_mut()
+                let i = self.open_entry();
+                // Calls a cancelled or failed turn never finished cannot finish now.
+                let aborted = matches!(stop, Stop::Cancelled | Stop::Error { .. });
+                if let Entry::Agent {
+                    stop: s,
+                    ended_at,
+                    parts,
+                    ..
+                } = &mut self.entries[i]
                 {
                     *s = Some(stop.clone());
                     *ended_at = Some(*at);
-                }
-                // Calls a cancelled or failed turn never finished cannot finish now.
-                let aborted = matches!(stop, Stop::Cancelled | Stop::Error { .. });
-                if aborted && let Some(Entry::Agent { parts, .. }) = self.entries.last_mut() {
-                    for p in parts {
-                        if let Part::Tool(t) = p
-                            && !t.status.is_done()
-                        {
-                            t.status = ToolStatus::Failed;
+                    if aborted {
+                        for p in parts {
+                            if let Part::Tool(t) = p
+                                && !t.status.is_done()
+                            {
+                                t.status = ToolStatus::Failed;
+                            }
                         }
                     }
                 }
