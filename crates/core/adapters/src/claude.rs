@@ -27,7 +27,6 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader, PipeReader, PipeWriter, Write},
     path::Path,
-    process::Child,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -303,7 +302,7 @@ struct Session {
     id: String,
     peer: Peer,
     stdin: Mutex<Box<dyn Write + Send>>,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<nv_process::GroupChild>>,
     stderr: StderrTail,
     turn: Mutex<Option<Responder>>,
     interrupted: AtomicBool,
@@ -455,14 +454,16 @@ impl Session {
         });
     }
 
-    /// Close stdin (Claude Code exits on EOF), then kill it if it is still running soon after.
+    /// Close stdin (Claude Code exits on EOF), then kill its process group if it is still
+    /// running soon after. The kill is scheduled first: a write blocked on a wedged Claude holds
+    /// the stdin lock.
     fn close(self: &Arc<Self>) {
-        *self.stdin.lock().unwrap_or_else(|p| p.into_inner()) = Box::new(std::io::sink());
         let s = self.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(2));
             s.kill();
         });
+        *self.stdin.lock().unwrap_or_else(|p| p.into_inner()) = Box::new(std::io::sink());
     }
 
     fn kill(&self) {
@@ -472,7 +473,7 @@ impl Session {
             .unwrap_or_else(|p| p.into_inner())
             .as_mut()
         {
-            let _ = child.kill();
+            child.kill();
         }
     }
 

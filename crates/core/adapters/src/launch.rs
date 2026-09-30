@@ -2,15 +2,16 @@ use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
 };
 
-/// A running agent CLI: its stdout, stdin and stderr, and the process when there is one.
+/// A running agent CLI: its stdout, stdin and stderr, and the process when there is one (the
+/// leader of its own process group, so killing it ends what it started).
 pub struct Transport {
     pub reader: Box<dyn Read + Send>,
     pub writer: Box<dyn Write + Send>,
     pub stderr: Option<Box<dyn Read + Send>>,
-    pub child: Option<Child>,
+    pub child: Option<nv_process::GroupChild>,
 }
 
 /// Starts the agent CLI for one session (tests start a scripted stand-in instead).
@@ -40,14 +41,13 @@ impl Launch for ProcessLaunch {
         for (k, v) in &self.env {
             cmd.env(k, v);
         }
-        let mut child = cmd.spawn()?;
+        let mut child = nv_process::spawn(&mut cmd)?;
         let missing = || io::Error::other("child pipes missing");
         Ok(Transport {
-            reader: Box::new(child.stdout.take().ok_or_else(missing)?),
-            writer: Box::new(child.stdin.take().ok_or_else(missing)?),
+            reader: Box::new(child.take_stdout().ok_or_else(missing)?),
+            writer: Box::new(child.take_stdin().ok_or_else(missing)?),
             stderr: child
-                .stderr
-                .take()
+                .take_stderr()
                 .map(|e| Box::new(e) as Box<dyn Read + Send>),
             child: Some(child),
         })

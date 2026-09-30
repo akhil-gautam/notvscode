@@ -7,7 +7,6 @@ use nv_jsonrpc::{Incoming, Peer};
 use serde_json::Value;
 use std::{
     io::{PipeReader, PipeWriter, Read},
-    process::Child,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -42,7 +41,7 @@ pub(crate) fn notify(peer: &Peer, session: &str, update: SessionUpdate) {
 }
 
 /// How the process ended, once it has closed its stdout; one that lingers is killed.
-pub(crate) fn exit_status(child: &mut Child) -> Option<std::process::ExitStatus> {
+pub(crate) fn exit_status(child: &mut nv_process::GroupChild) -> Option<std::process::ExitStatus> {
     let deadline = Instant::now() + Duration::from_secs(1);
     while Instant::now() < deadline {
         match child.try_wait() {
@@ -51,8 +50,19 @@ pub(crate) fn exit_status(child: &mut Child) -> Option<std::process::ExitStatus>
             Err(_) => return None,
         }
     }
-    let _ = child.kill();
-    child.wait().ok()
+    child.kill_and_wait()
+}
+
+/// The last `limit` bytes of `text`, starting at a character boundary.
+pub(crate) fn tail(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut cut = text.len() - limit;
+    while !text.is_char_boundary(cut) {
+        cut += 1;
+    }
+    &text[cut..]
 }
 
 /// What the user decided about a tool call.

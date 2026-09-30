@@ -5,7 +5,9 @@
 //! Codex edits files itself; the agent host reviews them through git like any agent that does.
 use crate::{
     launch::Launch,
-    server::{Decision, StderrTail, ask_permission, exit_status, notify, spawn_server, to_value},
+    server::{
+        Decision, StderrTail, ask_permission, exit_status, notify, spawn_server, tail, to_value,
+    },
 };
 use agent_client_protocol_schema::{
     ProtocolVersion,
@@ -27,7 +29,6 @@ use std::{
     collections::{HashMap, HashSet},
     io::{PipeReader, PipeWriter},
     path::Path,
-    process::Child,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -245,9 +246,10 @@ impl Bridge {
         stderr.follow(transport.stderr);
         let mut child = transport.child;
         let (codex, codex_rx) = Peer::from_streams(transport.reader, transport.writer);
-        let fail = |what: String, child: &mut Option<Child>| {
+        let fail = |what: String, child: &mut Option<nv_process::GroupChild>| {
+            // Kill and reap: nothing else will wait for this process.
             if let Some(c) = child.as_mut() {
-                let _ = c.kill();
+                c.kill_and_wait();
             }
             stderr.settle(Duration::from_millis(500));
             RpcError::internal(failure(&stderr, &what))
@@ -339,7 +341,7 @@ struct Session {
     id: String,
     acp: Peer,
     codex: Peer,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<nv_process::GroupChild>>,
     stderr: StderrTail,
     alive: AtomicBool,
     turn: Mutex<Turn>,
@@ -486,7 +488,7 @@ impl Session {
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(2));
             if let Some(c) = lock(&s.child).as_mut() {
-                let _ = c.kill();
+                c.kill();
             }
         });
     }
@@ -539,13 +541,8 @@ impl Session {
                         return;
                     };
                     item.output.push_str(text("delta"));
-                    if item.output.len() > OUTPUT_LIMIT {
-                        let mut cut = item.output.len() - OUTPUT_LIMIT;
-                        while !item.output.is_char_boundary(cut) {
-                            cut += 1;
-                        }
-                        item.output.drain(..cut);
-                    }
+                    let cut = item.output.len() - tail(&item.output, OUTPUT_LIMIT).len();
+                    item.output.drain(..cut);
                     item.output.clone()
                 };
                 self.update(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
@@ -669,7 +666,7 @@ impl Session {
                     ToolCallStatus::Completed
                 });
                 if let Some(output) = item["aggregatedOutput"].as_str() {
-                    fields = fields.content(vec![output_content(output)]);
+                    fields = fields.content(vec![output_content(tail(output, OUTPUT_LIMIT))]);
                 }
                 self.update(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
                     id.to_string(),

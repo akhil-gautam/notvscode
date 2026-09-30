@@ -3634,6 +3634,7 @@ dependencies = [
  "futures",
  "nv_acp",
  "nv_jsonrpc",
+ "nv_process",
  "serde",
  "serde_json",
  "tracing",

@@ -40,6 +40,8 @@ struct FakeCodex {
     seen: Arc<Mutex<Vec<Value>>>,
     /// Exit before answering `initialize`, with this on stderr.
     fail_start: Option<&'static str>,
+    /// Launch a real process too (as a real CLI is one), recording its pid here.
+    real_child: Option<Arc<Mutex<Option<u32>>>>,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -243,6 +245,24 @@ impl FakeCodex {
                             );
                             send(&mut out, &completed("failed", Value::Null));
                         }
+                        "flood" => {
+                            let output = format!("{}END\n", "x".repeat(300 * 1024));
+                            send(
+                                &mut out,
+                                &note(
+                                    "item/started",
+                                    json!({"threadId": THREAD, "turnId": TURN, "item": command_item("inProgress", None, None)}),
+                                ),
+                            );
+                            send(
+                                &mut out,
+                                &note(
+                                    "item/completed",
+                                    json!({"threadId": THREAD, "turnId": TURN, "item": command_item("completed", Some(&output), Some(0))}),
+                                ),
+                            );
+                            send(&mut out, &completed("completed", Value::Null));
+                        }
                         "die" => {
                             let _ = writeln!(err, "thread 'main' panicked: out of memory");
                             let _ = err.flush();
@@ -288,11 +308,19 @@ impl Launch for FakeCodex {
         let (stderr_r, stderr_w) = pipe()?;
         let me = self.clone();
         thread::spawn(move || me.run(stdin_r, stdout_w, stderr_w));
+        let child = match &self.real_child {
+            Some(pid) => {
+                let child = nv_process::spawn(std::process::Command::new("sleep").arg("30"))?;
+                *pid.lock().unwrap() = Some(child.id());
+                Some(child)
+            }
+            None => None,
+        };
         Ok(Transport {
             reader: Box::new(stdout_r),
             writer: Box::new(stdin_w),
             stderr: Some(Box::new(stderr_r)),
-            child: None,
+            child,
         })
     }
 }
@@ -622,4 +650,64 @@ fn display_commands_drop_the_login_shell_wrapper() {
         codex::mode_of(&json!("on-request"), &json!({"type": "workspaceWrite"})),
         "auto"
     );
+}
+
+/// Whether process `pid` exists (a zombie counts).
+fn alive(pid: u32) -> bool {
+    std::process::Command::new("/bin/ps")
+        .args(["-o", "pid=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+}
+
+#[test]
+fn a_codex_that_cannot_start_is_killed_and_reaped() {
+    let pid = Arc::new(Mutex::new(None));
+    let fake = FakeCodex {
+        fail_start: Some("Error: not logged in. Run `codex login`."),
+        real_child: Some(pid.clone()),
+        ..FakeCodex::default()
+    };
+    let mut client = client(&fake);
+    client.wait(client.acp.initialize()).unwrap();
+    assert!(
+        client
+            .wait(client.acp.new_session(Path::new("/work/demo")))
+            .is_err()
+    );
+    let pid = pid.lock().unwrap().expect("launched");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) {
+        assert!(
+            Instant::now() < deadline,
+            "process {pid} is left behind (a zombie?)"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_commands_whole_output_is_trimmed_like_its_stream() {
+    let fake = FakeCodex::default();
+    let mut client = client(&fake);
+    let session = client.start();
+    assert_eq!(client.prompt(&session, "flood"), Ok(StopReason::EndTurn));
+    let last = client
+        .updates
+        .iter()
+        .rev()
+        .find_map(|u| match u {
+            SessionUpdate::ToolCallUpdate(u) => Some(u.fields.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let Some([ToolCallContent::Content(c)]) = last.content.as_deref() else {
+        panic!("{last:?}")
+    };
+    let text = serde_json::to_value(&c.content).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.len() <= 256 * 1024 + 16, "{} bytes", text.len());
+    assert!(text.ends_with("END\n```"), "{}", &text[text.len() - 20..]);
 }
