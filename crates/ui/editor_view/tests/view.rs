@@ -265,7 +265,11 @@ fn scrolling_alone_does_not_announce_a_change(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), 5.0);
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
     cx.simulate_input("x");
-    assert_eq!(events.borrow().as_slice(), &[EditorEvent::Changed]);
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[EditorEvent::Changed, EditorEvent::Typed],
+        "typing announces the change, then that it was typed"
+    );
 }
 
 #[gpui::test]

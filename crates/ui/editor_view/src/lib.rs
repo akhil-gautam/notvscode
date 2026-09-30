@@ -2,6 +2,7 @@
 //! `EditorElement`, whose prepaint builds a gpui-free [`plan::RenderPlan`] and whose paint
 //! draws it.
 pub mod cache;
+mod content_widget;
 mod element;
 pub mod find_widget;
 mod input;
@@ -13,6 +14,7 @@ pub mod style;
 mod view;
 mod zones;
 
+pub use content_widget::{ContentWidget, LineBox};
 pub use element::EditorElement;
 pub use style::{DiffStyle, EditorStyle, FindStyle, MessageStyle, MinimapStyle, TokenPaint};
 pub use view::{CONTEXT_KEYS, EditorEvent, EditorView};

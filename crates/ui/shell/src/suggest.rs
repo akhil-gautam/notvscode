@@ -1,0 +1,925 @@
+//! IntelliSense suggestions (VS Code `suggestController.ts`, `suggestModel.ts` and
+//! `suggestWidget.ts`). Ctrl+Space (or Cmd+I) asks the document's server for completions
+//! at the cursor, as do typing a word (`editor.quickSuggestions`, once
+//! `editor.quickSuggestionsDelay` passes) and typing a trigger character. The suggest
+//! widget lists the items that match the word before the cursor, filtered again as it
+//! changes. It closes when the cursor leaves the line or moves before where it was asked
+//! (unless still in a word, which asks again), the line's indentation changes, the editor
+//! loses focus, on Escape, or when typing leaves nothing matching. Up, Down, Page Up and
+//! Page Down select, wrapping around.
+use crate::{
+    documents::{DocId, update_workbench},
+    globals::ThemeExt,
+    theme_ext::color,
+    workbench::Workbench,
+};
+use gpui::{
+    AnyElement, App, BoxShadow, Context, Entity, FontWeight, HighlightStyle, Hsla, MouseButton,
+    Render, ScrollWheelEvent, SharedString, StyledText, WeakEntity, Window, div, point, prelude::*,
+    px,
+};
+use nv_editor::Editor;
+use nv_editor_view::{ContentWidget, EditorView};
+use nv_icons::{Icon, icon};
+use nv_keymap::ContextKeys;
+use nv_lsp::completion::{CompletionRequest, Match, parse_response};
+use nv_lsp::lsp::{
+    CompletionContext, CompletionParams, CompletionTriggerKind, TextDocumentIdentifier,
+    TextDocumentPositionParams,
+};
+use nv_lsp::{CompletionModel, FuzzyOptions, Suggestion};
+use std::{ops::Range, time::Duration};
+
+/// `maxVisibleSuggestions`.
+const MAX_VISIBLE: usize = 12;
+/// `defaultSize.width`; the loading and empty messages take half.
+const WIDTH: f32 = 430.0;
+/// `.suggest-widget` border.
+const BORDER: f32 = 1.0;
+/// `cornerRadius.large`.
+const RADIUS: f32 = 8.0;
+/// `.suggest-widget>.message{padding-left:22px}`.
+const MESSAGE_PADDING: f32 = 22.0;
+/// An explicit request shows "Loading..." if its reply takes longer than this
+/// (`showTriggered(auto, 50)`).
+const LOADING_DELAY: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetState {
+    /// Waiting for the server, not yet showing.
+    Pending,
+    Loading,
+    /// "No suggestions." (an explicit request with none).
+    Empty,
+    Open,
+}
+
+/// The suggest widget: the matching items, the selected one, and the rows in view.
+pub struct SuggestWidget {
+    model: Option<CompletionModel>,
+    state: WidgetState,
+    selected: usize,
+    top: usize,
+    /// Rows the widget shows at once (its height).
+    visible: usize,
+    item_height: f32,
+    font_family: SharedString,
+    font_size: f32,
+    workbench: WeakEntity<Workbench>,
+}
+
+impl SuggestWidget {
+    fn new(view: &EditorView, workbench: WeakEntity<Workbench>) -> Self {
+        let style = view.style();
+        SuggestWidget {
+            model: None,
+            state: WidgetState::Pending,
+            selected: 0,
+            top: 0,
+            visible: 0,
+            item_height: style.line_height.as_f32(),
+            font_family: style.font_family.clone(),
+            font_size: style.font_size.as_f32(),
+            workbench,
+        }
+    }
+
+    pub fn state(&self) -> WidgetState {
+        self.state
+    }
+
+    pub fn matches(&self) -> &[Match] {
+        self.model.as_ref().map_or(&[], |m| m.matches())
+    }
+
+    pub fn selected(&self) -> Option<usize> {
+        (self.state == WidgetState::Open && !self.matches().is_empty()).then_some(self.selected)
+    }
+
+    /// The selected match's suggestion.
+    pub fn selected_suggestion(&self) -> Option<&Suggestion> {
+        let m = self.matches().get(self.selected()?)?;
+        self.model.as_ref()?.items().get(m.index)
+    }
+
+    /// The labels listed, best first.
+    pub fn labels(&self) -> Vec<String> {
+        let Some(model) = &self.model else {
+            return Vec::new();
+        };
+        model
+            .matches()
+            .iter()
+            .map(|m| model.items()[m.index].item.label.clone())
+            .collect()
+    }
+
+    /// Select `ix`, scrolled into view.
+    fn select(&mut self, ix: usize) {
+        let len = self.matches().len();
+        if len == 0 {
+            return;
+        }
+        self.selected = ix.min(len - 1);
+        let visible = self.visible.max(1);
+        if self.selected < self.top {
+            self.top = self.selected;
+        } else if self.selected >= self.top + visible {
+            self.top = self.selected + 1 - visible;
+        }
+    }
+
+    /// `focusNext`/`focusPrevious` (by one, wrapping) and `focusNextPage`/`focusPreviousPage`
+    /// (by the rows in view, stopping at the ends).
+    fn move_selection(&mut self, delta: isize, page: bool) {
+        let len = self.matches().len() as isize;
+        if len == 0 {
+            return;
+        }
+        let cur = self.selected as isize;
+        let next = if page {
+            let step = self.visible.max(1) as isize - 1;
+            (cur + delta * step.max(1)).clamp(0, len - 1)
+        } else {
+            (cur + delta).rem_euclid(len)
+        };
+        self.select(next as usize);
+    }
+
+    /// The widget's outer size for its state.
+    fn size(&self, rows: usize) -> (f32, f32) {
+        let ih = self.item_height;
+        match self.state {
+            WidgetState::Loading | WidgetState::Empty => {
+                (WIDTH / 2.0 + 2.0 * BORDER, ih + 4.0 * BORDER)
+            }
+            // `_layout`: the list's content height and the border, at most 12 rows.
+            _ => (
+                WIDTH + 2.0 * BORDER,
+                (MAX_VISIBLE as f32 * ih).min(rows as f32 * ih + 2.0 * BORDER) + 2.0 * BORDER,
+            ),
+        }
+    }
+
+    fn render_row(&self, ix: usize, m: &Match, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self.model.as_ref()?.items().get(m.index)?;
+        let t = cx.theme();
+        let focused = ix == self.selected;
+        let item = &s.item;
+        let (name, key) = kind_icon(s.kind());
+        let icon_color = if focused {
+            color(t, "editorSuggestWidget.selectedIconForeground")
+        } else {
+            color(t, key)
+        };
+        let highlight = if focused {
+            color(t, "editorSuggestWidget.focusHighlightForeground")
+        } else {
+            color(t, "editorSuggestWidget.highlightForeground")
+        };
+        let foreground = if focused {
+            color(t, "editorSuggestWidget.selectedForeground")
+        } else {
+            color(t, "editorSuggestWidget.foreground")
+        };
+        let label = one_line(&item.label);
+        let label = highlighted(&label, &char_ranges(&label, &m.highlights()), highlight);
+        let deprecated = item.deprecated == Some(true)
+            || item
+                .tags
+                .as_ref()
+                .is_some_and(|t| t.contains(&nv_lsp::lsp::CompletionItemTag::DEPRECATED));
+        // A string label shows its detail when focused; `labelDetails` show on every row.
+        let (parameters, details) = match &item.label_details {
+            Some(d) => (
+                parameters_label(&one_line(d.detail.as_deref().unwrap_or(""))),
+                one_line(d.description.as_deref().unwrap_or("")),
+            ),
+            None if focused => (
+                String::new(),
+                one_line(item.detail.as_deref().unwrap_or("")),
+            ),
+            None => (String::new(), String::new()),
+        };
+        let small = self.font_size * 0.85;
+        let ih = self.item_height;
+        let workbench = self.workbench.clone();
+        Some(
+            div()
+                .id(("suggest-row", ix))
+                .debug_selector(move || format!("suggest-row-{ix}"))
+                .flex()
+                .h(px(ih))
+                .pr(px(10.))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .text_color(foreground)
+                .when(focused, |d| {
+                    d.bg(color(t, "editorSuggestWidget.selectedBackground"))
+                })
+                .when(!focused, |d| {
+                    d.hover(|d| d.bg(color(t, "list.hoverBackground")))
+                })
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(wb) = workbench.upgrade() {
+                        wb.update(cx, |wb, cx| wb.suggest_click(ix, window, cx));
+                    }
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .h_full()
+                        .pl(px(2.))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .mr(px(4.))
+                                .child(icon(
+                                    Icon::by_name(name).unwrap_or(Icon::SymbolMisc),
+                                    px(16.),
+                                    icon_color,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .overflow_hidden()
+                                .when(deprecated, |d| d.opacity(0.66).line_through())
+                                .child(div().flex_none().child(label))
+                                .when(!parameters.is_empty(), |d| {
+                                    d.child(div().overflow_hidden().opacity(0.6).child(parameters))
+                                }),
+                        )
+                        .when(!details.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .max_w(gpui::relative(0.7))
+                                    .overflow_hidden()
+                                    .ml(px(small * 1.1))
+                                    .text_size(px(small))
+                                    .child(details),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for SuggestWidget {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let base = div()
+            .debug_selector(|| "suggest-widget".into())
+            .size_full()
+            .overflow_hidden()
+            .border(px(BORDER))
+            .border_color(color(t, "editorSuggestWidget.border"))
+            .rounded(px(RADIUS))
+            .bg(color(t, "editorSuggestWidget.background"))
+            .text_color(color(t, "editorSuggestWidget.foreground"))
+            .shadow(vec![BoxShadow {
+                color: color(t, "widget.shadow"),
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(8.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .font_family(self.font_family.clone())
+            .text_size(px(self.font_size))
+            .line_height(px(self.item_height));
+        let message = match self.state {
+            WidgetState::Loading => Some("Loading..."),
+            WidgetState::Empty => Some("No suggestions."),
+            _ => None,
+        };
+        if let Some(message) = message {
+            return base
+                .flex()
+                .items_center()
+                .pl(px(MESSAGE_PADDING))
+                .child(message)
+                .into_any_element();
+        }
+        let matches: Vec<Match> = self
+            .matches()
+            .iter()
+            .skip(self.top)
+            .take(self.visible)
+            .cloned()
+            .collect();
+        let rows: Vec<AnyElement> = matches
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| self.render_row(self.top + i, m, cx))
+            .collect();
+        base.id("suggest-list")
+            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                let lines =
+                    ev.delta.pixel_delta(px(this.item_height)).y.as_f32() / this.item_height;
+                let max = this.matches().len().saturating_sub(this.visible);
+                let top = (this.top as f32 - lines.round()).clamp(0.0, max as f32);
+                this.top = top as usize;
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .children(rows)
+            .into_any_element()
+    }
+}
+
+/// The codicon and its colour for a completion kind in VS Code's numbering
+/// (`CompletionItemKinds.toIcon`, `symbolIcons.css`).
+pub fn kind_icon(kind: u8) -> (&'static str, &'static str) {
+    match kind {
+        0 => ("symbol-method", "symbolIcon.methodForeground"),
+        1 => ("symbol-function", "symbolIcon.functionForeground"),
+        2 => ("symbol-constructor", "symbolIcon.constructorForeground"),
+        3 => ("symbol-field", "symbolIcon.fieldForeground"),
+        4 => ("symbol-variable", "symbolIcon.variableForeground"),
+        5 => ("symbol-class", "symbolIcon.classForeground"),
+        6 => ("symbol-struct", "symbolIcon.structForeground"),
+        7 => ("symbol-interface", "symbolIcon.interfaceForeground"),
+        8 => ("symbol-module", "symbolIcon.moduleForeground"),
+        10 => ("symbol-event", "symbolIcon.eventForeground"),
+        11 => ("symbol-operator", "symbolIcon.operatorForeground"),
+        12 => ("symbol-unit", "symbolIcon.unitForeground"),
+        13 => ("symbol-value", "symbolIcon.enumeratorForeground"),
+        14 => ("symbol-constant", "symbolIcon.constantForeground"),
+        15 => ("symbol-enum", "symbolIcon.enumeratorForeground"),
+        16 => (
+            "symbol-enum-member",
+            "symbolIcon.enumeratorMemberForeground",
+        ),
+        17 => ("symbol-keyword", "symbolIcon.keywordForeground"),
+        18 => ("symbol-text", "symbolIcon.textForeground"),
+        19 => ("symbol-color", "symbolIcon.colorForeground"),
+        20 => ("symbol-file", "symbolIcon.fileForeground"),
+        21 => ("symbol-reference", "symbolIcon.referenceForeground"),
+        23 => ("symbol-folder", "symbolIcon.folderForeground"),
+        24 => (
+            "symbol-type-parameter",
+            "symbolIcon.typeParameterForeground",
+        ),
+        28 => ("symbol-snippet", "symbolIcon.snippetForeground"),
+        _ => ("symbol-property", "symbolIcon.propertyForeground"),
+    }
+}
+
+/// `labelEscapeNewLines` / `kSo`: a label on one line.
+fn one_line(s: &str) -> String {
+    s.replace(['\r', '\n'], "")
+}
+
+/// `Djr`: a label detail that does not start with punctuation gets a space before it.
+fn parameters_label(s: &str) -> String {
+    let punctuation = "()[]{}<>\"'`~!@#$%^&*+=,.:;?/\\|-";
+    match s.chars().next() {
+        None => String::new(),
+        Some(c) if c.is_whitespace() || punctuation.contains(c) => s.to_string(),
+        Some(_) => format!(" {s}"),
+    }
+}
+
+/// Char ranges of `text` as byte ranges.
+fn char_ranges(text: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(b, _)| b);
+    ranges.iter().map(|r| byte(r.start)..byte(r.end)).collect()
+}
+
+fn highlighted(text: &str, ranges: &[Range<usize>], color: Hsla) -> StyledText {
+    let highlights = ranges
+        .iter()
+        .filter(|r| r.start < r.end && r.end <= text.len())
+        .map(|r| {
+            (
+                r.clone(),
+                HighlightStyle {
+                    color: Some(color),
+                    font_weight: Some(FontWeight::BOLD),
+                    ..HighlightStyle::default()
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    StyledText::new(text.to_string()).with_highlights(highlights)
+}
+
+/// The start of the word the cursor ends (`getWordUntilPosition`), else the cursor.
+fn word_start(editor: &Editor, offset: usize) -> usize {
+    let rope = editor.rope();
+    let line = rope.line_range(rope.byte_to_line(offset));
+    let text = rope.slice(line.clone()).into_owned();
+    let col = offset - line.start;
+    nv_editor::words::word_at(&text, col, &editor.options.word_separators)
+        .filter(|w| w.start < col)
+        .map_or(offset, |w| line.start + w.start)
+}
+
+/// The word around the cursor (`getWordAtPosition`), as the default replace range.
+fn word_range(editor: &Editor, offset: usize) -> Range<usize> {
+    let rope = editor.rope();
+    let line = rope.line_range(rope.byte_to_line(offset));
+    let text = rope.slice(line.clone()).into_owned();
+    nv_editor::words::word_at(&text, offset - line.start, &editor.options.word_separators)
+        .map_or(offset..offset, |w| line.start + w.start..line.start + w.end)
+}
+
+fn leading_whitespace(editor: &Editor, offset: usize) -> String {
+    let rope = editor.rope();
+    rope.line_text(rope.byte_to_line(offset))
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect()
+}
+
+/// A request for suggestions and the widget showing them.
+pub(crate) struct SuggestSession {
+    pub doc: DocId,
+    pub view: Entity<EditorView>,
+    pub widget: Entity<SuggestWidget>,
+    /// Where it was asked: the cursor, the word start before it, the line and its
+    /// indentation (`LineContext`).
+    pub cursor: usize,
+    pub word_start: usize,
+    pub line: usize,
+    pub indentation: String,
+    pub auto: bool,
+    pub epoch: u64,
+}
+
+impl Workbench {
+    /// `editor.action.triggerSuggest`.
+    pub fn trigger_suggest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_document().map(|d| d.id) {
+            self.suggest_request(id, false, None, window, cx);
+        }
+    }
+
+    /// Ask the server of document `id` for completions at the cursor.
+    pub(crate) fn suggest_request(
+        &mut self,
+        id: DocId,
+        auto: bool,
+        trigger_character: Option<char>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc(id).filter(|d| !d.loading) else {
+            return;
+        };
+        let Some(path) = doc.path.clone() else { return };
+        let view = doc.view.clone();
+        let Some(server) = self.server_for(id) else {
+            return;
+        };
+        if server.capabilities.completion_provider.is_none() {
+            return;
+        }
+        let (cursor, rope, word, start, indentation, language) = {
+            let editor = view.read(cx).editor();
+            if editor.options.read_only {
+                return;
+            }
+            let cursor = editor.selections().primary().head;
+            (
+                cursor,
+                editor.rope().clone(),
+                word_range(editor, cursor),
+                word_start(editor, cursor),
+                leading_whitespace(editor, cursor),
+                editor.language().id,
+            )
+        };
+        let (trigger_kind, trigger_character) = match trigger_character {
+            Some(c) => (
+                CompletionTriggerKind::TRIGGER_CHARACTER,
+                Some(c.to_string()),
+            ),
+            None => (CompletionTriggerKind::INVOKED, None),
+        };
+        let request = server
+            .server
+            .request::<CompletionRequest>(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier {
+                        uri: nv_lsp::path_to_uri(&path),
+                    },
+                    position: nv_lsp::to_position(&rope, cursor),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: Some(CompletionContext {
+                    trigger_kind,
+                    trigger_character,
+                }),
+            });
+        self.suggest_epoch += 1;
+        let epoch = self.suggest_epoch;
+        let settings = self.settings.for_language(language).editor.suggest;
+        let options = FuzzyOptions {
+            first_match_can_be_weak: !settings.match_on_word_start_only,
+            ..FuzzyOptions::default()
+        };
+        let widget = SuggestWidget::new(view.read(cx), cx.entity().downgrade());
+        let session = SuggestSession {
+            doc: id,
+            widget: cx.new(|_| widget),
+            view: view.clone(),
+            cursor,
+            word_start: start,
+            line: rope.byte_to_line(cursor),
+            indentation,
+            auto,
+            epoch,
+        };
+        // A session already showing keeps its widget until the reply replaces it.
+        if let Some(old) = self.suggest.take()
+            && old.widget.read(cx).state != WidgetState::Pending
+            && old.doc == id
+        {
+            self.suggest = Some(SuggestSession {
+                widget: old.widget,
+                ..session
+            });
+        } else {
+            if let Some(old) = self.suggest.take() {
+                old.view.update(cx, |v, cx| v.set_content_widget(None, cx));
+            }
+            self.suggest = Some(session);
+        }
+        if !auto {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(LOADING_DELAY).await;
+                update_workbench(&this, cx, move |wb, _, cx| {
+                    let Some(s) = wb.suggest.as_ref().filter(|s| s.epoch == epoch) else {
+                        return;
+                    };
+                    let widget = s.widget.clone();
+                    if widget.read(cx).state == WidgetState::Pending {
+                        widget.update(cx, |w, _| w.state = WidgetState::Loading);
+                        wb.suggest_layout(cx);
+                    }
+                })
+                .await;
+            })
+            .detach();
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = request.await;
+            update_workbench(&this, cx, move |wb, _, cx| {
+                let Some(s) = wb.suggest.as_ref().filter(|s| s.epoch == epoch) else {
+                    return;
+                };
+                let response = match reply {
+                    Ok(value) => value.and_then(parse_response),
+                    Err(err) => {
+                        if !err.is_cancelled() {
+                            tracing::warn!(%err, "completion failed");
+                        }
+                        None
+                    }
+                };
+                let (items, incomplete) = match response {
+                    Some(r) => Suggestion::from_response(r, &rope, cursor, word),
+                    None => (Vec::new(), false),
+                };
+                let mut model = CompletionModel::new(items, incomplete, options);
+                model.graceful = settings.filter_graceful;
+                let widget = s.widget.clone();
+                widget.update(cx, |w, _| {
+                    w.model = Some(model);
+                    w.selected = 0;
+                    w.top = 0;
+                });
+                wb.suggest_refilter(cx);
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// Filter for the cursor now and show what matches, the first (or preselected) item
+    /// selected (`onDidSuggest`); close when an automatic session has nothing left.
+    fn suggest_refilter(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = &self.suggest else { return };
+        let (widget, view, auto) = (s.widget.clone(), s.view.clone(), s.auto);
+        let editor = view.read(cx).editor();
+        let (rope, head) = (editor.rope().clone(), editor.selections().primary().head);
+        let filtered = widget.update(cx, |w, _| {
+            let model = w.model.as_mut()?;
+            let count = model.filter(&rope, head).len();
+            Some((count, model.selection()))
+        });
+        let Some((count, selection)) = filtered else {
+            return;
+        };
+        if count == 0 && auto {
+            self.suggest_cancel(cx);
+            return;
+        }
+        widget.update(cx, |w, cx| {
+            w.state = if count == 0 {
+                WidgetState::Empty
+            } else {
+                WidgetState::Open
+            };
+            w.top = 0;
+            w.visible = count.min(MAX_VISIBLE);
+            w.select(selection);
+            cx.notify();
+        });
+        self.suggest_layout(cx);
+    }
+
+    /// Size the widget and put it below the cursor's line, or above when there is more
+    /// room there and not enough below (`SuggestWidget._layout`).
+    fn suggest_layout(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = &self.suggest else { return };
+        let (widget, view) = (s.widget.clone(), s.view.clone());
+        let head = view.read(cx).editor().selections().primary().head;
+        // Before the editor's first frame there is no line to measure from.
+        let b = view.read(cx).line_box(head);
+        let (width, height, above) = widget.update(cx, |w, cx| {
+            let rows = w.matches().len();
+            let (width, wanted) = w.size(rows);
+            let (below, above_room) = match b {
+                Some(b) => ((b.editor_height - b.bottom).min(wanted), b.top.min(wanted)),
+                None => (wanted, 0.0),
+            };
+            let above = wanted > below && above_room > below;
+            let height = wanted.min(if above { above_room } else { below }).max(0.0);
+            if w.state == WidgetState::Open {
+                let inner = (height - 4.0 * BORDER).max(w.item_height);
+                w.visible = ((inner / w.item_height).floor() as usize).clamp(1, rows.max(1));
+                let selected = w.selected;
+                w.select(selected);
+            }
+            cx.notify();
+            (width, height, above)
+        });
+        if widget.read(cx).state == WidgetState::Pending {
+            return;
+        }
+        view.update(cx, |v, cx| {
+            v.set_content_widget(
+                Some(ContentWidget {
+                    view: widget.into(),
+                    offset: head,
+                    above,
+                    width,
+                    height,
+                }),
+                cx,
+            )
+        });
+    }
+
+    /// `hideSuggestWidget` and every other way the session ends.
+    pub fn suggest_cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self.suggest.take() {
+            s.view.update(cx, |v, cx| v.set_content_widget(None, cx));
+            cx.notify();
+        }
+    }
+
+    /// The editor of document `id` changed (`SuggestModel._onCursorChange` and
+    /// `_onNewContext`).
+    pub(crate) fn suggest_changed(
+        &mut self,
+        id: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = &self.suggest else { return };
+        if s.doc != id {
+            return;
+        }
+        let editor = s.view.read(cx).editor();
+        let head = editor.selections().primary().head;
+        let rope = editor.rope();
+        if rope.byte_to_line(head) != s.line || leading_whitespace(editor, head) != s.indentation {
+            self.suggest_cancel(cx);
+            return;
+        }
+        let start = word_start(editor, head);
+        if head < s.cursor {
+            // Back before where it was asked: ask again in a word, else close.
+            let auto = s.auto;
+            if start < head {
+                self.suggest_request(id, auto, None, window, cx);
+            } else {
+                self.suggest_cancel(cx);
+            }
+            return;
+        }
+        if start > s.word_start && self.quick_suggest_allowed(id, head, cx) {
+            // A new word started while suggestions showed.
+            let auto = s.auto;
+            self.suggest_request(id, auto, None, window, cx);
+            return;
+        }
+        self.suggest_refilter(cx);
+    }
+
+    /// Text was typed in document `id`: a trigger character asks now, a word being typed
+    /// asks after `editor.quickSuggestionsDelay`.
+    pub(crate) fn suggest_typed(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(id) else { return };
+        let editor = doc.view.read(cx).editor();
+        let settings = self
+            .settings
+            .for_language(editor.language().id)
+            .editor
+            .suggest;
+        let head = editor.selections().primary().head;
+        let version = editor.version();
+        let rope = editor.rope();
+        let line_start = rope.line_to_byte(rope.byte_to_line(head));
+        let typed = rope.slice(line_start..head).chars().next_back();
+        let triggers = self
+            .server_for(id)
+            .and_then(|s| s.capabilities.completion_provider.as_ref())
+            .and_then(|p| p.trigger_characters.clone())
+            .unwrap_or_default();
+        if settings.on_trigger_characters
+            && let Some(c) = typed
+            // `supportsByTriggerCharacter`: keyed by the whole trigger, so only one-char
+            // triggers ever match the char typed.
+            && triggers.iter().any(|t| t.chars().eq([c]))
+        {
+            self.suggest_request(id, true, Some(c), window, cx);
+            return;
+        }
+        if self.suggest.is_some() || !self.quick_suggest_allowed(id, head, cx) {
+            return;
+        }
+        let delay = Duration::from_millis(settings.quick_delay);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            update_workbench(&this, cx, move |wb, window, cx| {
+                let Some(doc) = wb.doc(id) else { return };
+                let editor = doc.view.read(cx).editor();
+                // Typing on (or moving) since starts its own wait.
+                if editor.version() != version
+                    || editor.selections().primary().head != head
+                    || wb.suggest.is_some()
+                {
+                    return;
+                }
+                wb.suggest_request(id, true, None, window, cx);
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// `LineContext.shouldAutoTrigger` and `editor.quickSuggestions`: a single cursor ending
+    /// a word, in code (or a comment or string, as the setting allows).
+    fn quick_suggest_allowed(&self, id: DocId, head: usize, cx: &mut Context<Self>) -> bool {
+        let Some(doc) = self.doc(id) else {
+            return false;
+        };
+        let view = doc.view.clone();
+        let settings = {
+            let editor = view.read(cx).editor();
+            if editor.selections().len() != 1 || !editor.selections().primary().is_empty() {
+                return false;
+            }
+            let word = word_range(editor, head);
+            if word.is_empty() || word.end != head {
+                return false;
+            }
+            self.settings
+                .for_language(editor.language().id)
+                .editor
+                .suggest
+        };
+        // The token type before the cursor (VS Code's `StandardTokenType`), from the
+        // highlight captures.
+        let token = view.update(cx, |v, cx| {
+            v.update_editor(cx, |editor| {
+                let line = editor.rope().line_range(editor.rope().byte_to_line(head));
+                editor
+                    .highlights(line.start..head)
+                    .into_iter()
+                    .rev()
+                    .find(|(r, _)| r.start < head && head <= r.end)
+                    .map(|(_, h)| h.name())
+            })
+        });
+        match token {
+            Some(n) if n.starts_with("comment") => settings.quick_comments,
+            Some(n) if n.starts_with("string") => settings.quick_strings,
+            _ => settings.quick_other,
+        }
+    }
+
+    /// A click on row `ix` selects it.
+    pub(crate) fn suggest_click(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = &self.suggest {
+            s.widget.update(cx, |w, cx| {
+                w.select(ix);
+                cx.notify();
+            });
+        }
+    }
+
+    /// `selectNextSuggestion`, `selectPrevSuggestion`, `selectNextPageSuggestion` and
+    /// `selectPrevPageSuggestion`.
+    pub fn suggest_select(&mut self, delta: isize, page: bool, cx: &mut Context<Self>) {
+        if let Some(s) = &self.suggest {
+            s.widget.update(cx, |w, cx| {
+                w.move_selection(delta, page);
+                cx.notify();
+            });
+        }
+    }
+
+    /// The widget, while a session shows one.
+    pub fn suggest_widget(&self) -> Option<Entity<SuggestWidget>> {
+        self.suggest.as_ref().map(|s| s.widget.clone())
+    }
+
+    /// `suggestWidgetVisible` and the keys its bindings use, for document `id`.
+    pub(crate) fn write_suggest_context(&self, id: DocId, keys: &mut ContextKeys, cx: &App) {
+        let widget = self
+            .suggest
+            .as_ref()
+            .filter(|s| s.doc == id)
+            .map(|s| s.widget.read(cx));
+        let state = widget.map(|w| w.state);
+        let visible = state.is_some_and(|s| s != WidgetState::Pending);
+        let count = widget.map_or(0, |w| w.matches().len());
+        let focused = visible && state == Some(WidgetState::Open) && count > 0;
+        keys.set_bool("suggestWidgetVisible", visible);
+        keys.set_bool("suggestWidgetMultipleSuggestions", visible && count > 1);
+        keys.set_bool("suggestWidgetHasFocusedSuggestion", focused);
+        keys.set_bool("suggestionMakesTextEdit", focused);
+        let accept_on_enter = self
+            .doc(id)
+            .map(|d| {
+                self.settings
+                    .for_language(d.view.read(cx).editor().language().id)
+                    .editor
+                    .suggest
+                    .accept_on_enter
+            })
+            .unwrap_or(true);
+        keys.set_bool("acceptSuggestionOnEnter", accept_on_enter);
+    }
+}
+
+pub(crate) fn register_suggest_commands(
+    reg: &mut nv_command::Registry<crate::globals::AppHandler>,
+) {
+    type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
+    let commands: [(&'static str, &'static str, Run); 6] = [
+        (
+            "editor.action.triggerSuggest",
+            "Trigger Suggest",
+            |wb, window, cx| wb.trigger_suggest(window, cx),
+        ),
+        ("hideSuggestWidget", "Hide Suggest Widget", |wb, _, cx| {
+            wb.suggest_cancel(cx)
+        }),
+        (
+            "selectNextSuggestion",
+            "Select Next Suggestion",
+            |wb, _, cx| wb.suggest_select(1, false, cx),
+        ),
+        (
+            "selectPrevSuggestion",
+            "Select Previous Suggestion",
+            |wb, _, cx| wb.suggest_select(-1, false, cx),
+        ),
+        (
+            "selectNextPageSuggestion",
+            "Select Next Page Suggestion",
+            |wb, _, cx| wb.suggest_select(1, true, cx),
+        ),
+        (
+            "selectPrevPageSuggestion",
+            "Select Previous Page Suggestion",
+            |wb, _, cx| wb.suggest_select(-1, true, cx),
+        ),
+    ];
+    for (id, title, run) in commands {
+        reg.register(
+            nv_command::CommandMeta {
+                id: nv_command::CommandId(id),
+                title,
+                category: None,
+            },
+            std::rc::Rc::new(move |_, _window, cx| Workbench::update_active(cx, run)),
+        )
+        .expect("unique");
+    }
+}

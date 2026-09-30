@@ -66,6 +66,9 @@ pub enum EditorEvent {
     LinkHover(Option<usize>),
     /// A cmd+click at this offset.
     LinkClick(usize),
+    /// Text was typed or a composition committed (not pasted or run by a command); the
+    /// shell's suggest and signature help look at the character before the cursor.
+    Typed,
 }
 
 /// What the rows of a frame depend on: a frame with the same key reuses the last one's rows
@@ -234,6 +237,8 @@ pub struct EditorView {
     /// A cmd+press at this offset (a link click if the button comes up there).
     pub(crate) link_down: Option<usize>,
     pub(crate) message: Option<crate::message::OverlayMessage>,
+    /// [`EditorView::set_content_widget`].
+    pub(crate) content_widget: Option<crate::ContentWidget>,
     /// [`EditorView::set_highlights`].
     pub(crate) highlights: Vec<Range<usize>>,
     /// The colour of each zone's arrow.
@@ -281,6 +286,7 @@ impl EditorView {
             link_hover: None,
             link_down: None,
             message: None,
+            content_widget: None,
             highlights: Vec::new(),
             style,
             marked: None,
@@ -1443,6 +1449,7 @@ impl Render for EditorView {
         let find_widget = self.render_find_widget(cx);
         let zones = self.render_zones();
         let message = self.render_message(window);
+        let content_widget = self.render_content_widget();
         let cursor = if self.link.is_some() {
             CursorStyle::PointingHand
         } else {
@@ -1476,6 +1483,7 @@ impl Render for EditorView {
             )
             .children(zones)
             .children(message)
+            .children(content_widget)
             .children(find_widget)
     }
 }

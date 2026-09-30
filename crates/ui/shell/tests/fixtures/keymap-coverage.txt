@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 237 implemented, 766 deferred
-# when keys: 90 implemented, 345 deferred
+# commands: 243 implemented, 760 deferred
+# when keys: 95 implemented, 340 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -82,6 +82,7 @@ implemented editor.action.selectAll
 implemented editor.action.selectAllMatches
 implemented editor.action.selectHighlights
 implemented editor.action.startFindReplaceAction
+implemented editor.action.triggerSuggest
 implemented explorer.openAndPassFocus
 implemented explorer.openToSide
 implemented filesExplorer.cancelCut
@@ -92,6 +93,7 @@ implemented filesExplorer.openFilePreserveFocus
 implemented filesExplorer.paste
 implemented goToNextReference
 implemented goToPreviousReference
+implemented hideSuggestWidget
 implemented jumpToNextSnippetPlaceholder
 implemented jumpToPrevSnippetPlaceholder
 implemented leaveEditorMessage
@@ -127,6 +129,10 @@ implemented search.action.remove
 implemented search.action.replace
 implemented search.action.replaceAll
 implemented search.action.replaceAllInFile
+implemented selectNextPageSuggestion
+implemented selectNextSuggestion
+implemented selectPrevPageSuggestion
+implemented selectPrevSuggestion
 implemented tab
 implemented toggleFindCaseSensitive
 implemented toggleFindInSelection
@@ -400,7 +406,6 @@ deferred editor.action.toggleTabFocusMode
 deferred editor.action.toggleWordWrap
 deferred editor.action.transposeLetters
 deferred editor.action.triggerParameterHints
-deferred editor.action.triggerSuggest
 deferred editor.action.trimTrailingWhitespace
 deferred editor.action.webvieweditor.findNext
 deferred editor.action.webvieweditor.findPrevious
@@ -467,7 +472,6 @@ deferred git.revertSelectedRanges
 deferred git.stageSelectedRanges
 deferred git.unstageSelectedRanges
 deferred hideCodeActionWidget
-deferred hideSuggestWidget
 deferred history.showNext
 deferred history.showPrevious
 deferred iconSelectBox.focusDown
@@ -706,11 +710,7 @@ deferred search.focus.previousInputBox
 deferred search.searchEditor.action.deleteFileResults
 deferred selectAllSearchEditorMatches
 deferred selectNextCodeAction
-deferred selectNextPageSuggestion
-deferred selectNextSuggestion
 deferred selectPrevCodeAction
-deferred selectPrevPageSuggestion
-deferred selectPrevSuggestion
 deferred settings.action.clearSearchResults
 deferred settings.action.focusLevelUp
 deferred settings.action.focusSearchFromSettings
@@ -1005,6 +1005,7 @@ deferred workbench.statusBar.focusNext
 deferred workbench.statusBar.focusPrevious
 deferred workbench.view.debug
 deferred workbench.view.extensions
+when-implemented acceptSuggestionOnEnter
 when-implemented activeEditorGroupEmpty
 when-implemented activeEditorIsPinned
 when-implemented chatHasToolConfirmation
@@ -1072,6 +1073,10 @@ when-implemented replaceInputFocussed
 when-implemented scmRepository
 when-implemented searchViewletFocus
 when-implemented searchViewletVisible
+when-implemented suggestWidgetHasFocusedSuggestion
+when-implemented suggestWidgetMultipleSuggestions
+when-implemented suggestWidgetVisible
+when-implemented suggestionMakesTextEdit
 when-implemented terminal.active
 when-implemented terminalAltBufferActive
 when-implemented terminalFocus
@@ -1096,7 +1101,6 @@ when-implemented workbench.panel.repl.view.active
 when-implemented workbench.scm.active
 when-implemented workbenchState
 when-deferred LinkedEditingInputVisible
-when-deferred acceptSuggestionOnEnter
 when-deferred accessibilityHelpIsShown
 when-deferred accessibilityModeEnabled
 when-deferred accessibleViewContainsCodeBlocks
@@ -1386,10 +1390,6 @@ when-deferred statusBarFocused
 when-deferred stepIntoTargetsSupported
 when-deferred stickyScrollFocused
 when-deferred suggestWidgetDetailsFocused
-when-deferred suggestWidgetHasFocusedSuggestion
-when-deferred suggestWidgetMultipleSuggestions
-when-deferred suggestWidgetVisible
-when-deferred suggestionMakesTextEdit
 when-deferred supportedCodeAction
 when-deferred tabShouldAcceptInlineEdit
 when-deferred tabShouldJumpToInlineEdit

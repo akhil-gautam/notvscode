@@ -33,6 +33,18 @@ fn defaults_are_vs_code_macos_defaults() {
     assert_eq!(s.editor.render_whitespace, RenderWhitespace::Selection);
     assert_eq!(s.editor.cursor_blinking, CursorBlinking::Blink);
     assert!(!s.editor.format_on_save);
+    let q = &s.editor.suggest;
+    assert_eq!(
+        (
+            q.quick_other,
+            q.quick_comments,
+            q.quick_strings,
+            q.quick_delay
+        ),
+        (true, false, false, 10)
+    );
+    assert!(q.on_trigger_characters && q.accept_on_enter && !q.replace);
+    assert!(q.filter_graceful && q.match_on_word_start_only);
     assert_eq!(s.workbench.color_theme, "Dark 2026");
     assert_eq!(s.workbench.icon_theme.as_deref(), Some("vs-seti"));
     assert_eq!(s.files.auto_save, AutoSave::Off);
@@ -250,6 +262,22 @@ fn wrong_types_and_out_of_range_values_fall_back_or_clamp() {
     assert_eq!(s.files.auto_save, AutoSave::AfterDelay);
     assert_eq!(s.files.eol, Eol::CrLf);
     assert_eq!(s.problems, 3);
+}
+
+#[test]
+fn quick_suggestions_take_a_bool_or_an_object_merged_with_the_defaults() {
+    let quick = |v: serde_json::Value| {
+        let layer = Layer::from_value(json!({ "editor.quickSuggestions": v })).unwrap();
+        let s = Settings::from_layers(&[&Layer::defaults(), &layer], None)
+            .editor
+            .suggest;
+        (s.quick_other, s.quick_comments, s.quick_strings)
+    };
+    assert_eq!(quick(json!(false)), (false, false, false));
+    assert_eq!(quick(json!(true)), (true, true, true));
+    assert_eq!(quick(json!({"strings": "on"})), (true, false, true));
+    assert_eq!(quick(json!({"other": "inline"})), (false, false, false));
+    assert_eq!(quick(json!("sometimes")), (true, false, false));
 }
 
 #[test]

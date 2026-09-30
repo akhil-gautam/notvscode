@@ -1,7 +1,7 @@
 //! Completion items made suggestions, filtered and ranked as VS Code's `CompletionModel`.
 // Highlights are a `Vec` of ranges, often one.
 #![allow(clippy::single_range_in_vec_init)]
-use nv_lsp::completion::{CompletionModel, Suggestion, vscode_kind};
+use nv_lsp::completion::{CompletionModel, Suggestion, parse_response, vscode_kind};
 use nv_lsp::fuzzy::FuzzyOptions;
 use nv_lsp::lsp::{
     CompletionItem, CompletionItemKind, CompletionList, CompletionResponse, CompletionTextEdit,
@@ -218,4 +218,66 @@ fn a_reply_says_whether_the_list_is_incomplete_and_kinds_map_to_vs_code() {
     assert_eq!(vscode_kind(Some(CompletionItemKind::METHOD)), 0);
     assert_eq!(vscode_kind(Some(CompletionItemKind::SNIPPET)), 28);
     assert_eq!(vscode_kind(None), 9);
+}
+
+#[test]
+fn item_defaults_fill_in_what_items_leave_out() {
+    let reply = serde_json::json!({
+        "isIncomplete": true,
+        "itemDefaults": {
+            "editRange": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 2}},
+            "insertTextFormat": 2,
+            "commitCharacters": ["."],
+            "data": {"from": "defaults"}
+        },
+        "items": [
+            {"label": "alpha", "textEditText": "alpha($1)"},
+            {"label": "beta", "data": 7, "insertTextFormat": 1},
+            {"label": 5},
+        ]
+    });
+    let Some(CompletionResponse::List(list)) = parse_response(reply) else {
+        panic!("a list")
+    };
+    assert!(list.is_incomplete);
+    assert_eq!(list.items.len(), 2, "the bad item is dropped");
+    let (a, b) = (&list.items[0], &list.items[1]);
+    let range = Range::new(Position::new(0, 0), Position::new(0, 2));
+    assert_eq!(
+        a.text_edit,
+        Some(CompletionTextEdit::Edit(TextEdit::new(
+            range,
+            "alpha($1)".into()
+        )))
+    );
+    assert_eq!(a.insert_text_format, Some(InsertTextFormat::SNIPPET));
+    assert_eq!(a.commit_characters, Some(vec![".".to_string()]));
+    assert_eq!(b.data, Some(serde_json::json!(7)));
+    assert_eq!(b.insert_text_format, Some(InsertTextFormat::PLAIN_TEXT));
+    assert_eq!(
+        b.text_edit,
+        Some(CompletionTextEdit::Edit(TextEdit::new(
+            range,
+            "beta".into()
+        )))
+    );
+    let insert_replace = serde_json::json!({
+        "items": [{"label": "x"}],
+        "itemDefaults": {"editRange": {
+            "insert": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+            "replace": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 2}}
+        }}
+    });
+    let Some(CompletionResponse::List(list)) = parse_response(insert_replace) else {
+        panic!("a list")
+    };
+    assert!(matches!(
+        list.items[0].text_edit,
+        Some(CompletionTextEdit::InsertAndReplace(_))
+    ));
+    let array = parse_response(serde_json::json!([{"label": "a"}]));
+    assert!(
+        matches!(array, Some(CompletionResponse::List(l)) if l.items.len() == 1 && !l.is_incomplete)
+    );
+    assert_eq!(parse_response(serde_json::json!(null)), None);
 }

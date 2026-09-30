@@ -105,6 +105,29 @@ pub struct EditorSettings {
     pub cursor_blinking: CursorBlinking,
     /// `editor.formatOnSave`.
     pub format_on_save: bool,
+    pub suggest: SuggestSettings,
+}
+
+/// IntelliSense: `editor.quickSuggestions` and the settings around the suggest widget.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SuggestSettings {
+    /// `editor.quickSuggestions` for code, comments and strings: suggestions show while
+    /// typing there (`"on"` or `true`; `"inline"`, ghost text, counts as off).
+    pub quick_other: bool,
+    pub quick_comments: bool,
+    pub quick_strings: bool,
+    /// `editor.quickSuggestionsDelay`, in milliseconds.
+    pub quick_delay: u64,
+    /// `editor.suggestOnTriggerCharacters`.
+    pub on_trigger_characters: bool,
+    /// `editor.acceptSuggestionOnEnter` is `on` or `smart`.
+    pub accept_on_enter: bool,
+    /// `editor.suggest.insertMode` is `replace`.
+    pub replace: bool,
+    /// `editor.suggest.filterGraceful`.
+    pub filter_graceful: bool,
+    /// `editor.suggest.matchOnWordStartOnly`.
+    pub match_on_word_start_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -258,6 +281,53 @@ impl Reader<'_> {
     }
 }
 
+/// `editor.quickSuggestions` takes `true`/`false` for all three, or an object whose missing
+/// members keep their defaults.
+fn suggest_settings(r: &mut Reader) -> SuggestSettings {
+    let quick = r.get("editor.quickSuggestions", |v| {
+        let on = |v: &Value| match v {
+            Value::Bool(b) => Some(*b),
+            Value::String(s) => match s.as_str() {
+                "on" => Some(true),
+                "inline" | "off" => Some(false),
+                _ => None,
+            },
+            _ => None,
+        };
+        match v {
+            Value::Bool(b) => Some([*b; 3]),
+            Value::Object(o) => {
+                let member = |k: &str, default: bool| o.get(k).map_or(Some(default), on);
+                Some([
+                    member("other", true)?,
+                    member("comments", false)?,
+                    member("strings", false)?,
+                ])
+            }
+            _ => None,
+        }
+    });
+    SuggestSettings {
+        quick_other: quick[0],
+        quick_comments: quick[1],
+        quick_strings: quick[2],
+        quick_delay: r
+            .num("editor.quickSuggestionsDelay")
+            .clamp(0.0, 1_073_741_824.0) as u64,
+        on_trigger_characters: r.bool("editor.suggestOnTriggerCharacters"),
+        accept_on_enter: r.one_of(
+            "editor.acceptSuggestionOnEnter",
+            &[("on", true), ("smart", true), ("off", false)],
+        ),
+        replace: r.one_of(
+            "editor.suggest.insertMode",
+            &[("insert", false), ("replace", true)],
+        ),
+        filter_graceful: r.bool("editor.suggest.filterGraceful"),
+        match_on_word_start_only: r.bool("editor.suggest.matchOnWordStartOnly"),
+    }
+}
+
 impl Settings {
     /// Typed settings from `layers` (lowest precedence first), with every layer's
     /// `[language]` overrides on top when `language` is given.
@@ -332,6 +402,7 @@ impl Settings {
                 ],
             ),
             format_on_save: r.bool("editor.formatOnSave"),
+            suggest: suggest_settings(&mut r),
         };
         let workbench = WorkbenchSettings {
             color_theme: r.string("workbench.colorTheme"),

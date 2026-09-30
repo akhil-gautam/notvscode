@@ -1729,10 +1729,13 @@ impl Workbench {
         match ev {
             EditorEvent::LinkHover(offset) => return self.link_hover(id, offset, window, cx),
             EditorEvent::LinkClick(offset) => return self.link_click(id, offset, window, cx),
+            EditorEvent::Typed => return self.suggest_typed(id, window, cx),
+            EditorEvent::Blurred => self.suggest_cancel(cx),
             _ => {}
         }
         if ev == EditorEvent::Changed {
             self.lsp_changed(id, cx);
+            self.suggest_changed(id, window, cx);
             self.marker_cursor_moved(id, cx);
             self.refresh_name(id, cx);
             self.schedule_quick_diff(id, window, cx);

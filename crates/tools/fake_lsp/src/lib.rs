@@ -498,6 +498,12 @@ impl<W: Write> Server<W> {
             ));
             std::thread::sleep(Duration::from_millis(self.options.format_delay_ms));
         }
+        if matches!(method, "textDocument/completion" | "completionItem/resolve") {
+            let _ = self.log(format!(
+                "{method} {}",
+                params.get("context").unwrap_or(&params["label"])
+            ));
+        }
         match method {
             "textDocument/definition" | "textDocument/declaration" => {
                 let Some((w, _)) = word else {
@@ -586,7 +592,7 @@ impl<W: Write> Server<W> {
                     range: Some(range_of(&text, r)),
                 })
             }
-            "textDocument/completion" => js(&self.completion(params)),
+            "textDocument/completion" => js(&self.completion(params, word.as_ref().map(|w| &w.0))),
             "completionItem/resolve" => {
                 let mut item: CompletionItem = match serde_json::from_value(params.clone()) {
                     Ok(i) => i,
@@ -663,7 +669,8 @@ impl<W: Write> Server<W> {
         }
     }
 
-    fn completion(&self, params: &Value) -> CompletionList {
+    /// Completions; the word being typed (`current`) is not one of them.
+    fn completion(&self, params: &Value, current: Option<&String>) -> CompletionList {
         let dot = params["context"]["triggerCharacter"] == ".";
         let mut items = Vec::new();
         if dot {
@@ -691,7 +698,7 @@ impl<W: Write> Server<W> {
         let mut seen: Vec<String> = Vec::new();
         for doc in self.docs.values() {
             for (w, _) in words(&doc.text) {
-                if KEYWORDS.contains(&w.as_str()) || seen.contains(&w) {
+                if KEYWORDS.contains(&w.as_str()) || seen.contains(&w) || current == Some(&w) {
                     continue;
                 }
                 seen.push(w.clone());

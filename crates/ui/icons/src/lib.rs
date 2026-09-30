@@ -135,6 +135,10 @@ icons! {
     Cloud = "cloud", 0xEBAA;
     DebugDisconnect = "debug-disconnect", 0xEAD0;
     References = "references", 0xEB36;
+    SymbolUnit = "symbol-unit", 0xEA96;
+    SymbolKeyword = "symbol-keyword", 0xEB62;
+    SymbolSnippet = "symbol-snippet", 0xEB66;
+    SymbolColor = "symbol-color", 0xEB5C;
 }
 
 impl Icon {
@@ -145,6 +149,12 @@ impl Icon {
             "symbol-namespace" | "symbol-package" | "symbol-object" => "symbol-module",
             "symbol-method" | "symbol-constructor" => "symbol-function",
             "symbol-null" => "symbol-boolean",
+            "symbol-value" => "symbol-enum",
+            "symbol-text" => "symbol-key",
+            "symbol-reference" => "go-to-file",
+            "symbol-folder" => "folder",
+            "symbol-customcolor" => "symbol-color",
+            "symbol-ruler" => "symbol-unit",
             n => n,
         };
         Icon::ALL.iter().copied().find(|i| i.name() == name)

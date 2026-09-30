@@ -4,14 +4,87 @@
 use crate::fuzzy::{FuzzyOptions, FuzzyScore, any_score, fuzzy_score, fuzzy_score_graceful};
 use crate::position::to_byte_range;
 use lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, InsertTextFormat,
+    CompletionItem, CompletionItemKind, CompletionParams, CompletionResponse, CompletionTextEdit,
+    InsertTextFormat, request::Request,
 };
 use nv_text::Rope;
+use serde_json::Value;
 use std::cmp::Ordering;
 use std::ops::Range;
 
 /// Past this many items the model filters without the typo-tolerant scorer.
 const GRACEFUL_LIMIT: usize = 2000;
+
+/// `textDocument/completion` with its reply as JSON: lsp-types has no `itemDefaults`, which
+/// [`parse_response`] fills in.
+pub enum CompletionRequest {}
+
+impl Request for CompletionRequest {
+    type Params = CompletionParams;
+    type Result = Option<Value>;
+    const METHOD: &'static str = "textDocument/completion";
+}
+
+/// A completion reply: an item array or a list, whose `itemDefaults` (LSP 3.17:
+/// `commitCharacters`, `editRange`, `insertTextFormat`, `insertTextMode`, `data`) apply to
+/// items without their own. An item the defaults' range applies to inserts its
+/// `textEditText`, else its label. Items that do not parse are dropped.
+pub fn parse_response(value: Value) -> Option<CompletionResponse> {
+    let (items, incomplete, defaults) = match value {
+        Value::Array(items) => (items, false, None),
+        Value::Object(mut list) => {
+            let items = match list.remove("items") {
+                Some(Value::Array(items)) => items,
+                _ => Vec::new(),
+            };
+            let incomplete = list.get("isIncomplete").and_then(Value::as_bool) == Some(true);
+            (items, incomplete, list.remove("itemDefaults"))
+        }
+        _ => return None,
+    };
+    let items = items
+        .into_iter()
+        .filter_map(|mut item| {
+            if let (Some(Value::Object(d)), Value::Object(o)) = (&defaults, &mut item) {
+                for key in [
+                    "commitCharacters",
+                    "insertTextFormat",
+                    "insertTextMode",
+                    "data",
+                ] {
+                    if let Some(v) = d.get(key)
+                        && !o.contains_key(key)
+                    {
+                        o.insert(key.into(), v.clone());
+                    }
+                }
+                if let Some(range) = d.get("editRange")
+                    && !o.contains_key("textEdit")
+                {
+                    let text = o
+                        .get("textEditText")
+                        .or_else(|| o.get("label"))
+                        .cloned()
+                        .unwrap_or_default();
+                    let edit = match range.get("insert") {
+                        Some(insert) => serde_json::json!({
+                            "newText": text,
+                            "insert": insert,
+                            "replace": range.get("replace").unwrap_or(insert),
+                        }),
+                        None => serde_json::json!({ "newText": text, "range": range }),
+                    };
+                    o.insert("textEdit".into(), edit);
+                }
+            }
+            serde_json::from_value::<CompletionItem>(item).ok()
+        })
+        .collect();
+    Some(CompletionResponse::List(lsp_types::CompletionList {
+        is_incomplete: incomplete,
+        items,
+    }))
+}
 
 /// One completion item, its ranges in bytes of the document it was asked for.
 #[derive(Clone, Debug, PartialEq)]
@@ -205,6 +278,8 @@ pub struct CompletionModel {
     items: Vec<Suggestion>,
     pub incomplete: bool,
     options: FuzzyOptions,
+    /// `editor.suggest.filterGraceful`.
+    pub graceful: bool,
     matches: Vec<Match>,
 }
 
@@ -216,6 +291,7 @@ impl CompletionModel {
             items,
             incomplete,
             options,
+            graceful: true,
             matches: Vec::new(),
         }
     }
@@ -239,7 +315,7 @@ impl CompletionModel {
     /// whitespace, or none, matches everything), against its `filterText` or label; the
     /// matches are sorted by score and then the server's order.
     pub fn filter(&mut self, rope: &Rope, cursor: usize) -> &[Match] {
-        let graceful = self.items.len() <= GRACEFUL_LIMIT;
+        let graceful = self.graceful && self.items.len() <= GRACEFUL_LIMIT;
         let score = |pattern: &str, start: usize, word: &str, o: FuzzyOptions| {
             if graceful {
                 fuzzy_score_graceful(pattern, start, word, 0, o)

@@ -1,6 +1,8 @@
 //! VS Code `settings.json`: JSONC layers (default → user → workspace) merged like VS Code's
 //! configuration model, `[language]` overrides, and a typed view of the settings notvscode
 //! reads. No UI dependencies; the shell loads the files and watches them.
+// `Layer::defaults` is one big `json!` literal; every setting adds a macro step.
+#![recursion_limit = "256"]
 mod layer;
 mod terminal;
 mod typed;
@@ -13,7 +15,7 @@ pub use terminal::{
 pub use typed::{
     AutoReveal, AutoSave, CursorBlinking, EditorSettings, Eol, ExcludeValue, ExplorerSettings,
     FilesSettings, GitSettings, MinimapSettings, RenderWhitespace, SearchSettings, Settings,
-    WordWrap, WorkbenchSettings,
+    SuggestSettings, WordWrap, WorkbenchSettings,
 };
 
 use serde_json::Value;

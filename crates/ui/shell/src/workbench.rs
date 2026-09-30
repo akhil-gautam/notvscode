@@ -173,6 +173,10 @@ pub struct Workbench {
     pub(crate) pending_peek: Option<(PathBuf, nv_lsp::ReferencesModel, &'static str)>,
     /// The References view (Find All References), once used.
     pub(crate) references: Option<crate::references_view::ReferencesView>,
+    /// The suggest widget's session, while one is asked for or shows.
+    pub(crate) suggest: Option<crate::suggest::SuggestSession>,
+    /// Numbers completion requests: a reply for an older one is dropped.
+    pub(crate) suggest_epoch: u64,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -366,6 +370,8 @@ impl Workbench {
             peek: None,
             pending_peek: None,
             references: None,
+            suggest: None,
+            suggest_epoch: 0,
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }
@@ -468,6 +474,7 @@ impl Workbench {
         {
             doc.view.read(cx).write_context(&mut view);
             self.write_lsp_context(doc.id, &mut view);
+            self.write_suggest_context(doc.id, &mut view, cx);
         }
         self.write_diff_context(&mut view, cx);
         ContextKeys::layered(&[

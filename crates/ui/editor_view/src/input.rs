@@ -77,8 +77,9 @@ impl EntityInputHandler for EditorView {
             .map(|r| self.to_bytes(&r))
             .or_else(|| self.marked.take());
         self.marked = None;
-        if let Err(err) = self.update_editor(cx, |ed| ed.input_text(range, text)) {
-            tracing::warn!(%err, "text input failed");
+        match self.update_editor(cx, |ed| ed.input_text(range, text)) {
+            Ok(_) => cx.emit(crate::EditorEvent::Typed),
+            Err(err) => tracing::warn!(%err, "text input failed"),
         }
     }
 
