@@ -193,9 +193,40 @@ impl DiagnosticStore {
         c
     }
 
+    /// What the Problems view lists: each file with errors, warnings or infos (hints are
+    /// not listed), most severe first, then by path (`compareResourceMarkers`), with its
+    /// markers in [`DiagnosticStore::markers`] order.
+    pub fn problem_files(&self) -> Vec<(&Path, Vec<&Marker>)> {
+        let mut files: Vec<(&Path, Vec<&Marker>)> = self
+            .files()
+            .map(|p| {
+                let markers: Vec<&Marker> = self
+                    .markers(p)
+                    .into_iter()
+                    .filter(|m| m.severity != Severity::Hint)
+                    .collect();
+                (p, markers)
+            })
+            .filter(|(_, m)| !m.is_empty())
+            .collect();
+        files.sort_by(|(pa, ma), (pb, mb)| {
+            mb[0]
+                .severity
+                .cmp(&ma[0].severity)
+                .then_with(|| locale_key(pa).cmp(&locale_key(pb)))
+        });
+        files
+    }
+
     fn all(&self) -> impl Iterator<Item = &Marker> {
         self.data.values().flat_map(|o| o.values().flatten())
     }
+}
+
+/// `String.localeCompare` for paths, near enough: letter case second.
+fn locale_key(p: &Path) -> (String, String) {
+    let s = p.to_string_lossy();
+    (s.to_lowercase(), s.into_owned())
 }
 
 fn position_key(p: Position) -> (u32, u32) {

@@ -158,6 +158,9 @@ pub struct Workbench {
     pub agent_panel: Entity<AgentPanel>,
     /// The window's language servers (none without [`crate::lsp::LspConfig`]).
     pub(crate) lsp: Option<crate::lsp::LspState>,
+    /// A range (from a server, or the Problems view) to select once its file is active.
+    pub(crate) pending_lsp_selection: Option<(PathBuf, nv_lsp::lsp::Range)>,
+    pub problems: crate::problems::ProblemsView,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -343,6 +346,8 @@ impl Workbench {
             context_menu: None,
             picker_ignore_once: None,
             lsp,
+            pending_lsp_selection: None,
+            problems: Default::default(),
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }

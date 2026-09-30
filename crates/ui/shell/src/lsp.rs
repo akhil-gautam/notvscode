@@ -417,6 +417,55 @@ impl Workbench {
         lsp.hub.server_for(lsp.open.get(&id)?)
     }
 
+    /// Open `path` (a preview unless `pin`) and select `range` once its text is there, in
+    /// the middle of the editor if it is out of view.
+    pub(crate) fn reveal_lsp_range(
+        &mut self,
+        path: PathBuf,
+        range: lsp::Range,
+        pin: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_lsp_selection = Some((path.clone(), range));
+        self.preserve_focus = !pin;
+        let mode = if pin {
+            nv_workspace::OpenMode::Pinned
+        } else {
+            nv_workspace::OpenMode::Preview
+        };
+        self.open_path_with(path, mode, window, cx);
+        self.apply_pending_lsp_selection(cx);
+    }
+
+    /// Select the range [`Workbench::reveal_lsp_range`] asked for, once its file is the
+    /// active editor and loaded.
+    pub(crate) fn apply_pending_lsp_selection(&mut self, cx: &mut Context<Self>) {
+        let Some((path, view)) = self
+            .active_document()
+            .filter(|d| !d.loading)
+            .and_then(|d| Some((d.path.clone()?, d.view.clone())))
+        else {
+            return;
+        };
+        if self
+            .pending_lsp_selection
+            .as_ref()
+            .is_none_or(|(p, _)| *p != path)
+        {
+            return;
+        }
+        let Some((_, range)) = self.pending_lsp_selection.take() else {
+            return;
+        };
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |e| {
+                let bytes = nv_lsp::to_byte_range(e.rope(), &range);
+                e.select_and_reveal(bytes);
+            })
+        });
+    }
+
     /// The status bar's notice while the active editor's language has no installed server.
     pub fn lsp_notice(&self, cx: &App) -> Option<String> {
         let lsp = self.lsp.as_ref()?;

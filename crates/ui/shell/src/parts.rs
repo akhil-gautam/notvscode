@@ -1192,6 +1192,20 @@ impl Workbench {
                 .child(ic(Icon::Info, "status-infos-icon"))
                 .child(format!(" {}", nv_lsp::pack_number(counts.infos)));
         }
+        // `workbench.actions.view.toggleProblems`.
+        let problems = problems
+            .id("status-problems")
+            .debug_selector(|| "status-problems".into())
+            .cursor_pointer()
+            .on_click(cx.listener(|wb, _, window, cx| {
+                // The click is on the status bar, not in the panel: it toggles by
+                // visibility (VS Code's `isViewVisible ? closeView : openView`), not by focus.
+                if wb.panel_visible && wb.panel_view == crate::panel::PanelView::Problems {
+                    wb.hide_panel(window, cx);
+                } else {
+                    wb.toggle_panel_view(crate::panel::PanelView::Problems, window, cx);
+                }
+            }));
         let mut left = vec![ic(Icon::Remote, "status-remote-icon")];
         // The checkout item (`$(git-branch) main*`) comes before the problems.
         if let Some((i, label)) = self.scm_branch() {

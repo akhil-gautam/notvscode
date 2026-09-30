@@ -1,6 +1,7 @@
 //! Shared harness for the shell's file tests: a workbench window with a temp directory.
 #![allow(dead_code)] // each test binary uses a different subset
 
+pub mod fake;
 pub mod git;
 
 use gpui::{AnyWindowHandle, TestAppContext, WindowHandle};

@@ -712,6 +712,7 @@ impl Workbench {
         self.clear_message(&MessageSource::Open(path));
         self.apply_pending_goto(cx);
         self.apply_pending_selection(cx);
+        self.apply_pending_lsp_selection(cx);
         self.sync_editor_state(window, cx);
     }
 
@@ -810,6 +811,7 @@ impl Workbench {
         self.reveal_active_tab();
         self.apply_pending_goto(cx);
         self.apply_pending_selection(cx);
+        self.apply_pending_lsp_selection(cx);
         self.sync_editor_state(window, cx);
     }
 

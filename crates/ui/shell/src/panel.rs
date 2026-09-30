@@ -125,7 +125,38 @@ pub const PANEL_VIEW_KEYS: [&str; 4] = [
     "terminal.active",
 ];
 
+/// A panel tab's count (`.badge .badge-content`: 16px tall, 10px text, padded 3px 5px).
+fn panel_badge(key: &'static str, n: usize, cx: &Context<Workbench>) -> impl IntoElement {
+    let t = cx.theme();
+    div().flex_none().ml(px(2.)).flex().items_center().child(
+        div()
+            .debug_selector(move || format!("panel-badge-{key}"))
+            .min_w(px(16.))
+            .h(px(16.))
+            .px(px(5.))
+            .rounded(px(10.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(10.))
+            .bg(color(t, "badge.background"))
+            .text_color(color(t, "badge.foreground"))
+            .child(n.to_string()),
+    )
+}
+
 impl Workbench {
+    /// The count a panel tab shows: the Problems view's number of problems.
+    fn panel_badge(&self, view: PanelView) -> Option<usize> {
+        let total = self.problem_counts().total();
+        (view == PanelView::Problems && total > 0).then_some(total)
+    }
+
+    /// The panel shows the Problems view's tree (there are problems to list).
+    fn shows_problems(&self) -> bool {
+        self.panel_view == PanelView::Problems && self.problem_counts().total() > 0
+    }
+
     /// A view's open command (VS Code's panel view-container toggle): show and focus the
     /// panel on that view, unless it already shows it and has the focus, which hides it.
     pub fn toggle_panel_view(
@@ -325,6 +356,9 @@ impl Workbench {
                         .debug_selector(move || format!("panel-tab-{key}"))
                         .group_hover(group, |s| s.text_color(active_fg)),
                 )
+                .when_some(self.panel_badge(view), |d, n| {
+                    d.child(panel_badge(key, n, cx))
+                })
                 .when(active, |d| {
                     d.child(
                         div()
@@ -393,14 +427,22 @@ impl Workbench {
             .when(self.panel_view == PanelView::Terminal, |d| {
                 d.child(self.render_terminal_body(cx))
             })
-            .children(self.panel_view.message().map(|m| {
-                div()
-                    .debug_selector(|| "panel-message".into())
-                    .pl(px(l::PANEL_MESSAGE_PADDING))
-                    .line_height(px(l::LIST_ROW_HEIGHT))
-                    .text_color(color(t, "foreground"))
-                    .child(m)
-            }));
+            .when(self.shows_problems(), |d| {
+                d.flex().child(self.render_problems(cx))
+            })
+            .children(
+                self.panel_view
+                    .message()
+                    .filter(|_| !self.shows_problems())
+                    .map(|m| {
+                        div()
+                            .debug_selector(|| "panel-message".into())
+                            .pl(px(l::PANEL_MESSAGE_PADDING))
+                            .line_height(px(l::LIST_ROW_HEIGHT))
+                            .text_color(color(t, "foreground"))
+                            .child(m)
+                    }),
+            );
         let focus = self.panel_focus.clone();
         div()
             .debug_selector(|| "panel-card".into())

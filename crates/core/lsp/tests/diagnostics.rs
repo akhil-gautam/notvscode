@@ -213,3 +213,36 @@ fn refresh_restarts_the_walk_only_when_markers_changed() {
         "a-err-5 1/3"
     );
 }
+
+#[test]
+fn the_problems_view_lists_files_by_their_worst_problem_then_path() {
+    let mut store = DiagnosticStore::default();
+    store.set(&p("b.rs"), "1", &[diag(0, 0, 1, W, "b-warn")]);
+    store.set(&p("A.rs"), "1", &[diag(0, 0, 1, I, "a-info")]);
+    store.set(
+        &p("c.rs"),
+        "1",
+        &[diag(3, 0, 1, W, "c-warn"), diag(9, 0, 1, E, "c-err")],
+    );
+    store.set(&p("a2.rs"), "1", &[diag(0, 0, 1, W, "a2-warn")]);
+    store.set(&p("hints.rs"), "1", &[diag(0, 0, 1, H, "only a hint")]);
+    let files: Vec<(String, Vec<&str>)> = store
+        .problem_files()
+        .into_iter()
+        .map(|(path, markers)| {
+            (
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+                markers.iter().map(|m| m.message.as_str()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        files,
+        vec![
+            ("c.rs".to_string(), vec!["c-err", "c-warn"]),
+            ("a2.rs".to_string(), vec!["a2-warn"]),
+            ("b.rs".to_string(), vec!["b-warn"]),
+            ("A.rs".to_string(), vec!["a-info"]),
+        ]
+    );
+}
