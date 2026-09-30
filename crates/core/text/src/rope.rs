@@ -248,6 +248,16 @@ impl Rope {
         self.0.byte_to_utf16_idx(byte)
     }
 
+    /// Char (code point) index of `byte` (clamped, and clipped left to a char boundary);
+    /// O(log n).
+    pub fn byte_to_char(&self, byte: usize) -> usize {
+        let mut byte = byte.min(self.len_bytes());
+        while !self.0.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        self.0.byte_to_char_idx(byte)
+    }
+
     /// Byte offset of a UTF-16 code-unit index (clamped). A unit inside a surrogate pair maps
     /// to the start of its char.
     pub fn utf16_to_byte(&self, utf16: usize) -> usize {

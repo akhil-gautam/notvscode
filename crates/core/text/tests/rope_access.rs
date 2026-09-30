@@ -78,3 +78,17 @@ fn utf16_conversions_handle_surrogates_and_clamp() {
     assert_eq!(r.utf16_to_byte(99), 6);
     assert_eq!(r.byte_to_utf16(99), 4);
 }
+
+#[test]
+fn byte_to_char_counts_code_points_and_clips_left() {
+    // A surrogate pair is one char, CRLF two.
+    let r = Rope::from_str("a😀\r\né");
+    assert_eq!(r.byte_to_char(0), 0);
+    assert_eq!(r.byte_to_char(1), 1);
+    assert_eq!(r.byte_to_char(3), 1, "byte 3 is inside the emoji");
+    assert_eq!(r.byte_to_char(5), 2);
+    assert_eq!(r.byte_to_char(7), 4);
+    assert_eq!(r.byte_to_char(8), 4, "byte 8 is inside é");
+    assert_eq!(r.byte_to_char(9), 5);
+    assert_eq!(r.byte_to_char(99), 5);
+}
