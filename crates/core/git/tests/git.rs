@@ -205,3 +205,16 @@ fn reads_give_exact_bytes_and_absent_is_not_an_error() {
             .is_err()
     );
 }
+
+#[test]
+fn a_git_command_that_hangs_is_cut_off() {
+    let (_d, repo) = repo();
+    let root = repo.root().to_path_buf();
+    // An fsmonitor hook that never answers: `git add` waits on it.
+    git(&root, &["config", "core.fsmonitor", "sleep 120; :"]);
+    let repo = repo.with_timeout(std::time::Duration::from_secs(2));
+    let started = std::time::Instant::now();
+    let err = repo.checkpoint().expect_err("cut off");
+    assert!(matches!(err, nv_git::GitError::Timeout { .. }), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+}

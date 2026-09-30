@@ -3790,6 +3790,7 @@ dependencies = [
 name = "nv_git"
 version = "0.1.0"
 dependencies = [
+ "nv_process",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",

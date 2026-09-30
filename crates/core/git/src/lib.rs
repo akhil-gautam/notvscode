@@ -4,14 +4,21 @@
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
+
+/// How long one git command may run before it is killed (a lock held elsewhere, an
+/// fsmonitor or filter that hangs).
+pub const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     #[error("cannot run git: {0}")]
     Spawn(#[from] std::io::Error),
+    #[error("git {args} did not finish within {timeout:?}")]
+    Timeout { args: String, timeout: Duration },
     #[error("git {args} failed ({code:?}): {stderr}")]
     Failed {
         args: String,
@@ -44,30 +51,46 @@ static NEXT_INDEX: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repo {
     root: PathBuf,
+    timeout: Duration,
 }
 
-fn run_in(dir: &Path, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Result<Output, GitError> {
+fn run_in(
+    dir: &Path,
+    args: &[&OsStr],
+    env: &[(&str, &OsStr)],
+    timeout: Duration,
+) -> Result<Output, GitError> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.quotepath=off"])
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null());
+        .env("GIT_TERMINAL_PROMPT", "0");
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let out = cmd.output()?;
+    let joined = || {
+        args.iter()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let out = match nv_process::output(cmd, timeout) {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            return Err(GitError::Timeout {
+                args: joined(),
+                timeout,
+            });
+        }
+        Err(e) => return Err(e.into()),
+    };
     if out.status.success() {
         Ok(out)
     } else {
         Err(GitError::Failed {
-            args: args
-                .iter()
-                .map(|a| a.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join(" "),
+            args: joined(),
             code: out.status.code(),
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
         })
@@ -85,11 +108,20 @@ impl Repo {
             dir,
             &[OsStr::new("rev-parse"), OsStr::new("--show-toplevel")],
             &[],
+            GIT_TIMEOUT,
         )
         .ok()?;
         Some(Repo {
             root: PathBuf::from(text(out)),
+            timeout: GIT_TIMEOUT,
         })
+    }
+
+    /// This repository with each git command limited to `timeout` instead of
+    /// [`GIT_TIMEOUT`].
+    pub fn with_timeout(mut self, timeout: Duration) -> Repo {
+        self.timeout = timeout;
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -98,7 +130,7 @@ impl Repo {
 
     fn git(&self, args: &[&str]) -> Result<Output, GitError> {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        run_in(&self.root, &args, &[])
+        run_in(&self.root, &args, &[], self.timeout)
     }
 
     /// The commit `HEAD` points at; `None` in a repository with no commits yet.
@@ -136,8 +168,9 @@ impl Repo {
                 OsStr::new("."),
             ],
             &env,
+            self.timeout,
         )
-        .and_then(|_| run_in(&self.root, &[OsStr::new("write-tree")], &env));
+        .and_then(|_| run_in(&self.root, &[OsStr::new("write-tree")], &env, self.timeout));
         let _ = std::fs::remove_file(&tmp);
         Ok(Checkpoint(text(result?)))
     }
