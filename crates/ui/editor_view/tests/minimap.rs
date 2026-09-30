@@ -19,6 +19,8 @@ fn metrics(width: f32, height: f32) -> Metrics {
         height,
         cursor_width: 2.0,
         minimap_width: 0.0,
+        folding: true,
+        glyph_margin: true,
     }
 }
 

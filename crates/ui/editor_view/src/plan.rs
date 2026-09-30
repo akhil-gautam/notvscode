@@ -11,7 +11,13 @@ pub const GLYPH_MARGIN_LANES: f32 = 1.0;
 /// VS Code `editor.lineDecorationsWidth` (default 10) plus 16 for the folding controls
 /// (`editor.folding` true, `editor.showFoldingControls` "mouseover"):
 /// `ce=o.get(74);$&&re&&(ce+=16)`.
-pub const LINE_DECORATIONS: f32 = 10.0 + 16.0;
+pub const LINE_DECORATIONS: f32 = 10.0 + FOLDING_WIDTH;
+/// The folding controls' part of [`LINE_DECORATIONS`] (none with `editor.folding` off, as in
+/// a diff editor's panes: `_adjustOptionsForSubEditor` sets `folding=!1`).
+pub const FOLDING_WIDTH: f32 = 16.0;
+/// `.insert-sign, .delete-sign{font-size:11px!important;opacity:.7!important}`.
+pub const SIGN_SIZE: f32 = 11.0;
+pub const SIGN_OPACITY: f32 = 0.7;
 /// `editor.lineNumbersMinChars` in a workbench text editor: the option defaults to 5, but
 /// `AbstractTextEditor.getConfigurationOverrides` returns
 /// `{overviewRulerLanes:3,lineNumbersMinChars:3,fixedOverflowWidgets:!0,…}`.
@@ -181,6 +187,10 @@ pub struct Metrics {
     pub cursor_width: f32,
     /// The minimap's width (0 without one): the text area ends where it starts.
     pub minimap_width: f32,
+    /// `editor.folding`: the line decorations lane has room for the folding controls.
+    pub folding: bool,
+    /// `editor.glyphMargin` (off in the inline diff editor).
+    pub glyph_margin: bool,
 }
 
 /// The left of VS Code's editor layout (`EditorLayoutInfoComputer.computeLayout`), pixels
@@ -206,12 +216,20 @@ pub struct GutterLayout {
 }
 
 impl Metrics {
-    /// The gutter for a document of `total_rows` lines (`editor.glyphMargin` and
-    /// `editor.lineNumbers` on, their defaults).
+    /// The gutter for a document of `total_rows` lines (`editor.lineNumbers` on).
     pub fn gutter(&self, total_rows: u32) -> GutterLayout {
         let digits = (total_rows.max(1).ilog10() as usize + 1).max(MIN_NUMBER_CHARS);
         let line_numbers_width = (digits as f32 * self.digit_width).round();
-        let glyph_margin_width = self.line_height.trunc() * GLYPH_MARGIN_LANES;
+        let glyph_margin_width = if self.glyph_margin {
+            self.line_height.trunc() * GLYPH_MARGIN_LANES
+        } else {
+            0.0
+        };
+        let decorations_width = if self.folding {
+            LINE_DECORATIONS
+        } else {
+            LINE_DECORATIONS - FOLDING_WIDTH
+        };
         let line_numbers_left = glyph_margin_width;
         let decorations_left = line_numbers_left + line_numbers_width;
         GutterLayout {
@@ -220,8 +238,8 @@ impl Metrics {
             line_numbers_left,
             line_numbers_width,
             decorations_left,
-            decorations_width: LINE_DECORATIONS,
-            content_left: decorations_left + LINE_DECORATIONS,
+            decorations_width,
+            content_left: decorations_left + decorations_width,
         }
     }
 
@@ -364,6 +382,9 @@ pub struct Decorations {
     pub text: Vec<(Range<usize>, TextKind)>,
     /// The number each buffer row shows (`None`: no number), instead of `row + 1`.
     pub numbers: Option<Vec<Option<u32>>>,
+    /// `diffEditor.renderIndicators`: a + or - in the line decorations lane of inserted and
+    /// removed lines.
+    pub signs: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +410,9 @@ pub enum RectKind {
     Line(LineKind),
     /// A diff pane's changed characters.
     Text(TextKind),
+    /// An inserted or removed line's sign (`codicon-diff-insert` / `-remove`), the lane it
+    /// sits in.
+    Sign(LineKind),
     /// A quick diff mark: a bar in the line decorations lane, or a deletion's triangle (its
     /// bounding box).
     QuickDiff {
@@ -630,6 +654,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
 
     let mut rects = Vec::new();
     let decorations = &state.decorations;
+    let gutter = m.gutter(total);
     // A diff pane's line backgrounds, under everything (the margin's `gutter-insert` and the
     // content's `line-insert` make one band).
     for (range, kind) in &decorations.lines {
@@ -647,6 +672,15 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                     (content_right - x).max(0.0),
                     m.line_height,
                 ));
+                if decorations.signs && *kind != LineKind::Padding {
+                    rects.push(Rect::new(
+                        RectKind::Sign(*kind),
+                        gutter.decorations_left,
+                        y_of(l.row),
+                        gutter.decorations_width,
+                        m.line_height,
+                    ));
+                }
             }
         }
     }
@@ -828,7 +862,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         range_rects(r, kind, &mut rects);
     }
     // Quick diff marks, a row at a time like VS Code's line decorations.
-    let mark_x = m.gutter(total).decorations_left + QUICK_DIFF_LEFT;
+    let mark_x = gutter.decorations_left + QUICK_DIFF_LEFT;
     let first_row = lines.iter().find_map(|l| l.buffer_row).unwrap_or(0);
     let begin = decorations
         .marks

@@ -17,6 +17,8 @@ const M: Metrics = Metrics {
     height: 54.0,
     cursor_width: 2.0,
     minimap_width: 0.0,
+    folding: true,
+    glyph_margin: true,
 };
 
 fn focused() -> ViewState {
@@ -53,6 +55,8 @@ fn a_four_line_document_at_12pt_menlo_lays_out_like_vs_code() {
         height: 800.0,
         cursor_width: 2.0,
         minimap_width: 0.0,
+        folding: true,
+        glyph_margin: true,
     };
     // glyph margin 18 (lineHeight x 1 lane), numbers round(3 x 7.22) = 22, decorations
     // 10 + 16 (folding): contentLeft 66.
@@ -459,4 +463,44 @@ fn a_diff_pane_paints_line_and_char_backgrounds_and_its_own_numbers() {
         RectKind::Line(LineKind::Inserted),
         "line backgrounds paint first"
     );
+}
+
+#[test]
+fn diff_panes_drop_the_folding_lane_and_sign_their_changed_lines() {
+    let pane = Metrics {
+        folding: false,
+        ..M
+    };
+    assert_eq!(pane.text_x(3), 18.0 + 22.0 + 10.0);
+    // The inline diff editor has no glyph margin either.
+    let inline = Metrics {
+        folding: false,
+        glyph_margin: false,
+        ..M
+    };
+    assert_eq!(inline.gutter(3).line_numbers_left, 0.0);
+    assert_eq!(inline.text_x(3), 22.0 + 10.0);
+    let mut ed = editor("|kept\nadded\ngone");
+    let state = decorated(Decorations {
+        lines: vec![(1..2, LineKind::Inserted), (2..3, LineKind::Removed)],
+        signs: true,
+        ..Decorations::default()
+    });
+    let rows = visible_rows(ed.scroll_row(), &pane, ed.display_row_count());
+    let lines = ed.display_lines(rows);
+    let p = build_plan(&ed, &lines, &pane, &MonoMeasure(7.2), &state);
+    let signs: Vec<(RectKind, f32, f32, f32)> = p
+        .rects
+        .iter()
+        .filter(|r| matches!(r.kind, RectKind::Sign(_)))
+        .map(|r| (r.kind, r.x, r.y, r.w))
+        .collect();
+    assert_eq!(
+        signs,
+        [
+            (RectKind::Sign(LineKind::Inserted), 40.0, 18.0, 10.0),
+            (RectKind::Sign(LineKind::Removed), 40.0, 36.0, 10.0),
+        ]
+    );
+    assert_eq!(p.text_x, 50.0);
 }

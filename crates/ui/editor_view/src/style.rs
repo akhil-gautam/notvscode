@@ -43,6 +43,9 @@ pub struct EditorStyle {
     pub diff: DiffStyle,
     /// `None` with `editor.minimap.enabled: false`.
     pub minimap: Option<MinimapStyle>,
+    /// `editor.folding` and `editor.glyphMargin` (a diff editor turns them off).
+    pub folding: bool,
+    pub glyph_margin: bool,
 }
 
 /// `editor.minimap.*` and the `minimapSlider.*` colours.
@@ -273,6 +276,8 @@ impl EditorStyle {
             find: FindStyle::from_theme(theme),
             diff: DiffStyle::from_theme(theme),
             minimap: Some(MinimapStyle::from_theme(theme)),
+            folding: true,
+            glyph_margin: true,
         }
     }
 
@@ -297,6 +302,7 @@ impl EditorStyle {
             Text(crate::plan::TextKind::Inserted) => Some(self.diff.inserted_text),
             Text(crate::plan::TextKind::Removed) => Some(self.diff.removed_text),
             QuickDiff { kind, secondary } => Some(self.diff.mark(kind, secondary)),
+            Sign(_) => Some(self.foreground.opacity(crate::plan::SIGN_OPACITY)),
         }
     }
 

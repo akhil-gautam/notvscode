@@ -172,6 +172,8 @@ impl Element for EditorElement {
                 height: bounds.size.height.as_f32(),
                 cursor_width: style.cursor_width.as_f32(),
                 minimap_width: 0.0,
+                folding: style.folding,
+                glyph_margin: style.glyph_margin,
             };
             view.editor.set_viewport_rows(metrics.full_rows());
             let total = view.editor.display_row_count();
@@ -514,6 +516,33 @@ impl Element for EditorElement {
                             Err(err) => tracing::warn!(?err, "failed to build a deleted mark"),
                         }
                     }
+                }
+            }
+            for r in &plan.rects {
+                let RectKind::Sign(kind) = r.kind else {
+                    continue;
+                };
+                let (Some(color), icon) = (
+                    style.rect_color(r.kind, focused),
+                    if kind == LineKind::Removed {
+                        nv_icons::Icon::Remove
+                    } else {
+                        nv_icons::Icon::Add
+                    },
+                ) else {
+                    continue;
+                };
+                let text: SharedString = icon.glyph().to_string().into();
+                let run = TextRun {
+                    font: font(nv_icons::FONT_FAMILY),
+                    ..plain_run(style, text.len(), color)
+                };
+                let sign = window
+                    .text_system()
+                    .shape_line(text, px(plan::SIGN_SIZE), &[run], None);
+                let at = point(origin.x + px(r.x), origin.y + px(r.y));
+                if let Err(err) = sign.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint a diff sign");
                 }
             }
             for (number, y) in &prepaint.numbers {
