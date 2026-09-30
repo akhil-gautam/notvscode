@@ -13,6 +13,9 @@ rust-version = "1.98"
 gpui = { git = "https://github.com/zed-industries/zed", tag = "v1.21.0" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", tag = "v1.21.0", features = ["font-kit"] }
 
+# ACP v1 wire types (the types crate of `agent-client-protocol` 2.2.0), pinned: a bump is a
+# protocol review.
+agent-client-protocol-schema = { version = "=1.9.1", default-features = false }
 anyhow = "1"
 async-channel = "2"
 futures = "0.3"
@@ -45,6 +48,7 @@ tree-sitter-md = "0.5"
 tree-sitter-python = "0.25"
 tree-sitter-toml-ng = "0.7"
 
+nv_acp = { path = "crates/core/acp" }
 nv_command = { path = "crates/core/command" }
 nv_display = { path = "crates/core/display" }
 nv_editor = { path = "crates/core/editor" }
