@@ -222,7 +222,7 @@ fn a_menu_key_equivalent_of_a_declined_key_does_not_run(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn about_shows_the_version(cx: &mut TestAppContext) {
-    let h = setup(cx);
+    let _h = setup(cx);
     cx.update(|cx| cx.dispatch_action(&RunCommand("workbench.action.showAboutDialog")));
     cx.run_until_parked();
     let (message, detail) = cx.pending_prompt().expect("the About dialog");
@@ -231,14 +231,13 @@ fn about_shows_the_version(cx: &mut TestAppContext) {
     assert!(detail.starts_with(&version), "{detail}");
     cx.simulate_prompt_answer("OK");
     cx.run_until_parked();
-    let _ = h;
 }
 
 /// CC-BY-4.0 §3(a)(1): the bundled, modified Codicons font is credited where users see it,
 /// with its licence, a pointer to the warranty disclaimer, and the modification.
 #[gpui::test]
 fn about_credits_the_codicons_font(cx: &mut TestAppContext) {
-    let h = setup(cx);
+    let _h = setup(cx);
     cx.update(|cx| cx.dispatch_action(&RunCommand("workbench.action.showAboutDialog")));
     cx.run_until_parked();
     let (_, detail) = cx.pending_prompt().expect("the About dialog");
@@ -254,15 +253,39 @@ fn about_credits_the_codicons_font(cx: &mut TestAppContext) {
     ] {
         assert!(detail.contains(part), "About lacks {part:?}: {detail}");
     }
-    // Copy still copies the version details alone, as VS Code's does.
+    // Copy copies the dialog's whole text, as VS Code's copies its detail.
     cx.simulate_prompt_answer("Copy");
     cx.run_until_parked();
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
-    assert_eq!(
-        copied,
-        Some(format!("Version: {}", env!("CARGO_PKG_VERSION")))
-    );
-    let _ = h;
+    assert_eq!(copied, Some(detail));
+}
+
+/// MIT asks for the notice in every copy: the themes, keybindings, color registry, language
+/// table and Seti icon theme copied from VS Code are credited where users see it.
+#[gpui::test]
+fn about_credits_the_assets_copied_from_vs_code(cx: &mut TestAppContext) {
+    let _h = setup(cx);
+    cx.update(|cx| cx.dispatch_action(&RunCommand("workbench.action.showAboutDialog")));
+    cx.run_until_parked();
+    let (_, detail) = cx.pending_prompt().expect("the About dialog");
+    for part in [
+        "Visual Studio Code",
+        "https://github.com/microsoft/vscode",
+        "Copyright (c) 2015 - present Microsoft Corporation",
+        "color themes",
+        "keybindings",
+        "color registry",
+        "language",
+        "Seti icon theme",
+        "MIT License",
+    ] {
+        assert!(detail.contains(part), "About lacks {part:?}: {detail}");
+    }
+    let vscode = &detail[detail.find("Visual Studio Code").unwrap()..];
+    assert!(vscode.contains("Permission is hereby granted, free of charge"));
+    assert!(vscode.contains("WITHOUT WARRANTY OF ANY KIND"));
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -319,7 +342,7 @@ fn next_and_previous_editor_cycle_through_tabs(cx: &mut TestAppContext) {
 /// icon theme are credited where users see it, next to Codicons.
 #[gpui::test]
 fn about_credits_the_seti_icons(cx: &mut TestAppContext) {
-    let h = setup(cx);
+    let _h = setup(cx);
     cx.update(|cx| cx.dispatch_action(&RunCommand("workbench.action.showAboutDialog")));
     cx.run_until_parked();
     let (_, detail) = cx.pending_prompt().expect("the About dialog");
@@ -337,5 +360,4 @@ fn about_credits_the_seti_icons(cx: &mut TestAppContext) {
     }
     cx.simulate_prompt_answer("OK");
     cx.run_until_parked();
-    let _ = h;
 }

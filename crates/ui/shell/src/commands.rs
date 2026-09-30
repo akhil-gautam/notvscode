@@ -194,12 +194,36 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     .expect("unique");
 }
 
-/// VS Code's About dialog: the product name, then its version details; Copy puts them on
-/// the clipboard. Below them, the third-party notices the bundled assets' licences ask for.
+/// The notice for what is copied from Visual Studio Code itself (each asset folder's
+/// `NOTICE.md` says what and from where), with the MIT permission notice of its LICENSE.txt.
+pub const VSCODE_NOTICE: &str = "Portions of Visual Studio Code \
+(https://github.com/microsoft/vscode): the color themes, the default keybindings, the \
+workbench color registry, the file-to-language table and the Seti icon theme, \
+Copyright (c) 2015 - present Microsoft Corporation, under the MIT License.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software \
+and associated documentation files (the \"Software\"), to deal in the Software without \
+restriction, including without limitation the rights to use, copy, modify, merge, publish, \
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the \
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or \
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, \
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR \
+PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR \
+ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, \
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE \
+SOFTWARE.";
+
+/// VS Code's About dialog: the product name, then its version details and the third-party
+/// notices the bundled assets' licences ask for. Copy puts that whole text on the
+/// clipboard, as VS Code's copies its detail.
 fn show_about(window: &mut gpui::Window, cx: &mut App) {
     let version = format!("Version: {}", env!("CARGO_PKG_VERSION"));
     let detail = format!(
-        "{version}\n\nThird-party notices:\n{}\n\n{}",
+        "{version}\n\nThird-party notices:\n{}\n\n{VSCODE_NOTICE}\n\n{}",
         nv_icons::NOTICE,
         nv_icon_theme::NOTICE
     );
@@ -214,7 +238,7 @@ fn show_about(window: &mut gpui::Window, cx: &mut App) {
     cx.spawn(async move |cx| {
         if answer.await == Ok(0) {
             nv_widgets::busy::update_window_when_free(window, cx, |_, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(version))
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(detail))
             })
             .await;
         }
