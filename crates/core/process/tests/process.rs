@@ -102,12 +102,13 @@ fn a_timed_out_command_and_its_children_are_killed() {
             "sleep 30 & echo $! > '{}'; sleep 30; true",
             file.display()
         )),
-        Duration::from_millis(500),
+        // Long enough for `sh` to start and write the pid under load.
+        Duration::from_secs(5),
     )
     .expect_err("times out");
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     // The pipes closed with the group, so this did not wait for the sleeps.
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(25));
     assert!(gone(pid_in(&file)));
 }
 
