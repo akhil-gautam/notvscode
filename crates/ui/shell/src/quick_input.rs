@@ -182,8 +182,11 @@ impl Workbench {
                     .iter()
                     .any(|input| *handle == input.focus_handle(cx))
             }),
-            // The Source Control view has no input to give the focus back to yet.
-            crate::search_view::SidebarView::Scm => false,
+            crate::search_view::SidebarView::Scm => self
+                .scm
+                .view
+                .as_ref()
+                .is_some_and(|v| *handle == v.list_focus || *handle == v.input.focus_handle(cx)),
         }
     }
 

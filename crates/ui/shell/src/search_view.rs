@@ -198,7 +198,7 @@ enum ResultRow {
     Match(usize, usize, usize),
 }
 
-fn input_style(cx: &App) -> TextInputStyle {
+pub(crate) fn input_style(cx: &App) -> TextInputStyle {
     let t = cx.theme();
     TextInputStyle {
         background: gpui::transparent_black(),

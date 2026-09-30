@@ -165,6 +165,21 @@ pub const FIND_INPUT_RADIUS: f32 = tokens::RADIUS_SMALL;
 pub const FIND_TOGGLE_SIZE: f32 = 20.;
 pub const FIND_TOGGLE_GAP: f32 = 2.;
 pub const FIND_TOGGLE_RADIUS: f32 = 3.;
+/// The Source Control view (`scm.css`): the commit input's row is its 24px editor (20px
+/// lines, 2px padding) plus 10, the box 26 with its border; the action button row is 28;
+/// both start 11px in. A resource's status letter is a 16px box, 4px from the row's end.
+pub const SCM_INPUT_ROW_HEIGHT: f32 = 34.;
+pub const SCM_INPUT_HEIGHT: f32 = 26.;
+pub const SCM_INPUT_PADDING_LEFT: f32 = 11.;
+pub const SCM_ROW_PADDING_RIGHT: f32 = tokens::SPACING_4;
+pub const SCM_BUTTON_ROW_HEIGHT: f32 = 28.;
+pub const SCM_BUTTON_HEIGHT: f32 = 26.;
+pub const SCM_LETTER_WIDTH: f32 = 16.;
+pub const SCM_LETTER_FONT: f32 = 11.;
+pub const SCM_COUNT_MARGIN: f32 = tokens::SPACING_6;
+/// A resource's folder (`.label-description`): 0.9em, 6px after the name.
+pub const SCM_DESCRIPTION_GAP: f32 = tokens::SPACING_6;
+
 /// The activity bar's number badge (modern-ui `.badge .badge-content`): 18px from the item's
 /// top, 3px from its right, 16px high with 4px padding, 9px semibold text.
 pub const ACTIVITY_BADGE_TOP: f32 = 18.;

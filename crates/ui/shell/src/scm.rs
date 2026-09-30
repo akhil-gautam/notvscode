@@ -6,7 +6,7 @@ use crate::{
     documents::update_workbench, globals::AppHandler, search_view::SidebarView,
     workbench::Workbench,
 };
-use gpui::{Context, Window};
+use gpui::{Context, Focusable, Window};
 use nv_command::{CommandId, CommandMeta, Registry};
 use nv_icons::Icon;
 use nv_scm::{RepoState, Repository, ScmError};
@@ -40,6 +40,8 @@ pub struct Scm {
     /// A `git status` is running; `refresh_again` asks for another one when it ends.
     refreshing: bool,
     refresh_again: bool,
+    /// The Changes view's widgets, made when the view first shows.
+    pub view: Option<crate::scm_view::ScmView>,
 }
 
 impl Scm {
@@ -109,6 +111,7 @@ impl Workbench {
                         ScmStatus::NoRepository
                     }
                 };
+                wb.sync_scm_input(cx);
                 cx.notify();
             })
             .await;
@@ -152,6 +155,7 @@ impl Workbench {
                 if std::mem::take(&mut wb.scm.refresh_again) {
                     wb.refresh_scm(window, cx);
                 }
+                wb.sync_scm_input(cx);
                 cx.notify();
             })
             .await;
@@ -194,10 +198,17 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `workbench.view.scm` (Ctrl+Shift+G): show the Source Control view.
-    pub fn show_scm(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// `workbench.view.scm` (Ctrl+Shift+G): show the Source Control view and focus its
+    /// commit input (with a repository open).
+    pub fn show_scm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_visible = true;
         self.sidebar_view = SidebarView::Scm;
+        self.ensure_scm_view(window, cx);
+        if self.scm.repository().is_some()
+            && let Some(v) = &self.scm.view
+        {
+            window.focus(&v.input.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 
@@ -231,6 +242,9 @@ impl Workbench {
     pub(crate) fn write_scm_context(&self, ctx: &mut nv_keymap::ContextKeys) {
         // The Changes view is always registered (its `.active` key), so Ctrl+Shift+G works.
         ctx.set_bool("workbench.scm.active", true);
+        // The commit input's scoped key: set while it has focus.
+        let input = self.scm.view.as_ref().is_some_and(|v| v.input_focused);
+        ctx.set_bool("scmRepository", input && self.scm.repository().is_some());
     }
 }
 

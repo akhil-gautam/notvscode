@@ -4,9 +4,10 @@ mod support;
 
 use gpui::TestAppContext;
 use nv_icons::Icon;
+use nv_scm::{GroupKind, Status};
 use nv_shell::{
     scm::{ScmStatus, badge_text},
-    scm_view::{WelcomeLine, parse_welcome, welcome_command},
+    scm_view::{ScmRow, WelcomeLine, parse_welcome, welcome_command},
 };
 use std::path::Path;
 use support::{Harness, setup};
@@ -236,4 +237,158 @@ fn only_the_last_folder_opened_counts(cx: &mut TestAppContext) {
     assert_eq!(status(&h, cx), ScmStatus::NoRepository);
     run(&h, cx, "workbench.action.closeFolder");
     assert_eq!(status(&h, cx), ScmStatus::NoFolder);
+}
+
+fn rows(h: &Harness, cx: &mut TestAppContext) -> Vec<(ScmRow, Option<(String, Status)>)> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let state = wb.scm.state().cloned().unwrap_or_default();
+            wb.scm_rows()
+                .into_iter()
+                .map(|row| {
+                    let file = match row {
+                        ScmRow::Resource(kind, i) => state.group(kind).get(i).map(|r| {
+                            let rel = r.path.strip_prefix(&h.dir).unwrap();
+                            (rel.display().to_string(), r.status)
+                        }),
+                        ScmRow::Group(_) => None,
+                    };
+                    (row, file)
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+/// A repository with a staged file, a modified one, a deleted one and an untracked one.
+fn changed_repo(h: &Harness, cx: &mut TestAppContext) {
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    h.file("b.txt", "bee\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "two\n");
+    std::fs::remove_file(h.dir.join("b.txt")).unwrap();
+    h.file("c.txt", "staged\n");
+    git(&h.dir, &["add", "c.txt"]);
+    std::fs::create_dir_all(h.dir.join("d")).unwrap();
+    h.file("d/e.txt", "new\n");
+    open_folder(h, cx, &h.dir);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_changes_view_lists_groups_and_files(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    use GroupKind::*;
+    assert_eq!(
+        rows(&h, cx),
+        vec![
+            (ScmRow::Group(Index), None),
+            (
+                ScmRow::Resource(Index, 0),
+                Some(("c.txt".into(), Status::IndexAdded))
+            ),
+            (ScmRow::Group(WorkingTree), None),
+            (
+                ScmRow::Resource(WorkingTree, 0),
+                Some(("a.txt".into(), Status::Modified))
+            ),
+            (
+                ScmRow::Resource(WorkingTree, 1),
+                Some(("b.txt".into(), Status::Deleted))
+            ),
+            (
+                ScmRow::Resource(WorkingTree, 2),
+                Some(("d/e.txt".into(), Status::Untracked))
+            ),
+        ]
+    );
+    for selector in [
+        "scm-header",
+        "scm-input",
+        "scm-commit-button",
+        "scm-count-index",
+        "scm-count-workingTree",
+        "scm-letter-1",
+    ] {
+        h.bounds(cx, selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+    }
+    // Ctrl+Shift+G focuses the commit input, whose scoped key is set.
+    assert!(h.context_true(cx, "scmRepository"));
+    let placeholder = h
+        .window
+        .update(cx, |wb, _, _| wb.scm_placeholder())
+        .unwrap();
+    assert_eq!(placeholder, "Message (\u{2318}Enter to commit on \"main\")");
+    // Rows are 22px and the input row 34px.
+    let input = h.bounds(cx, "scm-input").unwrap();
+    assert_eq!(f32::from(input.size.height), 26.);
+    let row = h.bounds(cx, "scm-row-0").unwrap();
+    assert_eq!(f32::from(row.size.height), 22.);
+}
+
+#[gpui::test]
+fn groups_collapse_and_files_open_from_the_list(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h.click(cx, "scm-row-0");
+    assert_eq!(rows(&h, cx)[1].0, ScmRow::Group(GroupKind::WorkingTree));
+    h.click(cx, "scm-row-0");
+    assert_eq!(rows(&h, cx).len(), 6);
+    // A single click previews the file and keeps focus in the list.
+    h.click(cx, "scm-row-3");
+    let (tabs, preview) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let doc = wb.active_document().map(|d| d.path.clone());
+            (wb.documents.len(), doc.flatten().zip(Some(wb.context(cx))))
+        })
+        .unwrap();
+    assert_eq!(tabs, 1);
+    let (path, ctx) = preview.unwrap();
+    assert_eq!(path, h.dir.join("a.txt"));
+    assert!(!ctx.is_true("editorTextFocus"), "the list keeps focus");
+    assert!(!ctx.is_true("scmRepository"));
+    // A deleted file has nothing on disk to open.
+    h.click(cx, "scm-row-4");
+    assert_eq!(h.tabs(cx), 1);
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb
+                .scm
+                .view
+                .as_ref()
+                .unwrap()
+                .selected
+                .clone())
+            .unwrap(),
+        Some((GroupKind::WorkingTree, h.dir.join("b.txt")))
+    );
+}
+
+#[gpui::test]
+fn a_clean_repository_shows_an_empty_changes_group(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    git(&h.dir, &["checkout", "-q", "--detach"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "workbench.view.scm");
+    assert_eq!(
+        rows(&h, cx),
+        vec![(ScmRow::Group(GroupKind::WorkingTree), None)]
+    );
+    let head = git(&h.dir, &["rev-parse", "HEAD"]);
+    let placeholder = h
+        .window
+        .update(cx, |wb, _, _| wb.scm_placeholder())
+        .unwrap();
+    assert_eq!(
+        placeholder,
+        format!("Message (\u{2318}Enter to commit on \"{}\")", &head[..8])
+    );
 }

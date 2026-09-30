@@ -1,14 +1,23 @@
 //! The Source Control view (`workbench.view.scm`): VS Code's welcome content while there is
 //! no repository to show, else the repository's Changes view.
 use crate::{
+    file_icons::file_icon,
     globals::{Commands, ThemeExt},
     layout as l,
     scm::ScmStatus,
     theme_ext::color,
     workbench::Workbench,
 };
-use gpui::{AnyElement, Context, HighlightStyle, InteractiveText, StyledText, div, prelude::*, px};
-use std::ops::Range;
+use gpui::{
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    InteractiveText, StyledText, Subscription, UniformListScrollHandle, Window, div, prelude::*,
+    px, uniform_list,
+};
+use nv_icons::{Icon, icon};
+use nv_scm::{GroupKind, Resource};
+use nv_widgets::TextInput;
+use nv_workspace::OpenMode;
+use std::{collections::HashSet, ops::Range, path::PathBuf};
 
 /// `view.workbench.scm.empty` without its Clone Repository line (there is no `git.clone`).
 pub const SCM_EMPTY: &str = "In order to use Git features, you can open a folder containing a Git repository or clone from a URL.\n[Open Folder](command:vscode.openFolder)\nTo learn more about how to use Git and source control in VS Code [read our docs](https://aka.ms/vscode-scm).";
@@ -116,13 +125,10 @@ impl Workbench {
     }
 
     pub(crate) fn render_scm(&self, cx: &Context<Self>) -> AnyElement {
-        let Some(message) = self.scm_welcome() else {
-            return div()
-                .debug_selector(|| "scm-view".into())
-                .flex_1()
-                .into_any_element();
-        };
-        self.render_scm_welcome(message, cx)
+        match self.scm_welcome() {
+            Some(message) => self.render_scm_welcome(message, cx),
+            None => self.render_scm_changes(cx),
+        }
     }
 
     fn render_scm_welcome(&self, message: &'static str, cx: &Context<Self>) -> AnyElement {
@@ -197,5 +203,424 @@ impl Workbench {
                 }
             }))
             .into_any_element()
+    }
+}
+
+/// The Changes view's widgets and list state, made the first time the view shows.
+pub struct ScmView {
+    /// The commit message input (`scm.inputBox`).
+    pub input: Entity<TextInput>,
+    pub(crate) list_focus: FocusHandle,
+    pub(crate) list_focused: bool,
+    pub(crate) input_focused: bool,
+    pub collapsed: HashSet<GroupKind>,
+    /// The selected row's file.
+    pub selected: Option<(GroupKind, PathBuf)>,
+    pub(crate) scroll: UniformListScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// A row of the Changes list: a resource group, or a file in one (by its index there).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScmRow {
+    Group(GroupKind),
+    Resource(GroupKind, usize),
+}
+
+/// The keybinding label of `scm.acceptInput` (Cmd+Enter) on macOS.
+const ACCEPT_INPUT_LABEL: &str = "\u{2318}Enter";
+
+impl Workbench {
+    pub(crate) fn ensure_scm_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scm.view.is_some() {
+            return;
+        }
+        let style = crate::search_view::input_style(cx);
+        let input = cx.new(|cx| TextInput::new("", style, cx));
+        let list_focus = cx.focus_handle();
+        let input_focus = input.focus_handle(cx);
+        let subscriptions = vec![
+            cx.on_focus_in(&input_focus, window, |wb, _, cx| {
+                if let Some(v) = &mut wb.scm.view {
+                    v.input_focused = true;
+                }
+                cx.notify();
+            }),
+            cx.on_focus_out(&input_focus, window, |wb, _, _, cx| {
+                if let Some(v) = &mut wb.scm.view {
+                    v.input_focused = false;
+                }
+                cx.notify();
+            }),
+            cx.on_focus(&list_focus, window, |wb, _, cx| {
+                if let Some(v) = &mut wb.scm.view {
+                    v.list_focused = true;
+                }
+                cx.notify();
+            }),
+            cx.on_blur(&list_focus, window, |wb, _, cx| {
+                if let Some(v) = &mut wb.scm.view {
+                    v.list_focused = false;
+                }
+                cx.notify();
+            }),
+        ];
+        self.scm.view = Some(ScmView {
+            input,
+            list_focus,
+            list_focused: false,
+            input_focused: false,
+            collapsed: HashSet::new(),
+            selected: None,
+            scroll: UniformListScrollHandle::new(),
+            _subscriptions: subscriptions,
+        });
+        self.sync_scm_input(cx);
+    }
+
+    /// The commit input's placeholder (`updateInputBoxPlaceholder`).
+    pub fn scm_placeholder(&self) -> String {
+        let name = self
+            .scm
+            .state()
+            .map(|s| s.head.short_name())
+            .unwrap_or_default();
+        if name.is_empty() {
+            format!("Message ({ACCEPT_INPUT_LABEL} to commit)")
+        } else {
+            format!("Message ({ACCEPT_INPUT_LABEL} to commit on \"{name}\")")
+        }
+    }
+
+    /// Show the current branch in the commit input's placeholder.
+    pub(crate) fn sync_scm_input(&mut self, cx: &mut Context<Self>) {
+        let placeholder = self.scm_placeholder();
+        if let Some(v) = &self.scm.view {
+            v.input
+                .update(cx, |i, cx| i.set_placeholder(placeholder, cx));
+        }
+    }
+
+    /// The Changes list: each group that shows (Merge and Staged only with files), then its
+    /// files unless it is collapsed.
+    pub fn scm_rows(&self) -> Vec<ScmRow> {
+        let Some(state) = self.scm.state() else {
+            return Vec::new();
+        };
+        let collapsed = self.scm.view.as_ref().map(|v| &v.collapsed);
+        let mut rows = Vec::new();
+        for kind in GroupKind::ALL {
+            let files = state.group(kind);
+            if files.is_empty() && kind.hide_when_empty() {
+                continue;
+            }
+            rows.push(ScmRow::Group(kind));
+            if collapsed.is_some_and(|c| c.contains(&kind)) {
+                continue;
+            }
+            rows.extend((0..files.len()).map(|i| ScmRow::Resource(kind, i)));
+        }
+        rows
+    }
+
+    fn scm_resource(&self, kind: GroupKind, ix: usize) -> Option<&Resource> {
+        self.scm.state()?.group(kind).get(ix)
+    }
+
+    /// A click on a row: a group collapses or expands; a file is selected and opens (a
+    /// single click previews and keeps focus in the list, a double click pins).
+    pub fn click_scm_row(
+        &mut self,
+        row: ScmRow,
+        double: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(v) = &mut self.scm.view else { return };
+        window.focus(&v.list_focus, cx);
+        match row {
+            ScmRow::Group(kind) => {
+                if !v.collapsed.remove(&kind) {
+                    v.collapsed.insert(kind);
+                }
+            }
+            ScmRow::Resource(kind, ix) => {
+                let Some(r) = self.scm_resource(kind, ix).cloned() else {
+                    return;
+                };
+                if let Some(v) = &mut self.scm.view {
+                    v.selected = Some((kind, r.path.clone()));
+                }
+                if !r.status.is_deleted() {
+                    let mode = if double {
+                        OpenMode::Pinned
+                    } else {
+                        OpenMode::Preview
+                    };
+                    self.preserve_focus = !double;
+                    self.open_path_with(r.path, mode, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_scm_changes(&self, cx: &Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        let Some(v) = &self.scm.view else {
+            return div().flex_1().into_any_element();
+        };
+        let has_changes = self.scm.state().is_some_and(|s| s.has_changes_to_commit());
+        let header_fg = color(t, "sideBarSectionHeader.foreground");
+        let header = div()
+            .debug_selector(|| "scm-header".into())
+            .flex_none()
+            .h(px(l::PANE_HEADER_HEIGHT))
+            .flex()
+            .items_center()
+            .text_size(px(l::PANE_HEADER_FONT))
+            .font_weight(FontWeight::BOLD)
+            .text_color(header_fg)
+            .child(div().mx(px(l::PANE_HEADER_TWISTIE_MARGIN)).child(icon(
+                Icon::ChevronDown,
+                px(16.),
+                header_fg,
+            )))
+            .child("CHANGES");
+        let focused = v.input_focused;
+        let input = div()
+            .flex_none()
+            .h(px(l::SCM_INPUT_ROW_HEIGHT))
+            .pl(px(l::SCM_INPUT_PADDING_LEFT))
+            .pr(px(l::LIST_ROW_INSET + l::SCM_ROW_PADDING_RIGHT))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .debug_selector(|| "scm-input".into())
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(l::SCM_INPUT_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .rounded(px(l::tokens::RADIUS_SMALL))
+                    .bg(color(t, "input.background"))
+                    .border_1()
+                    .border_color(if focused {
+                        color(t, "focusBorder")
+                    } else {
+                        color(t, "input.border")
+                    })
+                    .overflow_hidden()
+                    .child(div().flex_1().min_w_0().child(v.input.clone())),
+            );
+        let button = div()
+            .flex_none()
+            .h(px(l::SCM_BUTTON_ROW_HEIGHT))
+            .pl(px(l::SCM_INPUT_PADDING_LEFT))
+            .pr(px(l::LIST_ROW_INSET + l::SCM_ROW_PADDING_RIGHT))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id("scm-commit-button")
+                    .debug_selector(|| "scm-commit-button".into())
+                    .flex_1()
+                    .h(px(l::SCM_BUTTON_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(l::tokens::SPACING_4))
+                    .rounded(px(l::tokens::RADIUS_SMALL))
+                    .bg(color(t, "button.background"))
+                    .text_color(color(t, "button.foreground"))
+                    // `.monaco-button.disabled`: 0.4 opacity.
+                    .when(!has_changes, |d| d.opacity(0.4))
+                    .when(has_changes, |d| {
+                        d.hover(|d| d.bg(color(t, "button.hoverBackground")))
+                    })
+                    .child(icon(
+                        Icon::Check,
+                        px(l::TOOLBAR_ICON),
+                        color(t, "button.foreground"),
+                    ))
+                    .child("Commit"),
+            );
+        let count = self.scm_rows().len();
+        let list = uniform_list(
+            "scm-list",
+            count,
+            cx.processor(|wb: &mut Workbench, range: Range<usize>, _window, cx| {
+                let rows = wb.scm_rows();
+                range
+                    .filter_map(|ix| Some(wb.render_scm_row(ix, *rows.get(ix)?, cx)))
+                    .collect()
+            }),
+        )
+        .track_scroll(&v.scroll)
+        .flex_1();
+        div()
+            .id("scm-view")
+            .debug_selector(|| "scm-view".into())
+            .track_focus(&v.list_focus)
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(input)
+            .child(button)
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_scm_row(
+        &self,
+        ix: usize,
+        row: ScmRow,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let t = cx.theme();
+        let fg = color(t, "sideBar.foreground");
+        let view = self.scm.view.as_ref();
+        let focused = view.is_some_and(|v| v.list_focused);
+        let selected = match row {
+            ScmRow::Resource(kind, i) => {
+                let path = self.scm_resource(kind, i).map(|r| r.path.clone());
+                path.is_some() && view.and_then(|v| v.selected.clone()) == path.map(|p| (kind, p))
+            }
+            ScmRow::Group(_) => false,
+        };
+        let base = div()
+            .id(("scm-row", ix))
+            .debug_selector(move || format!("scm-row-{ix}"))
+            .h(px(l::LIST_ROW_HEIGHT))
+            .mx(px(l::LIST_ROW_INSET))
+            .pr(px(l::SCM_ROW_PADDING_RIGHT))
+            .flex()
+            .items_center()
+            .rounded(px(l::LIST_ROW_RADIUS))
+            .text_color(fg)
+            .when(selected && focused, |d| {
+                d.bg(color(t, "list.activeSelectionBackground"))
+                    .text_color(color(t, "list.activeSelectionForeground"))
+                    .border_1()
+                    .border_color(color(t, "list.focusOutline"))
+            })
+            .when(selected && !focused, |d| {
+                d.bg(color(t, "list.inactiveSelectionBackground"))
+            })
+            .when(!selected, |d| {
+                d.hover(|d| d.bg(color(t, "list.hoverBackground")))
+            })
+            .on_click(cx.listener(move |wb, ev: &ClickEvent, window, cx| {
+                wb.click_scm_row(row, ev.click_count() >= 2, window, cx)
+            }));
+        match row {
+            ScmRow::Group(kind) => {
+                let count = self.scm.state().map_or(0, |s| s.group(kind).len());
+                let collapsed = view.is_some_and(|v| v.collapsed.contains(&kind));
+                base.child(
+                    div()
+                        .flex_none()
+                        .w(px(l::TREE_TWISTIE_WIDTH))
+                        .mr(px(l::TREE_TWISTIE_PADDING))
+                        .flex()
+                        .justify_center()
+                        .child(icon(
+                            if collapsed {
+                                Icon::ChevronRight
+                            } else {
+                                Icon::ChevronDown
+                            },
+                            px(16.),
+                            fg,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(kind.label()),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || format!("scm-count-{}", kind.id()))
+                        .flex_none()
+                        .ml(px(l::SCM_COUNT_MARGIN))
+                        .min_w(px(l::BADGE_MIN_WIDTH))
+                        .h(px(l::BADGE_HEIGHT))
+                        .px(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(l::BADGE_HEIGHT / 2.))
+                        .bg(color(t, "badge.background"))
+                        .text_color(color(t, "badge.foreground"))
+                        .text_size(px(11.))
+                        .child(count.to_string()),
+                )
+            }
+            ScmRow::Resource(kind, i) => {
+                let Some(r) = self.scm_resource(kind, i) else {
+                    return base;
+                };
+                let deco = color(t, r.status.color_key());
+                let name = crate::folder::folder_name(&r.path);
+                let root = self.scm.repository().map(|x| x.root().to_path_buf());
+                let dir = r
+                    .path
+                    .parent()
+                    .and_then(|p| p.strip_prefix(root.as_deref()?).ok())
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                let strike = r.status.strike_through();
+                base.child(div().flex_none().w(px(l::TREE_INDENT)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(l::TREE_TWISTIE_WIDTH))
+                            .mr(px(l::TREE_TWISTIE_PADDING)),
+                    )
+                    .child(file_icon(&r.path, 13., fg, cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(deco)
+                            .when(strike, |d| d.line_through())
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .ml(px(l::SCM_DESCRIPTION_GAP))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(l::tokens::FONT_SIZE_BODY1 * 0.9))
+                            .text_color(color(t, "descriptionForeground"))
+                            .when(strike, |d| d.line_through())
+                            .child(dir),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("scm-letter-{ix}"))
+                            .flex_none()
+                            .w(px(l::SCM_LETTER_WIDTH))
+                            .h(px(l::SCM_LETTER_WIDTH))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(l::SCM_LETTER_FONT))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(deco)
+                            .child(r.status.letter()),
+                    )
+            }
+        }
     }
 }
