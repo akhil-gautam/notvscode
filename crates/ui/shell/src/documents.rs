@@ -25,8 +25,12 @@ pub type DocId = u64;
 
 pub struct Document {
     pub id: DocId,
-    /// The file on disk (or to be created). `None` for an untitled document never saved.
+    /// The file on disk (or to be created), as it was opened or saved: VS Code keeps the
+    /// path it was given, symlinks included. `None` for an untitled document never saved.
     pub path: Option<PathBuf>,
+    /// `path` with symlinks, `..` and letter case resolved: one file under two names opens
+    /// once. `None` until the file has loaded.
+    pub(crate) key: Option<PathBuf>,
     /// N of an `Untitled-N` document, until it is saved.
     pub untitled: Option<u32>,
     /// Opened from a path that does not exist (`code missing.txt`). VS Code's untitled
@@ -243,15 +247,13 @@ impl Workbench {
             insert_at += 1;
             first.get_or_insert(id);
             let task = cx.background_executor().spawn(async move {
-                // The dedupe key resolves symlinks, `..` and letter case.
-                let canonical = std::fs::canonicalize(&path).unwrap_or(path);
-                let loaded = nv_fs::load(&canonical);
-                (canonical, loaded)
+                let loaded = nv_fs::load(&path);
+                (dedupe_key(&path), loaded)
             });
             cx.spawn_in(window, async move |this, cx| {
-                let (path, result) = task.await;
+                let (key, result) = task.await;
                 this.update_in(cx, |wb, window, cx| {
-                    wb.finish_open(id, path, result, create_missing, window, cx)
+                    wb.finish_open(id, key, result, create_missing, window, cx)
                 })
                 .ok();
             })
@@ -287,6 +289,7 @@ impl Workbench {
         let mut doc = Document {
             id,
             path,
+            key: None,
             untitled,
             new_file: false,
             loading: false,
@@ -316,7 +319,7 @@ impl Workbench {
     fn finish_open(
         &mut self,
         id: DocId,
-        path: PathBuf,
+        key: PathBuf,
         result: Result<Loaded, FsError>,
         create_missing: bool,
         window: &mut Window,
@@ -328,7 +331,7 @@ impl Workbench {
         if let Some(existing) = self
             .documents
             .iter()
-            .find(|d| d.id != id && d.path.as_ref() == Some(&path))
+            .find(|d| d.id != id && d.key.as_ref() == Some(&key))
             .map(|d| d.id)
         {
             let was_active = self.active == Some(ix);
@@ -356,6 +359,7 @@ impl Workbench {
                 return;
             }
         };
+        let path = self.documents[ix].path.clone().unwrap_or_default();
         let language = if loaded.meta.syntax_disabled {
             None
         } else {
@@ -368,7 +372,7 @@ impl Workbench {
         let editor = Editor::new(Buffer::from_rope(loaded.rope), language, options);
         let doc = &mut self.documents[ix];
         doc.saved_version = editor.alternative_version();
-        doc.path = Some(path);
+        doc.key = Some(key);
         doc.meta = loaded.meta;
         doc.loading = false;
         doc.new_file = new_file;
@@ -503,14 +507,20 @@ impl Workbench {
             };
             let result = cx
                 .background_executor()
-                .spawn(async move { nv_fs::save(&path, &rope, &meta).map(|_| path) })
+                .spawn(async move {
+                    nv_fs::save(&path, &rope, &meta).map(|_| {
+                        let key = dedupe_key(&path);
+                        (path, key)
+                    })
+                })
                 .await;
             this.update_in(cx, |wb, window, cx| match result {
-                Ok(path) => {
+                Ok((path, key)) => {
                     if let Some(ix) = wb.index_of(id) {
                         let d = &mut wb.documents[ix];
                         d.saved_version = version;
                         d.path = Some(path);
+                        d.key = Some(key);
                         d.untitled = None;
                         d.new_file = false;
                         wb.refresh_name(id, cx);
@@ -795,4 +805,10 @@ fn save_confirm_text(dirty: &[(DocId, String)]) -> (String, String, &'static str
         format!("{}\n{LOST}", lines.join("\n")),
         "Save All",
     )
+}
+
+/// A document's identity: the path with symlinks, `..` and letter case resolved (the path
+/// itself while the file does not exist).
+fn dedupe_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }

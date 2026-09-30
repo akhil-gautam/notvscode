@@ -384,6 +384,29 @@ fn one_file_under_two_names_opens_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_keeps_the_path_it_was_opened_by(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    let link = h.dir.join("link.txt");
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    h.open(cx, &link);
+    // VS Code names the editor after the path it was given; saving writes through the link.
+    assert_eq!(h.title(cx), "link.txt");
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "xa");
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    h.open(cx, &a);
+    assert_eq!(h.tabs(cx), 1);
+}
+
+#[gpui::test]
 fn closing_activates_the_most_recently_used_editor(cx: &mut TestAppContext) {
     let h = setup(cx);
     for name in ["a.txt", "b.txt", "c.txt"] {
@@ -448,9 +471,22 @@ fn same_name_tabs_show_their_folders(cx: &mut TestAppContext) {
         .window
         .update(cx, |wb, _, _| wb.tab_descriptions())
         .unwrap();
-    // VS Code's `shorten` keeps the first segment of an absolute path (the temp dir is
-    // under /private).
-    assert_eq!(descriptions, ["/private/…/one", "/private/…/two", ""]);
+    // VS Code's `shorten` keeps the first segment of an absolute path.
+    let root = h
+        .dir
+        .components()
+        .nth(1)
+        .unwrap()
+        .as_os_str()
+        .to_string_lossy();
+    assert_eq!(
+        descriptions,
+        [
+            format!("/{root}/…/one"),
+            format!("/{root}/…/two"),
+            String::new()
+        ]
+    );
     assert!(h.bounds(cx, "tab-description-0").is_some());
     assert!(h.bounds(cx, "tab-description-1").is_some());
     assert!(h.bounds(cx, "tab-description-2").is_none());

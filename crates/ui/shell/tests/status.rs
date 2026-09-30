@@ -143,6 +143,9 @@ fn status_items_are_spaced_like_vs_code(cx: &mut TestAppContext) {
     let remote = label(cx, "status-remote-icon");
     assert_eq!(remote.left().as_f32(), 14.0);
     assert_eq!(remote.size.width.as_f32(), 16.0);
+    // Remote label padding-right 6, then the problems label's margin 3 and padding 5.
+    let errors = label(cx, "status-errors-icon");
+    assert_eq!((errors.left() - remote.right()).as_f32(), 14.0);
     // Last right item (the bell): item padding-right 2, label margin 0 and padding 6, then
     // the bar's 6 (measured ink ends at 1424).
     let last = label(cx, "status-right-5");
