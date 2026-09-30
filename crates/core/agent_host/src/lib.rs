@@ -6,9 +6,11 @@
 //! dependencies.
 mod delegate;
 mod session;
+mod worktree;
 
 pub use delegate::{HostDelegate, NoDocuments, match_line_endings, read_lines};
 pub use session::{
     AgentRef, AgentSession, HostEvent, Input, PermissionChoice, PermissionOptionInfo,
     PermissionPrompt, PromptError, Status, Usage, exit_message,
 };
+pub use worktree::{WorktreeError, branch_name, create_worktree, remove_worktree};

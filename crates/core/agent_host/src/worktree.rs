@@ -1,0 +1,46 @@
+//! A session's own checkout: `git worktree add` beside the repository, on a new branch from
+//! `HEAD`, so an agent's changes stay out of the user's working tree until merged.
+use nv_git::{GitError, Repo};
+use nv_threads::{Thread, ThreadEvent, WorktreeInfo};
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorktreeError {
+    #[error("{0} is not in a git repository")]
+    NotARepo(String),
+    #[error("the repository has no commits yet")]
+    NoCommits,
+    #[error(transparent)]
+    Git(#[from] GitError),
+}
+
+/// The branch a thread's worktree is on.
+pub fn branch_name(thread: &Thread) -> String {
+    let short: String = thread.id.chars().filter(|c| *c != '-').take(8).collect();
+    format!("notvscode/{short}")
+}
+
+/// Give `thread` its own worktree and record it in the thread; sessions started on the
+/// thread afterwards work there.
+pub fn create_worktree(thread: &mut Thread) -> Result<WorktreeInfo, WorktreeError> {
+    let repo = Repo::discover(&thread.cwd)
+        .ok_or_else(|| WorktreeError::NotARepo(thread.cwd.display().to_string()))?;
+    let base = repo.head().ok_or(WorktreeError::NoCommits)?;
+    let path = repo.worktree_dir(&thread.id);
+    let branch = branch_name(thread);
+    repo.add_worktree(&path, &branch, &base)?;
+    let info = WorktreeInfo { path, branch, base };
+    thread.apply(&ThreadEvent::Worktree(info.clone()));
+    Ok(info)
+}
+
+/// Remove the thread's worktree and its uncommitted changes. Its branch stays if it has
+/// commits of its own.
+pub fn remove_worktree(thread: &Thread) -> Result<(), WorktreeError> {
+    let Some(w) = &thread.worktree else {
+        return Ok(());
+    };
+    let repo = Repo::discover(&thread.cwd)
+        .ok_or_else(|| WorktreeError::NotARepo(thread.cwd.display().to_string()))?;
+    repo.remove_worktree(&w.path, &w.branch)?;
+    Ok(())
+}

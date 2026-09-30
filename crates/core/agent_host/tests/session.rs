@@ -565,3 +565,105 @@ fn another_agent_continues_the_thread_with_its_transcript() {
         ["one", "two", "three"]
     );
 }
+
+fn git_repo(dir: &Path) {
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .expect("git")
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    fs::write(dir.join("main.rs"), "fn main() {}\n").expect("write");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "init"]);
+}
+
+#[test]
+fn a_thread_with_a_worktree_works_there() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().canonicalize().expect("canonical").join("repo");
+    fs::create_dir(&repo).expect("mkdir");
+    git_repo(&repo);
+    let mut thread = Thread::with_id(
+        "0123abcd-0000-0000-0000-000000000000".into(),
+        repo.clone(),
+        1,
+    );
+    let info = nv_agent_host::create_worktree(&mut thread).expect("worktree");
+    assert_eq!(info.branch, "notvscode/0123abcd");
+    assert_eq!(
+        info.path,
+        repo.parent()
+            .expect("parent")
+            .join(".notvscode-worktrees/repo/0123abcd-0000-0000-0000-000000000000")
+    );
+    let target = info.path.join("main.rs");
+    let script = steps(json!([
+        {"do": "terminal", "id": "t", "command": "pwd", "echo": true},
+        {"do": "disk", "path": target, "content": "fn main() { agent() }\n"}
+    ]));
+    let (reader, writer) = in_process(script);
+    let (peer, peer_rx) = Peer::from_streams(reader, writer);
+    let (session, rx) = AgentSession::connect(fake(), peer, peer_rx, repo.clone(), thread, None);
+    let mut h = Harness {
+        session,
+        rx,
+        docs: Docs::default(),
+        events: Vec::new(),
+        dir,
+    };
+    h.until("ready", |s| s.status() == Status::Ready);
+    assert_eq!(h.session.cwd(), info.path);
+    h.turn("where");
+    assert_eq!(h.said().trim_end(), info.path.to_string_lossy());
+    h.until("the worktree diff", |s| !s.review().is_empty());
+    assert!(h.session.review().file(&target).is_some());
+    assert_eq!(
+        fs::read_to_string(repo.join("main.rs")).expect("read"),
+        "fn main() {}\n",
+        "the user's checkout is untouched"
+    );
+    let thread = h.session.thread().clone();
+    nv_agent_host::remove_worktree(&thread).expect("remove");
+    assert!(!info.path.exists());
+
+    // Its worktree gone, a new session on the thread works in the repository instead.
+    let (reader, writer) = in_process(Script::default());
+    let (peer, peer_rx) = Peer::from_streams(reader, writer);
+    let (session, _rx) = AgentSession::connect(fake(), peer, peer_rx, repo.clone(), thread, None);
+    assert_eq!(session.cwd(), repo);
+    assert!(session.thread().entries.iter().any(|e| matches!(
+        e,
+        Entry::Notice { level: NoticeLevel::Warning, text, .. } if text.contains("is gone")
+    )));
+}
+
+#[test]
+fn worktrees_need_a_repository_with_commits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut thread = Thread::with_id("t".into(), dir.path().to_path_buf(), 1);
+    assert!(matches!(
+        nv_agent_host::create_worktree(&mut thread),
+        Err(nv_agent_host::WorktreeError::NotARepo(_))
+    ));
+    let ok = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["init", "-q"])
+        .status()
+        .expect("git")
+        .success();
+    assert!(ok);
+    assert!(matches!(
+        nv_agent_host::create_worktree(&mut thread),
+        Err(nv_agent_host::WorktreeError::NoCommits)
+    ));
+    assert!(thread.worktree.is_none());
+}

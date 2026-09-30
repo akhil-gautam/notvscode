@@ -258,6 +258,10 @@ impl AgentSession {
                     }
                 }
             });
+        // A thread with its own worktree works there, unless the worktree was deleted.
+        let worktree = thread.worktree.as_ref().map(|w| w.path.clone());
+        let lost = worktree.as_ref().filter(|p| !p.is_dir()).cloned();
+        let cwd = worktree.filter(|p| p.is_dir()).unwrap_or(cwd);
         // Canonical, so the agent's paths and git's agree (macOS: /var is /private/var).
         let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
         let resume = thread
@@ -294,6 +298,16 @@ impl AgentSession {
             inputs: tx,
         };
         session.open_log();
+        if let Some(lost) = lost {
+            session.notice(
+                NoticeLevel::Warning,
+                format!(
+                    "The thread's worktree {} is gone; working in {}.",
+                    lost.display(),
+                    session.cwd.display()
+                ),
+            );
+        }
         if session.resume.is_none() {
             session.start_new_run();
         }
