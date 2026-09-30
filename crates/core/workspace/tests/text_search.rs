@@ -752,3 +752,21 @@ fn long_lines_are_skipped_and_counted_and_cancel_stops_inside_a_file() {
     .unwrap();
     assert_eq!((summary.matches, summary.long_lines_skipped), (1, 1));
 }
+
+/// VS Code `comparePaths`: segment by segment with `compareFileNames` (case-insensitive,
+/// numeric), a folder's files before its subfolders.
+#[test]
+fn result_paths_compare_like_vs_code() {
+    use nv_workspace::compare_paths;
+    use std::cmp::Ordering::*;
+    let c = |a: &str, b: &str| compare_paths(Path::new(a), Path::new(b));
+    assert_eq!(c("/w/a.txt", "/w/B.txt"), Less);
+    assert_eq!(c("/w/z.txt", "/w/a/b.txt"), Less, "files before folders");
+    assert_eq!(
+        c("/w/a/b.txt", "/w/B/a.txt"),
+        Less,
+        "case-insensitive folders"
+    );
+    assert_eq!(c("/w/f2.txt", "/w/f10.txt"), Less);
+    assert_eq!(c("/w/a.txt", "/w/a.txt"), Equal);
+}

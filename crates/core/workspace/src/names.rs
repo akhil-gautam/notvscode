@@ -116,6 +116,30 @@ pub fn compare_file_names(a: &str, b: &str) -> Ordering {
     collate(a, b).then_with(|| a.cmp(b))
 }
 
+/// VS Code `comparePaths` (the Search view's result order): segment by segment with
+/// [`compare_file_names`]; a path that ends first (a file) comes before one that goes
+/// deeper (into a subfolder).
+pub fn compare_paths(a: &std::path::Path, b: &std::path::Path) -> Ordering {
+    let a: Vec<_> = a.iter().map(|s| s.to_string_lossy()).collect();
+    let b: Vec<_> = b.iter().map(|s| s.to_string_lossy()).collect();
+    for i in 0.. {
+        let (end_a, end_b) = (i + 1 >= a.len(), i + 1 >= b.len());
+        let (Some(x), Some(y)) = (a.get(i), b.get(i)) else {
+            return a.len().cmp(&b.len());
+        };
+        match (end_a, end_b) {
+            (true, true) => return compare_file_names(x, y),
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            (false, false) => match compare_file_names(x, y) {
+                Ordering::Equal => {}
+                other => return other,
+            },
+        }
+    }
+    Ordering::Equal
+}
+
 /// VS Code `compareFileNamesDefault`, the explorer's name order (`explorer.sortOrder:
 /// "default"`, within folders or files): `a` before `A`, `readme.md` before `README.md`,
 /// `foo1` before `foo01`. Names the collator finds equal and of the same length fall back to

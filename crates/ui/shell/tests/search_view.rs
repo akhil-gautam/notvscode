@@ -601,3 +601,82 @@ fn replace_all_at_the_result_limit_replaces_only_what_is_shown(cx: &mut TestAppC
         nv_workspace::search::MAX_RESULTS
     );
 }
+
+/// Untitled editors are searched too (VS Code's local results), and their results open
+/// and replace in the editor.
+#[gpui::test]
+fn untitled_editors_are_searched(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "cmd-n");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "a needle here\n");
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    assert_eq!(results(&h, cx), ["Untitled-1 (1)", "  1: needle"]);
+    h.click(cx, "search-row-1");
+    cx.run_until_parked();
+    let sel = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let doc = wb.active_document()?;
+            Some((
+                doc.untitled,
+                doc.view.read(cx).editor().selections().primary().range(),
+            ))
+        })
+        .unwrap();
+    assert_eq!(sel, Some((Some(1), 2..8)));
+    h.click(cx, "search-toggle-replace");
+    set_input(&h, cx, "replace", "pin");
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "a pin here\n");
+}
+
+/// Results are in VS Code's `comparePaths` order: case-insensitive names, a folder's files
+/// before its subfolders.
+#[gpui::test]
+fn results_sort_like_vs_code_paths(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::write(ws.join("C.txt"), "needle\n").unwrap();
+    std::fs::write(ws.join("a.txt"), "needle\n").unwrap();
+    std::fs::write(ws.join("src/Z.rs"), "needle\n").unwrap();
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    let files: Vec<String> = results(&h, cx)
+        .into_iter()
+        .filter(|r| !r.starts_with(' '))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "a.txt (1)",
+            "C.txt (1)",
+            "notes.md (2)",
+            "main.rs (1)",
+            "Z.rs (1)"
+        ]
+    );
+}
+
+/// The option toggles work before the view was ever shown.
+#[gpui::test]
+fn search_toggles_work_before_the_view_is_shown(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("toggleSearchRegex", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let regex = h
+        .window
+        .update(cx, |wb, _, _| wb.search.as_ref().map(|s| s.regex))
+        .unwrap();
+    assert_eq!(regex, Some(true));
+}

@@ -25,7 +25,7 @@ use nv_workspace::search::{
     self, FileResult, LineMatch, SearchOptions, SearchSummary, TextQuery, expand_glob_list,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -73,6 +73,9 @@ pub struct SearchView {
     pub results_query: Option<TextQuery>,
     /// The version of each open editor's text when `results` were found.
     results_versions: Vec<(DocId, u64)>,
+    /// Results for untitled editors, which have no file: their `Untitled-N` name and
+    /// document.
+    untitled: HashMap<PathBuf, DocId>,
     pub summary: Option<SearchSummary>,
     /// A regex that does not compile, or a failed search.
     pub error: Option<String>,
@@ -261,6 +264,7 @@ impl Workbench {
             results: Vec::new(),
             results_query: None,
             results_versions: Vec::new(),
+            untitled: HashMap::new(),
             summary: None,
             error: None,
             notice: None,
@@ -334,11 +338,23 @@ impl Workbench {
             .iter()
             .map(|d| (d.id, d.view.read(cx).editor().version()))
             .collect();
-        let docs: Vec<(PathBuf, String)> = self
+        // Open editors by their file, untitled ones by their `Untitled-N` name.
+        let mut untitled = HashMap::new();
+        let docs: Vec<(PathBuf, String, bool)> = self
             .documents
             .iter()
             .filter(|d| !d.loading)
-            .filter_map(|d| Some((d.path.clone()?, d.view.read(cx).editor().text())))
+            .filter_map(|d| {
+                let (path, is_untitled) = match (&d.path, d.untitled) {
+                    (Some(path), _) => (path.clone(), false),
+                    (None, Some(n)) => (PathBuf::from(format!("Untitled-{n}")), true),
+                    (None, None) => return None,
+                };
+                if is_untitled {
+                    untitled.insert(path.clone(), d.id);
+                }
+                Some((path, d.view.read(cx).editor().text(), is_untitled))
+            })
             .collect();
         let Some(s) = &mut self.search else { return };
         s.epoch += 1;
@@ -377,7 +393,7 @@ impl Workbench {
         options.includes = expand_glob_list(s.include.read(cx).text());
         options.excludes = expand_glob_list(s.exclude.read(cx).text());
         options.use_exclude_settings_and_ignore_files = s.use_excludes;
-        options.open_files = docs.iter().map(|(path, _)| path.clone()).collect();
+        options.open_files = docs.iter().map(|(path, ..)| path.clone()).collect();
         let (epoch, cancel) = (s.epoch, s.cancel.clone());
         let searched = query.clone();
         let task = cx.background_executor().spawn(async move {
@@ -396,11 +412,11 @@ impl Workbench {
             }
             let mut results = found.into_inner().unwrap_or_default();
             // Open editors count with their unsaved text (the walk left their files out):
-            // those in the folder, and every one without a folder, under the same include
-            // and exclude rules.
+            // those in the folder, every one without a folder, and untitled ones, under the
+            // same include and exclude rules.
             let filter = search::PathFilter::new(&options);
-            for (path, text) in docs {
-                if folder.as_ref().is_some_and(|root| !path.starts_with(root))
+            for (path, text, is_untitled) in docs {
+                if (!is_untitled && folder.as_ref().is_some_and(|root| !path.starts_with(root)))
                     || !filter.includes(folder.as_deref(), &path)
                 {
                     continue;
@@ -422,7 +438,7 @@ impl Workbench {
                     results.push(FileResult { path, matches });
                 }
             }
-            results.sort_by(|a, b| a.path.cmp(&b.path));
+            results.sort_by(|a, b| nv_workspace::compare_paths(&a.path, &b.path));
             summary.files = results.len();
             summary.matches = results
                 .iter()
@@ -445,6 +461,7 @@ impl Workbench {
                         s.results = results;
                         s.results_query = Some(searched);
                         s.results_versions = versions;
+                        s.untitled = untitled;
                         s.summary = Some(summary);
                     }
                     Err(err) => {
@@ -548,9 +565,16 @@ impl Workbench {
         let (mut replaced, mut files) = (0, 0);
         let mut failed = None;
         for f in &job.files {
+            let untitled = self
+                .search
+                .as_ref()
+                .and_then(|s| s.untitled.get(&f.path).copied());
             let key = f.path.canonicalize().ok();
             if let Some(doc) = self.documents.iter().find(|d| {
-                !d.loading && (d.path.as_ref() == Some(&f.path) || (key.is_some() && d.key == key))
+                !d.loading
+                    && (Some(d.id) == untitled
+                        || d.path.as_ref() == Some(&f.path)
+                        || (key.is_some() && d.key == key))
             }) {
                 let text = doc.view.read(cx).editor().text();
                 let edits = match edits_for(&text, f) {
@@ -573,6 +597,10 @@ impl Workbench {
                     }
                     Err(err) => failed = Some(err.to_string()),
                 }
+                continue;
+            }
+            if untitled.is_some() {
+                // Closed since: nothing on disk to replace in.
                 continue;
             }
             let result = nv_fs::load(&f.path)
@@ -640,13 +668,21 @@ impl Workbench {
                     return;
                 };
                 let (path, line) = (f.path.clone(), m.line);
-                self.pending_selection = Some((path.clone(), line, range));
+                let untitled = s.untitled.get(&path).copied();
                 self.preserve_focus = !pin;
                 let mode = if pin {
                     OpenMode::Pinned
                 } else {
                     OpenMode::Preview
                 };
+                if let Some(id) = untitled {
+                    if let Some(view) = self.doc(id).map(|d| d.view.clone()) {
+                        self.show_document(id, mode, window, cx);
+                        select_line_range(&view, line, range, cx);
+                    }
+                    return;
+                }
+                self.pending_selection = Some((path.clone(), line, range));
                 self.open_path_with(path, mode, window, cx);
             }
         }
@@ -668,15 +704,7 @@ impl Workbench {
         let Some((_, line, range)) = self.pending_selection.take() else {
             return;
         };
-        view.update(cx, |v, cx| {
-            v.update_editor(cx, |e| {
-                let rope = e.rope();
-                if (line as usize) < rope.len_lines() {
-                    let start = rope.line_to_byte(line as usize);
-                    e.select_and_reveal(start + range.start..start + range.end);
-                }
-            })
-        });
+        select_line_range(&view, line, range, cx);
     }
 
     /// `search.action.focusNextSearchResult` (F4) / previous (Shift+F4): select and open
@@ -1199,7 +1227,12 @@ impl Workbench {
             .rounded(px(l::LIST_ROW_RADIUS))
             .text_color(fg)
             .when(selected, |d| {
-                d.bg(color(t, "list.inactiveSelectionBackground"))
+                if s.is_some_and(|s| s.focused) {
+                    d.bg(color(t, "list.activeSelectionBackground"))
+                        .text_color(color(t, "list.activeSelectionForeground"))
+                } else {
+                    d.bg(color(t, "list.inactiveSelectionBackground"))
+                }
             })
             .when(!selected, |d| {
                 d.hover(|d| d.bg(color(t, "list.hoverBackground")))
@@ -1312,6 +1345,43 @@ impl Workbench {
 /// The match row's text: up to 26 chars before (cut at a word, `…`), the match
 /// highlighted, the rest of the line; with Replace open, the match struck through and the
 /// replacement after it.
+/// Chars before a match `lcut` looks at: enough for its cut at a word boundary, so a row
+/// costs the same however far into a long line its match is.
+const PREVIEW_LOOK_BACK: usize = PREVIEW_BEFORE + 256;
+
+/// `lcut(before, 26, '…')` over the end of `before` only.
+fn preview_before(before: &str) -> String {
+    match before.char_indices().rev().nth(PREVIEW_LOOK_BACK) {
+        None => search::lcut(before, PREVIEW_BEFORE, "…"),
+        Some((i, c)) => {
+            let cut = search::lcut(&before[i + c.len_utf8()..], PREVIEW_BEFORE, "…");
+            if cut.starts_with('…') {
+                cut
+            } else {
+                format!("…{}", cut.trim_start())
+            }
+        }
+    }
+}
+
+/// Select `range` of line `line` (a search match) in `view` and scroll it into view.
+fn select_line_range(
+    view: &Entity<nv_editor_view::EditorView>,
+    line: u32,
+    range: Range<usize>,
+    cx: &mut App,
+) {
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |e| {
+            let rope = e.rope();
+            if (line as usize) < rope.len_lines() {
+                let start = rope.line_to_byte(line as usize);
+                e.select_and_reveal(start + range.start..start + range.end);
+            }
+        })
+    });
+}
+
 fn match_preview(m: &LineMatch, ri: usize, replace: Option<&str>, cx: &App) -> StyledText {
     let t = cx.theme();
     let line = &m.text;
@@ -1320,7 +1390,7 @@ fn match_preview(m: &LineMatch, ri: usize, replace: Option<&str>, cx: &App) -> S
         return StyledText::new(line.clone());
     };
     let (start, end) = (r.start, r.end);
-    let before = search::lcut(&line[..start], PREVIEW_BEFORE, "…");
+    let before = preview_before(&line[..start]);
     let matched = &line[start..end];
     let after: String = line[end..].chars().take(PREVIEW_AFTER).collect();
     let mut text = before.clone();
@@ -1413,7 +1483,9 @@ pub fn register_search_commands(reg: &mut Registry<AppHandler>) {
         }),
     ];
     for (id, title, f) in toggles {
-        register(reg, id, title, Some("Search"), move |wb, _, cx| {
+        register(reg, id, title, Some("Search"), move |wb, window, cx| {
+            // The options are the view's: set them even before it was first shown.
+            wb.ensure_search(window, cx);
             wb.toggle_search_option(f, cx)
         });
     }
@@ -1482,4 +1554,35 @@ pub fn register_search_commands(reg: &mut Registry<AppHandler>) {
         Some("Search"),
         |wb, w, cx| wb.step_search_result(false, w, cx),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The part of a line before a match reads as `lcut` of all of it, looking only at
+    /// its end.
+    #[test]
+    fn the_text_before_a_match_is_cut_from_its_end_only() {
+        for before in ["short ", "  the quick brown fox jumps over the lazy dog "] {
+            assert_eq!(
+                preview_before(before),
+                search::lcut(before, PREVIEW_BEFORE, "…")
+            );
+        }
+        let long = "word ".repeat(100_000);
+        assert_eq!(
+            preview_before(&long),
+            search::lcut(&long, PREVIEW_BEFORE, "…")
+        );
+        let t = std::time::Instant::now();
+        for _ in 0..1000 {
+            preview_before(&long);
+        }
+        assert!(
+            t.elapsed() < std::time::Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
+    }
 }
