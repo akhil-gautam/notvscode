@@ -1,0 +1,272 @@
+//! The Explorer tree: lazy folders, excludes, click to preview or pin, the list keys,
+//! auto reveal of the active editor, and disk changes.
+mod support;
+
+use gpui::TestAppContext;
+use support::{Harness, setup};
+
+fn workspace(h: &Harness, cx: &mut TestAppContext) -> std::path::PathBuf {
+    let ws = h.dir.join("ws");
+    for d in ["src/deep", "docs", ".git", "target"] {
+        std::fs::create_dir_all(ws.join(d)).unwrap();
+    }
+    for (f, text) in [
+        ("src/main.rs", "fn main() {}\n"),
+        ("src/deep/inner.rs", "// inner\n"),
+        ("docs/guide.md", "# guide\n"),
+        ("b.txt", "b"),
+        ("A.txt", "a"),
+        (".gitignore", "target/\n"),
+        ("target/out", ""),
+        (".git/HEAD", ""),
+    ] {
+        std::fs::write(ws.join(f), text).unwrap();
+    }
+    let dir = ws.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    ws
+}
+
+/// Visible rows as `"  name"` (two spaces per level) with `/` after folders and `~` after
+/// .gitignored entries.
+fn tree(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.explorer
+                .as_ref()
+                .map(|e| {
+                    e.tree
+                        .rows()
+                        .iter()
+                        .map(|r| {
+                            format!(
+                                "{}{}{}{}",
+                                "  ".repeat(r.depth),
+                                r.name,
+                                if r.kind == nv_workspace::EntryKind::Dir {
+                                    "/"
+                                } else {
+                                    ""
+                                },
+                                if r.ignored { "~" } else { "" }
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .unwrap()
+}
+
+fn selected(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let e = wb.explorer.as_ref()?;
+            let root = e.tree.root().to_path_buf();
+            let sel = e.tree.selected()?;
+            Some(sel.strip_prefix(&root).ok()?.display().to_string())
+        })
+        .unwrap()
+}
+
+fn active_tab(h: &Harness, cx: &mut TestAppContext) -> Option<(String, bool)> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let group = wb.groups.active_group();
+            let tab = &group.tabs()[group.active_index()?];
+            let doc = wb.doc(tab.doc)?;
+            Some((doc.file_name(), tab.preview))
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_folder_lists_folders_first_without_excluded_entries(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    // `.git` is in `files.exclude`; `target/` is .gitignored, so it is shown dimmed.
+    assert_eq!(
+        tree(&h, cx),
+        ["docs/", "src/", "target/~", ".gitignore", "A.txt", "b.txt"]
+    );
+    let header = h.bounds(cx, "explorer-folder-header").expect("drawn");
+    assert_eq!(header.size.height, gpui::px(22.));
+    h.click(cx, "explorer-row-1");
+    cx.run_until_parked();
+    assert_eq!(
+        tree(&h, cx),
+        [
+            "docs/",
+            "src/",
+            "  deep/",
+            "  main.rs",
+            "target/~",
+            ".gitignore",
+            "A.txt",
+            "b.txt"
+        ]
+    );
+    assert!(h.context_true(cx, "listFocus"));
+    assert!(h.context_true(cx, "explorerResourceIsFolder"));
+    assert!(h.context_true(cx, "treeElementCanCollapse"));
+    h.click(cx, "explorer-row-1");
+    assert_eq!(tree(&h, cx).len(), 6, "a second click collapses");
+}
+
+#[gpui::test]
+fn a_click_previews_keeping_focus_and_a_double_click_pins(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    h.click(cx, "explorer-row-4");
+    cx.run_until_parked();
+    assert_eq!(active_tab(&h, cx), Some(("A.txt".into(), true)));
+    assert!(h.context_true(cx, "filesExplorerFocus"));
+    assert!(!h.context_true(cx, "editorTextFocus"));
+    // Another single click replaces the preview.
+    h.click(cx, "explorer-row-5");
+    cx.run_until_parked();
+    assert_eq!(active_tab(&h, cx), Some(("b.txt".into(), true)));
+    assert_eq!(h.tabs(cx), 1);
+    let b = h.bounds(cx, "explorer-row-5").unwrap();
+    let vcx = &mut gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_click(b.center(), gpui::Modifiers::none());
+    vcx.simulate_event(gpui::MouseDownEvent {
+        position: b.center(),
+        button: gpui::MouseButton::Left,
+        modifiers: gpui::Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    vcx.simulate_event(gpui::MouseUpEvent {
+        position: b.center(),
+        button: gpui::MouseButton::Left,
+        modifiers: gpui::Modifiers::none(),
+        click_count: 2,
+    });
+    cx.run_until_parked();
+    assert_eq!(active_tab(&h, cx), Some(("b.txt".into(), false)));
+    assert!(h.context_true(cx, "editorTextFocus"));
+}
+
+#[gpui::test]
+fn the_list_keys_move_expand_and_open(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    assert!(h.context_true(cx, "listFocus"));
+    assert_eq!(selected(&h, cx).as_deref(), Some("docs"));
+    cx.simulate_keystrokes(h.any, "down right");
+    cx.run_until_parked();
+    assert_eq!(selected(&h, cx).as_deref(), Some("src"));
+    assert!(tree(&h, cx).contains(&"  main.rs".to_string()));
+    cx.simulate_keystrokes(h.any, "right");
+    assert_eq!(
+        selected(&h, cx).as_deref(),
+        Some("src/deep"),
+        "into the folder"
+    );
+    cx.simulate_keystrokes(h.any, "left");
+    assert_eq!(selected(&h, cx).as_deref(), Some("src"), "to the parent");
+    cx.simulate_keystrokes(h.any, "left");
+    assert!(
+        !tree(&h, cx).contains(&"  main.rs".to_string()),
+        "collapsed"
+    );
+    cx.simulate_keystrokes(h.any, "end");
+    assert_eq!(selected(&h, cx).as_deref(), Some("b.txt"));
+    // Space previews and keeps focus; Cmd+Down opens and moves focus to the editor.
+    cx.simulate_keystrokes(h.any, "space");
+    cx.run_until_parked();
+    assert_eq!(active_tab(&h, cx), Some(("b.txt".into(), true)));
+    assert!(h.context_true(cx, "listFocus"));
+    cx.simulate_keystrokes(h.any, "home cmd-down");
+    cx.run_until_parked();
+    assert_eq!(
+        active_tab(&h, cx),
+        Some(("b.txt".into(), true)),
+        "a folder: no open"
+    );
+    cx.simulate_keystrokes(h.any, "end up cmd-down");
+    cx.run_until_parked();
+    assert_eq!(active_tab(&h, cx), Some(("A.txt".into(), false)));
+    assert!(h.context_true(cx, "editorTextFocus"));
+    assert!(!h.context_true(cx, "listFocus"));
+}
+
+#[gpui::test]
+fn the_tree_reveals_the_active_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("src/deep/inner.rs"));
+    cx.run_until_parked();
+    assert_eq!(selected(&h, cx).as_deref(), Some("src/deep/inner.rs"));
+    assert!(tree(&h, cx).contains(&"    inner.rs".to_string()));
+    // Collapse Folders in Explorer, then reveal again from the palette.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.files.action.collapseExplorerFolders", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(tree(&h, cx).len(), 6);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command(
+                "workbench.files.action.showActiveFileInExplorer",
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(selected(&h, cx).as_deref(), Some("src/deep/inner.rs"));
+}
+
+#[gpui::test]
+fn disk_changes_update_the_tree_and_quick_open(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    let new = ws.join("new.md");
+    std::fs::write(&new, "").unwrap();
+    std::fs::remove_file(ws.join("b.txt")).unwrap();
+    let changed = vec![new.clone(), ws.join("b.txt")];
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&changed, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        tree(&h, cx),
+        ["docs/", "src/", "target/~", ".gitignore", "A.txt", "new.md"]
+    );
+    let files = h
+        .window
+        .update(cx, |wb, _, _| wb.indexed_files())
+        .unwrap()
+        .unwrap();
+    assert!(files.contains(&"new.md".to_string()));
+    assert!(!files.contains(&"b.txt".to_string()));
+}
+
+#[gpui::test]
+fn a_workspace_files_exclude_hides_entries(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::create_dir_all(ws.join(".vscode")).unwrap();
+    std::fs::write(
+        ws.join(".vscode/settings.json"),
+        r#"{ "files.exclude": { "**/*.txt": true } }"#,
+    )
+    .unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.reload_workspace_settings(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!tree(&h, cx).iter().any(|r| r.ends_with(".txt")));
+}

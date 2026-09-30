@@ -3,6 +3,7 @@ pub mod commands;
 mod completion;
 pub mod documents;
 pub mod editor_commands;
+pub mod explorer;
 pub mod file_icons;
 pub mod folder;
 pub mod globals;
@@ -40,7 +41,7 @@ use std::sync::Arc;
 /// and the focused editor's (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 16] = [
+pub const CONTEXT_KEYS: [&str; 28] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -57,6 +58,18 @@ pub const CONTEXT_KEYS: [&str; 16] = [
     "editorHasMultipleSelections",
     "editorLangId",
     "editorReadonly",
+    "listFocus",
+    "listHasSelectionOrFocus",
+    "filesExplorerFocus",
+    "explorerViewletFocus",
+    "foldersViewVisible",
+    "explorerResourceIsFolder",
+    "explorerResourceIsRoot",
+    "treeElementCanCollapse",
+    "treeElementCanExpand",
+    "treeElementHasParent",
+    "treeElementHasChild",
+    "viewContainer.workbench.view.explorer.enabled",
 ];
 
 pub fn init(cx: &mut App) {

@@ -241,15 +241,21 @@ fn title_bar_layout_buttons_toggle_their_parts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_explorer_lists_open_editors_and_selects_the_active_one(cx: &mut TestAppContext) {
+fn the_explorer_without_a_folder_offers_open_folder(cx: &mut TestAppContext) {
     let h = setup(cx);
-    let a = h.file("a.txt", "a");
-    let b = h.file("b.txt", "b");
-    h.open(cx, &a);
-    h.open(cx, &b);
-    assert!(h.bounds(cx, "explorer-row-0").is_some());
-    h.click(cx, "explorer-row-0");
-    assert_eq!(h.title(cx), "a.txt");
+    let button = h.bounds(cx, "explorer-open-folder").expect("drawn");
+    let sidebar = h.bounds(cx, "sidebar").unwrap();
+    // `.welcome-view-content` has 20px side padding; the button fills the rest.
+    assert_eq!(
+        button.origin.x - sidebar.origin.x,
+        px(layout::WELCOME_PADDING_X)
+    );
+    assert_eq!(button.size.height, px(layout::WELCOME_BUTTON_HEIGHT));
+    h.click(cx, "explorer-open-folder");
+    cx.simulate_path_prompt_response(|opts| {
+        assert!(!opts.files && opts.directories);
+        None
+    });
 }
 
 #[gpui::test]

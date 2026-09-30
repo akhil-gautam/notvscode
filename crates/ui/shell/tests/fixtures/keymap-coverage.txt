@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 127 implemented, 876 deferred
-# when keys: 15 implemented, 420 deferred
+# commands: 142 implemented, 861 deferred
+# when keys: 27 implemented, 408 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -63,6 +63,20 @@ implemented editor.action.selectAll
 implemented editor.action.selectAllMatches
 implemented editor.action.selectHighlights
 implemented editor.action.startFindReplaceAction
+implemented explorer.openAndPassFocus
+implemented filesExplorer.openFilePreserveFocus
+implemented list.clear
+implemented list.collapse
+implemented list.collapseAll
+implemented list.expand
+implemented list.focusDown
+implemented list.focusFirst
+implemented list.focusLast
+implemented list.focusPageDown
+implemented list.focusPageUp
+implemented list.focusUp
+implemented list.select
+implemented list.toggleExpand
 implemented outdent
 implemented redo
 implemented removeSecondaryCursors
@@ -129,6 +143,7 @@ implemented workbench.action.splitEditor
 implemented workbench.action.toggleAuxiliaryBar
 implemented workbench.action.togglePanel
 implemented workbench.action.toggleSidebarVisibility
+implemented workbench.view.explorer
 deferred acceptAlternativeSelectedSuggestion
 deferred acceptRenameInput
 deferred acceptRenameInputWithPreview
@@ -367,14 +382,12 @@ deferred execCut
 deferred execPaste
 deferred expandLineSelection
 deferred expandSectionCodeAction
-deferred explorer.openAndPassFocus
 deferred explorer.openToSide
 deferred extension.node-debug.startWithStopOnEntry
 deferred filesExplorer.cancelCut
 deferred filesExplorer.copy
 deferred filesExplorer.cut
 deferred filesExplorer.findInFolder
-deferred filesExplorer.openFilePreserveFocus
 deferred filesExplorer.paste
 deferred firstCompressedFolder
 deferred focusNextRenameSuggestion
@@ -431,11 +444,7 @@ deferred lastCompressedFolder
 deferred leaveEditorMessage
 deferred leaveSnippet
 deferred lineBreakInsert
-deferred list.clear
 deferred list.closeFind
-deferred list.collapse
-deferred list.collapseAll
-deferred list.expand
 deferred list.expandSelectionDown
 deferred list.expandSelectionUp
 deferred list.find
@@ -444,21 +453,13 @@ deferred list.focusAnyDown
 deferred list.focusAnyFirst
 deferred list.focusAnyLast
 deferred list.focusAnyUp
-deferred list.focusDown
-deferred list.focusFirst
-deferred list.focusLast
-deferred list.focusPageDown
-deferred list.focusPageUp
-deferred list.focusUp
 deferred list.scrollDown
 deferred list.scrollUp
-deferred list.select
 deferred list.selectAll
 deferred list.showHover
 deferred list.stickyScroll.collapse
 deferred list.stickyScrollselect
 deferred list.stickyScrolltoggleExpand
-deferred list.toggleExpand
 deferred list.toggleSelection
 deferred markdown.editor.copyLinesDown
 deferred markdown.editor.copyLinesUp
@@ -1001,7 +1002,6 @@ deferred workbench.statusBar.focusLast
 deferred workbench.statusBar.focusNext
 deferred workbench.statusBar.focusPrevious
 deferred workbench.view.debug
-deferred workbench.view.explorer
 deferred workbench.view.extensions
 deferred workbench.view.scm
 deferred workbench.view.search
@@ -1014,11 +1014,23 @@ when-implemented editorLangId
 when-implemented editorReadonly
 when-implemented editorTextFocus
 when-implemented emptyWorkspaceSupport
+when-implemented explorerResourceIsFolder
+when-implemented explorerResourceIsRoot
+when-implemented explorerViewletFocus
+when-implemented filesExplorerFocus
+when-implemented foldersViewVisible
 when-implemented inQuickOpen
 when-implemented isMacNative
+when-implemented listFocus
+when-implemented listHasSelectionOrFocus
 when-implemented multipleEditorGroups
 when-implemented openFolderWorkspaceSupport
 when-implemented textInputFocus
+when-implemented treeElementCanCollapse
+when-implemented treeElementCanExpand
+when-implemented treeElementHasChild
+when-implemented treeElementHasParent
+when-implemented viewContainer.workbench.view.explorer.enabled
 when-implemented workbenchState
 when-deferred LinkedEditingInputVisible
 when-deferred acceptSuggestionOnEnter
@@ -1168,21 +1180,17 @@ when-deferred editorSimpleInput
 when-deferred editorTabMovesFocus
 when-deferred exceptionWidgetVisible
 when-deferred explorerResourceCut
-when-deferred explorerResourceIsFolder
-when-deferred explorerResourceIsRoot
 when-deferred explorerResourceMoveableToTrash
 when-deferred explorerResourceReadonly
 when-deferred explorerViewletCompressedFirstFocus
 when-deferred explorerViewletCompressedFocus
 when-deferred explorerViewletCompressedLastFocus
-when-deferred explorerViewletFocus
 when-deferred expressionSelected
 when-deferred false
 when-deferred fileMatchFocus
 when-deferred fileMatchOrFolderMatchFocus
 when-deferred fileMatchOrFolderMatchWithResourceFocus
 when-deferred fileMatchOrMatchFocus
-when-deferred filesExplorerFocus
 when-deferred findInputFocussed
 when-deferred findWidgetVisible
 when-deferred firstMatchFocus
@@ -1190,7 +1198,6 @@ when-deferred focusedSessionIsAttach
 when-deferred focusedView
 when-deferred folderMatchFocus
 when-deferred folderMatchWithResourceFocus
-when-deferred foldersViewVisible
 when-deferred foldingEnabled
 when-deferred hasAIResultProviderKey
 when-deferred hasNextTabstop
@@ -1274,8 +1281,6 @@ when-deferred isWindows
 when-deferred issueReporterOpen
 when-deferred keybindingFocus
 when-deferred keybindingsSearchHasValue
-when-deferred listFocus
-when-deferred listHasSelectionOrFocus
 when-deferred listScrollAtBoundary
 when-deferred listSupportsFind
 when-deferred listSupportsMultiselect
@@ -1408,10 +1413,6 @@ when-deferred testing.isPeekVisible
 when-deferred textCompareEditorActive
 when-deferred textCompareEditorVisible
 when-deferred textToSpeechInProgress
-when-deferred treeElementCanCollapse
-when-deferred treeElementCanExpand
-when-deferred treeElementHasChild
-when-deferred treeElementHasParent
 when-deferred treeFindOpen
 when-deferred treestickyScrollFocused
 when-deferred tunnelCloseable
@@ -1423,7 +1424,6 @@ when-deferred typeHierarchyVisible
 when-deferred variablesFocused
 when-deferred view
 when-deferred viewContainer.workbench.view.debug.enabled
-when-deferred viewContainer.workbench.view.explorer.enabled
 when-deferred viewContainer.workbench.view.extensions.enabled
 when-deferred voiceChatInProgress
 when-deferred watchExpressionsExist

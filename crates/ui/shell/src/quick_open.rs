@@ -563,6 +563,7 @@ fn command_items(
         .filter(|e| {
             !HIDDEN_FROM_PALETTE.contains(&e.meta.id.0)
                 && !crate::groups::HIDDEN_GROUP_COMMANDS.contains(&e.meta.id.0)
+                && !crate::explorer::HIDDEN_EXPLORER_COMMANDS.contains(&e.meta.id.0)
         })
         .map(|e| PaletteItem {
             id: e.meta.id.0,

@@ -81,6 +81,14 @@ pub struct Workbench {
     pub(crate) file_index: Option<crate::quick_open::FileIndexState>,
     /// A `file:line:column` picked in Quick Open, applied once the file is active.
     pub(crate) pending_goto: Option<crate::quick_open::PendingGoto>,
+    /// The Explorer's folder tree (with a folder open).
+    pub explorer: Option<crate::explorer::Explorer>,
+    pub explorer_focus: FocusHandle,
+    /// The tree has keyboard focus (drives `listFocus` and the selection colors).
+    pub(crate) explorer_focused: bool,
+    /// The next editor to open does not take focus (a single click in the tree).
+    pub(crate) preserve_focus: bool,
+    _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
 /// What set a status bar error, so a later success clears only the error it supersedes.
@@ -139,6 +147,17 @@ impl Workbench {
             this.update(cx, |wb, cx| wb.should_close(window, cx))
                 .unwrap_or(true)
         });
+        let explorer_focus = cx.focus_handle();
+        let focus_subscriptions = vec![
+            cx.on_focus(&explorer_focus, window, |wb: &mut Self, _, cx| {
+                wb.explorer_focused = true;
+                cx.notify();
+            }),
+            cx.on_blur(&explorer_focus, window, |wb: &mut Self, _, cx| {
+                wb.explorer_focused = false;
+                cx.notify();
+            }),
+        ];
         let mut context = ContextKeys::new();
         context.set("workbenchState", "empty");
         let mut settings = SettingsStore::new();
@@ -171,6 +190,11 @@ impl Workbench {
             quick: None,
             file_index: None,
             pending_goto: None,
+            explorer: None,
+            explorer_focus,
+            explorer_focused: false,
+            preserve_focus: false,
+            _focus_subscriptions: focus_subscriptions,
         }
     }
 
@@ -247,6 +271,7 @@ impl Workbench {
     pub fn context(&self, cx: &App) -> ContextKeys {
         let mut view = ContextKeys::new();
         crate::groups::write_group_context(self, &mut view);
+        self.write_explorer_context(&mut view);
         if let Some(doc) = self.documents.iter().find(|d| d.view.read(cx).is_focused()) {
             doc.view.read(cx).write_context(&mut view);
         }

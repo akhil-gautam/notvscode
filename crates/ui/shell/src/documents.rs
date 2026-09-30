@@ -457,6 +457,7 @@ impl Workbench {
                 (loaded, true)
             }
             Err(err) => {
+                self.preserve_focus = false;
                 tracing::warn!(%err, "open failed");
                 let path = self
                     .doc(id)
@@ -560,9 +561,22 @@ impl Workbench {
                 crate::folder::update_storage(cx, |s| s.add_editor_history(&folder, path));
             }
         }
-        match self.active_view() {
-            Some(view) => window.focus(&view.focus_handle(cx), cx),
-            None => window.focus(&self.focus_handle, cx),
+        if std::mem::take(&mut self.preserve_focus) {
+            // A single click in the tree: the editor shows, the tree keeps focus.
+        } else {
+            match self.active_view() {
+                Some(view) => window.focus(&view.focus_handle(cx), cx),
+                None => window.focus(&self.focus_handle, cx),
+            }
+        }
+        // `explorer.autoReveal`: the tree follows the active editor.
+        if let Some(path) = self.active_document().and_then(|d| d.path.clone())
+            && self
+                .explorer
+                .as_ref()
+                .is_some_and(|e| e.tree.selected() != Some(path.as_path()))
+        {
+            self.reveal_in_explorer(path, window, cx);
         }
         if let Some(id) = self.groups.active_doc() {
             self.mru.retain(|&d| d != id);
@@ -1093,6 +1107,7 @@ impl Workbench {
                 });
             });
         }
+        self.refilter_explorer();
         cx.notify();
     }
 

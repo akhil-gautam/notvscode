@@ -17,6 +17,7 @@ pub(crate) fn meta(id: &'static str, title: &'static str, category: &'static str
 pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     register_file_commands(reg);
     crate::groups::register_group_commands(reg);
+    crate::explorer::register_explorer_commands(reg);
     reg.register(
         meta(
             "workbench.action.toggleSidebarVisibility",

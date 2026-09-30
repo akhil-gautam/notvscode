@@ -112,6 +112,23 @@ pub const PANE_TITLE_ACTIONS_PADDING: f32 = tokens::SPACING_4;
 pub const SIDEBAR_SEAM: f32 = tokens::STROKE;
 /// Tree/list rows (measured 22pt), selection inset 5pt each side (x 53..342), rounded.
 pub const LIST_ROW_HEIGHT: f32 = 22.;
+/// `.pane-header`: 22px, the title at 11px bold uppercase after a 16px chevron with 2px
+/// margins.
+pub const PANE_HEADER_HEIGHT: f32 = 22.;
+pub const PANE_HEADER_FONT: f32 = 11.;
+pub const PANE_HEADER_TWISTIE_MARGIN: f32 = 2.;
+/// `workbench.tree.indent` (8px per level) and `.monaco-tl-twistie` (16px, `padding-right:
+/// 6px`); files keep the twistie's space so their icons line up with folders'.
+pub const TREE_INDENT: f32 = 8.;
+pub const TREE_TWISTIE_WIDTH: f32 = 16.;
+pub const TREE_TWISTIE_PADDING: f32 = 6.;
+/// `.welcome-view-content`: `padding: 0 20px`, paragraphs 1em apart, buttons up to 300px
+/// wide and 28px tall (4px padding, 18px line, 1px border).
+pub const WELCOME_PADDING_X: f32 = 20.;
+pub const WELCOME_GAP: f32 = 13.;
+pub const WELCOME_BUTTON_MAX_WIDTH: f32 = 300.;
+pub const WELCOME_BUTTON_HEIGHT: f32 = 28.;
+pub const WELCOME_BUTTON_RADIUS: f32 = tokens::RADIUS_SMALL;
 pub const LIST_ROW_INSET: f32 = 5.;
 pub const LIST_ROW_PADDING: f32 = 8.;
 pub const LIST_ROW_RADIUS: f32 = tokens::RADIUS_SMALL;

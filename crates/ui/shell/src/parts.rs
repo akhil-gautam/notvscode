@@ -13,7 +13,6 @@ use gpui::{
     Window, div, prelude::*, px, relative,
 };
 use nv_icons::{Icon, icon};
-use nv_workspace::OpenMode;
 
 /// The activity bar's view containers, top to bottom: VS Code's five in VS Code's order,
 /// then Agents after Extensions; then the pinned Accounts and Manage items at the bottom.
@@ -429,37 +428,7 @@ impl Workbench {
                     .mb(px(-l::tokens::STROKE))
                     .children(ACTIVITY_BOTTOM_ITEMS.iter().map(|(i, _)| item(*i, false))),
             );
-        let active_doc = self.groups.active_doc();
-        let rows: Vec<_> = self
-            .documents
-            .iter()
-            .enumerate()
-            .map(|(ix, doc)| {
-                let selected = active_doc == Some(doc.id);
-                let id = doc.id;
-                let fg = if selected {
-                    hsla_of(c.list_selection_foreground)
-                } else {
-                    color(t, "sideBar.foreground")
-                };
-                div()
-                    .id(("explorer-row", ix))
-                    .debug_selector(move || format!("explorer-row-{ix}"))
-                    .h(px(l::LIST_ROW_HEIGHT))
-                    .mx(px(l::LIST_ROW_INSET))
-                    .px(px(l::LIST_ROW_PADDING))
-                    .flex()
-                    .items_center()
-                    .rounded(px(l::LIST_ROW_RADIUS))
-                    .text_color(fg)
-                    .when(selected, |d| d.bg(hsla_of(c.list_selection_background)))
-                    .child(file_icon(doc.icon_path(), 13., fg, cx))
-                    .child(doc.file_name())
-                    .on_click(cx.listener(move |wb, _, window, cx| {
-                        wb.show_document(id, OpenMode::Pinned, window, cx)
-                    }))
-            })
-            .collect();
+        let explorer = self.render_explorer(c, cx);
         let sidebar = div()
             .debug_selector(|| "sidebar".into())
             .flex_none()
@@ -499,7 +468,7 @@ impl Workbench {
                         color(t, "toolbar.hoverBackground"),
                     )),
             )
-            .children(rows);
+            .child(explorer);
         div()
             .debug_selector(|| "left-card".into())
             .flex_none()
