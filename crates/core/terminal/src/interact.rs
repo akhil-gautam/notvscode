@@ -149,7 +149,29 @@ impl WheelAccumulator {
         if !pixels.is_finite() || cell_height <= 0.0 {
             return 0;
         }
-        let amount = pixels * sensitivity * fast.unwrap_or(1.0) / cell_height;
+        self.add(pixels * sensitivity * fast.unwrap_or(1.0) / cell_height)
+    }
+
+    /// [`WheelAccumulator::lines`] for a wheel that is reported to the program or sent as
+    /// arrows (xterm.js `_consumeWheelEvent`): a delta under 50 pixels counts ×0.3.
+    pub fn report_lines(
+        &mut self,
+        pixels: f32,
+        cell_height: f32,
+        sensitivity: f32,
+        fast: Option<f32>,
+    ) -> i32 {
+        if !pixels.is_finite() || cell_height <= 0.0 {
+            return 0;
+        }
+        let damping = if pixels.abs() < 50.0 { 0.3 } else { 1.0 };
+        self.add(pixels * damping * sensitivity * fast.unwrap_or(1.0) / cell_height)
+    }
+
+    fn add(&mut self, amount: f32) -> i32 {
+        if !amount.is_finite() {
+            return 0;
+        }
         self.partial += amount;
         let whole = self.partial.trunc();
         self.partial -= whole;
@@ -255,9 +277,12 @@ impl Terminal {
         self.with_term_mut(|term| term.scroll_display(Scroll::Delta(lines)));
     }
 
+    /// A page up or down: the rows less one, so a line stays in view (xterm.js
+    /// `scrollPages`).
     pub fn scroll_page(&mut self, up: bool) {
         self.with_term_mut(|term| {
-            term.scroll_display(if up { Scroll::PageUp } else { Scroll::PageDown })
+            let page = (term.screen_lines() as i32 - 1).max(1);
+            term.scroll_display(Scroll::Delta(if up { page } else { -page }))
         });
     }
 
@@ -313,32 +338,38 @@ impl Terminal {
         self.write(bytes);
     }
 
-    /// The mouse wheel moved `lines` (positive: up) over `at`: reported to a program that
-    /// tracks the mouse, arrow keys on the alternate screen, else the view scrolls.
+    /// The wheel goes to the program (reported, or as arrows on the alternate screen) rather
+    /// than scrolling the view: its deltas are counted with
+    /// [`WheelAccumulator::report_lines`].
+    pub fn wheel_reports(&self) -> bool {
+        self.mode()
+            .intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN)
+    }
+
+    /// The mouse wheel moved `lines` (positive: up) over `at`: one report to a program that
+    /// tracks the mouse, or one arrow key on the alternate screen, per wheel event, and none
+    /// with shift held (xterm.js `_consumeWheelEvent`); else the view scrolls.
     pub fn wheel(&mut self, lines: i32, at: CellPoint, mods: MouseModifiers) {
         if lines == 0 {
             return;
         }
         let mode = self.mode();
-        let count = lines.unsigned_abs().min(100);
+        if self.wheel_reports() && mods.shift {
+            return;
+        }
         if mode.intersects(TermMode::MOUSE_MODE) {
             let button = if lines > 0 {
                 MouseButton::WheelUp
             } else {
                 MouseButton::WheelDown
             };
-            for _ in 0..count {
-                let report = MouseReport {
-                    button: Some(button),
-                    action: MouseAction::Press,
-                    row: at.row,
-                    col: at.col,
-                    mods,
-                };
-                if let Some(bytes) = encode_mouse(mode, report) {
-                    self.write(bytes);
-                }
-            }
+            self.report_mouse(MouseReport {
+                button: Some(button),
+                action: MouseAction::Press,
+                row: at.row,
+                col: at.col,
+                mods,
+            });
         } else if mode.contains(TermMode::ALT_SCREEN) {
             let app = if mode.contains(TermMode::APP_CURSOR) {
                 'O'
@@ -346,8 +377,7 @@ impl Terminal {
                 '['
             };
             let arrow = if lines > 0 { 'A' } else { 'B' };
-            let seq = format!("\x1b{app}{arrow}").repeat(count as usize);
-            self.write(seq.into_bytes());
+            self.user_input(format!("\x1b{app}{arrow}").into_bytes());
         } else {
             self.scroll_lines(lines);
         }
@@ -359,6 +389,10 @@ impl Terminal {
         let mode = self.mode();
         if !mode.intersects(TermMode::MOUSE_MODE) {
             return false;
+        }
+        let (cols, rows) = self.with_term(|term| (term.columns(), term.screen_lines()));
+        if report.col >= cols || report.row >= rows {
+            return true;
         }
         if let Some(bytes) = encode_mouse(mode, report) {
             self.write(bytes);

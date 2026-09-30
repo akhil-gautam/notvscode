@@ -197,9 +197,13 @@ impl TerminalView {
         let delta = ev.delta.pixel_delta(ch).y.as_f32();
         let b = self.style.behavior;
         let fast = ev.modifiers.alt.then_some(b.fast_wheel_sensitivity);
-        let lines = self
-            .wheel
-            .lines(delta, ch.as_f32(), b.wheel_sensitivity, fast);
+        let lines = if self.terminal.wheel_reports() {
+            self.wheel
+                .report_lines(delta, ch.as_f32(), b.wheel_sensitivity, fast)
+        } else {
+            self.wheel
+                .lines(delta, ch.as_f32(), b.wheel_sensitivity, fast)
+        };
         if lines == 0 {
             return;
         }

@@ -100,8 +100,11 @@ fn scrolling_and_user_input() {
     assert_eq!(t.display_offset(), 2);
     t.scroll_to_top();
     assert_eq!(t.display_offset(), 3);
+    // xterm.js `scrollPages`: a page is the rows less one, so one line stays in view.
     t.scroll_page(false);
-    assert_eq!(t.display_offset(), 1);
+    assert_eq!(t.display_offset(), 2);
+    t.scroll_page(true);
+    assert_eq!(t.display_offset(), 3);
     t.select_all();
     t.user_input(b"x".to_vec());
     assert_eq!(t.display_offset(), 0, "typing scrolls to the bottom");
@@ -119,17 +122,31 @@ fn wheel_scrolls_or_sends_arrows_or_reports() {
     assert_eq!(t.display_offset(), 0);
 
     // Alternate screen (less, vim) without mouse tracking: arrow keys.
+    // One arrow or one report per wheel event, however far it moved (xterm.js
+    // `_handlePassiveWheel`, `_triggerMouseEvent`); shift sends nothing.
     t.feed(b"\x1b[?1049h");
+    assert!(t.wheel_reports());
+    t.feed(b"text");
+    t.select_all();
     t.wheel(2, at(0, 0), MouseModifiers::default());
-    assert_eq!(t.take_written(), b"\x1b[A\x1b[A");
+    assert_eq!(t.take_written(), b"\x1b[A");
+    assert!(!t.has_selection(), "arrows are user input");
     t.feed(b"\x1b[?1h");
-    t.wheel(-1, at(0, 0), MouseModifiers::default());
+    t.wheel(-7, at(0, 0), MouseModifiers::default());
     assert_eq!(t.take_written(), b"\x1bOB");
+    let shift = MouseModifiers {
+        shift: true,
+        ..MouseModifiers::default()
+    };
+    t.wheel(1, at(0, 0), shift);
+    assert_eq!(t.take_written(), b"");
 
     // Mouse tracking: wheel buttons.
     t.feed(b"\x1b[?1000h\x1b[?1006h");
-    t.wheel(1, at(1, 4), MouseModifiers::default());
+    t.wheel(3, at(1, 4), MouseModifiers::default());
     assert_eq!(t.take_written(), b"\x1b[<64;5;2M");
+    t.wheel(1, at(1, 4), shift);
+    assert_eq!(t.take_written(), b"");
 }
 
 #[test]
@@ -185,6 +202,24 @@ fn mouse_encodings() {
 }
 
 #[test]
+fn reports_outside_the_grid_are_dropped() {
+    // xterm.js `_triggerMouseEvent` returns early when `col >= cols || row >= rows`.
+    let mut t = term(10, 2);
+    t.feed(b"\x1b[?1000h\x1b[?1006h");
+    for (row, col) in [(0, 10), (2, 0), (0, 300)] {
+        let report = MouseReport {
+            button: Some(MouseButton::Left),
+            action: MouseAction::Press,
+            row,
+            col,
+            mods: MouseModifiers::default(),
+        };
+        assert!(t.report_mouse(report), "still the program's event");
+    }
+    assert_eq!(t.take_written(), b"");
+}
+
+#[test]
 fn report_mouse_only_when_tracking() {
     let mut t = term(10, 2);
     let press = MouseReport {
@@ -222,6 +257,23 @@ fn wheel_accumulator_keeps_fractions() {
     assert_eq!(w.lines(14.0, 14.0, 2.0, None), 2);
     assert_eq!(w.lines(f32::NAN, 14.0, 1.0, None), 0);
     assert_eq!(w.lines(14.0, 0.0, 1.0, None), 0);
+    // A non-finite setting does not poison later events.
+    assert_eq!(w.lines(14.0, 14.0, f32::INFINITY, None), 0);
+    assert_eq!(w.lines(14.0, 14.0, f32::NAN, Some(2.0)), 0);
+    assert_eq!(w.lines(14.0, f32::NAN, 1.0, None), 0);
+    assert_eq!(w.lines(14.0, 14.0, 1.0, None), 1);
+}
+
+#[test]
+fn reported_wheel_deltas_under_50px_are_damped() {
+    // xterm.js `_consumeWheelEvent`: a pixel delta under 50 counts ×0.3 (a trackpad).
+    let mut w = WheelAccumulator::default();
+    assert_eq!(w.report_lines(14.0, 14.0, 1.0, None), 0);
+    assert_eq!(w.report_lines(14.0, 14.0, 1.0, None), 0);
+    assert_eq!(w.report_lines(14.0, 14.0, 1.0, None), 0);
+    assert_eq!(w.report_lines(14.0, 14.0, 1.0, None), 1);
+    w.reset();
+    assert_eq!(w.report_lines(-70.0, 14.0, 1.0, None), -5);
 }
 
 #[test]
