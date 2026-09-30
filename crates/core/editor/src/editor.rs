@@ -122,6 +122,7 @@ pub struct Editor {
     pub(crate) composing: bool,
     /// Whole-text scans for unmatched closing brackets (tests check they stay bounded).
     pub(crate) bracket_scans: usize,
+    pub(crate) find: crate::find::FindModel,
 }
 
 impl Editor {
@@ -158,6 +159,7 @@ impl Editor {
             bracket_scans: 0,
             drag: None,
             selection_start: None,
+            find: Default::default(),
         }
     }
 
@@ -219,6 +221,7 @@ impl Editor {
         self.autoclosed.clear();
         self.find_session = None;
         self.composing = false;
+        self.find.start = self.selections.primary().head;
     }
 
     pub(crate) fn push_cursor_history(&mut self) {
@@ -484,6 +487,7 @@ impl Editor {
             // A closer whose own char was deleted is gone, even if another closer moves in.
             self.autoclosed
                 .retain(|&pos| !deletes(&change.changes, pos));
+            self.map_find_scope(&change.changes);
             for pos in &mut self.autoclosed {
                 *pos = change.changes.map(*pos, Assoc::After);
             }
@@ -509,6 +513,7 @@ impl Editor {
         };
         let before = self.selections.clone();
         self.composing = false;
+        let version = self.buffer.version();
         let moves = matches!(cmd.kind, CommandKind::Movement | CommandKind::FindMatch);
         if moves || cmd.kind == CommandKind::CursorHistory {
             self.buffer.break_undo_group();
@@ -517,7 +522,13 @@ impl Editor {
         if cmd.kind != CommandKind::FindMatch {
             self.find_session = None;
         }
-        if moves && self.selections != before {
+        let moved = self.selections != before;
+        // Find-as-you-type searches from where the user last put the cursor or edited.
+        let is_find = crate::find::FIND_COMMANDS.contains(&cmd.meta.id.0);
+        if !is_find && (moved || self.buffer.version() != version) {
+            self.find.start = self.selections.primary().head;
+        }
+        if moves && moved {
             let now = std::mem::replace(&mut self.selections, before);
             self.push_cursor_history();
             self.selections = now;

@@ -4,6 +4,8 @@ mod clipboard;
 mod commands;
 mod editing;
 mod editor;
+pub mod find;
+mod goto;
 mod history;
 mod input;
 pub mod language_config;
@@ -20,4 +22,6 @@ pub use commands::{COMMANDS, CommandFn, CommandKind, EditorCommand, find_command
 pub use editor::{
     DEFAULT_WORD_SEPARATORS, Editor, EditorError, EditorOptions, LanguageInfo, PLAIN_TEXT,
 };
+pub use find::{FindFocus, FindState, MATCHES_LIMIT, MatchInfo, ReplacePattern};
+pub use goto::GotoLine;
 pub use mouse::ClickKind;

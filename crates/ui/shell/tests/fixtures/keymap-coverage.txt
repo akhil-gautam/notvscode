@@ -1,8 +1,11 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 73 implemented, 930 deferred
+# commands: 89 implemented, 914 deferred
 # when keys: 11 implemented, 424 deferred
+implemented actions.find
+implemented actions.findWithSelection
 implemented cancelSelection
+implemented closeFindWidget
 implemented cursorBottom
 implemented cursorBottomSelect
 implemented cursorDown
@@ -49,13 +52,26 @@ implemented editor.action.insertLineAfter
 implemented editor.action.insertLineBefore
 implemented editor.action.moveLinesDownAction
 implemented editor.action.moveLinesUpAction
+implemented editor.action.nextMatchFindAction
+implemented editor.action.nextSelectionMatchFindAction
 implemented editor.action.outdentLines
+implemented editor.action.previousMatchFindAction
+implemented editor.action.previousSelectionMatchFindAction
+implemented editor.action.replaceAll
+implemented editor.action.replaceOne
 implemented editor.action.selectAll
+implemented editor.action.selectAllMatches
 implemented editor.action.selectHighlights
+implemented editor.action.startFindReplaceAction
 implemented outdent
 implemented redo
 implemented removeSecondaryCursors
 implemented tab
+implemented toggleFindCaseSensitive
+implemented toggleFindInSelection
+implemented toggleFindRegex
+implemented toggleFindWholeWord
+implemented togglePreserveCase
 implemented undo
 implemented workbench.action.closeActiveEditor
 implemented workbench.action.closeQuickOpen
@@ -80,8 +96,6 @@ deferred acceptRenameInput
 deferred acceptRenameInputWithPreview
 deferred acceptSelectedCodeAction
 deferred acceptSelectedSuggestion
-deferred actions.find
-deferred actions.findWithSelection
 deferred addCursorsAtSearchResults
 deferred agentSession.archive
 deferred agentSession.exitAgentSessionProjection
@@ -122,7 +136,6 @@ deferred chatEditor.action.toggleDiff
 deferred chatEditor.action.undoHunk
 deferred clearFilterCodeActionWidget
 deferred closeBreakpointWidget
-deferred closeFindWidget
 deferred closeMarkersNavigation
 deferred closeParameterHints
 deferred closeQuickDiff
@@ -222,8 +235,6 @@ deferred editor.action.moveSelectionToNextFindMatch
 deferred editor.action.nextCommentThreadAction
 deferred editor.action.nextCommentedRangeAction
 deferred editor.action.nextCommentingRange
-deferred editor.action.nextMatchFindAction
-deferred editor.action.nextSelectionMatchFindAction
 deferred editor.action.organizeImports
 deferred editor.action.pageDownHover
 deferred editor.action.pageUpHover
@@ -233,22 +244,17 @@ deferred editor.action.peekImplementation
 deferred editor.action.previousCommentThreadAction
 deferred editor.action.previousCommentedRangeAction
 deferred editor.action.previousCommentingRange
-deferred editor.action.previousMatchFindAction
-deferred editor.action.previousSelectionMatchFindAction
 deferred editor.action.quickFix
 deferred editor.action.refactor
 deferred editor.action.removeBrackets
 deferred editor.action.removeCommentLine
 deferred editor.action.rename
-deferred editor.action.replaceAll
-deferred editor.action.replaceOne
 deferred editor.action.revealDefinition
 deferred editor.action.revealDefinitionAside
 deferred editor.action.scrollDownHover
 deferred editor.action.scrollLeftHover
 deferred editor.action.scrollRightHover
 deferred editor.action.scrollUpHover
-deferred editor.action.selectAllMatches
 deferred editor.action.selectEditor
 deferred editor.action.selectFromAnchorToCursor
 deferred editor.action.selectNextStickyScrollLine
@@ -258,7 +264,6 @@ deferred editor.action.showContextMenu
 deferred editor.action.showHover
 deferred editor.action.smartSelect.expand
 deferred editor.action.smartSelect.shrink
-deferred editor.action.startFindReplaceAction
 deferred editor.action.submitComment
 deferred editor.action.toggleOvertypeInsertMode
 deferred editor.action.toggleScreenReaderAccessibilityMode
@@ -662,12 +667,7 @@ deferred testing.toggleInlineCoverage
 deferred testing.toggleInlineTestOutput
 deferred testing.toggleTestingPeekHistory
 deferred toggleExplainMode
-deferred toggleFindCaseSensitive
-deferred toggleFindInSelection
-deferred toggleFindRegex
-deferred toggleFindWholeWord
 deferred togglePeekWidgetFocus
-deferred togglePreserveCase
 deferred toggleQuickDiffWidgetFocus
 deferred toggleSearchCaseSensitive
 deferred toggleSearchEditorCaseSensitive

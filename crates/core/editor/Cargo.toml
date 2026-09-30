@@ -10,6 +10,7 @@ nv_command.workspace = true
 nv_display.workspace = true
 nv_syntax.workspace = true
 nv_text.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

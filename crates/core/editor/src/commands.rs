@@ -1,5 +1,5 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
-use crate::{Editor, EditorError, editing, history, lines, movement, multi};
+use crate::{Editor, EditorError, editing, find, history, lines, movement, multi};
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
 pub type CommandFn = fn(&mut Editor, &Args) -> Result<(), EditorError>;
@@ -306,6 +306,98 @@ pub const COMMANDS: &[EditorCommand] = &[
         "Remove Secondary Cursors",
         Movement,
         multi::remove_secondary_cursors,
+    ),
+    // find and replace
+    cmd("actions.find", "Find", Movement, find::start_find_action),
+    cmd(
+        "actions.findWithSelection",
+        "Find with Selection",
+        Movement,
+        find::start_find_with_selection,
+    ),
+    cmd(
+        "editor.action.startFindReplaceAction",
+        "Replace",
+        Movement,
+        find::start_find_replace_action,
+    ),
+    cmd(
+        "editor.action.nextMatchFindAction",
+        "Find Next",
+        Movement,
+        find::next_match_find_action,
+    ),
+    cmd(
+        "editor.action.previousMatchFindAction",
+        "Find Previous",
+        Movement,
+        find::previous_match_find_action,
+    ),
+    cmd(
+        "editor.action.nextSelectionMatchFindAction",
+        "Find Next Selection",
+        Movement,
+        find::next_selection_match_find_action,
+    ),
+    cmd(
+        "editor.action.previousSelectionMatchFindAction",
+        "Find Previous Selection",
+        Movement,
+        find::previous_selection_match_find_action,
+    ),
+    cmd(
+        "editor.action.selectAllMatches",
+        "Select All Occurrences of Find Match",
+        Movement,
+        find::select_all_matches,
+    ),
+    cmd(
+        "editor.action.replaceOne",
+        "Replace",
+        Edit,
+        find::replace_one,
+    ),
+    cmd(
+        "editor.action.replaceAll",
+        "Replace All",
+        Edit,
+        find::replace_all,
+    ),
+    cmd(
+        "closeFindWidget",
+        "Close",
+        Movement,
+        find::close_find_widget,
+    ),
+    cmd(
+        "toggleFindCaseSensitive",
+        "Toggle Match Case",
+        Movement,
+        find::toggle_case_sensitive,
+    ),
+    cmd(
+        "toggleFindWholeWord",
+        "Toggle Match Whole Word",
+        Movement,
+        find::toggle_whole_word,
+    ),
+    cmd(
+        "toggleFindRegex",
+        "Toggle Use Regular Expression",
+        Movement,
+        find::toggle_regex,
+    ),
+    cmd(
+        "toggleFindInSelection",
+        "Find in Selection",
+        Movement,
+        find::toggle_find_in_selection,
+    ),
+    cmd(
+        "togglePreserveCase",
+        "Toggle Preserve Case",
+        Movement,
+        find::toggle_preserve_case,
     ),
     // history
     cmd(

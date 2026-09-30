@@ -1,0 +1,319 @@
+#![allow(clippy::single_range_in_vec_init)] // expected match lists
+use nv_editor::{
+    FindFocus, MATCHES_LIMIT, MatchInfo, ReplacePattern,
+    testing::{editor, exec, marked},
+};
+
+fn groups(all: &[&str]) -> Vec<Option<String>> {
+    all.iter().map(|s| Some(s.to_string())).collect()
+}
+
+#[test]
+fn cmd_f_seeds_from_the_word_or_single_line_selection_and_focuses_the_input() {
+    let mut ed = editor("let fo|o = foo;");
+    exec(&mut ed, "actions.find");
+    assert_eq!(ed.find_state().search, "foo");
+    assert!(ed.find_state().revealed);
+    assert!(!ed.find_state().replace_revealed);
+    assert_eq!(ed.take_find_focus(), Some(FindFocus::FindInput));
+    assert_eq!(ed.take_find_focus(), None);
+    // The cursor stays; it is inside match 1 of 2.
+    assert_eq!(marked(&ed), "let fo|o = foo;");
+    assert_eq!(ed.find_match_info().label(), "1 of 2");
+
+    // A multi-line selection does not seed; the old search string stays.
+    let mut ed = editor("«a\nb|»");
+    ed.set_find_search("x");
+    exec(&mut ed, "actions.find");
+    assert_eq!(ed.find_state().search, "x");
+}
+
+#[test]
+fn a_regex_search_escapes_the_seed() {
+    let mut ed = editor("«a.b|» a.b axb");
+    exec(&mut ed, "toggleFindRegex");
+    exec(&mut ed, "actions.find");
+    assert_eq!(ed.find_state().search, "a\\.b");
+    assert_eq!(ed.find_match_info().count, 2);
+}
+
+#[test]
+fn start_replace_focuses_replace_only_when_seeded_from_a_selection() {
+    let mut ed = editor("«foo|» foo");
+    exec(&mut ed, "editor.action.startFindReplaceAction");
+    assert!(ed.find_state().replace_revealed);
+    assert_eq!(ed.find_state().search, "foo");
+    assert_eq!(ed.take_find_focus(), Some(FindFocus::ReplaceInput));
+
+    let mut ed = editor("fo|o foo");
+    exec(&mut ed, "editor.action.startFindReplaceAction");
+    assert_eq!(ed.find_state().search, "");
+    assert_eq!(ed.take_find_focus(), Some(FindFocus::FindInput));
+    // Cmd+F while open keeps the replace row; after closing it collapses again.
+    exec(&mut ed, "actions.find");
+    assert!(ed.find_state().replace_revealed);
+    exec(&mut ed, "closeFindWidget");
+    exec(&mut ed, "actions.find");
+    assert!(!ed.find_state().replace_revealed);
+}
+
+#[test]
+fn typing_in_the_find_input_selects_the_next_match_from_where_find_started() {
+    let mut ed = editor("ab abc| abd abc");
+    exec(&mut ed, "actions.find");
+    ed.set_find_search("ab");
+    assert_eq!(marked(&ed), "ab abc «ab|»d abc");
+    ed.set_find_search("abc");
+    assert_eq!(marked(&ed), "ab abc abd «abc|»");
+    ed.set_find_search("abz");
+    assert_eq!(marked(&ed), "ab abc abd «abc|»");
+    assert_eq!(ed.find_match_info().label(), "No results");
+}
+
+#[test]
+fn next_and_previous_wrap_and_count() {
+    let mut ed = editor("|x a x a x");
+    exec(&mut ed, "actions.find");
+    // Seeded with the word under the cursor, which is inside match 1.
+    assert_eq!(ed.find_state().search, "x");
+    assert_eq!(ed.find_match_info().label(), "1 of 3");
+    assert_eq!(
+        exec(&mut ed, "editor.action.nextMatchFindAction"),
+        "«x|» a x a x"
+    );
+    assert_eq!(
+        exec(&mut ed, "editor.action.nextMatchFindAction"),
+        "x a «x|» a x"
+    );
+    exec(&mut ed, "editor.action.nextMatchFindAction");
+    assert_eq!(
+        exec(&mut ed, "editor.action.nextMatchFindAction"),
+        "«x|» a x a x"
+    );
+    assert_eq!(
+        exec(&mut ed, "editor.action.previousMatchFindAction"),
+        "x a x a «x|»"
+    );
+    assert_eq!(ed.find_match_info().label(), "3 of 3");
+    // A cursor between matches counts the matches before it; before all of them it is "?".
+    let mut ed = editor("x a| x");
+    exec(&mut ed, "actions.find");
+    ed.set_find_search("x");
+    assert_eq!(marked(&ed), "x a «x|»");
+    exec(&mut ed, "cursorLeft");
+    exec(&mut ed, "cursorLeft");
+    assert_eq!(ed.find_match_info().label(), "1 of 2");
+    let mut ed = editor("a| x");
+    ed.set_find_search("x");
+    exec(&mut ed, "cursorHome");
+    assert_eq!(ed.find_match_info().label(), "? of 1");
+}
+
+#[test]
+fn f3_with_the_widget_closed_seeds_opens_and_moves() {
+    let mut ed = editor("fo|o bar foo");
+    assert_eq!(
+        exec(&mut ed, "editor.action.nextMatchFindAction"),
+        "foo bar «foo|»"
+    );
+    assert!(ed.find_state().revealed);
+    assert_eq!(ed.take_find_focus(), None);
+}
+
+#[test]
+fn cmd_f3_searches_for_the_selection() {
+    let mut ed = editor("«bar|» foo bar");
+    assert_eq!(
+        exec(&mut ed, "editor.action.nextSelectionMatchFindAction"),
+        "bar foo «bar|»"
+    );
+    assert_eq!(ed.find_state().search, "bar");
+    assert_eq!(
+        exec(&mut ed, "editor.action.previousSelectionMatchFindAction"),
+        "«bar|» foo bar"
+    );
+}
+
+#[test]
+fn toggles_change_the_matches() {
+    let mut ed = editor("|Foo foo foobar");
+    exec(&mut ed, "actions.find");
+    ed.set_find_search("foo");
+    assert_eq!(ed.find_match_info().count, 3);
+    exec(&mut ed, "toggleFindCaseSensitive");
+    assert_eq!(ed.find_match_info().count, 2);
+    exec(&mut ed, "toggleFindWholeWord");
+    assert_eq!(ed.find_matches(), &[4..7]);
+    exec(&mut ed, "toggleFindCaseSensitive");
+    assert_eq!(ed.find_matches(), &[0..3, 4..7]);
+}
+
+#[test]
+fn whole_word_uses_word_separators_and_non_word_match_edges() {
+    let mut ed = editor("|a.b a.bc (x) (x)y");
+    exec(&mut ed, "toggleFindWholeWord");
+    ed.set_find_search("a.b");
+    assert_eq!(ed.find_matches(), &[0..3]);
+    // A match that starts and ends with separators is a whole word anywhere.
+    ed.set_find_search("(x)");
+    assert_eq!(ed.find_matches(), &[9..12, 13..16]);
+}
+
+#[test]
+fn regex_matches_lines_and_bad_regexes_report_an_error() {
+    let mut ed = editor("|one\r\ntwo\r\nthree");
+    exec(&mut ed, "toggleFindRegex");
+    ed.set_find_search("^t\\w+$");
+    assert_eq!(ed.find_matches(), &[5..8, 10..15]);
+    ed.set_find_search("(");
+    let info = ed.find_match_info();
+    assert_eq!(info.count, 0);
+    assert!(info.error.is_some());
+    assert_eq!(info.label(), "No results");
+}
+
+#[test]
+fn empty_regex_matches_advance_line_by_line() {
+    let mut ed = editor("|a\nb\nc");
+    exec(&mut ed, "toggleFindRegex");
+    exec(&mut ed, "actions.find");
+    ed.set_find_search("^");
+    assert_eq!(ed.find_match_info().count, 3);
+    // The empty match at the start position is skipped (VS Code `_nextSearchPosition`).
+    assert_eq!(marked(&ed), "a\n|b\nc");
+    let next = "editor.action.nextMatchFindAction";
+    assert_eq!(exec(&mut ed, next), "a\nb\n|c");
+    assert_eq!(exec(&mut ed, next), "|a\nb\nc");
+    assert_eq!(
+        exec(&mut ed, "editor.action.previousMatchFindAction"),
+        "a\nb\n|c"
+    );
+}
+
+#[test]
+fn select_all_matches_keeps_the_current_match_primary() {
+    let mut ed = editor("|ab ab ab");
+    exec(&mut ed, "actions.find");
+    exec(&mut ed, "editor.action.nextMatchFindAction");
+    exec(&mut ed, "editor.action.nextMatchFindAction");
+    assert_eq!(
+        exec(&mut ed, "editor.action.selectAllMatches"),
+        "«ab|» «ab‖» «ab|»"
+    );
+    assert_eq!(ed.selections().primary_index(), 1);
+    // Closed widget: nothing happens.
+    let mut ed = editor("|ab ab");
+    ed.set_find_search("ab");
+    exec(&mut ed, "closeFindWidget");
+    assert_eq!(exec(&mut ed, "editor.action.selectAllMatches"), "«ab|» ab");
+}
+
+#[test]
+fn replace_one_selects_first_then_replaces_and_moves_on() {
+    let mut ed = editor("a| x b x");
+    exec(&mut ed, "editor.action.startFindReplaceAction");
+    ed.set_find_search("x");
+    ed.set_find_replace("yy");
+    assert_eq!(marked(&ed), "a «x|» b x");
+    assert_eq!(exec(&mut ed, "editor.action.replaceOne"), "a yy b «x|»");
+    assert_eq!(exec(&mut ed, "editor.action.replaceOne"), "a yy b yy|");
+    assert_eq!(exec(&mut ed, "editor.action.replaceOne"), "a yy b yy|");
+    // Each replacement is its own undo step.
+    assert_eq!(exec(&mut ed, "undo"), "a yy b «x|»");
+}
+
+#[test]
+fn replace_all_is_one_undo_step_and_expands_groups() {
+    let mut ed = editor("|foo_bar baz_qux");
+    exec(&mut ed, "editor.action.startFindReplaceAction");
+    exec(&mut ed, "toggleFindRegex");
+    ed.set_find_search("(\\w+)_(\\w+)");
+    ed.set_find_replace("$2-\\u$1");
+    exec(&mut ed, "editor.action.replaceAll");
+    assert_eq!(ed.text(), "bar-Foo qux-Baz");
+    assert_eq!(ed.find_match_info().label(), "No results");
+    exec(&mut ed, "undo");
+    assert_eq!(ed.text(), "foo_bar baz_qux");
+}
+
+#[test]
+fn replace_all_with_preserve_case() {
+    let mut ed = editor("|Foo foo FOO");
+    exec(&mut ed, "editor.action.startFindReplaceAction");
+    ed.set_find_search("foo");
+    ed.set_find_replace("bar");
+    exec(&mut ed, "togglePreserveCase");
+    exec(&mut ed, "editor.action.replaceAll");
+    assert_eq!(ed.text(), "Bar bar BAR");
+}
+
+#[test]
+fn find_in_selection_limits_matches_and_follows_edits() {
+    let mut ed = editor("x\n«x x\nx\n|»x");
+    exec(&mut ed, "toggleFindInSelection");
+    exec(&mut ed, "actions.find");
+    ed.set_find_search("x");
+    // Lines 2–3 only (the selection ends at column 1 of line 4).
+    assert_eq!(ed.find_matches(), &[2..3, 4..5, 6..7]);
+    exec(&mut ed, "cursorTop");
+    nv_editor::testing::type_into(&mut ed, "x");
+    assert_eq!(ed.find_matches(), &[3..4, 5..6, 7..8]);
+    exec(&mut ed, "toggleFindInSelection");
+    assert_eq!(ed.find_match_info().count, 6);
+    // Closing the widget drops the scope.
+    let mut ed = editor("«x|» x");
+    exec(&mut ed, "toggleFindInSelection");
+    exec(&mut ed, "closeFindWidget");
+    assert_eq!(ed.find_state().scope, None);
+}
+
+#[test]
+fn the_count_label_caps_at_the_limit() {
+    let info = MatchInfo {
+        position: 1,
+        count: MATCHES_LIMIT,
+        error: None,
+    };
+    assert_eq!(info.label(), "1 of 19999+");
+    let text = "a".repeat(MATCHES_LIMIT + 5);
+    let mut ed = editor(&format!("|{text}"));
+    exec(&mut ed, "actions.find");
+    ed.set_find_search("a");
+    assert_eq!(ed.find_match_info().count, MATCHES_LIMIT);
+    // Navigation still reaches matches past the limit.
+    exec(&mut ed, "editor.action.previousMatchFindAction");
+    assert_eq!(
+        ed.selections().primary().range(),
+        MATCHES_LIMIT + 4..MATCHES_LIMIT + 5
+    );
+}
+
+#[test]
+fn replace_patterns_follow_vs_code() {
+    let p = ReplacePattern::parse("[$1|$2|$0|$&|$$|$9|$12|\\n\\t\\\\|\\U$1|\\l$2]");
+    let g = groups(&["Ab-Cd", "Ab", "Cd"]);
+    assert_eq!(
+        p.build(&g, false),
+        "[Ab|Cd|Ab-Cd|Ab-Cd|$|$9|Ab2|\n\t\\|AB|cd]"
+    );
+    assert!(p.has_replacement_patterns());
+    assert!(!ReplacePattern::parse("plain \\x $").has_replacement_patterns());
+    assert_eq!(
+        ReplacePattern::parse("plain \\x $").build(&g, false),
+        "plain \\x $"
+    );
+    let lit = ReplacePattern::literal("$1");
+    assert_eq!(lit.build(&g, false), "$1");
+    assert_eq!(
+        ReplacePattern::literal("new-value").build(&groups(&["Old-Value"]), true),
+        "New-Value"
+    );
+    assert_eq!(
+        ReplacePattern::literal("newValue").build(&groups(&["oldValue"]), true),
+        "newValue"
+    );
+    assert_eq!(
+        ReplacePattern::literal("newValue").build(&groups(&["OldValue"]), true),
+        "NewValue"
+    );
+}

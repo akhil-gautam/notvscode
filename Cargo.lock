@@ -3450,6 +3450,7 @@ dependencies = [
  "nv_keymap",
  "nv_syntax",
  "nv_text",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
