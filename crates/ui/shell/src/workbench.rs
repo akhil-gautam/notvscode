@@ -60,11 +60,30 @@ pub struct Workbench {
     pub edited: bool,
     /// The dirty prompt allowed this window to close.
     pub(crate) close_confirmed: bool,
-    /// Last open/save error, shown in the status bar until the next success.
-    pub message: Option<String>,
+    /// Last open/save error, shown in the status bar until the same file opens or the same
+    /// document saves.
+    pub(crate) message: Option<StatusMessage>,
+    /// The last `keybindings.json` load's skipped-entries notice, shown when there is no
+    /// error, until the file is loaded again.
+    pub(crate) keybindings_message: Option<String>,
     /// This window's context keys (`inQuickOpen`), between the application's keys and the
     /// focused editor's; see [`Workbench::context`].
     pub context: ContextKeys,
+}
+
+/// What set a status bar error, so a later success clears only the error it supersedes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MessageSource {
+    /// Opening this path failed.
+    Open(std::path::PathBuf),
+    /// Saving this document failed.
+    Save(crate::documents::DocId),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StatusMessage {
+    pub text: String,
+    pub source: MessageSource,
 }
 
 impl Workbench {
@@ -102,10 +121,26 @@ impl Workbench {
             title: "notvscode".to_string(),
             edited: false,
             close_confirmed: false,
-            message: cx
+            message: None,
+            keybindings_message: cx
                 .try_global::<crate::user::UserKeybindingsMessage>()
                 .and_then(|m| m.0.clone()),
             context: ContextKeys::new(),
+        }
+    }
+
+    /// The status bar's message: the last open/save error, else the keybindings notice.
+    pub fn status_message(&self) -> Option<String> {
+        self.message
+            .as_ref()
+            .map(|m| m.text.clone())
+            .or_else(|| self.keybindings_message.clone())
+    }
+
+    /// Clear the error `source` set, if it is the one shown.
+    pub(crate) fn clear_message(&mut self, source: &MessageSource) {
+        if self.message.as_ref().is_some_and(|m| &m.source == source) {
+            self.message = None;
         }
     }
 

@@ -4,7 +4,7 @@
 use crate::{
     globals::ThemeExt,
     labels::{tab_descriptions, tildify, untitled_name},
-    workbench::Workbench,
+    workbench::{MessageSource, StatusMessage, Workbench},
 };
 use gpui::{
     App, AppContext, Context, Entity, Focusable, PathPromptOptions, PromptLevel, Subscription,
@@ -333,7 +333,11 @@ impl Workbench {
             }
             Err(err) => {
                 tracing::warn!(%err, "open failed");
-                self.message = Some(err.to_string());
+                let path = self.documents[ix].path.clone().unwrap_or_default();
+                self.message = Some(StatusMessage {
+                    text: err.to_string(),
+                    source: MessageSource::Open(path),
+                });
                 self.remove_document(ix, window, cx);
                 return;
             }
@@ -358,7 +362,7 @@ impl Workbench {
         let view = doc.view.clone();
         view.update(cx, |v, cx| v.set_editor(editor, cx));
         self.refresh_name(id, cx);
-        self.message = None;
+        self.clear_message(&MessageSource::Open(path));
         self.sync_editor_state(window, cx);
     }
 
@@ -504,13 +508,16 @@ impl Workbench {
                         d.new_file = false;
                         wb.refresh_name(id, cx);
                     }
-                    wb.message = None;
+                    wb.clear_message(&MessageSource::Save(id));
                     wb.sync_editor_state(window, cx);
                     true
                 }
                 Err(err) => {
                     tracing::warn!(%err, "save failed");
-                    wb.message = Some(err.to_string());
+                    wb.message = Some(StatusMessage {
+                        text: err.to_string(),
+                        source: MessageSource::Save(id),
+                    });
                     cx.notify();
                     false
                 }

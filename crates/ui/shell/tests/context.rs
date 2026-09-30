@@ -143,13 +143,13 @@ fn a_bom_and_skipped_entries_are_reported(cx: &mut TestAppContext) {
         (1, 1, 1)
     );
     assert_eq!(
-        h.window.update(cx, |wb, _, _| wb.message.clone()).unwrap(),
+        h.window.update(cx, |wb, _, _| wb.status_message()).unwrap(),
         Some("2 keybindings in keybindings.json were skipped".into())
     );
     // A window opened later shows it too.
     let later = cx.add_window(Workbench::new);
     assert_eq!(
-        later.update(cx, |wb, _, _| wb.message.clone()).unwrap(),
+        later.update(cx, |wb, _, _| wb.status_message()).unwrap(),
         Some("2 keybindings in keybindings.json were skipped".into())
     );
     cx.simulate_keystrokes(h.any, "cmd-b");

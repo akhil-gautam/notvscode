@@ -739,7 +739,7 @@ impl Workbench {
     fn render_status_bar(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
         let fg = hsla_of(c.status_foreground);
         let message = crate::keys::pending_chord_status(&cx.global::<KeymapGlobal>().pending)
-            .or_else(|| self.message.clone());
+            .or_else(|| self.status_message());
         // One status item: the item box, then its label box (margin, padding).
         let item = |selector: String,
                     child: AnyElement,

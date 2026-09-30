@@ -3,6 +3,7 @@
 mod support;
 
 use gpui::TestAppContext;
+use nv_shell::load_user_keybindings;
 use support::setup;
 
 #[gpui::test]
@@ -111,8 +112,44 @@ fn open_errors_show_in_the_status_bar(cx: &mut TestAppContext) {
     let missing = h.dir.join("nope.rs");
     h.open(cx, &missing);
     assert_eq!(h.tabs(cx), 0);
-    let message = h.window.update(cx, |wb, _, _| wb.message.clone()).unwrap();
+    let message = h.window.update(cx, |wb, _, _| wb.status_message()).unwrap();
     assert!(message.unwrap().contains("nope.rs"));
+}
+
+#[gpui::test]
+fn the_skipped_keybindings_notice_outlives_opens_and_saves(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let json = h.file("keybindings.json", "[{ \"key\": 3 }]");
+    cx.update(|cx| load_user_keybindings(cx, &json)).unwrap();
+    let notice = Some("1 keybinding in keybindings.json was skipped".to_string());
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    let message =
+        |cx: &mut TestAppContext| h.window.update(cx, |wb, _, _| wb.status_message()).unwrap();
+    assert_eq!(message(cx), notice);
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "xa");
+    assert_eq!(message(cx), notice);
+    // An open error shows over it, and when that file opens the notice is back.
+    let missing = h.dir.join("b.txt");
+    h.open(cx, &missing);
+    assert!(message(cx).unwrap().contains("b.txt"));
+    std::fs::write(&missing, "b").unwrap();
+    h.open(cx, &missing);
+    assert_eq!(message(cx), notice);
+}
+
+#[gpui::test]
+fn one_files_open_does_not_clear_anothers_error(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let missing = h.dir.join("gone").join("a.txt");
+    let good = h.file("good.txt", "g");
+    h.open(cx, &missing);
+    h.open(cx, &good);
+    let message = h.window.update(cx, |wb, _, _| wb.status_message()).unwrap();
+    assert!(message.is_some_and(|m| m.contains("a.txt")));
 }
 
 #[gpui::test]
@@ -128,7 +165,7 @@ fn non_utf8_files_open_read_only(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(h.any, "cmd-s");
     cx.run_until_parked();
     assert_eq!(std::fs::read(&bin).unwrap(), b"caf\xe9\n");
-    let message = h.window.update(cx, |wb, _, _| wb.message.clone()).unwrap();
+    let message = h.window.update(cx, |wb, _, _| wb.status_message()).unwrap();
     assert!(message.is_some());
 }
 

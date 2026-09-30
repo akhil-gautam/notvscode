@@ -71,7 +71,7 @@ pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
         if let Some(wb) = window.downcast::<Workbench>() {
             let message = message.clone();
             let _ = wb.update(cx, |wb, _, cx| {
-                wb.message = message;
+                wb.keybindings_message = message;
                 cx.notify();
             });
         }
