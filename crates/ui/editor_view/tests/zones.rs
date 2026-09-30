@@ -1,0 +1,135 @@
+//! View zones in the RenderPlan and zone widgets in an EditorView (7.2px chars, 18px rows,
+//! text from x 66).
+use gpui::{
+    Context, Entity, Focusable, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    Pixels, Point, Render, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px,
+};
+use nv_editor::testing::{editor, marked};
+use nv_editor_view::{
+    EditorStyle, EditorView,
+    plan::{
+        Metrics, MonoMeasure, ViewState, build_plan, editor_rows_to_shape, editor_visible_rows,
+    },
+};
+use nv_theme::Theme;
+
+const M: Metrics = Metrics {
+    line_height: 18.0,
+    digit_width: 7.2,
+    width: 400.0,
+    height: 90.0,
+    cursor_width: 2.0,
+    minimap_width: 0.0,
+    folding: true,
+    glyph_margin: true,
+};
+
+#[test]
+fn rows_below_a_zone_move_down_and_the_zone_is_planned() {
+    let mut ed = editor("a\n|b\nc\nd\ne\nf");
+    ed.add_zone(0, 2.0);
+    // Five 18px rows fit: a, the zone (2 rows), b, c.
+    assert_eq!(editor_visible_rows(&ed, &M), 0..4);
+    assert_eq!(editor_rows_to_shape(&ed, &M), 0..5);
+    let lines = ed.display_lines(editor_visible_rows(&ed, &M));
+    let p = build_plan(&ed, &lines, &M, &MonoMeasure(7.2), &ViewState::default());
+    let rows: Vec<_> = p.rows.iter().map(|r| (r.row, r.y)).collect();
+    assert_eq!(rows, vec![(0, 0.0), (1, 54.0), (2, 72.0)]);
+    assert!(
+        p.snapshot().ends_with("Zone 1 y=18.0 h=36.0\n"),
+        "{}",
+        p.snapshot()
+    );
+    // Row 3 starts at layout row 5: the viewport's bottom edge.
+    assert!(p.rows.iter().all(|r| r.row != 3));
+}
+
+#[test]
+fn scrolled_into_a_zone_the_rows_below_it_start_mid_viewport() {
+    let mut ed = editor("|a\nb\nc\nd\ne\nf\ng\nh");
+    ed.set_viewport_rows(5);
+    ed.add_zone(0, 3.0);
+    ed.set_scroll_row(2.0);
+    // Row 0 is above the viewport (the zone's row stays in the range); row 4 starts at the
+    // bottom edge, like the row past a whole viewport without zones.
+    assert_eq!(editor_visible_rows(&ed, &M), 0..5);
+    let lines = ed.display_lines(editor_visible_rows(&ed, &M));
+    let p = build_plan(&ed, &lines, &M, &MonoMeasure(7.2), &ViewState::default());
+    let rows: Vec<_> = p.rows.iter().map(|r| (r.row, r.y)).collect();
+    assert_eq!(rows, vec![(1, 36.0), (2, 54.0), (3, 72.0)]);
+    assert!(p.snapshot().contains("Zone 1 y=-18.0 h=54.0"));
+}
+
+struct Probe;
+
+impl Render for Probe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().debug_selector(|| "zone-probe".into()).size_full()
+    }
+}
+
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (Entity<EditorView>, &'a mut VisualTestContext) {
+    let text = text.to_string();
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        let style = EditorStyle {
+            minimap: None,
+            ..EditorStyle::from_theme(&Theme::dark_2026())
+        };
+        EditorView::new(editor(&text), style, window, cx)
+    });
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn click(cx: &mut VisualTestContext, position: Point<Pixels>) {
+    cx.simulate_event(MouseDownEvent {
+        position,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 1,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 1,
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_zone_widget_covers_its_zone_and_clicks_below_it_hit_the_moved_rows(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|ab\ncd\nef");
+    let probe = cx.update(|_, cx| cx.new(|_| Probe));
+    let id = view.update(cx, |v, cx| v.add_zone_widget(0, 2.0, probe.into(), cx));
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds("zone-probe").expect("the widget renders");
+    assert_eq!((bounds.origin.x, bounds.origin.y), (px(0.0), px(18.0)));
+    assert_eq!(bounds.size.height, px(36.0));
+    // The window is wider than the text area by the vertical scrollbar (14px).
+    let width = view.read_with(cx, |v, _| v.last_bounds().unwrap().size.width);
+    assert_eq!(bounds.size.width, width - px(14.0));
+    // Row 1 ("cd") is now at y 54.
+    click(cx, point(px(66.0 + 7.2 + 1.0), px(54.0 + 5.0)));
+    assert_eq!(view.read_with(cx, |v, _| marked(v.editor())), "ab\nc|d\nef");
+    // A click on the widget stays there.
+    click(cx, point(px(100.0), px(30.0)));
+    assert_eq!(view.read_with(cx, |v, _| marked(v.editor())), "ab\nc|d\nef");
+    view.update(cx, |v, cx| {
+        assert_eq!(v.zone_widgets(), vec![id]);
+        assert!(v.remove_zone_widget(id, cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("zone-probe").is_none());
+    click(cx, point(px(66.0 + 1.0), px(18.0 + 5.0)));
+    assert_eq!(view.read_with(cx, |v, _| marked(v.editor())), "ab\n|cd\nef");
+}

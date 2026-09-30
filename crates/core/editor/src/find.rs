@@ -887,7 +887,7 @@ impl Editor {
     /// Scroll so `offset`'s row sits mid-viewport, unless it is already visible
     /// (`revealRangeInCenterIfOutsideViewport`).
     pub fn reveal_offset_center_if_outside(&mut self, offset: usize) {
-        let row = self.display_point(offset).row as f32;
+        let row = self.layout_row(self.display_point(offset).row);
         let rows = self.viewport_rows() as f32;
         let top = self.scroll_row();
         if row < top || row > top + rows - 1.0 {
@@ -912,7 +912,7 @@ impl Editor {
 
     /// Scroll so `offset`'s row sits mid-viewport (`revealRangeInCenter`).
     pub fn reveal_offset_center(&mut self, offset: usize) {
-        let row = self.display_point(offset).row as f32;
+        let row = self.layout_row(self.display_point(offset).row);
         let rows = self.viewport_rows() as f32;
         self.set_scroll_row((row - ((rows - 1.0) / 2.0).floor()).max(0.0));
     }

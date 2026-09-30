@@ -1,0 +1,79 @@
+//! View zones: blank space below a line that moves the rows below it down.
+use nv_editor::testing::{editor, exec, type_into};
+
+#[test]
+fn a_zone_pushes_the_rows_below_it_down() {
+    let mut ed = editor("|a\nb\nc\nd");
+    let id = ed.add_zone(2, 2.5); // below "b" (row 1)
+    let zones = ed.zones();
+    assert_eq!(zones.len(), 1);
+    assert_eq!(
+        (zones[0].id, zones[0].after_row, zones[0].top),
+        (id, 1, 2.0)
+    );
+    assert_eq!(ed.layout_row(1), 1.0);
+    assert_eq!(ed.layout_row(2), 4.5);
+    assert_eq!(ed.layout_row(3), 5.5);
+    assert_eq!(ed.layout_rows(), 6.5);
+    // The zone belongs to the row above it.
+    assert_eq!(ed.row_at_layout(1.5), 1);
+    assert_eq!(ed.row_at_layout(4.4), 1);
+    assert_eq!(ed.row_at_layout(4.5), 2);
+    assert_eq!(ed.row_at_layout(99.0), 3);
+    assert_eq!(ed.row_at_layout(-3.0), 0);
+}
+
+#[test]
+fn zones_after_one_row_stack_in_the_order_they_were_added() {
+    let mut ed = editor("|a\nb");
+    let first = ed.add_zone(0, 1.0);
+    let second = ed.add_zone(1, 2.0);
+    let tops: Vec<_> = ed.zones().iter().map(|z| (z.id, z.top)).collect();
+    assert_eq!(tops, vec![(first, 1.0), (second, 2.0)]);
+    assert_eq!(ed.layout_row(1), 4.0);
+}
+
+#[test]
+fn the_anchor_follows_edits_and_removal_restores_the_layout() {
+    let mut ed = editor("a\n|b\nc");
+    let id = ed.add_zone(2, 3.0);
+    type_into(&mut ed, "x\n\n");
+    // "a\nx\n\nb\nc": the zone is still under "b", now row 3.
+    assert_eq!(ed.zones()[0].after_row, 3);
+    exec(&mut ed, "undo");
+    assert_eq!(ed.zones()[0].after_row, 1);
+    assert!(ed.remove_zone(id));
+    assert!(!ed.remove_zone(id));
+    assert_eq!(ed.layout_row(2), 2.0);
+    assert!(!ed.has_zones());
+}
+
+#[test]
+fn scrolling_and_reveal_count_zone_rows() {
+    let text: String = (0..20).map(|i| format!("{i}\n")).collect();
+    let mut ed = editor(&format!("|{text}"));
+    ed.set_viewport_rows(5);
+    ed.add_zone(0, 10.0);
+    // The last row (20) is at layout row 30: the scroll range grows by the zone.
+    ed.set_scroll_row(100.0);
+    assert_eq!(ed.scroll_row(), 30.0);
+    ed.set_scroll_row(0.0);
+    // Row 3 is at layout row 13; revealing the cursor there brings it to the bottom.
+    exec(&mut ed, "cursorDown");
+    exec(&mut ed, "cursorDown");
+    exec(&mut ed, "cursorDown");
+    assert_eq!(ed.scroll_row(), 9.0);
+    // A zone taller than the viewport shows its top with the line above it.
+    ed.set_scroll_row(20.0);
+    ed.reveal_layout_rows(0.0, 11.0);
+    assert_eq!(ed.scroll_row(), 0.0);
+}
+
+#[test]
+fn a_zone_at_the_end_of_the_text_and_on_an_empty_text() {
+    let mut ed = editor("|");
+    ed.add_zone(99, 2.0);
+    assert_eq!(ed.zones()[0].after_row, 0);
+    assert_eq!(ed.layout_rows(), 3.0);
+    assert_eq!(ed.row_at_layout(2.5), 0);
+}

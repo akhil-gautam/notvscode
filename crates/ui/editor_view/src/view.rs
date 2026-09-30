@@ -218,6 +218,8 @@ pub struct EditorView {
     /// Dragging the minimap slider: where in the slider it was grabbed.
     pub(crate) minimap_drag: Option<f32>,
     pub(crate) decorations: Rc<Decorations>,
+    /// The views shown in the editor's view zones.
+    pub(crate) zone_views: Vec<(nv_editor::ZoneId, gpui::AnyView)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -254,6 +256,7 @@ impl EditorView {
             minimap_hover: false,
             minimap_drag: None,
             decorations: Rc::default(),
+            zone_views: Vec::new(),
             style,
             marked: None,
             range_highlight: None,
@@ -700,10 +703,10 @@ impl EditorView {
         if row_f < 0.0 {
             return 0;
         }
-        let row = (row_f.floor() as u32).min(last);
-        if row_f.floor() as u32 > last {
+        if row_f >= self.editor.layout_row(last) + 1.0 {
             return self.editor.rope().len_bytes();
         }
+        let row = self.editor.row_at_layout(row_f);
         let x = (position.x - l.bounds.origin.x).as_f32() - l.text_x + self.scroll_x;
         match l.rows.iter().find(|(line, _)| line.row == row) {
             Some((line, shaped)) => {
@@ -905,7 +908,7 @@ impl EditorView {
                 origin: 0.0,
                 visible: m.height,
                 opposite: 0.0,
-                scroll_size: total.saturating_sub(1) as f32 * m.line_height + m.height,
+                scroll_size: plan::scroll_height(&self.editor, m),
                 position: self.editor.scroll_row() * m.line_height,
             };
             let shown = self.scrollbars.vertical().is_visible();
@@ -1118,8 +1121,9 @@ impl EditorView {
             let dx = if edge == Edge::Left { -dx } else { dx };
             self.set_scroll_x(self.scroll_x + dx, cx);
             let y = (position.y - bounds.top()).as_f32();
-            let last = self.editor.display_row_count().saturating_sub(1);
-            let row = ((self.editor.scroll_row() + y / m.line_height).floor() as u32).min(last);
+            let row = self
+                .editor
+                .row_at_layout(self.editor.scroll_row() + y / m.line_height);
             let column = if edge == Edge::Left { 0 } else { u32::MAX };
             let offset = self
                 .editor
@@ -1144,15 +1148,17 @@ impl EditorView {
                 0.0
             };
             let y = m.height - bar - 0.1;
-            let last_visible = (scroll + y / m.line_height).floor() as u32;
+            let last_visible = self.editor.row_at_layout(scroll + y / m.line_height);
             if last_visible + 1 >= total {
                 self.editor.rope().len_bytes()
             } else {
                 self.offset_for_position(point(x, bounds.top() + px(y)))
             }
         } else {
-            self.editor
-                .offset_at(DisplayPoint::new(scroll.floor() as u32, 0), Bias::Left)
+            self.editor.offset_at(
+                DisplayPoint::new(self.editor.row_at_layout(scroll), 0),
+                Bias::Left,
+            )
         };
         self.drag_without_reveal(offset, cx);
         true
@@ -1378,9 +1384,11 @@ impl Focusable for EditorView {
 impl Render for EditorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let find_widget = self.render_find_widget(cx);
+        let zones = self.render_zones();
         div()
             .relative()
             .size_full()
+            .overflow_hidden()
             .child(
                 div()
                     .id("editor")
@@ -1398,6 +1406,7 @@ impl Render for EditorView {
                     .on_scroll_wheel(cx.listener(Self::on_scroll))
                     .child(EditorElement::new(cx.entity())),
             )
+            .children(zones)
             .children(find_widget)
     }
 }

@@ -1,7 +1,7 @@
 //! One frame of the editor as plain data (no gpui types), so layout is snapshot-tested
 //! headlessly. Coordinates are pixels relative to the element's top-left corner.
 use nv_display::{ColumnRun, DisplayLine};
-use nv_editor::{DiagnosticDecoration, Editor, InlineStyle, Squiggle};
+use nv_editor::{DiagnosticDecoration, Editor, InlineStyle, Squiggle, ZoneId};
 use nv_syntax::HighlightId;
 use std::{borrow::Borrow, fmt::Write as _, ops::Range, rc::Rc};
 
@@ -297,6 +297,38 @@ pub fn rows_to_shape(scroll_row: f32, m: &Metrics, total_rows: u32) -> Range<u32
     rows.start.saturating_sub(1)..rows.end.saturating_add(1).min(total_rows)
 }
 
+/// [`visible_rows`] of `editor` at its scroll position, with its view zones (which push
+/// the rows below them down).
+pub fn editor_visible_rows(editor: &Editor, m: &Metrics) -> Range<u32> {
+    let total = editor.display_row_count();
+    let scroll = editor.scroll_row();
+    if !editor.has_zones() {
+        return visible_rows(scroll, m, total);
+    }
+    let first = editor.row_at_layout(scroll.max(0.0)).min(total);
+    let bottom = scroll.max(0.0) + m.height / m.line_height;
+    let last = if bottom.is_finite() {
+        editor.row_at_layout(bottom)
+    } else {
+        total.saturating_sub(1)
+    };
+    first..last.saturating_add(1).min(total)
+}
+
+/// [`rows_to_shape`] with `editor`'s view zones.
+pub fn editor_rows_to_shape(editor: &Editor, m: &Metrics) -> Range<u32> {
+    let total = editor.display_row_count();
+    let rows = editor_visible_rows(editor, m);
+    rows.start.saturating_sub(1)..rows.end.saturating_add(1).min(total)
+}
+
+/// The scrollable height: every row and zone plus a viewport below the last row
+/// (scrollBeyondLastLine).
+pub fn scroll_height(editor: &Editor, m: &Metrics) -> f32 {
+    let last = editor.display_row_count().saturating_sub(1);
+    editor.layout_row(last) * m.line_height + m.height
+}
+
 /// x of a text index in a shaped line, from the line's start.
 pub trait LineMeasure {
     fn x_for_index(&self, line: &DisplayLine, text_ix: usize) -> f32;
@@ -520,10 +552,20 @@ pub struct RenderPlan {
     pub rects: Vec<Rect>,
     /// Diagnostic squiggles under the text, hints first and errors last.
     pub squiggles: Vec<SquiggleMark>,
+    /// View zones in the viewport, top to bottom.
+    pub zones: Vec<ZoneRect>,
     pub number_right: f32,
     pub text_x: f32,
     /// Text starts at `text_x - scroll_x`; everything in the text area is clipped at `text_x`.
     pub scroll_x: f32,
+}
+
+/// Where a view zone's widget goes: the full height of the zone, from the editor's left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoneRect {
+    pub id: ZoneId,
+    pub y: f32,
+    pub h: f32,
 }
 
 /// Marked text inside `line`, as text indices.
@@ -648,7 +690,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     let scroll_x = state.scroll_x;
     // Where x 0 of the text is.
     let origin_x = text_x - scroll_x;
-    let y_of = |row: u32| (row as f32 - scroll) * m.line_height;
+    let y_of = |row: u32| (editor.layout_row(row) - scroll) * m.line_height;
     let in_view = |row: u32| {
         let y = y_of(row);
         y < m.height && y + m.line_height > 0.0
@@ -977,7 +1019,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         }
     }
     // Scrollbar: content is every row plus a viewport below the last (scrollBeyondLastLine).
-    let content = total.saturating_sub(1) as f32 * m.line_height + m.height;
+    let content = scroll_height(editor, m);
     if let Some((h, y)) = slider(m.height, 0.0, content, scroll * m.line_height) {
         rects.push(Rect::slider(
             RectKind::ScrollbarThumb,
@@ -1000,11 +1042,22 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             HORIZONTAL_SCROLLBAR_HEIGHT,
         ));
     }
+    let zones = editor
+        .zones()
+        .into_iter()
+        .map(|z| ZoneRect {
+            id: z.id,
+            y: (z.top - scroll) * m.line_height,
+            h: z.rows * m.line_height,
+        })
+        .filter(|z| z.y < m.height && z.y + z.h > 0.0)
+        .collect();
     RenderPlan {
         minimap,
         rows,
         rects,
         squiggles,
+        zones,
         number_right,
         text_x,
         scroll_x,
@@ -1254,6 +1307,9 @@ impl RenderPlan {
                 "Squiggle {:?} x={:.1} y={:.1} w={:.1}",
                 s.kind, s.x, s.y, s.w
             );
+        }
+        for z in &self.zones {
+            let _ = writeln!(out, "Zone {} y={:.1} h={:.1}", z.id.0, z.y, z.h);
         }
         out
     }

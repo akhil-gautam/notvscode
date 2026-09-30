@@ -142,6 +142,8 @@ pub struct Editor {
     pub(crate) diagnostics: Vec<crate::diagnostics::DiagnosticDecoration>,
     /// Bumped by [`Editor::set_diagnostics`] (edits bump the version instead).
     pub(crate) diagnostics_generation: u64,
+    pub(crate) zones: Vec<crate::zones::Zone>,
+    pub(crate) next_zone: u64,
 }
 
 impl Editor {
@@ -175,6 +177,8 @@ impl Editor {
             tracked: None,
             diagnostics: Vec::new(),
             diagnostics_generation: 0,
+            zones: Vec::new(),
+            next_zone: 0,
         }
     }
 
@@ -368,14 +372,17 @@ impl Editor {
 
     // ---- viewport -------------------------------------------------------------------------
 
-    /// Top visible display row; fractional while pixel-scrolling.
+    /// The layout row at the viewport's top (display rows plus the zones above them;
+    /// without zones, the top display row); fractional while pixel-scrolling.
     pub fn scroll_row(&self) -> f32 {
         self.scroll_row
     }
 
-    /// Clamped to `0..=last row` (VS Code lets the last line scroll to the top).
+    /// Clamped to `0..=` the last row's layout row (VS Code lets the last line scroll to the
+    /// top).
     pub fn set_scroll_row(&mut self, row: f32) {
-        let max = self.display_map.row_count(self.rope()).saturating_sub(1) as f32;
+        let last = self.display_map.row_count(self.rope()).saturating_sub(1);
+        let max = self.layout_row(last);
         self.scroll_row = row.clamp(0.0, max);
     }
 
@@ -390,7 +397,7 @@ impl Editor {
 
     /// Scroll so the primary cursor's row is visible.
     pub fn reveal_primary(&mut self) {
-        let row = self.display_point(self.selections.primary().head).row as f32;
+        let row = self.layout_row(self.display_point(self.selections.primary().head).row);
         let rows = self.viewport_rows as f32;
         if row < self.scroll_row {
             self.set_scroll_row(row);
@@ -568,6 +575,7 @@ impl Editor {
                 .retain(|&pos| !deletes(&change.changes, pos));
             self.map_find_scope(&change.changes);
             self.map_diagnostics(&change.changes);
+            self.map_zones(&change.changes);
             for pos in &mut self.autoclosed {
                 *pos = change.changes.map(*pos, Assoc::After);
             }

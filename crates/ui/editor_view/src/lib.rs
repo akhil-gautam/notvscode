@@ -9,6 +9,7 @@ pub mod plan;
 pub mod scrollbars;
 pub mod style;
 mod view;
+mod zones;
 
 pub use element::EditorElement;
 pub use style::{DiffStyle, EditorStyle, FindStyle, MinimapStyle, TokenPaint};

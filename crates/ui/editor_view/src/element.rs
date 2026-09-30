@@ -242,7 +242,7 @@ impl Element for EditorElement {
                 metrics.minimap_width =
                     plan::MinimapLayout::new(&metrics, text_x, total, scroll, max).width;
             }
-            let rows = plan::rows_to_shape(view.editor.scroll_row(), &metrics, total);
+            let rows = plan::editor_rows_to_shape(&view.editor, &metrics);
             let marked = view.marked.clone();
             let key = RowsKey {
                 version: view.editor.version(),
@@ -288,7 +288,7 @@ impl Element for EditorElement {
 
             // VS Code `_maxLineWidth`: the widest visible line (ceiled), kept while scrolling
             // and recomputed when every line is visible.
-            let visible = plan::visible_rows(view.editor.scroll_row(), &metrics, total);
+            let visible = plan::editor_visible_rows(&view.editor, &metrics);
             let widest = shaped
                 .iter()
                 .filter(|(l, _)| visible.contains(&l.row))
@@ -413,8 +413,7 @@ impl Element for EditorElement {
                 top: view.editor.scroll_row() * metrics.line_height,
                 left: view.scroll_x,
                 height: metrics.height,
-                scroll_height: total.saturating_sub(1) as f32 * metrics.line_height
-                    + metrics.height,
+                scroll_height: plan::scroll_height(&view.editor, &metrics),
                 width: metrics.width,
                 scroll_width: metrics.scroll_width(total, view.max_line_width),
             };

@@ -18,6 +18,7 @@ mod multi;
 mod search;
 pub mod testing;
 pub mod words;
+pub mod zones;
 
 pub use clipboard::ClipboardPayload;
 pub use commands::{COMMANDS, CommandFn, CommandKind, EditorCommand, find_command, registry};
@@ -29,3 +30,4 @@ pub use find::{FindFocus, FindState, MATCHES_LIMIT, MatchInfo, ReplacePattern};
 pub use goto::GotoLine;
 pub use indentation::{GuessedIndentation, guess_indentation};
 pub use mouse::ClickKind;
+pub use zones::{ZoneId, ZoneLayout};
