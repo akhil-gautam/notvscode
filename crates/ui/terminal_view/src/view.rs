@@ -160,23 +160,32 @@ impl TerminalView {
     }
 
     fn handle_events(&mut self, batch: Vec<RawEvent>, cx: &mut Context<Self>) {
+        let events = batch
+            .into_iter()
+            .filter_map(|raw| self.terminal.handle(raw))
+            .collect();
+        self.on_events(events, cx);
+    }
+
+    /// What the view does with the terminal's events, whether they came from a process
+    /// ([`TerminalView::handle_events`]) or a test terminal ([`TerminalView::flush_events`]).
+    fn on_events(&mut self, events: Vec<TerminalEvent>, cx: &mut Context<Self>) {
         let mut output = false;
-        for raw in batch {
-            match self.terminal.handle(raw) {
-                Some(TerminalEvent::Wakeup) => output = true,
-                Some(TerminalEvent::Title(_) | TerminalEvent::ResetTitle) => {
+        for event in events {
+            match event {
+                TerminalEvent::Wakeup => output = true,
+                TerminalEvent::Title(_) | TerminalEvent::ResetTitle => {
                     cx.emit(TerminalViewEvent::TitleChanged)
                 }
-                Some(TerminalEvent::Bell) => cx.emit(TerminalViewEvent::Bell),
-                Some(TerminalEvent::ClipboardStore(text)) => {
+                TerminalEvent::Bell => cx.emit(TerminalViewEvent::Bell),
+                TerminalEvent::ClipboardStore(text) => {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
                 }
-                Some(TerminalEvent::CursorBlinkingChange) => self.restart_blink(cx),
-                Some(TerminalEvent::Exited(code)) => {
+                TerminalEvent::CursorBlinkingChange => self.restart_blink(cx),
+                TerminalEvent::Exited(code) => {
                     self.process_name = None;
                     cx.emit(TerminalViewEvent::Exited(code));
                 }
-                None => {}
             }
         }
         if output {
@@ -217,19 +226,11 @@ impl TerminalView {
         r
     }
 
-    /// Handle the events a test terminal queued (a real one's arrive by themselves).
+    /// Handle events the pump has not delivered yet (it delivers a test terminal's too, so
+    /// tests go through [`TerminalView::handle_events`] like a process's output does).
     pub fn flush_events(&mut self, cx: &mut Context<Self>) {
-        for event in self.terminal.poll_events() {
-            match event {
-                TerminalEvent::Title(_) | TerminalEvent::ResetTitle => {
-                    cx.emit(TerminalViewEvent::TitleChanged)
-                }
-                TerminalEvent::Exited(code) => cx.emit(TerminalViewEvent::Exited(code)),
-                TerminalEvent::Bell => cx.emit(TerminalViewEvent::Bell),
-                _ => {}
-            }
-        }
-        cx.notify();
+        let events = self.terminal.poll_events();
+        self.on_events(events, cx);
     }
 
     /// The title VS Code shows by default (`${process}`): the program's OSC title, else the

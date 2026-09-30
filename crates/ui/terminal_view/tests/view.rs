@@ -118,6 +118,27 @@ fn the_cursor_blinks_only_when_asked(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_cursor_style_change_restarts_the_blink(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    feed(&view, cx, b"\x1b[5 q");
+    cx.executor().advance_clock(BLINK_INTERVAL);
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.blink_on()));
+    // DECSCUSR 2 (a steady block): the cursor shows at once, not at the next tick (no
+    // clock advances here). The events come through the view's pump, as a process's do.
+    feed(&view, cx, b"\x1b[2 q");
+    assert!(view.read_with(cx, |v, _| v.blink_on()));
+}
+
+#[gpui::test]
+fn osc_52_copies_to_the_clipboard(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    feed(&view, cx, b"\x1b]52;c;aGVsbG8=\x07");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.as_deref(), Some("hello"));
+}
+
+#[gpui::test]
 fn titles_are_reported(cx: &mut TestAppContext) {
     let (view, cx) = open(cx);
     let events = Rc::new(RefCell::new(Vec::new()));
