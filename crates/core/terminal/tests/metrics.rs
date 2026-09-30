@@ -34,6 +34,11 @@ fn nonsense_inputs_give_a_usable_cell() {
         char_width: 0.0,
         char_height: 0.0,
     };
+    for spacing in [f32::INFINITY, f32::NAN, 1e30] {
+        let g = CellGeometry::new(MENLO_12, 2.0, 1.0, spacing);
+        assert!(g.cell_width <= 2014, "{spacing}: {}", g.cell_width);
+        assert!(g.char_left <= 1000, "{spacing}: {}", g.char_left);
+    }
     let g = CellGeometry::new(tiny, 2.0, 1.0, -5.0);
     assert_eq!((g.cell_width, g.cell_height), (1, 1));
     assert_eq!(grid_size(tiny, 2.0, 1.0, 0.0, 800.0, 200.0).0, 1);

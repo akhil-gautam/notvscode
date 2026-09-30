@@ -188,8 +188,7 @@ pub const DEFAULT_COMMANDS_TO_SKIP_SHELL: [&str; 180] = [
 use nv_settings::TerminalSettings;
 use std::collections::HashSet;
 
-/// What the key under the pointer of the keymap resolves to, as VS Code's `softDispatch`
-/// reports it.
+/// What the keymap resolves a key to, as VS Code's `softDispatch` reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeybindingMatch<'a> {
     NoMatch,

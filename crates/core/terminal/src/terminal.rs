@@ -190,10 +190,13 @@ impl Terminal {
         options: TerminalOptions,
     ) -> Result<Terminal, SpawnError> {
         if let Some(cwd) = &launch.cwd {
+            // Only a missing folder is reported; one that cannot be read goes on to the spawn.
             match std::fs::metadata(cwd) {
-                Err(_) => return Err(SpawnError::CwdDoesNotExist(cwd.clone())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(SpawnError::CwdDoesNotExist(cwd.clone()));
+                }
                 Ok(m) if !m.is_dir() => return Err(SpawnError::CwdNotDirectory(cwd.clone())),
-                Ok(_) => {}
+                _ => {}
             }
         }
         // The launch's own PATH (the settings', or the login shell's) when it has one.
@@ -201,13 +204,16 @@ impl Terminal {
             Some(p) => Some(std::ffi::OsString::from(p)),
             None => std::env::var_os("PATH"),
         };
-        let program = find_executable(&launch.program, path.as_deref())?;
-        // `env` removes variables and then execs the shell (same process).
+        let program = find_executable(&launch.program, path.as_deref(), launch.cwd.as_deref())?;
+        // `env` removes variables and then execs the shell (same process). A name `env`
+        // cannot take (empty, with `=` or NUL) is dropped rather than stop the shell.
+        let valid = |name: &str| !name.is_empty() && !name.contains(['=', '\0']);
         let mut args = Vec::new();
         for name in ALACRITTY_VARIABLES
             .iter()
             .copied()
             .chain(launch.env_remove.iter().map(String::as_str))
+            .filter(|n| valid(n))
         {
             args.push("-u".to_string());
             args.push(name.to_string());
@@ -221,6 +227,7 @@ impl Terminal {
             env: launch
                 .env
                 .iter()
+                .filter(|(k, v)| valid(k) && !v.contains('\0'))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect::<HashMap<_, _>>(),
         };
@@ -511,9 +518,12 @@ impl Drop for Terminal {
 
 /// `program` if it is a path to a file, else its first match on `path` (VS Code
 /// `findExecutable`).
+/// VS Code `findExecutable`: a program with a folder is taken as it is (relative ones from
+/// `cwd`), one without is looked up on `path`.
 pub(crate) fn find_executable(
     program: &str,
     path: Option<&std::ffi::OsStr>,
+    cwd: Option<&Path>,
 ) -> Result<PathBuf, SpawnError> {
     let check = |p: &Path| match std::fs::metadata(p) {
         Ok(m) if m.is_file() => Ok(p.to_path_buf()),
@@ -521,7 +531,11 @@ pub(crate) fn find_executable(
         Err(_) => Err(SpawnError::ExecutableDoesNotExist(program.to_string())),
     };
     if program.contains('/') {
-        return check(Path::new(program));
+        let p = Path::new(program);
+        return match cwd {
+            Some(cwd) if p.is_relative() => check(&cwd.join(p)),
+            _ => check(p),
+        };
     }
     let dirs = path.map(std::env::split_paths).into_iter().flatten();
     for dir in dirs {

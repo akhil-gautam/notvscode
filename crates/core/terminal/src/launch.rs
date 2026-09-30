@@ -256,7 +256,7 @@ fn resolve_variables(value: &str, ctx: &LaunchContext) -> Option<String> {
 /// folder (VS Code `validateProfilePaths`).
 fn first_available(paths: &[String], path: Option<&OsStr>) -> Option<String> {
     paths.iter().find_map(|p| {
-        crate::terminal::find_executable(p, path)
+        crate::terminal::find_executable(p, path, None)
             .ok()
             .map(|found| found.to_string_lossy().into_owned())
     })

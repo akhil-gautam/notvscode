@@ -282,3 +282,79 @@ fn the_shell_is_found_on_the_launchs_own_path() {
         Terminal::spawn(&launch, size(40, 5), TerminalOptions::default()).expect("found on PATH");
     wait(&mut t, |_, text| text.contains("found"));
 }
+
+#[test]
+fn a_relative_shell_is_found_in_the_launchs_folder() {
+    // VS Code `findExecutable` joins a relative path with a folder onto the launch's cwd.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("bin")).unwrap();
+    let shell = dir.path().join("bin/run");
+    std::fs::write(&shell, "#!/bin/sh\necho relative\n").unwrap();
+    std::fs::set_permissions(&shell, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let launch = Launch {
+        program: "bin/run".into(),
+        cwd: Some(dir.path().to_path_buf()),
+        ..Launch::default()
+    };
+    let mut t = Terminal::spawn(&launch, size(40, 5), TerminalOptions::default())
+        .expect("found in the launch's folder");
+    wait(&mut t, |_, text| text.contains("relative"));
+}
+
+#[test]
+fn a_bad_variable_name_does_not_stop_the_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = sh("echo started", dir.path());
+    launch.env_remove = vec!["A=B".into(), String::new(), "C\0D".into()];
+    launch.env.insert("E=F".into(), "1".into());
+    launch.env.insert("G\0".into(), "1".into());
+    let mut t = Terminal::spawn(&launch, size(40, 5), TerminalOptions::default()).unwrap();
+    wait(&mut t, |_, text| text.contains("started"));
+}
+
+#[test]
+fn only_a_missing_folder_is_reported_as_missing() {
+    // VS Code reports ENOENT only; a folder it cannot read goes on to the spawn.
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    std::fs::create_dir_all(locked.join("inner")).unwrap();
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    let result = Terminal::spawn(
+        &sh("true", &locked.join("inner")),
+        size(40, 5),
+        TerminalOptions::default(),
+    );
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(
+        !matches!(result, Err(nv_terminal::SpawnError::CwdDoesNotExist(_))),
+        "{:?}",
+        result.err()
+    );
+}
+
+#[test]
+fn closing_a_terminal_ends_its_shell() {
+    // No orphan shells: dropping the terminal hangs up the PTY (SIGHUP).
+    let dir = tempfile::tempdir().unwrap();
+    let mut t = Terminal::spawn(
+        &sh("echo pid=$$; exec sleep 100", dir.path()),
+        size(40, 5),
+        TerminalOptions::default(),
+    )
+    .unwrap();
+    wait(&mut t, |_, text| text.contains("pid="));
+    let text = t.screen_text();
+    let pid: i32 = text
+        .split("pid=")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .expect("pid");
+    drop(t);
+    let start = Instant::now();
+    // SAFETY: signal 0 only checks that the process exists.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(start.elapsed() < Duration::from_secs(5), "{pid} still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

@@ -55,6 +55,12 @@ impl CellGeometry {
         } else {
             ((cell_height - char_height) as f32 / 2.0).round() as u32
         };
+        // Settings clamp only the low end: keep a huge or non-finite spacing to a usable cell.
+        let letter_spacing = if letter_spacing.is_finite() {
+            letter_spacing.clamp(-5.0, 1000.0)
+        } else {
+            0.0
+        };
         let spacing = letter_spacing.round();
         let cell_width = (char_width as f32 + spacing).max(1.0) as u32;
         let char_left = (letter_spacing / 2.0).floor().max(0.0) as u32;

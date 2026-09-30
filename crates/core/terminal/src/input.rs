@@ -1,7 +1,7 @@
 //! Keyboard and clipboard input for the program, the way xterm.js encodes it
 //! (`Keyboard.ts` `evaluateKeyboardEvent`, `Clipboard.ts`) on macOS. Keys VS Code binds to
-//! `workbench.action.terminal.sendSequence` (option+arrows, cmd+backspace, …) never get here:
-//! the workbench runs those.
+//! `workbench.action.terminal.sendSequence` (option+backspace, cmd+backspace, cmd+left, …)
+//! never get here: the workbench runs those.
 
 /// A key press, independent of the UI toolkit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

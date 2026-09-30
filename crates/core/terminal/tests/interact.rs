@@ -311,4 +311,19 @@ fn clear_keeps_the_prompt_line_on_top() {
     t.feed(b"\x1b[2J\x1b[H$ ");
     t.clear();
     assert_eq!(t.screen_text(), "$");
+    // Cleared rows are blank with the default colours, not the cursor's (xterm.js
+    // `getBlankLine(DEFAULT_ATTR_DATA)`).
+    let mut t = term(10, 3);
+    t.feed(b"1\r\n2\r\n3\r\n\x1b[41m$ ");
+    t.clear();
+    let bg = t.with_term(|term| {
+        use nv_terminal::alacritty_terminal::index::{Column, Line};
+        term.grid()[Line(1)][Column(0)].bg
+    });
+    assert_eq!(
+        bg,
+        nv_terminal::alacritty_terminal::vte::ansi::Color::Named(
+            nv_terminal::alacritty_terminal::vte::ansi::NamedColor::Background
+        )
+    );
 }

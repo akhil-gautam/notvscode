@@ -28,11 +28,13 @@ fn background_falls_back_to_the_location() {
     let t = Theme::dark_modern();
     let panel = TerminalPalette::from_theme(&t, TerminalLocation::Panel);
     let editor = TerminalPalette::from_theme(&t, TerminalLocation::Editor);
-    if t.color("terminal.background").is_none() {
-        let expect = |k: &str| Rgb8::from_rgba(t.color(k).unwrap());
-        assert_eq!(panel.background, expect("panel.background"));
-        assert_eq!(editor.background, expect("editor.background"));
-    }
+    assert!(
+        t.color("terminal.background").is_none(),
+        "Dark Modern has no terminal.background, so the location's colour is used"
+    );
+    let expect = |k: &str| Rgb8::from_rgba(t.color(k).unwrap());
+    assert_eq!(panel.background, expect("panel.background"));
+    assert_eq!(editor.background, expect("editor.background"));
 }
 
 #[test]

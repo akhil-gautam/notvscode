@@ -5,7 +5,7 @@ use alacritty_terminal::{
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point, Side},
     selection::{Selection, SelectionType},
-    term::TermMode,
+    term::{TermMode, cell::Cell},
 };
 
 /// How a drag selects: a click, a double click (words), a triple click (lines), or an
@@ -311,9 +311,10 @@ impl Terminal {
                 grid.cursor.point.line = Line(0);
             }
             grid.clear_history();
-            let template = grid.cursor.template.clone();
+            // Blank with the default attributes (xterm.js `getBlankLine(DEFAULT_ATTR_DATA)`).
+            let blank = Cell::default();
             for l in 1..rows {
-                grid[Line(l as i32)].reset(&template);
+                grid[Line(l as i32)].reset(&blank);
             }
         });
     }

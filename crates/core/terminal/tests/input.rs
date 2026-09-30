@@ -77,7 +77,7 @@ fn cursor_keys_follow_decckm_and_modifiers() {
     assert_eq!(
         sent("alt-left", n),
         "\x1b[1;3D",
-        "option+left is a sendSequence binding"
+        "xterm.js 6.1 sends option+left as a modified arrow"
     );
     assert_eq!(sent("alt-up", n), "\x1b[1;3A");
     assert_eq!(sent("cmd-left", n), "Text");
