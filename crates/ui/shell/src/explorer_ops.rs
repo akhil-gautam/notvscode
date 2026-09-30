@@ -3,7 +3,7 @@
 //! Delete to the Trash or permanently after VS Code's confirmation, and moving entries by
 //! drag and drop. Open editors follow renamed and moved files.
 use crate::{
-    documents::update_workbench,
+    documents::{DocId, dedupe_key, update_workbench},
     globals::{AppHandler, ThemeExt},
     theme_ext::color,
     workbench::Workbench,
@@ -279,18 +279,23 @@ impl Workbench {
         window.focus(&self.explorer_focus, cx);
     }
 
-    /// Open documents at or under `from` now live under `to` (and take its name).
+    /// Open documents at or under `from` now live under `to` (and take its name). Their
+    /// identity moves too, so a file created later at the old name opens on its own.
     fn repoint_documents(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
         let mut moved = Vec::new();
         for doc in &mut self.documents {
             let Some(rest) = doc.path.as_deref().and_then(|p| p.strip_prefix(from).ok()) else {
                 continue;
             };
-            doc.path = Some(if rest.as_os_str().is_empty() {
+            let path = if rest.as_os_str().is_empty() {
                 to.to_path_buf()
             } else {
                 to.join(rest)
-            });
+            };
+            if doc.key.is_some() {
+                doc.key = Some(dedupe_key(&path));
+            }
+            doc.path = Some(path);
             moved.push(doc.id);
         }
         for id in moved {
@@ -421,14 +426,34 @@ impl Workbench {
                 let Some(workspace) = wb.explorer_root() else {
                     return;
                 };
+                let replaced = from
+                    .file_name()
+                    .map(|name| wb.documents_under(&target.join(name)))
+                    .unwrap_or_default();
                 match nv_workspace::move_into(&from, &target, true, &workspace) {
-                    Ok(to) => wb.after_move(&from, &target, to, window, cx),
+                    Ok(to) => {
+                        // The replaced entry is gone for good, and its editors with it
+                        // (the dialog said so): one document per file.
+                        for id in replaced {
+                            wb.forget_document(id);
+                        }
+                        wb.after_move(&from, &target, to, window, cx)
+                    }
                     Err(err) => wb.show_op_error(err, window, cx),
                 }
             })
             .await;
         })
         .detach();
+    }
+
+    /// Open documents at or under `path`.
+    fn documents_under(&self, path: &Path) -> Vec<DocId> {
+        self.documents
+            .iter()
+            .filter(|d| d.path.as_deref().is_some_and(|p| p.starts_with(path)))
+            .map(|d| d.id)
+            .collect()
     }
 
     /// The folder shown in the explorer, which file operations never change.

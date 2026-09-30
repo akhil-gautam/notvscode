@@ -303,6 +303,13 @@ fn replace_all_asks_then_edits_open_editors_and_files(cx: &mut TestAppContext) {
         Some("Replaced 3 occurrences across 2 files with 'pin'.")
     );
     assert!(results(&h, cx).is_empty());
+    // One undo step puts the editor's text back.
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_active_editor(window, cx))
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "Needle in a haystack, needle again\n");
     assert_eq!(
         nv_shell::search_view::replace_messages(1, 1, "").0,
         "Replace 1 occurrence across 1 file?"

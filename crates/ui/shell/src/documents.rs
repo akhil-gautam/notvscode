@@ -1306,7 +1306,7 @@ fn save_confirm_text(dirty: &[(DocId, String)]) -> (String, String, &'static str
 
 /// A document's identity: the path with symlinks, `..` and letter case resolved (the path
 /// itself while the file does not exist).
-fn dedupe_key(path: &Path) -> PathBuf {
+pub(crate) fn dedupe_key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 

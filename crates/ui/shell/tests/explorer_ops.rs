@@ -159,6 +159,12 @@ fn enter_renames_with_the_name_preselected(cx: &mut TestAppContext) {
     assert_eq!(selected(&h, cx).as_deref(), Some("C.txt"));
     // The open editor follows the file.
     assert_eq!(h.title(cx), "C.txt — ws");
+    // A file created at the old name is another file, not the renamed one's editor.
+    std::fs::write(ws.join("A.txt"), "new A").unwrap();
+    h.open(cx, &ws.join("A.txt"));
+    assert_eq!(h.title(cx), "A.txt — ws");
+    assert_eq!(h.text(cx), "new A");
+    assert_eq!(h.tabs(cx), 2);
 }
 
 #[gpui::test]
@@ -193,13 +199,11 @@ fn delete_asks_first(cx: &mut TestAppContext) {
     assert!(!tree(&h, cx).contains(&"docs/".to_string()));
 }
 
-#[gpui::test]
-fn dragging_onto_a_folder_moves_after_confirming(cx: &mut TestAppContext) {
-    let h = setup(cx);
-    let ws = workspace(&h, cx);
+/// Drag tree row `from` onto row `to` (indexes of the drawn rows).
+fn drag_row(h: &Harness, cx: &mut TestAppContext, from: &'static str, to: &'static str) {
     h.bounds(cx, "explorer");
-    let from = h.bounds(cx, "explorer-row-5").unwrap(); // b.txt
-    let to = h.bounds(cx, "explorer-row-0").unwrap(); // docs/
+    let from = h.bounds(cx, from).unwrap();
+    let to = h.bounds(cx, to).unwrap();
     let vcx = &mut gpui::VisualTestContext::from_window(h.any, cx);
     vcx.simulate_mouse_down(
         from.center(),
@@ -222,6 +226,41 @@ fn dragging_onto_a_folder_moves_after_confirming(cx: &mut TestAppContext) {
         gpui::Modifiers::none(),
     );
     cx.run_until_parked();
+}
+
+/// Every open document as (path relative to `ws`, dirty, text).
+fn documents(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    ws: &std::path::Path,
+) -> Vec<(String, bool, String)> {
+    let ws = ws.to_path_buf();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.documents
+                .iter()
+                .map(|d| {
+                    let rel = d
+                        .path
+                        .as_deref()
+                        .and_then(|p| p.strip_prefix(&ws).ok())
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    (rel, d.is_dirty(cx), d.view.read(cx).editor().text())
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn dragging_onto_a_folder_moves_after_confirming(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    // An open editor follows the file it shows.
+    h.open(cx, &ws.join("b.txt"));
+    cx.simulate_input(h.any, "edit ");
+    drag_row(&h, cx, "explorer-row-5", "explorer-row-0"); // b.txt onto docs/
     assert_eq!(
         cx.pending_prompt().map(|p| p.0),
         Some("Are you sure you want to move 'b.txt' into 'docs'?".to_string())
@@ -230,4 +269,62 @@ fn dragging_onto_a_folder_moves_after_confirming(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(ws.join("docs/b.txt").is_file() && !ws.join("b.txt").exists());
     assert_eq!(selected(&h, cx).as_deref(), Some("docs/b.txt"));
+    assert_eq!(
+        documents(&h, cx, &ws),
+        [("docs/b.txt".to_string(), true, "edit b".to_string())]
+    );
+    assert_eq!(h.title(cx), "b.txt — ws");
+    // A file created at the old name is another file.
+    std::fs::write(ws.join("b.txt"), "new b").unwrap();
+    h.open(cx, &ws.join("b.txt"));
+    assert_eq!(h.text(cx), "new b");
+    assert_eq!(h.tabs(cx), 2);
+}
+
+/// Replacing a file of the same name deletes it for good: its editor closes (its unsaved
+/// text went with it, as the dialog warned), leaving one editor for the moved file.
+#[gpui::test]
+fn a_drop_that_replaces_asks_again_and_closes_the_replaced_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::write(ws.join("docs/b.txt"), "dest").unwrap();
+    h.open(cx, &ws.join("docs/b.txt"));
+    cx.simulate_input(h.any, "EDIT ");
+    h.open(cx, &ws.join("b.txt"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    // docs/ is expanded by the reveal: docs/, b.txt, guide.md, src/, .gitignore, A.txt, b.txt
+    let rows = tree(&h, cx);
+    let b = rows.iter().rposition(|r| r == "b.txt").unwrap();
+    let from: &'static str = format!("explorer-row-{b}").leak();
+    drag_row(&h, cx, from, "explorer-row-0");
+    cx.simulate_prompt_answer("Move");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "A file or folder with the name 'b.txt' already exists in the destination folder. Do you want to replace it?".to_string(),
+            "This action is irreversible!".to_string()
+        ))
+    );
+    // Cancel keeps both.
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(ws.join("docs/b.txt")).unwrap(),
+        "dest"
+    );
+    assert!(ws.join("b.txt").exists());
+    assert_eq!(documents(&h, cx, &ws).len(), 2);
+    drag_row(&h, cx, from, "explorer-row-0");
+    cx.simulate_prompt_answer("Move");
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(ws.join("docs/b.txt")).unwrap(), "b");
+    assert!(!ws.join("b.txt").exists());
+    assert_eq!(
+        documents(&h, cx, &ws),
+        [("docs/b.txt".to_string(), false, "b".to_string())]
+    );
 }
