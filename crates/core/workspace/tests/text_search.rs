@@ -770,3 +770,37 @@ fn result_paths_compare_like_vs_code() {
     assert_eq!(c("/w/f2.txt", "/w/f10.txt"), Less);
     assert_eq!(c("/w/a.txt", "/w/a.txt"), Equal);
 }
+
+/// A multi-line backtracking search of a long text of short lines is not run (one call
+/// the cancel flag cannot stop): the file is reported as too expensive.
+#[test]
+fn a_multiline_look_ahead_over_a_long_text_gives_up_and_says_so() {
+    let query = TextQuery {
+        is_regex: true,
+        ..q("(?=.*foo)bar\\n")
+    };
+    let re = compile(&query).unwrap();
+    assert!(re.is_multiline());
+    let text = vec!["bar ".repeat(2_250); 50].join("\n");
+    let t = std::time::Instant::now();
+    assert_eq!(
+        nv_workspace::search::search_text_until(&text, &re, 100, &AtomicBool::new(false)),
+        Err(SearchError::TooExpensive)
+    );
+    assert!(
+        t.elapsed() < std::time::Duration::from_millis(200),
+        "{:?}",
+        t.elapsed()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "big.txt", &text);
+    let summary = search(
+        dir.path(),
+        &query,
+        &defaults(),
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!((summary.matches, summary.too_expensive), (0, 1));
+}

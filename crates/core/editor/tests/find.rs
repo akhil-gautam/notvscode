@@ -507,3 +507,25 @@ fn a_search_past_the_limit_that_gives_up_is_reported() {
         Some(nv_editor::find::TOO_EXPENSIVE)
     );
 }
+
+/// A multi-line look-ahead over a long text of short lines would freeze the editor in one
+/// call: it is not run, and the find input says the pattern is too expensive.
+#[test]
+fn a_multiline_look_ahead_over_a_long_text_is_reported_not_run() {
+    let text = vec!["bar ".repeat(2_250); 50].join("\n");
+    let mut ed = editor(&format!("|{text}"));
+    exec(&mut ed, "toggleFindRegex");
+    exec(&mut ed, "actions.find");
+    let t = std::time::Instant::now();
+    ed.set_find_search("(?=.*foo)bar\\n");
+    let info = ed.find_match_info();
+    assert!(
+        t.elapsed() < std::time::Duration::from_millis(300),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(
+        (info.count, info.error.as_deref()),
+        (0, Some(nv_editor::find::TOO_EXPENSIVE))
+    );
+}

@@ -29,6 +29,13 @@ const BACKTRACK_LIMIT: usize = 1_000_000;
 /// caller can say so; the cost is missing matches on minified lines, reported, not silent.
 pub const MAX_BACKTRACKING_LINE: usize = 10_000;
 
+/// Chars of a whole text the backtracking engine searches for a multi-line pattern, which
+/// it gets as one call: a look-ahead like `(?=[\s\S]*foo)` scans to the end of the text on
+/// every attempt, so the cost is quadratic in the text however short its lines (about
+/// 400 ms at 45k chars in release, 6 s at 200k). A longer text is not searched and the
+/// search gives up ([`Budget::is_exhausted`]), as when the budget runs out.
+pub const MAX_BACKTRACKING_TEXT: usize = 40_000;
+
 /// "3 long lines were skipped": what a search that skipped lines shows next to its results.
 pub fn long_lines_message(n: usize) -> String {
     if n == 1 {
@@ -36,6 +43,11 @@ pub fn long_lines_message(n: usize) -> String {
     } else {
         format!("{n} long lines were skipped")
     }
+}
+
+/// Whether `hay` has more chars than the backtracking engine searches in one call.
+fn too_large(hay: &str) -> bool {
+    hay.len() > MAX_BACKTRACKING_TEXT && hay.chars().count() > MAX_BACKTRACKING_TEXT
 }
 
 /// How many lines of `hay` are too long for the backtracking engine.
@@ -81,11 +93,18 @@ impl Budget {
     }
 
     /// Whether the backtracker may search `hay` at all: not when a line of it is too long
-    /// (counted).
+    /// (counted), nor when it is too long as a whole (the search gives up).
     fn admits(&mut self, hay: &str) -> bool {
         let long = long_lines(hay);
         self.long_lines += long;
-        long == 0
+        if long > 0 {
+            return false;
+        }
+        if too_large(hay) {
+            self.exhausted = true;
+            return false;
+        }
+        true
     }
 
     /// Whether the backtracker may run another match attempt.
@@ -172,8 +191,8 @@ impl SearchRegex {
     }
 
     /// Non-overlapping matches, left to right. The backtracker stops when `budget` runs
-    /// out (see [`Budget::is_exhausted`]), and finds nothing in a text with a line over
-    /// [`MAX_BACKTRACKING_LINE`] chars.
+    /// out (see [`Budget::is_exhausted`]), finds nothing in a text with a line over
+    /// [`MAX_BACKTRACKING_LINE`] chars, and gives up on one over [`MAX_BACKTRACKING_TEXT`].
     pub fn find_iter<'r, 'h>(
         &'r self,
         hay: &'h str,
