@@ -8,7 +8,8 @@ use crate::{
     words::{self, CharClass},
 };
 use nv_command::Args;
-use nv_regex::SearchRegex;
+pub use nv_regex::is_multiline_regex_source;
+use nv_regex::{SearchRegex, Segment};
 use nv_text::{Assoc, Bias, SelRange, Selections, UndoGroup};
 use std::ops::Range;
 
@@ -195,95 +196,11 @@ struct Query<'a> {
     single_line_literal: bool,
 }
 
-/// VS Code `isMultilineRegexSource`: a literal LF, or `\n`, `\r` or `\W`.
-pub fn is_multiline_regex_source(source: &str) -> bool {
-    let mut chars = source.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\n' => return true,
-            '\\' => match chars.next() {
-                Some('n' | 'r' | 'W') => return true,
-                Some(_) => {}
-                None => break,
-            },
-            _ => {}
-        }
-    }
-    false
-}
-
-/// The content ranges of the lines in `text[h]` (line breaks excluded; `\r\n`, `\n` and a
-/// lone `\r` break lines, like the rope). A range ending after a break has an empty last
-/// line.
-fn lines_in(text: &str, h: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
-    let bytes = text.as_bytes();
-    let mut start = Some(h.start);
-    std::iter::from_fn(move || {
-        let s = start?;
-        match bytes[s..h.end]
-            .iter()
-            .position(|&b| b == b'\n' || b == b'\r')
-        {
-            Some(i) => {
-                let brk = s + i;
-                let crlf = bytes[brk] == b'\r' && bytes.get(brk + 1) == Some(&b'\n');
-                start = Some(brk + if crlf && brk + 1 < h.end { 2 } else { 1 });
-                Some(s..brk)
-            }
-            None => {
-                start = None;
-                Some(s..h.end)
-            }
-        }
-    })
-}
-
-/// One text a search runs over: a slice of the document at `base`, or (multi-line) the
-/// slice with its `\r\n` breaks turned into `\n`, with the positions of those `\n` so
-/// offsets map back (VS Code `LineFeedCounter`).
-struct Segment<'t> {
-    text: std::borrow::Cow<'t, str>,
-    base: usize,
-    crlf_lfs: Vec<usize>,
-}
-
-impl Segment<'_> {
-    fn original(&self, offset: usize) -> usize {
-        self.base + offset + self.crlf_lfs.partition_point(|&i| i < offset)
-    }
-}
-
 fn segments<'t>(text: &'t str, q: &Query, h: Range<usize>) -> Vec<Segment<'t>> {
-    let borrowed = |r: Range<usize>| Segment {
-        text: std::borrow::Cow::Borrowed(&text[r.clone()]),
-        base: r.start,
-        crlf_lfs: Vec::new(),
-    };
     if q.single_line_literal {
-        return vec![borrowed(h)];
+        return vec![Segment::borrowed(text, h)];
     }
-    if !q.multiline {
-        return lines_in(text, h).map(borrowed).collect();
-    }
-    let slice = &text[h.clone()];
-    if !slice.contains("\r\n") {
-        return vec![borrowed(h)];
-    }
-    let mut lf = String::with_capacity(slice.len());
-    let mut crlf_lfs = Vec::new();
-    let mut rest = slice;
-    while let Some(i) = rest.find("\r\n") {
-        lf.push_str(&rest[..i]);
-        crlf_lfs.push(lf.len());
-        lf.push('\n');
-        rest = &rest[i + 2..];
-    }
-    lf.push_str(rest);
-    vec![Segment {
-        text: std::borrow::Cow::Owned(lf),
-        base: h.start,
-        crlf_lfs,
-    }]
+    nv_regex::segments(text, h, q.multiline)
 }
 
 /// Every match (at most `limit`, counting rejected whole-word candidates like VS Code's
@@ -298,7 +215,7 @@ fn search(
     let mut out = Vec::new();
     for h in haystacks(text, scope) {
         for seg in segments(text, q, h) {
-            let hay: &str = &seg.text;
+            let hay = seg.text();
             let mut push = |r: Range<usize>, groups: Vec<Option<String>>| {
                 if out.len() >= limit {
                     return false;

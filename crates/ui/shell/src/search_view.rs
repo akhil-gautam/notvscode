@@ -135,14 +135,14 @@ pub fn replace_messages(matches: usize, files: usize, with: &str) -> (String, St
 
 /// The text replacing one match: `$1` groups for a regex, the case of the match with
 /// Preserve Case.
-fn replacement_for(caps: &search::Captures, with: &str, is_regex: bool, preserve: bool) -> String {
+fn replacement_for(m: &search::TextMatch, with: &str, is_regex: bool, preserve: bool) -> String {
     let text = if is_regex {
-        search::expand_replacement(with, caps)
+        search::expand_replacement(with, &m.groups)
     } else {
         with.to_string()
     };
     if preserve {
-        nv_editor::find::case_preserved(&caps.strings(), &text)
+        nv_editor::find::case_preserved(&m.groups, &text)
     } else {
         text
     }
@@ -150,18 +150,17 @@ fn replacement_for(caps: &search::Captures, with: &str, is_regex: bool, preserve
 
 fn replacement_edits(
     text: &str,
-    re: &search::SearchRegex,
+    re: &search::TextPattern,
     with: &str,
     is_regex: bool,
     preserve: bool,
 ) -> Vec<(Range<usize>, String)> {
-    re.captures_iter(text)
-        .filter(|caps| !caps.range().is_empty())
-        .map(|caps| {
-            (
-                caps.range(),
-                replacement_for(&caps, with, is_regex, preserve),
-            )
+    re.captures(text)
+        .into_iter()
+        .filter(|m| !m.range.is_empty())
+        .map(|m| {
+            let with = replacement_for(&m, with, is_regex, preserve);
+            (m.range, with)
         })
         .collect()
 }

@@ -466,3 +466,62 @@ fn lookaround_and_backreferences_search_and_replace() {
         .is_err()
     );
 }
+
+/// VS Code runs ripgrep line by line unless the pattern is multi-line
+/// (`isMultilineRegexSource`, or a literal with a line break). `\s+$` trims each line's
+/// end: over the whole file it also ate the blank lines after it, and CRLF endings.
+#[test]
+fn regexes_search_and_replace_line_by_line_unless_multiline() {
+    let re = |p: &str| {
+        compile(&TextQuery {
+            is_regex: true,
+            ..q(p)
+        })
+        .unwrap()
+    };
+    let text = "a  \n\n\t\nb \r\n\r\nc";
+    assert_eq!(
+        replace_in_text(text, &re(r"\s+$"), "", true),
+        ("a\n\n\nb\r\n\r\nc".to_string(), 3)
+    );
+    assert_eq!(
+        search_text(text, &re(r"\s+$"), 100)
+            .into_iter()
+            .map(|m| (m.line, m.ranges))
+            .collect::<Vec<_>>(),
+        [(0, vec![1..3]), (2, vec![0..1]), (3, vec![1..2])]
+    );
+    // `.*` stays on its line; `^` and `$` are the line's.
+    assert_eq!(
+        replace_in_text("ab\ncd\n", &re("^.*$"), "[$&]", true).0,
+        "[ab]\n[cd]\n"
+    );
+    // Multi-line patterns see the text whole, with CRLF read as LF.
+    assert_eq!(
+        replace_in_text("xa\r\nby", &re(r"a\nb"), "-", true),
+        ("x-y".to_string(), 1)
+    );
+    assert_eq!(
+        replace_in_text("xa\r\nby", &re(r"a\s+b"), "-", true).1,
+        0,
+        "\\s alone is not multi-line"
+    );
+    assert_eq!(replace_in_text("xa\r\nby", &re(r"a\W+b"), "-", true).1, 1);
+    assert_eq!(
+        replace_in_text("xa\r\nby", &compile(&q("a\nb")).unwrap(), "-", false),
+        ("x-y".to_string(), 1)
+    );
+    assert_eq!(
+        search_text("1\r\n2 a\r\nb\r\n", &re(r"a\nb"), 100)
+            .into_iter()
+            .map(|m| (m.line, m.ranges))
+            .collect::<Vec<_>>(),
+        [(1, vec![2..3])]
+    );
+    // On disk too.
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("t.txt");
+    std::fs::write(&p, "keep  \n\n\nme\n").unwrap();
+    assert_eq!(replace_in_file(&p, &re(r"\s+$"), "", true).unwrap(), 1);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "keep\n\n\nme\n");
+}

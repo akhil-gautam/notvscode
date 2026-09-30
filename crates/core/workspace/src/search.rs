@@ -1,12 +1,14 @@
 //! Workspace text search and replace (the Search view). Queries follow VS Code's
 //! `createRegExp` and ripgrep arguments (`rg --hidden --no-require-git --crlf`, literal
 //! unless regex, case-insensitive unless "Match Case", whole word as `\b` around word
-//! characters); files are walked with ripgrep's walker; "files to include/exclude" expand
-//! like VS Code's query builder. Regexes use `regex`, falling back to `fancy-regex` for
-//! look-around and backreferences as VS Code falls back to PCRE2 (see `nv_regex`).
+//! characters, `--multiline` only for a multi-line pattern); files are walked with
+//! ripgrep's walker; "files to include/exclude" expand like VS Code's query builder.
+//! Regexes use `regex`, falling back to `fancy-regex` for look-around and backreferences
+//! as VS Code falls back to PCRE2 (see `nv_regex`).
 use crate::ExcludeSet;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-pub use nv_regex::{Captures, SearchRegex};
+pub use nv_regex::SearchRegex;
+use nv_regex::Segment;
 use nv_settings::ExcludeValue;
 use std::{
     io::Read,
@@ -43,8 +45,167 @@ pub enum SearchError {
     Io(String),
 }
 
+/// A compiled Search view query. Unless the pattern can match a line break (VS Code
+/// `isMultilineRegexSource`, or a literal with a line break) it runs line by line, as
+/// ripgrep does without `--multiline`, so `\s+$` stops at each line's end instead of
+/// eating the blank lines after it. A multi-line pattern runs over the whole text with
+/// `\r\n` read as `\n` (VS Code rewrites `\n` to `\r?\n` for ripgrep).
+#[derive(Clone, Debug)]
+pub struct TextPattern {
+    re: SearchRegex,
+    multiline: bool,
+    /// A literal without line breaks never touches one, so the text is searched whole
+    /// (the same matches as line by line, faster).
+    single_line_literal: bool,
+    /// Lines are searched only from where a search of the whole text finds a match (see
+    /// [`whole_text_finds_every_line_match`]).
+    skip_lines: bool,
+}
+
+/// Whether a match of `source` inside a line is also a match at the same place in the
+/// whole text, so that lines before the whole text's next match hold none. True for a
+/// `regex` pattern (no look-around) without absolute anchors: `^`, `$` and `\b` see the
+/// same thing at a line's edge as at a line break (`\r` and `\n` are line ends and
+/// non-word characters). `\A`, `\z` and a `(?-m)` flag make `^`/`$` absolute.
+fn whole_text_finds_every_line_match(re: &SearchRegex, source: &str) -> bool {
+    if re.is_fancy() || source.contains("\\A") || source.contains("\\z") {
+        return false;
+    }
+    // A flag group that turns something off, like `(?-m)` or `(?i-m:`.
+    let b = source.as_bytes();
+    !(0..b.len()).any(|i| {
+        b[i..].starts_with(b"(?")
+            && b[i + 2..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphabetic() || **c == b'-')
+                .any(|c| *c == b'-')
+    })
+}
+
+/// The content of the line starting at `start` and where the next one starts (past a
+/// `\r\n`, `\n` or lone `\r`, as [`nv_regex::line_ranges`]).
+fn line_at(text: &str, start: usize) -> (Range<usize>, usize) {
+    let bytes = text.as_bytes();
+    match bytes[start..]
+        .iter()
+        .position(|&b| b == b'\n' || b == b'\r')
+    {
+        Some(i) => {
+            let brk = start + i;
+            let crlf = bytes[brk] == b'\r' && bytes.get(brk + 1) == Some(&b'\n');
+            (start..brk, brk + if crlf { 2 } else { 1 })
+        }
+        None => (start..text.len(), text.len() + 1),
+    }
+}
+
+/// One match with its capture groups (group 0 is the match; `None` for a group that did
+/// not take part).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextMatch {
+    pub range: Range<usize>,
+    pub groups: Vec<Option<String>>,
+}
+
+impl TextPattern {
+    pub fn regex(&self) -> &SearchRegex {
+        &self.re
+    }
+
+    /// Whether the pattern runs over the whole text instead of line by line.
+    pub fn is_multiline(&self) -> bool {
+        self.multiline
+    }
+
+    /// Call `f` with each non-empty match in `text` (byte ranges into `text`, with its
+    /// groups when `with_groups`), left to right, until it returns `false`.
+    fn visit(
+        &self,
+        text: &str,
+        with_groups: bool,
+        f: &mut dyn FnMut(Range<usize>, Vec<Option<String>>) -> bool,
+    ) {
+        let mut run = |seg: Segment| {
+            let hay = seg.text();
+            let map = |r: Range<usize>| seg.original(r.start)..seg.original(r.end);
+            if with_groups {
+                self.re
+                    .captures_iter(hay)
+                    .filter(|caps| !caps.range().is_empty())
+                    .all(|caps| f(map(caps.range()), caps.strings()))
+            } else {
+                self.re
+                    .find_iter(hay)
+                    .filter(|r| !r.is_empty())
+                    .all(|r| f(map(r), Vec::new()))
+            }
+        };
+        let whole = 0..text.len();
+        if self.multiline {
+            run(Segment::lf_normalized(text, whole));
+        } else if self.single_line_literal {
+            run(Segment::borrowed(text, whole));
+        } else if self.skip_lines {
+            let mut pos = 0;
+            while pos < text.len() {
+                let Some(m) = self.re.find_at(text, pos) else {
+                    return;
+                };
+                // The line holding the match's start (a match starting at a line break
+                // belongs to the line that break ends).
+                let start = text[pos..m.start]
+                    .rfind(['\n', '\r'])
+                    .map_or(pos, |i| pos + i + 1);
+                let start = if m.start > start
+                    && m.start < text.len()
+                    && text.as_bytes()[m.start] == b'\n'
+                    && text.as_bytes()[m.start - 1] == b'\r'
+                {
+                    // Between the `\r` and `\n` of a CRLF: the line before it.
+                    text[pos..m.start - 1]
+                        .rfind(['\n', '\r'])
+                        .map_or(pos, |i| pos + i + 1)
+                } else {
+                    start
+                };
+                let (line, next) = line_at(text, start);
+                if !run(Segment::borrowed(text, line)) {
+                    return;
+                }
+                pos = next;
+            }
+        } else {
+            for line in nv_regex::line_ranges(text, whole) {
+                if !run(Segment::borrowed(text, line)) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Every match in `text`, left to right.
+    pub fn find_iter(&self, text: &str) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        self.visit(text, false, &mut |r, _| {
+            out.push(r);
+            true
+        });
+        out
+    }
+
+    /// Every match in `text` with its groups, left to right.
+    pub fn captures(&self, text: &str) -> Vec<TextMatch> {
+        let mut out = Vec::new();
+        self.visit(text, true, &mut |range, groups| {
+            out.push(TextMatch { range, groups });
+            true
+        });
+        out
+    }
+}
+
 /// VS Code `strings.createRegExp` for the search view.
-pub fn compile(q: &TextQuery) -> Result<SearchRegex, SearchError> {
+pub fn compile(q: &TextQuery) -> Result<TextPattern, SearchError> {
     if q.pattern.is_empty() {
         return Err(SearchError::Empty);
     }
@@ -62,7 +223,18 @@ pub fn compile(q: &TextQuery) -> Result<SearchRegex, SearchError> {
             source.push_str("\\b");
         }
     }
-    SearchRegex::new(&source, !q.match_case).map_err(SearchError::Regex)
+    let multiline = if q.is_regex {
+        nv_regex::is_multiline_regex_source(&q.pattern)
+    } else {
+        q.pattern.contains('\n')
+    };
+    let re = SearchRegex::new(&source, !q.match_case).map_err(SearchError::Regex)?;
+    Ok(TextPattern {
+        skip_lines: whole_text_finds_every_line_match(&re, &source),
+        re,
+        multiline,
+        single_line_literal: !q.is_regex && !q.pattern.contains(['\n', '\r']),
+    })
 }
 
 /// Split a "files to include/exclude" box on commas outside braces and expand each glob
@@ -226,7 +398,7 @@ fn floor_char_boundary(s: &str, mut i: usize) -> usize {
 /// Matches of `re` in `text`, grouped by the line each match starts on (a match that spans
 /// lines is clipped to its first line), at most `limit` matches. Lines end at `\n` (a
 /// `\r` before it is not part of the line). One pass: each line's end is found once.
-pub fn search_text(text: &str, re: &SearchRegex, limit: usize) -> Vec<LineMatch> {
+pub fn search_text(text: &str, re: &TextPattern, limit: usize) -> Vec<LineMatch> {
     let bytes = text.as_bytes();
     let mut out: Vec<LineMatch> = Vec::new();
     let mut count = 0;
@@ -234,20 +406,19 @@ pub fn search_text(text: &str, re: &SearchRegex, limit: usize) -> Vec<LineMatch>
     let mut line_start = 0usize;
     let mut line_end: Option<usize> = None;
     let mut scanned = 0usize;
-    for m in re.find_iter(text) {
+    re.visit(text, false, &mut |m, _| {
         if m.is_empty() {
-            continue;
+            return true;
         }
         if count >= limit {
-            break;
+            return false;
         }
         // Advance the line counter to the match start.
-        for (i, b) in bytes[scanned..m.start].iter().enumerate() {
-            if *b == b'\n' {
-                line += 1;
-                line_start = scanned + i + 1;
-                line_end = None;
-            }
+        let skipped = &bytes[scanned..m.start];
+        if let Some(last) = skipped.iter().rposition(|&b| b == b'\n') {
+            line += skipped.iter().filter(|&&b| b == b'\n').count() as u32;
+            line_start = scanned + last + 1;
+            line_end = None;
         }
         scanned = m.start;
         let end = *line_end.get_or_insert_with(|| {
@@ -284,7 +455,8 @@ pub fn search_text(text: &str, re: &SearchRegex, limit: usize) -> Vec<LineMatch>
             }
         }
         count += 1;
-    }
+        true
+    });
     out
 }
 
@@ -475,8 +647,9 @@ fn truncate_matches(found: Vec<LineMatch>, mut keep: usize) -> Vec<LineMatch> {
 }
 
 /// VS Code's replace pattern in regex mode: `$0`/`$&` the match, `$1`–`$99` groups (kept
-/// literally when the group does not exist), `\n`, `\t`, `\\`.
-pub fn expand_replacement(replacement: &str, caps: &Captures) -> String {
+/// literally when the group does not exist), `\n`, `\t`, `\\`. `groups[0]` is the match.
+pub fn expand_replacement(replacement: &str, groups: &[Option<String>]) -> String {
+    let group = |i: usize| groups.get(i).and_then(|g| g.as_deref());
     let mut out = String::new();
     let b: Vec<char> = replacement.chars().collect();
     let mut i = 0;
@@ -495,7 +668,7 @@ pub fn expand_replacement(replacement: &str, caps: &Captures) -> String {
                 i += 2;
             }
             ('$', Some('&')) => {
-                out.push_str(caps.get(0).unwrap_or(""));
+                out.push_str(group(0).unwrap_or(""));
                 i += 2;
             }
             ('$', Some(d)) if d.is_ascii_digit() => {
@@ -504,13 +677,13 @@ pub fn expand_replacement(replacement: &str, caps: &Captures) -> String {
                     .filter(|c| c.is_ascii_digit())
                     .map(|c| format!("{d}{c}"));
                 let (num, used) = match two {
-                    Some(t) if t.parse::<usize>().is_ok_and(|n| n < caps.len()) => (t, 3),
+                    Some(t) if t.parse::<usize>().is_ok_and(|n| n < groups.len()) => (t, 3),
                     _ => (d.to_string(), 2),
                 };
                 let n: usize = num.parse().unwrap_or(usize::MAX);
-                match caps.get(n) {
+                match group(n) {
                     Some(m) => out.push_str(m),
-                    None if n < caps.len() => {}
+                    None if n < groups.len() => {}
                     None => out.extend(&b[i..i + used]),
                 }
                 i += used;
@@ -556,7 +729,7 @@ pub fn lcut(text: &str, n: usize, prefix: &str) -> String {
 /// gets exactly the replacements the Search view previews.
 pub fn replace_in_text(
     text: &str,
-    re: &SearchRegex,
+    re: &TextPattern,
     replacement: &str,
     is_regex: bool,
 ) -> (String, usize) {
@@ -576,19 +749,20 @@ pub fn replace_in_text(
 /// buffer is edited instead of the disk).
 pub fn replacement_edits(
     text: &str,
-    re: &SearchRegex,
+    re: &TextPattern,
     replacement: &str,
     is_regex: bool,
 ) -> Vec<(Range<usize>, String)> {
-    re.captures_iter(text)
-        .filter(|caps| !caps.range().is_empty())
-        .map(|caps| {
+    re.captures(text)
+        .into_iter()
+        .filter(|m| !m.range.is_empty())
+        .map(|m| {
             let with = if is_regex {
-                expand_replacement(replacement, &caps)
+                expand_replacement(replacement, &m.groups)
             } else {
                 replacement.to_string()
             };
-            (caps.range(), with)
+            (m.range, with)
         })
         .collect()
 }
@@ -597,7 +771,7 @@ pub fn replacement_edits(
 /// endings. Returns the number of replacements (0 leaves the file untouched).
 pub fn replace_in_file(
     path: &Path,
-    re: &SearchRegex,
+    re: &TextPattern,
     replacement: &str,
     is_regex: bool,
 ) -> Result<usize, SearchError> {
@@ -608,4 +782,53 @@ pub fn replace_in_file(
             .map_err(|e| SearchError::Io(e.to_string()))?;
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Skipping to the whole text's next match finds exactly what searching every line
+    /// finds.
+    #[test]
+    fn skipping_lines_finds_the_same_matches_as_every_line() {
+        let texts = [
+            "a  \n\n\t\nb \r\n\r\nc",
+            "\r\n\r\nfoo\rbar \n baz\r\n\n",
+            "x\ny\n\nfoo bar\nfoo\r\n  \r\nbar",
+            "",
+            "\n",
+            "  ",
+        ];
+        let patterns = [
+            r"\s+$", r"^\s*", r"\s+", r"^$", r"$", r"\bfoo\b", r"o\s*$", r"^.", r".$", r"\s*$",
+            r"[^a]+", r"\B", r"(?i)B",
+        ];
+        for p in patterns {
+            let q = TextQuery {
+                pattern: p.into(),
+                is_regex: true,
+                match_case: true,
+                whole_word: false,
+            };
+            let fast = compile(&q).unwrap();
+            assert!(fast.skip_lines, "{p}");
+            let slow = TextPattern {
+                skip_lines: false,
+                ..fast.clone()
+            };
+            for t in texts {
+                assert_eq!(fast.captures(t), slow.captures(t), "{p:?} on {t:?}");
+            }
+        }
+        for p in [r"\Afoo", r"foo\z", r"(?-m)^foo", r"(?i-m:^foo)", r"(?<=a)b"] {
+            let q = TextQuery {
+                pattern: p.into(),
+                is_regex: true,
+                match_case: true,
+                whole_word: false,
+            };
+            assert!(!compile(&q).unwrap().skip_lines, "{p}");
+        }
+    }
 }

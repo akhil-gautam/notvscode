@@ -4,7 +4,11 @@
 //! Code's own search falls back to PCRE2 the same way). Both run with multi-line `^`/`$`
 //! and CRLF-aware line anchors. A backtracking search that gives up (its step limit) ends
 //! the matches quietly; nothing here panics on a pattern or a text.
-use std::ops::Range;
+//!
+//! Searches run line by line unless the pattern can match a line break (VS Code
+//! `isMultilineRegexSource`), as VS Code's editor find and its ripgrep search do; a
+//! multi-line search sees `\r\n` as `\n` ([`segments`]).
+use std::{borrow::Cow, ops::Range};
 
 /// `regex`'s default compiled-size limit, applied to the fallback's delegated parts too.
 const SIZE_LIMIT: usize = 10 * (1 << 20);
@@ -117,10 +121,132 @@ impl SearchRegex {
         }
     }
 
+    /// The leftmost match starting at or after `start`, which sees the text before it
+    /// (for `^`, `\b` and look-behind).
+    pub fn find_at(&self, hay: &str, start: usize) -> Option<Range<usize>> {
+        match self {
+            SearchRegex::Plain(re) => re.find_at(hay, start).map(|m| m.range()),
+            SearchRegex::Fancy(re) => re
+                .find_from_pos(hay, start)
+                .ok()
+                .flatten()
+                .map(|m| m.range()),
+        }
+    }
+
     pub fn is_match(&self, hay: &str) -> bool {
         match self {
             SearchRegex::Plain(re) => re.is_match(hay),
             SearchRegex::Fancy(re) => re.is_match(hay).unwrap_or(false),
         }
+    }
+}
+
+/// VS Code `isMultilineRegexSource`: a literal LF, or `\n`, `\r` or `\W`.
+pub fn is_multiline_regex_source(source: &str) -> bool {
+    let mut chars = source.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => return true,
+            '\\' => match chars.next() {
+                Some('n' | 'r' | 'W') => return true,
+                Some(_) => {}
+                None => break,
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The content ranges of the lines in `text[h]` (line breaks excluded; `\r\n`, `\n` and a
+/// lone `\r` break lines, like the rope). A range ending after a break has an empty last
+/// line.
+pub fn line_ranges(text: &str, h: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
+    let bytes = text.as_bytes();
+    let mut start = Some(h.start);
+    std::iter::from_fn(move || {
+        let s = start?;
+        match bytes[s..h.end]
+            .iter()
+            .position(|&b| b == b'\n' || b == b'\r')
+        {
+            Some(i) => {
+                let brk = s + i;
+                let crlf = bytes[brk] == b'\r' && bytes.get(brk + 1) == Some(&b'\n');
+                start = Some(brk + if crlf && brk + 1 < h.end { 2 } else { 1 });
+                Some(s..brk)
+            }
+            None => {
+                start = None;
+                Some(s..h.end)
+            }
+        }
+    })
+}
+
+/// One text a search runs over: a slice of the searched text at `base`, or (multi-line)
+/// the slice with its `\r\n` breaks turned into `\n`, with the positions of those `\n` so
+/// offsets map back (VS Code `LineFeedCounter`).
+#[derive(Clone, Debug)]
+pub struct Segment<'t> {
+    text: Cow<'t, str>,
+    base: usize,
+    crlf_lfs: Vec<usize>,
+}
+
+impl<'t> Segment<'t> {
+    /// `text[r]` as it is.
+    pub fn borrowed(text: &'t str, r: Range<usize>) -> Self {
+        Segment {
+            text: Cow::Borrowed(&text[r.clone()]),
+            base: r.start,
+            crlf_lfs: Vec::new(),
+        }
+    }
+
+    /// `text[r]` with every `\r\n` read as `\n`.
+    pub fn lf_normalized(text: &'t str, r: Range<usize>) -> Self {
+        let slice = &text[r.clone()];
+        if !slice.contains("\r\n") {
+            return Self::borrowed(text, r);
+        }
+        let mut lf = String::with_capacity(slice.len());
+        let mut crlf_lfs = Vec::new();
+        let mut rest = slice;
+        while let Some(i) = rest.find("\r\n") {
+            lf.push_str(&rest[..i]);
+            crlf_lfs.push(lf.len());
+            lf.push('\n');
+            rest = &rest[i + 2..];
+        }
+        lf.push_str(rest);
+        Segment {
+            text: Cow::Owned(lf),
+            base: r.start,
+            crlf_lfs,
+        }
+    }
+
+    /// The text to run the regex over.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// An offset in [`Segment::text`] as an offset in the searched text.
+    pub fn original(&self, offset: usize) -> usize {
+        self.base + offset + self.crlf_lfs.partition_point(|&i| i < offset)
+    }
+}
+
+/// The segments a search of `text[h]` runs over: each line, or for a `multiline` pattern
+/// the whole range with CRLF read as LF.
+pub fn segments(text: &str, h: Range<usize>, multiline: bool) -> Vec<Segment<'_>> {
+    if multiline {
+        vec![Segment::lf_normalized(text, h)]
+    } else {
+        line_ranges(text, h)
+            .map(|r| Segment::borrowed(text, r))
+            .collect()
     }
 }
