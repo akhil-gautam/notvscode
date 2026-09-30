@@ -1,0 +1,247 @@
+//! Quick Open's file side: the workspace file index (ripgrep's rules via the `ignore`
+//! crate, like VS Code's `rg --files --hidden --no-require-git`) and fuzzy ranking with
+//! highlights, recently opened first.
+#![allow(clippy::single_range_in_vec_init)] // expected highlight lists
+use nv_settings::Settings;
+use nv_workspace::{ExcludeSet, FileIndex, FileMatch, QuickOpenQuery, parse_quick_open_query};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+
+fn write(root: &Path, rel: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, "").unwrap();
+}
+
+fn rels(index: &FileIndex) -> Vec<String> {
+    let mut v: Vec<String> = index.files().map(str::to_string).collect();
+    v.sort();
+    v
+}
+
+fn default_excludes() -> ExcludeSet {
+    let s = Settings::default();
+    ExcludeSet::union(&[&s.files.exclude, &s.search.exclude])
+}
+
+#[test]
+fn the_index_follows_vs_code_file_search_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for f in [
+        "src/main.rs",
+        ".github/workflows/ci.yml",
+        ".git/HEAD",
+        "target/debug/app",
+        "node_modules/x/index.js",
+        "notes.log",
+        "sub/.gitignore",
+        "sub/keep.rs",
+        "sub/gen.rs",
+    ] {
+        write(root, f);
+    }
+    std::fs::write(root.join(".gitignore"), "target/\n*.log\n").unwrap();
+    std::fs::write(root.join("sub/.gitignore"), "gen.rs\n").unwrap();
+    let never = AtomicBool::new(false);
+    let index = FileIndex::build(root, default_excludes(), true, &never);
+    assert_eq!(
+        rels(&index),
+        [
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "src/main.rs",
+            "sub/.gitignore",
+            "sub/keep.rs"
+        ]
+    );
+    // search.useIgnoreFiles: false lists ignored files too (excludes still apply).
+    let all = FileIndex::build(root, default_excludes(), false, &never);
+    assert!(rels(&all).contains(&"target/debug/app".to_string()));
+    assert!(rels(&all).contains(&"notes.log".to_string()));
+    assert!(!rels(&all).iter().any(|r| r.starts_with(".git/")));
+    // A cancelled build stops early.
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(
+        FileIndex::build(root, default_excludes(), true, &cancelled).len(),
+        0
+    );
+}
+
+fn index(files: &[&str]) -> FileIndex {
+    FileIndex::from_paths(
+        Path::new("/ws"),
+        files.iter().map(|f| f.to_string()).collect(),
+    )
+}
+
+fn labels(ms: &[FileMatch]) -> Vec<String> {
+    ms.iter()
+        .map(|m| {
+            if m.description.is_empty() {
+                m.label.clone()
+            } else {
+                format!("{}/{}", m.description, m.label)
+            }
+        })
+        .collect()
+}
+
+fn search(index: &FileIndex, q: &str) -> Vec<String> {
+    labels(&index.search(q, &[], 100).files)
+}
+
+#[test]
+fn file_name_matches_rank_above_path_matches() {
+    let ix = index(&[
+        "library/x.rs",
+        "src/lib.rs",
+        "crates/text/src/lib.rs",
+        "lib.rs.bak",
+    ]);
+    assert_eq!(
+        search(&ix, "lib"),
+        [
+            "src/lib.rs",
+            "crates/text/src/lib.rs",
+            "lib.rs.bak",
+            "library/x.rs"
+        ]
+    );
+}
+
+#[test]
+fn exact_names_come_first_then_shorter_paths() {
+    let ix = index(&[
+        "src/main.rs",
+        "main.rs",
+        "src/main.rs.orig",
+        "lib/deep/main.rs",
+        "a/b/main.rs",
+    ]);
+    // Equal scores: shorter label + description, then shorter path, then the description
+    // in file-name order.
+    assert_eq!(
+        search(&ix, "main.rs"),
+        [
+            "main.rs",
+            "a/b/main.rs",
+            "src/main.rs",
+            "lib/deep/main.rs",
+            "src/main.rs.orig"
+        ]
+    );
+}
+
+#[test]
+fn every_word_must_match_and_slashes_match_the_path() {
+    let ix = index(&[
+        "crates/core/text/src/lib.rs",
+        "crates/core/fs/src/lib.rs",
+        "crates/ui/app/src/main.rs",
+    ]);
+    assert_eq!(search(&ix, "text lib"), ["crates/core/text/src/lib.rs"]);
+    assert_eq!(
+        search(&ix, "core/lib"),
+        ["crates/core/fs/src/lib.rs", "crates/core/text/src/lib.rs"]
+    );
+    assert!(search(&ix, "zzz").is_empty());
+}
+
+#[test]
+fn matches_carry_label_and_description_highlights() {
+    let ix = index(&["crates/core/text/src/rope.rs"]);
+    let r = ix.search("rope", &[], 10);
+    let hit = &r.files[0];
+    assert_eq!(hit.label, "rope.rs");
+    assert_eq!(hit.description, "crates/core/text/src");
+    assert_eq!(hit.label_highlights, [0..4]);
+    assert!(hit.description_highlights.is_empty());
+    assert_eq!(hit.path, PathBuf::from("/ws/crates/core/text/src/rope.rs"));
+    let r = ix.search("text/rope", &[], 10);
+    let hit = &r.files[0];
+    assert_eq!(hit.description_highlights, [12..17]);
+    assert_eq!(hit.label_highlights, [0..4]);
+}
+
+#[test]
+fn recently_opened_comes_first_and_is_not_repeated() {
+    let ix = index(&["src/a.rs", "src/b.rs", "src/c.rs"]);
+    let history = [
+        PathBuf::from("/ws/src/c.rs"),
+        PathBuf::from("/elsewhere/notes/b.md"),
+    ];
+    // An empty query shows the history only.
+    let r = ix.search("", &history, 10);
+    assert_eq!(labels(&r.recent), ["src/c.rs", "/elsewhere/notes/b.md"]);
+    assert!(r.files.is_empty());
+    let r = ix.search("rs", &history, 10);
+    assert_eq!(labels(&r.recent), ["src/c.rs"]);
+    assert_eq!(labels(&r.files), ["src/a.rs", "src/b.rs"]);
+    let r = ix.search("b", &history, 10);
+    assert_eq!(labels(&r.recent), ["/elsewhere/notes/b.md"]);
+    assert_eq!(labels(&r.files), ["src/b.rs"]);
+}
+
+#[test]
+fn results_are_capped() {
+    let files: Vec<String> = (0..50).map(|i| format!("f{i}.rs")).collect();
+    let ix = FileIndex::from_paths(Path::new("/ws"), files);
+    assert_eq!(ix.search("f", &[], 7).files.len(), 7);
+}
+
+#[test]
+fn watcher_changes_update_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(&root, "a.rs");
+    std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
+    let never = AtomicBool::new(false);
+    let mut ix = FileIndex::build(&root, default_excludes(), true, &never);
+    write(&root, "new/b.rs");
+    write(&root, "new/c.tmp");
+    write(&root, "node_modules/d.js");
+    std::fs::remove_file(root.join("a.rs")).unwrap();
+    ix.apply_changes(&[
+        root.join("new"),
+        root.join("a.rs"),
+        root.join("node_modules/d.js"),
+    ]);
+    assert_eq!(rels(&ix), [".gitignore", "new/b.rs"]);
+    std::fs::remove_dir_all(root.join("new")).unwrap();
+    ix.apply_changes(&[root.join("new")]);
+    assert_eq!(rels(&ix), [".gitignore"]);
+}
+
+#[test]
+fn quick_open_queries_can_end_in_a_line_and_column() {
+    let q = |s: &str| parse_quick_open_query(s);
+    assert_eq!(
+        q("main.rs:12"),
+        QuickOpenQuery {
+            filter: "main.rs".into(),
+            line: Some(12),
+            column: None
+        }
+    );
+    assert_eq!(
+        q("main.rs:12:5"),
+        QuickOpenQuery {
+            filter: "main.rs".into(),
+            line: Some(12),
+            column: Some(5)
+        }
+    );
+    assert_eq!(
+        q("  lib  "),
+        QuickOpenQuery {
+            filter: "lib".into(),
+            line: None,
+            column: None
+        }
+    );
+    assert_eq!(q("a:b").filter, "a:b");
+    assert_eq!(q("x.rs#20").line, Some(20));
+}

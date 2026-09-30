@@ -2,6 +2,8 @@
 //! file tree, file operations, Quick Open's file index and fuzzy scoring, and workspace
 //! text search. No UI dependencies.
 mod exclude;
+mod file_index;
+pub mod fuzzy;
 mod gitignore;
 mod names;
 mod ops;
@@ -9,6 +11,10 @@ mod storage;
 mod tree;
 
 pub use exclude::ExcludeSet;
+pub use file_index::{
+    FileIndex, FileMatch, MAX_FILE_RESULTS, MAX_INDEXED_FILES, QuickOpenQuery, QuickOpenResults,
+    parse_quick_open_query,
+};
 pub use gitignore::GitIgnore;
 pub use names::compare_file_names;
 pub use ops::{
