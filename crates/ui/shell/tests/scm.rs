@@ -92,6 +92,11 @@ fn ctrl_shift_g_shows_the_welcome_without_a_repository(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(status(&h, cx), ScmStatus::NoFolder);
     h.bounds(cx, "scm-welcome").expect("the welcome is drawn");
+    // VS Code's text, but no Clone Repository button: there is no git.cloneRecursive.
+    h.bounds(cx, "scm-welcome-button-1").expect("Open Folder");
+    assert!(h.bounds(cx, "scm-welcome-button-2").is_none());
+    h.bounds(cx, "scm-welcome-text-2")
+        .expect("the docs line follows");
     assert!(branch(&h, cx).is_none());
     // A folder that is not a repository offers to make one.
     open_folder(&h, cx, &h.dir);
@@ -337,4 +342,73 @@ fn a_clean_repository_shows_an_empty_changes_group(cx: &mut TestAppContext) {
         placeholder,
         format!("Message (\u{2318}Enter to commit on \"{}\")", &head[..8])
     );
+}
+
+#[gpui::test]
+fn a_repository_made_later_is_found(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_folder(&h, cx, &h.dir);
+    assert_eq!(status(&h, cx), ScmStatus::NoRepository);
+    // `git init` in the terminal: the watcher reports the new .git folder.
+    init_repo(&h.dir);
+    let changed = vec![h.dir.join("a.txt")];
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&changed, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        status(&h, cx),
+        ScmStatus::NoRepository,
+        "a change outside .git does not look again"
+    );
+    let changed = vec![h.dir.join(".git").join("HEAD")];
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&changed, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        matches!(status(&h, cx), ScmStatus::Open { .. }),
+        "{:?}",
+        status(&h, cx)
+    );
+    assert!(branch(&h, cx).is_some());
+    // And, from scratch, on window focus (git.refresh runs the same path).
+    std::fs::remove_dir_all(h.dir.join(".git")).unwrap();
+    run(&h, cx, "git.refresh");
+    assert_eq!(status(&h, cx), ScmStatus::NoRepository);
+    init_repo(&h.dir);
+    run(&h, cx, "git.refresh");
+    assert!(matches!(status(&h, cx), ScmStatus::Open { .. }));
+}
+
+#[gpui::test]
+fn a_failing_status_keeps_the_repository(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "two\n");
+    open_folder(&h, cx, &h.dir);
+    assert_eq!(badge(&h, cx), 1);
+    // One `git status` fails (a corrupt index): the repository and its last status stay.
+    let index = std::fs::read(h.dir.join(".git/index")).unwrap();
+    std::fs::write(h.dir.join(".git/index"), b"garbage").unwrap();
+    run(&h, cx, "git.refresh");
+    let ScmStatus::Open { repo, .. } = status(&h, cx) else {
+        panic!("the repository was dropped: {:?}", status(&h, cx));
+    };
+    assert_eq!(repo.root(), h.dir);
+    assert_eq!(badge(&h, cx), 1, "the last status is kept");
+    let message = h.status_message(cx).unwrap_or_default();
+    assert!(message.starts_with("Git: "), "{message}");
+    assert!(branch(&h, cx).is_some());
+    // Once git can read it again, the status follows.
+    std::fs::write(h.dir.join(".git/index"), index).unwrap();
+    h.file("b.txt", "new\n");
+    run(&h, cx, "git.refresh");
+    assert_eq!(badge(&h, cx), 2);
 }

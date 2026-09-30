@@ -19,8 +19,9 @@ use nv_widgets::TextInput;
 use nv_workspace::OpenMode;
 use std::{collections::HashSet, ops::Range, path::PathBuf};
 
-/// `view.workbench.scm.empty` without its Clone Repository line (there is no `git.clone`).
-pub const SCM_EMPTY: &str = "In order to use Git features, you can open a folder containing a Git repository or clone from a URL.\n[Open Folder](command:vscode.openFolder)\nTo learn more about how to use Git and source control in VS Code [read our docs](https://aka.ms/vscode-scm).";
+/// `view.workbench.scm.empty`. Its Clone Repository button is not drawn: there is no
+/// `git.cloneRecursive` here.
+pub const SCM_EMPTY: &str = "In order to use Git features, you can open a folder containing a Git repository or clone from a URL.\n[Open Folder](command:vscode.openFolder)\n[Clone Repository](command:git.cloneRecursive)\nTo learn more about how to use Git and source control in VS Code [read our docs](https://aka.ms/vscode-scm).";
 pub const SCM_FOLDER: &str = "The folder currently open doesn't have a Git repository. You can initialize a repository which will enable source control features powered by Git.\n[Initialize Repository](command:git.init?%5Btrue%5D)\nTo learn more about how to use Git and source control in VS Code [read our docs](https://aka.ms/vscode-scm).";
 pub const SCM_PARENT: &str = "A Git repository was found in the parent folders of the workspace or the open file(s).\n[Open Repository](command:git.openRepositoriesInParentFolders)\nUse the [git.openRepositoryInParentFolders](command:workbench.action.openSettings?%5B%22git.openRepositoryInParentFolders%22%5D) setting to control whether Git repositories in parent folders of workspaces or open files are opened. To learn more [read our docs](https://aka.ms/vscode-git-repository-in-parent-folders).";
 pub const SCM_MISSING: &str = "[Download Git for macOS](https://git-scm.com/download/mac)\nAfter installing, please [reload](command:workbench.action.reloadWindow) (or [troubleshoot](command:git.showOutput)). Additional source control providers can be installed [from the Marketplace](command:workbench.extensions.search?%22%40category%3A%5C%22scm%20providers%5C%22%22).";
@@ -143,7 +144,13 @@ impl Workbench {
             color: Some(color(t, "textLink.foreground")),
             ..HighlightStyle::default()
         };
-        let lines = parse_welcome(message);
+        // A button for a command that does not exist here is not drawn.
+        let lines = parse_welcome(message)
+            .into_iter()
+            .filter(|line| match line {
+                WelcomeLine::Button { target, .. } => live(target),
+                WelcomeLine::Text { .. } => true,
+            });
         div()
             .debug_selector(|| "scm-welcome".into())
             .flex_1()
@@ -151,7 +158,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .text_color(color(t, "sideBar.foreground"))
-            .children(lines.into_iter().enumerate().map(|(i, line)| {
+            .children(lines.enumerate().map(|(i, line)| {
                 let item = div().mt(px(l::WELCOME_GAP));
                 match line {
                     WelcomeLine::Button { label, target } => item

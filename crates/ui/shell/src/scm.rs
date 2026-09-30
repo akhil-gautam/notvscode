@@ -10,7 +10,10 @@ use gpui::{Context, Focusable, Window};
 use nv_command::{CommandId, CommandMeta, Registry};
 use nv_icons::Icon;
 use nv_scm::{RepoState, Repository, ScmError};
-use std::rc::Rc;
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 /// What the Source Control view shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,6 +43,8 @@ pub struct Scm {
     /// A `git status` is running; `refresh_again` asks for another one when it ends.
     refreshing: bool,
     refresh_again: bool,
+    /// A second look for the repository is running (see `rediscover_repository`).
+    rediscovering: bool,
     /// The Changes view's widgets, made when the view first shows.
     pub view: Option<crate::scm_view::ScmView>,
     /// The smart commit question's "Always" (`Some(true)`) or "Never" (`Some(false)`)
@@ -79,7 +84,84 @@ pub fn badge_text(count: usize) -> String {
     }
 }
 
+/// What looking for the folder's repository found.
+enum Discovered {
+    Status(ScmStatus),
+    /// A repository whose status git could not read (a corrupt index, a lock): it is kept,
+    /// with its last status, and the error shown.
+    Unreadable(Repository, ScmError),
+}
+
+fn discover(folder: &Path) -> Result<Discovered, ScmError> {
+    let Some(repo) = Repository::discover(folder)? else {
+        return Ok(Discovered::Status(ScmStatus::NoRepository));
+    };
+    if repo.is_parent_of(folder) {
+        return Ok(Discovered::Status(ScmStatus::ParentRepository(repo)));
+    }
+    Ok(match repo.state() {
+        Ok(state) => Discovered::Status(ScmStatus::Open { repo, state }),
+        Err(err) => Discovered::Unreadable(repo, err),
+    })
+}
+
 impl Workbench {
+    /// Put what discovery found in place. A repository that is still there keeps the status
+    /// it had when it cannot be read, and so does one the user opened from a parent folder;
+    /// only a repository that is really gone is dropped.
+    fn apply_discovery(
+        &mut self,
+        result: Result<Discovered, ScmError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = std::mem::take(&mut self.scm.status);
+        let open_root = match &previous {
+            ScmStatus::Open { repo, .. } => Some(repo.root().to_path_buf()),
+            _ => None,
+        };
+        let mut refresh = false;
+        self.scm.status = match result {
+            Ok(Discovered::Status(ScmStatus::ParentRepository(repo)))
+                if open_root.as_deref() == Some(repo.root()) =>
+            {
+                refresh = true;
+                previous
+            }
+            Ok(Discovered::Status(status)) => status,
+            Ok(Discovered::Unreadable(repo, err)) => {
+                tracing::warn!(%err, "the repository's status cannot be read");
+                self.show_error(err.to_string());
+                match previous {
+                    ScmStatus::Open { repo: kept, state } if kept.root() == repo.root() => {
+                        ScmStatus::Open { repo: kept, state }
+                    }
+                    _ => ScmStatus::Open {
+                        repo,
+                        state: RepoState::default(),
+                    },
+                }
+            }
+            Err(ScmError::GitMissing) => ScmStatus::GitMissing,
+            // git could not even look (a transient failure): keep what is shown.
+            Err(err) => {
+                tracing::warn!(%err, "the folder's repository cannot be read");
+                self.show_error(err.to_string());
+                match previous {
+                    ScmStatus::Scanning => ScmStatus::NoRepository,
+                    other => other,
+                }
+            }
+        };
+        self.sync_scm_input(cx);
+        self.refresh_quick_diffs(window, cx);
+        self.refresh_diffs(window, cx);
+        if refresh {
+            self.refresh_scm(window, cx);
+        }
+        cx.notify();
+    }
+
     /// The folder changed: find its repository on a background thread.
     pub(crate) fn discover_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scm.generation += 1;
@@ -90,45 +172,85 @@ impl Workbench {
             return;
         };
         self.scm.status = ScmStatus::Scanning;
+        self.scm.rediscovering = false;
         let generation = self.scm.generation;
-        let task = cx.background_executor().spawn(async move {
-            let Some(repo) = Repository::discover(&folder)? else {
-                return Ok(ScmStatus::NoRepository);
-            };
-            if repo.is_parent_of(&folder) {
-                return Ok(ScmStatus::ParentRepository(repo));
-            }
-            let state = repo.state()?;
-            Ok::<_, ScmError>(ScmStatus::Open { repo, state })
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { discover(&folder) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
                 if wb.scm.generation != generation {
                     return;
                 }
-                wb.scm.status = match result {
-                    Ok(status) => status,
-                    Err(ScmError::GitMissing) => ScmStatus::GitMissing,
-                    Err(err) => {
-                        tracing::warn!(%err, "the folder's repository cannot be read");
-                        ScmStatus::NoRepository
-                    }
-                };
-                wb.sync_scm_input(cx);
-                wb.refresh_quick_diffs(window, cx);
-                wb.refresh_diffs(window, cx);
-                cx.notify();
+                wb.apply_discovery(result, window, cx);
             })
             .await;
         })
         .detach();
     }
 
+    /// Look for the folder's repository again, keeping what is shown while it runs: after a
+    /// failed `git status`, a change under a `.git` folder while there is no repository (a
+    /// `git init` or `git clone` in the terminal), and on window focus (VS Code's
+    /// `onPossibleGitRepositoryChange`). Only one runs at a time.
+    pub(crate) fn rediscover_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scm.rediscovering {
+            return;
+        }
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        self.scm.rediscovering = true;
+        let generation = self.scm.generation;
+        let task = cx
+            .background_executor()
+            .spawn(async move { discover(&folder) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            update_workbench(&this, cx, |wb, window, cx| {
+                if wb.scm.generation != generation {
+                    return;
+                }
+                wb.scm.rediscovering = false;
+                wb.apply_discovery(result, window, cx);
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// Files changed on disk: read the status again, or, with no repository open, look for
+    /// one when something under a `.git` folder changed.
+    pub(crate) fn scm_files_changed(
+        &mut self,
+        paths: &[PathBuf],
+        rescan: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scm.repository().is_some() {
+            self.refresh_scm(window, cx);
+        } else if rescan
+            || paths
+                .iter()
+                .any(|p| p.components().any(|c| c.as_os_str() == ".git"))
+        {
+            self.rediscover_repository(window, cx);
+        }
+    }
+
     /// `git.refresh`, and after file changes, window focus and each git operation: read the
     /// open repository's status again. A refresh asked for while one runs runs after it.
+    /// Without an open repository, look for one again (it may have been made since).
     pub fn refresh_scm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.scm.repository().cloned() else {
+            if matches!(
+                self.scm.status,
+                ScmStatus::NoRepository | ScmStatus::ParentRepository(_) | ScmStatus::GitMissing
+            ) {
+                self.rediscover_repository(window, cx);
+            }
             return;
         };
         if self.scm.refreshing {
@@ -151,10 +273,11 @@ impl Workbench {
                             *state = new;
                         }
                     }
-                    // The repository went away (`.git` deleted, the folder moved): look again.
+                    // The repository may have gone (`.git` deleted, the folder moved), or git
+                    // failed once: look again, keeping it unless it is really gone.
                     Err(err) => {
                         tracing::info!(%err, "git status failed; finding the repository again");
-                        wb.discover_repository(window, cx);
+                        wb.rediscover_repository(window, cx);
                         return;
                     }
                 }
@@ -171,11 +294,15 @@ impl Workbench {
         .detach();
     }
 
-    /// `git.init`: make the open folder a repository.
+    /// `git.init`: make the open folder a repository. Only when it is in none: with a
+    /// repository above it, VS Code asks which folder to use rather than nest one silently.
     pub fn init_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self.folder.clone() else {
             return;
         };
+        if self.scm.status != ScmStatus::NoRepository {
+            return;
+        }
         let task = cx
             .background_executor()
             .spawn(async move { Repository::init(&folder) });
