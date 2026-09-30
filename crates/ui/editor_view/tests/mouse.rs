@@ -361,3 +361,82 @@ fn a_click_during_composition_commits_it(cx: &mut TestAppContext) {
     });
     assert_eq!(text(&view, cx), "aほ|bに");
 }
+
+#[gpui::test]
+fn dragging_past_the_right_edge_scrolls_and_selects_to_the_line_end(cx: &mut TestAppContext) {
+    let long = "x".repeat(400);
+    let (view, cx) = open(cx, &format!("|{long}\n{long}"));
+    scroll_x(&view, cx);
+    let width = cx.update(|window, _| window.viewport_size().width.as_f32());
+    cx.simulate_mouse_down(at(0, 1), MouseButton::Left, Modifiers::default());
+    // Over the vertical scrollbar counts as right of the text (VS Code `outsidePosition`).
+    let right = point(px(width - 5.0), px(ROW + 5.0));
+    cx.simulate_mouse_move(right, MouseButton::Left, Modifiers::default());
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let (scrolled, head) = view.read_with(cx, |v, _| {
+        (v.scroll_x(), v.editor().selections().primary().head)
+    });
+    // At least VS Code's minimum speed, 30 fullwidth chars (12px) a second, halved.
+    assert!(
+        scrolled >= 0.2 * 30.0 * 12.0 * 0.5 - 12.0,
+        "scrolled {scrolled}"
+    );
+    // The selection goes to the end of the pointer's line, and is not revealed there.
+    assert_eq!(head, 2 * 400 + 1);
+    assert!(scroll_x(&view, cx) < 2000.0);
+    cx.simulate_mouse_up(right, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let stopped = scroll_x(&view, cx);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    assert_eq!(scroll_x(&view, cx), stopped);
+}
+
+#[gpui::test]
+fn dragging_over_the_gutter_scrolls_left_and_selects_to_the_line_start(cx: &mut TestAppContext) {
+    let long = "x".repeat(400);
+    let (view, cx) = open(cx, &format!("|{long}\n{long}"));
+    scroll_x(&view, cx);
+    wheel(cx, ScrollDelta::Pixels(point(px(-1000.), px(0.))));
+    assert_eq!(scroll_x(&view, cx), 1000.0);
+    cx.simulate_mouse_down(at(0, 1), MouseButton::Left, Modifiers::default());
+    let before = scroll_x(&view, cx);
+    let left = point(px(TEXT_X - 30.0), px(ROW + 5.0));
+    cx.simulate_mouse_move(left, MouseButton::Left, Modifiers::default());
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let (scrolled, head) = view.read_with(cx, |v, _| {
+        (v.scroll_x(), v.editor().selections().primary().head)
+    });
+    assert!(
+        scrolled < before && scrolled > 0.0,
+        "scrolled {before} -> {scrolled}"
+    );
+    assert_eq!(head, 401);
+    cx.simulate_mouse_up(left, MouseButton::Left, Modifiers::default());
+}
+
+#[gpui::test]
+fn alt_wheel_scrolls_five_times_as_far(cx: &mut TestAppContext) {
+    let body: String = (0..200).map(|i| format!("{i}\n")).collect();
+    let long = "x".repeat(400);
+    let (view, cx) = open(cx, &format!("|{long}\n{body}"));
+    scroll_x(&view, cx);
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let wheel = |cx: &mut VisualTestContext, delta: ScrollDelta| {
+        cx.simulate_event(ScrollWheelEvent {
+            position: at(1, 1),
+            delta,
+            modifiers: alt,
+            ..Default::default()
+        })
+    };
+    // `editor.fastScrollSensitivity` (5) multiplies both axes while alt is held.
+    wheel(cx, ScrollDelta::Pixels(point(px(0.), px(-9.))));
+    assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), 2.5);
+    wheel(cx, ScrollDelta::Pixels(point(px(-20.), px(0.))));
+    assert_eq!(scroll_x(&view, cx), 100.0);
+}

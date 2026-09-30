@@ -253,3 +253,21 @@ fn set_editor_replaces_the_text_and_announces_it(cx: &mut TestAppContext) {
     assert_eq!(text(&view, cx), "|loaded");
     assert_eq!(events.borrow().as_slice(), &[EditorEvent::Changed]);
 }
+
+#[gpui::test]
+fn a_replaced_editor_paints_its_own_first_line(cx: &mut TestAppContext) {
+    // A painted empty placeholder and the loaded file both start at buffer version 0, so a
+    // cache keyed without the editor would reuse the placeholder's empty row 0.
+    let (view, cx) = open(cx, "|");
+    view.update(cx, |v, cx| {
+        v.set_editor(nv_editor::Editor::from_text("hello\nworld"), cx)
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |v, window, cx| {
+        let b = v
+            .bounds_for_range(0..5, Default::default(), window, cx)
+            .expect("row 0 is laid out");
+        assert_eq!(b.size.width, px(5.0 * CHAR));
+        assert_eq!(v.character_index_for_point(at(0, 3), window, cx), Some(3));
+    });
+}
