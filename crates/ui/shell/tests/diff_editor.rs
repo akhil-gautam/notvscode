@@ -177,3 +177,90 @@ fn open_changes_from_the_editor_and_scroll_both_panes(cx: &mut TestAppContext) {
     assert!(cx.pending_prompt().is_none());
     assert!(!h.edited(cx));
 }
+
+#[gpui::test]
+fn toggle_inline_view_shows_one_pane(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h.click(cx, "scm-row-3");
+    run(&h, cx, "toggle.diff.renderSideBySide");
+    assert!(h.bounds(cx, "diff-original").is_none());
+    // The removed line above the inserted one, each numbered in its own file.
+    let (title, _, inline) = diff(&h, cx);
+    assert_eq!(
+        (title.as_str(), inline.as_str()),
+        ("a.txt (Working Tree)", "one\ntwo\n")
+    );
+    let [_, pane] = panes(&h, cx);
+    assert_eq!(
+        pane,
+        (
+            vec![(0..1, LineKind::Removed), (1..2, LineKind::Inserted)],
+            vec![Some(1), Some(1), Some(2)],
+            true
+        )
+    );
+    let glyph_margin = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).style().glyph_margin
+        })
+        .unwrap();
+    assert!(!glyph_margin, "the inline diff editor has no glyph margin");
+    // A diff opened meanwhile is inline too; toggling again puts both back side by side.
+    h.click(cx, "scm-row-4");
+    assert!(h.bounds(cx, "diff-original").is_none());
+    run(&h, cx, "toggle.diff.renderSideBySide");
+    assert!(h.bounds(cx, "diff-original").is_some());
+    assert_eq!(diff(&h, cx).1, "bee\n");
+}
+
+#[gpui::test]
+fn alt_f5_goes_from_change_to_change(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    let body: String = (0..60).map(|i| format!("{i}\n")).collect();
+    h.file("long.txt", &body);
+    commit_all(&h.dir, "first");
+    let changed = body.replace("10\n", "ten\n").replace("40\n", "forty\n");
+    h.file("long.txt", &changed);
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("long.txt"));
+    run(&h, cx, "git.openChange");
+    assert!(h.context_true(cx, "textCompareEditorVisible"));
+    assert!(h.context_true(cx, "textCompareEditorActive"));
+    assert!(h.context_true(cx, "isInDiffEditor"));
+    let line = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view()
+                    .unwrap()
+                    .read(cx)
+                    .editor()
+                    .cursor_position()
+                    .0
+            })
+            .unwrap()
+    };
+    cx.simulate_keystrokes(h.any, "alt-f5");
+    cx.run_until_parked();
+    assert_eq!(line(&h, cx), 11);
+    cx.simulate_keystrokes(h.any, "alt-f5");
+    cx.run_until_parked();
+    assert_eq!(line(&h, cx), 41);
+    // Past the last change it wraps to the first; back from the first to the last.
+    cx.simulate_keystrokes(h.any, "alt-f5");
+    cx.run_until_parked();
+    assert_eq!(line(&h, cx), 11);
+    cx.simulate_keystrokes(h.any, "shift-alt-f5");
+    cx.run_until_parked();
+    assert_eq!(line(&h, cx), 41);
+    // The second change is revealed in the middle of the pane.
+    let top = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).editor().scroll_row()
+        })
+        .unwrap();
+    assert!(top > 0.0 && top < 40.0, "{top}");
+}

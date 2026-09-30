@@ -116,7 +116,9 @@ impl Layer {
             "search.useIgnoreFiles": true,
             "search.searchOnTypeDebouncePeriod": 300,
             "explorer.excludeGitIgnore": false,
-            "explorer.autoReveal": true
+            "explorer.autoReveal": true,
+            "diffEditor.renderSideBySide": true,
+            "diffEditor.ignoreTrimWhitespace": true
         });
         // Language defaults: the workbench's `registerDefaultConfigurations` and the
         // built-in extensions' `configurationDefaults` (1.139.1), merged per language.

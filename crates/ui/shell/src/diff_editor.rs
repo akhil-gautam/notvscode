@@ -1,13 +1,14 @@
 //! The diff editor (VS Code's `DiffEditorWidget`, opened by `git.openChange` and a Source
 //! Control row's click): the original on the left and the modified on the right, both
-//! read-only, their rows aligned with padding, scrolled together. It is refreshed with the
-//! repository's status.
+//! read-only, their rows aligned with padding, scrolled together; or one inline pane
+//! (`diffEditor.renderSideBySide` off, `toggle.diff.renderSideBySide`). Alt+F5 and
+//! Shift+Alt+F5 go from change to change. It is refreshed with the repository's status.
 use crate::{
     documents::update_workbench, globals::ThemeExt, theme_ext::color, workbench::Workbench,
 };
 use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Window, div, px, relative,
+    Window, div, prelude::FluentBuilder, px, relative,
 };
 use nv_editor::{Editor, EditorOptions};
 use nv_editor_view::{
@@ -80,15 +81,26 @@ pub fn change_for(kind: GroupKind, r: &Resource) -> Option<Change> {
 }
 
 /// A diff tab's document: what it compares and the two panes (the document's own view is
-/// the modified pane).
+/// the modified pane, or the inline one).
 pub struct DiffDoc {
     pub change: Change,
     pub editor: Entity<DiffEditor>,
 }
 
+/// Both sides laid out side by side and inline.
+#[derive(Clone, Debug, Default)]
+pub struct Laid {
+    pub original: DiffPane,
+    pub modified: DiffPane,
+    pub inline: DiffPane,
+}
+
 pub struct DiffEditor {
     pub original: Entity<EditorView>,
+    /// The modified pane; inline, the only one.
     pub modified: Entity<EditorView>,
+    pub inline: bool,
+    pub laid: Laid,
     /// Where each pane was when last synced: one scrolled since moves the other.
     seen: [(f32, f32); 2],
 }
@@ -96,6 +108,9 @@ pub struct DiffEditor {
 impl DiffEditor {
     /// Copy a pane's scroll position to the other, clamped to that one's own range.
     fn sync_scroll(&mut self, cx: &mut Context<Self>) {
+        if self.inline {
+            return;
+        }
         let now = [
             self.original.read(cx).scroll_position(),
             self.modified.read(cx).scroll_position(),
@@ -115,6 +130,16 @@ impl DiffEditor {
             [landed, now[1]]
         };
     }
+
+    /// The shown pane's changes (rows) and its view: what change navigation moves through.
+    fn changes(&self) -> (&[std::ops::Range<u32>], &Entity<EditorView>) {
+        let pane = if self.inline {
+            &self.laid.inline
+        } else {
+            &self.laid.modified
+        };
+        (&pane.changes, &self.modified)
+    }
 }
 
 impl Render for DiffEditor {
@@ -124,30 +149,33 @@ impl Render for DiffEditor {
         // `.modern-ui ... .side-by-side .editor.modified{border-left:1px solid
         // var(--vscode-surface-border)}`; the original's `diffEditor.border` is unset.
         let border = color(t, "surface.border");
+        let modified = div()
+            .debug_selector(|| "diff-modified".into())
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .child(self.modified.clone());
         div()
             .size_full()
             .flex()
             .bg(color(t, "editor.background"))
-            .child(
-                div()
-                    .debug_selector(|| "diff-original".into())
-                    .flex_none()
-                    .w(relative(SPLIT_RATIO))
-                    .h_full()
-                    .overflow_hidden()
-                    .child(self.original.clone()),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "diff-modified".into())
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_hidden()
-                    .border_l_1()
-                    .border_color(border)
-                    .child(self.modified.clone()),
-            )
+            .when(!self.inline, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "diff-original".into())
+                        .flex_none()
+                        .w(relative(SPLIT_RATIO))
+                        .h_full()
+                        .overflow_hidden()
+                        .child(self.original.clone()),
+                )
+            })
+            .child(if self.inline {
+                modified
+            } else {
+                modified.border_l_1().border_color(border)
+            })
             .child(
                 div()
                     .debug_selector(|| "diff-overview".into())
@@ -179,20 +207,26 @@ fn read_side(repo: &Repository, side: Side, change: &Change, working: Option<&st
     }
 }
 
-/// Both sides read and laid out (`diffEditor.ignoreTrimWhitespace` is on by default).
-fn panes(repo: &Repository, change: &Change, working: Option<&str>) -> (DiffPane, DiffPane) {
+/// Both sides read and laid out (`diffEditor.ignoreTrimWhitespace`).
+fn lay_out(repo: &Repository, change: &Change, working: Option<&str>, ignore_trim: bool) -> Laid {
     let original = read_side(repo, change.original, change, working);
     let modified = read_side(repo, change.modified, change, working);
     let options = DiffOptions {
-        ignore_trim_whitespace: true,
+        ignore_trim_whitespace: ignore_trim,
         inner: true,
     };
     let changes = diff::diff(&original, &modified, options);
-    layout::side_by_side(&original, &modified, &changes)
+    let (left, right) = layout::side_by_side(&original, &modified, &changes);
+    Laid {
+        original: left,
+        modified: right,
+        inline: layout::inline(&original, &modified, &changes),
+    }
 }
 
-/// A pane's line backgrounds, changed characters, numbers and signs.
-pub fn pane_decorations(pane: &DiffPane, text: TextKind) -> Decorations {
+/// A pane's line backgrounds, numbers and signs, and its changed characters (removed on
+/// removed rows, inserted elsewhere).
+pub fn pane_decorations(pane: &DiffPane) -> Decorations {
     let mut lines: Vec<(std::ops::Range<u32>, LineKind)> = Vec::new();
     for (ix, row) in pane.rows.iter().enumerate() {
         let kind = match row.kind {
@@ -207,9 +241,31 @@ pub fn pane_decorations(pane: &DiffPane, text: TextKind) -> Decorations {
             _ => lines.push((ix..ix + 1, kind)),
         }
     }
+    // Where each row starts in the pane's text.
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(pane.text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let mut text: Vec<(std::ops::Range<usize>, TextKind)> = pane
+        .highlights
+        .iter()
+        .map(|r| {
+            let row = starts.partition_point(|&s| s <= r.start).saturating_sub(1);
+            let removed = pane
+                .rows
+                .get(row)
+                .is_some_and(|x| x.kind == RowKind::Removed);
+            let kind = if removed {
+                TextKind::Removed
+            } else {
+                TextKind::Inserted
+            };
+            (r.clone(), kind)
+        })
+        .collect();
+    text.sort_by_key(|(r, _)| (r.start, r.end));
     Decorations {
         lines,
-        text: pane.highlights.iter().map(|r| (r.clone(), text)).collect(),
+        text,
         numbers: Some(pane.rows.iter().map(|r| r.number).collect()),
         signs: true,
         ..Decorations::default()
@@ -218,11 +274,12 @@ pub fn pane_decorations(pane: &DiffPane, text: TextKind) -> Decorations {
 
 impl Workbench {
     /// A read-only editor for a pane of `file`'s diff, and its style: no minimap, no
-    /// folding (`_adjustOptionsForSubEditor`).
+    /// folding (`_adjustOptionsForSubEditor`), and inline no glyph margin.
     fn pane_editor(
         &self,
         pane: &DiffPane,
         file: &Path,
+        inline: bool,
         cx: &mut Context<Self>,
     ) -> (Editor, EditorStyle) {
         let language = self.languages.for_path(file);
@@ -238,10 +295,49 @@ impl Workbench {
         let mut style = crate::settings::editor_style(&settings, cx);
         style.minimap = None;
         style.folding = false;
+        style.glyph_margin = !inline;
         (
             Editor::new(Buffer::new(&pane.text), language, options),
             style,
         )
+    }
+
+    /// `diffEditor.renderSideBySide`, unless toggled this session.
+    pub fn diff_side_by_side(&self) -> bool {
+        self.diff_side_by_side
+            .unwrap_or(self.settings.settings().diff_editor.render_side_by_side)
+    }
+
+    /// Show `diff`'s layout in its panes, side by side or inline, keeping the scroll row.
+    fn show_panes(&self, diff: &Entity<DiffEditor>, file: &Path, cx: &mut Context<Self>) {
+        let inline = !self.diff_side_by_side();
+        let laid = diff.read(cx).laid.clone();
+        let at = diff.read(cx).modified.read(cx).scroll_position();
+        let panes = if inline {
+            vec![(diff.read(cx).modified.clone(), laid.inline)]
+        } else {
+            vec![
+                (diff.read(cx).original.clone(), laid.original),
+                (diff.read(cx).modified.clone(), laid.modified),
+            ]
+        };
+        for (view, pane) in panes {
+            let (editor, style) = self.pane_editor(&pane, file, inline, cx);
+            view.update(cx, |v, cx| {
+                v.set_editor(editor, cx);
+                v.set_style(style, cx);
+                v.set_decorations(pane_decorations(&pane), cx);
+                v.set_scroll_position(at, cx);
+            });
+        }
+        diff.update(cx, |d, cx| {
+            d.inline = inline;
+            d.seen = [
+                d.original.read(cx).scroll_position(),
+                d.modified.read(cx).scroll_position(),
+            ];
+            cx.notify();
+        });
     }
 
     /// The text of `file`'s open editor, if it has one.
@@ -287,18 +383,19 @@ impl Workbench {
             return;
         };
         let working = self.open_text(&change.file, cx);
+        let ignore_trim = self.settings.settings().diff_editor.ignore_trim_whitespace;
         let read = change.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { panes(&repo, &read, working.as_deref()) });
+            .spawn(async move { lay_out(&repo, &read, working.as_deref(), ignore_trim) });
         cx.spawn_in(window, async move |this, cx| {
-            let (original, modified) = task.await;
+            let laid = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
                 if let Some(id) = wb.diff_doc(&change) {
                     wb.show_document(id, mode, window, cx);
                     return;
                 }
-                wb.insert_diff(change, &original, &modified, mode, window, cx);
+                wb.insert_diff(change, laid, mode, window, cx);
             })
             .await;
         })
@@ -315,14 +412,14 @@ impl Workbench {
     fn insert_diff(
         &mut self,
         change: Change,
-        original: &DiffPane,
-        modified: &DiffPane,
+        laid: Laid,
         mode: OpenMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (left, style) = self.pane_editor(original, &change.file, cx);
-        let (right, _) = self.pane_editor(modified, &change.file, cx);
+        let empty = DiffPane::default();
+        let (left, style) = self.pane_editor(&empty, &change.file, false, cx);
+        let (right, _) = self.pane_editor(&empty, &change.file, false, cx);
         let id = self.insert_document(
             None,
             None,
@@ -332,25 +429,31 @@ impl Workbench {
             cx,
         );
         let Some(doc) = self.doc(id) else { return };
-        let modified_view = doc.view.clone();
-        modified_view.update(cx, |v, cx| {
-            v.set_style(style.clone(), cx);
-            v.set_decorations(pane_decorations(modified, TextKind::Inserted), cx);
-        });
-        let original_view = cx.new(|cx| {
-            let mut v = EditorView::new(left, style, window, cx);
-            v.set_decorations(pane_decorations(original, TextKind::Removed), cx);
-            v
-        });
+        let modified = doc.view.clone();
+        let original = cx.new(|cx| EditorView::new(left, style, window, cx));
         let editor = cx.new(|_| DiffEditor {
-            original: original_view,
-            modified: modified_view,
+            original,
+            modified,
+            inline: false,
+            laid,
             seen: [(0.0, 0.0); 2],
         });
+        self.show_panes(&editor, &change.file, cx);
         self.set_diff(id, DiffDoc { change, editor }, cx);
         let replaced = self.groups.open(id, mode, None);
         self.drop_unshown(replaced);
         self.focus_active_editor(window, cx);
+    }
+
+    fn diff_editors(&self) -> Vec<(Change, Entity<DiffEditor>)> {
+        self.documents
+            .iter()
+            .filter_map(|d| {
+                d.diff
+                    .as_ref()
+                    .map(|x| (x.change.clone(), x.editor.clone()))
+            })
+            .collect()
     }
 
     /// With the status: each diff tab's sides are read and laid out again, where they were
@@ -359,49 +462,129 @@ impl Workbench {
         let Some(repo) = self.scm.repository().cloned() else {
             return;
         };
-        let diffs: Vec<(Change, Entity<DiffEditor>)> = self
-            .documents
-            .iter()
-            .filter_map(|d| {
-                d.diff
-                    .as_ref()
-                    .map(|x| (x.change.clone(), x.editor.clone()))
-            })
-            .collect();
-        for (change, editor) in diffs {
+        let ignore_trim = self.settings.settings().diff_editor.ignore_trim_whitespace;
+        for (change, editor) in self.diff_editors() {
             let working = self.open_text(&change.file, cx);
             let repo = repo.clone();
             let read = change.clone();
             let task = cx
                 .background_executor()
-                .spawn(async move { panes(&repo, &read, working.as_deref()) });
+                .spawn(async move { lay_out(&repo, &read, working.as_deref(), ignore_trim) });
             cx.spawn_in(window, async move |this, cx| {
-                let (original, modified) = task.await;
+                let laid = task.await;
                 update_workbench(&this, cx, |wb, _, cx| {
-                    let (left, _) = wb.pane_editor(&original, &change.file, cx);
-                    let (right, _) = wb.pane_editor(&modified, &change.file, cx);
-                    editor.update(cx, |d, cx| {
-                        let at = d.modified.read(cx).scroll_position();
-                        for (view, ed, pane, kind) in [
-                            (&d.original, left, &original, TextKind::Removed),
-                            (&d.modified, right, &modified, TextKind::Inserted),
-                        ] {
-                            view.update(cx, |v, cx| {
-                                v.set_editor(ed, cx);
-                                v.set_decorations(pane_decorations(pane, kind), cx);
-                                v.set_scroll_position(at, cx);
-                            });
-                        }
-                        d.seen = [
-                            d.original.read(cx).scroll_position(),
-                            d.modified.read(cx).scroll_position(),
-                        ];
-                        cx.notify();
-                    });
+                    editor.update(cx, |d, _| d.laid = laid);
+                    wb.show_panes(&editor, &change.file, cx);
                 })
                 .await;
             })
             .detach();
         }
     }
+
+    /// `toggle.diff.renderSideBySide`: every diff tab inline or side by side (VS Code writes
+    /// `diffEditor.renderSideBySide`; here it lasts the session).
+    pub fn toggle_diff_inline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.diff_side_by_side = Some(!self.diff_side_by_side());
+        for (change, editor) in self.diff_editors() {
+            self.show_panes(&editor, &change.file, cx);
+        }
+        self.focus_active_editor(window, cx);
+    }
+
+    /// The active tab's diff editor, else the first one showing (VS Code's
+    /// `navigateInDiffEditor` takes the active or a visible one).
+    fn visible_diff(&self) -> Option<Entity<DiffEditor>> {
+        let diff_of = |id| {
+            self.doc(id)
+                .and_then(|d| d.diff.as_ref())
+                .map(|d| d.editor.clone())
+        };
+        self.groups.active_doc().and_then(diff_of).or_else(|| {
+            self.groups
+                .groups()
+                .iter()
+                .filter_map(|g| g.active_doc())
+                .find_map(diff_of)
+        })
+    }
+
+    /// `workbench.action.compareEditor.nextChange` / `previousChange` (VS Code `goToDiff`):
+    /// the cursor to the first row of the next or previous change, wrapping, revealed in the
+    /// center.
+    pub fn go_to_change(&mut self, next: bool, cx: &mut Context<Self>) {
+        let Some(diff) = self.visible_diff() else {
+            return;
+        };
+        let (target, view) = {
+            let d = diff.read(cx);
+            let (changes, view) = d.changes();
+            let ed = view.read(cx).editor();
+            let row = ed.cursor_position().0.saturating_sub(1);
+            let last = ed.rope().len_lines().saturating_sub(1) as u32;
+            let target = if next {
+                changes
+                    .iter()
+                    .find(|c| row != last && c.start > row)
+                    .or(changes.first())
+            } else {
+                changes
+                    .iter()
+                    .rev()
+                    .find(|c| c.start < row)
+                    .or(changes.last())
+            };
+            (target.map(|c| c.start), view.clone())
+        };
+        let Some(target) = target else { return };
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |e| {
+                let offset = e.rope().line_to_byte(target as usize);
+                e.go_to_offset(offset);
+            })
+        });
+    }
+
+    pub(crate) fn write_diff_context(&self, ctx: &mut nv_keymap::ContextKeys, cx: &gpui::App) {
+        let active = self.active_document().is_some_and(|d| d.diff.is_some());
+        ctx.set_bool("textCompareEditorVisible", self.visible_diff().is_some());
+        ctx.set_bool("textCompareEditorActive", active);
+        let focused = self.active_document().is_some_and(|d| {
+            d.diff.as_ref().is_some_and(|x| {
+                let e = x.editor.read(cx);
+                e.original.read(cx).is_focused() || e.modified.read(cx).is_focused()
+            })
+        });
+        ctx.set_bool("isInDiffEditor", focused);
+        if let Some(original) = self.visible_diff().map(|d| d.read(cx).original.clone())
+            && original.read(cx).is_focused()
+        {
+            original.read(cx).write_context(ctx);
+        }
+    }
+}
+
+pub fn register_diff_commands(reg: &mut nv_command::Registry<crate::globals::AppHandler>) {
+    use crate::scm::register;
+    register(
+        reg,
+        "toggle.diff.renderSideBySide",
+        "Toggle Inline View",
+        Some("Compare"),
+        Workbench::toggle_diff_inline,
+    );
+    register(
+        reg,
+        "workbench.action.compareEditor.nextChange",
+        "Go to Next Change",
+        None,
+        |wb, _, cx| wb.go_to_change(true, cx),
+    );
+    register(
+        reg,
+        "workbench.action.compareEditor.previousChange",
+        "Go to Previous Change",
+        None,
+        |wb, _, cx| wb.go_to_change(false, cx),
+    );
 }

@@ -62,6 +62,8 @@ pub struct Workbench {
     /// The open folder's Git repository.
     pub scm: crate::scm::Scm,
     pub quick_diffs: crate::quick_diff::QuickDiffs,
+    /// `toggle.diff.renderSideBySide` this session, over `diffEditor.renderSideBySide`.
+    pub diff_side_by_side: Option<bool>,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
     pub aux_visible: bool,
     /// Open documents, each shown in one editor group.
@@ -290,6 +292,7 @@ impl Workbench {
             terminals: Default::default(),
             scm: Default::default(),
             quick_diffs: Default::default(),
+            diff_side_by_side: None,
             aux_visible: true,
             documents: Vec::new(),
             mru: Vec::new(),
@@ -436,6 +439,7 @@ impl Workbench {
         {
             doc.view.read(cx).write_context(&mut view);
         }
+        self.write_diff_context(&mut view, cx);
         ContextKeys::layered(&[
             &cx.global::<ContextKeysGlobal>().0,
             &self.context,

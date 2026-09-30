@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 211 implemented, 792 deferred
-# when keys: 70 implemented, 365 deferred
+# commands: 213 implemented, 790 deferred
+# when keys: 73 implemented, 362 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -133,6 +133,8 @@ implemented workbench.action.closeOtherEditors
 implemented workbench.action.closeQuickOpen
 implemented workbench.action.closeUnmodifiedEditors
 implemented workbench.action.closeWindow
+implemented workbench.action.compareEditor.nextChange
+implemented workbench.action.compareEditor.previousChange
 implemented workbench.action.files.newUntitledFile
 implemented workbench.action.files.openFile
 implemented workbench.action.files.openFileFolder
@@ -840,9 +842,7 @@ deferred workbench.action.chat.undoEdits
 deferred workbench.action.chat.voiceInputMode.holdToTalk
 deferred workbench.action.closeAllGroups
 deferred workbench.action.closeModalEditor
-deferred workbench.action.compareEditor.nextChange
 deferred workbench.action.compareEditor.openSide
-deferred workbench.action.compareEditor.previousChange
 deferred workbench.action.copyEditorToNewWindow
 deferred workbench.action.debug.continue
 deferred workbench.action.debug.disconnect
@@ -1043,6 +1043,7 @@ when-implemented inChat
 when-implemented inChatInput
 when-implemented inQuickOpen
 when-implemented isEditableItem
+when-implemented isInDiffEditor
 when-implemented isMacNative
 when-implemented listFocus
 when-implemented listHasSelectionOrFocus
@@ -1064,6 +1065,8 @@ when-implemented terminalProcessSupported
 when-implemented terminalSplitPaneActive
 when-implemented terminalTextSelected
 when-implemented terminalTextSelectedInFocused
+when-implemented textCompareEditorActive
+when-implemented textCompareEditorVisible
 when-implemented textInputFocus
 when-implemented treeElementCanCollapse
 when-implemented treeElementCanExpand
@@ -1288,7 +1291,6 @@ when-deferred isCompositeNotebook
 when-deferred isDevelopment
 when-deferred isEmbeddedDiffEditor
 when-deferred isIOS
-when-deferred isInDiffEditor
 when-deferred isInDiffRightEditor
 when-deferred isInEmbeddedEditor
 when-deferred isLinux
@@ -1414,8 +1416,6 @@ when-deferred testing.hasAnyResults
 when-deferred testing.hasCoverageInFile
 when-deferred testing.isInPeek
 when-deferred testing.isPeekVisible
-when-deferred textCompareEditorActive
-when-deferred textCompareEditorVisible
 when-deferred textToSpeechInProgress
 when-deferred treeFindOpen
 when-deferred treestickyScrollFocused

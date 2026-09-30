@@ -66,6 +66,8 @@ fn defaults_are_vs_code_macos_defaults() {
             ".hg/store/**"
         ]
     );
+    assert!(s.diff_editor.render_side_by_side);
+    assert!(s.diff_editor.ignore_trim_whitespace);
 }
 
 #[test]

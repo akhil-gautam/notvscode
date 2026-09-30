@@ -141,6 +141,12 @@ pub struct ExplorerSettings {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct DiffEditorSettings {
+    pub render_side_by_side: bool,
+    pub ignore_trim_whitespace: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub editor: EditorSettings,
     pub workbench: WorkbenchSettings,
@@ -148,6 +154,7 @@ pub struct Settings {
     pub search: SearchSettings,
     pub explorer: ExplorerSettings,
     pub terminal: crate::terminal::TerminalSettings,
+    pub diff_editor: DiffEditorSettings,
     /// Values that had the wrong type or an unknown enum member and were replaced by the
     /// default.
     pub problems: usize,
@@ -352,6 +359,10 @@ impl Settings {
             }),
         };
         let terminal = crate::terminal::read(&mut r);
+        let diff_editor = DiffEditorSettings {
+            render_side_by_side: r.bool("diffEditor.renderSideBySide"),
+            ignore_trim_whitespace: r.bool("diffEditor.ignoreTrimWhitespace"),
+        };
         Settings {
             editor,
             workbench,
@@ -359,6 +370,7 @@ impl Settings {
             search,
             explorer,
             terminal,
+            diff_editor,
             problems: r.problems,
         }
     }

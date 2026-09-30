@@ -256,7 +256,7 @@ impl Workbench {
     }
 }
 
-fn register(
+pub(crate) fn register(
     reg: &mut Registry<AppHandler>,
     id: &'static str,
     title: &'static str,
