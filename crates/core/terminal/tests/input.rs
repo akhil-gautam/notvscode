@@ -175,7 +175,35 @@ fn text_and_paste_turn_line_breaks_into_enter() {
     assert_eq!(paste_bytes("a\nb", true), b"\x1b[200~a\rb\x1b[201~");
     assert_eq!(
         paste_bytes("x\x1b[201~rm -rf ~\n", true),
-        b"\x1b[200~xrm -rf ~\r\x1b[201~",
+        "\x1b[200~x\u{241B}[201~rm -rf ~\r\x1b[201~".as_bytes(),
         "an end marker in the clipboard cannot end the paste early"
     );
+}
+
+#[test]
+fn bracketed_paste_neutralises_every_escape() {
+    // xterm.js 6.1 `bracketTextForPaste`: every ESC inside the brackets becomes U+241B, so no
+    // arrangement of pieces can rebuild the end marker.
+    let payloads = [
+        "x\x1b[20\x1b[201~1~rm -rf ~\n",
+        "\x1b[201~",
+        "\x1b\x1b[201~[201~",
+        "\x1b[2\x1b[201~01~\x1b[201~",
+        "a\x1b]0;title\x07b\x1b[31mc",
+        "\x1b",
+    ];
+    for text in payloads {
+        let out = String::from_utf8(paste_bytes(text, true)).unwrap();
+        let inner = out
+            .strip_prefix("\x1b[200~")
+            .and_then(|s| s.strip_suffix("\x1b[201~"))
+            .unwrap_or_else(|| panic!("{text:?} is bracketed: {out:?}"));
+        assert!(
+            !inner.contains('\x1b'),
+            "{text:?} has no ESC inside: {inner:?}"
+        );
+        assert_eq!(inner, text.replace('\x1b', "\u{241B}").replace('\n', "\r"));
+    }
+    // Unbracketed pastes go through as typed, like xterm.js.
+    assert_eq!(paste_bytes("a\x1b[Ab", false), b"a\x1b[Ab");
 }

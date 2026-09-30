@@ -226,12 +226,13 @@ pub fn prepare_text(text: &str) -> String {
 }
 
 /// Pasted text: line breaks become `\r`, wrapped in `ESC[200~ … ESC[201~` when the program
-/// turned on bracketed paste (and the setting does not ignore it). An end marker inside the
-/// text is removed so pasted text cannot end the paste early.
+/// turned on bracketed paste (and the setting does not ignore it). Inside the brackets every
+/// ESC becomes `␛` (U+241B, xterm.js 6.1's `bracketTextForPaste`), so pasted text can neither
+/// end the paste early nor send escape sequences.
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let text = prepare_text(text);
     if bracketed {
-        format!("{ESC}[200~{}{ESC}[201~", text.replace("\x1b[201~", "")).into_bytes()
+        format!("{ESC}[200~{}{ESC}[201~", text.replace('\x1b', "\u{241B}")).into_bytes()
     } else {
         text.into_bytes()
     }
