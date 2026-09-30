@@ -126,6 +126,12 @@ pub struct AgentPanel {
     pub(crate) isolate: bool,
     /// [`AgentPanel::detect_worktrees`] was asked for: a new cwd is checked again.
     detects_worktrees: bool,
+    /// The cwd's repository check has answered.
+    pub(crate) worktrees_checked: bool,
+    /// A new chat's worktree is being made (off the UI thread); the chat starts after.
+    preparing: bool,
+    /// Why the worktree could not be made, shown once the chat starts without it.
+    worktree_warning: Option<PanelNotice>,
     pub(crate) page: Page,
     pub(crate) scroll: ScrollHandle,
     /// Working sections the user folded or unfolded, by (entry, block).
@@ -196,6 +202,9 @@ impl AgentPanel {
             worktrees: false,
             isolate: false,
             detects_worktrees: false,
+            worktrees_checked: false,
+            preparing: false,
+            worktree_warning: None,
             page: Page::Chat,
             scroll: ScrollHandle::new(),
             expanded: HashMap::new(),
@@ -238,6 +247,7 @@ impl AgentPanel {
                 // The folder may have changed meanwhile; its own check decides then.
                 if this.cwd == cwd {
                     this.worktrees = available;
+                    this.worktrees_checked = true;
                     cx.notify();
                 }
             });
@@ -254,6 +264,9 @@ impl AgentPanel {
         }
         self.cwd = cwd;
         self.worktrees = false;
+        self.worktrees_checked = false;
+        // A new folder's chats start in the workspace until the user picks otherwise.
+        self.isolate = false;
         if self.detects_worktrees {
             self.detect_worktrees(cx);
         }
@@ -340,7 +353,12 @@ impl AgentPanel {
 
     /// A turn is running (from the user's message until the agent ends it).
     pub fn is_busy(&self) -> bool {
-        self.session().is_some_and(|s| s.is_busy())
+        self.preparing || self.session().is_some_and(|s| s.is_busy())
+    }
+
+    /// Whether the cwd's repository check has answered ([`AgentPanel::detect_worktrees`]).
+    pub fn worktrees_checked(&self) -> bool {
+        self.worktrees_checked
     }
 
     /// The transcript's scroll position.
@@ -436,6 +454,9 @@ impl AgentPanel {
     /// Make `thread` the conversation, stopping the agent on the current one.
     pub(crate) fn show_thread(&mut self, mut thread: Thread, cx: &mut Context<Self>) {
         self.stop_session();
+        // A new chat's worktree being made is for the chat this replaces.
+        self.preparing = false;
+        self.worktree_warning = None;
         // A chat saved mid-turn (the app quit, an older build) cannot continue that turn:
         // it ended, as a stop would have ended it. The next session saves this.
         if thread.in_turn() {
@@ -591,22 +612,18 @@ impl AgentPanel {
             .map(|a| a.path_var.clone())
             .unwrap_or_default();
         // A new chat set to a worktree gets it before the agent starts, so it works there.
-        let mut warning = None;
-        if let Conversation::Idle(thread) = &mut self.conversation
+        // `git worktree add` checks out the whole tree: it runs off the UI thread, and the
+        // message is sent once it is done.
+        if let Conversation::Idle(thread) = &self.conversation
             && self.isolate
             && self.worktrees
             && thread.worktree.is_none()
             && thread.entries.is_empty()
-            && let Err(e) = nv_agent_host::create_worktree(thread)
         {
-            warning = Some(PanelNotice {
-                level: NoticeLevel::Warning,
-                text: format!(
-                    "Could not create a worktree ({e}); working in {}.",
-                    self.cwd.display()
-                ),
-            });
+            self.prepare_worktree(thread.clone(), cx);
+            return false;
         }
+        let warning = self.worktree_warning.take();
         let thread = self.thread().clone();
         match self.launcher.start(
             &agent,
@@ -633,6 +650,59 @@ impl AgentPanel {
                 false
             }
         }
+    }
+
+    fn prepare_worktree(&mut self, mut thread: Thread, cx: &mut Context<Self>) {
+        self.preparing = true;
+        let task = cx.background_spawn(async move {
+            let result = nv_agent_host::create_worktree(&mut thread)
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            (thread, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (thread, result) = task.await;
+            let _ = this.update(cx, |this, cx| this.worktree_ready(thread, result, cx));
+        })
+        .detach();
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
+    /// The new chat's worktree is made (or could not be): start the chat.
+    fn worktree_ready(
+        &mut self,
+        thread: Thread,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.preparing {
+            return; // the chat was replaced meanwhile
+        }
+        self.preparing = false;
+        match result {
+            Ok(()) => {
+                if let Conversation::Idle(current) = &mut self.conversation
+                    && current.id == thread.id
+                {
+                    *current = thread;
+                }
+            }
+            Err(e) => {
+                // Never claim isolation while the agent edits the real tree.
+                self.isolate = false;
+                self.worktree_warning = Some(PanelNotice {
+                    level: NoticeLevel::Warning,
+                    text: format!(
+                        "Could not create a worktree ({e}); working in {}.",
+                        self.cwd.display()
+                    ),
+                });
+            }
+        }
+        self.submit(cx);
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
     }
 
     fn pump(&self, rx: async_channel::Receiver<Input>, cx: &mut Context<Self>) -> Task<()> {

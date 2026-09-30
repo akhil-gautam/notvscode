@@ -223,9 +223,10 @@ fn outside_a_repository_there_is_no_isolation_picker(cx: &mut TestAppContext) {
     let mut h = setup(cx, steps(json!([{"do": "text", "text": "hi"}])));
     let panel = h.panel.clone();
     h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
-    // The check runs on the test's executor: parked means done.
-    h.until("the check is done", |_, _| true);
+    h.until("the check is done", |p, _| p.worktrees_checked());
     assert!(h.bounds("chat-isolation-picker").is_none());
+    // Not offered, so not taken.
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
     h.type_text("hello");
     h.keys("enter");
     h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
@@ -300,4 +301,175 @@ fn the_list_follows_the_response_until_scrolled_up(cx: &mut TestAppContext) {
     h.until("the second turn ends", |p, _| !p.is_busy());
     let (y, bottom) = at_bottom(&mut h);
     assert_eq!(y, bottom);
+}
+
+#[gpui::test]
+fn the_worktree_is_made_off_the_ui_thread(cx: &mut TestAppContext) {
+    let mut h = setup_in(
+        cx,
+        steps(json!([{"do": "text", "text": "hi"}])),
+        Some(agents()),
+        None,
+        |dir| {
+            let repo = dir.join("repo");
+            std::fs::create_dir(&repo).expect("mkdir");
+            git_repo(&repo);
+            repo
+        },
+    );
+    let panel = h.panel.clone();
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
+    h.until("the repository is found", |p, _| p.worktrees_checked());
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
+    h.type_text("hello");
+    let (made, busy) = h.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.submit(cx);
+            (p.thread().worktree.is_some(), p.is_busy())
+        })
+    });
+    assert!(!made, "`git worktree add` does not run in submit");
+    assert!(busy, "the panel is busy while it runs");
+    h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
+    let worktree = h
+        .read(|p, _| p.thread().worktree.clone())
+        .expect("worktree");
+    assert_eq!(
+        h.read(|p, _| p.session().map(|s| s.cwd().to_path_buf())),
+        Some(worktree.path)
+    );
+}
+
+#[gpui::test]
+fn a_worktree_that_cannot_be_made_is_never_claimed(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = setup_in(
+        cx,
+        steps(json!([{"do": "text", "text": "hi"}])),
+        Some(agents()),
+        None,
+        |dir| {
+            let parent = dir.join("locked");
+            let repo = parent.join("repo");
+            std::fs::create_dir_all(&repo).expect("mkdir");
+            git_repo(&repo);
+            repo
+        },
+    );
+    let parent = h
+        .dir
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("locked");
+    let panel = h.panel.clone();
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
+    h.until("the repository is found", |p, _| p.worktrees_checked());
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
+    // The worktree goes next to the repository: there it cannot be made.
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    h.type_text("hello");
+    h.keys("enter");
+    h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert!(h.read(|p, _| p.thread().worktree.is_none()));
+    assert!(h.read(|p, _| {
+        p.notices().iter().any(|n| {
+            n.level == nv_threads::NoticeLevel::Warning
+                && n.text.starts_with("Could not create a worktree")
+        })
+    }));
+    let picker = h.read(|p, _| {
+        p.pickers()
+            .into_iter()
+            .find(|x| x.id == PickerId::Isolation)
+            .expect("isolation picker")
+    });
+    assert_eq!(
+        picker.label(),
+        "Workspace",
+        "the agent works in the workspace"
+    );
+}
+
+#[gpui::test]
+fn a_new_folder_starts_in_the_workspace_and_a_stale_check_is_dropped(cx: &mut TestAppContext) {
+    let mut h = setup_in(
+        cx,
+        steps(json!([{"do": "text", "text": "hi"}])),
+        Some(agents()),
+        None,
+        |dir| {
+            let repo = dir.join("repo");
+            std::fs::create_dir(&repo).expect("mkdir");
+            git_repo(&repo);
+            repo
+        },
+    );
+    let root = h.dir.path().canonicalize().expect("canonical");
+    let (repo, plain) = (root.join("repo"), root.join("plain"));
+    std::fs::create_dir(&plain).expect("mkdir");
+    let panel = h.panel.clone();
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
+    h.until("the repository is found", |p, _| p.worktrees_checked());
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
+    // The repository's check is still out when the folder changes: its answer is not the
+    // new folder's.
+    h.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.set_cwd(plain.clone(), cx);
+            p.set_cwd(repo.clone(), cx);
+            p.set_cwd(plain.clone(), cx);
+        })
+    });
+    h.until("the new folder is checked", |p, _| p.worktrees_checked());
+    assert!(
+        h.read(|p, _| !p.pickers().iter().any(|x| x.id == PickerId::Isolation)),
+        "not a repository"
+    );
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.set_cwd(repo.clone(), cx)));
+    h.until("the repository is found", |p, _| p.worktrees_checked());
+    let picker = h.read(|p, _| {
+        p.pickers()
+            .into_iter()
+            .find(|x| x.id == PickerId::Isolation)
+            .expect("isolation picker")
+    });
+    assert_eq!(
+        picker.label(),
+        "Workspace",
+        "a new folder starts in the workspace"
+    );
+}
+
+#[gpui::test]
+fn a_disabled_picker_ignores_picks(cx: &mut TestAppContext) {
+    let mut h = setup_in(
+        cx,
+        steps(json!([{"do": "text", "text": "hi"}])),
+        Some(agents()),
+        None,
+        |dir| {
+            let repo = dir.join("repo");
+            std::fs::create_dir(&repo).expect("mkdir");
+            git_repo(&repo);
+            repo
+        },
+    );
+    let panel = h.panel.clone();
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
+    h.until("the repository is found", |p, _| p.worktrees_checked());
+    h.type_text("hello");
+    h.keys("enter");
+    h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
+    // The running chat's picker is disabled: a pick there changes nothing, now or later.
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
+    h.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_chat(window, cx)));
+    let picker = h.read(|p, _| {
+        p.pickers()
+            .into_iter()
+            .find(|x| x.id == PickerId::Isolation)
+            .expect("isolation picker")
+    });
+    assert_eq!(picker.label(), "Workspace");
 }

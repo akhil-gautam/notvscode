@@ -87,10 +87,13 @@ impl AgentPanel {
         let thread = self.thread();
         if self.worktrees || thread.worktree.is_some() {
             let worktree = thread.worktree.as_ref();
+            // A chat keeps where it started.
+            let started = !thread.entries.is_empty() || self.session().is_some();
             out.push(Picker {
                 id: PickerId::Isolation,
                 title: "Isolation".into(),
-                current: if worktree.is_some() || self.isolate {
+                // Once started, where the chat really works: never a worktree it does not have.
+                current: if worktree.is_some() || (self.isolate && !started) {
                     WORKTREE.into()
                 } else {
                     WORKSPACE.into()
@@ -108,10 +111,7 @@ impl AgentPanel {
                         enabled: true,
                     },
                 ],
-                // A chat keeps where it started.
-                disabled: worktree.is_some()
-                    || !thread.entries.is_empty()
-                    || self.session().is_some(),
+                disabled: worktree.is_some() || started || busy,
             });
         }
         let Some(session) = self.session() else {
@@ -225,9 +225,17 @@ impl AgentPanel {
         cx.notify();
     }
 
-    /// Choose `option` in `picker`.
+    /// Choose `option` in `picker`; one the picker does not offer now (disabled, or gone) is
+    /// ignored.
     pub fn pick(&mut self, picker: &PickerId, option: &str, cx: &mut Context<Self>) {
         self.menu = None;
+        let offered = self.pickers().into_iter().any(|p| {
+            p.id == *picker && !p.disabled && p.options.iter().any(|o| o.id == option && o.enabled)
+        });
+        if !offered {
+            cx.notify();
+            return;
+        }
         match picker {
             PickerId::Agent => self.set_agent(option, cx),
             PickerId::Isolation => self.isolate = option == WORKTREE,
