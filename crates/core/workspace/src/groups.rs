@@ -281,6 +281,11 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         self.sizes[from] = half;
         self.sizes.insert(at, half);
         self.groups.insert(at, Group::new(id));
+        // Halving a group already at its minimum would leave two groups too narrow to
+        // resize: VS Code's grid takes the space from the other groups instead.
+        if half < MIN_GROUP_FRACTION {
+            self.even_sizes();
+        }
         at
     }
 
@@ -413,14 +418,16 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         }
     }
 
-    /// Drag the sash after group `index` by `delta` (a share of the row).
+    /// Drag the sash after group `index` by `delta` (a share of the row). Each of the two
+    /// groups keeps [`MIN_GROUP_FRACTION`], or half of their total when that is less.
     pub fn resize(&mut self, index: usize, delta: f32) {
-        if index + 1 >= self.sizes.len() {
+        if index + 1 >= self.sizes.len() || delta.is_nan() {
             return;
         }
         let total = self.sizes[index] + self.sizes[index + 1];
-        let left =
-            (self.sizes[index] + delta).clamp(MIN_GROUP_FRACTION, total - MIN_GROUP_FRACTION);
+        let lo = MIN_GROUP_FRACTION.min(total / 2.0);
+        let hi = (total - MIN_GROUP_FRACTION).max(lo);
+        let left = (self.sizes[index] + delta).clamp(lo, hi);
         self.sizes[index] = left;
         self.sizes[index + 1] = total - left;
     }

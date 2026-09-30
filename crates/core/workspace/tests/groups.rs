@@ -169,3 +169,63 @@ fn split_moving_keeps_each_document_in_one_group() {
     empty.split_right_moving();
     assert_eq!(show(&empty), "[] >[]");
 }
+
+/// Every size is finite, at least the minimum (or an even share when the row cannot give
+/// every group the minimum), and the sizes fill the row.
+fn assert_sane_sizes(g: &EditorGroups<char>) {
+    let sizes = g.sizes();
+    let floor = nv_workspace::MIN_GROUP_FRACTION.min(1.0 / sizes.len() as f32) - 1e-4;
+    assert!(
+        sizes.iter().all(|s| s.is_finite() && *s >= floor),
+        "{sizes:?}"
+    );
+    let sum: f32 = sizes.iter().sum();
+    assert!((sum - 1.0).abs() < 1e-4, "{sizes:?} sums to {sum}");
+}
+
+/// The probe: five splits off the last group, then a drag of the sash between the two
+/// smallest groups, panicked with "min > max" in `f32::clamp`.
+#[test]
+fn resizing_tiny_groups_never_panics() {
+    let mut g: EditorGroups<char> = EditorGroups::new();
+    for _ in 0..5 {
+        g.split_right();
+    }
+    g.resize(4, 0.01);
+    assert_sane_sizes(&g);
+    for delta in [
+        0.01,
+        -0.01,
+        1.0,
+        -1.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
+        for sash in 0..g.len() {
+            g.resize(sash, delta);
+            assert_sane_sizes(&g);
+        }
+    }
+    // Uneven sizes: drag the first group wide, then keep splitting the narrow ones.
+    let mut g: EditorGroups<char> = EditorGroups::new();
+    g.split_right();
+    g.resize(0, 0.45);
+    for _ in 0..8 {
+        g.split_right();
+        assert_sane_sizes(&g);
+        let last = g.len() - 2;
+        g.resize(last, 0.001);
+        g.resize(last, f32::NAN);
+        assert_sane_sizes(&g);
+    }
+    // More groups than the minimum allows.
+    let mut g: EditorGroups<char> = EditorGroups::new();
+    for _ in 0..30 {
+        g.split_right();
+    }
+    for sash in 0..g.len() {
+        g.resize(sash, 0.5);
+        assert_sane_sizes(&g);
+    }
+}
