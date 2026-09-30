@@ -136,3 +136,27 @@ fn an_auto_save_that_finds_the_app_busy_still_saves(cx: &mut TestAppContext) {
     next_frame(cx);
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "well hello\n");
 }
+
+#[gpui::test]
+fn a_settings_change_with_no_window_and_a_busy_app_waits_for_a_window(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, "{}").unwrap();
+    let p = path.clone();
+    cx.update(|cx| nv_shell::load_user_settings(cx, p));
+    cx.run_until_parked();
+    std::fs::write(&path, r#"{ "workbench.colorTheme": "Light Modern" }"#).unwrap();
+    // The watch fires while the app is busy and before any window opened (startup).
+    cx.update(|cx| {
+        nv_shell::settings::simulate_settings_change(cx, nv_shell::reload_user_settings);
+        cx.background_executor().run_until_parked();
+    });
+    next_frame(cx);
+    let theme = |cx: &mut TestAppContext| cx.update(|cx| cx.global::<ThemeGlobal>().0.name.clone());
+    assert_eq!(theme(cx), "Dark 2026");
+    // It runs once a window opens.
+    let _h = setup(cx);
+    next_frame(cx);
+    assert_eq!(theme(cx), "Light Modern");
+}

@@ -179,36 +179,59 @@ impl SettingsWatch {
 
 /// The workbench windows opened so far, shared with the settings watchers: a change applies
 /// to the whole app, and goes through one of them because an update through a window waits
-/// out a busy app where `AsyncApp::update` panics ([`nv_widgets::busy`]).
+/// out a busy app where `AsyncApp::update` panics ([`nv_widgets::busy`]). A change that
+/// finds no window open waits in `pending` for the next one.
 #[derive(Clone, Default)]
-struct WorkbenchWindows(Rc<RefCell<Vec<AnyWindowHandle>>>);
+struct WorkbenchWindows(Rc<RefCell<Windows>>);
 impl Global for WorkbenchWindows {}
 
-/// A workbench window opened (called by [`Workbench::new`]).
+#[derive(Default)]
+struct Windows {
+    open: Vec<AnyWindowHandle>,
+    pending: Vec<fn(&mut App)>,
+}
+
+/// A workbench window opened (called by [`Workbench::new`]). Changes that came while no
+/// window was open run after this update.
 pub(crate) fn register_window(window: AnyWindowHandle, cx: &mut App) {
-    cx.default_global::<WorkbenchWindows>()
-        .0
-        .borrow_mut()
-        .push(window);
+    let pending = {
+        let windows = cx.default_global::<WorkbenchWindows>();
+        let mut windows = windows.0.borrow_mut();
+        windows.open.push(window);
+        std::mem::take(&mut windows.pending)
+    };
+    for update in pending {
+        cx.defer(update);
+    }
 }
 
 /// Runs `update` through the first open window of `windows`, trying again every
 /// [`busy::BUSY_RETRY`] while the app is busy; closed windows are forgotten. With no window
-/// open (before the first one, after the last) it runs directly.
+/// open (before the first one, after the last) it waits for the next window to open:
+/// `AsyncApp` has no update that fails instead of panicking on a busy app.
 async fn update_app_when_free(windows: &WorkbenchWindows, cx: &mut AsyncApp, update: fn(&mut App)) {
     loop {
         // Not borrowed across `update`, which may open a window.
-        let first = windows.0.borrow().first().copied();
+        let first = windows.0.borrow().open.first().copied();
         let Some(window) = first else {
-            cx.update(update);
+            windows.0.borrow_mut().pending.push(update);
             return;
         };
         match busy::try_update_window(window, cx, |_, cx| update(cx)) {
             Ok(()) => return,
-            Err(Unavailable::Gone) => windows.0.borrow_mut().retain(|w| *w != window),
+            Err(Unavailable::Gone) => windows.0.borrow_mut().open.retain(|w| *w != window),
             Err(Unavailable::Busy) => cx.background_executor().timer(busy::BUSY_RETRY).await,
         }
     }
+}
+
+/// Run `on_change` as a settings watch does when its file changes. For tests (the watches
+/// do not run under the test scheduler).
+#[doc(hidden)]
+pub fn simulate_settings_change(cx: &mut App, on_change: fn(&mut App)) {
+    let windows = cx.default_global::<WorkbenchWindows>().clone();
+    cx.spawn(async move |cx| update_app_when_free(&windows, cx, on_change).await)
+        .detach();
 }
 
 /// Re-read the user's `settings.json` and apply it everywhere. A file that fails to parse
