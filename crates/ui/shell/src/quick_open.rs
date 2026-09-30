@@ -1,7 +1,8 @@
 //! VS Code's quick access (`workbench.action.quickOpen`, Cmd+P): one quick input whose
 //! prefix picks the provider, like `QuickAccessController`: files (no prefix), `>`
-//! commands, `:` go to line, `@` go to symbol (`@:` grouped by kind). Line and symbol
-//! picks preview in the active editor and restore it when the picker is cancelled.
+//! commands, `:` go to line, `@` go to symbol (`@:` grouped by kind), `#` go to symbol in
+//! workspace. Line and symbol picks preview in the active editor and restore it when the
+//! picker is cancelled.
 use crate::{
     documents::{DocId, update_workbench},
     folder,
@@ -39,6 +40,7 @@ pub enum AccessMode {
     Commands,
     Line,
     Symbols,
+    WorkspaceSymbols,
 }
 
 /// The provider for `query` and the text it filters on.
@@ -49,6 +51,8 @@ pub fn mode_of(query: &str) -> (AccessMode, &str) {
         (AccessMode::Line, rest)
     } else if let Some(rest) = query.strip_prefix('@') {
         (AccessMode::Symbols, rest)
+    } else if let Some(rest) = query.strip_prefix('#') {
+        (AccessMode::WorkspaceSymbols, rest)
     } else {
         (AccessMode::Files, query)
     }
@@ -67,6 +71,11 @@ pub enum AccessRow {
     Command(&'static str),
     /// Put the cursor at this byte offset of the active editor.
     Offset(usize),
+    /// A workspace symbol: open its file, the cursor at the range's start.
+    Symbol {
+        path: PathBuf,
+        range: Option<nv_lsp::lsp::Range>,
+    },
     /// A message row ("No matching results"): accepting it does nothing.
     None,
 }
@@ -137,7 +146,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> (Vec<QuickPickItem>, Vec<AccessRow>, Option<usize>) {
         let (mode, rest) = mode_of(query);
+        let mut switched = true;
         if let Some(QuickKind::Access(a)) = self.quick.as_mut().map(|q| &mut q.kind) {
+            switched = a.mode != mode;
             a.mode = mode;
         }
         let (items, rows, active) = match mode {
@@ -150,6 +161,10 @@ impl Workbench {
             }
             AccessMode::Line => self.line_items(rest, cx),
             AccessMode::Symbols => self.symbol_items(rest, cx),
+            // The rows come when the servers answer.
+            AccessMode::WorkspaceSymbols => {
+                return self.workspace_symbol_items(rest, switched, cx);
+            }
         };
         if items.is_empty() {
             let label = match mode {
@@ -425,6 +440,17 @@ impl Workbench {
                 self.close_quick(window, cx);
                 if let Some(view) = self.active_view() {
                     view.update(cx, |v, cx| v.update_editor(cx, |e| e.go_to_offset(offset)));
+                }
+            }
+            AccessRow::Symbol { path, range } => {
+                self.close_quick(window, cx);
+                match range {
+                    // `Range.collapseToStart`.
+                    Some(r) => {
+                        let at = nv_lsp::lsp::Range::new(r.start, r.start);
+                        self.reveal_lsp_range(path, at, true, window, cx);
+                    }
+                    None => self.open_path(path, window, cx),
                 }
             }
             AccessRow::File {

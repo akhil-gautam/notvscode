@@ -189,6 +189,8 @@ pub struct Workbench {
     pub(crate) word_highlight: crate::word_highlights::WordHighlightState,
     /// Each document's server's semantic tokens.
     pub(crate) semantic_tokens: crate::semantic_tokens::SemanticTokensState,
+    /// Go to Symbol in Workspace's last answer.
+    pub(crate) workspace_symbols: crate::workspace_symbols::WorkspaceSymbolState,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -390,6 +392,7 @@ impl Workbench {
             code_actions: Default::default(),
             word_highlight: Default::default(),
             semantic_tokens: Default::default(),
+            workspace_symbols: Default::default(),
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }

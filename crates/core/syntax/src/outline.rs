@@ -39,6 +39,44 @@ pub enum SymbolKind {
 }
 
 impl SymbolKind {
+    /// Every kind, by its value.
+    pub const ALL: [SymbolKind; 26] = {
+        use SymbolKind::*;
+        [
+            File,
+            Module,
+            Namespace,
+            Package,
+            Class,
+            Method,
+            Property,
+            Field,
+            Constructor,
+            Enum,
+            Interface,
+            Function,
+            Variable,
+            Constant,
+            String,
+            Number,
+            Boolean,
+            Array,
+            Object,
+            Key,
+            Null,
+            EnumMember,
+            Struct,
+            Event,
+            Operator,
+            TypeParameter,
+        ]
+    };
+
+    /// The kind of an LSP `SymbolKind` number (1 is `File`; VS Code's are one less).
+    pub fn from_lsp(n: u32) -> Option<SymbolKind> {
+        Self::ALL.get(n.checked_sub(1)? as usize).copied()
+    }
+
     /// The `symbol-*` codicon.
     pub fn codicon(self) -> &'static str {
         use SymbolKind::*;

@@ -241,3 +241,15 @@ fn deeply_nested_input_does_not_overflow_the_stack() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn lsp_symbol_kinds_are_one_more_than_vs_codes() {
+    assert_eq!(SymbolKind::from_lsp(1), Some(SymbolKind::File));
+    assert_eq!(SymbolKind::from_lsp(12), Some(SymbolKind::Function));
+    assert_eq!(SymbolKind::from_lsp(26), Some(SymbolKind::TypeParameter));
+    assert_eq!(SymbolKind::from_lsp(0), None);
+    assert_eq!(SymbolKind::from_lsp(27), None);
+    for (i, k) in SymbolKind::ALL.iter().enumerate() {
+        assert_eq!(*k as usize, i);
+    }
+}

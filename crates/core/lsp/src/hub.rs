@@ -248,6 +248,20 @@ impl LspHub {
         }
     }
 
+    /// Every initialized server, with its capabilities (workspace-wide requests go to all).
+    pub fn servers(&self) -> Vec<ServerRef<'_>> {
+        self.servers
+            .iter()
+            .filter_map(|i| match &i.state {
+                State::Running(caps) => Some(ServerRef {
+                    server: &i.server,
+                    capabilities: caps,
+                }),
+                State::Starting => None,
+            })
+            .collect()
+    }
+
     /// The names of the servers that run (starting or initialized).
     pub fn running(&self) -> Vec<&str> {
         self.servers.iter().map(|i| i.server.name()).collect()

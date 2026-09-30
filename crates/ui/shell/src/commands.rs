@@ -162,6 +162,12 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
             None,
             "@",
         ),
+        (
+            "workbench.action.showAllSymbols",
+            "Go to Symbol in Workspace...",
+            None,
+            "#",
+        ),
     ] {
         reg.register(
             CommandMeta {

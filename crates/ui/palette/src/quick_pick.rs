@@ -147,6 +147,8 @@ pub struct QuickPickItem {
     pub separator: Option<String>,
     /// Italic label (a preview-only entry, e.g. a dirty editor).
     pub italic: bool,
+    /// Struck-through label (a deprecated symbol).
+    pub strikethrough: bool,
     /// A second line under the label (VS Code's `detail`, `.quick-input-list-label-meta`).
     pub detail: Option<Vec<DetailPart>>,
 }
@@ -440,6 +442,7 @@ impl QuickPick {
                 div()
                     .flex_none()
                     .when(item.italic, |d| d.italic())
+                    .when(item.strikethrough, |d| d.line_through())
                     .child(highlighted(&item.label, &item.label_highlights, hl)),
             )
             .children(item.description.as_ref().map(|d| {
