@@ -269,6 +269,30 @@ impl Terminal {
         self.with_term_mut(|term| term.scroll_display(Scroll::Bottom));
     }
 
+    /// `workbench.action.terminal.clear` (xterm.js `clear()`): the scrollback and the screen
+    /// go, and the cursor's line (the prompt) becomes the first line. With the cursor on the
+    /// first line and no scrollback there is nothing to clear.
+    pub fn clear(&mut self) {
+        self.with_term_mut(|term| {
+            term.selection = None;
+            let grid = term.grid_mut();
+            let line = grid.cursor.point.line.0.max(0) as usize;
+            if line == 0 && grid.history_size() == 0 {
+                return;
+            }
+            let rows = grid.screen_lines();
+            if line > 0 {
+                grid.scroll_up(&(Line(0)..Line(rows as i32)), line);
+                grid.cursor.point.line = Line(0);
+            }
+            grid.clear_history();
+            let template = grid.cursor.template.clone();
+            for l in 1..rows {
+                grid[Line(l as i32)].reset(&template);
+            }
+        });
+    }
+
     /// Lines the view is scrolled up from the bottom.
     pub fn display_offset(&self) -> usize {
         self.with_term(|term| term.grid().display_offset())

@@ -293,3 +293,155 @@ fn the_title_actions_run_their_commands(cx: &mut TestAppContext) {
     h.click(cx, "terminal-new");
     assert_eq!(count(&h, cx), (2, 2));
 }
+
+fn with_terminal<R>(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    f: impl FnOnce(&mut nv_terminal::Terminal) -> R,
+) -> R {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.terminals.active().unwrap().view.clone();
+            view.update(cx, |v, cx| v.update_terminal(cx, f))
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_default_keymap_sends_sequences(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    for (key, sent) in [
+        ("alt-left", &b"\x1bb"[..]),
+        ("alt-right", b"\x1bf"),
+        ("cmd-left", b"\x01"),
+        ("cmd-right", b"\x05"),
+        ("cmd-backspace", b"\x15"),
+        ("alt-backspace", b"\x17"),
+        ("alt-up", b"\x1b[1;5A"),
+    ] {
+        cx.simulate_keystrokes(h.any, key);
+        cx.run_until_parked();
+        assert_eq!(written(&h, cx), sent, "{key}");
+    }
+}
+
+#[gpui::test]
+fn select_copy_paste_and_clear(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    with_terminal(&h, cx, |t| t.feed(b"hello\r\n$ "));
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "terminalTextSelected"));
+    cx.simulate_keystrokes(h.any, "cmd-c");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("hello\n$")
+    );
+    assert_eq!(written(&h, cx), b"", "cmd+c with a selection copies");
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "terminalTextSelected"));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("echo 1\nx".into()));
+    cx.simulate_keystrokes(h.any, "cmd-v");
+    cx.run_until_parked();
+    assert_eq!(written(&h, cx), b"echo 1\rx");
+    cx.simulate_keystrokes(h.any, "cmd-k");
+    cx.run_until_parked();
+    assert_eq!(with_terminal(&h, cx, |t| t.screen_text()), "$");
+}
+
+#[gpui::test]
+fn page_keys_scroll_the_normal_buffer(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    let lines: String = (0..60).map(|i| format!("{i}\r\n")).collect();
+    with_terminal(&h, cx, |t| t.feed(lines.as_bytes()));
+    let offset = |cx: &mut TestAppContext| with_terminal(&h, cx, |t| t.display_offset());
+    cx.simulate_keystrokes(h.any, "pageup");
+    cx.run_until_parked();
+    let page = offset(cx);
+    assert!(page > 0);
+    assert_eq!(written(&h, cx), b"", "the shell does not see it");
+    cx.simulate_keystrokes(h.any, "alt-cmd-pagedown");
+    cx.run_until_parked();
+    assert_eq!(offset(cx), page - 1);
+    cx.simulate_keystrokes(h.any, "cmd-home");
+    cx.run_until_parked();
+    let top = offset(cx);
+    assert_eq!(top, with_terminal(&h, cx, |t| t.history_size()));
+    cx.simulate_keystrokes(h.any, "cmd-end");
+    cx.run_until_parked();
+    assert_eq!(offset(cx), 0);
+    // A full-screen program gets the page keys.
+    with_terminal(&h, cx, |t| t.feed(b"\x1b[?1049h"));
+    cx.simulate_keystrokes(h.any, "pageup");
+    cx.run_until_parked();
+    assert_eq!(written(&h, cx), b"\x1b[5~");
+}
+
+#[gpui::test]
+fn links_open_files_at_their_line(cx: &mut TestAppContext) {
+    use nv_terminal::links::LinkTarget;
+    let h = setup(cx);
+    let p = h.file("src.txt", "one\ntwo\nthree\n");
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_terminal_link(
+                LinkTarget::File {
+                    path: p.clone(),
+                    line: Some(3),
+                    col: Some(2),
+                },
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (name, sel) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let doc = wb.active_document().unwrap();
+            let r = doc.view.read(cx).editor().selections().primary().range();
+            (doc.file_name(), r)
+        })
+        .unwrap();
+    assert_eq!(name, "src.txt");
+    assert_eq!(sel, 9..9, "line 3, column 2");
+    assert!(h.context_true(cx, "editorTextFocus"));
+}
+
+#[gpui::test]
+fn settings_and_kill_all_reach_every_terminal(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    run(&h, cx, "workbench.action.terminal.new");
+    run(&h, cx, "workbench.action.terminal.split");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.settings
+                .set_user(Some(r#"{ "terminal.integrated.fontSize": 20 }"#))
+                .unwrap();
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    let sizes = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.terminals
+                .all()
+                .map(|t| t.view.read(cx).style().font_size)
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(sizes, vec![gpui::px(20.), gpui::px(20.)]);
+    run(&h, cx, "workbench.action.terminal.killAll");
+    assert_eq!(count(&h, cx), (0, 0));
+}

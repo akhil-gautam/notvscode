@@ -1,6 +1,6 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 197 implemented, 806 deferred
+# commands: 209 implemented, 794 deferred
 # when keys: 68 implemented, 367 deferred
 implemented actions.find
 implemented actions.findWithSelection
@@ -183,12 +183,24 @@ implemented workbench.action.showCommands
 implemented workbench.action.splitEditor
 implemented workbench.action.splitEditorLeft
 implemented workbench.action.splitEditorRight
+implemented workbench.action.terminal.clear
+implemented workbench.action.terminal.clearSelection
+implemented workbench.action.terminal.copySelection
 implemented workbench.action.terminal.focus
 implemented workbench.action.terminal.focusNext
 implemented workbench.action.terminal.focusNextPane
 implemented workbench.action.terminal.focusPrevious
 implemented workbench.action.terminal.focusPreviousPane
 implemented workbench.action.terminal.new
+implemented workbench.action.terminal.paste
+implemented workbench.action.terminal.scrollDown
+implemented workbench.action.terminal.scrollDownPage
+implemented workbench.action.terminal.scrollToBottom
+implemented workbench.action.terminal.scrollToTop
+implemented workbench.action.terminal.scrollUp
+implemented workbench.action.terminal.scrollUpPage
+implemented workbench.action.terminal.selectAll
+implemented workbench.action.terminal.sendSequence
 implemented workbench.action.terminal.split
 implemented workbench.action.terminal.toggleTerminal
 implemented workbench.action.toggleAuxiliaryBar
@@ -925,9 +937,6 @@ deferred workbench.action.terminal.chat.rerunRequest
 deferred workbench.action.terminal.chat.runCommand
 deferred workbench.action.terminal.chat.runFirstCommand
 deferred workbench.action.terminal.chat.start
-deferred workbench.action.terminal.clear
-deferred workbench.action.terminal.clearSelection
-deferred workbench.action.terminal.copySelection
 deferred workbench.action.terminal.findNext
 deferred workbench.action.terminal.findPrevious
 deferred workbench.action.terminal.focusAccessibleBuffer
@@ -943,32 +952,23 @@ deferred workbench.action.terminal.killEditor
 deferred workbench.action.terminal.newInNewWindow
 deferred workbench.action.terminal.openDetectedLink
 deferred workbench.action.terminal.openNativeConsole
-deferred workbench.action.terminal.paste
 deferred workbench.action.terminal.renameActiveTab
 deferred workbench.action.terminal.resizePaneDown
 deferred workbench.action.terminal.resizePaneLeft
 deferred workbench.action.terminal.resizePaneRight
 deferred workbench.action.terminal.resizePaneUp
 deferred workbench.action.terminal.runRecentCommand
-deferred workbench.action.terminal.scrollDown
-deferred workbench.action.terminal.scrollDownPage
-deferred workbench.action.terminal.scrollToBottom
 deferred workbench.action.terminal.scrollToBottomAccessibleView
 deferred workbench.action.terminal.scrollToNextCommand
 deferred workbench.action.terminal.scrollToPreviousCommand
-deferred workbench.action.terminal.scrollToTop
 deferred workbench.action.terminal.scrollToTopAccessibleView
-deferred workbench.action.terminal.scrollUp
-deferred workbench.action.terminal.scrollUpPage
 deferred workbench.action.terminal.searchWorkspace
-deferred workbench.action.terminal.selectAll
 deferred workbench.action.terminal.selectNextPageSuggestion
 deferred workbench.action.terminal.selectNextSuggestion
 deferred workbench.action.terminal.selectPrevPageSuggestion
 deferred workbench.action.terminal.selectPrevSuggestion
 deferred workbench.action.terminal.selectToNextCommand
 deferred workbench.action.terminal.selectToPreviousCommand
-deferred workbench.action.terminal.sendSequence
 deferred workbench.action.terminal.showQuickFixes
 deferred workbench.action.terminal.sizeToContentWidth
 deferred workbench.action.terminal.splitActiveTab

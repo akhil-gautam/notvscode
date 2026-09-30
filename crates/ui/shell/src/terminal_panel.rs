@@ -12,12 +12,13 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, Global, SharedString, Subscription,
     Window, div, prelude::*, px,
 };
+use nv_command::Args;
 use nv_command::{CommandId, CommandMeta, Registry};
 use nv_icons::{Icon, icon};
 use nv_keymap::ContextKeys;
 use nv_terminal::{
     Launch, LaunchContext, Terminal, TerminalOptions, TerminalSize,
-    alacritty_terminal::term::TermMode, default_launch,
+    alacritty_terminal::term::TermMode, default_launch, links::LinkTarget,
 };
 use nv_terminal_view::{TerminalView, TerminalViewEvent};
 use std::rc::Rc;
@@ -630,16 +631,65 @@ impl Workbench {
         actions
     }
 
-    /// Open a cmd+clicked link: a URL in the browser, a file in the editor at its line and
-    /// column, a folder in the Explorer.
-    pub(crate) fn open_terminal_link(
+    /// Run `f` on the active terminal's view (none: nothing).
+    pub fn with_active_terminal(
         &mut self,
-        target: nv_terminal::links::LinkTarget,
-        _window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut TerminalView, &mut Context<TerminalView>),
+    ) {
+        if let Some(view) = self.terminals.active().map(|t| t.view.clone()) {
+            view.update(cx, f);
+        }
+    }
+
+    /// `workbench.action.terminal.killAll`: every terminal closes.
+    pub fn kill_all_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<u32> = self.terminals.all().map(|t| t.id).collect();
+        for id in ids {
+            self.kill_terminal(id, window, cx);
+        }
+    }
+
+    /// Settings or the theme changed: every terminal takes the new style and options.
+    pub(crate) fn apply_terminal_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.settings();
+        let style = crate::settings::terminal_style(settings, cx);
+        let options = TerminalOptions::from_settings(&settings.terminal);
+        let views: Vec<_> = self.terminals.all().map(|t| t.view.clone()).collect();
+        for view in views {
+            view.update(cx, |v, cx| {
+                v.set_style(style.clone(), cx);
+                v.update_terminal(cx, |t| t.set_options(&options));
+            });
+        }
+    }
+
+    /// Open a cmd+clicked link: a URL in the browser, a file in the editor at its line and
+    /// column, a folder of the workspace in the Explorer (VS Code's "Focus folder in
+    /// explorer"); a folder outside it is shown in Finder, where VS Code opens a new window.
+    pub fn open_terminal_link(
+        &mut self,
+        target: LinkTarget,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let nv_terminal::links::LinkTarget::Url(url) = target {
-            cx.open_url(&url);
+        match target {
+            LinkTarget::Url(url) => cx.open_url(&url),
+            LinkTarget::File { path, line, col } => {
+                if let Some(line) = line {
+                    let col = col.unwrap_or(1).saturating_sub(1) as usize;
+                    self.pending_selection = Some((path.clone(), line.saturating_sub(1), col..col));
+                }
+                self.open_path(path, window, cx);
+            }
+            LinkTarget::Folder(path) => {
+                if self.folder.as_deref().is_some_and(|f| path.starts_with(f)) {
+                    self.focus_explorer(window, cx);
+                    self.reveal_in_explorer(path, window, cx);
+                } else {
+                    cx.reveal_path(&path);
+                }
+            }
         }
     }
 }
@@ -716,4 +766,100 @@ pub fn register_terminal_commands(reg: &mut Registry<AppHandler>) {
         "Focus Previous Terminal in Terminal Group",
         |wb, window, cx| wb.focus_terminal_pane(false, window, cx),
     );
+    let on_view = |reg: &mut Registry<AppHandler>,
+                   id: &'static str,
+                   title: &'static str,
+                   f: fn(&mut TerminalView, &mut Context<TerminalView>)| {
+        register(reg, id, title, move |wb, _, cx| {
+            wb.with_active_terminal(cx, f)
+        });
+    };
+    on_view(
+        reg,
+        "workbench.action.terminal.copySelection",
+        "Copy Selection",
+        |v, cx| {
+            v.copy_selection(cx);
+        },
+    );
+    on_view(
+        reg,
+        "workbench.action.terminal.paste",
+        "Paste into Active Terminal",
+        TerminalView::paste,
+    );
+    on_view(
+        reg,
+        "workbench.action.terminal.selectAll",
+        "Select All",
+        TerminalView::select_all,
+    );
+    on_view(
+        reg,
+        "workbench.action.terminal.clearSelection",
+        "Clear Selection",
+        TerminalView::clear_selection,
+    );
+    on_view(reg, "workbench.action.terminal.clear", "Clear", |v, cx| {
+        v.update_terminal(cx, |t| t.clear())
+    });
+    on_view(
+        reg,
+        "workbench.action.terminal.scrollDown",
+        "Scroll Down (Line)",
+        |v, cx| v.update_terminal(cx, |t| t.scroll_lines(-1)),
+    );
+    on_view(
+        reg,
+        "workbench.action.terminal.scrollUp",
+        "Scroll Up (Line)",
+        |v, cx| v.update_terminal(cx, |t| t.scroll_lines(1)),
+    );
+    on_view(
+        reg,
+        "workbench.action.terminal.scrollDownPage",
+        "Scroll Down (Page)",
+        |v, cx| v.update_terminal(cx, |t| t.scroll_page(false)),
+    );
+    on_view(
+        reg,
+        "workbench.action.terminal.scrollUpPage",
+        "Scroll Up (Page)",
+        |v, cx| v.update_terminal(cx, |t| t.scroll_page(true)),
+    );
+    on_view(
+        reg,
+        "workbench.action.terminal.scrollToBottom",
+        "Scroll to Bottom",
+        |v, cx| v.update_terminal(cx, |t| t.scroll_to_bottom()),
+    );
+    on_view(
+        reg,
+        "workbench.action.terminal.scrollToTop",
+        "Scroll to Top",
+        |v, cx| v.update_terminal(cx, |t| t.scroll_to_top()),
+    );
+    register(
+        reg,
+        "workbench.action.terminal.killAll",
+        "Kill All Terminals",
+        |wb, window, cx| wb.kill_all_terminals(window, cx),
+    );
+    // `{ "text": "…" }` goes to the active terminal as typed.
+    reg.register(
+        CommandMeta {
+            id: CommandId("workbench.action.terminal.sendSequence"),
+            title: "Send Sequence",
+            category: Some("Terminal"),
+        },
+        Rc::new(|args: &Args, _window, cx| {
+            let Some(text) = args.get::<String>("text") else {
+                return;
+            };
+            Workbench::update_active(cx, move |wb, _, cx| {
+                wb.with_active_terminal(cx, |v, cx| v.send_text(&text, cx))
+            });
+        }),
+    )
+    .expect("unique");
 }

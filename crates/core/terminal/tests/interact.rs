@@ -235,3 +235,28 @@ fn select_all_stops_at_the_last_line_with_text() {
     t.select_all();
     assert_eq!(t.selection_text().as_deref(), Some("one\ntwo\n\n"));
 }
+
+#[test]
+fn clear_keeps_the_prompt_line_on_top() {
+    let mut t = term(10, 3);
+    t.feed(b"1\r\n2\r\n3\r\n4\r\n$ ls");
+    assert_eq!(t.history_size(), 2);
+    t.scroll_lines(1);
+    t.select_all();
+    t.clear();
+    assert_eq!(t.history_size(), 0);
+    assert_eq!(t.display_offset(), 0);
+    assert!(!t.has_selection());
+    assert_eq!(t.screen_text(), "$ ls");
+    // The cursor stays at the end of the prompt.
+    t.feed(b"x");
+    assert_eq!(t.screen_text(), "$ lsx");
+    // On the first line with no scrollback there is nothing to clear.
+    let mut t = term(10, 3);
+    t.feed(b"$ \x1b[3;1Hz\x1b[1;3H");
+    t.clear();
+    assert_eq!(t.screen_text(), "$\n\nz", "the screen stays");
+    t.feed(b"\x1b[2J\x1b[H$ ");
+    t.clear();
+    assert_eq!(t.screen_text(), "$");
+}
