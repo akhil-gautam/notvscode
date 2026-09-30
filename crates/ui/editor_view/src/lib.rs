@@ -5,6 +5,7 @@ pub mod cache;
 mod element;
 mod input;
 pub mod plan;
+pub mod scrollbars;
 pub mod style;
 mod view;
 

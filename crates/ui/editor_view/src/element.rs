@@ -5,13 +5,15 @@ use crate::{
     EditorStyle, EditorView,
     cache::LayoutKey,
     plan::{self, LineMeasure, Metrics, RectKind, RenderPlan, ViewState},
-    view::{self, LayoutSnapshot, RowsKey},
+    scrollbars::SliderState,
+    view::{self, LayoutSnapshot, RowsKey, ScrollState},
 };
 use gpui::{
-    App, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, Font,
-    FontStyle, FontWeight, GlobalElementId, Hsla, IntoElement, LayoutId, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, ShapedLine, SharedString, Style, TextAlign, TextRun,
-    UnderlineStyle, Window, fill, font, point, px, relative, size,
+    App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
+    Entity, Font, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
+    IntoElement, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, ShapedLine,
+    SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px,
+    relative, size,
 };
 use nv_display::DisplayLine;
 use std::rc::Rc;
@@ -32,6 +34,12 @@ pub struct Prepaint {
     numbers: Vec<(ShapedLine, f32)>,
     style: EditorStyle,
     focused: bool,
+    /// The vertical and horizontal sliders' opacity and state.
+    sliders: [(f32, SliderState); 2],
+    /// A slider is fading in or out: paint again next frame.
+    animating: bool,
+    /// The shown scrollbars, where the pointer is the arrow.
+    scrollbar_hitboxes: Vec<Hitbox>,
 }
 
 struct Shaped<'a>(&'a [(DisplayLine, ShapedLine)]);
@@ -136,7 +144,7 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Prepaint {
-        self.view.update(cx, |view, _| {
+        self.view.update(cx, |view, cx| {
             let style = view.style.clone();
             let digit_width = *view.digit_width.get_or_insert_with(|| {
                 let run = plain_run(&style, 1, style.foreground);
@@ -261,12 +269,45 @@ impl Element for EditorElement {
                 rows_key: Some(key),
                 plan: plan.clone(),
             });
+
+            let now = cx.background_executor().now();
+            let scroll = ScrollState {
+                top: view.editor.scroll_row() * metrics.line_height,
+                left: view.scroll_x,
+                height: metrics.height,
+                scroll_height: total.saturating_sub(1) as f32 * metrics.line_height
+                    + metrics.height,
+                width: metrics.width,
+                scroll_width: metrics.scroll_width(total, view.max_line_width),
+            };
+            let has = |kind| plan.rects.iter().any(|r| r.kind == kind);
+            let needed = (
+                has(RectKind::ScrollbarThumb),
+                has(RectKind::HorizontalScrollbarThumb),
+            );
+            view.update_scrollbars(scroll, needed, now, cx);
+            let [v, h] = view.slider_states();
+            let bars = view.scrollbars();
+            let sliders = [
+                (bars.vertical().opacity(now), v),
+                (bars.horizontal().opacity(now), h),
+            ];
+            let animating = bars.animating(now);
+            let scrollbar_hitboxes = view
+                .scrollbar_regions()
+                .into_iter()
+                .flatten()
+                .map(|r| window.insert_hitbox(r, HitboxBehavior::Normal))
+                .collect();
             Prepaint {
                 plan,
                 lines: lines_out,
                 numbers,
                 style,
                 focused: state.focused,
+                sliders,
+                animating,
+                scrollbar_hitboxes,
             }
         })
     }
@@ -355,15 +396,25 @@ impl Element for EditorElement {
                     tracing::warn!(%err, "failed to paint line number");
                 }
             }
-            for r in plan.rects.iter().filter(|r| {
-                matches!(
-                    r.kind,
-                    RectKind::ScrollbarThumb | RectKind::HorizontalScrollbarThumb
-                )
-            }) {
-                paint(window, r);
+            for r in &plan.rects {
+                let (opacity, state) = match r.kind {
+                    RectKind::ScrollbarThumb => prepaint.sliders[0],
+                    RectKind::HorizontalScrollbarThumb => prepaint.sliders[1],
+                    _ => continue,
+                };
+                if opacity > 0.0 {
+                    let mut q = quad(r);
+                    q.background = style.slider_color(state, opacity).into();
+                    window.paint_quad(q);
+                }
             }
         });
+        for hitbox in &prepaint.scrollbar_hitboxes {
+            window.set_cursor_style(CursorStyle::Arrow, hitbox);
+        }
+        if prepaint.animating {
+            window.request_animation_frame();
+        }
         // A drag follows the pointer anywhere in the window (element listeners only see it
         // while it hovers the editor), and ends wherever the button comes up.
         let view = self.view.clone();

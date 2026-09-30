@@ -1,12 +1,13 @@
 use crate::{
     EditorElement, EditorStyle,
     cache::{LayoutKey, LineLayoutCache},
-    plan::{self, Metrics},
+    plan::{self, Metrics, RectKind},
+    scrollbars::{ScrollbarVisibility, SliderState},
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollWheelEvent, ShapedLine,
-    Subscription, Window, div, point, prelude::*, px,
+    HoverListenerMode, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    Render, ScrollWheelEvent, ShapedLine, Subscription, Window, div, point, prelude::*, px,
 };
 use nv_command::Args;
 use nv_display::{DisplayLine, DisplayPoint};
@@ -121,6 +122,18 @@ impl Bar {
     }
 }
 
+/// What VS Code's `Scrollable.onScroll` compares: it fires (and reveals the scrollbars) when
+/// the scroll position or any scroll dimension changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScrollState {
+    pub top: f32,
+    pub left: f32,
+    pub height: f32,
+    pub scroll_height: f32,
+    pub width: f32,
+    pub scroll_width: f32,
+}
+
 /// A scrollbar slider being dragged (VS Code `_sliderPointerDown`): the scrollbar's state
 /// when the drag started, and where the pointer and the slider were along the track.
 struct SliderDrag {
@@ -149,6 +162,14 @@ pub struct EditorView {
     pub(crate) reveal_x: bool,
     autoscroll: Option<Autoscroll>,
     slider_drag: Option<SliderDrag>,
+    /// When the scrollbars show and how opaque they are.
+    scrollbars: ScrollbarVisibility,
+    /// The last frame's scroll position and dimensions.
+    scroll_state: Option<ScrollState>,
+    /// The deadline the running hide timer waits for.
+    hide_timer: Option<Instant>,
+    /// The pointer over the editor (for the slider's hover colour).
+    pointer: Option<Point<Pixels>>,
     autoscroll_epoch: usize,
     blink_epoch: usize,
     _subscriptions: Vec<Subscription>,
@@ -194,6 +215,10 @@ impl EditorView {
             reveal_x: false,
             autoscroll: None,
             slider_drag: None,
+            scrollbars: ScrollbarVisibility::default(),
+            scroll_state: None,
+            hide_timer: None,
+            pointer: None,
             row_builds: 0,
             autoscroll_epoch: 0,
             blink_epoch: 0,
@@ -442,8 +467,156 @@ impl EditorView {
 
     // ---- scrollbars -----------------------------------------------------------------------
 
-    /// The scrollbar under a window position, if it is needed (a scrollbar that is not has
-    /// `pointer-events:none` in VS Code, so the text gets the click), and the pointer's
+    /// When the scrollbars show (VS Code hides them unless the pointer is over the editor,
+    /// a slider is dragged, or it scrolled in the last 500ms).
+    pub fn scrollbars(&self) -> &ScrollbarVisibility {
+        &self.scrollbars
+    }
+
+    /// The pointer over a window position: the arrow over a shown scrollbar (VS Code's
+    /// scrollbar has no cursor of its own; an invisible one lets the pointer through to the
+    /// text), else the I-beam.
+    pub fn cursor_style_at(&self, position: Point<Pixels>) -> CursorStyle {
+        if self
+            .scrollbar_regions()
+            .iter()
+            .flatten()
+            .any(|r| r.contains(&position))
+        {
+            CursorStyle::Arrow
+        } else {
+            CursorStyle::IBeam
+        }
+    }
+
+    /// Window bounds of the vertical and horizontal scrollbars that are shown.
+    pub(crate) fn scrollbar_regions(&self) -> [Option<Bounds<Pixels>>; 2] {
+        let Some(l) = &self.layout else {
+            return [None, None];
+        };
+        let m = &l.metrics;
+        let o = l.bounds.origin;
+        let has = |kind| l.plan.rects.iter().any(|r| r.kind == kind);
+        let vertical = (self.scrollbars.vertical().is_visible() && has(RectKind::ScrollbarThumb))
+            .then(|| {
+                Bounds::new(
+                    point(o.x + px(m.width - plan::SCROLLBAR_WIDTH), o.y),
+                    gpui::size(px(plan::SCROLLBAR_WIDTH), px(m.height)),
+                )
+            });
+        let total = self.editor.display_row_count();
+        let horizontal = (self.scrollbars.horizontal().is_visible()
+            && has(RectKind::HorizontalScrollbarThumb))
+        .then(|| {
+            let h = plan::HORIZONTAL_SCROLLBAR_HEIGHT;
+            let w = (m.content_width(total) - plan::SCROLLBAR_WIDTH).max(0.0);
+            Bounds::new(
+                point(o.x + px(l.text_x), o.y + px(m.height - h)),
+                gpui::size(px(w), px(h)),
+            )
+        });
+        [vertical, horizontal]
+    }
+
+    /// How each slider is painted: hovered while the pointer is on it, active while dragged.
+    pub fn slider_states(&self) -> [SliderState; 2] {
+        let over = |kind: RectKind| {
+            let (Some(l), Some(p)) = (&self.layout, self.pointer) else {
+                return false;
+            };
+            l.plan.rects.iter().any(|r| {
+                r.kind == kind
+                    && Bounds::new(
+                        point(l.bounds.origin.x + px(r.x), l.bounds.origin.y + px(r.y)),
+                        gpui::size(px(r.w), px(r.h)),
+                    )
+                    .contains(&p)
+            })
+        };
+        let dragged = |vertical: bool| {
+            self.slider_drag
+                .as_ref()
+                .is_some_and(|d| d.bar.vertical == vertical)
+        };
+        [
+            SliderState::new(
+                self.scrollbars.vertical().is_visible() && over(RectKind::ScrollbarThumb),
+                dragged(true),
+            ),
+            SliderState::new(
+                self.scrollbars.horizontal().is_visible()
+                    && over(RectKind::HorizontalScrollbarThumb),
+                dragged(false),
+            ),
+        ]
+    }
+
+    /// A frame laid out the scrollbars: `ScrollbarState.isNeeded` for each, and a scroll
+    /// event when the position or a dimension changed since the last frame.
+    pub(crate) fn update_scrollbars(
+        &mut self,
+        state: ScrollState,
+        needed: (bool, bool),
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        self.scrollbars.set_needed(needed.0, needed.1, now);
+        if self.scroll_state != Some(state) {
+            self.scroll_state = Some(state);
+            self.scrollbars.scrolled(now);
+        }
+        self.sync_hide_timer(cx);
+    }
+
+    /// Keep one timer running for the scrollbars' pending hide (`cancelAndSet`).
+    fn sync_hide_timer(&mut self, cx: &mut Context<Self>) {
+        let deadline = self.scrollbars.hide_deadline();
+        if deadline == self.hide_timer {
+            return;
+        }
+        self.hide_timer = deadline;
+        let Some(at) = deadline else { return };
+        cx.spawn(async move |this, cx| {
+            let wait = at.saturating_duration_since(cx.background_executor().now());
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                if this.hide_timer != Some(at) {
+                    return;
+                }
+                this.hide_timer = None;
+                let now = cx.background_executor().now().max(at);
+                this.scrollbars.fire_hide_timer(now);
+                this.sync_hide_timer(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn on_hover(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if *hovered {
+            self.scrollbars.mouse_over(now);
+        } else {
+            self.scrollbars.mouse_leave(now);
+            self.pointer = None;
+        }
+        self.sync_hide_timer(cx);
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let before = self.slider_states();
+        self.pointer = Some(ev.position);
+        if self.slider_states() != before {
+            cx.notify();
+        }
+    }
+
+    /// The scrollbar under a window position, if it is shown (an invisible scrollbar, or one
+    /// that is not needed, has `pointer-events:none` in VS Code, so the text gets the click),
+    /// and the pointer's
     /// position along its track. The vertical bar is full height and owns the corner; the
     /// horizontal one spans the text area less the vertical bar (`getRectangleLargeSize`).
     fn scrollbar_at(&self, position: Point<Pixels>) -> Option<(Bar, f32)> {
@@ -465,7 +638,8 @@ impl EditorView {
                 scroll_size: total.saturating_sub(1) as f32 * m.line_height + m.height,
                 position: self.editor.scroll_row() * m.line_height,
             };
-            return bar.slider().map(|_| (bar, y));
+            let shown = self.scrollbars.vertical().is_visible();
+            return bar.slider().filter(|_| shown).map(|_| (bar, y));
         }
         let bar = Bar {
             vertical: false,
@@ -478,7 +652,8 @@ impl EditorView {
         let along = x - bar.origin;
         let on_track = y >= m.height - plan::HORIZONTAL_SCROLLBAR_HEIGHT
             && (0.0..bar.visible - bar.opposite).contains(&along);
-        (on_track && bar.slider().is_some()).then_some((bar, along))
+        let shown = self.scrollbars.horizontal().is_visible();
+        (on_track && shown && bar.slider().is_some()).then_some((bar, along))
     }
 
     /// VS Code `AbstractScrollbar._onPointerDown` with `editor.scrollbar.scrollByPage` false
@@ -500,6 +675,9 @@ impl EditorView {
             pointer,
             slider,
         });
+        self.scrollbars.drag_start(cx.background_executor().now());
+        self.sync_hide_timer(cx);
+        cx.notify();
     }
 
     /// Scroll along `bar`'s axis to `position` (clamped); returns the position reached.
@@ -589,7 +767,11 @@ impl EditorView {
     /// The left button went up anywhere in the window.
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
         self.autoscroll = None;
-        self.slider_drag = None;
+        if self.slider_drag.take().is_some() {
+            self.scrollbars.drag_end(cx.background_executor().now());
+            self.sync_hide_timer(cx);
+            cx.notify();
+        }
         if self.editor.is_dragging() {
             self.update_editor(cx, |ed| ed.mouse_up());
         }
@@ -841,6 +1023,11 @@ impl Render for EditorView {
             .size_full()
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            // VS Code's scrollable element listens on the whole editor (`listenOnDomNode`);
+            // typing must not count as the pointer leaving.
+            .on_hover(cx.listener(Self::on_hover))
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(EditorElement::new(cx.entity()))
     }

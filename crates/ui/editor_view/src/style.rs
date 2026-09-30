@@ -31,7 +31,10 @@ pub struct EditorStyle {
     pub cursor: Hsla,
     pub line_number: Hsla,
     pub active_line_number: Hsla,
+    /// `scrollbarSlider.background`, `.hoverBackground` and `.activeBackground`.
     pub scrollbar_thumb: Hsla,
+    pub scrollbar_thumb_hover: Hsla,
+    pub scrollbar_thumb_active: Hsla,
     /// Indexed by `HighlightId.0`.
     pub tokens: Vec<TokenPaint>,
 }
@@ -71,6 +74,8 @@ impl EditorStyle {
             line_number: color("editorLineNumber.foreground"),
             active_line_number: color("editorLineNumber.activeForeground"),
             scrollbar_thumb: color("scrollbarSlider.background"),
+            scrollbar_thumb_hover: color("scrollbarSlider.hoverBackground"),
+            scrollbar_thumb_active: color("scrollbarSlider.activeBackground"),
             tokens: HIGHLIGHT_NAMES
                 .iter()
                 .map(|name| {
@@ -98,6 +103,17 @@ impl EditorStyle {
             Cursor => Some(self.cursor),
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),
         }
+    }
+
+    /// A slider's colour in `state`, at the scrollbar's `opacity`.
+    pub fn slider_color(&self, state: crate::scrollbars::SliderState, opacity: f32) -> Hsla {
+        use crate::scrollbars::SliderState::*;
+        let c = match state {
+            Normal => self.scrollbar_thumb,
+            Hovered => self.scrollbar_thumb_hover,
+            Active => self.scrollbar_thumb_active,
+        };
+        c.opacity(opacity)
     }
 
     pub fn token(&self, id: Option<nv_syntax::HighlightId>) -> TokenPaint {

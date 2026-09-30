@@ -28,6 +28,9 @@ pub const MIN_THUMB: f32 = 20.0;
 /// `.monaco-editor .top-left-radius{border-top-left-radius:3px}` (and the other corners):
 /// VS Code's `editor.roundedSelection` (default true).
 pub const SELECTION_RADIUS: f32 = 3.0;
+/// `.modern-ui .monaco-scrollable-element>.scrollbar>.slider{border-radius:
+/// var(--vscode-cornerRadius-small)}`, and `cornerRadius.small` is 4px.
+pub const SLIDER_RADIUS: f32 = 4.0;
 /// `SelectionsOverlay.ROUNDED_PIECE_WIDTH`: the pieces that join a selection's inner corners.
 pub const ROUNDED_PIECE_WIDTH: f32 = 10.0;
 
@@ -204,6 +207,19 @@ pub struct Rect {
 }
 
 impl Rect {
+    fn slider(kind: RectKind, x: f32, y: f32, w: f32, h: f32) -> Rect {
+        let r = SLIDER_RADIUS;
+        Rect {
+            radii: Corners {
+                top_left: r,
+                top_right: r,
+                bottom_right: r,
+                bottom_left: r,
+            },
+            ..Rect::new(kind, x, y, w, h)
+        }
+    }
+
     fn new(kind: RectKind, x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect {
             kind,
@@ -517,7 +533,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     // Scrollbar: content is every row plus a viewport below the last (scrollBeyondLastLine).
     let content = total.saturating_sub(1) as f32 * m.line_height + m.height;
     if let Some((h, y)) = slider(m.height, 0.0, content, scroll * m.line_height) {
-        rects.push(Rect::new(
+        rects.push(Rect::slider(
             RectKind::ScrollbarThumb,
             m.width - SCROLLBAR_WIDTH,
             y,
@@ -530,7 +546,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     let visible = m.content_width(total);
     let scroll_width = m.scroll_width(total, state.max_line_width);
     if let Some((w, x)) = slider(visible, SCROLLBAR_WIDTH, scroll_width, scroll_x) {
-        rects.push(Rect::new(
+        rects.push(Rect::slider(
             RectKind::HorizontalScrollbarThumb,
             text_x + x,
             m.height - HORIZONTAL_SCROLLBAR_HEIGHT,
