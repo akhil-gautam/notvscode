@@ -540,7 +540,7 @@ impl Workbench {
     }
 
     /// Forget a document no group shows any more (a replaced preview, a closed tab).
-    fn drop_unshown(&mut self, id: Option<DocId>) {
+    pub(crate) fn drop_unshown(&mut self, id: Option<DocId>) {
         if let Some(id) = id
             && !self.groups.is_open(id)
         {

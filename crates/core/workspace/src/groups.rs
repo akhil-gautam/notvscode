@@ -85,6 +85,12 @@ impl<D: Copy + PartialEq + Debug> Group<D> {
     /// opened pinned); a new tab goes right of the active tab, and a preview open closes
     /// the old preview tab wherever it is. Returns the doc a preview replaced.
     fn open(&mut self, doc: D, mode: OpenMode) -> Option<D> {
+        self.open_at(doc, mode, None)
+    }
+
+    /// [`Group::open`] with a new tab at `index` (`None`: right of the active tab), the
+    /// index counted before a replaced preview closes.
+    fn open_at(&mut self, doc: D, mode: OpenMode, index: Option<usize>) -> Option<D> {
         if let Some(i) = self.index_of(doc) {
             if mode == OpenMode::Pinned {
                 self.tabs[i].preview = false;
@@ -96,7 +102,9 @@ impl<D: Copy + PartialEq + Debug> Group<D> {
             doc,
             preview: mode == OpenMode::Preview,
         };
-        let mut at = self.active.map_or(self.tabs.len(), |a| a + 1);
+        let mut at = index
+            .unwrap_or_else(|| self.active.map_or(self.tabs.len(), |a| a + 1))
+            .min(self.tabs.len());
         let mut replaced = None;
         if mode == OpenMode::Preview
             && let Some(p) = self.preview_index()
@@ -401,47 +409,54 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
     }
 
     /// Drag a tab to another group (at `index`), or `workbench.action.moveEditorToNextGroup`.
-    /// The doc moves (keeping its preview state), becomes active there, and an emptied
-    /// source group closes.
-    pub fn move_to_group(&mut self, doc: D, from: usize, to: usize, index: Option<usize>) {
+    /// The doc moves, becomes active there, and an emptied source group closes. It opens in
+    /// the target with its preview state (VS Code `doMoveEditorAcrossGroups`), so a moved
+    /// preview replaces the target's preview, which is returned.
+    pub fn move_to_group(
+        &mut self,
+        doc: D,
+        from: usize,
+        to: usize,
+        index: Option<usize>,
+    ) -> Option<D> {
         if from == to || from >= self.groups.len() || to >= self.groups.len() {
-            return;
+            return None;
         }
-        let Some(i) = self.groups[from].index_of(doc) else {
-            return;
-        };
+        let i = self.groups[from].index_of(doc)?;
         let preview = self.groups[from].tabs[i].preview;
         self.groups[from].close(doc);
         let target = &mut self.groups[to];
-        if let Some(existing) = target.index_of(doc) {
+        let replaced = if let Some(existing) = target.index_of(doc) {
             target.set_active(existing);
+            None
         } else {
-            let at = index
-                .unwrap_or_else(|| target.active.map_or(target.tabs.len(), |a| a + 1))
-                .min(target.tabs.len());
-            target.tabs.insert(at, Tab { doc, preview });
-            target.set_active(at);
-        }
+            let mode = if preview {
+                OpenMode::Preview
+            } else {
+                OpenMode::Pinned
+            };
+            target.open_at(doc, mode, index)
+        };
         self.set_active_group(to);
         if self.groups[from].is_empty() && self.groups.len() > 1 {
             self.remove_group(from);
         }
+        replaced
     }
 
     /// Ctrl+Cmd+Right: move the active document to the next group, creating one if needed.
     /// A lone tab in the last group moves into a new group and its own group closes, as in
-    /// VS Code (the result differs only in the group's id).
-    pub fn move_active_to_next_group(&mut self) {
-        let Some(doc) = self.active_doc() else {
-            return;
-        };
+    /// VS Code (the result differs only in the group's id). Returns the preview it replaced
+    /// ([`EditorGroups::move_to_group`]).
+    pub fn move_active_to_next_group(&mut self) -> Option<D> {
+        let doc = self.active_doc()?;
         let from = self.active;
         let to = if from + 1 < self.groups.len() {
             from + 1
         } else {
             self.insert_group(from + 1)
         };
-        self.move_to_group(doc, from, to, None);
+        self.move_to_group(doc, from, to, None)
     }
 
     /// `workbench.action.nextEditor` / `previousEditor`: the next tab in the group, then the

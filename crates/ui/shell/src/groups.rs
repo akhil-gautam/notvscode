@@ -146,7 +146,8 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
         "workbench.action.moveEditorToNextGroup",
         "Move Editor into Next Group",
         |wb, w, cx| {
-            wb.groups.move_active_to_next_group();
+            let replaced = wb.groups.move_active_to_next_group();
+            wb.drop_unshown(replaced);
             wb.focus_active_editor(w, cx)
         },
     );
@@ -352,7 +353,8 @@ impl Workbench {
     pub fn move_active_to_group(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.groups.active_index();
         if let Some(doc) = self.groups.active_doc() {
-            self.groups.move_to_group(doc, from, to, None);
+            let replaced = self.groups.move_to_group(doc, from, to, None);
+            self.drop_unshown(replaced);
             self.focus_active_editor(window, cx);
         }
     }
@@ -431,7 +433,8 @@ impl Workbench {
                 self.groups.activate(from, t);
             }
         } else {
-            self.groups.move_to_group(doc, from, to, index);
+            let replaced = self.groups.move_to_group(doc, from, to, index);
+            self.drop_unshown(replaced);
         }
         self.focus_active_editor(window, cx);
     }

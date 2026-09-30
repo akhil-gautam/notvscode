@@ -321,3 +321,19 @@ fn close_editors_to_the_right_and_close_others_pin_the_kept_editor(cx: &mut Test
     keys(&h, cx, "alt-cmd-t");
     assert_eq!(show(&h, cx), ">[*e.txt]");
 }
+
+#[gpui::test]
+fn a_preview_moved_into_a_group_replaces_its_preview(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    open_with(&h, cx, "p.txt", OpenMode::Preview);
+    keys(&h, cx, "cmd-\\");
+    open_with(&h, cx, "x.txt", OpenMode::Preview);
+    keys(&h, cx, "cmd-1");
+    open_with(&h, cx, "q.txt", OpenMode::Preview);
+    assert_eq!(show(&h, cx), ">[a.txt *~q.txt] [*~x.txt]");
+    // ctrl+cmd+right: the moved preview replaces the next group's preview.
+    keys(&h, cx, "ctrl-cmd-right");
+    assert_eq!(show(&h, cx), "[*a.txt] >[*~q.txt]");
+    assert_eq!(h.tabs(cx), 2, "the replaced preview document is gone");
+}
