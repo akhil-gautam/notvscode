@@ -267,8 +267,8 @@ fn scrolling_alone_does_not_announce_a_change(cx: &mut TestAppContext) {
     cx.simulate_input("x");
     assert_eq!(
         events.borrow().as_slice(),
-        &[EditorEvent::Changed, EditorEvent::Typed],
-        "typing announces the change, then that it was typed"
+        &[EditorEvent::Typed, EditorEvent::Changed],
+        "typing says it was typed, then announces the change"
     );
 }
 

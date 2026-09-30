@@ -77,9 +77,13 @@ impl EntityInputHandler for EditorView {
             .map(|r| self.to_bytes(&r))
             .or_else(|| self.marked.take());
         self.marked = None;
-        match self.update_editor(cx, |ed| ed.input_text(range, text)) {
-            Ok(_) => cx.emit(crate::EditorEvent::Typed),
-            Err(err) => tracing::warn!(%err, "text input failed"),
+        // Announced first, so listeners see it before the change (VS Code `onWillType`),
+        // with the text already there.
+        if !self.editor.options.read_only {
+            cx.emit(crate::EditorEvent::Typed);
+        }
+        if let Err(err) = self.update_editor(cx, |ed| ed.input_text(range, text)) {
+            tracing::warn!(%err, "text input failed");
         }
     }
 

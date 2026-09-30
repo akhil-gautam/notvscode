@@ -1,0 +1,416 @@
+//! Accepting a suggestion (VS Code `SuggestController._insertSuggestion`): Enter or Tab
+//! (`acceptSelectedSuggestion`), Shift+Enter or Shift+Tab (the other of insert and replace,
+//! `acceptAlternativeSelectedSuggestion`), a click, or typing one of the item's commit
+//! characters. The item's text goes in as a snippet over the word typed so far (and, to
+//! replace, the rest of the word), at every cursor whose text around it matches; its
+//! additional edits (imports) apply first, or once `completionItem/resolve` returns them;
+//! then its command runs.
+use crate::{
+    documents::{DocId, update_workbench},
+    globals::Commands,
+    suggest::{Trigger, WidgetState},
+    workbench::Workbench,
+};
+use gpui::{Context, Window};
+use nv_command::Args;
+use nv_editor::snippet::escape;
+use nv_lsp::Suggestion;
+use nv_lsp::lsp::{self, CompletionOptions, request::ResolveCompletionItem};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+/// The variables a snippet may use beyond the editor's own (`TM_SELECTED_TEXT` and the
+/// like): the file's, the workspace's and the clipboard (VS Code's
+/// `ModelBasedVariableResolver`, `WorkspaceBasedVariableResolver` and
+/// `ClipboardBasedVariableResolver`).
+pub fn snippet_variables(
+    path: Option<PathBuf>,
+    folder: Option<PathBuf>,
+    clipboard: Option<String>,
+) -> impl Fn(&str) -> Option<String> {
+    move |name| {
+        let file = path.as_deref();
+        let name_of = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        match name {
+            "TM_FILENAME" => file.and_then(name_of),
+            "TM_FILENAME_BASE" => {
+                file.and_then(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()))
+            }
+            "TM_DIRECTORY" => file
+                .and_then(Path::parent)
+                .map(|d| d.to_string_lossy().into_owned()),
+            "TM_FILEPATH" => file.map(|p| p.to_string_lossy().into_owned()),
+            "RELATIVE_FILEPATH" => file.map(|p| {
+                folder
+                    .as_deref()
+                    .and_then(|f| p.strip_prefix(f).ok())
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .into_owned()
+            }),
+            "CLIPBOARD" => clipboard.clone(),
+            "WORKSPACE_NAME" => folder.as_deref().and_then(name_of),
+            "WORKSPACE_FOLDER" => folder.as_ref().map(|f| f.to_string_lossy().into_owned()),
+            _ => None,
+        }
+    }
+}
+
+/// `SnippetSession.adjustSelection` for every cursor: the primary's range reaches
+/// `before` bytes back and `after` on; another cursor's does so only where its text there
+/// is the same as the primary's.
+fn overwrite_ranges(
+    rope: &nv_text::Rope,
+    cursors: &[Range<usize>],
+    primary: usize,
+    before: usize,
+    after: usize,
+) -> Vec<Range<usize>> {
+    let Some(p) = cursors.get(primary) else {
+        return Vec::new();
+    };
+    let within_line = |at: usize, back: usize, fwd: usize| -> Option<Range<usize>> {
+        let line = rope.line_range(rope.byte_to_line(at));
+        let r = at.checked_sub(back)?..at + fwd;
+        (r.start >= line.start
+            && r.end <= line.end
+            && rope.is_boundary(r.start)
+            && rope.is_boundary(r.end))
+        .then_some(r)
+    };
+    let before_text = within_line(p.start, before, 0).map(|r| rope.slice(r).into_owned());
+    let after_text = within_line(p.end, 0, after).map(|r| rope.slice(r).into_owned());
+    cursors
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let start = within_line(c.start, before, 0)
+                .filter(|r| i == primary || before_text.as_deref() == Some(&*rope.slice(r.clone())))
+                .map_or(c.start, |r| r.start);
+            let end = within_line(c.end, 0, after)
+                .filter(|r| i == primary || after_text.as_deref() == Some(&*rope.slice(r.clone())))
+                .map_or(c.end, |r| r.end);
+            start..end
+        })
+        .collect()
+}
+
+/// The resolved fields VS Code takes from `completionItem/resolve`.
+fn merge_resolved(item: &mut lsp::CompletionItem, resolved: lsp::CompletionItem) {
+    if resolved.detail.is_some() {
+        item.detail = resolved.detail;
+    }
+    if resolved.documentation.is_some() {
+        item.documentation = resolved.documentation;
+    }
+    if resolved.additional_text_edits.is_some() {
+        item.additional_text_edits = resolved.additional_text_edits;
+    }
+    if resolved.command.is_some() {
+        item.command = resolved.command;
+    }
+}
+
+fn resolves(provider: Option<&CompletionOptions>) -> bool {
+    provider.and_then(|p| p.resolve_provider) == Some(true)
+}
+
+impl Workbench {
+    /// `acceptSelectedSuggestion` / `acceptAlternativeSelectedSuggestion`.
+    pub fn suggest_accept(
+        &mut self,
+        alternative: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self
+            .suggest
+            .as_ref()
+            .and_then(|s| s.widget.read(cx).selected())
+        else {
+            return;
+        };
+        self.suggest_accept_at(ix, alternative, None, window, cx);
+    }
+
+    /// Accept match `ix`; `commit` is a commit character just typed after the word, taken
+    /// out first and typed again after.
+    pub(crate) fn suggest_accept_at(
+        &mut self,
+        ix: usize,
+        alternative: bool,
+        commit: Option<char>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.suggest.take() else {
+            return;
+        };
+        session
+            .view
+            .update(cx, |v, cx| v.set_content_widget(None, cx));
+        let suggestion = {
+            let w = session.widget.read(cx);
+            let Some(m) = w.matches().get(ix) else { return };
+            let Some(s) = w
+                .model
+                .as_ref()
+                .and_then(|model| model.items().get(m.index))
+            else {
+                return;
+            };
+            s.clone()
+        };
+        let Some(doc) = self.doc(session.doc) else {
+            return;
+        };
+        let (view, path) = (doc.view.clone(), doc.path.clone());
+        let language = view.read(cx).editor().language().id;
+        let replace = self.settings.for_language(language).editor.suggest.replace != alternative;
+        let provider = self
+            .server_for(session.doc)
+            .and_then(|s| s.capabilities.completion_provider.clone());
+        let clipboard = cx.read_from_clipboard().and_then(|c| c.text());
+        let variables = snippet_variables(path, self.folder.clone(), clipboard);
+        let template = if suggestion.is_snippet {
+            suggestion.text.clone()
+        } else {
+            escape(&suggestion.text)
+        };
+        let item = &suggestion.item;
+        let inserted = view.update(cx, |v, cx| {
+            v.update_editor(cx, |e| {
+                if let Some(c) = commit {
+                    let len = c.len_utf8();
+                    let removals: Vec<nv_text::TextEdit> = e
+                        .selections()
+                        .ranges()
+                        .iter()
+                        .filter(|r| r.head >= len)
+                        .map(|r| nv_text::TextEdit {
+                            range: r.head - len..r.head,
+                            new_text: String::new(),
+                        })
+                        .collect();
+                    let _ = e.apply_edits(&removals);
+                }
+                // `getOverwriteInfo`: from the item's start to the cursor, and from the
+                // cursor to its insert (or replace) end plus what typing added after it.
+                let head = e.selections().primary().head;
+                let rope = e.rope();
+                let end = if replace {
+                    suggestion.replace.end
+                } else {
+                    suggestion.insert.end
+                };
+                let line_end = rope.line_range(rope.byte_to_line(head)).end;
+                let suffix_start = line_end.saturating_sub(session.suffix);
+                let before = head.saturating_sub(suggestion.insert.start);
+                let after = end.saturating_sub(session.cursor) + suffix_start.saturating_sub(head);
+                e.push_undo_stop();
+                if let Some(edits) = &item.additional_text_edits {
+                    let edits = nv_lsp::text_edits(e.rope(), edits);
+                    if let Err(err) = e.apply_edits(&edits) {
+                        tracing::warn!(%err, "additional completion edits not applied");
+                    }
+                }
+                let cursors: Vec<Range<usize>> =
+                    e.selections().ranges().iter().map(|r| r.range()).collect();
+                let primary = e.selections().primary_index();
+                let ranges = overwrite_ranges(e.rope(), &cursors, primary, before, after);
+                let len_before = e.rope().len_bytes();
+                if let Err(err) = e.insert_snippet(&template, &ranges, &variables) {
+                    tracing::warn!(%err, "completion not inserted");
+                    return None;
+                }
+                let first = ranges.first().cloned().unwrap_or_default();
+                // The first insertion's end, for edits resolved later.
+                let grown = e.rope().len_bytes() as isize - len_before as isize;
+                let end = (first.end as isize + grown / ranges.len().max(1) as isize).max(0);
+                if let Some(c) = commit {
+                    let _ = e.input_text(None, &c.to_string());
+                }
+                Some(end as usize)
+            })
+        });
+        let Some(end) = inserted else {
+            return;
+        };
+        // Resolved already (when selected) or not, the edits may still be on their way.
+        if item.additional_text_edits.is_none() && resolves(provider.as_ref()) {
+            self.suggest_resolve_edits(session.doc, suggestion.item.clone(), end, window, cx);
+        }
+        if let Some(command) = &item.command {
+            self.suggest_run_command(session.doc, command, window, cx);
+        }
+    }
+
+    /// `suggestController.additionalTextEdits.async`: the resolved item's additional edits,
+    /// unless one starts past the inserted text (the text after it may have moved).
+    fn suggest_resolve_edits(
+        &mut self,
+        id: DocId,
+        item: lsp::CompletionItem,
+        end: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(server) = self.server_for(id) else {
+            return;
+        };
+        let request = server.server.request::<ResolveCompletionItem>(item);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(resolved) = request.await else { return };
+            update_workbench(&this, cx, move |wb, _, cx| {
+                let Some(doc) = wb.doc(id) else { return };
+                let Some(edits) = resolved.additional_text_edits.filter(|e| !e.is_empty()) else {
+                    return;
+                };
+                doc.view.clone().update(cx, |v, cx| {
+                    v.update_editor(cx, |e| {
+                        let edits = nv_lsp::text_edits(e.rope(), &edits);
+                        if edits.iter().any(|x| x.range.start > end) {
+                            return;
+                        }
+                        if let Err(err) = e.apply_edits(&edits) {
+                            tracing::warn!(%err, "resolved completion edits not applied");
+                        }
+                        e.push_undo_stop();
+                    })
+                });
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// The item's command: `editor.action.triggerSuggest` asks again; a command of ours
+    /// runs; one the server executes goes to `workspace/executeCommand`.
+    fn suggest_run_command(
+        &mut self,
+        id: DocId,
+        command: &lsp::Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if command.command == "editor.action.triggerSuggest" {
+            self.suggest_request(id, true, Trigger::Invoked, window, cx);
+            return;
+        }
+        if cx.global::<Commands>().0.get(&command.command).is_some() {
+            let id = command.command.clone();
+            let args = command
+                .arguments
+                .as_ref()
+                .and_then(|a| a.first().cloned())
+                .map_or_else(Args::none, Args);
+            window.defer(cx, move |window, cx| {
+                crate::globals::dispatch_command(&id, &args, window, cx);
+            });
+            return;
+        }
+        let Some(server) = self.server_for(id) else {
+            return;
+        };
+        let executes = server
+            .capabilities
+            .execute_command_provider
+            .as_ref()
+            .is_some_and(|p| p.commands.contains(&command.command));
+        if executes {
+            let request =
+                server
+                    .server
+                    .request::<lsp::request::ExecuteCommand>(lsp::ExecuteCommandParams {
+                        command: command.command.clone(),
+                        arguments: command.arguments.clone().unwrap_or_default(),
+                        work_done_progress_params: Default::default(),
+                    });
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(err) = request.await {
+                        tracing::warn!(%err, "completion command failed");
+                    }
+                })
+                .detach();
+        }
+    }
+
+    /// `CommitCharacterController`: typing one of the selected item's commit characters
+    /// (or the server's `allCommitCharacters`) accepts it. True when it did.
+    pub(crate) fn suggest_commit_character(
+        &mut self,
+        id: DocId,
+        c: char,
+        provider: Option<&CompletionOptions>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(s) = self.suggest.as_ref().filter(|s| s.doc == id) else {
+            return false;
+        };
+        let w = s.widget.read(cx);
+        if w.state != WidgetState::Open {
+            return false;
+        }
+        let (Some(ix), Some(item)) = (w.selected(), w.selected_suggestion()) else {
+            return false;
+        };
+        let chars = item
+            .item
+            .commit_characters
+            .as_ref()
+            .or(provider.and_then(|p| p.all_commit_characters.as_ref()));
+        if !chars.is_some_and(|cs| cs.iter().any(|x| x.starts_with(c))) {
+            return false;
+        }
+        self.suggest_accept_at(ix, false, Some(c), window, cx);
+        true
+    }
+
+    /// Resolve the selected item (its detail and documentation show in the widget).
+    pub(crate) fn suggest_resolve_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = &self.suggest else { return };
+        let provider = self
+            .server_for(s.doc)
+            .and_then(|x| x.capabilities.completion_provider.clone());
+        if !resolves(provider.as_ref()) {
+            return;
+        }
+        let widget = s.widget.clone();
+        let (epoch, doc) = (s.epoch, s.doc);
+        let Some((index, item)) = widget.update(cx, |w, _| {
+            let ix = w.selected()?;
+            let index = w.matches().get(ix)?.index;
+            let model = w.model.as_mut()?;
+            let s: &mut Suggestion = model.item_mut(index)?;
+            if s.resolved {
+                return None;
+            }
+            // Asked once: a failed resolve is not retried.
+            s.resolved = true;
+            Some((index, s.item.clone()))
+        }) else {
+            return;
+        };
+        let Some(server) = self.server_for(doc) else {
+            return;
+        };
+        let request = server.server.request::<ResolveCompletionItem>(item);
+        cx.spawn(async move |this, cx| {
+            let Ok(resolved) = request.await else { return };
+            let _ = this.update(cx, |wb, cx| {
+                let Some(s) = wb.suggest.as_ref().filter(|s| s.epoch == epoch) else {
+                    return;
+                };
+                s.widget.update(cx, |w, cx| {
+                    if let Some(s) = w.model.as_mut().and_then(|m| m.item_mut(index)) {
+                        merge_resolved(&mut s.item, resolved);
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+}

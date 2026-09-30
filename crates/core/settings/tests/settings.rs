@@ -44,6 +44,7 @@ fn defaults_are_vs_code_macos_defaults() {
         (true, false, false, 10)
     );
     assert!(q.on_trigger_characters && q.accept_on_enter && !q.replace);
+    assert!(q.accept_on_commit_character);
     assert!(q.filter_graceful && q.match_on_word_start_only);
     assert_eq!(s.workbench.color_theme, "Dark 2026");
     assert_eq!(s.workbench.icon_theme.as_deref(), Some("vs-seti"));

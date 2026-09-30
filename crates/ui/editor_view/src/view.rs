@@ -66,7 +66,8 @@ pub enum EditorEvent {
     LinkHover(Option<usize>),
     /// A cmd+click at this offset.
     LinkClick(usize),
-    /// Text was typed or a composition committed (not pasted or run by a command); the
+    /// Text was typed or a composition committed (not pasted or run by a command). It
+    /// comes before that edit's [`EditorEvent::Changed`]; the text is already in, so the
     /// shell's suggest and signature help look at the character before the cursor.
     Typed,
 }

@@ -56,8 +56,8 @@ pub enum WidgetState {
 
 /// The suggest widget: the matching items, the selected one, and the rows in view.
 pub struct SuggestWidget {
-    model: Option<CompletionModel>,
-    state: WidgetState,
+    pub(crate) model: Option<CompletionModel>,
+    pub(crate) state: WidgetState,
     selected: usize,
     top: usize,
     /// Rows the widget shows at once (its height).
@@ -432,12 +432,45 @@ fn word_range(editor: &Editor, offset: usize) -> Range<usize> {
         .map_or(offset..offset, |w| line.start + w.start..line.start + w.end)
 }
 
+/// The line's bytes after `offset`.
+fn line_suffix(editor: &Editor, offset: usize) -> usize {
+    let rope = editor.rope();
+    rope.line_range(rope.byte_to_line(offset))
+        .end
+        .saturating_sub(offset)
+}
+
+/// `suggestionMakesTextEdit`: accepting changes the text (it is not already the word
+/// before the cursor).
+fn makes_text_edit(s: &Suggestion, editor: &Editor) -> bool {
+    let head = editor.selections().primary().head;
+    let text = if s.is_snippet {
+        nv_editor::snippet::Snippet::parse(&s.text, false).text()
+    } else {
+        s.text.clone()
+    };
+    let rope = editor.rope();
+    if s.insert.start > head || head > rope.len_bytes() || !rope.is_boundary(s.insert.start) {
+        return true;
+    }
+    rope.slice(s.insert.start..head) != text.as_str()
+}
+
 fn leading_whitespace(editor: &Editor, offset: usize) -> String {
     let rope = editor.rope();
     rope.line_text(rope.byte_to_line(offset))
         .chars()
         .take_while(|c| *c == ' ' || *c == '\t')
         .collect()
+}
+
+/// What asked for completions (`CompletionTriggerKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Trigger {
+    Invoked,
+    Character(char),
+    /// Typing on in an incomplete list asks again.
+    Incomplete,
 }
 
 /// A request for suggestions and the widget showing them.
@@ -451,6 +484,9 @@ pub(crate) struct SuggestSession {
     pub word_start: usize,
     pub line: usize,
     pub indentation: String,
+    /// The line's text after the cursor, in bytes (VS Code's `LineSuffix`): what typing
+    /// inserted after the cursor since (a closing bracket) is replaced on accept too.
+    pub suffix: usize,
     pub auto: bool,
     pub epoch: u64,
 }
@@ -459,7 +495,7 @@ impl Workbench {
     /// `editor.action.triggerSuggest`.
     pub fn trigger_suggest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active_document().map(|d| d.id) {
-            self.suggest_request(id, false, None, window, cx);
+            self.suggest_request(id, false, Trigger::Invoked, window, cx);
         }
     }
 
@@ -468,10 +504,13 @@ impl Workbench {
         &mut self,
         id: DocId,
         auto: bool,
-        trigger_character: Option<char>,
+        trigger: Trigger,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The server must have the text typed so far (a trigger character is announced
+        // before its change).
+        self.lsp_changed(id, cx);
         let Some(doc) = self.doc(id).filter(|d| !d.loading) else {
             return;
         };
@@ -483,7 +522,7 @@ impl Workbench {
         if server.capabilities.completion_provider.is_none() {
             return;
         }
-        let (cursor, rope, word, start, indentation, language) = {
+        let (cursor, rope, word, start, indentation, language, suffix) = {
             let editor = view.read(cx).editor();
             if editor.options.read_only {
                 return;
@@ -496,14 +535,19 @@ impl Workbench {
                 word_start(editor, cursor),
                 leading_whitespace(editor, cursor),
                 editor.language().id,
+                line_suffix(editor, cursor),
             )
         };
-        let (trigger_kind, trigger_character) = match trigger_character {
-            Some(c) => (
+        let (trigger_kind, trigger_character) = match trigger {
+            Trigger::Character(c) => (
                 CompletionTriggerKind::TRIGGER_CHARACTER,
                 Some(c.to_string()),
             ),
-            None => (CompletionTriggerKind::INVOKED, None),
+            Trigger::Incomplete => (
+                CompletionTriggerKind::TRIGGER_FOR_INCOMPLETE_COMPLETIONS,
+                None,
+            ),
+            Trigger::Invoked => (CompletionTriggerKind::INVOKED, None),
         };
         let request = server
             .server
@@ -537,6 +581,7 @@ impl Workbench {
             word_start: start,
             line: rope.byte_to_line(cursor),
             indentation,
+            suffix,
             auto,
             epoch,
         };
@@ -600,6 +645,7 @@ impl Workbench {
                     w.top = 0;
                 });
                 wb.suggest_refilter(cx);
+                wb.suggest_resolve_selected(cx);
             })
             .await;
         })
@@ -714,7 +760,7 @@ impl Workbench {
             // Back before where it was asked: ask again in a word, else close.
             let auto = s.auto;
             if start < head {
-                self.suggest_request(id, auto, None, window, cx);
+                self.suggest_request(id, auto, Trigger::Invoked, window, cx);
             } else {
                 self.suggest_cancel(cx);
             }
@@ -723,7 +769,18 @@ impl Workbench {
         if start > s.word_start && self.quick_suggest_allowed(id, head, cx) {
             // A new word started while suggestions showed.
             let auto = s.auto;
-            self.suggest_request(id, auto, None, window, cx);
+            self.suggest_request(id, auto, Trigger::Invoked, window, cx);
+            return;
+        }
+        let incomplete = s
+            .widget
+            .read(cx)
+            .model
+            .as_ref()
+            .is_some_and(|m| m.incomplete);
+        if head > s.cursor && incomplete && start < head {
+            let auto = s.auto;
+            self.suggest_request(id, auto, Trigger::Incomplete, window, cx);
             return;
         }
         self.suggest_refilter(cx);
@@ -744,18 +801,26 @@ impl Workbench {
         let rope = editor.rope();
         let line_start = rope.line_to_byte(rope.byte_to_line(head));
         let typed = rope.slice(line_start..head).chars().next_back();
-        let triggers = self
+        let provider = self
             .server_for(id)
-            .and_then(|s| s.capabilities.completion_provider.as_ref())
+            .and_then(|s| s.capabilities.completion_provider.clone());
+        let triggers = provider
+            .as_ref()
             .and_then(|p| p.trigger_characters.clone())
             .unwrap_or_default();
+        if settings.accept_on_commit_character
+            && let Some(c) = typed
+            && self.suggest_commit_character(id, c, provider.as_ref(), window, cx)
+        {
+            return;
+        }
         if settings.on_trigger_characters
             && let Some(c) = typed
             // `supportsByTriggerCharacter`: keyed by the whole trigger, so only one-char
             // triggers ever match the char typed.
             && triggers.iter().any(|t| t.chars().eq([c]))
         {
-            self.suggest_request(id, true, Some(c), window, cx);
+            self.suggest_request(id, true, Trigger::Character(c), window, cx);
             return;
         }
         if self.suggest.is_some() || !self.quick_suggest_allowed(id, head, cx) {
@@ -774,7 +839,7 @@ impl Workbench {
                 {
                     return;
                 }
-                wb.suggest_request(id, true, None, window, cx);
+                wb.suggest_request(id, true, Trigger::Invoked, window, cx);
             })
             .await;
         })
@@ -822,14 +887,9 @@ impl Workbench {
         }
     }
 
-    /// A click on row `ix` selects it.
-    pub(crate) fn suggest_click(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(s) = &self.suggest {
-            s.widget.update(cx, |w, cx| {
-                w.select(ix);
-                cx.notify();
-            });
-        }
+    /// A click on row `ix` accepts it (`onDidSelect`).
+    pub(crate) fn suggest_click(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.suggest_accept_at(ix, false, None, window, cx);
     }
 
     /// `selectNextSuggestion`, `selectPrevSuggestion`, `selectNextPageSuggestion` and
@@ -840,6 +900,7 @@ impl Workbench {
                 w.move_selection(delta, page);
                 cx.notify();
             });
+            self.suggest_resolve_selected(cx);
         }
     }
 
@@ -862,7 +923,18 @@ impl Workbench {
         keys.set_bool("suggestWidgetVisible", visible);
         keys.set_bool("suggestWidgetMultipleSuggestions", visible && count > 1);
         keys.set_bool("suggestWidgetHasFocusedSuggestion", focused);
-        keys.set_bool("suggestionMakesTextEdit", focused);
+        let makes_edit = self
+            .suggest
+            .as_ref()
+            .filter(|s| s.doc == id)
+            .is_some_and(|s| {
+                let editor = s.view.read(cx).editor();
+                s.widget
+                    .read(cx)
+                    .selected_suggestion()
+                    .is_some_and(|x| makes_text_edit(x, editor))
+            });
+        keys.set_bool("suggestionMakesTextEdit", focused && makes_edit);
         let accept_on_enter = self
             .doc(id)
             .map(|d| {
@@ -881,7 +953,7 @@ pub(crate) fn register_suggest_commands(
     reg: &mut nv_command::Registry<crate::globals::AppHandler>,
 ) {
     type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
-    let commands: [(&'static str, &'static str, Run); 6] = [
+    let commands: [(&'static str, &'static str, Run); 8] = [
         (
             "editor.action.triggerSuggest",
             "Trigger Suggest",
@@ -899,6 +971,16 @@ pub(crate) fn register_suggest_commands(
             "selectPrevSuggestion",
             "Select Previous Suggestion",
             |wb, _, cx| wb.suggest_select(-1, false, cx),
+        ),
+        (
+            "acceptSelectedSuggestion",
+            "Accept Selected Suggestion",
+            |wb, window, cx| wb.suggest_accept(false, window, cx),
+        ),
+        (
+            "acceptAlternativeSelectedSuggestion",
+            "Accept Alternative Selected Suggestion",
+            |wb, window, cx| wb.suggest_accept(true, window, cx),
         ),
         (
             "selectNextPageSuggestion",

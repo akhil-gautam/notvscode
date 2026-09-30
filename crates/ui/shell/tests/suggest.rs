@@ -1,5 +1,6 @@
 //! The suggest widget over the fake server: Ctrl+Space, words typed and `.` ask for
-//! completions; the list follows the word before the cursor and closes when it is left.
+//! completions; the list follows the word before the cursor and closes when it is left;
+//! Enter, Tab, a click or a commit character accepts.
 mod support;
 
 use gpui::TestAppContext;
@@ -189,9 +190,148 @@ fn leaving_the_line_or_the_editor_closes_it(cx: &mut TestAppContext) {
     cursor_at(&h, cx, 17);
     keys(&h, cx, "ctrl-space");
     until(cx, "the suggestions", |cx| open(&h, cx));
-    // Clicking a row selects it and keeps the list.
-    h.click(cx, "suggest-row-0");
-    assert!(open(&h, cx));
     keys(&h, cx, "cmd-shift-e");
     assert_eq!(state(&h, cx), None, "the editor lost focus");
+}
+
+/// Ask with Ctrl+Space at `offset` and wait for the list.
+fn suggest_at(h: &Harness, cx: &mut TestAppContext, offset: usize) {
+    cursor_at(h, cx, offset);
+    keys(h, cx, "ctrl-space");
+    until(cx, "the suggestions", |cx| open(h, cx));
+}
+
+#[gpui::test]
+fn enter_inserts_the_item_over_the_word_as_one_undo_step(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\nap\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 17);
+    assert!(h.context_true(cx, "suggestionMakesTextEdit"));
+    keys(&h, cx, "enter");
+    assert_eq!(marked(&h, cx), "let apple = 1;\napple|\n");
+    assert_eq!(state(&h, cx), None);
+    keys(&h, cx, "cmd-z");
+    assert_eq!(marked(&h, cx), "let apple = 1;\nap|\n");
+}
+
+#[gpui::test]
+fn tab_inserts_and_shift_enter_replaces_the_rest_of_the_word(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\napxyz\napxyz\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 17);
+    keys(&h, cx, "shift-enter");
+    assert_eq!(marked(&h, cx), "let apple = 1;\napple|\napxyz\n");
+    suggest_at(&h, cx, 23);
+    keys(&h, cx, "tab");
+    assert_eq!(marked(&h, cx), "let apple = 1;\napple\napple|xyz\n");
+}
+
+#[gpui::test]
+fn a_click_accepts_its_row(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\nlet apricot = 2;\nap\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 34);
+    h.click(cx, "suggest-row-1");
+    assert_eq!(
+        marked(&h, cx),
+        "let apple = 1;\nlet apricot = 2;\napricot|\n"
+    );
+}
+
+#[gpui::test]
+fn a_snippet_item_starts_snippet_mode(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fnsn\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 4);
+    assert_eq!(labels(&h, cx), ["fnsnip"]);
+    keys(&h, cx, "enter");
+    assert_eq!(marked(&h, cx), "fn «name|»() {\n    \n}\n");
+    assert!(h.context_true(cx, "inSnippetMode"));
+}
+
+#[gpui::test]
+fn a_commit_character_accepts_then_is_typed(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let v = 1;\n\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 11);
+    typed(&h, cx, "v.");
+    until(cx, "the methods", |cx| open(&h, cx));
+    typed(&h, cx, "l(");
+    let text = h.text(cx);
+    assert!(text.starts_with("let v = 1;\nv.len("), "{text:?}");
+    assert_eq!(state(&h, cx), None);
+}
+
+#[gpui::test]
+fn edits_from_resolving_the_item_add_its_import(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "Impo\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 4);
+    assert_eq!(labels(&h, cx), ["Imported"]);
+    keys(&h, cx, "enter");
+    until(cx, "the import", |cx| {
+        h.text(cx) == "use imported;\nImported\n"
+    });
+    let resolves = server_log(&h, cx)
+        .into_iter()
+        .filter(|l| l.starts_with("completionItem/resolve"))
+        .count();
+    assert!(resolves >= 1);
+}
+
+#[gpui::test]
+fn every_cursor_after_the_same_word_gets_the_item(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\nap\nap\nxy\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::from_ranges(
+                        vec![
+                            nv_text::SelRange::cursor(17),
+                            nv_text::SelRange::cursor(20),
+                            nv_text::SelRange::cursor(23),
+                        ],
+                        0,
+                    ))
+                })
+            })
+        })
+        .unwrap();
+    keys(&h, cx, "ctrl-space");
+    until(cx, "the suggestions", |cx| open(&h, cx));
+    keys(&h, cx, "enter");
+    // The third cursor's word differs, so only the item goes in there.
+    assert_eq!(h.text(cx), "let apple = 1;\napple\napple\nxyapple\n");
+}
+
+#[test]
+fn snippet_variables_name_the_file_the_folder_and_the_clipboard() {
+    let vars = nv_shell::suggest_accept::snippet_variables(
+        Some("/w/src/main.rs".into()),
+        Some("/w".into()),
+        Some("clip".into()),
+    );
+    assert_eq!(vars("TM_FILENAME").as_deref(), Some("main.rs"));
+    assert_eq!(vars("TM_FILENAME_BASE").as_deref(), Some("main"));
+    assert_eq!(vars("TM_DIRECTORY").as_deref(), Some("/w/src"));
+    assert_eq!(vars("RELATIVE_FILEPATH").as_deref(), Some("src/main.rs"));
+    assert_eq!(vars("WORKSPACE_NAME").as_deref(), Some("w"));
+    assert_eq!(vars("CLIPBOARD").as_deref(), Some("clip"));
+    assert_eq!(vars("UNKNOWN"), None);
 }

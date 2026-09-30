@@ -9,8 +9,9 @@
 //!   unnecessary) and `deprecated` (a warning tagged deprecated);
 //! - definition / declaration (the defining words), type definition (`type`/`struct` only),
 //!   implementation (`impl NAME`), references (every occurrence), document highlights;
-//! - hover (the defining line), completion (keywords, the documents' words, a snippet; after
-//!   `.` three methods) with resolve, signature help inside `NAME(`, prepare rename and
+//! - hover (the defining line), completion (keywords, the documents' words, `Imported`
+//!   whose resolve adds an import, a snippet; after `.` three methods committed by `(`)
+//!   with resolve, signature help inside `NAME(`, prepare rename and
 //!   rename, formatting (trailing whitespace), code actions, `fake.applyEdit`, semantic
 //!   tokens, workspace symbols;
 //! - `fake/documentText` returns its copy of a document, so tests can check sync.
@@ -602,6 +603,12 @@ impl<W: Write> Server<W> {
                     kind: MarkupKind::Markdown,
                     value: format!("Docs for `{}`", item.label),
                 }));
+                if item.data == Some(json!({"import": true})) {
+                    item.additional_text_edits = Some(vec![TextEdit {
+                        range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+                        new_text: "use imported;\n".into(),
+                    }]);
+                }
                 js(&item)
             }
             "textDocument/signatureHelp" => {
@@ -679,6 +686,7 @@ impl<W: Write> Server<W> {
                     label: m.into(),
                     kind: Some(CompletionItemKind::METHOD),
                     detail: Some(format!("fn {m}(&self)")),
+                    commit_characters: Some(vec!["(".into()]),
                     ..Default::default()
                 });
             }
@@ -716,6 +724,13 @@ impl<W: Write> Server<W> {
                 });
             }
         }
+        // Resolving it adds an import at the top.
+        items.push(CompletionItem {
+            label: "Imported".into(),
+            kind: Some(CompletionItemKind::STRUCT),
+            data: Some(json!({"import": true})),
+            ..Default::default()
+        });
         items.push(CompletionItem {
             label: "fnsnip".into(),
             kind: Some(CompletionItemKind::SNIPPET),

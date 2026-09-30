@@ -120,6 +120,8 @@ pub struct SuggestSettings {
     pub quick_delay: u64,
     /// `editor.suggestOnTriggerCharacters`.
     pub on_trigger_characters: bool,
+    /// `editor.acceptSuggestionOnCommitCharacter`.
+    pub accept_on_commit_character: bool,
     /// `editor.acceptSuggestionOnEnter` is `on` or `smart`.
     pub accept_on_enter: bool,
     /// `editor.suggest.insertMode` is `replace`.
@@ -315,6 +317,7 @@ fn suggest_settings(r: &mut Reader) -> SuggestSettings {
             .num("editor.quickSuggestionsDelay")
             .clamp(0.0, 1_073_741_824.0) as u64,
         on_trigger_characters: r.bool("editor.suggestOnTriggerCharacters"),
+        accept_on_commit_character: r.bool("editor.acceptSuggestionOnCommitCharacter"),
         accept_on_enter: r.one_of(
             "editor.acceptSuggestionOnEnter",
             &[("on", true), ("smart", true), ("off", false)],

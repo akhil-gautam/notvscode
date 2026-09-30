@@ -41,6 +41,7 @@ pub mod scm_view;
 pub mod search_view;
 pub mod settings;
 pub mod suggest;
+pub mod suggest_accept;
 pub mod terminal_panel;
 pub mod theme_ext;
 pub mod theme_picker;

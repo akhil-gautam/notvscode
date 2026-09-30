@@ -89,6 +89,7 @@ impl Layer {
             "editor.quickSuggestions": {"other": "on", "comments": "off", "strings": "off"},
             "editor.quickSuggestionsDelay": 10,
             "editor.suggestOnTriggerCharacters": true,
+            "editor.acceptSuggestionOnCommitCharacter": true,
             "editor.acceptSuggestionOnEnter": "on",
             "editor.suggest.insertMode": "insert",
             "editor.suggest.filterGraceful": true,
