@@ -90,7 +90,7 @@ fn keys_go_to_the_shell_unless_the_workbench_takes_them(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn send_keybindings_to_shell_keeps_the_keys(cx: &mut TestAppContext) {
+fn send_keybindings_to_shell_keeps_the_keys_the_terminal_uses(cx: &mut TestAppContext) {
     let h = setup(cx);
     h.window
         .update(cx, |wb, _, _| {
@@ -101,15 +101,32 @@ fn send_keybindings_to_shell_keeps_the_keys(cx: &mut TestAppContext) {
                 .unwrap()
         })
         .unwrap();
+    // Quick Open skips the shell, so ctrl+g bound to it would reach the workbench; with the
+    // setting the shell gets it (xterm.js encodes it).
+    let keybindings = h.file(
+        "keybindings.json",
+        r#"[{ "key": "ctrl+g", "command": "workbench.action.quickOpen" }]"#,
+    );
+    cx.update(|cx| nv_shell::load_user_keybindings(cx, &keybindings))
+        .unwrap();
     cx.simulate_keystrokes(h.any, "ctrl-`");
     cx.run_until_parked();
-    cx.simulate_keystrokes(h.any, "cmd-p");
+    cx.simulate_keystrokes(h.any, "ctrl-g");
     cx.run_until_parked();
     assert!(h.window.update(cx, |wb, _, _| wb.quick.is_none()).unwrap());
-    // Toggle Terminal is a skip-shell command, but the setting sends it on too.
+    assert_eq!(written(&h, cx), b"\x07");
+    // Keys xterm.js has no encoding for still reach the workbench (its `_keyDown` lets
+    // them bubble): ctrl+` hides the terminal, cmd+p opens Quick Open.
     cx.simulate_keystrokes(h.any, "ctrl-`");
     cx.run_until_parked();
-    assert!(h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+    assert!(!h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    assert!(active_focused(&h, cx));
+    cx.simulate_keystrokes(h.any, "cmd-p");
+    cx.run_until_parked();
+    assert!(h.window.update(cx, |wb, _, _| wb.quick.is_some()).unwrap());
+    assert_eq!(written(&h, cx), b"");
 }
 
 #[gpui::test]

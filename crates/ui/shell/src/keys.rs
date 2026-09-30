@@ -157,12 +157,14 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
                 }
                 root.update(cx, |wb, cx| wb.refocus_context_menu(window, cx));
             }
-            // A focused terminal keeps the keys the shell should get.
             let wb = root.read(cx);
-            let skip_shell = wb
-                .terminals
-                .focused(cx)
-                .map(|_| SkipShell::from_settings(&wb.settings.settings().terminal));
+            // A focused terminal keeps the keys the shell should get, of those it can use.
+            let skip_shell = wb.terminals.focused(cx).and_then(|t| {
+                t.view
+                    .read(cx)
+                    .takes_key(&ev.keystroke)
+                    .then(|| SkipShell::from_settings(&wb.settings.settings().terminal))
+            });
             cx.set_global(ActiveWorkbench {
                 window: window.window_handle(),
                 workbench: root.downgrade(),

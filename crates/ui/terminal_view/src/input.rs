@@ -31,6 +31,19 @@ impl TerminalView {
         encode_key(&key_input(keystroke), modes)
     }
 
+    /// The terminal does something with this key: sends it, selects all, pages, or types
+    /// it. Any other key (cmd+p, ctrl+`) goes on to the workbench even when the shell keeps
+    /// its keybindings (xterm.js `_keyDown`: `if (!result.key) return true`).
+    pub fn takes_key(&self, keystroke: &Keystroke) -> bool {
+        match self.key_action(keystroke) {
+            KeyAction::Text => {
+                let m = &keystroke.modifiers;
+                keystroke.key_char.is_some() && !m.control && !m.platform
+            }
+            _ => true,
+        }
+    }
+
     /// Input for the program, typed by the user: scrolls down, clears the selection and
     /// restarts the blink.
     pub fn send_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
