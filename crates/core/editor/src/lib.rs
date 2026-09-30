@@ -6,6 +6,7 @@ mod editing;
 mod editor;
 mod history;
 mod input;
+pub mod language_config;
 mod lines;
 mod mouse;
 mod movement;

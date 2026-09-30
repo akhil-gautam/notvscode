@@ -1,8 +1,13 @@
-use crate::commands::{CommandKind, find_command};
+use crate::{
+    commands::{CommandKind, find_command},
+    language_config::{BracketConfig, PLAIN_TEXT_BRACKETS, bracket_config},
+};
 use nv_command::Args;
-use nv_display::{DisplayMap, DisplayPoint};
+use nv_display::{DisplayMap, DisplayPoint, MAX_TAB_SIZE};
 use nv_syntax::{HighlightId, Language, SyntaxState};
-use nv_text::{Assoc, Bias, Buffer, Rope, SelRange, Selections, TextError, UndoGroup};
+use nv_text::{
+    Assoc, Bias, Buffer, ChangeSet, Op, Rope, SelRange, Selections, TextError, UndoGroup,
+};
 use std::{ops::Range, sync::Arc};
 
 /// VS Code's `editor.wordSeparators` default.
@@ -31,19 +36,29 @@ impl Default for EditorOptions {
     }
 }
 
-/// What the editor needs to know about its language (status bar, `editorLangId`, comments).
+/// What the editor needs to know about its language (status bar, `editorLangId`, comments,
+/// auto-closing pairs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LanguageInfo {
     pub id: &'static str,
     pub name: &'static str,
     pub line_comment: Option<&'static str>,
+    pub brackets: &'static BracketConfig,
 }
 
 pub const PLAIN_TEXT: LanguageInfo = LanguageInfo {
     id: "plaintext",
     name: "Plain Text",
     line_comment: None,
+    brackets: &PLAIN_TEXT_BRACKETS,
 };
+
+/// Whether an offset sits inside a string or a comment (VS Code's `notIn` token types).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TokenContext {
+    pub in_string: bool,
+    pub in_comment: bool,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum EditorError {
@@ -107,8 +122,14 @@ impl Editor {
                 id: l.config.id,
                 name: l.config.name,
                 line_comment: l.config.line_comment,
+                brackets: bracket_config(l.config.id),
             })
             .unwrap_or(PLAIN_TEXT);
+        // VS Code's `editor.tabSize` schema: minimum 1, maximum 100.
+        let options = EditorOptions {
+            tab_size: options.tab_size.clamp(1, MAX_TAB_SIZE),
+            ..options
+        };
         let syntax = language.map(|l| SyntaxState::new(l, buffer.rope()));
         Self {
             buffer,
@@ -159,7 +180,7 @@ impl Editor {
     }
 
     pub fn set_tab_size(&mut self, tab_size: u32) {
-        self.options.tab_size = tab_size.max(1);
+        self.options.tab_size = tab_size.clamp(1, MAX_TAB_SIZE);
         self.display_map.set_tab_size(self.options.tab_size);
     }
 
@@ -203,6 +224,37 @@ impl Editor {
 
     pub fn syntax(&mut self) -> Option<&mut SyntaxState> {
         self.syntax.as_mut()
+    }
+
+    /// Is `offset` inside a string or comment node of the syntax tree? Strictly inside for
+    /// strings (just after a closing quote is outside); a line comment also covers its end.
+    /// Plain text and disabled syntax are neither.
+    pub(crate) fn token_context(&mut self, offset: usize) -> TokenContext {
+        let line_comment = self.language.line_comment;
+        let rope = self.buffer.rope().clone();
+        let Some(tree) = self.syntax.as_mut().and_then(|s| s.tree()) else {
+            return TokenContext::default();
+        };
+        let mut ctx = TokenContext::default();
+        let mut node = tree
+            .root_node()
+            .descendant_for_byte_range(offset.saturating_sub(1), offset);
+        while let Some(n) = node {
+            let (start, end) = (n.start_byte(), n.end_byte());
+            let kind = n.kind();
+            if kind.contains("comment") && start < offset {
+                let is_line =
+                    line_comment.is_some_and(|t| rope.slice(start..start + t.len()).as_ref() == t);
+                ctx.in_comment |= offset < end || (offset == end && is_line);
+            } else if (kind.contains("string") || kind == "char_literal")
+                && start < offset
+                && offset < end
+            {
+                ctx.in_string = true;
+            }
+            node = n.parent();
+        }
+        ctx
     }
 
     // ---- viewport -------------------------------------------------------------------------
@@ -332,6 +384,34 @@ impl Editor {
         Ok(())
     }
 
+    /// Apply sorted, non-overlapping `edits`; cursor `i` lands `offsets[i]` bytes into the new
+    /// text of edit `i`, and cursor `primary` is the primary. Redo restores these cursors.
+    pub(crate) fn edit_placing(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        offsets: &[usize],
+        primary: usize,
+        group: UndoGroup,
+    ) -> Result<(), EditorError> {
+        let spans: Vec<(usize, usize, usize, usize)> = edits
+            .iter()
+            .zip(offsets)
+            .map(|((r, t), &o)| (r.start, r.len(), t.len(), o))
+            .collect();
+        self.edit_then_select(edits, group, |_, _| {
+            let mut delta: isize = 0;
+            let ranges = spans
+                .iter()
+                .map(|&(start, removed, added, offset)| {
+                    let at = (start as isize + delta) as usize + offset;
+                    delta += added as isize - removed as isize;
+                    SelRange::cursor(at)
+                })
+                .collect();
+            Selections::from_ranges(ranges, primary)
+        })
+    }
+
     /// Feed buffer changes to the syntax tree and remap auto-closed positions. Any change
     /// empties the cursor history, as VS Code's `CursorUndoRedoController` does on
     /// `onDidChangeModelContent`.
@@ -342,16 +422,20 @@ impl Editor {
             if let Some(s) = &mut self.syntax {
                 s.edit(&change.changes, &change.text_after);
             }
+            // A closer whose own char was deleted is gone, even if another closer moves in.
+            self.autoclosed
+                .retain(|&pos| !deletes(&change.changes, pos));
             for pos in &mut self.autoclosed {
                 *pos = change.changes.map(*pos, Assoc::After);
             }
         }
         let rope = self.buffer.rope().clone();
+        let brackets = self.language.brackets;
         self.autoclosed.retain(|&p| {
-            matches!(
-                rope.slice(p..(p + 1).min(rope.len_bytes())).as_ref(),
-                ")" | "]" | "}" | "\"" | "'" | "`"
-            )
+            rope.slice(p..(p + 4).min(rope.len_bytes()))
+                .chars()
+                .next()
+                .is_some_and(|c| brackets.is_single_char_close(c))
         });
         self.autoclosed.sort_unstable();
         self.autoclosed.dedup();
@@ -387,6 +471,27 @@ impl Editor {
         }
         Ok(true)
     }
+}
+
+/// Does `cs` delete the byte at `pos`?
+fn deletes(cs: &ChangeSet, pos: usize) -> bool {
+    let mut at = 0;
+    for op in cs.ops() {
+        match op {
+            Op::Retain(n) => at += n,
+            Op::Delete(n) => {
+                if (at..at + n).contains(&pos) {
+                    return true;
+                }
+                at += n;
+            }
+            Op::Insert(_) => {}
+        }
+        if at > pos {
+            return false;
+        }
+    }
+    false
 }
 
 /// Every anchor and head clipped left to a boundary of `rope` (never past the end, never

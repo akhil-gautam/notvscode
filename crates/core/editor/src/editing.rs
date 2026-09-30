@@ -1,9 +1,11 @@
-//! Typing (with VS Code auto-closing, overtype and auto-surround), newline with auto-indent,
-//! deletion, and `tab`.
+//! Typing (with VS Code's language-defined auto-closing, overtype and auto-surround),
+//! newline with auto-indent, deletion, and `tab`.
 use crate::{
-    Editor, EditorError, lines,
+    Editor, EditorError,
+    language_config::AutoClosingPair,
+    lines,
     movement::{next_grapheme, prev_grapheme},
-    words,
+    words::{self, CharClass},
 };
 use nv_command::Args;
 use nv_text::{SelRange, Selections, UndoGroup};
@@ -11,19 +13,19 @@ use std::ops::Range;
 
 type R = Result<(), EditorError>;
 
-const PAIRS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\'')];
-/// VS Code's default `autoCloseBefore`: auto-close only when the next char is one of these
-/// (or the line ends).
-const AUTO_CLOSE_BEFORE: &str = ";:.,=}])> \n\t";
-
-fn closer_for(open: char) -> Option<char> {
-    PAIRS.iter().find(|(o, _)| *o == open).map(|(_, c)| *c)
-}
+/// VS Code `isQuote`: pairs opened by these use the quote `autoCloseBefore` set.
 fn is_quote(c: char) -> bool {
-    c == '"' || c == '\''
+    matches!(c, '"' | '\'' | '`')
 }
-fn is_closer(c: char) -> bool {
-    PAIRS.iter().any(|(_, cl)| *cl == c)
+
+/// The brackets Enter indents after (and splits when the closer follows).
+fn bracket_close(open: char) -> Option<char> {
+    match open {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        _ => None,
+    }
 }
 
 /// `type` with `{"text": "…"}`.
@@ -35,6 +37,7 @@ pub fn type_command(ed: &mut Editor, args: &Args) -> R {
     type_text(ed, &text)
 }
 
+/// VS Code's typing interceptors in order: overtype, auto-close, surround, plain typing.
 pub(crate) fn type_text(ed: &mut Editor, text: &str) -> R {
     if text.is_empty() {
         return Ok(());
@@ -43,18 +46,17 @@ pub(crate) fn type_text(ed: &mut Editor, text: &str) -> R {
         return newline(ed);
     }
     let mut chars = text.chars();
-    let single = match (chars.next(), chars.next()) {
-        (Some(c), None) => Some(c),
-        _ => None,
-    };
-    if let Some(c) = single
-        && ed.options.auto_closing_brackets
-    {
-        if is_closer(c) && overtype(ed, c) {
-            return Ok(());
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        if ed.options.auto_closing_brackets {
+            if overtype(ed, c) {
+                return Ok(());
+            }
+            if let Some(pair) = auto_closing_pair(ed, c) {
+                return auto_close(ed, c, pair);
+            }
         }
-        if closer_for(c).is_some() {
-            return type_pair(ed, c);
+        if surround(ed, c)? {
+            return Ok(());
         }
     }
     replace_selections(ed, text, UndoGroup::Typing)
@@ -68,26 +70,22 @@ pub(crate) fn replace_selections(ed: &mut Editor, text: &str, group: UndoGroup) 
         .iter()
         .map(|r| (r.range(), text.to_string()))
         .collect();
-    let lens: Vec<(usize, usize)> = edits.iter().map(|(r, _)| (r.start, r.len())).collect();
-    ed.edit_then_select(&edits, group, |_, mapped| {
-        let mut delta: isize = 0;
-        let ranges = lens
-            .iter()
-            .map(|(start, len)| {
-                let at = (*start as isize + delta) as usize + text.len();
-                delta += text.len() as isize - *len as isize;
-                SelRange::cursor(at)
-            })
-            .collect();
-        Selections::from_ranges(ranges, mapped.primary_index())
-    })
+    let offsets = vec![text.len(); edits.len()];
+    ed.edit_placing(&edits, &offsets, ed.selections.primary_index(), group)
 }
 
 /// Typing a closer right before an auto-inserted identical closer steps over it, when every
-/// cursor qualifies (VS Code `autoClosingOvertype: auto`).
+/// cursor qualifies (VS Code `autoClosingOvertype: auto`; never after a backslash for quotes).
+/// Redo restores the stepped-over cursors.
 fn overtype(ed: &mut Editor, c: char) -> bool {
+    if !ed.language().brackets.is_single_char_close(c) {
+        return false;
+    }
     let ok = ed.selections.ranges().iter().all(|r| {
-        r.is_empty() && ed.char_after(r.head) == Some(c) && ed.autoclosed.contains(&r.head)
+        r.is_empty()
+            && ed.char_after(r.head) == Some(c)
+            && ed.autoclosed.contains(&r.head)
+            && !(is_quote(c) && ed.char_before(r.head) == Some('\\'))
     });
     if !ok {
         return false;
@@ -101,72 +99,172 @@ fn overtype(ed: &mut Editor, c: char) -> bool {
     let heads: Vec<usize> = ed.selections.ranges().iter().map(|r| r.head).collect();
     ed.autoclosed.retain(|p| !heads.contains(p));
     ed.selections = Selections::from_ranges(ranges, ed.selections.primary_index());
+    ed.buffer.amend_selections_after(ed.selections.clone());
     true
 }
 
-/// Opening bracket or quote: surround a selection, auto-close at a cursor when the next
-/// char allows it (quotes also need a non-word char before), else insert it plainly.
-fn type_pair(ed: &mut Editor, open: char) -> R {
-    let close = closer_for(open).expect("caller checked");
-    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    // (new selection relative to edit start, whether a closer was auto-inserted)
-    let mut plan: Vec<(SelRange, usize, bool)> = Vec::new();
-    for r in ed.selections.ranges() {
-        if !r.is_empty() {
-            let inner = ed.rope().slice(r.range()).into_owned();
-            let len = inner.len();
-            edits.push((r.range(), format!("{open}{inner}{close}")));
-            let sel = if r.is_reversed() {
-                SelRange::new(1 + len, 1)
-            } else {
-                SelRange::new(1, 1 + len)
-            };
-            plan.push((sel, r.range().len(), false));
-            continue;
-        }
-        let next_ok = ed
-            .char_after(r.head)
-            .is_none_or(|n| AUTO_CLOSE_BEFORE.contains(n));
-        let prev_ok = !is_quote(open)
-            || ed
-                .char_before(r.head)
-                .is_none_or(|p| !(p.is_alphanumeric() || p == '_' || p == open));
-        if next_ok && prev_ok {
-            edits.push((r.range(), format!("{open}{close}")));
-            plan.push((SelRange::cursor(1), 0, true));
-        } else {
-            edits.push((r.range(), open.to_string()));
-            plan.push((SelRange::cursor(1), 0, false));
+/// The text of the cursor's line from `head` on, at most `max` bytes (plus a char).
+fn text_after(ed: &Editor, head: usize, max: usize) -> String {
+    let end = ed
+        .line_range(ed.row_of(head))
+        .end
+        .min(head.saturating_add(max));
+    ed.rope().slice(head..end).into_owned()
+}
+
+/// VS Code `_isBeforeClosingBrace`: the text after the cursor starts with a closer that does
+/// not also open a pair.
+fn is_before_closing_brace(ed: &Editor, head: usize) -> bool {
+    let after = text_after(ed, head, 8);
+    let pairs = ed.language().brackets.auto_closing_pairs;
+    let Some(first) = after.chars().next() else {
+        return false;
+    };
+    let opens = pairs
+        .iter()
+        .any(|p| p.open.starts_with(first) && after.starts_with(p.open));
+    let closes = pairs
+        .iter()
+        .any(|p| p.close.starts_with(first) && after.starts_with(p.close));
+    !opens && closes
+}
+
+/// VS Code `getAutoClosingPairClose`: the language pair whose `open` ends with the typed char
+/// and is completed at every cursor (the longest), if every cursor may auto-close it: all
+/// selections empty; the next char is a closer or in `autoCloseBefore`; a one-char quote
+/// pair not right after a word char; the cursor not in a string or comment the pair's
+/// `notIn` excludes.
+fn auto_closing_pair(ed: &mut Editor, c: char) -> Option<AutoClosingPair> {
+    let brackets = ed.language().brackets;
+    let heads: Vec<usize> = ed.selections.ranges().iter().map(|r| r.head).collect();
+    if ed.selections.ranges().iter().any(|r| !r.is_empty()) {
+        return None;
+    }
+    let completes = |ed: &Editor, p: &AutoClosingPair| {
+        let prefix = &p.open[..p.open.len() - c.len_utf8()];
+        heads.iter().all(|&h| {
+            let start = ed
+                .line_start(ed.row_of(h))
+                .max(h.saturating_sub(prefix.len()));
+            ed.rope().slice(start..h).ends_with(prefix)
+        })
+    };
+    let mut pair: Option<AutoClosingPair> = None;
+    for p in brackets.auto_closing_pairs {
+        if p.open.ends_with(c)
+            && pair.is_none_or(|best| p.open.len() > best.open.len())
+            && completes(ed, p)
+        {
+            pair = Some(*p);
         }
     }
-    let starts: Vec<usize> = edits.iter().map(|(r, _)| r.start).collect();
-    let inserted: Vec<usize> = edits.iter().map(|(_, t)| t.len()).collect();
-    let mut closers = Vec::new();
-    ed.edit_then_select(&edits, UndoGroup::Typing, |_, mapped| {
-        let mut delta: isize = 0;
-        let mut ranges = Vec::new();
-        for (i, (sel, removed, auto)) in plan.iter().enumerate() {
-            let base = (starts[i] as isize + delta) as usize;
-            ranges.push(SelRange::new(base + sel.anchor, base + sel.head));
-            if *auto {
-                closers.push(base + 1);
-            }
-            delta += inserted[i] as isize - *removed as isize;
+    let pair = pair?;
+    let before_set = brackets.auto_close_before(is_quote(c));
+    let seps = ed.options.word_separators.clone();
+    for &h in &heads {
+        if let Some(next) = ed.char_after(h)
+            && !is_before_closing_brace(ed, h)
+            && !before_set.contains(next)
+        {
+            return None;
         }
-        Selections::from_ranges(ranges, mapped.primary_index())
-    })?;
-    ed.autoclosed.extend(closers);
-    ed.autoclosed.sort_unstable();
+        if pair.open.chars().count() == 1
+            && matches!(c, '"' | '\'')
+            && ed
+                .char_before(h)
+                .is_some_and(|p| words::classify(p, &seps) == CharClass::Regular)
+        {
+            return None;
+        }
+        if pair.not_in_string || pair.not_in_comment {
+            let ctx = ed.token_context(h);
+            if (pair.not_in_string && ctx.in_string) || (pair.not_in_comment && ctx.in_comment) {
+                return None;
+            }
+        }
+    }
+    Some(pair)
+}
+
+/// Insert the typed char and the pair's closer at every cursor, the cursor between them.
+fn auto_close(ed: &mut Editor, c: char, pair: AutoClosingPair) -> R {
+    let edits: Vec<(Range<usize>, String)> = ed
+        .selections
+        .ranges()
+        .iter()
+        .map(|r| (r.range(), format!("{c}{}", pair.close)))
+        .collect();
+    let offsets = vec![c.len_utf8(); edits.len()];
+    ed.edit_placing(
+        &edits,
+        &offsets,
+        ed.selections.primary_index(),
+        UndoGroup::Typing,
+    )?;
+    if pair.close.chars().count() == 1 {
+        let heads: Vec<usize> = ed.selections.ranges().iter().map(|r| r.head).collect();
+        ed.autoclosed.extend(heads);
+        ed.autoclosed.sort_unstable();
+        ed.autoclosed.dedup();
+    }
     Ok(())
 }
 
+/// VS Code `_isSurroundSelectionType` / `_runSurroundSelectionType`: a surrounding-pair
+/// opener typed over non-empty selections wraps each of them, unless one holds only
+/// whitespace or is a single quote char and a quote was typed.
+fn surround(ed: &mut Editor, open: char) -> Result<bool, EditorError> {
+    let Some(close) = ed.language().brackets.surround_close(open) else {
+        return Ok(false);
+    };
+    for r in ed.selections.ranges() {
+        if r.is_empty() {
+            return Ok(false);
+        }
+        let inner = ed.rope().slice(r.range());
+        if inner.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n')) {
+            return Ok(false);
+        }
+        if is_quote(open) && inner.chars().count() == 1 && inner.chars().all(is_quote) {
+            return Ok(false);
+        }
+    }
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let mut spans: Vec<(usize, usize, bool)> = Vec::new();
+    for r in ed.selections.ranges() {
+        let inner = ed.rope().slice(r.range()).into_owned();
+        spans.push((r.start(), inner.len(), r.is_reversed()));
+        edits.push((r.range(), format!("{open}{inner}{close}")));
+    }
+    let (o, cl) = (open.len_utf8(), close.len_utf8());
+    let primary = ed.selections.primary_index();
+    ed.edit_then_select(&edits, UndoGroup::Typing, |_, _| {
+        let mut delta = 0;
+        let ranges = spans
+            .iter()
+            .map(|&(start, len, reversed)| {
+                let from = start + delta + o;
+                delta += o + cl;
+                if reversed {
+                    SelRange::new(from + len, from)
+                } else {
+                    SelRange::new(from, from + len)
+                }
+            })
+            .collect();
+        Selections::from_ranges(ranges, primary)
+    })?;
+    Ok(true)
+}
+
 /// Enter: line break plus the current line's indentation; one more level after an opening
-/// bracket, and between `{|}` the closer moves to its own line.
+/// bracket, and when its closer follows (after spaces or tabs, VS Code's `^\s*}`) the closer
+/// moves to its own line.
 pub fn newline(ed: &mut Editor) -> R {
     let eol = ed.eol();
     let unit = ed.indent_unit();
     let mut edits = Vec::new();
-    let mut cursor_in_text = Vec::new();
+    let mut offsets = Vec::new();
     for r in ed.selections.ranges() {
         let row = ed.row_of(r.start());
         let line = ed.line_text(row);
@@ -178,44 +276,33 @@ pub fn newline(ed: &mut Editor) -> R {
             .chars()
             .next_back();
         let after = if ed.row_of(r.end()) == row {
-            ed.char_after(r.end())
+            text_after(ed, r.end(), usize::MAX)
+                .trim_start_matches([' ', '\t'])
+                .chars()
+                .next()
         } else {
             None
         };
-        let opens = before.is_some_and(|b| matches!(b, '(' | '[' | '{'));
-        let text = if opens && after.is_some_and(|a| closer_for(before.unwrap()) == Some(a)) {
-            let first = format!("{eol}{indent}{unit}");
-            cursor_in_text.push(first.len());
-            format!("{first}{eol}{indent}")
-        } else if opens {
-            let t = format!("{eol}{indent}{unit}");
-            cursor_in_text.push(t.len());
-            t
+        let close = before.and_then(bracket_close);
+        let first = if close.is_some() {
+            format!("{eol}{indent}{unit}")
         } else {
-            let t = format!("{eol}{indent}");
-            cursor_in_text.push(t.len());
-            t
+            format!("{eol}{indent}")
+        };
+        offsets.push(first.len());
+        let text = if close.is_some() && close == after {
+            format!("{first}{eol}{indent}")
+        } else {
+            first
         };
         edits.push((r.range(), text));
     }
-    let meta: Vec<(usize, usize, usize)> = edits
-        .iter()
-        .zip(&cursor_in_text)
-        .map(|((r, t), c)| (r.start, r.len(), t.len() - c))
-        .collect();
-    ed.edit_then_select(&edits, UndoGroup::Typing, |_, mapped| {
-        let mut delta: isize = 0;
-        let ranges = edits
-            .iter()
-            .zip(&meta)
-            .map(|((_, t), (start, removed, tail))| {
-                let at = (*start as isize + delta) as usize + t.len() - tail;
-                delta += t.len() as isize - *removed as isize;
-                SelRange::cursor(at)
-            })
-            .collect();
-        Selections::from_ranges(ranges, mapped.primary_index())
-    })
+    ed.edit_placing(
+        &edits,
+        &offsets,
+        ed.selections.primary_index(),
+        UndoGroup::Typing,
+    )
 }
 
 /// Sort and merge overlapping delete ranges, drop empty ones, then delete them.
@@ -251,9 +338,9 @@ fn deletion(ed: &Editor, f: impl Fn(&Editor, usize) -> Range<usize>) -> Vec<Rang
 
 pub fn delete_left(ed: &mut Editor, _: &Args) -> R {
     let ranges = deletion(ed, |ed, o| {
-        // Auto-closed pair: `(|)` deletes both.
+        // Auto-closed pair: `(|)` deletes both (`autoClosingDelete: auto`).
         if let (Some(p), Some(n)) = (ed.char_before(o), ed.char_after(o))
-            && closer_for(p) == Some(n)
+            && ed.language().brackets.single_char_pair(p, n)
             && ed.autoclosed.contains(&o)
         {
             return o - p.len_utf8()..o + n.len_utf8();
@@ -288,7 +375,15 @@ pub fn delete_word_left(ed: &mut Editor, _: &Args) -> R {
         let seps = ed.options.word_separators.as_str();
         start + words::delete_word_left_target(&line, o - start, seps)..o
     });
-    delete_ranges(ed, ranges, UndoGroup::Deleting)
+    own_undo_step(ed, |ed| delete_ranges(ed, ranges, UndoGroup::Break))
+}
+
+/// VS Code's `pushUndoStop(); executeCommands(…); pushUndoStop()`.
+fn own_undo_step(ed: &mut Editor, f: impl FnOnce(&mut Editor) -> R) -> R {
+    ed.buffer.break_undo_group();
+    let result = f(ed);
+    ed.buffer.break_undo_group();
+    result
 }
 
 pub fn delete_word_right(ed: &mut Editor, _: &Args) -> R {
@@ -302,24 +397,33 @@ pub fn delete_word_right(ed: &mut Editor, _: &Args) -> R {
         let seps = ed.options.word_separators.as_str();
         o..range.start + words::delete_word_right_target(&line, o - range.start, seps)
     });
-    delete_ranges(ed, ranges, UndoGroup::Deleting)
+    own_undo_step(ed, |ed| delete_ranges(ed, ranges, UndoGroup::Break))
 }
 
-/// Cmd+Backspace: delete to the line start; at a line start, join with the previous line.
+/// Cmd+Backspace: delete to the line start; at a line start, join with the previous line; a
+/// selection is deleted from the start of its first line (VS Code `_getRangesToDelete`).
 pub fn delete_all_left(ed: &mut Editor, _: &Args) -> R {
-    let ranges = deletion(ed, |ed, o| {
-        let start = ed.line_start(ed.row_of(o));
-        if o == start {
-            prev_grapheme(ed, o)..o
-        } else {
-            start..o
-        }
-    });
-    delete_ranges(ed, ranges, UndoGroup::Break)
+    let ranges: Vec<Range<usize>> = ed
+        .selections
+        .ranges()
+        .iter()
+        .map(|r| {
+            let start = ed.line_start(ed.row_of(r.start()));
+            if !r.is_empty() {
+                start..r.end()
+            } else if r.head == start {
+                prev_grapheme(ed, r.head)..r.head
+            } else {
+                start..r.head
+            }
+        })
+        .collect();
+    own_undo_step(ed, |ed| delete_ranges(ed, ranges, UndoGroup::Break))
 }
 
 /// Tab: a selection spanning lines (or a whole line) indents those lines; otherwise each
-/// selection is replaced by indentation to the next tab stop (spaces) or a tab char.
+/// selection is replaced by indentation to the next tab stop (spaces) or a tab char. Its own
+/// undo step, as VS Code's `tab` command.
 pub fn tab(ed: &mut Editor, args: &Args) -> R {
     let multi_line = ed.selections.ranges().iter().any(|r| {
         let (a, b) = (ed.row_of(r.start()), ed.row_of(r.end()));
@@ -330,7 +434,7 @@ pub fn tab(ed: &mut Editor, args: &Args) -> R {
         a != b || whole_line
     });
     if multi_line {
-        return lines::indent_lines(ed, args);
+        return own_undo_step(ed, |ed| lines::indent_lines(ed, args));
     }
     let tab = ed.options.tab_size;
     let spaces = ed.options.insert_spaces;
@@ -348,20 +452,9 @@ pub fn tab(ed: &mut Editor, args: &Args) -> R {
             (r.range(), text)
         })
         .collect();
-    let spans: Vec<(usize, usize, usize)> = edits
-        .iter()
-        .map(|(r, t)| (r.start, r.len(), t.len()))
-        .collect();
-    ed.edit_then_select(&edits, UndoGroup::Typing, |_, mapped| {
-        let mut delta: isize = 0;
-        let ranges = spans
-            .iter()
-            .map(|(start, removed, added)| {
-                let at = (*start as isize + delta) as usize + added;
-                delta += *added as isize - *removed as isize;
-                SelRange::cursor(at)
-            })
-            .collect();
-        Selections::from_ranges(ranges, mapped.primary_index())
+    let offsets: Vec<usize> = edits.iter().map(|(_, t)| t.len()).collect();
+    let primary = ed.selections.primary_index();
+    own_undo_step(ed, |ed| {
+        ed.edit_placing(&edits, &offsets, primary, UndoGroup::Break)
     })
 }

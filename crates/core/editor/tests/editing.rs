@@ -18,14 +18,65 @@ fn type_without_text_is_bad_args() {
     assert!(ed.run("type", &Args::none()).is_err());
 }
 
+fn rust(marked: &str) -> nv_editor::Editor {
+    editor_with(marked, Some("rust"), EditorOptions::default())
+}
+
 #[test]
 fn brackets_and_quotes_auto_close_before_whitespace_or_closers() {
     assert_eq!(type_into(&mut editor("|"), "("), "(|)");
     assert_eq!(type_into(&mut editor("f|;"), "("), "f(|);");
     assert_eq!(type_into(&mut editor("|x"), "("), "(|x");
-    assert_eq!(type_into(&mut editor("|"), "\""), "\"|\"");
-    assert_eq!(type_into(&mut editor("don|"), "'"), "don'|");
+    assert_eq!(type_into(&mut rust("|"), "\""), "\"|\"");
+    assert_eq!(type_into(&mut rust("don|"), "\""), "don\"|");
     assert_eq!(type_into(&mut editor("[|]"), "{"), "[{|}]");
+}
+
+#[test]
+fn auto_closing_pairs_come_from_the_language_configuration() {
+    // Rust has no `'` pair (lifetimes); plain text pairs only brackets.
+    assert_eq!(type_into(&mut rust("fn f<|>()"), "'"), "fn f<'|>()");
+    assert_eq!(type_into(&mut editor("|"), "\""), "\"|");
+    let ts = |m: &str| editor_with(m, Some("typescript"), EditorOptions::default());
+    assert_eq!(type_into(&mut ts("|"), "'"), "'|'");
+    assert_eq!(type_into(&mut ts("|"), "`"), "`|`");
+    // Python's multi-char opens: `f"` closes with `"` although `f` is a word char.
+    let py = |m: &str| editor_with(m, Some("python"), EditorOptions::default());
+    assert_eq!(type_into(&mut py("x = f|"), "\""), "x = f\"|\"");
+    assert_eq!(type_into(&mut py("x = g|"), "\""), "x = g\"|");
+}
+
+#[test]
+fn quotes_do_not_auto_close_inside_strings_or_comments() {
+    assert_eq!(
+        type_into(&mut rust("let s = \"a | b\";"), "\""),
+        "let s = \"a \"| b\";"
+    );
+    let ts = |m: &str| editor_with(m, Some("typescript"), EditorOptions::default());
+    assert_eq!(type_into(&mut ts("// it |"), "'"), "// it '|");
+    assert_eq!(type_into(&mut ts("x = |"), "'"), "x = '|'");
+    assert_eq!(type_into(&mut ts("// x |"), "("), "// x (|)");
+    // Just after a string is outside it.
+    assert_eq!(type_into(&mut rust("f(\"a\"|)"), ","), "f(\"a\",|)");
+}
+
+#[test]
+fn auto_close_before_differs_for_brackets_and_quotes() {
+    // VS Code's languageDefined defaults: brackets also close before quotes and backticks.
+    assert_eq!(type_into(&mut editor("|\""), "("), "(|)\"");
+    assert_eq!(type_into(&mut editor("|`"), "["), "[|]`");
+    assert_eq!(type_into(&mut rust("|\""), "\""), "\"|\"");
+    assert_eq!(type_into(&mut rust("|'"), "\""), "\"|'");
+}
+
+#[test]
+fn surrounding_pairs_come_from_the_language_configuration() {
+    assert_eq!(type_into(&mut rust("«T|»"), "<"), "<«T|»>");
+    assert_eq!(type_into(&mut rust("«ab|»"), "'"), "'|");
+    assert_eq!(type_into(&mut editor("«ab|»"), "`"), "`«ab|»`");
+    // A selection of whitespace only is replaced, not surrounded (nor auto-closed: VS Code
+    // auto-closes only at empty selections).
+    assert_eq!(type_into(&mut editor("a«  |»b"), "("), "a(|b");
 }
 
 #[test]
@@ -219,4 +270,71 @@ fn enter_is_an_undo_stop_before_the_line_break_only() {
     }
     assert_eq!(exec(&mut ed, "undo"), "abc|");
     assert_eq!(exec(&mut ed, "undo"), "|");
+}
+
+#[test]
+fn word_deletes_and_tab_are_their_own_undo_steps() {
+    let mut ed = editor("a b c|");
+    for _ in 0..3 {
+        exec(&mut ed, "deleteWordLeft");
+    }
+    assert_eq!(exec(&mut ed, "undo"), "a |");
+    assert_eq!(exec(&mut ed, "undo"), "a b |");
+    let mut ed = editor("|a b c");
+    exec(&mut ed, "deleteWordRight");
+    exec(&mut ed, "deleteWordRight");
+    assert_eq!(exec(&mut ed, "undo"), "| b c");
+    let mut ed = editor("|");
+    type_into(&mut ed, "a");
+    exec(&mut ed, "tab");
+    type_into(&mut ed, "b");
+    assert_eq!(exec(&mut ed, "undo"), "a   |");
+    assert_eq!(exec(&mut ed, "undo"), "a|");
+    assert_eq!(exec(&mut ed, "undo"), "|");
+}
+
+#[test]
+fn delete_all_left_with_a_selection_deletes_from_the_start_of_its_line() {
+    assert_eq!(run("ab«cd|»ef", "deleteAllLeft"), "|ef");
+    assert_eq!(run("x\nab«cd\ne|»f", "deleteAllLeft"), "x\n|f");
+}
+
+#[test]
+fn deleting_an_auto_closed_pair_forgets_it() {
+    let mut ed = editor("|)");
+    assert_eq!(type_into(&mut ed, "("), "(|))");
+    assert_eq!(exec(&mut ed, "deleteLeft"), "|)");
+    // The user's own `)` is not overtyped.
+    assert_eq!(type_into(&mut ed, ")"), ")|)");
+}
+
+#[test]
+fn overtyping_a_closer_is_what_redo_restores() {
+    let mut ed = editor("|");
+    for s in ["(", "a", ")"] {
+        type_into(&mut ed, s);
+    }
+    assert_eq!(exec(&mut ed, "undo"), "|");
+    assert_eq!(exec(&mut ed, "redo"), "(a)|");
+}
+
+#[test]
+fn enter_before_whitespace_and_a_closer_splits_onto_three_lines() {
+    // VS Code's close-bracket rule is `^\s*}`: the whitespace stays before the closer.
+    assert_eq!(type_into(&mut editor("{|  }"), "\n"), "{\n    |\n  }");
+}
+
+#[test]
+fn tab_size_is_clamped_when_the_editor_is_created() {
+    for (asked, got) in [(0, 1), (8, 8), (1000, 100)] {
+        let options = EditorOptions {
+            tab_size: asked,
+            ..EditorOptions::default()
+        };
+        let mut ed = editor_with("|x", None, options);
+        assert_eq!(ed.options.tab_size, got);
+        exec(&mut ed, "tab");
+        exec(&mut ed, "deleteLeft");
+        assert_eq!(nv_editor::testing::marked(&ed), "|x");
+    }
 }

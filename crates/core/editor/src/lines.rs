@@ -122,7 +122,7 @@ fn insert_lines(
         })
         .collect();
     let offsets: Vec<usize> = edits.iter().map(|(_, t)| cursor_at(t)).collect();
-    edit_placing(ed, &edits, &offsets, primary, UndoGroup::Break)
+    ed.edit_placing(&edits, &offsets, primary, UndoGroup::Break)
 }
 
 pub fn insert_line_after(ed: &mut Editor, _: &Args) -> R {
@@ -147,34 +147,6 @@ pub fn insert_line_before(ed: &mut Editor, _: &Args) -> R {
         },
         |t| t.len() - eol.len(),
     )
-}
-
-/// Apply sorted, non-overlapping `edits`; cursor `i` lands `offsets[i]` bytes into the new
-/// text of edit `i`, and cursor `primary` is the primary.
-pub(crate) fn edit_placing(
-    ed: &mut Editor,
-    edits: &[(Range<usize>, String)],
-    offsets: &[usize],
-    primary: usize,
-    group: UndoGroup,
-) -> R {
-    let spans: Vec<(usize, usize, usize, usize)> = edits
-        .iter()
-        .zip(offsets)
-        .map(|((r, t), &o)| (r.start, r.len(), t.len(), o))
-        .collect();
-    ed.edit_then_select(edits, group, |_, _| {
-        let mut delta: isize = 0;
-        let ranges = spans
-            .iter()
-            .map(|&(start, removed, added, offset)| {
-                let at = (start as isize + delta) as usize + offset;
-                delta += added as isize - removed as isize;
-                SelRange::cursor(at)
-            })
-            .collect();
-        Selections::from_ranges(ranges, primary)
-    })
 }
 
 /// Duplicate each block below (selections move to the copy) or above (they stay on the top

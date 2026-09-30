@@ -1,0 +1,230 @@
+//! Auto-closing and surrounding pairs per language (`editor.autoClosingBrackets` /
+//! `editor.autoSurround`: "languageDefined"). Copied from the `language-configuration.json`
+//! files VS Code 1.139.1 ships (MIT, see NOTICE.md); languages VS Code has no configuration
+//! for use its plain-text one.
+
+/// An `autoClosingPairs` entry. `not_in_*` are its `notIn` token types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoClosingPair {
+    pub open: &'static str,
+    pub close: &'static str,
+    pub not_in_string: bool,
+    pub not_in_comment: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct BracketConfig {
+    pub auto_closing_pairs: &'static [AutoClosingPair],
+    /// Single-char `surroundingPairs` (open, close).
+    pub surrounding_pairs: &'static [(char, char)],
+    /// The language's `autoCloseBefore`; `None` uses VS Code's defaults.
+    pub auto_close_before: Option<&'static str>,
+}
+
+/// VS Code `DEFAULT_AUTOCLOSE_BEFORE_LANGUAGE_DEFINED_QUOTES`.
+pub const AUTO_CLOSE_BEFORE_QUOTES: &str = ";:.,=}])> \n\t";
+/// VS Code `DEFAULT_AUTOCLOSE_BEFORE_LANGUAGE_DEFINED_BRACKETS`.
+pub const AUTO_CLOSE_BEFORE_BRACKETS: &str = "'\"`;:.,=}])> \n\t";
+
+impl BracketConfig {
+    /// The chars after which a pair opened by `quote` (or a bracket) may auto-close.
+    pub fn auto_close_before(&self, quote: bool) -> &'static str {
+        self.auto_close_before.unwrap_or(if quote {
+            AUTO_CLOSE_BEFORE_QUOTES
+        } else {
+            AUTO_CLOSE_BEFORE_BRACKETS
+        })
+    }
+
+    pub fn surround_close(&self, open: char) -> Option<char> {
+        self.surrounding_pairs
+            .iter()
+            .find(|(o, _)| *o == open)
+            .map(|(_, c)| *c)
+    }
+
+    /// Single-char pairs, for overtype and pair deletion.
+    pub fn single_char_pair(&self, open: char, close: char) -> bool {
+        self.auto_closing_pairs
+            .iter()
+            .any(|p| p.open.chars().eq([open]) && p.close.chars().eq([close]))
+    }
+
+    pub fn is_single_char_close(&self, c: char) -> bool {
+        self.auto_closing_pairs
+            .iter()
+            .any(|p| p.close.chars().eq([c]))
+    }
+}
+
+const fn pair(open: &'static str, close: &'static str) -> AutoClosingPair {
+    AutoClosingPair {
+        open,
+        close,
+        not_in_string: false,
+        not_in_comment: false,
+    }
+}
+const fn not_in_string(open: &'static str, close: &'static str) -> AutoClosingPair {
+    AutoClosingPair {
+        not_in_string: true,
+        ..pair(open, close)
+    }
+}
+const fn not_in_string_or_comment(open: &'static str, close: &'static str) -> AutoClosingPair {
+    AutoClosingPair {
+        not_in_string: true,
+        not_in_comment: true,
+        ..pair(open, close)
+    }
+}
+
+/// VS Code registers plain text with `brackets` only, so its auto-closing pairs are the
+/// brackets, and `surroundingPairs` adds `<>` and the quotes.
+pub static PLAIN_TEXT_BRACKETS: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[pair("(", ")"), pair("[", "]"), pair("{", "}")],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('<', '>'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('`', '`'),
+    ],
+    auto_close_before: None,
+};
+
+/// extensions/rust/language-configuration.json
+static RUST: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string("\"", "\""),
+    ],
+    surrounding_pairs: &[('{', '}'), ('[', ']'), ('(', ')'), ('"', '"'), ('<', '>')],
+    auto_close_before: None,
+};
+
+/// extensions/javascript/javascript-language-configuration.json and
+/// extensions/typescript-basics/language-configuration.json (identical pairs).
+static JS_TS: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("${", "}"),
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string_or_comment("'", "'"),
+        not_in_string("\"", "\""),
+        not_in_string_or_comment("`", "`"),
+        not_in_string("/**", " */"),
+    ],
+    // `["$", ""]` is left out: an empty closer surrounds nothing.
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('\'', '\''),
+        ('"', '"'),
+        ('`', '`'),
+        ('<', '>'),
+    ],
+    auto_close_before: Some(";:.,=}])>` \n\t"),
+};
+
+/// extensions/json/language-configuration.json (no `surroundingPairs`, so the auto-closing
+/// pairs surround).
+static JSON: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        not_in_string("{", "}"),
+        not_in_string("[", "]"),
+        not_in_string("(", ")"),
+        not_in_string("'", "'"),
+        not_in_string_or_comment("\"", "\""),
+        not_in_string_or_comment("`", "`"),
+    ],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('\'', '\''),
+        ('"', '"'),
+        ('`', '`'),
+    ],
+    auto_close_before: None,
+};
+
+/// extensions/markdown-basics/language-configuration.json
+static MARKDOWN: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string("<", ">"),
+    ],
+    surrounding_pairs: &[
+        ('(', ')'),
+        ('[', ']'),
+        ('`', '`'),
+        ('_', '_'),
+        ('*', '*'),
+        ('{', '}'),
+        ('\'', '\''),
+        ('"', '"'),
+        ('<', '>'),
+        ('~', '~'),
+        ('$', '$'),
+    ],
+    auto_close_before: None,
+};
+
+/// extensions/python/language-configuration.json
+static PYTHON: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string("\"", "\""),
+        not_in_string_or_comment("r\"", "\""),
+        not_in_string_or_comment("R\"", "\""),
+        not_in_string_or_comment("u\"", "\""),
+        not_in_string_or_comment("U\"", "\""),
+        not_in_string_or_comment("f\"", "\""),
+        not_in_string_or_comment("F\"", "\""),
+        not_in_string_or_comment("b\"", "\""),
+        not_in_string_or_comment("B\"", "\""),
+        not_in_string_or_comment("'", "'"),
+        not_in_string_or_comment("r'", "'"),
+        not_in_string_or_comment("R'", "'"),
+        not_in_string_or_comment("u'", "'"),
+        not_in_string_or_comment("U'", "'"),
+        not_in_string_or_comment("f'", "'"),
+        not_in_string_or_comment("F'", "'"),
+        not_in_string_or_comment("b'", "'"),
+        not_in_string_or_comment("B'", "'"),
+        not_in_string("`", "`"),
+    ],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('`', '`'),
+    ],
+    auto_close_before: None,
+};
+
+/// The configuration for a VS Code language id. TOML has none in VS Code 1.139.1 (no built-in
+/// extension), so it gets plain text's.
+pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
+    match language_id {
+        "rust" => &RUST,
+        "javascript" | "javascriptreact" | "typescript" | "typescriptreact" => &JS_TS,
+        "json" => &JSON,
+        "markdown" => &MARKDOWN,
+        "python" => &PYTHON,
+        _ => &PLAIN_TEXT_BRACKETS,
+    }
+}
