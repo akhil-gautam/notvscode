@@ -11,7 +11,7 @@ use crate::{
 use regex::Regex;
 use std::{
     collections::BTreeSet,
-    ops::Range,
+    ops::{Bound, Range},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -327,11 +327,23 @@ impl FileIndex {
                         }
                     }
                 }
-                _ => {
-                    let prefix = format!("{rel}/");
-                    self.files.retain(|f| *f != rel && !f.starts_with(&prefix));
-                }
+                _ => self.remove_tree(&rel),
             }
+        }
+    }
+
+    /// Drop `rel` and everything under it: a range of the sorted set, not a scan.
+    fn remove_tree(&mut self, rel: &str) {
+        self.files.remove(rel);
+        let prefix = format!("{rel}/");
+        let under: Vec<String> = self
+            .files
+            .range::<str, _>((Bound::Included(prefix.as_str()), Bound::Unbounded))
+            .take_while(|f| f.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for f in under {
+            self.files.remove(&f);
         }
     }
 

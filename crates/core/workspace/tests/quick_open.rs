@@ -327,3 +327,36 @@ fn quick_open_line_suffixes_follow_vs_code() {
     assert_eq!(q("@foo:1"), (f("@foo:1"), None, None));
     assert_eq!(q("a@b"), (f("a@b"), None, None));
 }
+
+/// Vanished paths leave by a range lookup, not a scan of the whole index: deleting
+/// `node_modules` or switching branches reports thousands of paths at once.
+#[test]
+fn vanished_paths_leave_the_index_without_a_full_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut files: Vec<String> = (0..200_000)
+        .map(|i| format!("d{}/f{i}.rs", i % 500))
+        .collect();
+    files.extend([
+        "gone/a.rs".into(),
+        "gone/sub/b.rs".into(),
+        "gone2/c.rs".into(),
+    ]);
+    let mut ix = FileIndex::from_paths(&root, files);
+    let mut vanished: Vec<PathBuf> = (0..2_000)
+        .map(|i| root.join(format!("node_modules/p{i}/index.js")))
+        .collect();
+    vanished.push(root.join("gone"));
+    vanished.push(root.join("d7/f7.rs"));
+    let t = std::time::Instant::now();
+    ix.apply_changes(&vanished);
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(ix.len(), 200_000);
+    let left: Vec<&str> = ix.files().filter(|f| f.starts_with("gone")).collect();
+    assert_eq!(left, ["gone2/c.rs"]);
+    assert!(!ix.files().any(|f| f == "d7/f7.rs"));
+}
