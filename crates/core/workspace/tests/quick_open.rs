@@ -281,3 +281,21 @@ fn ranking_many_case_variant_names_does_not_panic() {
         }
     }
 }
+
+/// VS Code scores editor history on the label alone unless the query has a path separator
+/// (`labelOnlyEditorHistoryPickAccessor`).
+#[test]
+fn history_matches_the_file_name_unless_the_query_has_a_slash() {
+    let ix = index(&["src/a.rs", "lib/src.rs"]);
+    let history = [PathBuf::from("/ws/src/a.rs")];
+    let r = ix.search("src", &history, 10);
+    assert!(r.recent.is_empty());
+    // Not recently opened by name, so it is not in the file results' dedupe either.
+    assert_eq!(labels(&r.files), ["lib/src.rs", "src/a.rs"]);
+    let r = ix.search("a.rs", &history, 10);
+    assert_eq!(labels(&r.recent), ["src/a.rs"]);
+    assert!(r.recent[0].description_highlights.is_empty());
+    let r = ix.search("src/a", &history, 10);
+    assert_eq!(labels(&r.recent), ["src/a.rs"]);
+    assert_eq!(r.recent[0].description_highlights, [0..3]);
+}

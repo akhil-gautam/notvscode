@@ -94,9 +94,12 @@ fn byte_ranges(s: &str, chars: &[Range<usize>]) -> Vec<Range<usize>> {
         .map(|(i, _)| i)
         .chain(std::iter::once(s.len()))
         .collect();
+    // A match across the folder/name boundary covers the joining `/` too: clip it.
+    let last = offsets.len() - 1;
     chars
         .iter()
-        .filter_map(|r| Some(*offsets.get(r.start)?..*offsets.get(r.end)?))
+        .filter(|r| r.start < last)
+        .map(|r| offsets[r.start]..offsets[r.end.min(last)])
         .collect()
 }
 
@@ -117,10 +120,11 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn item(&self) -> ScoredItem<'_> {
+    /// `label_only` scores without the folder (VS Code `labelOnlyEditorHistoryPickAccessor`).
+    fn item(&self, label_only: bool) -> ScoredItem<'_> {
         ScoredItem {
             label: &self.label,
-            description: &self.description,
+            description: if label_only { "" } else { &self.description },
             path: &self.full,
         }
     }
@@ -140,16 +144,19 @@ fn rank(
     candidates: Vec<Candidate>,
     query: &PreparedQuery,
     fuzzy: bool,
+    label_only: bool,
     limit: usize,
 ) -> Vec<FileMatch> {
     let mut scored: Vec<(Candidate, ItemScore)> = candidates
         .into_iter()
         .filter_map(|c| {
-            let s = fuzzy::score_item(c.item(), query, fuzzy);
+            let s = fuzzy::score_item(c.item(label_only), query, fuzzy);
             (s.score > 0).then_some((c, s))
         })
         .collect();
-    scored.sort_by(|(a, sa), (b, sb)| fuzzy::compare_items(a.item(), sa, b.item(), sb, query));
+    scored.sort_by(|(a, sa), (b, sb)| {
+        fuzzy::compare_items(a.item(label_only), sa, b.item(label_only), sb, query)
+    });
     scored
         .into_iter()
         .take(limit)
@@ -327,11 +334,15 @@ impl FileIndex {
                 .map(|c| c.into_match(&ItemScore::default()))
                 .collect()
         } else {
-            let scored: Vec<Candidate> = recent_candidates
-                .into_iter()
-                .filter(|c| fuzzy::score_item(c.item(), &prepared, false).score > 0)
-                .collect();
-            rank(scored, &prepared, false, limit)
+            // VS Code `getEditorHistoryPicks`: contiguous matching, on the file name alone
+            // unless the query has a path separator.
+            rank(
+                recent_candidates,
+                &prepared,
+                false,
+                !prepared.contains_path_separator,
+                limit,
+            )
         };
         if prepared.is_empty() {
             return QuickOpenResults {
@@ -347,7 +358,7 @@ impl FileIndex {
             .map(|p| self.candidate(&p))
             .collect();
         QuickOpenResults {
-            files: rank(files, &prepared, true, limit.min(MAX_FILE_RESULTS)),
+            files: rank(files, &prepared, true, false, limit.min(MAX_FILE_RESULTS)),
             recent,
         }
     }
