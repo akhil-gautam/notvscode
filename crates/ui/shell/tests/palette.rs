@@ -48,7 +48,7 @@ fn palette_opens_with_the_command_prefix_filters_and_runs(cx: &mut TestAppContex
     assert!(in_quick_open(cx, window));
     assert_eq!(query(cx, window), ">");
 
-    cx.simulate_input(any, "toggle panel");
+    cx.simulate_input(any, "toggle panel vis");
     let (labels, ..) = palette_state(cx, window).unwrap();
     assert_eq!(labels, ["View: Toggle Panel Visibility"]);
 
@@ -120,7 +120,7 @@ mod support;
 fn clicking_a_row_runs_its_command(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
-    cx.simulate_input(h.any, "toggle panel");
+    cx.simulate_input(h.any, "toggle panel vis");
     h.click(cx, "palette-row-0");
     assert!(!in_quick_open(cx, h.window));
     assert!(h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
@@ -217,7 +217,7 @@ fn commonly_used_commands_come_first_then_recently_used(cx: &mut TestAppContext)
         first[0].1
     );
     assert_eq!(first[1].0, "other commands");
-    cx.simulate_input(h.any, "toggle panel");
+    cx.simulate_input(h.any, "toggle panel vis");
     cx.simulate_keystrokes(h.any, "enter");
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
     let second = separators(cx);
@@ -247,7 +247,7 @@ fn deleting_the_prefix_switches_to_files(cx: &mut TestAppContext) {
 fn typing_the_prefix_again_goes_back_to_the_commands(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
-    cx.simulate_input(h.any, " toggle panel ");
+    cx.simulate_input(h.any, " toggle panel vis ");
     assert_eq!(
         palette_state(cx, h.window).unwrap().0,
         ["View: Toggle Panel Visibility"]
@@ -270,7 +270,7 @@ fn go_to_file_opens_quick_open_without_a_prefix(cx: &mut TestAppContext) {
 fn group_labels_sit_in_the_row_and_rows_touch(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
-    cx.simulate_input(h.any, "toggle panel");
+    cx.simulate_input(h.any, "toggle panel vis");
     cx.simulate_keystrokes(h.any, "enter");
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
     let group = h.bounds(cx, "palette-row-0-group").unwrap();

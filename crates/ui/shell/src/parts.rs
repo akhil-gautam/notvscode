@@ -907,31 +907,6 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn render_panel_card(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let t = cx.theme();
-        div()
-            .debug_selector(|| "panel-card".into())
-            .flex_none()
-            .h(px(l::PANEL_HEIGHT))
-            .w_full()
-            .bg(color(t, "panel.background"))
-            .border_1()
-            .border_color(hsla_of(c.card_border))
-            .rounded(px(l::CARD_RADIUS))
-            .px(px(l::PANE_TITLE_PADDING))
-            .h(px(l::PANEL_HEIGHT))
-            .child(
-                div()
-                    .h(px(l::PANE_TITLE_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .child(
-                        panel_tab_label("Terminal", color(t, "panelTitle.activeForeground"))
-                            .debug_selector(|| "panel-tab-terminal".into()),
-                    ),
-            )
-    }
-
     fn render_aux_card(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let (fg, hover) = (
@@ -1109,7 +1084,9 @@ impl Render for Workbench {
                             .flex()
                             .flex_col()
                             .gap(px(l::CARD_MARGIN))
-                            .child(editor)
+                            .when(!(self.panel_visible && self.panel_maximized), |d| {
+                                d.child(editor)
+                            })
                             .children(panel),
                     )
                     .children(aux),

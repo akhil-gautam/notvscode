@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 155 implemented, 848 deferred
-# when keys: 36 implemented, 399 deferred
+# commands: 159 implemented, 844 deferred
+# when keys: 40 implemented, 395 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -143,6 +143,7 @@ implemented workbench.action.openEditorAtIndex8
 implemented workbench.action.openEditorAtIndex9
 implemented workbench.action.openRecent
 implemented workbench.action.openSettings
+implemented workbench.action.output.toggleOutput
 implemented workbench.action.previousEditor
 implemented workbench.action.quickOpen
 implemented workbench.action.quickOpenSelectNext
@@ -152,9 +153,12 @@ implemented workbench.action.search.toggleQueryDetails
 implemented workbench.action.selectTheme
 implemented workbench.action.showCommands
 implemented workbench.action.splitEditor
+implemented workbench.action.terminal.toggleTerminal
 implemented workbench.action.toggleAuxiliaryBar
 implemented workbench.action.togglePanel
 implemented workbench.action.toggleSidebarVisibility
+implemented workbench.actions.view.problems
+implemented workbench.debug.action.toggleRepl
 implemented workbench.view.explorer
 implemented workbench.view.search
 deferred acceptAlternativeSelectedSuggestion
@@ -868,7 +872,6 @@ deferred workbench.action.nextEditorInGroup
 deferred workbench.action.openAgentsWindow
 deferred workbench.action.openChat
 deferred workbench.action.openGlobalKeybindings
-deferred workbench.action.output.toggleOutput
 deferred workbench.action.pinEditor
 deferred workbench.action.previousEditorInGroup
 deferred workbench.action.quickInputBack
@@ -973,7 +976,6 @@ deferred workbench.action.terminal.suggestToggleDetailsFocus
 deferred workbench.action.terminal.toggleFindCaseSensitive
 deferred workbench.action.terminal.toggleFindRegex
 deferred workbench.action.terminal.toggleFindWholeWord
-deferred workbench.action.terminal.toggleTerminal
 deferred workbench.action.terminal.triggerSuggest
 deferred workbench.action.toggleDevTools
 deferred workbench.action.toggleEditorGroupLayout
@@ -984,12 +986,10 @@ deferred workbench.action.unpinEditor
 deferred workbench.action.zoomIn
 deferred workbench.action.zoomOut
 deferred workbench.action.zoomReset
-deferred workbench.actions.view.problems
 deferred workbench.banner.focusBanner
 deferred workbench.banner.focusNextAction
 deferred workbench.banner.focusPreviousAction
 deferred workbench.chat.action.focusLastFocused
-deferred workbench.debug.action.toggleRepl
 deferred workbench.debug.panel.action.clearReplAction
 deferred workbench.debug.viewlet.action.copyValue
 deferred workbench.edit.chat.cancel
@@ -1034,12 +1034,16 @@ when-implemented replaceActive
 when-implemented replaceInputFocussed
 when-implemented searchViewletFocus
 when-implemented searchViewletVisible
+when-implemented terminal.active
 when-implemented textInputFocus
 when-implemented treeElementCanCollapse
 when-implemented treeElementCanExpand
 when-implemented treeElementHasChild
 when-implemented treeElementHasParent
 when-implemented viewContainer.workbench.view.explorer.enabled
+when-implemented workbench.panel.markers.view.active
+when-implemented workbench.panel.output.active
+when-implemented workbench.panel.repl.view.active
 when-implemented workbenchState
 when-deferred LinkedEditingInputVisible
 when-deferred acceptSuggestionOnEnter
@@ -1379,7 +1383,6 @@ when-deferred tabShouldAcceptInlineEdit
 when-deferred tabShouldJumpToInlineEdit
 when-deferred taskCommandsRegistered
 when-deferred taskTerminalActive
-when-deferred terminal.active
 when-deferred terminalAltBufferActive
 when-deferred terminalChatActiveRequest
 when-deferred terminalChatAgentRegistered
@@ -1435,8 +1438,5 @@ when-deferred whenFocus
 when-deferred withinEditSessionDiff
 when-deferred workbench.explorer.openEditorsView.active
 when-deferred workbench.panel.chat.view.copilot.active
-when-deferred workbench.panel.markers.view.active
-when-deferred workbench.panel.output.active
-when-deferred workbench.panel.repl.view.active
 when-deferred workbench.scm.active
 when-deferred workbench.view.search.active

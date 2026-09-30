@@ -7,13 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Dotted string literals in the UI sources that are neither colour keys nor command ids:
-/// file names, setting ids and context keys.
-const NOT_COLOR_KEYS: &[&str] = &[
-    "keybindings.json",
-    "workbench.colorTheme",
-    "viewContainer.workbench.view.explorer.enabled",
-];
+/// Dotted string literals in the UI sources that are neither colour keys, command ids nor
+/// context keys: file names and setting ids.
+const NOT_COLOR_KEYS: &[&str] = &["keybindings.json", "workbench.colorTheme"];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -107,6 +103,8 @@ fn every_theme_key_used_by_the_ui_is_in_the_color_registry(cx: &mut TestAppConte
                 // Product command ids, registered or not.
                 || nv_shell::quick_open::SUGGESTED_COMMANDS.contains(&lit.as_str())
                 || NOT_COLOR_KEYS.contains(&lit.as_str())
+                || nv_shell::CONTEXT_KEYS.contains(&lit.as_str())
+                || nv_editor_view::CONTEXT_KEYS.contains(&lit.as_str())
             {
                 continue;
             }

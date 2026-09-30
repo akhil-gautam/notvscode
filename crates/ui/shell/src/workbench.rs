@@ -41,6 +41,10 @@ pub struct Workbench {
     pub focus_handle: FocusHandle,
     pub sidebar_visible: bool,
     pub panel_visible: bool,
+    /// The panel's active view.
+    pub panel_view: crate::panel::PanelView,
+    /// The panel fills the editor area.
+    pub panel_maximized: bool,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
     pub aux_visible: bool,
     /// Open documents, each shown in one editor group.
@@ -178,6 +182,8 @@ impl Workbench {
             focus_handle: cx.focus_handle(),
             sidebar_visible: true,
             panel_visible: false,
+            panel_view: Default::default(),
+            panel_maximized: false,
             aux_visible: true,
             documents: Vec::new(),
             mru: Vec::new(),
@@ -288,6 +294,7 @@ impl Workbench {
         crate::groups::write_group_context(self, &mut view);
         self.write_explorer_context(&mut view);
         self.write_search_context(&mut view);
+        self.write_panel_context(&mut view);
         if let Some(doc) = self
             .documents
             .iter()

@@ -161,6 +161,15 @@ pub const BADGE_MIN_WIDTH: f32 = 18.;
 
 /// Secondary side bar (chat) card width (measured x 1144..1436).
 pub const AUX_BAR_WIDTH: f32 = 292.;
+/// The panel's title: `.part > .title { padding: 0 8px }`; tabs are `padding: 2px 10px`
+/// (labels: [`PANEL_TAB_FONT`]), with a 1px `panelTitle.activeBorder` line under the label.
+pub const PANEL_TITLE_PADDING_X: f32 = 8.;
+pub const PANEL_TAB_PADDING_X: f32 = 10.;
+pub const PANEL_TAB_INDICATOR_BOTTOM: f32 = 6.;
+/// `.title-actions .action-item { margin-right: 4px }`.
+pub const PANEL_ACTION_GAP: f32 = 4.;
+/// `.markers-panel .message-box-container { padding-left: 20px; line-height: 22px }`.
+pub const PANEL_MESSAGE_PADDING: f32 = 20.;
 /// Panel card height when shown (VS Code's initial panel size is not in the reference).
 pub const PANEL_HEIGHT: f32 = 200.;
 
