@@ -5,15 +5,17 @@ use crate::{
     scrollbars::{ScrollbarVisibility, SliderState},
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable,
-    HoverListenerMode, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    Render, ScrollWheelEvent, ShapedLine, Subscription, Window, div, point, prelude::*, px,
+    AnyWindowHandle, App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle,
+    Focusable, HoverListenerMode, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, Render, ScrollWheelEvent, ShapedLine, Subscription, Window, div, point,
+    prelude::*, px,
 };
 use nv_command::Args;
 use nv_display::{DisplayLine, DisplayPoint};
 use nv_editor::{ClickKind, ClipboardPayload, Editor};
 use nv_keymap::ContextKeys;
 use nv_text::Bias;
+use nv_widgets::busy::{self, Unavailable};
 use std::{
     ops::Range,
     time::{Duration, Instant},
@@ -172,6 +174,8 @@ pub struct EditorView {
     pointer: Option<Point<Pixels>>,
     autoscroll_epoch: usize,
     blink_epoch: usize,
+    /// The window this view lives in, for its timers' updates ([`nv_widgets::busy`]).
+    window: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -219,6 +223,7 @@ impl EditorView {
             scroll_state: None,
             hide_timer: None,
             pointer: None,
+            window: window.window_handle(),
             row_builds: 0,
             autoscroll_epoch: 0,
             blink_epoch: 0,
@@ -411,21 +416,20 @@ impl EditorView {
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
         self.cursor_visible = true;
         self.blink_epoch += 1;
-        let epoch = self.blink_epoch;
+        let (epoch, window) = (self.blink_epoch, self.window);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(BLINK_INTERVAL).await;
-                let keep = this
-                    .update(cx, |this, cx| {
-                        if this.blink_epoch != epoch || !this.focused {
-                            return false;
-                        }
-                        this.cursor_visible = !this.cursor_visible;
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep {
+                // A blink that finds the app busy is skipped; the next one comes on time.
+                let keep = busy::try_update(window, &this, cx, |this, cx| {
+                    if this.blink_epoch != epoch || !this.focused {
+                        return false;
+                    }
+                    this.cursor_visible = !this.cursor_visible;
+                    cx.notify();
+                    true
+                });
+                if matches!(keep, Ok(false) | Err(Unavailable::Gone)) {
                     break;
                 }
             }
@@ -576,10 +580,12 @@ impl EditorView {
         }
         self.hide_timer = deadline;
         let Some(at) = deadline else { return };
+        let window = self.window;
         cx.spawn(async move |this, cx| {
             let wait = at.saturating_duration_since(cx.background_executor().now());
             cx.background_executor().timer(wait).await;
-            this.update(cx, |this, cx| {
+            // The hide must happen: a busy app delays it by a frame, no more.
+            busy::update_when_free(window, &this, cx, |this, cx| {
                 if this.hide_timer != Some(at) {
                     return;
                 }
@@ -589,7 +595,7 @@ impl EditorView {
                 this.sync_hide_timer(cx);
                 cx.notify();
             })
-            .ok();
+            .await;
         })
         .detach();
     }
@@ -779,17 +785,17 @@ impl EditorView {
 
     fn start_autoscroll(&mut self, cx: &mut Context<Self>) {
         self.autoscroll_epoch += 1;
-        let epoch = self.autoscroll_epoch;
+        let (epoch, window) = (self.autoscroll_epoch, self.window);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSCROLL_TICK).await;
                 let now = cx.background_executor().now();
-                let keep = this
-                    .update(cx, |this, cx| {
-                        this.autoscroll_epoch == epoch && this.autoscroll_tick(now, cx)
-                    })
-                    .unwrap_or(false);
-                if !keep {
+                // A tick that finds the app busy is skipped; the next one scrolls by the
+                // time that passed.
+                let keep = busy::try_update(window, &this, cx, |this, cx| {
+                    this.autoscroll_epoch == epoch && this.autoscroll_tick(now, cx)
+                });
+                if matches!(keep, Ok(false) | Err(Unavailable::Gone)) {
                     break;
                 }
             }

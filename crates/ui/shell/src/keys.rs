@@ -4,8 +4,9 @@ use crate::{
     globals::{ContextKeysGlobal, KeymapGlobal, dispatch_command},
     workbench::{ActiveWorkbench, Workbench},
 };
-use gpui::{App, BorrowAppContext, Global, Keystroke, KeystrokeEvent, Window};
+use gpui::{AnyWindowHandle, App, BorrowAppContext, Global, Keystroke, KeystrokeEvent, Window};
 use nv_keymap::{KeyChord, KeyboardLayout, Resolution};
+use nv_widgets::busy;
 use std::time::{Duration, Instant};
 
 /// VS Code (`AbstractKeybindingService`) leaves chord mode after 5 s without a second key.
@@ -68,18 +69,21 @@ pub fn clear_pending_chord(cx: &mut App) -> bool {
 }
 
 /// After `CHORD_TIMEOUT`, clears the chord that started at `since` if it is still the pending
-/// one, so the status bar stops waiting for a second key nobody will press.
-fn schedule_chord_expiry(since: Instant, cx: &mut App) {
+/// one, so the status bar stops waiting for a second key nobody will press. The update goes
+/// through `window` (the one that got the key) so that a busy app delays it instead of
+/// panicking; if that window closed first, the next keystroke drops the stale chord.
+fn schedule_chord_expiry(since: Instant, window: AnyWindowHandle, cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(CHORD_TIMEOUT).await;
-        cx.update(|cx| {
+        busy::update_window_when_free(window, cx, |_, cx| {
             let expired = cx
                 .try_global::<KeymapGlobal>()
                 .is_some_and(|km| km.pending_since == Some(since) && !km.pending.is_empty());
             if expired && clear_pending_chord(cx) {
                 cx.refresh_windows();
             }
-        });
+        })
+        .await;
     })
     .detach();
 }
@@ -194,7 +198,7 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
         Resolution::Pending => {
             cx.stop_propagation();
             if let Some(since) = since {
-                schedule_chord_expiry(since, cx);
+                schedule_chord_expiry(since, window.window_handle(), cx);
             }
             window.refresh(); // status bar shows the pending chord
         }

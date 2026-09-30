@@ -218,6 +218,26 @@ fn pending_chord_expires_after_five_seconds(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_chord_expiry_that_finds_the_app_busy_clears_right_after(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    add_chord_layer(cx);
+    let window = cx.add_window(Workbench::new);
+    let any: AnyWindowHandle = window.into();
+
+    cx.simulate_keystrokes(any, "cmd-k");
+    // The expiry fires while the app is borrowed (as in an AppKit nested run loop).
+    cx.update(|cx| {
+        cx.background_executor()
+            .advance_clock(Duration::from_millis(5100));
+        cx.background_executor().run_until_parked();
+    });
+    assert_eq!(pending(cx), vec!["cmd+k"], "the expiry could not run yet");
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(pending(cx).is_empty(), "cleared once the app is free");
+}
+
+#[gpui::test]
 fn earlier_chord_timer_does_not_clear_a_newer_chord(cx: &mut TestAppContext) {
     cx.update(nv_shell::init);
     add_chord_layer(cx);

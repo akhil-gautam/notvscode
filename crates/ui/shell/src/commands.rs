@@ -178,9 +178,13 @@ fn show_about(window: &mut gpui::Window, cx: &mut App) {
         &["Copy", "OK"],
         cx,
     );
+    let window = window.window_handle();
     cx.spawn(async move |cx| {
         if answer.await == Ok(0) {
-            cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(detail)));
+            nv_widgets::busy::update_window_when_free(window, cx, |_, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(detail))
+            })
+            .await;
         }
     })
     .detach();

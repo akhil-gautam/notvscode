@@ -14,6 +14,7 @@ nv_keymap.workspace = true
 nv_syntax.workspace = true
 nv_text.workspace = true
 nv_theme.workspace = true
+nv_widgets.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 

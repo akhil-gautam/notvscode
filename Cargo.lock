@@ -3341,6 +3341,7 @@ dependencies = [
  "nv_syntax",
  "nv_text",
  "nv_theme",
+ "nv_widgets",
  "serde_json",
  "tracing",
 ]
