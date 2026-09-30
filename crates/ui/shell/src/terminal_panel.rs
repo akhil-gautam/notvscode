@@ -41,23 +41,16 @@ pub fn enable_pty(cx: &mut App) {
     nv_terminal::shell_env::resolve_in_background();
 }
 
-/// The context keys the terminal sets (see `CONTEXT_KEYS`).
-pub const TERMINAL_CONTEXT_KEYS: [&str; 9] = [
-    "terminalProcessSupported",
-    "terminalHasBeenCreated",
-    "terminalIsOpen",
-    "terminalFocus",
-    "terminalFocusInAny",
-    "terminalTextSelected",
-    "terminalTextSelectedInFocused",
-    "terminalAltBufferActive",
-    "terminalSplitPaneActive",
-];
+/// How soon after its launch an exit counts as a failure to launch (VS Code
+/// `ProcessState.KilledDuringLaunch`).
+const LAUNCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
 
 pub struct TerminalInstance {
     pub id: u32,
     pub view: Entity<TerminalView>,
     pub launch: Launch,
+    /// When it was launched (the executor's clock).
+    started: std::time::Instant,
     _subscription: Subscription,
 }
 
@@ -198,6 +191,7 @@ impl Workbench {
             id,
             view: view.clone(),
             launch,
+            started: cx.background_executor().now(),
             _subscription: subscription,
         };
         let group = self.terminals.active_group;
@@ -254,14 +248,21 @@ impl Workbench {
         let Some(t) = self.terminals.get(id) else {
             return;
         };
-        if let Some(code) = code.filter(|&c| c != 0)
-            && self.settings.settings().terminal.show_exit_alert
-        {
-            let message = format!(
-                "The terminal process \"{}\" terminated with exit code: {code}.",
-                t.launch.command_line()
-            );
-            self.show_error(message);
+        if let Some(code) = code.filter(|&c| c != 0) {
+            // An exit right after the launch is a failure to launch, reported whatever
+            // `showExitAlert` says.
+            let command = t.launch.command_line();
+            let at_launch =
+                cx.background_executor().now().duration_since(t.started) < LAUNCH_WINDOW;
+            if at_launch {
+                self.show_error(format!(
+                    "The terminal process \"{command}\" failed to launch (exit code: {code})."
+                ));
+            } else if self.settings.settings().terminal.show_exit_alert {
+                self.show_error(format!(
+                    "The terminal process \"{command}\" terminated with exit code: {code}."
+                ));
+            }
         }
         self.kill_terminal(id, window, cx);
     }
@@ -292,7 +293,9 @@ impl Workbench {
             group.active = group.active.saturating_sub(1);
         }
         if self.terminals.is_empty() {
-            if self.panel_view == PanelView::Terminal {
+            if self.panel_view == PanelView::Terminal
+                && self.settings.settings().terminal.hide_on_last_closed
+            {
                 self.panel_visible = false;
             }
             if had_focus {

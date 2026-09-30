@@ -93,6 +93,7 @@ pub struct TerminalSettings {
     pub ignore_bracketed_paste_mode: bool,
     /// `terminal.integrated.fontLigatures.enabled`.
     pub font_ligatures: bool,
+    pub hide_on_last_closed: bool,
 }
 
 impl TerminalSettings {
@@ -140,7 +141,8 @@ pub(crate) fn defaults() -> Value {
         "terminal.integrated.tabs.hideCondition": "singleTerminal",
         "terminal.integrated.tabs.location": "right",
         "terminal.integrated.ignoreBracketedPasteMode": false,
-        "terminal.integrated.fontLigatures.enabled": false
+        "terminal.integrated.fontLigatures.enabled": false,
+        "terminal.integrated.hideOnLastClosed": true
     })
 }
 
@@ -269,7 +271,7 @@ pub(crate) fn read(r: &mut Reader) -> TerminalSettings {
         allow_chords: r.bool(&key("allowChords")),
         send_keybindings_to_shell: r.bool(&key("sendKeybindingsToShell")),
         commands_to_skip_shell: r.get(&key("commandsToSkipShell"), |v| {
-            Some(strings(Some(v)).into_iter().collect())
+            v.as_array().map(|_| strings(Some(v)))
         }),
         split_cwd: r.one_of(
             &key("splitCwd"),
@@ -292,5 +294,6 @@ pub(crate) fn read(r: &mut Reader) -> TerminalSettings {
         tabs_location_left: r.one_of(&key("tabs.location"), &[("left", true), ("right", false)]),
         ignore_bracketed_paste_mode: r.bool(&key("ignoreBracketedPasteMode")),
         font_ligatures: r.bool(&key("fontLigatures.enabled")),
+        hide_on_last_closed: r.bool(&key("hideOnLastClosed")),
     }
 }

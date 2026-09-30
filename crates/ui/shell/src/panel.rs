@@ -270,10 +270,12 @@ impl Workbench {
 
     /// `workbench.action.toggleMaximizedPanel`: the panel takes the editor area, or gives
     /// it back. Maximizing a hidden panel shows it.
-    pub fn toggle_maximized_panel(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_maximized_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.panel_visible {
             self.panel_visible = true;
             self.panel_maximized = true;
+            // Shown like any other way: the Terminal view gets a focused terminal.
+            self.panel_changed(window, cx);
         } else {
             self.panel_maximized = !self.panel_maximized;
         }
@@ -470,7 +472,7 @@ pub fn register_panel_commands(reg: &mut Registry<AppHandler>) {
         reg,
         "workbench.action.toggleMaximizedPanel",
         "Toggle Maximized Panel",
-        |wb, _, cx| wb.toggle_maximized_panel(cx),
+        |wb, window, cx| wb.toggle_maximized_panel(window, cx),
     );
     // The tab bar's checks run under their container's id; `show.toggleCompositePinned` is
     // the tab's own Hide, which names the view in its context (`{"view": ...}`).

@@ -207,6 +207,9 @@ fn a_failing_shell_exit_is_reported(cx: &mut TestAppContext) {
             .unwrap();
         cx.run_until_parked();
     };
+    // Past VS Code's launch window (500 ms), an exit is a normal one.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     exit(cx, Some(0));
     assert_eq!(count(&h, cx), (1, 1), "the terminal closes");
     assert_eq!(
@@ -225,6 +228,71 @@ fn a_failing_shell_exit_is_reported(cx: &mut TestAppContext) {
             && message.ends_with("\" terminated with exit code: 127."),
         "{message}"
     );
+}
+
+#[gpui::test]
+fn a_shell_that_dies_at_once_failed_to_launch(cx: &mut TestAppContext) {
+    // VS Code `KilledDuringLaunch`: its own message, shown even without the exit alert.
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(r#"{ "terminal.integrated.showExitAlert": false }"#))
+                .unwrap()
+        })
+        .unwrap();
+    run(&h, cx, "workbench.action.terminal.new");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.terminals.active().unwrap().view.clone();
+            view.update(cx, |v, cx| {
+                v.update_terminal(cx, |t| t.simulate_exit(Some(2)));
+                v.flush_events(cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let message = h
+        .window
+        .update(cx, |wb, _, _| wb.status_message())
+        .unwrap()
+        .unwrap_or_default();
+    assert!(
+        message.starts_with("The terminal process \"")
+            && message.ends_with("\" failed to launch (exit code: 2)."),
+        "{message}"
+    );
+}
+
+#[gpui::test]
+fn hide_on_last_closed_can_be_turned_off(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(r#"{ "terminal.integrated.hideOnLastClosed": false }"#))
+                .unwrap()
+        })
+        .unwrap();
+    run(&h, cx, "workbench.action.terminal.new");
+    run(&h, cx, "workbench.action.terminal.kill");
+    assert_eq!(count(&h, cx), (0, 0));
+    assert!(h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+}
+
+#[gpui::test]
+fn maximizing_the_hidden_terminal_panel_focuses_a_terminal(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let p = h.file("a.txt", "x\n");
+    h.open(cx, &p);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    assert!(!active_focused(&h, cx));
+    run(&h, cx, "workbench.action.toggleMaximizedPanel");
+    assert!(h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+    assert!(active_focused(&h, cx), "like showing the view");
 }
 
 #[gpui::test]
@@ -435,17 +503,19 @@ fn links_open_files_at_their_line(cx: &mut TestAppContext) {
     let p = h.file("src.txt", "one\ntwo\nthree\n");
     cx.simulate_keystrokes(h.any, "ctrl-`");
     cx.run_until_parked();
+    // The view's cmd+click event reaches the workbench.
     h.window
-        .update(cx, |wb, window, cx| {
-            wb.open_terminal_link(
-                LinkTarget::File {
-                    path: p.clone(),
-                    line: Some(3),
-                    col: Some(2),
-                },
-                window,
-                cx,
-            )
+        .update(cx, |wb, _, cx| {
+            let view = wb.terminals.active().unwrap().view.clone();
+            view.update(cx, |_, cx| {
+                cx.emit(nv_terminal_view::TerminalViewEvent::OpenLink(
+                    LinkTarget::File {
+                        path: p.clone(),
+                        line: Some(3),
+                        col: Some(2),
+                    },
+                ))
+            });
         })
         .unwrap();
     cx.run_until_parked();
@@ -470,7 +540,9 @@ fn settings_and_kill_all_reach_every_terminal(cx: &mut TestAppContext) {
     h.window
         .update(cx, |wb, window, cx| {
             wb.settings
-                .set_user(Some(r#"{ "terminal.integrated.fontSize": 20 }"#))
+                .set_user(Some(
+                    r#"{ "terminal.integrated.fontSize": 20, "terminal.integrated.scrollback": 10 }"#,
+                ))
                 .unwrap();
             wb.apply_settings(window, cx);
         })
@@ -485,6 +557,29 @@ fn settings_and_kill_all_reach_every_terminal(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(sizes, vec![gpui::px(20.), gpui::px(20.)]);
+    let lines: String = (0..50).map(|i| format!("{i}\r\n")).collect();
+    let history = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let views: Vec<_> = wb.terminals.all().map(|t| t.view.clone()).collect();
+            views
+                .iter()
+                .map(|v| {
+                    v.update(cx, |v, cx| {
+                        v.update_terminal(cx, |t| {
+                            t.feed(lines.as_bytes());
+                            t.history_size()
+                        })
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(
+        history,
+        vec![10, 10],
+        "the scrollback reaches every terminal"
+    );
     run(&h, cx, "workbench.action.terminal.killAll");
     assert_eq!(count(&h, cx), (0, 0));
 }

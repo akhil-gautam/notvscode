@@ -36,6 +36,14 @@ fn defaults_are_vs_code_macos_defaults() {
     assert_eq!(t.fast_scroll_sensitivity, 5.0);
     assert!(t.allow_chords && !t.send_keybindings_to_shell);
     assert!(t.commands_to_skip_shell.is_empty());
+    assert!(t.hide_on_last_closed);
+    // Only an array is a list (VS Code ignores other types).
+    for value in [r#""my.command""#, "5", "{}"] {
+        let t = terminal(&format!(
+            r#"{{"terminal.integrated.commandsToSkipShell": {value}}}"#
+        ));
+        assert!(t.commands_to_skip_shell.is_empty(), "{value}");
+    }
     assert_eq!(t.split_cwd, SplitCwd::Inherited);
     assert!(t.show_exit_alert);
     assert!(t.tabs_enabled);
