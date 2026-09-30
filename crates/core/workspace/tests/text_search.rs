@@ -683,3 +683,35 @@ fn only_the_confirmed_matches_are_replaced() {
         [0..3]
     );
 }
+
+/// Open editors are searched from their buffers, so the walk never sees them: the same
+/// include and exclude rules decide whether they count (VS Code `pathIncludedInQuery`).
+#[test]
+fn open_files_follow_the_include_and_exclude_rules() {
+    use nv_settings::ExcludeValue;
+    let root = Path::new("/ws");
+    let mut opts = SearchOptions::new(
+        &[("**/dist".to_string(), ExcludeValue::Enabled(true))],
+        &[("**/node_modules".to_string(), ExcludeValue::Enabled(true))],
+        true,
+    );
+    let filter = |opts: &SearchOptions, p: &str| {
+        nv_workspace::search::PathFilter::new(opts).includes(Some(root), Path::new(p))
+    };
+    assert!(filter(&opts, "/ws/notes.md"));
+    assert!(!filter(&opts, "/ws/node_modules/x/a.js"));
+    assert!(!filter(&opts, "/ws/app/dist/a.js"));
+    opts.use_exclude_settings_and_ignore_files = false;
+    assert!(filter(&opts, "/ws/node_modules/x/a.js"));
+    opts.includes = expand_glob_list("*.rs");
+    assert!(!filter(&opts, "/ws/notes.md"));
+    assert!(filter(&opts, "/ws/src/main.rs"));
+    opts.includes.clear();
+    opts.excludes = expand_glob_list("src");
+    assert!(!filter(&opts, "/ws/src/main.rs"));
+    assert!(filter(&opts, "/ws/notes.md"));
+    // Without a folder the rules apply to the whole path.
+    assert!(
+        !nv_workspace::search::PathFilter::new(&opts).includes(None, Path::new("/tmp/src/a.rs"))
+    );
+}

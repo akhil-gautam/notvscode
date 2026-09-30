@@ -346,6 +346,33 @@ fn includes_and_excludes_filter_files(cx: &mut TestAppContext) {
     assert_eq!(summary(&h, cx), Some((2, 1)));
 }
 
+/// An open editor outside "files to include", or under an exclude, is not a result, so
+/// Replace All leaves it alone too.
+#[gpui::test]
+fn open_editors_follow_includes_and_excludes(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::create_dir_all(ws.join("node_modules")).unwrap();
+    std::fs::write(ws.join("node_modules/dep.js"), "needle\n").unwrap();
+    h.open(cx, &ws.join("notes.md"));
+    h.open(cx, &ws.join("node_modules/dep.js"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    // `search.exclude` has `**/node_modules`.
+    assert_eq!(summary(&h, cx), Some((3, 2)));
+    h.click(cx, "search-toggle-details");
+    set_input(&h, cx, "include", "*.rs");
+    cx.executor().advance_clock(SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    assert_eq!(results(&h, cx), ["main.rs (1)", "  2: needle"]);
+    set_input(&h, cx, "include", "");
+    set_input(&h, cx, "exclude", "*.md");
+    cx.executor().advance_clock(SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    assert_eq!(results(&h, cx), ["main.rs (1)", "  2: needle"]);
+}
+
 #[gpui::test]
 fn the_activity_bar_switches_views_and_hides_the_active_one(cx: &mut TestAppContext) {
     let h = setup(cx);

@@ -586,6 +586,67 @@ fn globset(patterns: &[String]) -> GlobSet {
     b.build().unwrap_or_else(|_| GlobSet::empty())
 }
 
+/// The include and exclude rules of a search, for a path the walk does not visit: an open
+/// editor's file, searched from its buffer. Like VS Code's `pathIncludedInQuery`, the file
+/// must match "files to include" when there are any, and neither it nor a folder above it
+/// may match "files to exclude" or, with "Use Exclude Settings and Ignore Files",
+/// `files.exclude` / `search.exclude` (ignore files do not apply to open editors).
+pub struct PathFilter {
+    includes: GlobSet,
+    has_includes: bool,
+    excludes: GlobSet,
+    settings_excludes: ExcludeSet,
+}
+
+impl PathFilter {
+    pub fn new(options: &SearchOptions) -> Self {
+        Self {
+            includes: globset(&options.includes),
+            has_includes: !options.includes.is_empty(),
+            excludes: globset(&options.excludes),
+            settings_excludes: if options.use_exclude_settings_and_ignore_files {
+                ExcludeSet::new(&options.settings_excludes)
+            } else {
+                ExcludeSet::default()
+            },
+        }
+    }
+
+    /// Whether `path` is searched: relative to `root` when it is under it, else the whole
+    /// path.
+    pub fn includes(&self, root: Option<&Path>, path: &Path) -> bool {
+        let rel = root
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let rel = rel.trim_start_matches('/');
+        if rel.is_empty() || (self.has_includes && !self.includes.is_match(rel)) {
+            return false;
+        }
+        let dir = |prefix: &str| -> PathBuf {
+            let parent = Path::new(prefix).parent().unwrap_or(Path::new(""));
+            match root {
+                Some(root) if path.starts_with(root) => root.join(parent),
+                _ => Path::new("/").join(parent),
+            }
+        };
+        // Every folder on the way, then the file, as the walk prunes them.
+        let ends = rel
+            .match_indices('/')
+            .map(|(i, _)| i)
+            .chain(std::iter::once(rel.len()));
+        !ends.into_iter().any(|end| {
+            let prefix = &rel[..end];
+            let parent = dir(prefix);
+            self.excludes.is_match(prefix)
+                || self
+                    .settings_excludes
+                    .is_excluded(prefix, &|name| parent.join(name).exists())
+        })
+    }
+}
+
 /// The file's text, or `None` for a binary file (a NUL in the first 8 KiB, read before the
 /// rest), one over `max_size`, or one that cannot be read.
 fn read_text(path: &Path, max_size: u64) -> Option<String> {

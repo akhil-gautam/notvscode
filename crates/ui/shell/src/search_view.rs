@@ -395,10 +395,14 @@ impl Workbench {
             }
             let mut results = found.into_inner().unwrap_or_default();
             // Open editors count with their unsaved text: those in the folder, and every
-            // one without a folder.
+            // one without a folder, under the same include and exclude rules.
+            let filter = search::PathFilter::new(&options);
             for (path, text) in docs {
                 let known = results.iter().position(|f| f.path == path);
-                if known.is_none() && folder.as_ref().is_some_and(|root| !path.starts_with(root)) {
+                if known.is_none()
+                    && (folder.as_ref().is_some_and(|root| !path.starts_with(root))
+                        || !filter.includes(folder.as_deref(), &path))
+                {
                     continue;
                 }
                 let matches = match search::search_text(&text, &re, options.max_results) {
