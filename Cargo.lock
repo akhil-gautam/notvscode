@@ -4020,6 +4020,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_terminal_view"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui",
+ "nv_settings",
+ "nv_terminal",
+ "nv_theme",
+ "nv_widgets",
+ "tracing",
+]
+
+[[package]]
 name = "nv_text"
 version = "0.1.0"
 dependencies = [

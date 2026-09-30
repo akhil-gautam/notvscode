@@ -91,7 +91,15 @@ fn every_theme_key_used_by_the_ui_is_in_the_color_registry(cx: &mut TestAppConte
     assert!(known.len() > 900, "registry has {} keys", known.len());
 
     let mut files = Vec::new();
-    for krate in ["app", "editor_view", "icons", "palette", "shell", "widgets"] {
+    for krate in [
+        "app",
+        "editor_view",
+        "icons",
+        "palette",
+        "shell",
+        "terminal_view",
+        "widgets",
+    ] {
         rust_files(&root.join("crates/ui").join(krate).join("src"), &mut files);
     }
     let mut checked = BTreeSet::new();

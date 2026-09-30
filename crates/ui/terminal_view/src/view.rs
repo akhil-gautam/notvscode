@@ -1,0 +1,382 @@
+use crate::{TerminalElement, TerminalStyle};
+use futures::StreamExt;
+use gpui::{
+    AnyWindowHandle, App, Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable,
+    Pixels, Render, Subscription, Window, div, prelude::*,
+};
+use nv_terminal::{
+    RawEvent, Terminal, TerminalEvent, TerminalSize,
+    frame::{Frame, FrameOptions},
+    links::TerminalLink,
+    metrics::{CellGeometry, FontMetrics, content_size, grid_size},
+};
+use nv_widgets::busy::{self, Unavailable};
+use std::time::{Duration, Instant};
+
+/// xterm.js's cursor blink interval (`CursorBlinkStateManager`).
+pub const BLINK_INTERVAL: Duration = Duration::from_millis(600);
+/// How often the foreground process name (the tab title) is looked up while output arrives.
+const PROCESS_POLL: Duration = Duration::from_millis(200);
+
+/// What the view tells its owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TerminalViewEvent {
+    Focused,
+    /// The title (the foreground process, or what the program set) changed.
+    TitleChanged,
+    Bell,
+    /// The shell exited, with its code (`None`: killed by a signal).
+    Exited(Option<i32>),
+}
+
+/// The measured cell for a style at a scale factor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Measured {
+    pub(crate) key: (u64, u32),
+    pub(crate) geometry: CellGeometry,
+    /// The unrounded character box in points.
+    pub(crate) font: FontMetrics,
+    pub(crate) ascent: f32,
+    pub(crate) descent: f32,
+}
+
+pub struct TerminalView {
+    pub(crate) terminal: Terminal,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) style: TerminalStyle,
+    style_version: u64,
+    pub(crate) focused: bool,
+    /// The blink phase: the cursor is drawn (always true when it does not blink).
+    pub(crate) blink_on: bool,
+    blink_epoch: usize,
+    /// The last frame's cursor blinks (the setting, or DECSCUSR).
+    pub(crate) cursor_blinks: bool,
+    pub(crate) measured: Option<Measured>,
+    /// The element's bounds at the last frame.
+    pub(crate) bounds: Option<Bounds<Pixels>>,
+    pub(crate) hovered_link: Option<TerminalLink>,
+    process_name: Option<String>,
+    process_polled: Option<Instant>,
+    window: AnyWindowHandle,
+    /// Frames painted (tests check that output repaints).
+    pub(crate) frames: usize,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<TerminalViewEvent> for TerminalView {}
+
+impl TerminalView {
+    pub fn new(
+        mut terminal: Terminal,
+        style: TerminalStyle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        terminal.set_palette(style.palette.clone());
+        let focus_handle = cx.focus_handle();
+        let subs = vec![
+            cx.on_focus(&focus_handle, window, |this, _, cx| {
+                this.focused = true;
+                this.terminal.set_focused(true);
+                this.restart_blink(cx);
+                cx.emit(TerminalViewEvent::Focused);
+                cx.notify();
+            }),
+            // gpui blurs on window deactivation too: an inactive window's cursor is inactive.
+            cx.on_blur(&focus_handle, window, |this, _, cx| {
+                this.focused = false;
+                this.terminal.set_focused(false);
+                cx.notify();
+            }),
+        ];
+        let mut view = Self {
+            terminal,
+            focus_handle,
+            style,
+            style_version: 0,
+            focused: false,
+            blink_on: true,
+            blink_epoch: 0,
+            cursor_blinks: false,
+            measured: None,
+            bounds: None,
+            hovered_link: None,
+            process_name: None,
+            process_polled: None,
+            window: window.window_handle(),
+            frames: 0,
+            _subscriptions: subs,
+        };
+        view.start_pump(cx);
+        view
+    }
+
+    /// Forward the terminal's events to the view (on the main thread) as they arrive.
+    fn start_pump(&mut self, cx: &mut Context<Self>) {
+        let Some(mut events) = self.terminal.take_events() else {
+            return;
+        };
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            while let Some(first) = events.next().await {
+                let mut batch = vec![first];
+                while let Ok(more) = events.try_recv() {
+                    batch.push(more);
+                }
+                let handled = busy::update_when_free(window, &this, cx, move |this, cx| {
+                    this.handle_events(batch, cx)
+                })
+                .await;
+                if handled.is_none() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn handle_events(&mut self, batch: Vec<RawEvent>, cx: &mut Context<Self>) {
+        let mut output = false;
+        for raw in batch {
+            match self.terminal.handle(raw) {
+                Some(TerminalEvent::Wakeup) => output = true,
+                Some(TerminalEvent::Title(_) | TerminalEvent::ResetTitle) => {
+                    cx.emit(TerminalViewEvent::TitleChanged)
+                }
+                Some(TerminalEvent::Bell) => cx.emit(TerminalViewEvent::Bell),
+                Some(TerminalEvent::ClipboardStore(text)) => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
+                }
+                Some(TerminalEvent::CursorBlinkingChange) => self.restart_blink(cx),
+                Some(TerminalEvent::Exited(code)) => {
+                    self.process_name = None;
+                    cx.emit(TerminalViewEvent::Exited(code));
+                }
+                None => {}
+            }
+        }
+        if output {
+            self.poll_process(cx);
+        }
+        cx.notify();
+    }
+
+    /// Look up the foreground process (at most every [`PROCESS_POLL`]).
+    fn poll_process(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self
+            .process_polled
+            .is_some_and(|t| now.duration_since(t) < PROCESS_POLL)
+        {
+            return;
+        }
+        self.process_polled = Some(now);
+        let name = self.terminal.process_name();
+        if name.is_some() && name != self.process_name {
+            self.process_name = name;
+            cx.emit(TerminalViewEvent::TitleChanged);
+        }
+    }
+
+    pub fn terminal(&self) -> &Terminal {
+        &self.terminal
+    }
+
+    /// Change the terminal (tests feed a test terminal through this); repaints.
+    pub fn update_terminal<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Terminal) -> R,
+    ) -> R {
+        let r = f(&mut self.terminal);
+        cx.notify();
+        r
+    }
+
+    /// Handle the events a test terminal queued (a real one's arrive by themselves).
+    pub fn flush_events(&mut self, cx: &mut Context<Self>) {
+        for event in self.terminal.poll_events() {
+            match event {
+                TerminalEvent::Title(_) | TerminalEvent::ResetTitle => {
+                    cx.emit(TerminalViewEvent::TitleChanged)
+                }
+                TerminalEvent::Exited(code) => cx.emit(TerminalViewEvent::Exited(code)),
+                TerminalEvent::Bell => cx.emit(TerminalViewEvent::Bell),
+                _ => {}
+            }
+        }
+        cx.notify();
+    }
+
+    /// The title VS Code shows by default (`${process}`): the program's OSC title, else the
+    /// foreground process.
+    pub fn title(&self) -> Option<String> {
+        self.terminal
+            .title()
+            .map(str::to_string)
+            .or_else(|| self.process_name.clone())
+    }
+
+    pub fn style(&self) -> &TerminalStyle {
+        &self.style
+    }
+
+    pub fn set_style(&mut self, style: TerminalStyle, cx: &mut Context<Self>) {
+        if style != self.style {
+            self.terminal.set_palette(style.palette.clone());
+            self.style = style;
+            self.style_version += 1;
+            self.measured = None;
+            self.restart_blink(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    /// The cell size and grid, measured at the last frame.
+    pub fn geometry(&self) -> Option<CellGeometry> {
+        self.measured.map(|m| m.geometry)
+    }
+
+    pub fn last_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds
+    }
+
+    /// The cursor is in its visible blink phase.
+    pub fn blink_on(&self) -> bool {
+        self.blink_on
+    }
+
+    pub fn frames_painted(&self) -> usize {
+        self.frames
+    }
+
+    pub fn hovered_link(&self) -> Option<&TerminalLink> {
+        self.hovered_link.as_ref()
+    }
+
+    pub(crate) fn frame_options(&self) -> FrameOptions {
+        FrameOptions {
+            focused: self.focused,
+            ..self.style.frame
+        }
+    }
+
+    /// Measure the font (once per style and scale factor), like xterm.js's
+    /// `CharSizeService`: the advance of `W` and ascent + descent.
+    pub(crate) fn measure(&mut self, window: &mut Window) -> Measured {
+        let scale = window.scale_factor();
+        let key = (self.style_version, scale.to_bits());
+        if let Some(m) = self.measured.filter(|m| m.key == key) {
+            return m;
+        }
+        let ts = window.text_system();
+        let font_id = ts.resolve_font(&crate::element::cell_font(&self.style, false, false));
+        let size = self.style.font_size;
+        let width = ts
+            .advance(font_id, size, 'W')
+            .map(|s| s.width.as_f32())
+            .unwrap_or(size.as_f32() * 0.6);
+        let ascent = ts.ascent(font_id, size).as_f32();
+        let descent = ts.descent(font_id, size).as_f32().abs();
+        let font = FontMetrics {
+            char_width: width,
+            char_height: ascent + descent,
+        };
+        let geometry = CellGeometry::new(
+            font,
+            scale,
+            self.style.line_height,
+            self.style.letter_spacing,
+        );
+        let m = Measured {
+            key,
+            geometry,
+            font,
+            ascent,
+            descent,
+        };
+        self.measured = Some(m);
+        m
+    }
+
+    /// Fit the grid to `bounds` (the pane) and resize the terminal and its PTY if it changed.
+    pub(crate) fn layout(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Frame {
+        let m = self.measure(window);
+        let (w, h) = content_size(bounds.size.width.as_f32(), bounds.size.height.as_f32());
+        let (cols, rows) = grid_size(
+            m.font,
+            m.geometry.scale,
+            self.style.line_height,
+            self.style.letter_spacing,
+            w,
+            h,
+        );
+        let size = TerminalSize {
+            cols,
+            rows,
+            cell_width: m.geometry.cell_width_pt(),
+            cell_height: m.geometry.cell_height_pt(),
+        };
+        self.terminal.resize(size);
+        self.bounds = Some(bounds);
+        let frame = self.terminal.frame(self.frame_options());
+        self.cursor_blinks = frame.cursor.is_some_and(|c| c.blinking);
+        frame
+    }
+
+    // ---- blink ----------------------------------------------------------------------------
+
+    /// Show the cursor and start blinking again (focus, typing, a blink mode change).
+    pub(crate) fn restart_blink(&mut self, cx: &mut Context<Self>) {
+        self.blink_on = true;
+        self.blink_epoch += 1;
+        if !self.focused {
+            return;
+        }
+        let (epoch, window) = (self.blink_epoch, self.window);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BLINK_INTERVAL).await;
+                let keep = busy::try_update(window, &this, cx, |this, cx| {
+                    if this.blink_epoch != epoch || !this.focused {
+                        return false;
+                    }
+                    if this.cursor_blinks {
+                        this.blink_on = !this.blink_on;
+                        cx.notify();
+                    } else if !this.blink_on {
+                        this.blink_on = true;
+                        cx.notify();
+                    }
+                    true
+                });
+                if matches!(keep, Ok(false) | Err(Unavailable::Gone)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("terminal")
+            .track_focus(&self.focus_handle)
+            .cursor(CursorStyle::IBeam)
+            .size_full()
+            .bg(self.style.background())
+            .child(TerminalElement::new(cx.entity()))
+    }
+}
