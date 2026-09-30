@@ -391,7 +391,9 @@ fn a_failing_status_keeps_the_repository(cx: &mut TestAppContext) {
     init_repo(&h.dir);
     h.file("a.txt", "one\n");
     commit_all(&h.dir, "first");
-    h.file("a.txt", "two\n");
+    // A different size: once the index is rewritten, git trusts its cached stat (whole
+    // seconds) for a same-size edit made in the same second.
+    h.file("a.txt", "second\n");
     open_folder(&h, cx, &h.dir);
     assert_eq!(badge(&h, cx), 1);
     // One `git status` fails (a corrupt index): the repository and its last status stay.
