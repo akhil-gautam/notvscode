@@ -371,11 +371,11 @@ fn closing_the_active_group_focuses_the_most_recently_active_group() {
     assert_eq!(show(&g), ">[*b]");
 }
 
-/// VS Code moves an editor across groups by opening it in the target with its preview
-/// state (`doMoveEditorAcrossGroups`), so an incoming preview replaces the target's
-/// preview: a group never holds two previews.
+/// VS Code's `doMoveEditorAcrossGroups` opens the moved editor with `pinned: true` ("always
+/// pin moved editor"): a moved preview arrives pinned and the target's preview stays, so a
+/// group still never holds two previews.
 #[test]
-fn a_preview_moved_into_a_group_replaces_its_preview() {
+fn a_moved_editor_arrives_pinned_and_the_targets_preview_stays() {
     let mut g = EditorGroups::new();
     g.open('p', Preview, None);
     g.split_right();
@@ -388,17 +388,16 @@ fn a_preview_moved_into_a_group_replaces_its_preview() {
     // `split_right` showed `p` in both groups; move the right one's copy out first.
     g.close(1, 'p');
     assert_eq!(show(&g), ">[*~p q] [a *~x]");
-    assert_eq!(g.move_to_group('p', 0, 1, None), Some('x'));
-    assert_eq!(show(&g), "[*q] >[a *~p]");
-    // A pinned tab replaces nothing.
-    assert_eq!(g.move_to_group('q', 0, 1, Some(0)), None);
-    assert_eq!(show(&g), ">[*q a ~p]");
-    // At a dropped position, the index is counted before the old preview closes.
+    g.move_to_group('p', 0, 1, None);
+    assert_eq!(show(&g), "[*q] >[a ~x *p]");
+    g.move_to_group('q', 0, 1, Some(0));
+    assert_eq!(show(&g), ">[*q a ~x p]");
+    // At a dropped position.
     g.split_right();
     g.open('z', Preview, None);
-    assert_eq!(show(&g), "[*q a ~p] >[q *~z]");
-    assert_eq!(g.move_to_group('z', 1, 0, Some(3)), Some('p'));
-    assert_eq!(show(&g), ">[q a *~z] [*q]");
+    assert_eq!(show(&g), "[*q a ~x p] >[q *~z]");
+    g.move_to_group('z', 1, 0, Some(3));
+    assert_eq!(show(&g), ">[q a ~x *z p] [*q]");
     let previews = |g: &EditorGroups<char>| {
         g.groups()
             .iter()

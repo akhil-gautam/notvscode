@@ -369,7 +369,7 @@ fn close_editors_to_the_right_and_close_others_pin_the_kept_editor(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_preview_moved_into_a_group_replaces_its_preview(cx: &mut TestAppContext) {
+fn a_moved_preview_arrives_pinned_and_the_targets_preview_stays(cx: &mut TestAppContext) {
     let h = setup(cx);
     open_all(&h, cx, &["a.txt"]);
     open_with(&h, cx, "p.txt", OpenMode::Preview);
@@ -377,11 +377,13 @@ fn a_preview_moved_into_a_group_replaces_its_preview(cx: &mut TestAppContext) {
     open_with(&h, cx, "x.txt", OpenMode::Preview);
     keys(&h, cx, "cmd-1");
     open_with(&h, cx, "q.txt", OpenMode::Preview);
-    assert_eq!(show(&h, cx), ">[a.txt *~q.txt] [*~x.txt]");
-    // ctrl+cmd+right: the moved preview replaces the next group's preview.
+    // The split moved `p` into the new group pinned, so `x` did not replace it.
+    assert_eq!(show(&h, cx), ">[a.txt *~q.txt] [p.txt *~x.txt]");
+    // ctrl+cmd+right: the moved preview arrives pinned (VS Code `doMoveEditorAcrossGroups`,
+    // `pinned: true`); the next group's preview stays.
     keys(&h, cx, "ctrl-cmd-right");
-    assert_eq!(show(&h, cx), "[*a.txt] >[*~q.txt]");
-    assert_eq!(h.tabs(cx), 2, "the replaced preview document is gone");
+    assert_eq!(show(&h, cx), "[*a.txt] >[p.txt ~x.txt *q.txt]");
+    assert_eq!(h.tabs(cx), 4);
 }
 
 fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
