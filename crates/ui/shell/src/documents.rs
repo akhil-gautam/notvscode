@@ -15,10 +15,8 @@ use nv_editor::{Editor, EditorOptions};
 use nv_editor_view::{EditorEvent, EditorStyle, EditorView};
 use nv_fs::{FileMeta, FsError, Loaded};
 use nv_text::{Buffer, LineEnding};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use nv_widgets::busy::BUSY_RETRY;
+use std::path::{Path, PathBuf};
 
 /// A document's identity for work that finishes later (a load, a save, a prompt): tabs move
 /// and close meanwhile.
@@ -933,15 +931,13 @@ fn dedupe_key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// How long work that finished waits before trying a busy app again: about a frame.
-const BUSY_RETRY: Duration = Duration::from_millis(16);
-
 /// `this.update_in` for work that finishes later (a load, a write, a prompt's answer) and
 /// must not be lost. AppKit runs the main queue inside nested run loops (an activation, a
 /// window animation) while gpui is updating the app, and an update from a task fails then
 /// although the workbench is fine: a dropped load would leave its tab on the placeholder
-/// and a dropped write its save in flight, for good. Tries again each frame until the
-/// update runs, or until the workbench is gone (`None`).
+/// and a dropped write its save in flight, for good. Tries again on a timer every
+/// [`BUSY_RETRY`] (16ms, not a frame callback, so it also runs for a window macOS is not
+/// drawing) until the update runs, or until the workbench is gone (`None`).
 async fn update_workbench<R>(
     this: &WeakEntity<Workbench>,
     cx: &mut AsyncWindowContext,
@@ -957,7 +953,7 @@ async fn update_workbench<R>(
             Ok(result) => return Some(result),
             Err(_) if this.upgrade().is_none() => return None,
             Err(err) => {
-                tracing::debug!(%err, "the app is busy; updating the workbench next frame");
+                tracing::debug!(%err, "the app is busy; updating the workbench in 16ms");
                 cx.background_executor().timer(BUSY_RETRY).await;
             }
         }
