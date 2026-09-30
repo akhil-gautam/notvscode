@@ -225,9 +225,21 @@ fn split_moving_keeps_each_document_in_one_group() {
     assert_eq!(g.split_right_moving(), 1);
     assert_eq!(show(&g), "[*a] >[*b]");
     assert_eq!(g.sizes(), &[0.5, 0.5]);
-    // The only tab of a group stays; the new group starts empty.
+    // The only tab of a group stays; the new group starts empty. Equal groups stay equal.
     assert_eq!(g.split_right_moving(), 2);
     assert_eq!(show(&g), "[*a] [*b] >[]");
+    assert_sizes(&g, &[1. / 3., 1. / 3., 1. / 3.]);
+    // Uneven groups: the new group takes half of the one it splits (VS Code halves it).
+    g.resize(0, 0.1);
+    g.focus_group(0);
+    g.open('c', Pinned, None);
+    g.split_right_moving();
+    assert_eq!(show(&g), "[*a] >[*c] [*b] []");
+    let third = 1. / 3.;
+    assert_sizes(
+        &g,
+        &[(third + 0.1) / 2., (third + 0.1) / 2., third - 0.1, third],
+    );
     let mut empty: EditorGroups<char> = EditorGroups::new();
     empty.split_right_moving();
     assert_eq!(show(&empty), "[] >[]");

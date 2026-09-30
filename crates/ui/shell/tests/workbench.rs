@@ -43,10 +43,11 @@ fn keymap_reports_loaded_bindings_only_for_registered_commands(cx: &mut TestAppC
     cx.update(nv_shell::init);
     cx.update(|cx| {
         let km = cx.global::<nv_shell::KeymapGlobal>();
-        // Only the registered commands' bindings load: a few hundred, far fewer than the
-        // default keymap's 2000+.
+        // Only the registered commands' bindings load: about 200 today, far fewer than the
+        // default keymap's 2000+. The ceiling leaves room for a few more commands, not for
+        // loading bindings of unregistered ones.
         assert!(
-            km.keymap.len() >= 60 && km.keymap.len() < 400,
+            km.keymap.len() >= 60 && km.keymap.len() < 250,
             "len = {}",
             km.keymap.len()
         );

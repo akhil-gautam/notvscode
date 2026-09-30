@@ -593,6 +593,10 @@ impl Workbench {
         let t = cx.theme();
         let strip = color(t, "editorGroupHeader.tabsBackground");
         let group = &self.groups.groups()[gi];
+        // VS Code marks the gap a dragged tab would drop into with a line, not a fill.
+        let drop_border = color(t, "tab.dragAndDropBorder");
+        let drop_at = self.tab_drop_line(gi, cx);
+        let n_tabs = group.tabs().len();
         let group_active = gi == self.groups.active_index();
         let descriptions = self.tab_descriptions(gi);
         let tabs: Vec<_> = group
@@ -628,7 +632,26 @@ impl Workbench {
                     label: name.clone().into(),
                     path: doc.icon_path().to_path_buf(),
                 };
-                let drop_bg = color(t, "editorGroup.dropBackground");
+                let drop_line = |d: Stateful<Div>, after: bool| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "tab-drop-line".into())
+                            .absolute()
+                            .top_0()
+                            .h_full()
+                            .w(px(l::TAB_DROP_LINE_WIDTH))
+                            .when(after, |d| d.right(px(-l::TAB_DROP_LINE_WIDTH)))
+                            .when(!after, |d| d.left_0())
+                            .bg(drop_border),
+                    )
+                };
+                let line = drop_at.and_then(|at| {
+                    if at == ix {
+                        Some(false)
+                    } else {
+                        (at == ix + 1 && at == n_tabs).then_some(true)
+                    }
+                });
                 Some(
                     div()
                         .id(("tab", id))
@@ -701,10 +724,16 @@ impl Workbench {
                                 wb.groups.pin(id);
                             }
                         }))
+                        .when_some(line, drop_line)
                         .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
-                        .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop_bg))
+                        .on_drag_move(cx.listener(
+                            move |wb, ev: &DragMoveEvent<DraggedTab>, _, _| {
+                                wb.tab_bounds.insert((gi, ix), ev.bounds);
+                            },
+                        ))
                         .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
-                            wb.drop_tab(tab.doc, gi, Some(ix), window, cx)
+                            let pointer = window.mouse_position();
+                            wb.drop_tab_at(tab.doc, gi, pointer, window, cx)
                         })),
                 )
             })
@@ -716,7 +745,6 @@ impl Workbench {
         let scroll = self.tab_scroll.get(&group.id).cloned().unwrap_or_default();
         let n = self.groups.len();
         let radius = px(l::CARD_RADIUS - l::tokens::STROKE);
-        let drop_bg = color(t, "editorGroup.dropBackground");
         div()
             .id(("tab-strip", group.id.0 as usize))
             .debug_selector(move || match gi {
@@ -742,9 +770,20 @@ impl Workbench {
                     .overflow_x_scroll()
                     .track_scroll(&scroll)
                     .children(tabs)
-                    .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop_bg))
+                    .on_drag_move(
+                        cx.listener(move |wb, ev: &DragMoveEvent<DraggedTab>, _, cx| {
+                            let over = ev.bounds.contains(&ev.event.position);
+                            let pointer = over.then_some((gi, ev.event.position));
+                            let was_here = wb.tab_drag_pointer.is_some_and(|(g, _)| g == gi);
+                            if over || was_here {
+                                wb.tab_drag_pointer = pointer;
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
-                        wb.drop_tab(tab.doc, gi, None, window, cx)
+                        let pointer = window.mouse_position();
+                        wb.drop_tab_at(tab.doc, gi, pointer, window, cx)
                     })),
             )
             .child(

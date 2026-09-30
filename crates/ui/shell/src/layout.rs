@@ -177,6 +177,9 @@ pub const PANEL_HEIGHT: f32 = 200.;
 /// a tab starting at 353).
 pub const TAB_HEIGHT: f32 = 32.;
 pub const TAB_PADDING_LEFT: f32 = 10.;
+/// `.tab.drop-target-left:after, .tab.drop-target-right:before { width: 2px }`: the line
+/// between tabs where a dragged tab would drop.
+pub const TAB_DROP_LINE_WIDTH: f32 = 2.;
 pub const TAB_FONT: f32 = 13.;
 /// The close button: VS Code's 28px `.tab-actions` slot after the label (measured: label
 /// ink ends x 425, tab ends 453.5), a 16px codicon in a 20px action label (16 + 2px

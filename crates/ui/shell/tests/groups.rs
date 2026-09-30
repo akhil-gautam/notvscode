@@ -2,7 +2,7 @@
 //! tab clicks and drags, the sash.
 mod support;
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, TestAppContext, VisualTestContext, px};
 use nv_workspace::OpenMode;
 use support::{Harness, setup};
 
@@ -219,6 +219,52 @@ fn clicking_and_dragging_tabs(cx: &mut TestAppContext) {
     vcx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
     vcx.run_until_parked();
     assert_eq!(show(&h, cx), ">[*c.txt a.txt b.txt]");
+    // The right half of a tab drops after it (VS Code `getTabDragOverLocation`), so a tab
+    // reaches the end by dropping on the last one; a 2px drop line marks the gap.
+    let from = h.bounds(cx, "tab-0").unwrap().center();
+    let last = h.bounds(cx, "tab-2").unwrap();
+    let to = gpui::point(last.right() - px(4.), last.center().y);
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    let line = h.bounds(cx, "tab-drop-line").expect("drawn while dragging");
+    assert_eq!(line.size.width, px(2.));
+    assert_eq!(line.left(), last.right());
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(show(&h, cx), ">[a.txt b.txt *c.txt]");
+    assert!(
+        h.bounds(cx, "tab-drop-line").is_none(),
+        "gone after the drop"
+    );
+    // The left half of a tab drops before it.
+    let from = h.bounds(cx, "tab-2").unwrap().center();
+    let second = h.bounds(cx, "tab-1").unwrap();
+    let to = gpui::point(second.left() + px(4.), second.center().y);
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    let line = h.bounds(cx, "tab-drop-line").expect("drawn while dragging");
+    assert_eq!(line.left(), second.left());
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(show(&h, cx), ">[a.txt *c.txt b.txt]");
+    h.click(cx, "tab-2");
+    h.click(cx, "tab-1");
+    h.click(cx, "tab-0");
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    let from = h.bounds(cx, "tab-1").unwrap().center();
+    let to = h.bounds(cx, "tab-0").unwrap().center();
+    vcx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(show(&h, cx), ">[*c.txt a.txt b.txt]");
 
     // Drag a tab onto the other group's editor to move it there.
     keys(&h, cx, "cmd-\\");
@@ -336,4 +382,57 @@ fn a_preview_moved_into_a_group_replaces_its_preview(cx: &mut TestAppContext) {
     keys(&h, cx, "ctrl-cmd-right");
     assert_eq!(show(&h, cx), "[*a.txt] >[*~q.txt]");
     assert_eq!(h.tabs(cx), 2, "the replaced preview document is gone");
+}
+
+fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn focus_left_and_right_stop_at_the_ends_next_and_previous_wrap(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    keys(&h, cx, "cmd-\\");
+    keys(&h, cx, "cmd-1");
+    keys(&h, cx, "cmd-\\");
+    assert_eq!(show(&h, cx), "[*a.txt] >[*b.txt] [*c.txt]");
+    run(&h, cx, "workbench.action.focusRightGroup");
+    run(&h, cx, "workbench.action.focusRightGroup");
+    assert_eq!(show(&h, cx), "[*a.txt] [*b.txt] >[*c.txt]");
+    run(&h, cx, "workbench.action.focusNextGroup");
+    assert_eq!(show(&h, cx), ">[*a.txt] [*b.txt] [*c.txt]");
+    run(&h, cx, "workbench.action.focusLeftGroup");
+    assert_eq!(show(&h, cx), ">[*a.txt] [*b.txt] [*c.txt]");
+    run(&h, cx, "workbench.action.focusPreviousGroup");
+    assert_eq!(show(&h, cx), "[*a.txt] [*b.txt] >[*c.txt]");
+    // Closed groups' tab strip scroll positions are forgotten.
+    keys(&h, cx, "cmd-k w");
+    keys(&h, cx, "cmd-k w");
+    assert_eq!(show(&h, cx), ">[*b.txt]");
+    let scrolls = h
+        .window
+        .update(cx, |wb, _, _| wb.tab_scroll_groups())
+        .unwrap();
+    assert!(scrolls <= 1, "{scrolls} scroll handles for one group");
+}
+
+#[gpui::test]
+fn the_dirty_prompt_shows_the_editor_it_asks_about(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    keys(&h, cx, "ctrl-1");
+    cx.simulate_input(h.any, "x");
+    keys(&h, cx, "ctrl-3");
+    assert_eq!(show(&h, cx), ">[a.txt b.txt *c.txt]");
+    // cmd+k w: Close All Editors in Group; a.txt is revealed before it is asked about.
+    keys(&h, cx, "cmd-k w");
+    assert!(cx.has_pending_prompt());
+    assert_eq!(show(&h, cx), ">[*a.txt]");
+    assert_eq!(h.title(cx), "a.txt");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(show(&h, cx), ">[*a.txt]");
 }

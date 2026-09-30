@@ -47,6 +47,26 @@ pub fn write_group_context(wb: &Workbench, ctx: &mut ContextKeys) {
     ctx.set_bool("multipleEditorGroups", wb.groups.len() > 1);
 }
 
+/// A step to a neighbouring group.
+#[derive(Clone, Copy)]
+enum GroupStep {
+    /// Next / previous: wraps around.
+    Wrap(isize),
+    /// Left / right: stops at the ends.
+    Clamp(isize),
+}
+
+impl GroupStep {
+    fn from(self, at: usize, groups: usize) -> usize {
+        let (at, n) = (at as isize, groups as isize);
+        let target = match self {
+            GroupStep::Wrap(d) => (at + d).rem_euclid(n),
+            GroupStep::Clamp(d) => (at + d).clamp(0, n - 1),
+        };
+        target as usize
+    }
+}
+
 fn register(
     reg: &mut Registry<AppHandler>,
     id: &'static str,
@@ -102,40 +122,34 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
         "Focus Last Editor Group",
         |wb, w, cx| wb.focus_group(wb.groups.len() - 1, w, cx),
     );
-    for (id, title, delta) in [
+    for (id, title, step) in [
         (
             "workbench.action.focusNextGroup",
             "Focus Next Editor Group",
-            1,
+            GroupStep::Wrap(1),
         ),
         (
             "workbench.action.focusPreviousGroup",
             "Focus Previous Editor Group",
-            -1,
+            GroupStep::Wrap(-1),
         ),
         (
             "workbench.action.focusRightGroup",
             "Focus Right Editor Group",
-            2,
+            GroupStep::Clamp(1),
         ),
         (
             "workbench.action.focusLeftGroup",
             "Focus Left Editor Group",
-            -2,
+            GroupStep::Clamp(-1),
         ),
     ] {
         reg.register(
             meta(id, title, "View"),
             Rc::new(move |_, _window, cx| {
                 Workbench::update_active(cx, move |wb, w, cx| {
-                    let n = wb.groups.len() as isize;
-                    let at = wb.groups.active_index() as isize;
-                    // Next/previous wrap around; left/right stop at the ends.
-                    let target = match delta {
-                        1 | -1 => (at + delta).rem_euclid(n),
-                        _ => (at + delta.signum()).clamp(0, n - 1),
-                    };
-                    wb.focus_group(target as usize, w, cx)
+                    let target = step.from(wb.groups.active_index(), wb.groups.len());
+                    wb.focus_group(target, w, cx)
                 })
             }),
         )
@@ -407,6 +421,53 @@ impl Workbench {
         if tab < self.groups.active_group().tabs().len() {
             self.activate(g, tab, window, cx);
         }
+    }
+
+    /// Where a tab dropped at `pointer` on group `group`'s tab strip goes: before the tab
+    /// under it when over its left half, after it when over its right half (VS Code
+    /// `getTabDragOverLocation`), else at the end (`None`).
+    pub(crate) fn tab_drop_index(
+        &self,
+        group: usize,
+        pointer: gpui::Point<gpui::Pixels>,
+    ) -> Option<usize> {
+        let n = self.groups.groups().get(group)?.tabs().len();
+        (0..n).find_map(|ix| {
+            let b = self.tab_bounds.get(&(group, ix))?;
+            (pointer.x >= b.left() && pointer.x < b.right()).then(|| {
+                if pointer.x - b.left() <= b.size.width / 2. {
+                    ix
+                } else {
+                    ix + 1
+                }
+            })
+        })
+    }
+
+    /// The insertion point the drop line marks in group `group`, while a tab is dragged over
+    /// its strip.
+    pub(crate) fn tab_drop_line(&self, group: usize, cx: &gpui::App) -> Option<usize> {
+        let (g, pointer) = self.tab_drag_pointer?;
+        if g != group || !cx.has_active_drag() {
+            return None;
+        }
+        let n = self.groups.groups().get(group)?.tabs().len();
+        Some(self.tab_drop_index(group, pointer).unwrap_or(n))
+    }
+
+    /// A dragged tab was dropped on group `to`'s tab strip at `pointer`.
+    pub fn drop_tab_at(
+        &mut self,
+        doc: DocId,
+        to: usize,
+        pointer: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self.tab_drop_index(to, pointer);
+        self.tab_drag_pointer = None;
+        self.tab_bounds.clear();
+        self.drop_tab(doc, to, index, window, cx);
     }
 
     /// Drop a dragged tab: before tab `index` of group `to` (`None`: at the end).

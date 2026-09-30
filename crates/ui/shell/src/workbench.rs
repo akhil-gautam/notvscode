@@ -56,6 +56,10 @@ pub struct Workbench {
     pub groups: EditorGroups<DocId>,
     /// Each group's tab strip scroll position (tabs overflow and scroll horizontally).
     pub(crate) tab_scroll: HashMap<GroupId, ScrollHandle>,
+    /// While a tab is dragged: where each tab (group index, tab index) was drawn, and the
+    /// pointer over a group's tab strip. The drop goes before or after the tab under it.
+    pub(crate) tab_bounds: HashMap<(usize, usize), gpui::Bounds<gpui::Pixels>>,
+    pub(crate) tab_drag_pointer: Option<(usize, gpui::Point<gpui::Pixels>)>,
     pub languages: LanguageRegistry,
     /// Last window title set, e.g. `main.rs`.
     pub title: String,
@@ -194,6 +198,8 @@ impl Workbench {
             next_doc_id: 1,
             groups: EditorGroups::new(),
             tab_scroll: HashMap::new(),
+            tab_bounds: HashMap::new(),
+            tab_drag_pointer: None,
             languages: LanguageRegistry::builtin(),
             title: "notvscode".to_string(),
             edited: false,
@@ -331,8 +337,18 @@ pub const HIDDEN_FROM_PALETTE: [&str; 4] = [
 ];
 
 impl Workbench {
-    /// Scroll the active group's tab strip so its active tab is visible.
+    /// How many tab strip scroll positions are kept. For tests.
+    #[doc(hidden)]
+    pub fn tab_scroll_groups(&self) -> usize {
+        self.tab_scroll.len()
+    }
+
+    /// Scroll the active group's tab strip so its active tab is visible, and forget the
+    /// scroll positions of groups that closed.
     pub(crate) fn reveal_active_tab(&mut self) {
+        let groups = &self.groups;
+        self.tab_scroll
+            .retain(|id, _| groups.index_of_group(*id).is_some());
         let group = self.groups.active_group();
         if let Some(tab) = group.active_index() {
             self.tab_scroll

@@ -943,6 +943,10 @@ impl Workbench {
             return;
         };
         let rest = rest.to_vec();
+        // VS Code shows the editor it asks about (`doHandleCloseConfirmation`).
+        if let Some(tab) = self.groups.groups()[group].index_of(first) {
+            self.groups.activate(group, tab);
+        }
         let Some(doc) = self.doc(first) else { return };
         let message = format!(
             "Do you want to save the changes you made to {}?",
