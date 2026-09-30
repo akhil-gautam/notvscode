@@ -80,6 +80,12 @@ fn kill_stops_a_running_command_and_release_forgets_it() {
     t.release(&id).unwrap();
     assert_eq!(t.output(&id).unwrap_err().code, -32002);
     assert!(t.release(&id).is_err());
+    // The tool card still shows how it ended.
+    let last = t
+        .snapshot(&id)
+        .expect("the released terminal's last output");
+    assert_eq!(last.command, "sleep 30");
+    assert_eq!(last.exit.and_then(|e| e.signal).as_deref(), Some("SIGKILL"));
 }
 
 #[test]
@@ -155,6 +161,9 @@ fn the_fake_agent_runs_a_command_through_the_client() {
         }
     }
     assert_eq!(text, "from-terminal\n");
-    // The agent released its terminal after reading the output.
-    assert!(terminals.snapshot(&embedded.unwrap()).is_none());
+    // The agent released its terminal after reading the output; its card keeps it.
+    let last = terminals
+        .snapshot(&embedded.unwrap())
+        .expect("kept after release");
+    assert_eq!(last.output, "from-terminal\n");
 }

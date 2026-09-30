@@ -12,13 +12,24 @@ use gpui::{
     Subscription, Task, Window,
 };
 use nv_agent_host::{AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, Status};
+use nv_chat::markdown::Block;
 use nv_keymap::ContextKeys;
 use nv_text::TextEdit;
 use nv_threads::{NoticeLevel, Thread, ThreadStore, now_ms};
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
+
+/// Parsed markdown by (entry, block): the text length it was parsed at, the blocks.
+pub(crate) type MarkdownCache = HashMap<(usize, usize), (usize, Rc<Vec<Block>>)>;
+
+/// How often a running turn re-renders on its own (terminal output streams in without
+/// session input).
+const TICK: Duration = Duration::from_millis(500);
 
 /// The editors, as the shell has them.
 pub trait Documents {
@@ -106,7 +117,13 @@ pub struct AgentPanel {
     pub(crate) notices: Vec<PanelNotice>,
     pub(crate) page: Page,
     pub(crate) scroll: ScrollHandle,
+    /// Working sections the user folded or unfolded, by (entry, block).
+    pub(crate) expanded: HashMap<(usize, usize), bool>,
+    pub(crate) markdown_cache: RefCell<MarkdownCache>,
+    /// The todo list above the input shows every item (else just the current one).
+    pub(crate) plan_expanded: bool,
     pump: Option<Task<()>>,
+    ticker: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -157,7 +174,11 @@ impl AgentPanel {
             notices: Vec::new(),
             page: Page::Chat,
             scroll: ScrollHandle::new(),
+            expanded: HashMap::new(),
+            markdown_cache: RefCell::new(HashMap::new()),
+            plan_expanded: false,
             pump: None,
+            ticker: None,
             _subs: vec![sub],
         }
     }
@@ -317,6 +338,8 @@ impl AgentPanel {
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_session();
         self.conversation = Conversation::Idle(Thread::new(self.cwd.clone(), now_ms()));
+        self.expanded.clear();
+        self.markdown_cache.borrow_mut().clear();
         self.queued = None;
         self.notices.clear();
         self.page = Page::Chat;
@@ -359,6 +382,34 @@ impl AgentPanel {
         cx.notify();
     }
 
+    /// Open a link from the agent's markdown: a URL in the browser, a path (`src/main.rs:12`)
+    /// in an editor.
+    pub fn open_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if link.contains("://") && !link.starts_with("file://") {
+            cx.open_url(link);
+            return;
+        }
+        let link = link.strip_prefix("file://").unwrap_or(link);
+        let (path, line) = match link.rsplit_once(':').or_else(|| link.rsplit_once('#')) {
+            Some((p, l)) if l.trim_start_matches('L').parse::<u32>().is_ok() => {
+                (p, l.trim_start_matches('L').parse::<u32>().ok())
+            }
+            _ => (link, None),
+        };
+        let path = self.cwd.join(path);
+        self.open_location(&path, line, window, cx);
+    }
+
+    pub fn open_location(
+        &mut self,
+        path: &Path,
+        line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.docs.clone().open(path, line, window, cx);
+    }
+
     /// `workbench.action.chat.focusInput`.
     pub fn focus_input(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.input.focus_handle(cx), cx);
@@ -369,6 +420,7 @@ impl AgentPanel {
     /// Turn a closed session back into its thread, dropping the pump.
     fn stop_session(&mut self) {
         self.pump = None;
+        self.ticker = None;
         let conversation = std::mem::replace(
             &mut self.conversation,
             Conversation::Idle(Thread::with_id(String::new(), PathBuf::new(), 0)),
@@ -419,6 +471,7 @@ impl AgentPanel {
                 self.notices.clear();
                 self.conversation = Conversation::Live(session);
                 self.pump = Some(self.pump(rx, cx));
+                self.ticker = Some(self.ticker(cx));
                 true
             }
             Err(e) => {
@@ -439,6 +492,24 @@ impl AgentPanel {
                     .update(cx, |this, cx| this.handle_input(input, cx))
                     .is_err()
                 {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn ticker(&self, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if this.is_busy() {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
                     break;
                 }
             }

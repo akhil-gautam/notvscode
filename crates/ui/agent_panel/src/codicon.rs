@@ -32,6 +32,7 @@ codicons! {
     CIRCLE_LARGE_OUTLINE = "circle-large-outline", 0xEBB5;
     CIRCLE_OUTLINE = "circle-outline", 0xEABC;
     CIRCLE_SLASH = "circle-slash", 0xEABD;
+    CLEAR_ALL = "clear-all", 0xEABF;
     CLOSE = "close", 0xEA76;
     COPY = "copy", 0xEBCC;
     DEBUG_STOP = "debug-stop", 0xEAD7;
@@ -53,6 +54,7 @@ codicons! {
     NEW_SESSION = "new-session", 0xEC84;
     PASS = "pass", 0xEBA4;
     PASS_FILLED = "pass-filled", 0xEBB3;
+    RECORD = "record", 0xEBA7;
     REFRESH = "refresh", 0xEB37;
     ROBOT = "robot", 0xEC20;
     SEARCH = "search", 0xEA6D;

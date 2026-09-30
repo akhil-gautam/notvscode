@@ -5,8 +5,11 @@ pub mod codicon;
 pub mod colors;
 pub mod input;
 pub mod launcher;
+pub mod markdown;
 pub mod metrics;
 mod panel;
+mod response;
+pub mod todo;
 mod view;
 
 pub use colors::ChatColors;

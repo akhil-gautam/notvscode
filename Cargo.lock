@@ -3665,6 +3665,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "gpui",
+ "nv_acp",
  "nv_agent_host",
  "nv_agents",
  "nv_chat",

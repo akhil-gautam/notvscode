@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 async-channel.workspace = true
 gpui.workspace = true
+nv_acp.workspace = true
 nv_agent_host.workspace = true
 nv_agents.workspace = true
 nv_chat.workspace = true

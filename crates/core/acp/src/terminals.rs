@@ -93,6 +93,8 @@ impl Proc {
 #[derive(Clone, Default)]
 pub struct Terminals {
     procs: Arc<Mutex<HashMap<String, Arc<Proc>>>>,
+    /// What released terminals last showed: their tool cards keep it.
+    released: Arc<Mutex<HashMap<String, TerminalSnapshot>>>,
     next: Arc<AtomicU64>,
 }
 
@@ -278,8 +280,10 @@ impl Terminals {
         Ok(())
     }
 
-    /// `terminal/release`: kill the command if still running and forget the terminal.
+    /// `terminal/release`: kill the command if still running and forget the terminal. Its
+    /// last [`snapshot`](Self::snapshot) stays for the tool card.
     pub fn release(&self, id: &TerminalId) -> Result<(), RpcError> {
+        let snapshot = self.snapshot(id);
         let p = self
             .procs
             .lock()
@@ -287,6 +291,12 @@ impl Terminals {
             .remove(id.0.as_ref())
             .ok_or_else(|| not_found(id))?;
         p.kill();
+        if let Some(s) = snapshot {
+            self.released
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(id.0.to_string(), s);
+        }
         Ok(())
     }
 
@@ -302,8 +312,16 @@ impl Terminals {
         }
     }
 
+    /// What the terminal shows now; for a released one, what it showed last.
     pub fn snapshot(&self, id: &TerminalId) -> Option<TerminalSnapshot> {
-        let p = self.get(id).ok()?;
+        let Ok(p) = self.get(id) else {
+            return self
+                .released
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(id.0.as_ref())
+                .cloned();
+        };
         let out = p.output.lock().unwrap_or_else(|e| e.into_inner());
         Some(TerminalSnapshot {
             command: p.command.clone(),

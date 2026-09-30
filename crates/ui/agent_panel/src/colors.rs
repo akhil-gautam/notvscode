@@ -7,6 +7,7 @@ use nv_theme::Theme;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChatColors {
     pub background: Hsla,
+    pub editor_background: Hsla,
     pub foreground: Hsla,
     pub description: Hsla,
     pub icon: Hsla,
@@ -51,11 +52,14 @@ pub struct ChatColors {
     pub badge_background: Hsla,
     pub badge_foreground: Hsla,
     pub progress: Hsla,
+    pub charts_green: Hsla,
+    pub charts_blue: Hsla,
 }
 
 /// Every key [`ChatColors::from_theme`] reads, for the theme-coverage test.
 pub const KEYS: &[&str] = &[
     "sideBar.background",
+    "editor.background",
     "foreground",
     "descriptionForeground",
     "icon.foreground",
@@ -100,6 +104,8 @@ pub const KEYS: &[&str] = &[
     "badge.background",
     "badge.foreground",
     "progressBar.background",
+    "charts.green",
+    "charts.blue",
 ];
 
 fn hsla(theme: &Theme, key: &str) -> Hsla {
@@ -122,6 +128,7 @@ impl ChatColors {
         let c = |key: &str| hsla(t, key);
         ChatColors {
             background: c("sideBar.background"),
+            editor_background: c("editor.background"),
             foreground: c("foreground"),
             description: c("descriptionForeground"),
             icon: c("icon.foreground"),
@@ -166,6 +173,8 @@ impl ChatColors {
             badge_background: c("badge.background"),
             badge_foreground: c("badge.foreground"),
             progress: c("progressBar.background"),
+            charts_green: c("charts.green"),
+            charts_blue: c("charts.blue"),
         }
     }
 }

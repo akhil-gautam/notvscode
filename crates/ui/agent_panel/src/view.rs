@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, Context, Focusable, FontWeight, IntoElement, ParentElement, Render, SharedString,
     Styled, Window, div, prelude::*, px, relative,
 };
-use nv_chat::transcript::{self, Item, ResponseBlock};
+use nv_chat::transcript::{self, Item};
 use nv_threads::NoticeLevel;
 
 impl AgentPanel {
@@ -36,28 +36,6 @@ impl AgentPanel {
                     .child(SharedString::from(text.to_string())),
             )
             .into_any_element()
-    }
-
-    fn render_response(&self, response: &transcript::Response<'_>) -> AnyElement {
-        let c = &self.colors;
-        let mut body = div()
-            .debug_selector(|| "chat-response".into())
-            .w_full()
-            .px(px(m::ITEM_PADDING_X))
-            .py(px(m::ITEM_PADDING_Y))
-            .flex()
-            .flex_col()
-            .gap(px(m::PARAGRAPH_GAP))
-            .text_color(c.foreground);
-        for block in &response.blocks {
-            if let ResponseBlock::Markdown(text) = block {
-                body = body.child(SharedString::from(text.to_string()));
-            }
-        }
-        if let Some(text) = response.stop.and_then(transcript::stop_notice) {
-            body = body.child(div().text_color(c.description).child(text));
-        }
-        body.into_any_element()
     }
 
     fn render_notice(&self, level: NoticeLevel, text: &str) -> AnyElement {
@@ -117,7 +95,7 @@ impl AgentPanel {
             .into_any_element()
     }
 
-    fn render_transcript(&self) -> AnyElement {
+    fn render_transcript(&self, cx: &mut Context<Self>) -> AnyElement {
         let thread = self.thread();
         let items = transcript::items(thread);
         if items.is_empty() && self.notices.is_empty() {
@@ -133,10 +111,10 @@ impl AgentPanel {
             .flex()
             .flex_col()
             .pt(px(m::ITEM_PADDING_Y));
-        for item in &items {
+        for (entry, item) in items.iter().enumerate() {
             list = list.child(match item {
                 Item::Request { text, .. } => self.render_request(text),
-                Item::Response(r) => self.render_response(r),
+                Item::Response(r) => self.render_response(entry, r, cx),
                 Item::Notice { level, text } => self.render_notice(*level, text),
             });
         }
@@ -194,11 +172,15 @@ impl AgentPanel {
         } else {
             c.input_border
         };
+        let todo = self.render_todo(cx);
+        // Widgets stacked on the input square off its top corners.
+        let top_radius = if todo.is_some() { 0. } else { m::INPUT_RADIUS };
         div()
             .debug_selector(|| "chat-input-part".into())
             .flex_none()
             .mx(px(m::INPUT_PART_MARGIN_X))
             .py(px(m::INPUT_PART_PADDING_Y))
+            .children(todo)
             .child(
                 div()
                     .id("chat-input-container")
@@ -207,7 +189,8 @@ impl AgentPanel {
                     .bg(c.input_background)
                     .border_1()
                     .border_color(border)
-                    .rounded(px(m::INPUT_RADIUS))
+                    .rounded_b(px(m::INPUT_RADIUS))
+                    .rounded_t(px(top_radius))
                     .px(px(m::INPUT_PADDING_X))
                     .pb(px(m::INPUT_PADDING_BOTTOM))
                     .cursor_text()
@@ -235,8 +218,8 @@ impl Render for AgentPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
         let body = match self.page {
-            Page::Chat => self.render_transcript(),
-            Page::History => self.render_transcript(),
+            Page::Chat => self.render_transcript(cx),
+            Page::History => self.render_transcript(cx),
         };
         div()
             .id("agent-panel")
