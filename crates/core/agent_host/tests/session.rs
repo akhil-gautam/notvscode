@@ -1010,6 +1010,12 @@ fn shutting_down_mid_turn_ends_the_turn_and_saves_it() {
     h.until("the agent answers", |s| s.thread().entries.len() >= 2);
     h.session.shutdown();
     assert!(!h.session.is_busy());
+    assert_eq!(
+        h.session.prompt("again"),
+        Err(PromptError::Closed),
+        "a stopped session takes nothing more"
+    );
+    assert_eq!(h.session.status(), Status::Closed);
     let loaded = store.load(&h.session.thread().id).expect("saved");
     assert!(!loaded.in_turn(), "a reopened chat is not stuck busy");
     assert!(matches!(

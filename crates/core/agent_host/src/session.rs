@@ -523,6 +523,9 @@ impl AgentSession {
             self.awaiting_checkpoint = false;
             self.end_turn(Stop::Cancelled);
         }
+        // Nothing more is sent, and a late answer to what was is not waited for.
+        self.status = Status::Closed;
+        self.pending.clear();
         self.terminals.kill_all();
         self.client.peer().shutdown();
     }
