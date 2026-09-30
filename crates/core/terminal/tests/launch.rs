@@ -142,6 +142,44 @@ fn the_folder_is_the_setting_else_the_workspace_else_home() {
 }
 
 #[test]
+fn the_folder_setting_expands_variables() {
+    // VS Code resolves `terminal.integrated.cwd` with the configuration resolver.
+    let mut c = ctx("/bin/zsh");
+    c.env = Some(BTreeMap::from([("PROJ".to_string(), "/p/q".to_string())]));
+    let cwd = |value: &str, c: &LaunchContext| {
+        let t = settings(&format!(r#"{{"terminal.integrated.cwd": {value:?}}}"#));
+        launch_cwd(&t, c)
+    };
+    assert_eq!(
+        cwd("${workspaceFolder}/sub", &c),
+        Some(PathBuf::from("/work/space/sub"))
+    );
+    assert_eq!(
+        cwd(
+            "${userHome}${/}src${pathSeparator}${workspaceFolderBasename}",
+            &c
+        ),
+        Some(PathBuf::from("/Users/me/src/space"))
+    );
+    assert_eq!(cwd("${env:PROJ}/x", &c), Some(PathBuf::from("/p/q/x")));
+    // An unset variable is empty; an unknown one is left as written.
+    assert_eq!(
+        cwd("${env:NOT_SET_ANYWHERE}sub", &c),
+        Some(PathBuf::from("/work/space/sub"))
+    );
+    assert_eq!(
+        cwd("${nope}", &c),
+        Some(PathBuf::from("/work/space/${nope}"))
+    );
+    // Without a folder `${workspaceFolder}` cannot resolve, so the folder is home.
+    c.workspace = None;
+    assert_eq!(
+        cwd("${workspaceFolder}/sub", &c),
+        Some(PathBuf::from("/Users/me"))
+    );
+}
+
+#[test]
 fn the_environment_has_the_terminal_keys_and_the_settings() {
     let t = settings(r#"{"terminal.integrated.env.osx": {"EDITOR": "vim", "PAGER": null}}"#);
     let l: Launch = default_launch(&t, &ctx("/bin/zsh"));

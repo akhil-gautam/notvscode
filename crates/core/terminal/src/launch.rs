@@ -194,7 +194,8 @@ fn fallback_profile(settings: &TerminalSettings, ctx: &LaunchContext) -> Profile
 /// the folder, else home.
 pub fn launch_cwd(settings: &TerminalSettings, ctx: &LaunchContext) -> Option<PathBuf> {
     let custom = settings.cwd.as_deref().and_then(|c| {
-        let c = Path::new(c);
+        let c = resolve_variables(c, ctx)?;
+        let c = Path::new(&c);
         if c.is_absolute() {
             Some(c.to_path_buf())
         } else {
@@ -204,6 +205,51 @@ pub fn launch_cwd(settings: &TerminalSettings, ctx: &LaunchContext) -> Option<Pa
     custom
         .or_else(|| ctx.workspace.clone())
         .or_else(|| ctx.home.clone())
+}
+
+/// VS Code's configuration resolver on a setting: `${workspaceFolder}`,
+/// `${workspaceFolderBasename}`, `${userHome}`, `${env:NAME}` (empty when unset),
+/// `${pathSeparator}` and `${/}`; other variables stay as written. `None` when one needs a
+/// folder and there is none.
+fn resolve_variables(value: &str, ctx: &LaunchContext) -> Option<String> {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let Some(len) = rest[start..].find('}') else {
+            break;
+        };
+        let name = &rest[start + 2..start + len];
+        let whole = &rest[start..=start + len];
+        rest = &rest[start + len + 1..];
+        let lossy = |p: &Path| p.to_string_lossy().into_owned();
+        match name {
+            "workspaceFolder" => out.push_str(&lossy(ctx.workspace.as_deref()?)),
+            "workspaceFolderBasename" => {
+                let folder = ctx.workspace.as_deref()?;
+                out.push_str(
+                    &folder
+                        .file_name()
+                        .map(|n| lossy(Path::new(n)))
+                        .unwrap_or_default(),
+                );
+            }
+            "userHome" => out.push_str(&lossy(ctx.home.as_deref()?)),
+            "pathSeparator" | "/" => out.push('/'),
+            _ => match name.strip_prefix("env:") {
+                Some(var) => {
+                    let value = match &ctx.env {
+                        Some(env) => env.get(var).cloned(),
+                        None => std::env::var(var).ok(),
+                    };
+                    out.push_str(&value.unwrap_or_default());
+                }
+                None => out.push_str(whole),
+            },
+        }
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// The first of a profile's paths that is a file, looked up on `path` when it has no
