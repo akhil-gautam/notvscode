@@ -400,8 +400,10 @@ impl AgentSession {
             text: text.to_string(),
             at: now_ms(),
         });
+        // The transcript goes with every message until a turn has used it (a first turn that
+        // fails, say on sign-in, leaves it for the retry).
         let mut blocks: Vec<ContentBlock> =
-            self.handoff.take().map(text_block).into_iter().collect();
+            self.handoff.clone().map(text_block).into_iter().collect();
         blocks.push(text_block(text));
         self.queued = Some(blocks);
         self.turn += 1;
@@ -798,7 +800,10 @@ impl AgentSession {
             Pending::Prompt if matches!(&result, Err(e) if e.code == CONNECTION_CLOSED) => {}
             Pending::Prompt => {
                 let stop = match result.and_then(decode::<PromptResponse>) {
-                    Ok(r) => nv_threads::acp::stop(r.stop_reason),
+                    Ok(r) => {
+                        self.handoff = None;
+                        nv_threads::acp::stop(r.stop_reason)
+                    }
                     Err(e) => Stop::Error { message: e.message },
                 };
                 self.status = Status::Ready;
@@ -835,6 +840,11 @@ impl AgentSession {
             at: now_ms(),
         });
         self.handoff = nv_threads::handoff::for_current_run(&self.thread);
+        // A message the user sent while the agent was starting has not gone out yet: it
+        // joined this run (Thread::apply), and takes the transcript with it.
+        if let (Some(blocks), Some(handoff)) = (&mut self.queued, &self.handoff) {
+            blocks.insert(0, text_block(handoff.clone()));
+        }
     }
 
     fn bind(&mut self, session: SessionId) {

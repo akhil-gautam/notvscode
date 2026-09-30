@@ -97,3 +97,18 @@ fn long_threads_keep_the_newest_messages() {
     assert!(text.contains("question 399"));
     assert!(!text.contains("question 0 "));
 }
+
+#[test]
+fn a_message_queued_while_the_agent_starts_is_not_handed_over_twice() {
+    let mut t = Thread::with_id("t".into(), "/w".into(), 0);
+    t.apply(&run("OpenCode", 0));
+    exchange(&mut t, "Fix the build", "Fixed.");
+    t.apply(&ThreadEvent::UserMessage {
+        text: "Now the tests".into(),
+        at: 3,
+    });
+    t.apply(&run("Codex", 4));
+    let text = handoff::for_current_run(&t).expect("handed over");
+    assert!(text.contains("Fix the build"));
+    assert!(!text.contains("Now the tests"), "{text}");
+}

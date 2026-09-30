@@ -893,3 +893,83 @@ fn a_write_to_a_read_only_file_is_refused() {
     assert_eq!(fs::read_to_string(&file).expect("read"), "old\n");
     assert!(h.session.review().is_empty());
 }
+
+#[test]
+fn a_message_sent_while_a_non_resuming_agent_starts_goes_once() {
+    // The thread's last run was this agent's, but it cannot load that session: a new run
+    // starts once it is ready, and the message typed meanwhile goes after the transcript,
+    // not inside it too.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    let mut thread = Thread::with_id("t1".into(), cwd.clone(), 1);
+    for e in [
+        nv_threads::ThreadEvent::RunStarted {
+            agent_id: "fake".into(),
+            agent_name: "Fake Agent".into(),
+            at: 1,
+        },
+        nv_threads::ThreadEvent::SessionBound {
+            session_id: "gone".into(),
+        },
+        nv_threads::ThreadEvent::UserMessage {
+            text: "Earlier question".into(),
+            at: 2,
+        },
+        nv_threads::ThreadEvent::AgentText {
+            text: "Earlier answer".into(),
+        },
+        nv_threads::ThreadEvent::TurnEnded {
+            stop: Stop::EndTurn,
+            at: 3,
+        },
+    ] {
+        thread.apply(&e);
+    }
+    let turn = |when: Option<&str>, say: &str| Turn {
+        when: when.map(str::to_string),
+        steps: serde_json::from_value(json!([{"do": "text", "text": say}])).expect("steps"),
+    };
+    let script = Script {
+        load_session: Some(false),
+        turns: vec![
+            turn(Some("## User\n\nNew question"), "Duplicated."),
+            turn(Some("Earlier answer"), "Handed over."),
+            turn(None, "Nothing handed over."),
+        ],
+        ..Script::default()
+    };
+    let (reader, writer) = in_process(script);
+    let (peer, peer_rx) = Peer::from_streams(reader, writer);
+    let (session, rx) = AgentSession::connect(fake(), peer, peer_rx, cwd, thread, None);
+    let mut h = Harness {
+        session,
+        rx,
+        docs: Docs::default(),
+        events: Vec::new(),
+        dir,
+    };
+    h.session
+        .prompt("New question")
+        .expect("queued while starting");
+    h.until("the turn ends", |s| {
+        s.status() != Status::Starting && !s.is_busy()
+    });
+    assert_eq!(h.said(), "Handed over.");
+    let users: Vec<(usize, String)> = h
+        .session
+        .thread()
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::User { run, text, .. } => Some((*run, text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        users,
+        [
+            (0, "Earlier question".to_string()),
+            (1, "New question".to_string())
+        ]
+    );
+}

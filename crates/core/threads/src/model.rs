@@ -400,6 +400,15 @@ impl Thread {
                     session_id: None,
                     started_at: *at,
                 });
+                // A message sent while the agent was starting, still unanswered, is the new
+                // run's first: it is not handed over as history, and the timeline shows it
+                // under the agent that answers it.
+                let run = self.current_run();
+                if let Some(i) = self.turn_entry()
+                    && let Entry::User { run: r, .. } = &mut self.entries[i]
+                {
+                    *r = run;
+                }
                 self.commands.clear();
                 self.touch(*at);
             }

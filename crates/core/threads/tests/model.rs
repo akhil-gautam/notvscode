@@ -331,3 +331,24 @@ fn a_notice_during_a_turn_does_not_end_or_split_it() {
         "every call failed: {parts:?}"
     );
 }
+
+#[test]
+fn a_message_sent_while_the_next_agent_starts_belongs_to_its_run() {
+    let t = thread(&[
+        started(),
+        user("first"),
+        text("done"),
+        ended(Stop::EndTurn),
+        user("queued"),
+        ThreadEvent::RunStarted {
+            agent_id: "other".into(),
+            agent_name: "Other".into(),
+            at: 5,
+        },
+    ]);
+    assert!(matches!(t.entries.last(), Some(Entry::User { run: 1, .. })));
+    assert!(t.in_turn());
+    // The compacted log agrees.
+    let replayed = thread(&t.events());
+    assert_eq!(replayed.entries, t.entries);
+}
