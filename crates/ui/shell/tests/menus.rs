@@ -361,3 +361,27 @@ fn about_credits_the_seti_icons(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("OK");
     cx.run_until_parked();
 }
+
+/// Quit from the menu with no window left still writes what storage has pending.
+#[gpui::test]
+fn quit_with_no_window_writes_storage(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let storage = h.dir.join("state").join("storage.json");
+    let p = storage.clone();
+    cx.update(|cx| nv_shell::load_storage(cx, p));
+    // The last window closed: none is active, so the menu action reaches the app.
+    gpui::VisualTestContext::from_window(h.window.into(), cx).deactivate_window();
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    let file = h.dir.join("a.md");
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, |s| s.add_recent_file(file.clone()));
+        cx.dispatch_action(&RunCommand("workbench.action.quit"));
+    });
+    // No background write has run yet: only the flush on quit can have written it.
+    assert_eq!(
+        nv_workspace::Storage::load(&storage).recent_files,
+        vec![file]
+    );
+}

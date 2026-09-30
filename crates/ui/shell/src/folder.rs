@@ -12,8 +12,8 @@ use nv_workspace::Storage;
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -29,16 +29,39 @@ impl Global for StorageGlobal {}
 /// background write at a time takes them, so a burst of changes is written once or twice.
 #[derive(Default)]
 struct StorageWriter {
-    pending: Mutex<Option<String>>,
+    /// The latest contents not yet written, numbered in the order they were made.
+    pending: Mutex<Option<(u64, String)>>,
+    /// Held for a whole write: the number of the contents last written. Writes happen one at
+    /// a time, and older contents never land after newer ones.
+    written: Mutex<u64>,
+    generation: AtomicU64,
+    /// A background task is writing (or about to).
     running: AtomicBool,
 }
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl StorageWriter {
-    fn take(&self) -> Option<String> {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
+    fn submit(&self, json: String) {
+        let mut pending = lock(&self.pending);
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        *pending = Some((generation, json));
+    }
+
+    /// Write the pending contents with `write`, after any write in flight has finished.
+    /// `false` when nothing was pending.
+    fn write_pending(&self, path: &Path, write: impl Fn(&Path, &str)) -> bool {
+        let mut written = lock(&self.written);
+        let Some((generation, json)) = lock(&self.pending).take() else {
+            return false;
+        };
+        if generation > *written {
+            write(path, &json);
+            *written = generation;
+        }
+        true
     }
 
     fn write(path: &Path, json: &str) {
@@ -86,23 +109,17 @@ pub fn update_storage(cx: &mut App, f: impl FnOnce(&mut Storage)) {
         }
     };
     let writer = global.writer.clone();
-    *writer.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(json);
+    writer.submit(json);
     if writer.running.swap(true, Ordering::AcqRel) {
         return;
     }
     cx.background_executor()
         .spawn(async move {
             loop {
-                while let Some(json) = writer.take() {
-                    StorageWriter::write(&path, &json);
-                }
+                while writer.write_pending(&path, StorageWriter::write) {}
                 writer.running.store(false, Ordering::Release);
                 // Contents that arrived after the last take, while `running` was still set.
-                let more = writer
-                    .pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_some();
+                let more = lock(&writer.pending).is_some();
                 if !more || writer.running.swap(true, Ordering::AcqRel) {
                     break;
                 }
@@ -111,22 +128,15 @@ pub fn update_storage(cx: &mut App, f: impl FnOnce(&mut Storage)) {
         .detach();
 }
 
-/// Write what is still waiting to be written, now (before quitting). A background write in
-/// flight (of older contents) is given a moment to finish first, so it cannot land last.
+/// Before quitting: wait for a background write in flight to finish, then write what is still
+/// waiting to be written.
 pub fn flush_storage(cx: &mut App) {
     let Some(global) = cx.try_global::<StorageGlobal>() else {
         return;
     };
-    let (Some(path), Some(json)) = (&global.path, global.writer.take()) else {
-        return;
-    };
-    for _ in 0..200 {
-        if !global.writer.running.load(Ordering::Acquire) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+    if let Some(path) = &global.path {
+        global.writer.write_pending(path, StorageWriter::write);
     }
-    StorageWriter::write(path, &json);
 }
 
 /// The folder's display name (`${rootName}`): its last component.
@@ -385,5 +395,57 @@ impl Workbench {
             .as_ref()
             .map(|w| w.dirs().to_vec())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A write that takes a while, like one to a slow disk.
+    fn slow_write(path: &Path, json: &str) {
+        std::thread::sleep(Duration::from_millis(150));
+        std::fs::write(path, json).unwrap();
+    }
+
+    fn fast_write(path: &Path, json: &str) {
+        std::fs::write(path, json).unwrap();
+    }
+
+    /// The probe: the background write has taken the latest contents and is still writing
+    /// when Quit flushes. The flush waits for it, so the contents are on disk after it.
+    #[test]
+    fn a_flush_waits_for_the_write_in_flight() {
+        let dir = std::env::temp_dir().join(format!("nv-storage-flush-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("storage");
+        let writer = Arc::new(StorageWriter::default());
+        writer.submit("1".into());
+        let background = {
+            let (writer, path) = (writer.clone(), path.clone());
+            std::thread::spawn(move || writer.write_pending(&path, slow_write))
+        };
+        while lock(&writer.pending).is_some() {
+            std::thread::yield_now();
+        }
+        assert!(!writer.write_pending(&path, fast_write));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1");
+        assert!(background.join().unwrap());
+
+        // Newer contents made while an older write is in flight are written after it.
+        writer.submit("2".into());
+        let background = {
+            let (writer, path) = (writer.clone(), path.clone());
+            std::thread::spawn(move || writer.write_pending(&path, slow_write))
+        };
+        while lock(&writer.pending).is_some() {
+            std::thread::yield_now();
+        }
+        writer.submit("3".into());
+        assert!(writer.write_pending(&path, fast_write));
+        background.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "3");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

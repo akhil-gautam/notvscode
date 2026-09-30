@@ -295,9 +295,9 @@ fn run(id: &'static str, cx: &mut App) {
             })
             .is_ok()
         });
-        // With no window left, Quit still quits.
+        // With no window left, Quit still quits (writing storage first).
         if !ran && id == "workbench.action.quit" {
-            cx.quit();
+            crate::documents::quit(cx);
         }
     });
 }

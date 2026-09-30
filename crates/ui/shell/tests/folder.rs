@@ -359,3 +359,26 @@ fn broken_workspace_settings_say_so_in_the_status_bar(cx: &mut TestAppContext) {
         None
     );
 }
+
+/// The reviewer's probe: Quit from the command palette remembers the command in storage
+/// just before quitting, and that last update is on disk when the app quits.
+#[gpui::test]
+fn quit_from_the_palette_writes_the_last_storage_update(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let storage = h.dir.join("state").join("storage.json");
+    let p = storage.clone();
+    cx.update(|cx| nv_shell::load_storage(cx, p));
+    cx.simulate_keystrokes(h.any, "shift-cmd-p");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "Quit");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(
+        nv_workspace::Storage::load(&storage)
+            .recent_commands
+            .first()
+            .map(String::as_str),
+        Some("workbench.action.quit")
+    );
+}
