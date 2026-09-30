@@ -146,6 +146,15 @@ pub struct DiffEditorSettings {
     pub ignore_trim_whitespace: bool,
 }
 
+/// The Git extension's commit settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GitSettings {
+    /// `git.enableSmartCommit`: with nothing staged, commit every change without asking.
+    pub enable_smart_commit: bool,
+    /// `git.suggestSmartCommit`: with nothing staged, ask; off, do nothing.
+    pub suggest_smart_commit: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub editor: EditorSettings,
@@ -155,6 +164,7 @@ pub struct Settings {
     pub explorer: ExplorerSettings,
     pub terminal: crate::terminal::TerminalSettings,
     pub diff_editor: DiffEditorSettings,
+    pub git: GitSettings,
     /// Values that had the wrong type or an unknown enum member and were replaced by the
     /// default.
     pub problems: usize,
@@ -363,6 +373,10 @@ impl Settings {
             render_side_by_side: r.bool("diffEditor.renderSideBySide"),
             ignore_trim_whitespace: r.bool("diffEditor.ignoreTrimWhitespace"),
         };
+        let git = GitSettings {
+            enable_smart_commit: r.bool("git.enableSmartCommit"),
+            suggest_smart_commit: r.bool("git.suggestSmartCommit"),
+        };
         Settings {
             editor,
             workbench,
@@ -371,6 +385,7 @@ impl Settings {
             explorer,
             terminal,
             diff_editor,
+            git,
             problems: r.problems,
         }
     }

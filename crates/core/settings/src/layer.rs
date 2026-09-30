@@ -118,7 +118,9 @@ impl Layer {
             "explorer.excludeGitIgnore": false,
             "explorer.autoReveal": true,
             "diffEditor.renderSideBySide": true,
-            "diffEditor.ignoreTrimWhitespace": true
+            "diffEditor.ignoreTrimWhitespace": true,
+            "git.enableSmartCommit": false,
+            "git.suggestSmartCommit": true
         });
         // Language defaults: the workbench's `registerDefaultConfigurations` and the
         // built-in extensions' `configurationDefaults` (1.139.1), merged per language.

@@ -335,10 +335,13 @@ impl Workbench {
             self.commit_checked(false, window, cx);
             return;
         }
-        match self.scm.smart_commit {
-            Some(true) => return self.commit_checked(true, window, cx),
-            Some(false) => return,
-            None => {}
+        // The settings, or this session's Always / Never.
+        let git = &self.settings.settings().git;
+        if git.enable_smart_commit || self.scm.smart_commit == Some(true) {
+            return self.commit_checked(true, window, cx);
+        }
+        if !git.suggest_smart_commit || self.scm.smart_commit == Some(false) {
+            return;
         }
         let answer = window.prompt(
             PromptLevel::Warning,

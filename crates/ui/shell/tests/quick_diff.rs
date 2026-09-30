@@ -40,6 +40,23 @@ fn pause(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_symbolic_link_has_no_quick_diff(cx: &mut TestAppContext) {
+    // VS Code's `provideOriginalResource` skips symbolic links (and files inside `.git`).
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("target.txt", "one\n");
+    std::os::unix::fs::symlink("target.txt", h.dir.join("link.txt")).unwrap();
+    commit_all(&h.dir, "first");
+    h.file("target.txt", "two\n");
+    open_folder(&h, cx, &h.dir);
+    // Opened through the link (the tab is the target's once both are open).
+    h.open(cx, &h.dir.join("link.txt"));
+    pause(cx);
+    assert_eq!(h.text(cx), "two\n");
+    assert_eq!(marks(&h, cx), []);
+}
+
+#[gpui::test]
 fn staged_and_unstaged_changes_mark_the_gutter(cx: &mut TestAppContext) {
     let h = setup(cx);
     init_repo(&h.dir);

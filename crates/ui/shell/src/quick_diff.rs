@@ -43,8 +43,20 @@ impl QuickDiffs {
 
 impl Originals {
     /// A conflicted file has no primary quick diff (and an untracked one is not in the index);
-    /// only a file with staged changes has a secondary one. Binary texts are skipped.
-    fn read(repo: &Repository, path: &Path, conflicted: bool, staged: bool) -> Originals {
+    /// only a file with staged changes has a secondary one. Binary texts are skipped, and so
+    /// are files opened through a symbolic link (`opened`) or inside `.git`, as VS Code's
+    /// `provideOriginalResource`.
+    fn read(
+        repo: &Repository,
+        path: &Path,
+        opened: &Path,
+        conflicted: bool,
+        staged: bool,
+    ) -> Originals {
+        let link = std::fs::symlink_metadata(opened).is_ok_and(|m| m.file_type().is_symlink());
+        if link || path.components().any(|c| c.as_os_str() == ".git") {
+            return Originals::default();
+        }
         let text = |rev| match repo.show(rev, path) {
             Ok(bytes) => bytes.and_then(|b| String::from_utf8(b).ok()),
             Err(err) => {
@@ -131,6 +143,7 @@ impl Workbench {
             return;
         };
         let view = doc.view.clone();
+        let opened = doc.path.clone();
         let path = doc.key.clone().or_else(|| doc.path.clone());
         let (Some(repo), Some(state), Some(path), false) = (
             self.scm.repository().cloned(),
@@ -145,15 +158,19 @@ impl Workbench {
         let has = |kind| state.group(kind).iter().any(|r| r.path == path);
         let (conflicted, staged) = (has(GroupKind::Merge), has(GroupKind::Index));
         let text = view.read(cx).editor().text();
+        // A re-read forgets the originals, so an edit that drops its result re-reads too
+        // instead of diffing against the ones from before a stage or commit.
         let known = if reread {
+            self.quick_diffs.originals.remove(&id);
             None
         } else {
             self.quick_diffs.originals.get(&id).cloned()
         };
         let epoch = self.quick_diffs.bump(id);
         let task = cx.background_executor().spawn(async move {
+            let opened = opened.unwrap_or_else(|| path.clone());
             let originals =
-                known.unwrap_or_else(|| Originals::read(&repo, &path, conflicted, staged));
+                known.unwrap_or_else(|| Originals::read(&repo, &path, &opened, conflicted, staged));
             let marks = originals.marks(&text);
             (originals, marks)
         });

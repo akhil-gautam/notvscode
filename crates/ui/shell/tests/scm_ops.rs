@@ -236,6 +236,34 @@ fn smart_commit_offers_to_commit_everything(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn smart_commit_settings_are_read(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "two\n");
+    open_folder(&h, cx, &h.dir);
+    let user = |h: &Harness, cx: &mut TestAppContext, json: &'static str| {
+        h.window
+            .update(cx, |wb, _, _| wb.settings.set_user(Some(json)).unwrap())
+            .unwrap();
+    };
+    // `git.suggestSmartCommit: false`: nothing staged commits nothing, and nothing asks.
+    user(&h, cx, r#"{ "git.suggestSmartCommit": false }"#);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "Not asked");
+    run(&h, cx, "git.commit");
+    assert!(cx.pending_prompt().is_none());
+    assert_eq!(last_commit(&h), "first");
+    // `git.enableSmartCommit: true`: every change is committed without asking.
+    user(&h, cx, r#"{ "git.enableSmartCommit": true }"#);
+    run(&h, cx, "git.commit");
+    assert!(cx.pending_prompt().is_none());
+    assert_eq!(last_commit(&h), "Not asked");
+}
+
+#[gpui::test]
 fn an_empty_message_is_asked_for(cx: &mut TestAppContext) {
     let h = setup(cx);
     changed_repo(&h, cx);
