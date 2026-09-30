@@ -15,6 +15,11 @@ pub const MIN_NUMBER_CHARS: usize = 5;
 pub const SCROLLBAR_WIDTH: f32 = 14.0;
 /// VS Code's minimum scrollbar slider size.
 pub const MIN_THUMB: f32 = 20.0;
+/// `.monaco-editor .top-left-radius{border-top-left-radius:3px}` (and the other corners):
+/// VS Code's `editor.roundedSelection` (default true).
+pub const SELECTION_RADIUS: f32 = 3.0;
+/// `SelectionsOverlay.ROUNDED_PIECE_WIDTH`: the pieces that join a selection's inner corners.
+pub const ROUNDED_PIECE_WIDTH: f32 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
@@ -27,10 +32,11 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// Right edge of the line numbers.
+    /// Right edge of the line numbers. VS Code rounds the digit column:
+    /// `Math.round(Math.max(digitCount, lineNumbersMinChars) * maxDigitWidth)`.
     pub fn number_right(&self, total_rows: u32) -> f32 {
-        let digits = total_rows.max(1).to_string().len().max(MIN_NUMBER_CHARS);
-        GLYPH_MARGIN + digits as f32 * self.digit_width
+        let digits = (total_rows.max(1).ilog10() as usize + 1).max(MIN_NUMBER_CHARS);
+        GLYPH_MARGIN + (digits as f32 * self.digit_width).round()
     }
 
     /// Where text starts: the gutter width.
@@ -47,8 +53,16 @@ impl Metrics {
 /// Rows touched by the viewport at `scroll_row` (partially visible ones included).
 pub fn visible_rows(scroll_row: f32, m: &Metrics, total_rows: u32) -> Range<u32> {
     let first = (scroll_row.max(0.0).floor() as u32).min(total_rows);
-    let count = (m.height / m.line_height).ceil() as u32 + 1;
-    first..(first + count).min(total_rows)
+    // `as u32` saturates (a zero line height gives infinity), so add without overflow.
+    let count = ((m.height / m.line_height).ceil() as u32).saturating_add(1);
+    first..first.saturating_add(count).min(total_rows)
+}
+
+/// [`visible_rows`] plus the row on each side: a selection's corners depend on its
+/// neighbour rows, so the rows just outside the viewport are shaped too (not painted).
+pub fn rows_to_shape(scroll_row: f32, m: &Metrics, total_rows: u32) -> Range<u32> {
+    let rows = visible_rows(scroll_row, m, total_rows);
+    rows.start.saturating_sub(1)..rows.end.saturating_add(1).min(total_rows)
 }
 
 /// x of a text index in a shaped line, from the line's start.
@@ -61,7 +75,10 @@ pub struct MonoMeasure(pub f32);
 
 impl LineMeasure for MonoMeasure {
     fn x_for_index(&self, line: &DisplayLine, text_ix: usize) -> f32 {
-        let ix = text_ix.min(line.text.len());
+        let mut ix = text_ix.min(line.text.len());
+        while !line.text.is_char_boundary(ix) {
+            ix -= 1;
+        }
         line.text[..ix].chars().count() as f32 * self.0
     }
 }
@@ -79,8 +96,26 @@ pub struct ViewState {
 pub enum RectKind {
     CurrentLine,
     Selection,
+    /// Editor background over a selection piece, rounded the other way: the inner corner
+    /// where two rows of a selection meet (VS Code's `monaco-editor-background` piece).
+    SelectionCutout,
     Cursor,
     ScrollbarThumb,
+}
+
+/// Corner radii, clockwise from the top left.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Corners {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
+
+impl Corners {
+    pub fn is_zero(&self) -> bool {
+        *self == Corners::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,6 +125,20 @@ pub struct Rect {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    pub radii: Corners,
+}
+
+impl Rect {
+    fn new(kind: RectKind, x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect {
+            kind,
+            x,
+            y,
+            w,
+            h,
+            radii: Corners::default(),
+        }
+    }
 }
 
 /// A run of a row's text with one style.
@@ -107,7 +156,7 @@ pub struct PlannedRow {
     pub y: f32,
     /// 1-based line number; `None` for rows that are not buffer lines.
     pub number: Option<u32>,
-    /// A cursor is on this row (active line number colour).
+    /// The primary cursor is on this row (active line number colour).
     pub active: bool,
     pub text: String,
     pub runs: Vec<Run>,
@@ -116,7 +165,8 @@ pub struct PlannedRow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderPlan {
     pub rows: Vec<PlannedRow>,
-    /// Paint order: current-line highlights, selections, cursors, scrollbar thumb.
+    /// Paint order: current-line highlights, selection joins (selection and cutout pieces,
+    /// in order), selections, cursors, scrollbar thumb.
     pub rects: Vec<Rect>,
     pub number_right: f32,
     pub text_x: f32,
@@ -179,8 +229,27 @@ pub fn runs_for(line: &DisplayLine, marked: Option<Range<usize>>) -> Vec<Run> {
     runs
 }
 
-/// Lay out one frame. `lines` are the display rows from `visible_rows` (as
-/// `Editor::display_lines` returns them) and `measure` knows their shaped widths.
+/// How one edge of a selection row meets the row above or below (VS Code
+/// `_enrichVisibleRangesWithStyle`): `Outer` sticks out and is rounded, `Inner` is overhung
+/// by the neighbour and gets a joining piece, `Flush` lines up with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edge {
+    Outer,
+    Inner,
+    Flush,
+}
+
+/// One row of one selection, in pixels from the text start (rounded like VS Code's
+/// `HorizontalRange`).
+struct SelRow {
+    line: usize,
+    left: f32,
+    right: f32,
+}
+
+/// Lay out one frame. `lines` are consecutive display rows (as `Editor::display_lines`
+/// returns them): the viewport's, optionally with a row on each side ([`rows_to_shape`]) so
+/// selection corners know their neighbours. Only rows in the viewport are planned.
 pub fn build_plan(
     editor: &Editor,
     lines: &[DisplayLine],
@@ -193,99 +262,180 @@ pub fn build_plan(
     let text_x = m.text_x(total);
     let scroll = editor.scroll_row();
     let y_of = |row: u32| (row as f32 - scroll) * m.line_height;
-    let sels = editor.selections().ranges();
-
-    let line_of = |offset: usize| {
-        lines.iter().find(|l| {
-            offset >= l.buffer_start && offset <= l.buffer_start + line_full_len(editor, l)
-        })
+    let in_view = |row: u32| {
+        let y = y_of(row);
+        y < m.height && y + m.line_height > 0.0
     };
-    let head_rows: Vec<u32> = sels
+    let sels = editor.selections().ranges();
+    // Each line's buffer range (to its end, not just its rendered part), looked up once.
+    let ends: Vec<usize> = lines
         .iter()
-        .map(|s| editor.display_point(s.head).row)
+        .map(|l| l.buffer_start + line_full_len(editor, l))
         .collect();
+    let line_of = |offset: usize| {
+        let ix = lines.partition_point(|l| l.buffer_start <= offset);
+        (ix > 0 && offset <= ends[ix - 1]).then(|| ix - 1)
+    };
+    // Selections are sorted: only those touching `lines` matter.
+    let (first_byte, last_byte) = match (lines.first(), ends.last()) {
+        (Some(l), Some(&e)) => (l.buffer_start, e),
+        _ => (0, 0),
+    };
+    let from = sels.partition_point(|s| s.end() < first_byte);
+    let touching = || {
+        sels[from..]
+            .iter()
+            .take_while(move |s| !lines.is_empty() && s.start() <= last_byte)
+    };
+    let primary_row = line_of(editor.selections().primary().head).map(|ix| lines[ix].row);
 
     let rows: Vec<PlannedRow> = lines
         .iter()
+        .filter(|l| in_view(l.row))
         .map(|l| PlannedRow {
             row: l.row,
             y: y_of(l.row),
             number: l.buffer_row.map(|r| r + 1),
-            active: head_rows.contains(&l.row),
+            active: primary_row == Some(l.row),
             text: l.text.clone(),
             runs: runs_for(l, marked_in_line(l, state.marked.as_ref())),
         })
         .collect();
 
     let mut rects = Vec::new();
-    // Current line: rows of empty selections (VS Code hides it on rows with a selection).
-    let mut highlighted: Vec<u32> = Vec::new();
-    for s in sels.iter().filter(|s| s.is_empty()) {
-        let row = editor.display_point(s.head).row;
-        if highlighted.contains(&row) || !lines.iter().any(|l| l.row == row) {
-            continue;
+    // Current line: every cursor's row, hidden while any selection is non-empty (VS Code
+    // `_selectionIsEmpty = selections.every(isEmpty)`).
+    if sels.iter().all(|s| s.is_empty()) {
+        let mut highlighted: Vec<u32> = Vec::new();
+        for s in touching() {
+            let Some(ix) = line_of(s.head) else { continue };
+            let row = lines[ix].row;
+            if highlighted.contains(&row) || !in_view(row) {
+                continue;
+            }
+            highlighted.push(row);
+            rects.push(Rect::new(
+                RectKind::CurrentLine,
+                text_x,
+                y_of(row),
+                (m.width - text_x).max(0.0),
+                m.line_height,
+            ));
         }
-        highlighted.push(row);
-        rects.push(Rect {
-            kind: RectKind::CurrentLine,
-            x: text_x,
-            y: y_of(row),
-            w: (m.width - text_x).max(0.0),
-            h: m.line_height,
-        });
     }
-    // Selections, clipped to each visible row; a selected line break adds a sliver.
-    for s in sels.iter().filter(|s| !s.is_empty()) {
-        for l in lines {
-            let start = l.buffer_start;
-            let end = start + line_full_len(editor, l);
-            if s.end() < start || s.start() > end || (s.end() == start && s.start() < start) {
+    // Selections, VS Code `SelectionsOverlay` with `roundedSelection`.
+    let mut mains = Vec::new();
+    let several = sels.len() > 1;
+    for s in touching().filter(|s| !s.is_empty()) {
+        let mut sel_rows: Vec<SelRow> = Vec::new();
+        for (ix, l) in lines.iter().enumerate() {
+            let (start, end) = (l.buffer_start, ends[ix]);
+            if s.end() < start || s.start() > end {
                 continue;
             }
             let a = s.start().max(start) - start;
             let b = s.end().min(end) - start;
             let x0 = measure.x_for_index(l, l.text_index(a));
             let mut x1 = measure.x_for_index(l, l.text_index(b));
+            // A selected line break shows as one typical half-width char.
             if s.end() > end {
                 x1 += m.digit_width;
             }
-            if x1 > x0 {
+            let left = x0.round();
+            sel_rows.push(SelRow {
+                line: ix,
+                left,
+                right: left + (x1 - x0).round(),
+            });
+        }
+        let edges = selection_edges(&sel_rows, m.digit_width / 4.0);
+        let visible: Vec<usize> = (0..sel_rows.len())
+            .filter(|&i| in_view(lines[sel_rows[i].line].row))
+            .collect();
+        let (Some(&first), Some(&last)) = (visible.first(), visible.last()) else {
+            continue;
+        };
+        for &i in &visible {
+            let r = &sel_rows[i];
+            let [start_top, start_bottom, end_top, end_bottom] = edges[i];
+            // Several selections: each is inset 1px at its first and last row.
+            let top = if several && i == first { 1.0 } else { 0.0 };
+            let bottom = if several && i != first && i == last {
+                1.0
+            } else {
+                0.0
+            };
+            let y = y_of(lines[r.line].row) + top;
+            let h = m.line_height - top - bottom;
+            let piece = |kind, x: f32| Rect::new(kind, text_x + x, y, ROUNDED_PIECE_WIDTH, h);
+            let radius = |on: bool| if on { SELECTION_RADIUS } else { 0.0 };
+            if start_top == Edge::Inner || start_bottom == Edge::Inner {
+                let x = r.left - ROUNDED_PIECE_WIDTH;
+                rects.push(piece(RectKind::Selection, x));
                 rects.push(Rect {
-                    kind: RectKind::Selection,
-                    x: text_x + x0,
-                    y: y_of(l.row),
-                    w: x1 - x0,
-                    h: m.line_height,
+                    radii: Corners {
+                        top_right: radius(start_top == Edge::Inner),
+                        bottom_right: radius(start_bottom == Edge::Inner),
+                        ..Corners::default()
+                    },
+                    ..piece(RectKind::SelectionCutout, x)
+                });
+            }
+            if end_top == Edge::Inner || end_bottom == Edge::Inner {
+                rects.push(piece(RectKind::Selection, r.right));
+                rects.push(Rect {
+                    radii: Corners {
+                        top_left: radius(end_top == Edge::Inner),
+                        bottom_left: radius(end_bottom == Edge::Inner),
+                        ..Corners::default()
+                    },
+                    ..piece(RectKind::SelectionCutout, r.right)
+                });
+            }
+            if r.right > r.left {
+                mains.push(Rect {
+                    radii: Corners {
+                        top_left: radius(start_top == Edge::Outer),
+                        top_right: radius(end_top == Edge::Outer),
+                        bottom_right: radius(end_bottom == Edge::Outer),
+                        bottom_left: radius(start_bottom == Edge::Outer),
+                    },
+                    ..Rect::new(RectKind::Selection, text_x + r.left, y, r.right - r.left, h)
                 });
             }
         }
     }
+    rects.append(&mut mains);
     if state.focused && state.cursor_visible {
-        for s in sels {
-            let Some(l) = line_of(s.head) else { continue };
-            let x = measure.x_for_index(l, l.text_index(s.head - l.buffer_start));
-            rects.push(Rect {
-                kind: RectKind::Cursor,
-                x: text_x + x,
-                y: y_of(l.row),
-                w: m.cursor_width,
-                h: m.line_height,
-            });
+        for s in touching() {
+            let Some(ix) = line_of(s.head) else { continue };
+            let l = &lines[ix];
+            if !in_view(l.row) {
+                continue;
+            }
+            // VS Code places the cursor at the rounded left of its position.
+            let x = measure
+                .x_for_index(l, l.text_index(s.head - l.buffer_start))
+                .round();
+            rects.push(Rect::new(
+                RectKind::Cursor,
+                text_x + x,
+                y_of(l.row),
+                m.cursor_width,
+                m.line_height,
+            ));
         }
     }
     // Scrollbar: content is every row plus a viewport below the last (scrollBeyondLastLine).
     let content = total.saturating_sub(1) as f32 * m.line_height + m.height;
-    if content > m.height && m.height > 0.0 {
-        let thumb = (m.height * m.height / content).max(MIN_THUMB).min(m.height);
-        let max_scroll = content - m.height;
-        let y = (scroll * m.line_height / max_scroll).clamp(0.0, 1.0) * (m.height - thumb);
-        rects.push(Rect {
-            kind: RectKind::ScrollbarThumb,
-            x: m.width - SCROLLBAR_WIDTH,
+    if let Some((h, y)) = slider(m.height, 0.0, content, scroll * m.line_height) {
+        rects.push(Rect::new(
+            RectKind::ScrollbarThumb,
+            m.width - SCROLLBAR_WIDTH,
             y,
-            w: SCROLLBAR_WIDTH,
-            h: thumb,
-        });
+            SCROLLBAR_WIDTH,
+            h,
+        ));
     }
     RenderPlan {
         rows,
@@ -293,6 +443,72 @@ pub fn build_plan(
         number_right,
         text_x,
     }
+}
+
+/// `[start top, start bottom, end top, end bottom]` for each row of one selection, from its
+/// neighbour rows (VS Code `_enrichVisibleRangesWithStyle`; `tolerance` is a quarter of the
+/// typical half-width char). A row with no neighbour on a side is `Outer` there.
+fn selection_edges(rows: &[SelRow], tolerance: f32) -> Vec<[Edge; 4]> {
+    let near = |a: f32, b: f32| (a - b).abs() < tolerance;
+    (0..rows.len())
+        .map(|i| {
+            let (p, m) = (rows[i].left, rows[i].right);
+            let mut e = [Edge::Outer; 4];
+            if let Some(prev) = i.checked_sub(1).map(|j| &rows[j]) {
+                let (v, b) = (prev.left, prev.right);
+                e[0] = if near(p, v) {
+                    Edge::Flush
+                } else if p > v {
+                    Edge::Inner
+                } else {
+                    Edge::Outer
+                };
+                e[2] = if near(m, b) {
+                    Edge::Flush
+                } else if v < m && m < b {
+                    Edge::Inner
+                } else {
+                    Edge::Outer
+                };
+            }
+            if let Some(next) = rows.get(i + 1) {
+                let (v, b) = (next.left, next.right);
+                e[1] = if near(p, v) {
+                    Edge::Flush
+                } else if v < p && p < b {
+                    Edge::Inner
+                } else {
+                    Edge::Outer
+                };
+                e[3] = if near(m, b) {
+                    Edge::Flush
+                } else if m < b {
+                    Edge::Inner
+                } else {
+                    Edge::Outer
+                };
+            }
+            e
+        })
+        .collect()
+}
+
+/// VS Code `ScrollbarState._computeValues` (no arrows): the slider's `(size, position)` for a
+/// scrollbar `visible` long, `opposite` of it taken by the other scrollbar, over content
+/// `scroll_size` long scrolled by `position`; `None` when the content fits.
+pub fn slider(visible: f32, opposite: f32, scroll_size: f32, position: f32) -> Option<(f32, f32)> {
+    let available = (visible - opposite).max(0.0);
+    if !(scroll_size > 0.0 && scroll_size > visible) {
+        return None;
+    }
+    let size = MIN_THUMB
+        .max((visible * available / scroll_size).floor())
+        .round();
+    let ratio = (available - size) / (scroll_size - visible);
+    let at = (position * ratio)
+        .round()
+        .clamp(0.0, (available - size).max(0.0));
+    Some((size, at))
 }
 
 /// Byte length of the whole buffer line behind `l` (not just its rendered part).
@@ -337,11 +553,20 @@ impl RenderPlan {
             );
         }
         for q in &self.rects {
-            let _ = writeln!(
+            let _ = write!(
                 out,
                 "{:?} x={:.1} y={:.1} w={:.1} h={:.1}",
                 q.kind, q.x, q.y, q.w, q.h
             );
+            let c = q.radii;
+            if !c.is_zero() {
+                let _ = write!(
+                    out,
+                    " r={}/{}/{}/{}",
+                    c.top_left, c.top_right, c.bottom_right, c.bottom_left
+                );
+            }
+            out.push('\n');
         }
         out
     }

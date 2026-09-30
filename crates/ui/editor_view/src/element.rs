@@ -1,6 +1,6 @@
 //! `EditorElement`: prepaint shapes the visible rows (through the two-generation cache) and
 //! builds the `RenderPlan`; paint draws background → current line → selections → text →
-//! cursors → line numbers → scrollbar.
+//! cursors (clipped to the text area) → line numbers → scrollbar.
 use crate::{
     EditorStyle, EditorView,
     cache::LayoutKey,
@@ -29,6 +29,7 @@ pub struct Prepaint {
     lines: Vec<ShapedLine>,
     numbers: Vec<(ShapedLine, f32)>,
     style: EditorStyle,
+    focused: bool,
 }
 
 struct Shaped<'a>(&'a [(DisplayLine, ShapedLine)]);
@@ -148,7 +149,7 @@ impl Element for EditorElement {
             };
             view.editor.set_viewport_rows(metrics.full_rows());
             let total = view.editor.display_row_count();
-            let rows = plan::visible_rows(view.editor.scroll_row(), &metrics, total);
+            let rows = plan::rows_to_shape(view.editor.scroll_row(), &metrics, total);
             let lines = view.editor.display_lines(rows);
 
             view.cache.begin_frame();
@@ -174,7 +175,8 @@ impl Element for EditorElement {
                 .collect();
 
             let state = ViewState {
-                focused: view.focus_handle.is_focused(window),
+                // Not `focus_handle.is_focused`: that stays true in an inactive window.
+                focused: view.focused,
                 cursor_visible: view.cursor_visible,
                 marked,
             };
@@ -202,19 +204,26 @@ impl Element for EditorElement {
                 })
                 .collect();
 
-            let lines_out = shaped.iter().map(|(_, s)| s.clone()).collect();
+            // The plan's rows are the shaped rows inside the viewport, in order.
+            let lines_out = shaped
+                .iter()
+                .filter(|(l, _)| plan.rows.iter().any(|r| r.row == l.row))
+                .map(|(_, s)| s.clone())
+                .collect();
             view.layout = Some(LayoutSnapshot {
                 bounds,
                 metrics,
                 text_x: plan.text_x,
                 scroll_row: view.editor.scroll_row(),
                 rows: shaped,
+                plan: plan.clone(),
             });
             Prepaint {
                 plan,
                 lines: lines_out,
                 numbers,
                 style,
+                focused: state.focused,
             }
         })
     }
@@ -236,28 +245,51 @@ impl Element for EditorElement {
             cx,
         );
         let style = &prepaint.style;
+        let focused = prepaint.focused;
         let origin = bounds.origin;
         let lh = style.line_height;
         let quad = |r: &plan::Rect| {
-            Bounds::new(
-                point(origin.x + px(r.x), origin.y + px(r.y)),
-                size(px(r.w), px(r.h)),
+            let c = r.radii;
+            fill(
+                Bounds::new(
+                    point(origin.x + px(r.x), origin.y + px(r.y)),
+                    size(px(r.w), px(r.h)),
+                ),
+                gpui::transparent_black(),
             )
+            .corner_radii(gpui::Corners {
+                top_left: px(c.top_left),
+                top_right: px(c.top_right),
+                bottom_right: px(c.bottom_right),
+                bottom_left: px(c.bottom_left),
+            })
         };
-        window.paint_quad(fill(bounds, style.background));
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            let plan = &prepaint.plan;
-            for r in plan
-                .rects
-                .iter()
-                .filter(|r| r.kind == RectKind::CurrentLine)
-            {
-                if let Some(c) = style.line_highlight {
-                    window.paint_quad(fill(quad(r), c));
-                }
+        let paint = |window: &mut Window, r: &plan::Rect| {
+            if let Some(color) = style.rect_color(r.kind, focused) {
+                let mut q = quad(r);
+                q.background = color.into();
+                window.paint_quad(q);
             }
-            for r in plan.rects.iter().filter(|r| r.kind == RectKind::Selection) {
-                window.paint_quad(fill(quad(r), style.selection));
+        };
+        let plan = &prepaint.plan;
+        window.paint_quad(fill(bounds, style.background));
+        // Text-area layers are clipped at the gutter, like VS Code's scrollable content.
+        let text_area = Bounds::new(
+            point(origin.x + px(plan.text_x), origin.y),
+            size(
+                (bounds.size.width - px(plan.text_x)).max(px(0.)),
+                bounds.size.height,
+            ),
+        )
+        .intersect(&bounds);
+        window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+            for r in &plan.rects {
+                if matches!(
+                    r.kind,
+                    RectKind::CurrentLine | RectKind::Selection | RectKind::SelectionCutout
+                ) {
+                    paint(window, r);
+                }
             }
             for (row, line) in plan.rows.iter().zip(&prepaint.lines) {
                 let at = point(origin.x + px(plan.text_x), origin.y + px(row.y));
@@ -266,25 +298,23 @@ impl Element for EditorElement {
                 }
             }
             for r in plan.rects.iter().filter(|r| r.kind == RectKind::Cursor) {
-                window.paint_quad(fill(quad(r), style.cursor));
+                paint(window, r);
             }
+        });
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for (number, y) in &prepaint.numbers {
                 let x = origin.x + px(plan.number_right) - number.width();
-                let _ = number.paint(
-                    point(x, origin.y + px(*y)),
-                    lh,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
+                let at = point(x, origin.y + px(*y));
+                if let Err(err) = number.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint line number");
+                }
             }
             for r in plan
                 .rects
                 .iter()
                 .filter(|r| r.kind == RectKind::ScrollbarThumb)
             {
-                window.paint_quad(fill(quad(r), style.scrollbar_thumb));
+                paint(window, r);
             }
         });
     }

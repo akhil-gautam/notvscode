@@ -20,8 +20,14 @@ pub struct EditorStyle {
     pub cursor_width: Pixels,
     pub background: Hsla,
     pub foreground: Hsla,
+    /// `editor.lineHighlightBackground`, in a focused editor.
     pub line_highlight: Option<Hsla>,
+    /// `editor.inactiveLineHighlightBackground`: VS Code's `.current-line` rule without
+    /// `.focused` (no highlight when the theme leaves it unset).
+    pub inactive_line_highlight: Option<Hsla>,
     pub selection: Hsla,
+    /// `editor.inactiveSelectionBackground` (`.monaco-editor .selected-text`).
+    pub inactive_selection: Hsla,
     pub cursor: Hsla,
     pub line_number: Hsla,
     pub active_line_number: Hsla,
@@ -53,7 +59,11 @@ impl EditorStyle {
             background: color("editor.background"),
             foreground,
             line_highlight: theme.color("editor.lineHighlightBackground").map(hsla),
+            inactive_line_highlight: theme
+                .color("editor.inactiveLineHighlightBackground")
+                .map(hsla),
             selection: color("editor.selectionBackground"),
+            inactive_selection: color("editor.inactiveSelectionBackground"),
             cursor: theme
                 .color("editorCursor.foreground")
                 .map(hsla)
@@ -73,6 +83,20 @@ impl EditorStyle {
                     }
                 })
                 .collect(),
+        }
+    }
+
+    /// The colour a plan rect of `kind` is painted with, in a focused editor or not.
+    pub fn rect_color(&self, kind: crate::plan::RectKind, focused: bool) -> Option<Hsla> {
+        use crate::plan::RectKind::*;
+        match kind {
+            CurrentLine if focused => self.line_highlight,
+            CurrentLine => self.inactive_line_highlight,
+            Selection if focused => Some(self.selection),
+            Selection => Some(self.inactive_selection),
+            SelectionCutout => Some(self.background),
+            Cursor => Some(self.cursor),
+            ScrollbarThumb => Some(self.scrollbar_thumb),
         }
     }
 

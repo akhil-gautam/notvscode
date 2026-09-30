@@ -44,6 +44,7 @@ pub(crate) struct LayoutSnapshot {
     pub text_x: f32,
     pub scroll_row: f32,
     pub rows: Vec<(DisplayLine, ShapedLine)>,
+    pub plan: crate::plan::RenderPlan,
 }
 
 pub struct EditorView {
@@ -77,8 +78,10 @@ impl EditorView {
                 cx.emit(EditorEvent::Focused);
                 cx.notify();
             }),
+            // gpui blurs on window deactivation too, so an inactive window paints unfocused.
             cx.on_blur(&focus_handle, window, |this, _, cx| {
                 this.focused = false;
+                this.cursor_visible = false;
                 cx.emit(EditorEvent::Blurred);
                 cx.notify();
             }),
@@ -119,6 +122,11 @@ impl EditorView {
 
     pub fn cursor_visible(&self) -> bool {
         self.cursor_visible
+    }
+
+    /// What the last frame painted.
+    pub fn last_plan(&self) -> Option<&crate::plan::RenderPlan> {
+        self.layout.as_ref().map(|l| &l.plan)
     }
 
     pub fn marked_range(&self) -> Option<Range<usize>> {

@@ -33,11 +33,14 @@ impl<K: Hash + Eq, V: Clone> LineLayoutCache<K, V> {
         Self::default()
     }
 
-    /// Start a frame: last frame's entries become the previous generation.
+    /// Start a frame: last frame's entries become the previous generation, and the older
+    /// generation's map (emptied) holds this frame's, keeping its allocation.
     pub fn begin_frame(&mut self) {
-        self.previous = std::mem::take(&mut self.current);
+        std::mem::swap(&mut self.previous, &mut self.current);
+        self.current.clear();
     }
 
+    /// Hits return a clone, so `V` should be a cheap handle (gpui's `ShapedLine` is).
     pub fn get_or_insert_with(&mut self, key: K, make: impl FnOnce() -> V) -> V {
         if let Some(v) = self.current.get(&key) {
             return v.clone();
@@ -55,6 +58,11 @@ impl<K: Hash + Eq, V: Clone> LineLayoutCache<K, V> {
     /// Entries in both generations.
     pub fn len(&self) -> usize {
         self.current.len() + self.previous.len()
+    }
+
+    /// Allocated slots in both generations.
+    pub fn capacity(&self) -> usize {
+        self.current.capacity() + self.previous.capacity()
     }
 
     pub fn is_empty(&self) -> bool {

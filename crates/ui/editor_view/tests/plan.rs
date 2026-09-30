@@ -4,7 +4,8 @@ use nv_editor::{
     testing::{editor, editor_with},
 };
 use nv_editor_view::plan::{
-    Metrics, MonoMeasure, RenderPlan, ViewState, build_plan, marked_in_line, runs_for, visible_rows,
+    LineMeasure, Metrics, MonoMeasure, RenderPlan, ViewState, build_plan, marked_in_line,
+    rows_to_shape, runs_for, visible_rows,
 };
 
 const M: Metrics = Metrics {
@@ -31,8 +32,9 @@ fn plan(ed: &mut Editor, state: &ViewState) -> RenderPlan {
 
 #[test]
 fn gutter_uses_five_digit_minimum_and_text_starts_after_decorations() {
-    assert_eq!(M.number_right(3), 18.0 + 5.0 * 7.2);
-    assert_eq!(M.number_right(123_456), 18.0 + 6.0 * 7.2);
+    assert_eq!(M.number_right(3), 18.0 + 36.0);
+    // VS Code rounds the digit column: `Math.round(max(digits, minChars) * maxDigitWidth)`.
+    assert_eq!(M.number_right(123_456), 18.0 + 43.0);
     assert_eq!(M.text_x(3), 18.0 + 36.0 + 26.0);
     assert_eq!(M.full_rows(), 3);
 }
@@ -43,6 +45,19 @@ fn visible_rows_cover_partial_rows_and_clamp() {
     assert_eq!(visible_rows(2.5, &M, 100), 2..6);
     assert_eq!(visible_rows(0.0, &M, 2), 0..2);
     assert_eq!(visible_rows(5.0, &M, 2), 2..2);
+    let flat = Metrics {
+        line_height: 0.0,
+        ..M
+    };
+    assert!(visible_rows(0.0, &flat, 100).end <= 100);
+    assert!(visible_rows(f32::INFINITY, &M, 100).end <= 100);
+}
+
+#[test]
+fn mono_measure_clips_inside_a_char() {
+    let mut ed = editor("é|");
+    let lines = ed.display_lines(0..1);
+    assert_eq!(MonoMeasure(7.2).x_for_index(&lines[0], 1), 0.0);
 }
 
 #[test]
@@ -59,26 +74,101 @@ row 0 y=0.0 n=1 \"fn main() {\" [2:keyword 1:- 4:function 2:punctuation.bracket 
 row 1 y=18.0 n=2* \"    let x = 1;\" [4:- 3:keyword.storage.type 5:- 1:number 1:punctuation.delimiter]
 row 2 y=36.0 n=3 \"}\" [1:punctuation.bracket]
 CurrentLine x=80.0 y=18.0 w=320.0 h=18.0
-Cursor x=108.8 y=18.0 w=2.0 h=18.0
-ScrollbarThumb x=386.0 y=0.0 w=14.0 h=32.4
+Cursor x=109.0 y=18.0 w=2.0 h=18.0
+ScrollbarThumb x=386.0 y=0.0 w=14.0 h=32.0
 ";
     assert_eq!(snap, expected);
 }
 
 #[test]
 fn selection_across_lines_adds_an_eol_sliver_and_hides_the_line_highlight() {
+    // VS Code rounds each range's left and width (`HorizontalRange`), rounds the corners that
+    // stick out (3px) and joins inner corners with a 10px selection piece under an
+    // editor-background piece rounded the other way (`SelectionsOverlay`).
     let mut ed = editor("a«b\ncd|»e");
     let snap = plan(&mut ed, &focused()).snapshot();
     let expected = "\
 text_x=80.0 numbers_right=54.0
 row 0 y=0.0 n=1 \"ab\" [2:-]
 row 1 y=18.0 n=2* \"cde\" [3:-]
-Selection x=87.2 y=0.0 w=14.4 h=18.0
-Selection x=80.0 y=18.0 w=14.4 h=18.0
-Cursor x=94.4 y=18.0 w=2.0 h=18.0
-ScrollbarThumb x=386.0 y=0.0 w=14.0 h=40.5
+Selection x=77.0 y=0.0 w=10.0 h=18.0
+SelectionCutout x=77.0 y=0.0 w=10.0 h=18.0 r=0/0/3/0
+Selection x=94.0 y=18.0 w=10.0 h=18.0
+SelectionCutout x=94.0 y=18.0 w=10.0 h=18.0 r=3/0/0/0
+Selection x=87.0 y=0.0 w=14.0 h=18.0 r=3/3/3/0
+Selection x=80.0 y=18.0 w=14.0 h=18.0 r=3/0/3/3
+Cursor x=94.0 y=18.0 w=2.0 h=18.0
+ScrollbarThumb x=386.0 y=0.0 w=14.0 h=40.0
 ";
     assert_eq!(snap, expected);
+}
+
+#[test]
+fn aligned_edges_stay_square_and_a_selection_ending_at_a_line_start_squares_the_corner() {
+    // The last line holds a zero-width range at column 1 (VS Code reads one), so the corner
+    // above it is flush on the left; the empty middle line is the newline sliver only.
+    let mut ed = editor("«ab\n\n|»c");
+    let snap = plan(&mut ed, &focused()).snapshot();
+    let rects: Vec<&str> = snap.lines().filter(|l| !l.starts_with("row")).collect();
+    assert_eq!(
+        rects,
+        [
+            "text_x=80.0 numbers_right=54.0",
+            "Selection x=87.0 y=18.0 w=10.0 h=18.0",
+            "SelectionCutout x=87.0 y=18.0 w=10.0 h=18.0 r=3/0/0/0",
+            "Selection x=80.0 y=0.0 w=22.0 h=18.0 r=3/3/3/0",
+            "Selection x=80.0 y=18.0 w=7.0 h=18.0 r=0/0/3/0",
+            "Cursor x=80.0 y=36.0 w=2.0 h=18.0",
+            "ScrollbarThumb x=386.0 y=0.0 w=14.0 h=32.0",
+        ]
+    );
+}
+
+#[test]
+fn with_several_selections_each_is_inset_a_pixel_top_and_bottom() {
+    // `_actualRenderOneSelection`: top 1px on its first line, bottom 1px on its last line.
+    let mut ed = editor("«ab\nc|»d|");
+    let snap = plan(&mut ed, &focused()).snapshot();
+    assert!(
+        snap.contains("Selection x=80.0 y=1.0 w=22.0 h=17.0 r=3/3/3/0"),
+        "{snap}"
+    );
+    assert!(
+        snap.contains("Selection x=80.0 y=18.0 w=7.0 h=17.0 r=0/0/3/3"),
+        "{snap}"
+    );
+    let mut ed = editor("«a|» «b|»");
+    let snap = plan(&mut ed, &focused()).snapshot();
+    assert!(
+        snap.contains("Selection x=80.0 y=1.0 w=7.0 h=17.0 r=3/3/3/3"),
+        "{snap}"
+    );
+    assert!(
+        snap.contains("Selection x=94.0 y=1.0 w=7.0 h=17.0 r=3/3/3/3"),
+        "{snap}"
+    );
+}
+
+#[test]
+fn neighbour_rows_outside_the_viewport_shape_the_corners() {
+    let text: String = (0..10).map(|_| "xx\n").collect();
+    let mut ed = editor(&format!("«{text}|»"));
+    ed.set_scroll_row(2.0);
+    let total = ed.display_row_count();
+    let rows = rows_to_shape(ed.scroll_row(), &M, total);
+    assert_eq!(rows, 1..7);
+    let lines = ed.display_lines(rows);
+    let p = build_plan(&ed, &lines, &M, &MonoMeasure(7.2), &focused());
+    // Only rows in the viewport are planned.
+    let planned: Vec<u32> = p.rows.iter().map(|r| r.row).collect();
+    assert_eq!(planned, [2, 3, 4]);
+    let snap = p.snapshot();
+    // Row 2 continues the row above: its top corners are flush.
+    assert!(
+        snap.contains("Selection x=80.0 y=0.0 w=22.0 h=18.0\n"),
+        "{snap}"
+    );
+    assert!(!snap.contains("y=-18.0"), "{snap}");
 }
 
 #[test]
@@ -86,7 +176,7 @@ fn tabs_expand_and_cursors_sit_at_visual_columns() {
     let mut ed = editor("\t|x");
     let snap = plan(&mut ed, &focused()).snapshot();
     assert!(snap.contains("row 0 y=0.0 n=1* \"    x\""), "{snap}");
-    assert!(snap.contains("Cursor x=108.8"), "{snap}");
+    assert!(snap.contains("Cursor x=109.0"), "{snap}");
 }
 
 #[test]
@@ -107,14 +197,31 @@ fn unfocused_or_blinked_off_draws_no_cursor() {
 }
 
 #[test]
-fn every_cursor_is_drawn_and_active_rows_are_marked() {
+fn every_cursor_is_drawn_but_only_the_primary_row_number_is_active() {
+    // VS Code `LineNumbersOverlay`: `active-line-number` follows `selections[0]`.
     let mut ed = editor("a|\nb|\nc");
     let snap = plan(&mut ed, &focused()).snapshot();
     assert_eq!(snap.matches("Cursor").count(), 2, "{snap}");
+    assert_eq!(snap.matches("CurrentLine").count(), 2, "{snap}");
     assert!(
-        snap.contains("n=1*") && snap.contains("n=2*") && snap.contains("n=3 "),
+        snap.contains("n=1 ") && snap.contains("n=2*") && snap.contains("n=3 "),
         "{snap}"
     );
+    let mut ed = editor("a‖\nb|\nc");
+    let snap = plan(&mut ed, &focused()).snapshot();
+    assert!(snap.contains("n=1*") && snap.contains("n=2 "), "{snap}");
+}
+
+#[test]
+fn any_non_empty_selection_hides_every_current_line_highlight() {
+    // `_selectionIsEmpty = selections.every(isEmpty)`.
+    let mut ed = editor("a|\n«b|»\nc");
+    let snap = plan(&mut ed, &focused()).snapshot();
+    assert!(!snap.contains("CurrentLine"), "{snap}");
+    // Two cursors on one row give one highlight.
+    let mut ed = editor("a|b|");
+    let snap = plan(&mut ed, &focused()).snapshot();
+    assert_eq!(snap.matches("CurrentLine").count(), 1, "{snap}");
 }
 
 #[test]

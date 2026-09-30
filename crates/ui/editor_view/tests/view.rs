@@ -5,7 +5,7 @@ use gpui::{
     px,
 };
 use nv_editor::testing::{editor, marked};
-use nv_editor_view::{EditorEvent, EditorStyle, EditorView};
+use nv_editor_view::{EditorEvent, EditorStyle, EditorView, plan::RectKind};
 use nv_keymap::ContextKeys;
 use nv_theme::Theme;
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -86,6 +86,32 @@ fn focus_and_blur_drive_events_and_context_keys(cx: &mut TestAppContext) {
     assert_eq!(events.borrow().as_slice(), &[EditorEvent::Blurred]);
     view.read_with(cx, |v, _| v.write_context(&mut ctx));
     assert!(!ctx.is_true("editorTextFocus") && !ctx.is_true("editorHasSelection"));
+}
+
+#[gpui::test]
+fn an_inactive_window_paints_the_editor_unfocused(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "a«b|»c");
+    let kinds = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            v.last_plan()
+                .expect("painted")
+                .rects
+                .iter()
+                .map(|r| r.kind)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert!(kinds(&view, cx).contains(&RectKind::Cursor));
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.is_focused()));
+    let painted = kinds(&view, cx);
+    assert!(!painted.contains(&RectKind::Cursor), "{painted:?}");
+    assert!(painted.contains(&RectKind::Selection), "{painted:?}");
+    // Blinking stopped with the cursor hidden.
+    assert!(!view.read_with(cx, |v, _| v.cursor_visible()));
 }
 
 #[gpui::test]

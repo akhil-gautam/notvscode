@@ -48,3 +48,16 @@ fn memory_is_bounded_by_two_frames() {
     cache.clear();
     assert!(cache.is_empty());
 }
+
+#[test]
+fn a_new_frame_reuses_the_older_generation_s_allocation() {
+    let mut cache: LineLayoutCache<LayoutKey, u32> = LineLayoutCache::new();
+    for frame in 0..2u64 {
+        cache.begin_frame();
+        for row in 0..50 {
+            cache.get_or_insert_with(key(frame, row), || row);
+        }
+    }
+    cache.begin_frame();
+    assert!(cache.capacity() >= 100, "capacity {}", cache.capacity());
+}
