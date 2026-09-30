@@ -81,6 +81,15 @@ fn command_center_is_38vw_up_to_600() {
     assert_eq!(layout::command_center_width(2000.), 600.);
 }
 
+#[test]
+fn part_titles_are_label1_semibold() {
+    // `.modern-ui.monaco-workbench .part>.title>.title-label h2{font-size:
+    // var(--vscode-fontSize-label1);font-weight:var(--vscode-fontWeight-semiBold)}`, with
+    // `fontSize.label1` 12px and `fontWeight.semiBold` 600.
+    assert_eq!(layout::PANE_TITLE_FONT, 12.);
+    assert_eq!(layout::PANE_TITLE_WEIGHT, gpui::FontWeight::SEMIBOLD);
+}
+
 #[gpui::test]
 fn the_cards_sit_where_vs_code_puts_them(cx: &mut TestAppContext) {
     let h = setup(cx);

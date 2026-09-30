@@ -4,6 +4,7 @@
 //! Values are points. Token values come from VS Code's size registry and CSS; measured values
 //! come from `.superpowers/parity-ref/vscode-file.png` (1440x900 pt at 2x), recorded in
 //! `.superpowers/parity-ref/metrics.md`. Each constant says which.
+use gpui::FontWeight;
 use nv_theme::{Rgba, Theme};
 
 /// VS Code design tokens (`workbench.desktop.main.js` size registry).
@@ -79,7 +80,11 @@ pub const SIDEBAR_WIDTH: f32 = 300.;
 /// otherwise), under the card's top border (measured: the "···" ink at y 51..53, its 22pt
 /// action centered at 52).
 pub const PANE_TITLE_HEIGHT: f32 = 32.;
-pub const PANE_TITLE_FONT: f32 = 13.;
+/// Title label text: `.modern-ui.monaco-workbench .part>.title>.title-label h2{font-size:
+/// var(--vscode-fontSize-label1);font-weight:var(--vscode-fontWeight-semiBold)}`, 12px and
+/// 600 (measured: "Explorer" ink 48pt wide).
+pub const PANE_TITLE_FONT: f32 = 12.;
+pub const PANE_TITLE_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
 /// Title label inset: `.modern-ui.monaco-workbench .part>.title{padding-left:
 /// var(--vscode-spacing-size40)}` plus `.modern-ui ... .part>.title>.title-label{padding-left:
 /// var(--vscode-spacing-size80, 8px)}`.

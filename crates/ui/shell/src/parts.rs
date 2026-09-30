@@ -8,8 +8,8 @@ use crate::{
     workbench::{ActiveWorkbench, Workbench},
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Hsla, MouseButton, Render, SharedString, Stateful,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Div, Hsla, MouseButton, Render, SharedString, Stateful, Window, div,
+    prelude::*, px,
 };
 use nv_icons::{Icon, icon};
 
@@ -427,7 +427,7 @@ impl Workbench {
                     .items_center()
                     .justify_between()
                     .text_size(px(l::PANE_TITLE_FONT))
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(l::PANE_TITLE_WEIGHT)
                     .text_color(color(t, "sideBarTitle.foreground"))
                     .child(
                         div()
