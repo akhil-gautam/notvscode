@@ -995,3 +995,28 @@ fn an_agent_that_dies_mid_turn_still_has_its_changes_reviewed() {
         s.review().file(&target).is_some()
     });
 }
+
+#[test]
+fn shutting_down_mid_turn_ends_the_turn_and_saves_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ThreadStore::new(dir.path().join("threads"));
+    let mut h = Harness::start(
+        steps(json!([{"do": "text", "text": "Working"}, {"do": "sleep", "ms": 30000}])),
+        tempfile::tempdir().expect("tempdir"),
+        None,
+        Some(store.clone()),
+    );
+    h.session.prompt("go").expect("prompt");
+    h.until("the agent answers", |s| s.thread().entries.len() >= 2);
+    h.session.shutdown();
+    assert!(!h.session.is_busy());
+    let loaded = store.load(&h.session.thread().id).expect("saved");
+    assert!(!loaded.in_turn(), "a reopened chat is not stuck busy");
+    assert!(matches!(
+        loaded.entries.last(),
+        Some(Entry::Agent {
+            stop: Some(Stop::Cancelled),
+            ..
+        })
+    ));
+}

@@ -504,8 +504,25 @@ impl AgentSession {
         }
     }
 
-    /// Stop the agent (closing the panel, switching agents). Its exit arrives as input.
+    /// Stop the agent (closing the panel, switching agents). Its exit arrives as input. A
+    /// running turn ends as cancelled first (and is saved so), so the thread never stays
+    /// "in a turn" nothing will finish.
     pub fn shutdown(&mut self) {
+        if self.is_busy() {
+            for p in self.permissions.drain(..) {
+                p.reply.ok(RequestPermissionResponse::new(
+                    RequestPermissionOutcome::Cancelled,
+                ));
+            }
+            if let Some(id) = &self.session_id
+                && matches!(self.status, Status::Prompting | Status::Cancelling)
+            {
+                self.client.cancel(id);
+            }
+            self.queued = None;
+            self.awaiting_checkpoint = false;
+            self.end_turn(Stop::Cancelled);
+        }
         self.terminals.kill_all();
         self.client.peer().shutdown();
     }
