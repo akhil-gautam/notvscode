@@ -1,5 +1,8 @@
 //! Minimal JSONC → JSON: strips `//` and `/* */` comments outside strings and
 //! trailing commas before `]` / `}`. Byte-oriented; string escapes respected.
+mod edit;
+
+pub use edit::{remove_top_level_property, set_top_level_property};
 
 pub fn strip_comments(src: &str) -> String {
     let b = src.as_bytes();

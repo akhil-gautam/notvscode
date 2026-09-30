@@ -7,8 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Dotted string literals in the UI sources that are neither colour keys nor command ids.
-const NOT_COLOR_KEYS: [&str; 1] = ["keybindings.json"];
+/// Dotted string literals in the UI sources that are neither colour keys nor command ids:
+/// file names and setting ids.
+const NOT_COLOR_KEYS: &[&str] = &["keybindings.json", "workbench.colorTheme"];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {

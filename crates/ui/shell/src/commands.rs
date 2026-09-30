@@ -259,6 +259,11 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
         .expect("unique");
     }
     reg.register(
+        meta("workbench.action.selectTheme", "Color Theme", "Preferences"),
+        Rc::new(|_, _window, cx| Workbench::update_active(cx, Workbench::select_theme)),
+    )
+    .expect("unique");
+    reg.register(
         meta("workbench.action.files.save", "Save", "File"),
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |wb, window, cx| wb.save_active(window, cx))

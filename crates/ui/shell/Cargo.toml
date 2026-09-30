@@ -13,6 +13,7 @@ nv_editor.workspace = true
 nv_editor_view.workspace = true
 nv_fs.workspace = true
 nv_icons.workspace = true
+nv_jsonc.workspace = true
 nv_keymap.workspace = true
 nv_palette.workspace = true
 nv_settings.workspace = true
@@ -26,7 +27,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-nv_jsonc.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 

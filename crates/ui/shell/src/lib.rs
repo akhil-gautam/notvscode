@@ -17,6 +17,7 @@ pub mod quick_input;
 pub mod quick_open;
 pub mod settings;
 pub mod theme_ext;
+pub mod theme_picker;
 pub mod user;
 pub mod window;
 pub mod workbench;

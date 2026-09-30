@@ -26,6 +26,8 @@ pub enum QuickKind {
     },
     /// Quick access: files, `>` commands, `:` line, `@` symbols.
     Access(crate::quick_open::Access),
+    /// Preferences: Color Theme.
+    Theme(crate::theme_picker::ThemePick),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,6 +135,7 @@ impl Workbench {
     /// Escape or focus loss: undo any preview, then close.
     pub fn dismiss_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_access_preview(cx);
+        self.restore_theme(cx);
         self.close_quick(window, cx);
     }
 
@@ -159,7 +162,10 @@ impl Workbench {
         match ev {
             QuickPickEvent::QueryChanged(q) => self.refresh_quick(q, cx),
             QuickPickEvent::Accepted(row) => self.accept_quick_row(row, window, cx),
-            QuickPickEvent::ActiveChanged(Some(row)) => self.preview_access_row(row, cx),
+            QuickPickEvent::ActiveChanged(Some(row)) => {
+                self.preview_access_row(row, cx);
+                self.preview_theme_row(row, cx);
+            }
             QuickPickEvent::ActiveChanged(None) => {}
             QuickPickEvent::Dismissed => self.dismiss_quick(window, cx),
         }
@@ -177,6 +183,14 @@ impl Workbench {
                 *rows = new_rows;
             }
             picker.update(cx, |p, cx| p.set_items(items, Some(0), cx));
+            return;
+        }
+        if let QuickKind::Theme(_) = &q.kind {
+            let (items, new_rows, active) = crate::theme_picker::theme_items(&query, cx);
+            if let Some(QuickKind::Theme(t)) = self.quick.as_mut().map(|q| &mut q.kind) {
+                t.rows = new_rows;
+            }
+            picker.update(cx, |p, cx| p.set_items(items, active, cx));
             return;
         }
         let (items, new_rows, active) = self.access_items(&query, cx);
@@ -197,6 +211,7 @@ impl Workbench {
                     self.accept_access_row(row, window, cx);
                 }
             }
+            QuickKind::Theme(_) => self.accept_theme_row(row, window, cx),
             QuickKind::OpenRecent { entries, rows } => {
                 let Some(&ix) = rows.get(row) else { return };
                 let entry = entries[ix].clone();
