@@ -181,6 +181,8 @@ pub struct Workbench {
     pub(crate) hover: crate::hover::HoverState,
     /// Signature help, asked for or shown.
     pub(crate) parameter_hints: crate::parameter_hints::ParameterHintsState,
+    /// The rename box, while it shows.
+    pub(crate) rename: Option<crate::rename::RenameSession>,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -378,6 +380,7 @@ impl Workbench {
             suggest_epoch: 0,
             hover: Default::default(),
             parameter_hints: Default::default(),
+            rename: None,
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }

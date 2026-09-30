@@ -1,0 +1,423 @@
+//! Rename Symbol (VS Code `rename.ts` and `renameWidget.ts`), F2. The server's
+//! `textDocument/prepareRename` finds what to rename (without it, the word at the cursor);
+//! a box over it offers the name, selected, in the editor's font. Enter asks the server
+//! for `textDocument/rename` with the new name and applies the edit to every file; Escape,
+//! focus leaving the box, or an unchanged or blank name cancels. A server's refusal (its
+//! error message, or "The element can't be renamed.") shows as a message at the cursor.
+//! The box handles Enter and Escape itself: its input is outside the editor's focus, so
+//! the keymap's `editorFocus && renameInputVisible` bindings never apply.
+use crate::{
+    documents::{DocId, update_workbench},
+    globals::ThemeExt,
+    theme_ext::color,
+    workbench::Workbench,
+};
+use gpui::{
+    App, BoxShadow, Context, Entity, Focusable, Hsla, KeyDownEvent, Render, SharedString,
+    Subscription, Window, div, font, point, prelude::*, px,
+};
+use nv_editor_view::{ContentWidget, EditorView};
+use nv_lsp::lsp::{
+    OneOf, PrepareRenameResponse, RenameParams, TextDocumentIdentifier, TextDocumentPositionParams,
+    request::{PrepareRenameRequest, Rename},
+};
+use nv_widgets::{TextInput, TextInputStyle};
+use std::ops::Range;
+
+/// The box's content widget id.
+pub(crate) const RENAME_WIDGET: &str = "__renameInputWidget";
+/// `.rename-box` `border-radius`, and `min-width` (`beforeRender`).
+const RADIUS: f32 = 4.0;
+const MIN_WIDTH: f32 = 200.0;
+/// `.rename-input-with-button{padding:3px}`.
+const INPUT_PADDING: f32 = 3.0;
+/// "The element can't be renamed." (vscode-languageclient's `rename.prepare.failed`).
+const CANNOT_RENAME: &str = "The element can't be renamed.";
+const UNKNOWN_ERROR: &str = "An unknown error occurred while resolving rename location";
+const NO_RESULT: &str = "No result.";
+const FAILED_TO_COMPUTE: &str = "Rename failed to compute edits";
+const FAILED_TO_APPLY: &str = "Rename failed to apply edits";
+
+pub struct RenameWidget {
+    input: Entity<TextInput>,
+    /// The input's width: `size = max(columns * 1.1, 20)` characters.
+    input_width: f32,
+    font_family: SharedString,
+    font_size: f32,
+    line_height: f32,
+}
+
+impl RenameWidget {
+    pub fn input(&self) -> &Entity<TextInput> {
+        &self.input
+    }
+}
+
+impl Render for RenameWidget {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        // `_updateStyles`: a border and shadow only when the theme has the colours.
+        let shadow = t.color("widget.shadow").map(crate::theme_ext::hsla_of);
+        let border = t.color("widget.border").map(crate::theme_ext::hsla_of);
+        let input_border = t.color("input.border").map(crate::theme_ext::hsla_of);
+        let (background, foreground, input_background) = (
+            color(t, "editorWidget.background"),
+            color(t, "editorWidget.foreground"),
+            color(t, "input.background"),
+        );
+        div()
+            .id("rename-box")
+            .debug_selector(|| "rename-box".into())
+            .min_w(px(MIN_WIDTH))
+            .rounded(px(RADIUS))
+            .bg(background)
+            .text_color(foreground)
+            .when_some(border, |d, b| d.border_1().border_color(b))
+            .when_some(shadow, |d, s: Hsla| {
+                d.shadow(vec![BoxShadow {
+                    color: s,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(8.),
+                    spread_radius: px(2.),
+                    inset: false,
+                }])
+            })
+            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| {
+                let command = match ev.keystroke.key.as_str() {
+                    "enter" if !ev.keystroke.modifiers.modified() => "acceptRenameInput",
+                    "escape" => "cancelRenameInput",
+                    _ => return,
+                };
+                cx.stop_propagation();
+                crate::globals::dispatch_command(command, &Default::default(), window, cx);
+            }))
+            .child(
+                div()
+                    .p(px(INPUT_PADDING))
+                    .rounded(px(RADIUS))
+                    .bg(input_background)
+                    .when_some(input_border, |d, b| d.border_1().border_color(b))
+                    .font_family(self.font_family.clone())
+                    .text_size(px(self.font_size))
+                    .line_height(px(self.line_height))
+                    .child(
+                        div()
+                            .w(px(self.input_width))
+                            .h(px(self.line_height))
+                            .child(self.input.clone()),
+                    ),
+            )
+    }
+}
+
+pub(crate) struct RenameSession {
+    doc: DocId,
+    view: Entity<EditorView>,
+    /// Where the rename was asked for.
+    position: nv_lsp::lsp::Position,
+    /// The name it started with.
+    name: String,
+    widget: Entity<RenameWidget>,
+    _blurred: Subscription,
+}
+
+impl Workbench {
+    pub fn rename_widget(&self) -> Option<Entity<RenameWidget>> {
+        self.rename.as_ref().map(|s| s.widget.clone())
+    }
+
+    /// `editor.action.rename`.
+    pub fn rename_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rename_cancel(false, window, cx);
+        let Some(doc) = self.active_document().filter(|d| !d.loading) else {
+            return;
+        };
+        let (id, view) = (doc.id, doc.view.clone());
+        let Some(path) = doc.path.clone() else { return };
+        let (rope, head, word, read_only) = {
+            let editor = view.read(cx).editor();
+            let head = editor.selections().primary().head;
+            (
+                editor.rope().clone(),
+                head,
+                crate::definition::word_at(editor, head),
+                editor.options.read_only,
+            )
+        };
+        if read_only {
+            return;
+        }
+        let Some(server) = self.server_for(id) else {
+            return;
+        };
+        let prepare = match &server.capabilities.rename_provider {
+            None | Some(OneOf::Left(false)) => return,
+            Some(OneOf::Left(true)) => false,
+            Some(OneOf::Right(o)) => o.prepare_provider == Some(true),
+        };
+        let position = nv_lsp::to_position(&rope, head);
+        // Without `prepareRename`, the word at the cursor (or nothing, at it).
+        let fallback = {
+            let range = word.clone().unwrap_or(head..head);
+            let text = rope.slice(range.clone()).into_owned();
+            (range, text)
+        };
+        if !prepare {
+            let (range, text) = fallback;
+            self.rename_show(id, position, range, text, window, cx);
+            return;
+        }
+        let request = server
+            .server
+            .request::<PrepareRenameRequest>(TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: nv_lsp::path_to_uri(&path),
+                },
+                position,
+            });
+        let version = view.read(cx).editor().version();
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = request.await;
+            update_workbench(&this, cx, move |wb, window, cx| {
+                let Some(doc) = wb.doc(id) else { return };
+                let editor = doc.view.read(cx).editor();
+                if editor.version() != version || editor.selections().primary().head != head {
+                    return;
+                }
+                let resolved = match reply {
+                    Ok(Some(PrepareRenameResponse::Range(r))) => {
+                        let range = nv_lsp::to_byte_range(&rope, &r);
+                        let text = rope.slice(range.clone()).into_owned();
+                        Ok((range, text))
+                    }
+                    Ok(Some(PrepareRenameResponse::RangeWithPlaceholder {
+                        range,
+                        placeholder,
+                    })) => Ok((nv_lsp::to_byte_range(&rope, &range), placeholder)),
+                    Ok(Some(PrepareRenameResponse::DefaultBehavior { .. })) => match &word {
+                        Some(_) => Ok(fallback),
+                        None => Err(CANNOT_RENAME.to_string()),
+                    },
+                    Ok(None) => Err(CANNOT_RENAME.to_string()),
+                    Err(err) if err.is_cancelled() => return,
+                    Err(err) => Err(err.server_message().unwrap_or(UNKNOWN_ERROR).to_string()),
+                };
+                match resolved {
+                    Ok((range, text)) => wb.rename_show(id, position, range, text, window, cx),
+                    Err(reason) => {
+                        let view = doc.view.clone();
+                        view.update(cx, |v, cx| v.show_message(reason, head, cx));
+                    }
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    fn rename_show(
+        &mut self,
+        id: DocId,
+        position: nv_lsp::lsp::Position,
+        range: Range<usize>,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc(id) else { return };
+        let view = doc.view.clone();
+        let (style, selection, columns) = {
+            let v = view.read(cx);
+            let editor = v.editor();
+            let rope = editor.rope();
+            let sel = editor.selections().primary();
+            let (start, end) = (sel.start(), sel.end());
+            // `_getSelection`: a selection on one line inside the range stays selected.
+            let selection = if start != end
+                && rope.byte_to_line(start) == rope.byte_to_line(end)
+                && range.start <= start
+                && end <= range.end
+            {
+                (start - range.start).min(name.len())..(end - range.start).min(name.len())
+            } else {
+                0..name.len()
+            };
+            let columns = rope.slice(range.clone()).chars().count();
+            (v.style().clone(), selection, columns)
+        };
+        let char_width = {
+            let ts = cx.text_system();
+            let id = ts.resolve_font(&font(style.font_family.clone()));
+            ts.advance(id, style.font_size, '0')
+                .map_or(style.font_size.as_f32() * 0.6, |s| s.width.as_f32())
+        };
+        let input_width = (columns as f32 * 1.1).max(20.0) * char_width;
+        let input_style = {
+            let t = cx.theme();
+            TextInputStyle {
+                background: color(t, "input.background"),
+                foreground: color(t, "input.foreground"),
+                placeholder: color(t, "input.placeholderForeground"),
+                selection: color(t, "editor.selectionBackground"),
+                cursor: color(t, "editorCursor.foreground"),
+            }
+        };
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("", input_style, cx);
+            input.set_text(name.clone(), cx);
+            input.select_range(selection, cx);
+            input
+        });
+        let widget = cx.new(|_| RenameWidget {
+            input: input.clone(),
+            input_width,
+            font_family: style.font_family.clone(),
+            font_size: style.font_size.as_f32(),
+            line_height: style.line_height.as_f32(),
+        });
+        let blurred = cx.on_blur(&input.focus_handle(cx), window, |wb, window, cx| {
+            wb.rename_cancel(false, window, cx);
+        });
+        let lh = style.line_height.as_f32();
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |e| e.reveal_offset_center_if_outside(range.start));
+            // `getPosition`: below when six lines fit there.
+            let below = v
+                .line_box(range.start)
+                .is_none_or(|b| b.editor_height - b.bottom > 6.0 * lh);
+            v.set_content_widget(
+                RENAME_WIDGET,
+                Some(ContentWidget {
+                    view: widget.clone().into(),
+                    offset: range.start,
+                    above: !below,
+                    width: 10_000.0,
+                    height: 10_000.0,
+                    measure: true,
+                }),
+                cx,
+            )
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.rename = Some(RenameSession {
+            doc: id,
+            view,
+            position,
+            name,
+            widget,
+            _blurred: blurred,
+        });
+        cx.notify();
+    }
+
+    /// `cancelRenameInput` (`focus`: back to the editor).
+    pub fn rename_cancel(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.rename.take() else { return };
+        s.view
+            .update(cx, |v, cx| v.set_content_widget(RENAME_WIDGET, None, cx));
+        if focus {
+            window.focus(&s.view.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// `acceptRenameInput`.
+    pub fn rename_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &self.rename else { return };
+        let new_name = s.widget.read(cx).input.read(cx).text().to_string();
+        let (id, position, unchanged) = (s.doc, s.position, new_name == s.name);
+        self.rename_cancel(true, window, cx);
+        if unchanged || new_name.trim().is_empty() {
+            return;
+        }
+        let Some(path) = self.doc(id).and_then(|d| d.path.clone()) else {
+            return;
+        };
+        let Some(server) = self.server_for(id) else {
+            return;
+        };
+        let request = server.server.request::<Rename>(RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: nv_lsp::path_to_uri(&path),
+                },
+                position,
+            },
+            new_name,
+            work_done_progress_params: Default::default(),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = request.await;
+            update_workbench(&this, cx, move |wb, _, cx| {
+                let Some(view) = wb.doc(id).map(|d| d.view.clone()) else {
+                    return;
+                };
+                let problem = match reply {
+                    Ok(Some(edit)) => {
+                        // The selection collapses to its end first.
+                        view.update(cx, |v, cx| {
+                            v.update_editor(cx, |e| {
+                                let head = e.selections().primary().head;
+                                e.set_selections(nv_text::Selections::single(
+                                    nv_text::SelRange::cursor(head),
+                                ))
+                            })
+                        });
+                        match wb.apply_workspace_edit(&edit, cx) {
+                            Ok(()) => None,
+                            Err(err) => {
+                                tracing::warn!(%err, "rename edit failed");
+                                Some(FAILED_TO_APPLY.to_string())
+                            }
+                        }
+                    }
+                    Ok(None) => Some(NO_RESULT.to_string()),
+                    Err(err) if err.is_cancelled() => None,
+                    Err(err) => Some(
+                        err.server_message()
+                            .unwrap_or(FAILED_TO_COMPUTE)
+                            .to_string(),
+                    ),
+                };
+                if let Some(problem) = problem {
+                    view.update(cx, |v, cx| {
+                        let head = v.editor().selections().primary().head;
+                        v.show_message(problem, head, cx)
+                    });
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+}
+
+pub(crate) fn register_rename_commands(reg: &mut nv_command::Registry<crate::globals::AppHandler>) {
+    type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
+    let commands: [(&'static str, &'static str, Run); 3] = [
+        ("editor.action.rename", "Rename Symbol", |wb, window, cx| {
+            wb.rename_symbol(window, cx)
+        }),
+        (
+            "acceptRenameInput",
+            "Accept Rename Input",
+            |wb, window, cx| wb.rename_accept(window, cx),
+        ),
+        (
+            "cancelRenameInput",
+            "Cancel Rename Input",
+            |wb, window, cx| wb.rename_cancel(true, window, cx),
+        ),
+    ];
+    for (id, title, run) in commands {
+        reg.register(
+            nv_command::CommandMeta {
+                id: nv_command::CommandId(id),
+                title,
+                category: None,
+            },
+            std::rc::Rc::new(move |_, _window, cx: &mut App| Workbench::update_active(cx, run)),
+        )
+        .expect("unique");
+    }
+}

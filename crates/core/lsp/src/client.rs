@@ -105,6 +105,14 @@ impl RequestError {
     pub fn is_cancelled(&self) -> bool {
         matches!(self, RequestError::Response { code, .. } if *code == -32801 || *code == -32802 || *code == -32800)
     }
+
+    /// The server's own message for a refused request (VS Code shows it as the reason).
+    pub fn server_message(&self) -> Option<&str> {
+        match self {
+            RequestError::Response { message, .. } if !message.trim().is_empty() => Some(message),
+            _ => None,
+        }
+    }
 }
 
 impl From<async_lsp::Error> for RequestError {

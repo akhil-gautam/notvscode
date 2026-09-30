@@ -38,6 +38,7 @@ pub mod quick_diff;
 pub mod quick_input;
 pub mod quick_open;
 pub mod references_view;
+pub mod rename;
 pub mod scm;
 pub mod scm_ops;
 pub mod scm_view;

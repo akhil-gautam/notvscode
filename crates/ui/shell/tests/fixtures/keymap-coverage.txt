@@ -1,11 +1,13 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 250 implemented, 753 deferred
+# commands: 253 implemented, 750 deferred
 # when keys: 97 implemented, 338 deferred
 implemented acceptAlternativeSelectedSuggestion
+implemented acceptRenameInput
 implemented acceptSelectedSuggestion
 implemented actions.find
 implemented actions.findWithSelection
+implemented cancelRenameInput
 implemented cancelSelection
 implemented chatEditing.acceptAllFiles
 implemented chatEditing.discardAllFiles
@@ -78,6 +80,7 @@ implemented editor.action.peekDefinition
 implemented editor.action.peekImplementation
 implemented editor.action.previousMatchFindAction
 implemented editor.action.previousSelectionMatchFindAction
+implemented editor.action.rename
 implemented editor.action.replaceAll
 implemented editor.action.replaceOne
 implemented editor.action.revealDefinition
@@ -252,7 +255,6 @@ implemented workbench.debug.action.toggleRepl
 implemented workbench.view.explorer
 implemented workbench.view.scm
 implemented workbench.view.search
-deferred acceptRenameInput
 deferred acceptRenameInputWithPreview
 deferred acceptSelectedCodeAction
 deferred addCursorsAtSearchResults
@@ -278,7 +280,6 @@ deferred breadcrumbs.selectFocused
 deferred breadcrumbs.toggleToOn
 deferred breakpointWidget.action.acceptInput
 deferred cancelLinkedEditingInput
-deferred cancelRenameInput
 deferred chat.action.focus
 deferred chat.inlineResourceAnchor.copyResource
 deferred chat.inlineResourceAnchor.openToSide
@@ -388,7 +389,6 @@ deferred editor.action.quickFix
 deferred editor.action.refactor
 deferred editor.action.removeBrackets
 deferred editor.action.removeCommentLine
-deferred editor.action.rename
 deferred editor.action.revealDefinitionAside
 deferred editor.action.scrollDownHover
 deferred editor.action.scrollLeftHover
