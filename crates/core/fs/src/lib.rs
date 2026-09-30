@@ -108,20 +108,25 @@ pub fn load_with_progress(
     progress: &mut dyn FnMut(LoadState),
 ) -> Result<Loaded, FsError> {
     let result = (|| {
-        // A directory is an error, as in VS Code's `validateReadFile` ("Unable to read file
-        // '{0}' that is actually a directory"). So is anything else that is not a file:
-        // opening a FIFO blocks until something writes to it, and the load would never end.
+        // VS Code's disk provider (`DiskFileSystemProvider.openFileForRead`) refuses what is
+        // not a regular file, with its own wording (nls `fileIsDirectory`,
+        // `fileNotRegular`):
+        //   if(r.isDirectory())throw qn(f(3238,null),"EntryIsADirectory");
+        //   if(!r.isFile())throw qn(f(3242,null),"Unavailable")
+        // 3238 "File is a directory", 3242 "File is not a regular file". It opens with
+        // O_NONBLOCK first; this checks before opening, since opening a FIFO blocks until
+        // something writes to it and the load would never end.
         let kind = fs::metadata(path)?.file_type();
         if kind.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::IsADirectory,
-                "is a directory",
+                "File is a directory",
             ));
         }
         if !kind.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "not a regular file",
+                "File is not a regular file",
             ));
         }
         let file = fs::File::open(path)?;

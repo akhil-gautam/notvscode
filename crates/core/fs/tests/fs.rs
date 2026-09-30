@@ -348,9 +348,12 @@ fn a_file_that_is_not_a_regular_file_is_an_error_not_a_wait() {
     };
     assert_eq!(path, fifo);
     assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+    // VS Code's disk provider wording (`fileNotRegular`).
+    assert_eq!(source.to_string(), "File is not a regular file");
 
     let Err(FsError::Io { source, .. }) = load(dir.path()) else {
         panic!("a directory loads")
     };
     assert_eq!(source.kind(), std::io::ErrorKind::IsADirectory);
+    assert_eq!(source.to_string(), "File is a directory");
 }
