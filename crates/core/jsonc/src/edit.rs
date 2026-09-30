@@ -13,7 +13,7 @@ struct Property {
 /// a JSONC object; `Some(None)` when it is blank.
 fn scan(text: &str) -> Option<Option<(usize, usize, Vec<Property>)>> {
     let b = text.as_bytes();
-    let mut i = skip_trivia(b, 0);
+    let mut i = skip_trivia(b, bom_len(text));
     if i == b.len() {
         return Some(None);
     }
@@ -60,7 +60,8 @@ fn scan(text: &str) -> Option<Option<(usize, usize, Vec<Property>)>> {
 /// becomes a new object. `None` when `text` is not a JSONC object.
 pub fn set_top_level_property(text: &str, key: &str, value: &str) -> Option<String> {
     let Some((open, close, props)) = scan(text)? else {
-        return Some(format!("{{\n    {}: {value}\n}}", quote(key)));
+        let bom = &text[..bom_len(text)];
+        return Some(format!("{bom}{{\n    {}: {value}\n}}", quote(key)));
     };
     if let Some(p) = props.iter().find(|p| p.name == key) {
         return Some(format!(
@@ -99,14 +100,20 @@ pub fn remove_top_level_property(text: &str, key: &str) -> Option<String> {
     let Some(ix) = props.iter().position(|p| p.name == key) else {
         return Some(text.to_string());
     };
+    // jsonc-parser's `setProperty` removal: from the end of the previous value (taking
+    // the comma before it) to the end of this one, so the comma after it and the comments
+    // above the next property stay; the first property goes up to the next key.
     let (from, to) = match (ix.checked_sub(1), props.get(ix + 1)) {
-        // Up to the next key: the comma and the line break go with it.
-        (_, Some(next)) => (props[ix].key_start, next.key_start),
-        // The last one: from the end of the previous value, taking its comma.
-        (Some(prev), None) => (props[prev].value_end, props[ix].value_end),
+        (Some(prev), _) => (props[prev].value_end, props[ix].value_end),
+        (None, Some(next)) => (props[ix].key_start, next.key_start),
         (None, None) => (open + 1, props[ix].value_end),
     };
     Some(format!("{}{}", &text[..from], &text[to..]))
+}
+
+/// A leading byte order mark (kept, and not part of the document).
+fn bom_len(text: &str) -> usize {
+    if text.starts_with('\u{feff}') { 3 } else { 0 }
 }
 
 fn quote(s: &str) -> String {
@@ -281,6 +288,20 @@ mod tests {
     }
 
     #[test]
+    fn a_leading_byte_order_mark_is_kept() {
+        let text = "\u{feff}{\n    \"a\": 1\n}";
+        assert_eq!(
+            set(text, "k", "2").unwrap(),
+            "\u{feff}{\n    \"a\": 1,\n    \"k\": 2\n}"
+        );
+        assert_eq!(remove(text, "a").unwrap(), "\u{feff}{\n}");
+        assert_eq!(
+            set("\u{feff}", "k", "2").unwrap(),
+            "\u{feff}{\n    \"k\": 2\n}"
+        );
+    }
+
+    #[test]
     fn removes_a_property_with_its_comma() {
         let text = "{\n    \"a\": 1,\n    \"k\": 2,\n    \"b\": 3\n}";
         assert_eq!(
@@ -292,6 +313,17 @@ mod tests {
             "{\n    \"a\": 1,\n    \"k\": 2\n}"
         );
         assert_eq!(remove("{\n    \"k\": 2\n}", "k").unwrap(), "{\n}");
+        // The next setting's comments stay with it.
+        let commented = "{\"a\": 1, \"workbench.colorTheme\": \"Light+\",\n    // font size\n    \"editor.fontSize\": 14}";
+        assert_eq!(
+            remove(commented, "workbench.colorTheme").unwrap(),
+            "{\"a\": 1,\n    // font size\n    \"editor.fontSize\": 14}"
+        );
+        let trailing = "{\n    \"a\": 1,\n    \"k\": 2, // mine\n    \"b\": 3\n}";
+        assert_eq!(
+            remove(trailing, "k").unwrap(),
+            "{\n    \"a\": 1, // mine\n    \"b\": 3\n}"
+        );
         assert_eq!(remove(text, "zz").unwrap(), text);
         assert_eq!(remove("", "k").unwrap(), "");
         assert_eq!(remove("nope", "k"), None);
