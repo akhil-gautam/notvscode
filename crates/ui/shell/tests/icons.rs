@@ -9,7 +9,7 @@ fn the_activity_bar_shows_the_view_containers_top_to_bottom(cx: &mut TestAppCont
     let h = setup(cx);
     let top = [
         "activity-files",
-        "activity-search",
+        "activity-search-large",
         "activity-source-control",
         "activity-debug-alt",
         "activity-extensions",
@@ -28,6 +28,32 @@ fn the_activity_bar_shows_the_view_containers_top_to_bottom(cx: &mut TestAppCont
     // The bottom rows end at the card's bottom edge.
     let bar = h.bounds(cx, "activity-bar").unwrap();
     assert_eq!(gear.bottom(), bar.bottom());
+}
+
+#[test]
+fn the_activity_bar_uses_vs_codes_view_container_icons() {
+    // VS Code registers `explorer-view-icon` as `Codicon.files`, `search-view-icon` as
+    // `Codicon.searchLarge`, `source-control-view-icon` as `sourceControl`, `run-view-icon`
+    // as `debugAlt`, `extensions-view-icon` as `extensions`; `accounts-view-bar-icon` and
+    // `settings-view-bar-icon` are `account` and `settingsGear`.
+    let names: Vec<&str> = nv_shell::parts::ACTIVITY_ITEMS
+        .iter()
+        .chain(&nv_shell::parts::ACTIVITY_BOTTOM_ITEMS)
+        .map(|(icon, _)| icon.name())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "files",
+            "search-large",
+            "source-control",
+            "debug-alt",
+            "extensions",
+            "agent",
+            "account",
+            "settings-gear"
+        ]
+    );
 }
 
 #[gpui::test]

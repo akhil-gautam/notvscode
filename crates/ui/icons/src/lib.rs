@@ -32,7 +32,7 @@ macro_rules! icons {
 
 icons! {
     Files = "files", 0xEAF0;
-    Search = "search", 0xEA6D;
+    SearchLarge = "search-large", 0xEC70;
     SourceControl = "source-control", 0xEA68;
     RunAndDebug = "debug-alt", 0xEB91;
     Extensions = "extensions", 0xEAE6;

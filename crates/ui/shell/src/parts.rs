@@ -15,9 +15,10 @@ use nv_icons::{Icon, icon};
 
 /// The activity bar's view containers, top to bottom: VS Code's five in VS Code's order,
 /// then Agents after Extensions; then the pinned Accounts and Manage items at the bottom.
+/// Search is `search-view-icon`, which VS Code registers as `Codicon.searchLarge`.
 pub const ACTIVITY_ITEMS: [(Icon, &str); 6] = [
     (Icon::Files, "Explorer"),
-    (Icon::Search, "Search"),
+    (Icon::SearchLarge, "Search"),
     (Icon::SourceControl, "Source Control"),
     (Icon::RunAndDebug, "Run and Debug"),
     (Icon::Extensions, "Extensions"),
