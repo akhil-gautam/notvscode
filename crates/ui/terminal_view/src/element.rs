@@ -225,7 +225,8 @@ impl Element for TerminalElement {
                     None,
                 )
             });
-            let slider = (view.hovered || view.scrolled || view.selecting)
+            let slider = view
+                .slider_shown()
                 .then(|| slider_bounds(bounds, &frame))
                 .flatten()
                 .map(|b| (b, style.slider));

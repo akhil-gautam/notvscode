@@ -5,7 +5,7 @@ use gpui::{
     VisualTestContext, point, px,
 };
 use nv_terminal::{Terminal, TerminalOptions, TerminalSize, links::LinkTarget};
-use nv_terminal_view::{TerminalStyle, TerminalView, TerminalViewEvent};
+use nv_terminal_view::{SLIDER_HIDE, TerminalStyle, TerminalView, TerminalViewEvent};
 use nv_theme::Theme;
 use std::{cell::RefCell, rc::Rc};
 
@@ -195,6 +195,45 @@ fn the_wheel_scrolls_back(cx: &mut TestAppContext) {
         ..Default::default()
     });
     assert_eq!(view.read_with(cx, |v, _| v.terminal().display_offset()), 2);
+}
+
+#[gpui::test]
+fn the_slider_hides_after_the_wheel_stops(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    let lines: String = (0..100).map(|i| format!("{i}\r\n")).collect();
+    feed(&view, cx, lines.as_bytes());
+    let at = cell(&view, cx, 1, 1);
+    let wheel = |cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollWheelEvent {
+            position: at,
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            ..Default::default()
+        })
+    };
+    wheel(cx);
+    cx.executor().advance_clock(SLIDER_HIDE / 2);
+    wheel(cx);
+    // The pointer leaves; the slider stays until SLIDER_HIDE after the last scroll.
+    let outside = view.read_with(cx, |v, _| {
+        let b = v.last_bounds().unwrap();
+        b.origin + point(b.size.width + px(50.), b.size.height + px(50.))
+    });
+    cx.simulate_event(MouseMoveEvent {
+        position: outside,
+        pressed_button: None,
+        modifiers: Modifiers::default(),
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.slider_shown()));
+    cx.executor().advance_clock(SLIDER_HIDE / 2);
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |v, _| v.slider_shown()),
+        "timed from the last scroll"
+    );
+    cx.executor().advance_clock(SLIDER_HIDE);
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.slider_shown()));
 }
 
 #[gpui::test]

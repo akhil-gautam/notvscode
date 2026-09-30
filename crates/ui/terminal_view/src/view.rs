@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 /// xterm.js's cursor blink interval (`CursorBlinkStateManager`).
 pub const BLINK_INTERVAL: Duration = Duration::from_millis(600);
+/// How long the scrollbar slider stays after the last wheel scroll (VS Code's scrollable
+/// element `HIDE_TIMEOUT`).
+pub const SLIDER_HIDE: Duration = Duration::from_millis(500);
 /// How often the foreground process name (the tab title) is looked up while output arrives.
 const PROCESS_POLL: Duration = Duration::from_millis(200);
 
@@ -67,6 +70,7 @@ pub struct TerminalView {
     pub(crate) selecting: bool,
     /// The wheel moved the view (the scrollbar shows).
     pub(crate) scrolled: bool,
+    scroll_epoch: usize,
     pub(crate) wheel: WheelAccumulator,
     pub(crate) cwd: Option<std::path::PathBuf>,
     pub(crate) home: Option<std::path::PathBuf>,
@@ -122,6 +126,7 @@ impl TerminalView {
             cmd_held: false,
             selecting: false,
             scrolled: false,
+            scroll_epoch: 0,
             wheel: WheelAccumulator::default(),
             cwd: None,
             home: None,
@@ -277,6 +282,30 @@ impl TerminalView {
 
     pub fn frames_painted(&self) -> usize {
         self.frames
+    }
+
+    /// The scrollbar slider shows: the pointer is over the terminal, the wheel scrolled it
+    /// less than [`SLIDER_HIDE`] ago, or a drag is selecting.
+    pub fn slider_shown(&self) -> bool {
+        self.hovered || self.scrolled || self.selecting
+    }
+
+    /// The wheel scrolled: show the slider until [`SLIDER_HIDE`] after the last scroll.
+    pub(crate) fn scrolled_now(&mut self, cx: &mut Context<Self>) {
+        self.scrolled = true;
+        self.scroll_epoch += 1;
+        let (epoch, window) = (self.scroll_epoch, self.window);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SLIDER_HIDE).await;
+            busy::update_when_free(window, &this, cx, move |this, cx| {
+                if this.scroll_epoch == epoch {
+                    this.scrolled = false;
+                    cx.notify();
+                }
+            })
+            .await;
+        })
+        .detach();
     }
 
     pub fn hovered_link(&self) -> Option<&TerminalLink> {

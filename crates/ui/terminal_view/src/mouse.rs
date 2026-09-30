@@ -215,7 +215,7 @@ impl TerminalView {
                 right_half: false,
             });
         self.terminal.wheel(lines, at, mods(&ev.modifiers));
-        self.scrolled = true;
+        self.scrolled_now(cx);
         cx.notify();
     }
 
