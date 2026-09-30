@@ -392,6 +392,10 @@ pub struct LineMatch {
     pub text: String,
     pub ranges: Vec<Range<usize>>,
     pub preview_ranges: Vec<Range<usize>>,
+    /// For a multi-line pattern, each match's text past the part in `ranges` (its later
+    /// lines; empty for a match that ends on its line), so Replace All can check them too.
+    /// Empty for a pattern that stays on one line.
+    pub tails: Vec<String>,
 }
 
 impl LineMatch {
@@ -554,7 +558,7 @@ pub fn search_text_until(
         re,
         false,
         cancel,
-        &mut |line, line_text, range, _, _| {
+        &mut |line, line_text, range, m, _| {
             if count >= limit {
                 return false;
             }
@@ -564,11 +568,16 @@ pub fn search_text_until(
                     text: String::new(),
                     ranges: Vec::new(),
                     preview_ranges: Vec::new(),
+                    tails: Vec::new(),
                 });
                 preview = Preview::default();
             }
             if let Some(last) = out.last_mut() {
                 preview.add(last, line_text, &range);
+                if re.is_multiline() {
+                    last.tails
+                        .push(text[m.start + range.len()..m.end].to_string());
+                }
                 last.ranges.push(range);
             }
             count += 1;
@@ -583,7 +592,7 @@ pub fn search_text_until(
 
 /// The matches of `re` in `text` (with their groups) that are among `confirmed`, the
 /// lines of a [`search_text`] result the user saw: at the same line and range, reading
-/// as shown. Replace All edits exactly these, as VS Code replaces the matches of its
+/// as shown on that line and the same on the lines after it that a match spans. Replace All edits exactly these, as VS Code replaces the matches of its
 /// result model, so a match that is new, has moved or reads differently since the search
 /// is left alone.
 pub fn confirmed_captures(
@@ -606,11 +615,13 @@ pub fn confirmed_captures(
             let Some(shown) = confirmed.get(next).filter(|c| c.line == line) else {
                 return next < confirmed.len();
             };
+            let tail = &text[m.start + range.len()..m.end];
             let reads_as_shown = shown.ranges.iter().enumerate().any(|(i, r)| {
                 *r == range
                     && shown
                         .preview_range(i)
                         .is_some_and(|p| line_text[range.clone()].starts_with(&shown.text[p]))
+                    && shown.tails.get(i).map_or("", String::as_str) == tail
             });
             if reads_as_shown {
                 out.push(TextMatch { range: m, groups });

@@ -170,6 +170,7 @@ fn workspace_search_honours_excludes_ignore_files_and_skips_binaries() {
             text: "    todo!()".into(),
             ranges: vec![4..8],
             preview_ranges: vec![4..8],
+            tails: vec![],
         }]
     );
     // Includes narrow, excludes remove, and the settings toggle brings back ignored files.
@@ -682,6 +683,29 @@ fn only_the_confirmed_matches_are_replaced() {
         found.iter().map(|m| m.range.clone()).collect::<Vec<_>>(),
         [0..3]
     );
+}
+
+/// A match that spans lines is confirmed on every line it covers, not only the first
+/// one the result row shows: a file whose later lines changed since the search keeps them.
+#[test]
+fn a_multiline_match_is_confirmed_on_all_its_lines() {
+    let re = compile(&TextQuery {
+        is_regex: true,
+        ..q("key\\n\\w+\\n")
+    })
+    .unwrap();
+    assert!(re.is_multiline());
+    let shown = search_text("key\nold\nkey\r\nsame\n", &re, 100).unwrap();
+    assert_eq!(shown.len(), 2);
+    let now = "key\nnew\nkey\r\nsame\n";
+    let found = nv_workspace::search::confirmed_captures(now, &re, &shown).unwrap();
+    assert_eq!(
+        found.iter().map(|m| m.range.clone()).collect::<Vec<_>>(),
+        [8..18]
+    );
+    let unchanged =
+        nv_workspace::search::confirmed_captures("key\nold\nkey\r\nsame\n", &re, &shown).unwrap();
+    assert_eq!(unchanged.len(), 2);
 }
 
 /// Open editors are searched from their buffers, so the walk never sees them: the same
