@@ -130,16 +130,28 @@ fn status_items_are_spaced_like_vs_code(cx: &mut TestAppContext) {
     let label = |cx: &mut TestAppContext, s: &'static str| {
         h.bounds(cx, s).unwrap_or_else(|| panic!("{s} not drawn"))
     };
-    let bar = label(cx, "status-bar").right().as_f32();
+    let status = label(cx, "status-bar");
+    let bar = status.right().as_f32();
     // `.statusbar-item-label{margin:0 3px;padding:0 5px}`: 6px between label boxes.
     let a = label(cx, "status-right-0");
     let b = label(cx, "status-right-1");
     assert_eq!((b.left() - a.right()).as_f32(), 6.0);
-    // First left item (floating panels): bar padding 6, item and label padding-left 4
-    // (`--modern-ui-floating-card-margin`), margin 3.
+    // First left item (floating panels): bar padding 6, item padding-left 4, label margin
+    // 0 and padding-left 4; so the 16pt remote icon starts at 14 (measured ink x 17).
     let first = label(cx, "status-left-0");
-    assert_eq!(first.left().as_f32(), 6.0 + 4.0 + 3.0);
-    // Last right item (the bell): item padding-right 2, then the bar's 6.
+    assert_eq!(first.left().as_f32(), 6.0 + 4.0);
+    let remote = label(cx, "status-remote-icon");
+    assert_eq!(remote.left().as_f32(), 14.0);
+    assert_eq!(remote.size.width.as_f32(), 16.0);
+    // Last right item (the bell): item padding-right 2, label margin 0 and padding 6, then
+    // the bar's 6 (measured ink ends at 1424).
     let last = label(cx, "status-right-5");
-    assert_eq!(last.right().as_f32(), bar - 6.0 - 2.0 - 3.0);
+    assert_eq!(last.right().as_f32(), bar - 6.0 - 2.0);
+    assert_eq!(
+        label(cx, "status-bell-icon").right().as_f32(),
+        bar - 6.0 - 2.0 - 6.0
+    );
+    // Items fill 872..896 above the 4pt bottom padding: centered at y 884 (measured).
+    assert_eq!(first.top().as_f32(), status.top().as_f32());
+    assert_eq!(first.center().y.as_f32(), status.bottom().as_f32() - 16.0);
 }

@@ -33,6 +33,34 @@ fn dark_2026_chrome_colors_follow_window_activation() {
     assert_eq!(inactive.card_border, active.card_border);
 }
 
+/// `fg` at `opacity` over `bg`, as the compositor blends the title bar's content.
+fn over(fg: nv_theme::Rgba, opacity: f32, bg: nv_theme::Rgba) -> String {
+    let a = fg.a * opacity;
+    let mix = |f: f32, b: f32| f * a + b * (1. - a);
+    nv_theme::Rgba {
+        r: mix(fg.r, bg.r),
+        g: mix(fg.g, bg.g),
+        b: mix(fg.b, bg.b),
+        a: 1.,
+    }
+    .to_hex()
+}
+
+#[test]
+fn disabled_back_and_forward_composite_to_the_measured_grey() {
+    let inactive = ShellColors::resolve(&Theme::dark_2026(), false);
+    assert_eq!(inactive.disabled_foreground.to_hex(), "#555555");
+    // vscode-file.png: the back/forward glyphs peak at #3a3b3b (inactive window).
+    assert_eq!(
+        over(
+            inactive.disabled_foreground,
+            inactive.title_opacity,
+            inactive.shell
+        ),
+        "#3a3b3b"
+    );
+}
+
 #[test]
 fn a_theme_without_modern_ui_keys_falls_back_to_the_title_bar() {
     let t = Theme::from_json(
@@ -68,7 +96,8 @@ fn the_cards_sit_where_vs_code_puts_them(cx: &mut TestAppContext) {
     assert_eq!(r(cx, "activity-bar"), [4., 35., 48., 868.]);
     assert_eq!(r(cx, "editor-card"), [352., 35., 1140., 868.]);
     assert_eq!(r(cx, "aux-card"), [1144., 35., 1436., 868.]);
-    assert_eq!(r(cx, "status-bar"), [0., 868., 1440., 900.]);
+    // `StatusbarPart` height 22 + 6 below the cards' 4pt bottom margin.
+    assert_eq!(r(cx, "status-bar"), [0., 872., 1440., 900.]);
     assert_eq!(r(cx, "tab-strip"), [353., 36., 1139., 68.]);
     assert_eq!(r(cx, "breadcrumbs"), [353., 68., 1139., 90.]);
     let cc = r(cx, "command-center");
@@ -76,9 +105,11 @@ fn the_cards_sit_where_vs_code_puts_them(cx: &mut TestAppContext) {
     // 38vw = 547.2, snapped to whole points; measured x 472..1020.
     assert!((cc[2] - cc[0] - 547.2).abs() < 1., "{cc:?}");
     assert!((cc[0] - 472.).abs() <= 1.5, "{cc:?}");
-    // The active activity item's 32pt indicator, centered in the first 44pt row inside the
-    // bar's 1pt border (measured 9..41 x 41..73, within 1pt).
-    assert_eq!(r(cx, "activity-indicator"), [10., 42., 42., 74.]);
+    // The active activity item's 32pt indicator in the first 44pt row, which starts at the
+    // card's top edge (measured x 10..42, y 41..73).
+    assert_eq!(r(cx, "activity-indicator"), [10., 41., 42., 73.]);
+    // The corner overlay covers the whole editor card.
+    assert_eq!(r(cx, "editor-card-corners"), r(cx, "editor-card"));
 }
 
 #[gpui::test]

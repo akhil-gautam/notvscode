@@ -12,17 +12,22 @@ fn the_activity_bar_shows_the_view_containers_top_to_bottom(cx: &mut TestAppCont
         "activity-search",
         "activity-source-control",
         "activity-debug-alt",
+        "activity-extensions",
         "activity-agent",
     ];
     let ys: Vec<f32> = top
         .iter()
         .map(|s| f32::from(h.bounds(cx, s).unwrap_or_else(|| panic!("{s}")).origin.y))
         .collect();
-    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+    // VS Code's order (Extensions fifth), Agents after it; rows 44pt apart.
+    assert!(ys.windows(2).all(|w| w[1] - w[0] == 44.), "{ys:?}");
     let account = h.bounds(cx, "activity-account").unwrap();
     let gear = h.bounds(cx, "activity-settings-gear").unwrap();
-    assert!(f32::from(account.origin.y) > ys[4] + 48.);
-    assert!(gear.origin.y > account.origin.y);
+    assert!(f32::from(account.origin.y) > ys[5] + 44.);
+    assert_eq!((gear.origin.y - account.origin.y).as_f32(), 44.);
+    // The bottom rows end at the card's bottom edge.
+    let bar = h.bounds(cx, "activity-bar").unwrap();
+    assert_eq!(gear.bottom(), bar.bottom());
 }
 
 #[gpui::test]

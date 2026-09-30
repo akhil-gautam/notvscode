@@ -13,13 +13,14 @@ use gpui::{
 };
 use nv_icons::{Icon, icon};
 
-/// The activity bar's view containers, top to bottom, as in VS Code (Agents stands in for
-/// Extensions), then the pinned Accounts and Manage items at the bottom.
-pub const ACTIVITY_ITEMS: [(Icon, &str); 5] = [
+/// The activity bar's view containers, top to bottom: VS Code's five in VS Code's order,
+/// then Agents after Extensions; then the pinned Accounts and Manage items at the bottom.
+pub const ACTIVITY_ITEMS: [(Icon, &str); 6] = [
     (Icon::Files, "Explorer"),
     (Icon::Search, "Search"),
     (Icon::SourceControl, "Source Control"),
     (Icon::RunAndDebug, "Run and Debug"),
+    (Icon::Extensions, "Extensions"),
     (Icon::Agent, "Agents"),
 ];
 pub const ACTIVITY_BOTTOM_ITEMS: [(Icon, &str); 2] =
@@ -30,6 +31,134 @@ pub const COMMAND_CENTER_LABEL: &str = "Search";
 
 fn tab_group(ix: usize) -> SharedString {
     format!("tab-{ix}").into()
+}
+
+/// How a tab is drawn, from VS Code 1.139's connected modern tabs
+/// (`.modern-ui-tabs.monaco-workbench` and `.modern-ui-connected-editor-tabs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabStyle {
+    /// `None`: the tab strip shows through.
+    pub background: Option<Hsla>,
+    pub foreground: Hsla,
+    /// A line along the tab's top edge; `None` in the modern layout
+    /// (`--modern-ui-editor-tab-active-border-top: transparent`, and the connected tab's
+    /// border is its own surface colour).
+    pub border_top: Option<Hsla>,
+}
+
+impl TabStyle {
+    /// A tab's style. VS Code chooses between `tab.active*` and `tab.unfocusedActive*` by
+    /// whether the tab's group is the active editor group (`groupsView.activeGroup ===
+    /// groupView`), not by keyboard focus or window activation. The modern layout maps both
+    /// to the same values (`--modern-ui-editor-tab-unfocused-active-foreground:
+    /// var(--modern-ui-editor-tab-active-foreground)`, and so on), so `group_active` changes
+    /// nothing here; it is kept so a second group gets the same rule.
+    pub fn resolve(theme: &nv_theme::Theme, active: bool, group_active: bool) -> TabStyle {
+        let _ = group_active;
+        let first = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|k| theme.color(k))
+                .map(hsla_of)
+                .unwrap_or_else(|| color(theme, keys[0]))
+        };
+        if active {
+            TabStyle {
+                // `--modern-ui-connected-tab-surface`: the editor background.
+                background: Some(color(theme, "editor.background")),
+                foreground: first(&["modernEditorTab.activeForeground", "tab.activeForeground"]),
+                border_top: None,
+            }
+        } else {
+            TabStyle {
+                background: None,
+                // Connected tabs: `--modern-ui-editor-tab-inactive-foreground:
+                // var(--vscode-tab-inactiveForeground)`.
+                foreground: color(theme, "tab.inactiveForeground"),
+                border_top: None,
+            }
+        }
+    }
+}
+
+/// Opacity of a tab's `(dirty dot, close ×)`: VS Code shows × on the active tab and on any
+/// hovered tab, and ● on a dirty tab that is not hovered (`.tab.dirty:not(.close-action-off)
+/// :hover > .tab-actions .action-label.codicon-close:before{content: close}`).
+pub fn tab_close_glyphs(active: bool, dirty: bool, hovered: bool) -> (f32, f32) {
+    match (dirty, hovered) {
+        (_, true) => (0., 1.),
+        (true, false) => (1., 0.),
+        (false, false) => (0., if active { 1. } else { 0. }),
+    }
+}
+
+/// Paints over a card's children what CSS `border-radius` + `overflow: hidden` would clip:
+/// the area outside each rounded corner in the shell colour, then the card's border again.
+/// gpui's content masks are rectangles, so square children would otherwise cover the
+/// corners (VS Code rounds `.part.editor>.content`).
+fn card_corners(outside: Hsla, border: Hsla, selector: &'static str) -> impl IntoElement {
+    let corners = gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            for mask in corner_masks(bounds, l::CARD_RADIUS) {
+                let mut path = gpui::PathBuilder::fill();
+                path.move_to(mask[0]);
+                path.line_to(mask[1]);
+                path.cubic_bezier_to(mask[4], mask[2], mask[3]);
+                path.line_to(mask[0]);
+                match path.build() {
+                    Ok(path) => window.paint_path(path, outside),
+                    Err(err) => tracing::warn!(%err, "card corner path"),
+                }
+            }
+            window.paint_quad(
+                gpui::outline(bounds, border, gpui::BorderStyle::Solid)
+                    .corner_radii(px(l::CARD_RADIUS)),
+            );
+        },
+    )
+    .size_full();
+    // Absolute children sit inside the parent's border; the overlay covers the border too.
+    let out = px(-l::tokens::STROKE);
+    div()
+        .debug_selector(move || selector.into())
+        .absolute()
+        .top(out)
+        .left(out)
+        .right(out)
+        .bottom(out)
+        .child(corners)
+}
+
+/// For each corner of `bounds`: `[corner, arc start, control a, control b, arc end]`, the
+/// region between the corner and a quarter circle of `radius` (a cubic Bézier, k = 0.5523).
+pub fn corner_masks(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    radius: f32,
+) -> [[gpui::Point<gpui::Pixels>; 5]; 4] {
+    const K: f32 = 0.552_284_8;
+    let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    let (x1, y1) = (
+        x0 + f32::from(bounds.size.width),
+        y0 + f32::from(bounds.size.height),
+    );
+    let r = radius;
+    let p = |x: f32, y: f32| gpui::point(px(x), px(y));
+    // (corner, direction along x towards the inside, direction along y towards the inside)
+    [
+        (x0, y0, 1., 1.),
+        (x1, y0, -1., 1.),
+        (x1, y1, -1., -1.),
+        (x0, y1, 1., -1.),
+    ]
+    .map(|(cx, cy, dx, dy)| {
+        [
+            p(cx, cy),
+            p(cx + dx * r, cy),
+            p(cx + dx * r * (1. - K), cy),
+            p(cx, cy + dy * r * (1. - K)),
+            p(cx, cy + dy * r),
+        ]
+    })
 }
 
 /// A 22pt toolbar button with a 16pt codicon. It swallows mouse-down so clicking it does not
@@ -45,6 +174,20 @@ fn toolbar_button(id: &'static str, i: Icon, fg: Hsla, hover: Hsla) -> Stateful<
         .justify_center()
         .rounded(px(l::tokens::RADIUS_SMALL))
         .hover(move |s| s.bg(hover))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(icon(i, px(l::TOOLBAR_ICON), fg))
+}
+
+/// A toolbar button whose action cannot run: disabled colour, no hover, no click.
+fn disabled_button(id: &'static str, i: Icon, fg: Hsla) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .flex_none()
+        .size(px(l::TOOLBAR_BUTTON))
+        .flex()
+        .items_center()
+        .justify_center()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(icon(i, px(l::TOOLBAR_ICON), fg))
 }
@@ -74,12 +217,14 @@ impl Workbench {
             toolbar_button(id, i, fg, hover)
                 .on_click(cx.listener(move |wb, _, window, cx| wb.run_command(cmd, window, cx)))
         };
+        // No navigation history yet: VS Code draws back/forward disabled then.
+        let disabled = hsla_of(c.disabled_foreground);
         let nav = div()
             .flex()
             .gap(px(l::TOOLBAR_GAP))
             .pr(px(l::NAV_GAP))
-            .child(toolbar_button("title-back", Icon::ArrowLeft, fg, hover))
-            .child(toolbar_button("title-forward", Icon::ArrowRight, fg, hover));
+            .child(disabled_button("title-back", Icon::ArrowLeft, disabled))
+            .child(disabled_button("title-forward", Icon::ArrowRight, disabled));
         let command_center = div()
             .id("command-center")
             .debug_selector(|| "command-center".into())
@@ -183,8 +328,17 @@ impl Workbench {
                 .child(
                     div()
                         .when(active, |d| {
-                            d.debug_selector(|| "activity-indicator".into())
-                                .bg(color(t, "modernActivityBarItem.activeBackground"))
+                            d.debug_selector(|| "activity-indicator".into()).bg(
+                                // VS Code's theme rule for `.action-item.checked
+                                // .active-item-indicator` (added when the theme sets
+                                // `activityBar.activeBackground`) overrides the modern-ui
+                                // CSS's `modernActivityBarItem.activeBackground`.
+                                t.color("activityBar.activeBackground")
+                                    .map(hsla_of)
+                                    .unwrap_or_else(|| {
+                                        color(t, "modernActivityBarItem.activeBackground")
+                                    }),
+                            )
                         })
                         .size(px(l::ACTIVITY_INDICATOR))
                         .rounded(px(l::ACTIVITY_INDICATOR_RADIUS))
@@ -207,8 +361,10 @@ impl Workbench {
             .border_color(hsla_of(c.activity_bar_border))
             .rounded_l(radius)
             .when(!self.sidebar_visible, |d| d.rounded_r(radius))
+            // The item rows start at the card's top edge and end at its bottom edge, over
+            // the 1pt border (measured: first icon centered at y 57 = 35 + 22).
             .child(
-                div().flex().flex_col().children(
+                div().flex().flex_col().mt(px(-l::tokens::STROKE)).children(
                     ACTIVITY_ITEMS
                         .iter()
                         .map(|(i, _)| item(*i, *i == Icon::Files && explorer_active)),
@@ -218,6 +374,7 @@ impl Workbench {
                 div()
                     .flex()
                     .flex_col()
+                    .mb(px(-l::tokens::STROKE))
                     .children(ACTIVITY_BOTTOM_ITEMS.iter().map(|(i, _)| item(*i, false))),
             );
         let rows: Vec<_> = self
@@ -288,47 +445,63 @@ impl Workbench {
             .when(self.sidebar_visible, |d| d.child(sidebar))
     }
 
-    /// The tab's close button, VS Code style: an × on the active tab and on hover, a ● on a
-    /// dirty tab that is not hovered. Clicking it closes that tab (asking first when dirty).
+    /// The tab's close button, VS Code style: × on the active tab and on hover, ● on a dirty
+    /// tab that is not hovered (both glyphs are drawn; hover swaps their opacity, see
+    /// [`tab_close_glyphs`]). Clicking it closes that tab, asking first when dirty.
     fn render_tab_close(
         &self,
         ix: usize,
         active: bool,
         dirty: bool,
+        fg: Hsla,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = cx.theme();
-        let fg = color(
-            t,
-            if active {
-                "tab.activeForeground"
-            } else {
-                "tab.inactiveForeground"
-            },
-        );
-        let glyph = if dirty {
-            Icon::CircleFilled
-        } else {
-            Icon::Close
-        };
-        let shown = active || dirty;
         let hover_bg = color(t, "toolbar.hoverBackground");
+        let (dot, close) = tab_close_glyphs(active, dirty, false);
+        let (hover_dot, hover_close) = tab_close_glyphs(active, dirty, true);
+        let glyph = |i: Icon, selector: String, opacity: f32, hover: f32| {
+            div()
+                .debug_selector(move || selector)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(opacity)
+                .group_hover(tab_group(ix), move |s| s.opacity(hover))
+                .child(icon(i, px(l::TOOLBAR_ICON), fg))
+        };
         div()
+            .flex_none()
             .w(px(l::TAB_CLOSE_SLOT))
+            .h_full()
+            .pr(px(l::TAB_CLOSE_RIGHT))
             .flex()
-            .justify_center()
+            .items_center()
+            .justify_end()
             .child(
                 div()
                     .id(("tab-close", ix))
                     .debug_selector(move || format!("tab-close-{ix}"))
+                    .relative()
+                    .size(px(l::TAB_CLOSE_BUTTON))
                     .rounded(px(l::tokens::RADIUS_SMALL))
                     .hover(move |s| s.bg(hover_bg))
-                    .child(icon(
-                        glyph,
-                        px(l::TOOLBAR_ICON),
-                        if shown { fg } else { fg.opacity(0.) },
+                    .child(glyph(
+                        Icon::CircleFilled,
+                        format!("tab-dirty-glyph-{ix}"),
+                        dot,
+                        hover_dot,
                     ))
-                    .group_hover(tab_group(ix), move |s| s.text_color(fg))
+                    .child(glyph(
+                        Icon::Close,
+                        format!("tab-close-glyph-{ix}"),
+                        close,
+                        hover_close,
+                    ))
                     .on_click(cx.listener(move |wb, _, window, cx| {
                         cx.stop_propagation();
                         wb.close(ix, window, cx);
@@ -336,12 +509,19 @@ impl Workbench {
             )
     }
 
-    /// One tab per document: VS Code tab colours and top border, a close button (● when
-    /// dirty), click to activate; then the editor actions.
-    fn render_tabs(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// The style of tab `ix` (see [`TabStyle::resolve`]). This window has one editor group,
+    /// which is always the active group.
+    pub fn tab_style(&self, ix: usize, cx: &gpui::App) -> TabStyle {
+        TabStyle::resolve(cx.theme(), self.active == Some(ix), true)
+    }
+
+    /// One tab per document as VS Code's connected tabs: the active tab has the editor's
+    /// surface, rounded top corners and shoulders curving into the strip; the others are
+    /// strip-coloured with no separators (`--modern-ui-editor-tab-border: transparent`).
+    /// Then the editor actions.
+    fn render_tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
-        let focused = window.is_window_active()
-            && self.active_view().is_some_and(|v| v.read(cx).is_focused());
+        let strip = color(t, "editorGroupHeader.tabsBackground");
         let descriptions = self.tab_descriptions();
         let tabs: Vec<_> = self
             .documents
@@ -350,29 +530,45 @@ impl Workbench {
             .enumerate()
             .map(|(ix, (doc, description))| {
                 let active = self.active == Some(ix);
-                let (bg, fg) = if active {
-                    ("tab.activeBackground", "tab.activeForeground")
-                } else {
-                    ("tab.inactiveBackground", "tab.inactiveForeground")
-                };
-                let top = if focused {
-                    "tab.activeBorderTop"
-                } else {
-                    "tab.unfocusedActiveBorderTop"
+                let st = self.tab_style(ix, cx);
+                let shoulder = |left: bool| {
+                    let r = px(l::TAB_SHOULDER_RADIUS);
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .size(r)
+                        .when(left, |d| d.left(-r))
+                        .when(!left, |d| d.right(-r))
+                        .bg(st.background.unwrap_or(strip))
+                        .child(
+                            div()
+                                .size_full()
+                                .bg(strip)
+                                .when(left, |d| d.rounded_br(r))
+                                .when(!left, |d| d.rounded_bl(r)),
+                        )
                 };
                 div()
                     .id(("tab", ix))
+                    .debug_selector(move || format!("tab-{ix}"))
                     .group(tab_group(ix))
                     .relative()
                     .h_full()
                     .pl(px(l::TAB_PADDING_LEFT))
                     .flex()
                     .items_center()
-                    .bg(color(t, bg))
-                    .text_color(color(t, fg))
-                    .border_r_1()
-                    .border_color(color(t, "tab.border"))
+                    .when_some(st.background, |d, bg| d.bg(bg))
+                    .text_color(st.foreground)
                     .when(active, |d| {
+                        d.rounded_t(px(l::TAB_RADIUS))
+                            .when(ix > 0, |d| d.child(shoulder(true)))
+                            .child(shoulder(false))
+                    })
+                    // The first tab meets the card's rounded corner.
+                    .when(ix == 0, |d| {
+                        d.rounded_tl(px(l::CARD_RADIUS - l::tokens::STROKE))
+                    })
+                    .when_some(st.border_top, |d, top| {
                         d.child(
                             div()
                                 .absolute()
@@ -380,7 +576,7 @@ impl Workbench {
                                 .left_0()
                                 .right_0()
                                 .h(px(l::tokens::STROKE))
-                                .bg(color(t, top)),
+                                .bg(top),
                         )
                     })
                     .child(doc.file_name())
@@ -394,7 +590,7 @@ impl Workbench {
                                 .child(description),
                         )
                     })
-                    .child(self.render_tab_close(ix, active, doc.is_dirty(cx), cx))
+                    .child(self.render_tab_close(ix, active, doc.is_dirty(cx), st.foreground, cx))
                     .on_click(cx.listener(move |wb, _, window, cx| wb.activate(ix, window, cx)))
             })
             .collect();
@@ -411,7 +607,7 @@ impl Workbench {
             .flex()
             .flex_row()
             .justify_between()
-            .bg(color(t, "editorGroupHeader.tabsBackground"))
+            .bg(strip)
             .rounded_t(px(l::CARD_RADIUS - l::tokens::STROKE))
             .text_size(px(l::TAB_FONT))
             .child(div().h_full().flex().children(tabs))
@@ -432,12 +628,7 @@ impl Workbench {
             )
     }
 
-    fn render_editor_card(
-        &self,
-        c: &ShellColors,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn render_editor_card(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let card = div()
             .debug_selector(|| "editor-card".into())
@@ -451,7 +642,7 @@ impl Workbench {
             .rounded(px(l::CARD_RADIUS));
         match (self.active_view(), self.active_document()) {
             (Some(view), Some(doc)) => card
-                .child(self.render_tabs(window, cx))
+                .child(self.render_tabs(cx))
                 .child(
                     div()
                         .debug_selector(|| "breadcrumbs".into())
@@ -479,6 +670,12 @@ impl Workbench {
                 .text_color(color(t, "descriptionForeground"))
                 .child("Show All Commands ⇧⌘P"),
         }
+        .relative()
+        .child(card_corners(
+            hsla_of(c.shell),
+            hsla_of(c.card_border),
+            "editor-card-corners",
+        ))
     }
 
     fn render_panel_card(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -543,36 +740,50 @@ impl Workbench {
         let fg = hsla_of(c.status_foreground);
         let message = crate::keys::pending_chord_status(&cx.global::<KeymapGlobal>().pending)
             .or_else(|| self.message.clone());
-        // One status item: the label box (margin, padding) inside the item.
-        let item = |selector: String, child: AnyElement| {
-            div()
-                .debug_selector(move || selector)
-                .h_full()
-                .mx(px(l::STATUS_ITEM_MARGIN))
-                .px(px(l::STATUS_ITEM_PADDING))
-                .flex()
-                .items_center()
-                .gap(px(l::tokens::SPACING_2))
-                .child(child)
+        // One status item: the item box, then its label box (margin, padding).
+        let item = |selector: String,
+                    child: AnyElement,
+                    item_pad: (f32, f32),
+                    margin: f32,
+                    pad: (f32, f32)| {
+            div().h_full().pl(px(item_pad.0)).pr(px(item_pad.1)).child(
+                div()
+                    .debug_selector(move || selector)
+                    .h_full()
+                    .mx(px(margin))
+                    .pl(px(pad.0))
+                    .pr(px(pad.1))
+                    .flex()
+                    .items_center()
+                    .child(child),
+            )
         };
-        let ic = |i: Icon| icon(i, px(l::STATUS_ICON), fg).into_any_element();
+        let ic = |i: Icon, selector: &'static str| {
+            icon(i, px(l::STATUS_ICON), fg)
+                .debug_selector(move || selector.into())
+                .into_any_element()
+        };
+        // VS Code's label text is `$(error) 0 $(warning) 0`: the spaces separate the parts.
         let problems = div()
             .flex()
             .items_center()
-            .gap(px(l::tokens::SPACING_2))
-            .child(ic(Icon::Error))
-            .child("0")
-            .child(ic(Icon::Warning))
-            .child("0");
-        let mut left = vec![ic(Icon::Remote), problems.into_any_element()];
+            .child(ic(Icon::Error, "status-errors-icon"))
+            .child(" 0 ")
+            .child(ic(Icon::Warning, "status-warnings-icon"))
+            .child(" 0");
+        let mut left = vec![
+            ic(Icon::Remote, "status-remote-icon"),
+            problems.into_any_element(),
+        ];
         left.extend(message.map(|m| m.into_any_element()));
         let mut right: Vec<AnyElement> = self
             .status_items(cx)
             .into_iter()
             .map(|s| s.into_any_element())
             .collect();
-        right.push(ic(Icon::Bell));
+        right.push(ic(Icon::Bell, "status-bell-icon"));
         let right_count = right.len();
+        let (m, p) = (l::STATUS_ITEM_MARGIN, l::STATUS_ITEM_PADDING);
         div()
             .debug_selector(|| "status-bar".into())
             .flex_none()
@@ -590,14 +801,18 @@ impl Workbench {
                     .h_full()
                     .flex()
                     .children(left.into_iter().enumerate().map(|(i, child)| {
-                        let label = item(format!("status-left-{i}"), child);
+                        let selector = format!("status-left-{i}");
                         if i == 0 {
-                            div()
-                                .h_full()
-                                .pl(px(l::STATUS_FIRST_ITEM_PADDING))
-                                .child(label.pl(px(l::STATUS_FIRST_ITEM_PADDING)))
+                            let first = l::STATUS_FIRST_ITEM_PADDING;
+                            item(
+                                selector,
+                                child,
+                                (first, 0.),
+                                0.,
+                                (first, l::STATUS_EDGE_LABEL_PADDING),
+                            )
                         } else {
-                            div().h_full().child(label)
+                            item(selector, child, (0., 0.), m, (p, p))
                         }
                     })),
             )
@@ -606,13 +821,19 @@ impl Workbench {
                     .h_full()
                     .flex()
                     .children(right.into_iter().enumerate().map(move |(i, child)| {
-                        let label = item(format!("status-right-{i}"), child);
-                        div()
-                            .h_full()
-                            .when(i + 1 == right_count, |d| {
-                                d.pr(px(l::STATUS_LAST_ITEM_PADDING))
-                            })
-                            .child(label)
+                        let selector = format!("status-right-{i}");
+                        if i + 1 == right_count {
+                            let edge = l::STATUS_EDGE_LABEL_PADDING;
+                            item(
+                                selector,
+                                child,
+                                (0., l::STATUS_LAST_ITEM_PADDING),
+                                0.,
+                                (edge, edge),
+                            )
+                        } else {
+                            item(selector, child, (0., 0.), m, (p, p))
+                        }
                     })),
             )
     }
@@ -623,7 +844,7 @@ impl Render for Workbench {
         let c = self.shell_colors(window, cx);
         let title_bar = self.render_title_bar(&c, window, cx);
         let left = self.render_left_card(&c, cx);
-        let editor = self.render_editor_card(&c, window, cx);
+        let editor = self.render_editor_card(&c, cx);
         let panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
         let aux = self.aux_visible.then(|| self.render_aux_card(&c, cx));
         let status = self.render_status_bar(&c, cx);
@@ -644,6 +865,7 @@ impl Render for Workbench {
                     .flex_1()
                     .min_h_0()
                     .px(px(l::CARD_MARGIN))
+                    .pb(px(l::CARD_MARGIN))
                     .flex()
                     .flex_row()
                     .gap(px(l::CARD_MARGIN))

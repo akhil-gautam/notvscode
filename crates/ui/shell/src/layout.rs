@@ -53,12 +53,18 @@ pub const TITLE_BAR_RIGHT_PADDING: f32 = 12.;
 pub const TRAFFIC_LIGHT_X: f32 = 11.;
 pub const TRAFFIC_LIGHT_Y: f32 = 10.;
 
-/// Activity bar width including its 1pt border (measured x 4..48): compact 36px actions +
-/// `--modern-ui-activitybar-lane` 8px.
+/// Activity bar width including its 1pt border (measured x 4..48): VS Code's floating
+/// `FLOATING_ACTIVITYBAR_WIDTH` 36 + `FLOATING_LANE` 8 (`workbench.activityBar.compact` is
+/// off by default, so the workbench has no `activitybar-compact` class).
 pub const ACTIVITY_BAR_WIDTH: f32 = 44.;
-/// One activity item row (measured: icon centers 44pt apart, first at card top + 22).
+/// One activity item row: `FLOATING_ACTION_HEIGHT` 36 + `FLOATING_ACTION_GAP` 8 (measured:
+/// icon centers 44pt apart at y 57, 101, ...; the rows start at the card's top edge, over
+/// its 1pt border, and the bottom rows end at its bottom edge: Manage centered at 846).
 pub const ACTIVITY_ITEM_HEIGHT: f32 = 44.;
-/// Active item indicator (measured: 32x32 at x 9..41, y 41..73) and icon size (~24pt).
+/// Active item indicator: `.active-item-indicator{width/height: calc(action height - 4px);
+/// border-radius: cornerRadius-small}` (measured 32x32 at x 10..42, y 41..73, no border),
+/// filled with `activityBar.activeBackground` (VS Code's theme rule for the checked item
+/// overrides the modern-ui CSS). Icons: `ICON_SIZE` 24.
 pub const ACTIVITY_INDICATOR: f32 = 32.;
 pub const ACTIVITY_ICON: f32 = 24.;
 pub const ACTIVITY_INDICATOR_RADIUS: f32 = tokens::RADIUS_SMALL;
@@ -81,12 +87,23 @@ pub const AUX_BAR_WIDTH: f32 = 292.;
 /// Panel card height when shown (VS Code's initial panel size is not in the reference).
 pub const PANEL_HEIGHT: f32 = 200.;
 
-/// Editor tab strip (measured y 36..68), tab label inset and the close-button slot (measured:
-/// label at x ~363 in a tab starting at 353, close × centered ~12pt from the tab's end).
+/// Editor tab strip (measured y 36..68) and tab label inset (measured: file icon at x 363 in
+/// a tab starting at 353).
 pub const TAB_HEIGHT: f32 = 32.;
 pub const TAB_PADDING_LEFT: f32 = 10.;
-pub const TAB_CLOSE_SLOT: f32 = 28.;
 pub const TAB_FONT: f32 = 13.;
+/// The close button: VS Code's 28px `.tab-actions` slot after the label (measured: label
+/// ink ends x 425, tab ends 453.5), a 16px codicon in a 20px action label (16 + 2px
+/// padding), its × centered 12.25pt before the tab's end (measured 436.5..446 ink).
+pub const TAB_CLOSE_SLOT: f32 = 28.;
+pub const TAB_CLOSE_BUTTON: f32 = 20.;
+pub const TAB_CLOSE_RIGHT: f32 = 12.25 - TAB_CLOSE_BUTTON / 2.;
+/// Connected editor tabs (`.modern-ui-connected-editor-tabs`): the active tab's top corners
+/// are `--modern-ui-connected-tab-radius` (`cornerRadius.small`), and the strip curves into
+/// it with `--modern-ui-connected-tab-shoulder-radius` = radius + stroke (measured: the
+/// active fill reaches x 455 one point above the strip's bottom).
+pub const TAB_RADIUS: f32 = tokens::RADIUS_SMALL;
+pub const TAB_SHOULDER_RADIUS: f32 = TAB_RADIUS + tokens::STROKE;
 /// A same-name tab's folder description, CSS `.monaco-icon-label-container
 /// .label-description{opacity:.7;margin-left:.5em;font-size:.9em}` on the 13px tab label.
 pub const TAB_DESCRIPTION_GAP: f32 = TAB_FONT * 0.5;
@@ -96,29 +113,38 @@ pub const TAB_DESCRIPTION_OPACITY: f32 = 0.7;
 pub const BREADCRUMBS_HEIGHT: f32 = 22.;
 pub const BREADCRUMBS_PADDING: f32 = 12.;
 
-/// Status bar region (measured y 868..900; no fill: the shell shows through). CSS
-/// `.modern-ui.floating-panels .part.statusbar`: padding 6px left/right, 0 top, 4px bottom.
-pub const STATUS_BAR_HEIGHT: f32 = 32.;
+/// Status bar: `StatusbarPart.HEIGHT` 22 + `FLOATING_BOTTOM_PADDING` 6 = 28 (measured
+/// y 872..900, below the cards' 4pt bottom margin; no fill, the shell shows through).
+/// Padding: `.modern-ui.monaco-workbench.floating-panels .part.statusbar{padding-top:0;
+/// padding-bottom:var(--vscode-spacing-size40)}` beats the less specific
+/// `.floating-panels .part.statusbar{padding:2px 6px}`, whose 6px sides stay (the
+/// `activitybar-compact` override to the card margin does not apply by default). Measured:
+/// the items center at y 884 = (872 + 896) / 2.
+pub const STATUS_BAR_HEIGHT: f32 = 28.;
 pub const STATUS_BAR_PADDING_X: f32 = tokens::SPACING_6;
 pub const STATUS_BAR_PADDING_BOTTOM: f32 = tokens::SPACING_4;
-/// Status items: `.statusbar-item-label{margin:0 3px;padding:0 5px}`, 12px text, 14px
-/// codicons (VS Code status bar CSS).
+/// Status items: `.statusbar-item-label{margin:0 3px;padding:0 5px}`, 12px text, 16px
+/// codicons (the `.codicon` default; measured: the error icon's ink is 14pt wide).
 pub const STATUS_ITEM_PADDING: f32 = 5.;
 pub const STATUS_ITEM_MARGIN: f32 = 3.;
-/// The first left item and its label pad their left side by the floating card margin
-/// (`.floating-panels ... .statusbar-item.left.first-visible-item{padding-left:
-/// var(--modern-ui-floating-card-margin)}`); the last right item pads its right by 2px
-/// (`.statusbar-item.right.last-visible-item{padding-right:2px}`).
+/// The first left item and its label: padding-left `--modern-ui-floating-card-margin`
+/// (`.floating-panels ... .statusbar-item.left.first-visible-item` and its label), label
+/// margin 0 (`.first-visible-item>.statusbar-item-label{margin-left:0;margin-right:0}`) and
+/// padding-right 6 (`.modern-ui ... first-visible-item>.statusbar-item-label{padding:0 6px}`).
+/// The last right item: padding-right 2px (`.right.last-visible-item`), its label margin 0
+/// and padding 0 6px. Measured: remote icon ink at x 17 (box 6 + 4 + 4 = 14), bell ink ends
+/// at 1424 (box ends 1440 - 6 - 2 - 6 = 1426).
 pub const STATUS_FIRST_ITEM_PADDING: f32 = CARD_MARGIN;
+pub const STATUS_EDGE_LABEL_PADDING: f32 = tokens::SPACING_6;
 pub const STATUS_LAST_ITEM_PADDING: f32 = tokens::SPACING_2;
 pub const STATUS_FONT: f32 = 12.;
-pub const STATUS_ICON: f32 = 14.;
+pub const STATUS_ICON: f32 = 16.;
 
 /// VS Code's reference window size (the parity screenshots): 1440x900 pt.
 pub const REFERENCE_WINDOW: (f32, f32) = (1440., 900.);
 
 const CARDS_TOP: f32 = TITLE_BAR_HEIGHT;
-const CARDS_HEIGHT: f32 = REFERENCE_WINDOW.1 - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT;
+const CARDS_HEIGHT: f32 = REFERENCE_WINDOW.1 - TITLE_BAR_HEIGHT - CARD_MARGIN - STATUS_BAR_HEIGHT;
 const EDITOR_X: f32 = CARD_MARGIN + ACTIVITY_BAR_WIDTH + SIDEBAR_WIDTH + CARD_MARGIN;
 const AUX_X: f32 = REFERENCE_WINDOW.0 - CARD_MARGIN - AUX_BAR_WIDTH;
 const EDITOR_INNER_X: f32 = EDITOR_X + tokens::STROKE;
@@ -216,6 +242,9 @@ pub struct ShellColors {
     pub activity_bar_background: Rgba,
     pub activity_bar_border: Rgba,
     pub status_foreground: Rgba,
+    /// A title bar or toolbar action that cannot run (`disabledForeground`; VS Code draws
+    /// back/forward this way with no history).
+    pub disabled_foreground: Rgba,
     /// Selection in a list without keyboard focus (the explorer while the editor has it).
     pub list_selection_background: Rgba,
     pub list_selection_foreground: Rgba,
@@ -250,6 +279,7 @@ impl ShellColors {
                     "widget.border",
                 ]),
                 status_foreground: f(&["statusBar.foreground"]),
+                disabled_foreground: f(&["disabledForeground"]),
                 list_selection_background: f(&["list.inactiveSelectionBackground"]),
                 list_selection_foreground: f(&[
                     "list.inactiveSelectionForeground",

@@ -118,7 +118,7 @@ fn every_theme_key_used_by_the_ui_is_in_the_color_registry(cx: &mut TestAppConte
     // The scan really sees the colour lookups.
     for key in [
         "editor.background",
-        "tab.activeBackground",
+        "tab.inactiveForeground",
         "quickInput.background",
     ] {
         assert!(checked.contains(key), "{key} not found by the scan");
