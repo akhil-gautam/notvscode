@@ -3690,6 +3690,7 @@ name = "nv_agents"
 version = "0.1.0"
 dependencies = [
  "nv_jsonc",
+ "nv_process",
  "serde",
  "serde_json",
  "tempfile",

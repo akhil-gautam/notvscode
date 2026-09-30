@@ -105,11 +105,34 @@ mod unix {
     use nv_agents::{login_shell_path, output_with_timeout};
     use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, time::Instant};
 
+    /// How long a command that should succeed may take: only a hang reaches it, so it is
+    /// generous (a loaded machine, or macOS scanning a new executable, can take seconds).
+    const PATIENT: Duration = Duration::from_secs(60);
+
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
         fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("write");
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
         p
+    }
+
+    /// Run a freshly written script once, untimed, so macOS's first-run scan is not charged to
+    /// a timed run. `NV_WARM` lets a script that would hang return at once.
+    fn warm(script: &Path) {
+        let _ = Command::new(script)
+            .env("NV_WARM", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+
+    /// Whether process `pid` exists (a zombie counts).
+    fn alive(pid: u32) -> bool {
+        Command::new("/bin/ps")
+            .args(["-o", "pid=", "-p", &pid.to_string()])
+            .output()
+            .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
     }
 
     #[test]
@@ -138,12 +161,12 @@ mod unix {
         script(
             dir.path(),
             "claude",
-            "[ \"$1\" = --version ] && sleep 30; true",
+            "[ \"$1\" = --version ] && sleep 120; true",
         );
         script(
             dir.path(),
             "codex",
-            "[ \"$1\" = --version ] && sleep 30; true",
+            "[ \"$1\" = --version ] && sleep 120; true",
         );
         // macOS scans a freshly written executable on its first run, which can take seconds
         // on a busy machine; run each once so the timed probes measure only themselves.
@@ -164,11 +187,12 @@ mod unix {
             [dir.path().as_os_str()],
             [PathBuf::from("/bin"), PathBuf::from("/usr/bin")],
         );
-        let timeout = Duration::from_secs(4);
+        // Long enough for the quick probes on a loaded machine; the hung ones take all of it.
+        let timeout = Duration::from_secs(10);
         let started = Instant::now();
         let found = Registry::default().detect(&s, timeout);
         assert!(
-            started.elapsed() < Duration::from_secs(20),
+            started.elapsed() < Duration::from_secs(60),
             "hung probes are cut off"
         );
         let get = |id: &str| found.iter().find(|d| d.spec.id == id).expect(id);
@@ -194,11 +218,9 @@ mod unix {
         );
         let spec = r.get("custom").expect("custom");
         let cwd = dir.path().canonicalize().expect("canonical");
-        let out = output_with_timeout(
-            spec.command(&bin, &cwd, "/usr/bin:/bin"),
-            Duration::from_secs(5),
-        )
-        .expect("ran");
+        warm(&bin);
+        let out =
+            output_with_timeout(spec.command(&bin, &cwd, "/usr/bin:/bin"), PATIENT).expect("ran");
         let text = String::from_utf8_lossy(&out.stdout);
         let mut lines = text.lines();
         assert_eq!(lines.next(), Some("acp set /usr/bin:/bin"));
@@ -214,29 +236,51 @@ mod unix {
             "noisy-shell",
             "echo 'Welcome!'; PATH=/custom/bin:/usr/bin; export PATH; shift; eval \"$1\"; echo bye",
         );
+        warm(&shell);
         assert_eq!(
-            login_shell_path(&shell, Duration::from_secs(5)).as_deref(),
+            login_shell_path(&shell, PATIENT).as_deref(),
             Some("/custom/bin:/usr/bin")
         );
-        let hung = script(dir.path(), "hung-shell", "sleep 10");
+        let hung = script(dir.path(), "hung-shell", "[ -n \"$NV_WARM\" ] || sleep 120");
+        warm(&hung);
         let started = Instant::now();
         assert_eq!(login_shell_path(&hung, Duration::from_secs(2)), None);
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
-    fn a_timed_out_command_is_killed() {
+    fn a_timed_out_command_is_killed_with_what_it_started() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("pid");
         let mut cmd = Command::new("/bin/sh");
-        cmd.arg("-c").arg("sleep 10");
+        // Not `exec`: the shell waits on a child that holds the pipes, as a wrapper does.
+        cmd.arg("-c").arg(format!(
+            "sleep 120 & echo $! > '{}'; sleep 120; true",
+            file.display()
+        ));
         let started = Instant::now();
-        assert!(output_with_timeout(cmd, Duration::from_millis(100)).is_none());
+        // Long enough for the shell to start the background sleep even on a loaded machine.
+        assert!(output_with_timeout(cmd, Duration::from_secs(5)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(40));
+        let background: u32 = fs::read_to_string(&file)
+            .expect("started")
+            .trim()
+            .parse()
+            .expect("pid");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive(background) {
+            assert!(
+                Instant::now() < deadline,
+                "the background sleep was left running"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let mut cmd = Command::new("/bin/sh");
         cmd.arg("-c").arg("echo out; echo err >&2; exit 4");
-        let out = output_with_timeout(cmd, Duration::from_secs(5)).expect("ran");
+        let out = output_with_timeout(cmd, PATIENT).expect("ran");
         assert_eq!(
             (out.status.code(), &out.stdout[..], &out.stderr[..]),
             (Some(4), &b"out\n"[..], &b"err\n"[..])
         );
-        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }
