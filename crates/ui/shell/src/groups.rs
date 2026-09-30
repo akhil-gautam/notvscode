@@ -370,12 +370,29 @@ impl Workbench {
         self.close_docs(group, docs, window, cx);
     }
 
-    /// `workbench.action.closeAllEditors`: every group's editors, last group first.
+    /// `workbench.action.closeAllEditors`: one confirmation lists every dirty editor of every
+    /// group ([`Workbench::confirm_dirty`], VS Code `AbstractCloseAllAction`); Cancel closes
+    /// nothing.
     pub fn close_all_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for group in (0..self.groups.len()).rev() {
-            let docs = self.group_docs(group);
-            self.close_docs(group, docs, window, cx);
-        }
+        self.close_all_editors_then(window, cx, |_, _, _| {});
+    }
+
+    /// Close every editor after one dirty confirmation, then run `closed`; neither happens
+    /// when the user cancels or a save fails.
+    pub(crate) fn close_all_editors_then(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        closed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.confirm_dirty(window, cx, move |wb, window, cx| {
+            let ids: Vec<DocId> = wb.documents.iter().map(|d| d.id).collect();
+            for id in ids {
+                wb.forget_document(id);
+            }
+            wb.focus_active_editor(window, cx);
+            closed(wb, window, cx);
+        });
     }
 
     pub fn open_editor_at_index(

@@ -178,12 +178,17 @@ impl Workbench {
     }
 
     /// `workbench.action.closeFolder`: close the editors (asking for dirty ones) and go
-    /// back to an empty window.
+    /// back to an empty window. Cancel at the prompt keeps the folder open (VS Code's dirty
+    /// confirmation vetoes the close).
     pub fn close_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.folder.is_none() {
             return;
         }
-        self.close_all_editors(window, cx);
+        self.close_all_editors_then(window, cx, |wb, window, cx| wb.forget_folder(window, cx));
+    }
+
+    /// Back to an empty window once the folder's editors are closed.
+    fn forget_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.folder = None;
         self.workspace_watcher = None;
         self.context.set("workbenchState", "empty");

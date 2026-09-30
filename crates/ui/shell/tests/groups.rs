@@ -145,7 +145,7 @@ fn tab_index_and_move_in_group_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn close_all_asks_for_each_dirty_editor(cx: &mut TestAppContext) {
+fn close_all_asks_once_for_every_dirty_editor(cx: &mut TestAppContext) {
     let h = setup(cx);
     open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
     keys(&h, cx, "ctrl-1");
@@ -153,14 +153,54 @@ fn close_all_asks_for_each_dirty_editor(cx: &mut TestAppContext) {
     keys(&h, cx, "ctrl-3");
     cx.simulate_input(h.any, "y");
     keys(&h, cx, "cmd-k cmd-w");
-    // b.txt was clean and is gone; a.txt asks first.
-    assert!(cx.has_pending_prompt());
+    // One confirmation lists both dirty editors (VS Code `showSaveConfirm`).
+    let (message, detail) = cx.pending_prompt().expect("asks first");
+    assert_eq!(
+        message,
+        "Do you want to save the changes to the following 2 files?"
+    );
+    assert!(detail.starts_with("a.txt\nc.txt\n"), "{detail}");
     cx.simulate_prompt_answer("Don't Save");
     cx.run_until_parked();
-    assert!(cx.has_pending_prompt(), "then c.txt");
+    assert!(!cx.has_pending_prompt(), "no second prompt");
+    assert_eq!(show(&h, cx), ">[]");
+    assert_eq!(h.tabs(cx), 0);
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("a.txt")).unwrap(),
+        "a.txt"
+    );
+}
+
+#[gpui::test]
+fn close_all_across_groups_stops_on_cancel(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    cx.simulate_input(h.any, "x");
+    keys(&h, cx, "cmd-\\");
+    open_all(&h, cx, &["c.txt", "d.txt"]);
+    cx.simulate_input(h.any, "y");
+    assert_eq!(show(&h, cx), "[*a.txt] >[b.txt c.txt *d.txt]");
+    keys(&h, cx, "cmd-k cmd-w");
+    assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
-    assert_eq!(show(&h, cx), ">[*c.txt]");
+    // Cancel keeps every editor, clean ones too, in every group.
+    assert!(!cx.has_pending_prompt(), "one prompt for both groups");
+    assert_eq!(show(&h, cx), "[*a.txt] >[b.txt c.txt *d.txt]");
+    // Save All saves both and closes everything.
+    keys(&h, cx, "cmd-k cmd-w");
+    cx.simulate_prompt_answer("Save All");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(show(&h, cx), ">[]");
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("b.txt")).unwrap(),
+        "xb.txt"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("d.txt")).unwrap(),
+        "yd.txt"
+    );
 }
 
 #[gpui::test]

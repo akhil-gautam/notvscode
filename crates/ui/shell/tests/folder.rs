@@ -176,3 +176,49 @@ fn open_recent_lists_folders_then_files(cx: &mut TestAppContext) {
             .is_empty()
     );
 }
+
+#[gpui::test]
+fn close_folder_stops_when_the_dirty_prompt_is_cancelled(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = h.dir.join("ws");
+    std::fs::create_dir_all(ws.join(".vscode")).unwrap();
+    std::fs::write(
+        ws.join(".vscode/settings.json"),
+        r#"{ "editor.tabSize": 2 }"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("a.txt"), "a").unwrap();
+    std::fs::write(ws.join("b.txt"), "b").unwrap();
+    open_folder(&h, cx, &ws);
+    h.open(cx, &ws.join("b.txt"));
+    h.open(cx, &ws.join("a.txt"));
+    cx.simulate_input(h.any, "x");
+    run(&h, cx, "workbench.action.closeFolder");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    // Cancel is a veto: the folder, its settings and every editor stay.
+    assert_eq!(h.title(cx), "a.txt — ws");
+    assert_eq!(h.tabs(cx), 2);
+    assert_eq!(
+        h.context(cx).get("workbenchState").cloned(),
+        Some(nv_keymap::Value::Str("folder".into()))
+    );
+    let tab = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).editor().options.tab_size
+        })
+        .unwrap();
+    assert_eq!(tab, 2);
+    // Don't Save closes the editors, then the folder.
+    run(&h, cx, "workbench.action.closeFolder");
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert_eq!(h.title(cx), "notvscode");
+    assert_eq!(h.tabs(cx), 0);
+    assert_eq!(
+        h.context(cx).get("workbenchState").cloned(),
+        Some(nv_keymap::Value::Str("empty".into()))
+    );
+}
