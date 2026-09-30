@@ -142,3 +142,65 @@ fn moving_or_pasting_starts_a_new_step_and_sending_forgets_them() {
     b.take();
     assert!(!b.undo(), "a sent message is not undone");
 }
+
+#[test]
+fn typing_over_select_all_undoes_to_the_text_it_replaced() {
+    let mut b = InputBuffer::new();
+    for c in ["a", "b", "c"] {
+        b.insert(c);
+    }
+    b.select_all();
+    b.insert("x");
+    b.insert("y");
+    assert_eq!(b.text(), "xy");
+    assert!(b.undo());
+    assert_eq!(b.text(), "abc", "the overwritten draft comes back");
+    assert!(b.undo());
+    assert_eq!(b.text(), "");
+}
+
+#[test]
+fn a_recalled_request_and_a_typed_over_selection_are_steps_of_their_own() {
+    let mut b = InputBuffer::new();
+    b.insert("old");
+    b.take();
+    b.insert("a");
+    b.insert("b");
+    assert!(b.history_previous());
+    b.insert("x");
+    assert_eq!(b.text(), "oldx");
+    assert!(b.undo());
+    assert_eq!(
+        b.text(),
+        "old",
+        "the recalled text, before what was typed on it"
+    );
+    assert!(b.undo());
+    assert_eq!(b.text(), "ab", "recalling is a step too");
+
+    let mut b = buffer("hello");
+    b.set_selection(0..5);
+    b.insert("j");
+    b.insert("o");
+    assert!(b.undo());
+    assert_eq!(b.text(), "hello");
+}
+
+#[test]
+fn a_new_chat_has_nothing_to_undo_and_undo_is_bounded() {
+    let mut b = InputBuffer::new();
+    b.insert("draft");
+    b.clear();
+    assert_eq!(b.text(), "");
+    assert!(!b.undo(), "the last chat's draft does not come back");
+
+    let mut b = InputBuffer::new();
+    for i in 0..(nv_chat::input::UNDO_LIMIT + 50) {
+        b.insert(&format!("{i} "));
+    }
+    let mut steps = 0;
+    while b.undo() {
+        steps += 1;
+    }
+    assert_eq!(steps, nv_chat::input::UNDO_LIMIT);
+}

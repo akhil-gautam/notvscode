@@ -44,6 +44,9 @@ impl Layout for Unwrapped<'_> {
     }
 }
 
+/// Undo steps kept; the oldest go first.
+pub const UNDO_LIMIT: usize = 100;
+
 /// What the last edit was: runs of typing, or of deleting, undo as one step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum EditKind {
@@ -104,11 +107,17 @@ impl InputBuffer {
         self.head
     }
 
+    /// Replace the text (a recalled request), as an undo step of its own.
     pub fn set_text(&mut self, text: &str) {
+        if self.text != text {
+            self.push_undo(self.snapshot());
+            self.redo.clear();
+        }
         self.text = text.to_string();
         self.anchor = self.text.len();
         self.head = self.text.len();
         self.goal_x = None;
+        self.last_edit = EditKind::None;
     }
 
     /// Clear after sending, remembering `sent` for up-arrow recall.
@@ -117,12 +126,24 @@ impl InputBuffer {
         if !text.trim().is_empty() && self.history.last() != Some(&text) {
             self.history.push(text.clone());
         }
+        self.clear();
+        text
+    }
+
+    /// Empty, with nothing to undo or redo (a new chat); sent requests are still recalled.
+    pub fn clear(&mut self) {
         self.history_at = None;
         self.draft.clear();
         self.set_text("");
         self.undo.clear();
         self.redo.clear();
-        text
+    }
+
+    fn push_undo(&mut self, s: Snapshot) {
+        if self.undo.len() == UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo.push(s);
     }
 
     pub fn set_selection(&mut self, range: Range<usize>) {
@@ -176,7 +197,7 @@ impl InputBuffer {
             return;
         }
         if kind == EditKind::Other || kind != self.last_edit {
-            self.undo.push(self.snapshot());
+            self.push_undo(self.snapshot());
         }
         self.redo.clear();
         self.text.replace_range(range.clone(), text);
@@ -193,6 +214,10 @@ impl InputBuffer {
             1 if text != "\n" => EditKind::Typing,
             _ => EditKind::Other,
         };
+        if kind == EditKind::Typing && !r.is_empty() {
+            // Typing over a selection is a step of its own, as in VS Code.
+            self.last_edit = EditKind::None;
+        }
         self.edit(r, &text, kind);
     }
 
@@ -218,7 +243,7 @@ impl InputBuffer {
         let Some(s) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(self.snapshot());
+        self.push_undo(self.snapshot());
         self.restore(s);
         true
     }
@@ -320,6 +345,8 @@ impl InputBuffer {
     pub fn select_all(&mut self) {
         self.anchor = 0;
         self.head = self.text.len();
+        self.goal_x = None;
+        self.last_edit = EditKind::None;
     }
 
     pub fn backspace(&mut self) {

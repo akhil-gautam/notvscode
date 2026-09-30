@@ -408,7 +408,7 @@ impl AgentPanel {
     /// `workbench.action.chat.newChat`: stop the agent and start over with an empty thread.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_thread(cx);
-        self.input.update(cx, |i, cx| i.set_text("", cx));
+        self.input.update(cx, |i, cx| i.clear(cx));
         window.focus(&self.input.focus_handle(cx), cx);
     }
 

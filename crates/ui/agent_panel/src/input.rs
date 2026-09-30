@@ -267,6 +267,13 @@ impl ChatInput {
         self.changed(cx);
     }
 
+    /// Empty, with nothing to undo (a new chat).
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.buffer.clear();
+        self.marked = None;
+        self.changed(cx);
+    }
+
     /// Clear after sending; the text is kept for up-arrow recall.
     pub fn take(&mut self, cx: &mut Context<Self>) -> String {
         let text = self.buffer.take();
