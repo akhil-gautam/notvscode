@@ -110,6 +110,14 @@ fn the_cards_sit_where_vs_code_puts_them(cx: &mut TestAppContext) {
     assert_eq!(r(cx, "activity-indicator"), [10., 41., 42., 73.]);
     // The corner overlay covers the whole editor card.
     assert_eq!(r(cx, "editor-card-corners"), r(cx, "editor-card"));
+    // The side bar's title area: `AREA_HEIGHT_MODERN_UI` 32 under the card's top border
+    // (measured: the "···" ink at y 51..53 = 41 + 3 + 7), padding 0 4px (`.modern-ui
+    // .part>.title`), actions 22pt (`.action-label{padding:3px}` around a 16px codicon).
+    assert_eq!(r(cx, "sidebar-title"), [48., 36., 347., 68.]);
+    assert_eq!(r(cx, "explorer-more"), [321., 41., 343., 63.]);
+    // The label: the card's transparent 1px left seam border, 4px title padding and the
+    // label's 8px (measured: "Explorer" ink starts at x 62).
+    assert_eq!(r(cx, "sidebar-title-label")[0], 61.);
 }
 
 #[gpui::test]

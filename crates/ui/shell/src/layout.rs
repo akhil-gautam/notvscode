@@ -74,11 +74,23 @@ pub const ACTIVITY_INDICATOR_RADIUS: f32 = tokens::RADIUS_SMALL;
 
 /// Primary side bar width including its right border (measured x 48..348).
 pub const SIDEBAR_WIDTH: f32 = 300.;
-/// Pane title row ("Explorer", measured y 35..70, centered ~52; 13pt bold).
-pub const PANE_TITLE_HEIGHT: f32 = 35.;
+/// A part's title area ("Explorer" and its actions): `CompositePart` lays it out
+/// `AREA_HEIGHT_MODERN_UI` 32 high when floating panels are on (`TITLE_HEIGHT` 35
+/// otherwise), under the card's top border (measured: the "···" ink at y 51..53, its 22pt
+/// action centered at 52).
+pub const PANE_TITLE_HEIGHT: f32 = 32.;
 pub const PANE_TITLE_FONT: f32 = 13.;
-/// Pane title left inset (measured: "Explorer" at x ~61, side bar at 48).
-pub const PANE_TITLE_PADDING: f32 = 12.;
+/// Title label inset: `.modern-ui.monaco-workbench .part>.title{padding-left:
+/// var(--vscode-spacing-size40)}` plus `.modern-ui ... .part>.title>.title-label{padding-left:
+/// var(--vscode-spacing-size80, 8px)}`.
+pub const PANE_TITLE_PADDING: f32 = tokens::SPACING_4 + tokens::SPACING_8;
+/// The title's right padding before its actions: the same `.part>.title` rule's
+/// `padding-right: var(--vscode-spacing-size40)`.
+pub const PANE_TITLE_ACTIONS_PADDING: f32 = tokens::SPACING_4;
+/// The side bar card's left border next to the activity bar: `border: 1px solid` with
+/// `--modern-ui-floating-card-seam-left-color: transparent` (`.floating-panels:not(
+/// .noactivitybar) .part.sidebar.left`), so it takes 1pt but shows nothing.
+pub const SIDEBAR_SEAM: f32 = tokens::STROKE;
 /// Tree/list rows (measured 22pt), selection inset 5pt each side (x 53..342), rounded.
 pub const LIST_ROW_HEIGHT: f32 = 22.;
 pub const LIST_ROW_INSET: f32 = 5.;

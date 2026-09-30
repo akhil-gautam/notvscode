@@ -418,16 +418,22 @@ impl Workbench {
             .text_size(px(13.))
             .child(
                 div()
+                    .debug_selector(|| "sidebar-title".into())
+                    .flex_none()
                     .h(px(l::PANE_TITLE_HEIGHT))
-                    .pl(px(l::PANE_TITLE_PADDING))
-                    .pr(px(l::LIST_ROW_INSET))
+                    .pl(px(l::SIDEBAR_SEAM + l::PANE_TITLE_PADDING))
+                    .pr(px(l::PANE_TITLE_ACTIONS_PADDING))
                     .flex()
                     .items_center()
                     .justify_between()
                     .text_size(px(l::PANE_TITLE_FONT))
                     .font_weight(FontWeight::BOLD)
                     .text_color(color(t, "sideBarTitle.foreground"))
-                    .child("Explorer")
+                    .child(
+                        div()
+                            .debug_selector(|| "sidebar-title-label".into())
+                            .child("Explorer"),
+                    )
                     .child(toolbar_button(
                         "explorer-more",
                         Icon::Ellipsis,
