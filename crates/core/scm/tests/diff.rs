@@ -87,6 +87,65 @@ fn inner_changes_are_byte_ranges_of_the_changed_lines() {
 }
 
 #[test]
+fn a_renamed_word_is_one_inner_change() {
+    // VS Code `extendDiffsToEntireWordIfAppropriate`: a word that is mostly changed is
+    // highlighted whole, not letter by letter.
+    let opts = DiffOptions {
+        ignore_trim_whitespace: false,
+        inner: true,
+    };
+    let c = diff(
+        "let value = compute(x);\n",
+        "let result = compute(x);\n",
+        opts,
+    );
+    assert_eq!(
+        c[0].inner,
+        vec![InnerChange {
+            original: 4..9,
+            modified: 4..10,
+        }]
+    );
+    // Changes two characters apart or less join (`removeShortMatches`).
+    let c = diff("a-b-c\n", "x-y-z\n", opts);
+    assert_eq!(
+        c[0].inner,
+        vec![InnerChange {
+            original: 0..5,
+            modified: 0..5,
+        }]
+    );
+}
+
+#[test]
+fn inner_changes_stop_at_10000_characters() {
+    let opts = DiffOptions {
+        ignore_trim_whitespace: false,
+        inner: true,
+    };
+    let (a, b) = ("a".repeat(4_000), "a".repeat(3_999) + "b");
+    assert_eq!(diff(&a, &b, opts)[0].inner.len(), 1);
+    let (a, b) = ("a".repeat(5_001), "a".repeat(5_000) + "b");
+    assert_eq!(
+        diff(&a, &b, opts)[0].inner,
+        vec![],
+        "the lines are marked whole"
+    );
+}
+
+#[test]
+fn only_spaces_and_tabs_are_trimmed() {
+    // VS Code's `ignoreTrimWhitespace` trims spaces and tabs, not every Unicode space.
+    let opts = DiffOptions {
+        ignore_trim_whitespace: true,
+        inner: false,
+    };
+    assert!(diff("\t a \n", "a\n", opts).is_empty());
+    assert_eq!(diff("\u{00a0}a\n", "a\n", opts).len(), 1);
+    assert!(diff("same\n", "same\n", opts).is_empty());
+}
+
+#[test]
 fn gutter_marks_follow_vs_code() {
     let primary = vec![
         change(1..1, 1..3),

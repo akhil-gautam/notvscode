@@ -49,17 +49,39 @@ pub fn lines(text: &str) -> Vec<&str> {
 
 /// The changes that turn `original` into `modified`.
 pub fn diff(original: &str, modified: &str, options: DiffOptions) -> Vec<LineChange> {
+    diff_until(
+        original,
+        modified,
+        options,
+        Instant::now() + MAX_COMPUTATION,
+    )
+}
+
+/// Spaces and tabs only, as VS Code's `ignoreTrimWhitespace`.
+fn trim(line: &str) -> &str {
+    line.trim_matches([' ', '\t'])
+}
+
+/// What lines are compared by: the lines, trimmed with `ignoreTrimWhitespace`.
+fn keys<'a>(lines: &[&'a str], trim_ws: bool) -> Vec<&'a str> {
+    lines
+        .iter()
+        .map(|&l| if trim_ws { trim(l) } else { l })
+        .collect()
+}
+
+fn diff_until(
+    original: &str,
+    modified: &str,
+    options: DiffOptions,
+    deadline: Instant,
+) -> Vec<LineChange> {
+    if original == modified {
+        return Vec::new();
+    }
     let (a, b) = (lines(original), lines(modified));
-    let key = |l: &&str| {
-        if options.ignore_trim_whitespace {
-            l.trim().to_string()
-        } else {
-            l.to_string()
-        }
-    };
-    let (ka, kb): (Vec<String>, Vec<String>) =
-        (a.iter().map(key).collect(), b.iter().map(key).collect());
-    let deadline = Instant::now() + MAX_COMPUTATION;
+    let trim_ws = options.ignore_trim_whitespace;
+    let (ka, kb) = (keys(&a, trim_ws), keys(&b, trim_ws));
     let ops = capture_diff_slices_deadline(Algorithm::Myers, &ka, &kb, Some(deadline));
     let mut changes: Vec<LineChange> = Vec::new();
     for op in ops {
@@ -83,13 +105,155 @@ pub fn diff(original: &str, modified: &str, options: DiffOptions) -> Vec<LineCha
     }
     if options.inner {
         for c in &mut changes {
-            c.inner = inner_changes(&a, &b, c);
+            c.inner = inner_changes(&a, &b, c, deadline);
         }
     }
     changes
 }
 
-fn inner_changes(a: &[&str], b: &[&str], c: &LineChange) -> Vec<InnerChange> {
+/// A change between char ranges of the two sides (VS Code's `SequenceDiff`).
+#[derive(Clone, Debug)]
+struct CharDiff {
+    a: Range<usize>,
+    b: Range<usize>,
+}
+
+fn join(x: &Range<usize>, y: &Range<usize>) -> Range<usize> {
+    x.start.min(y.start)..x.end.max(y.end)
+}
+
+fn intersect(x: &Range<usize>, y: &Range<usize>) -> Option<Range<usize>> {
+    let (start, end) = (x.start.max(y.start), x.end.min(y.end));
+    (start <= end).then_some(start..end)
+}
+
+fn overlaps(x: &Range<usize>, y: &Range<usize>) -> bool {
+    x.start < y.end && y.start < x.end
+}
+
+/// VS Code `findWordContaining`: the run of `[a-zA-Z0-9]` around `i`.
+fn word_at(chars: &[char], i: usize) -> Option<Range<usize>> {
+    let word = |c: &char| c.is_ascii_alphanumeric();
+    if !chars.get(i).is_some_and(word) {
+        return None;
+    }
+    let start = i - chars[..i].iter().rev().take_while(|c| word(c)).count();
+    let end = i + chars[i..].iter().take_while(|c| word(c)).count();
+    Some(start..end)
+}
+
+/// Union two sorted lists, joining changes that overlap or touch (VS Code
+/// `mergeSequenceDiffs`).
+fn merge(mut all: Vec<CharDiff>, more: Vec<CharDiff>) -> Vec<CharDiff> {
+    all.extend(more);
+    all.sort_by_key(|d| d.a.start);
+    let mut out: Vec<CharDiff> = Vec::with_capacity(all.len());
+    for d in all {
+        match out.last_mut() {
+            // Touching on either side: the ranges must stay ordered on both.
+            Some(last) if last.a.end >= d.a.start || last.b.end >= d.b.start => {
+                *last = CharDiff {
+                    a: join(&last.a, &d.a),
+                    b: join(&last.b, &d.b),
+                }
+            }
+            _ => out.push(d),
+        }
+    }
+    out
+}
+
+/// VS Code `extendDiffsToEntireWordIfAppropriate`: a word the changes cover for more than
+/// a third is changed whole.
+fn extend_to_words(o: &[char], m: &[char], diffs: Vec<CharDiff>) -> Vec<CharDiff> {
+    // The equal runs between the changes.
+    let mut equal = std::collections::VecDeque::new();
+    let mut at = (0, 0);
+    for d in &diffs {
+        equal.push_back(CharDiff {
+            a: at.0..d.a.start,
+            b: at.1..d.b.start,
+        });
+        at = (d.a.end, d.b.end);
+    }
+    equal.push_back(CharDiff {
+        a: at.0..o.len(),
+        b: at.1..m.len(),
+    });
+    let mut additional = Vec::new();
+    let mut last = (0, 0);
+    let mut scan = |pair: (usize, usize),
+                    run: &CharDiff,
+                    equal: &mut std::collections::VecDeque<CharDiff>| {
+        if pair.0 < last.0 || pair.1 < last.1 {
+            return;
+        }
+        let (Some(w1), Some(w2)) = (word_at(o, pair.0), word_at(m, pair.1)) else {
+            return;
+        };
+        let mut w = CharDiff { a: w1, b: w2 };
+        let (Some(ea), Some(eb)) = (intersect(&w.a, &run.a), intersect(&w.b, &run.b)) else {
+            return;
+        };
+        let mut equal_chars = ea.len() + eb.len();
+        // The word may run on into the next equal runs.
+        while let Some(next) = equal.front() {
+            if !(overlaps(&next.a, &w.a) || overlaps(&next.b, &w.b)) {
+                break;
+            }
+            let (Some(v1), Some(v2)) = (word_at(o, next.a.start), word_at(m, next.b.start)) else {
+                break;
+            };
+            let (Some(ea), Some(eb)) = (intersect(&v1, &next.a), intersect(&v2, &next.b)) else {
+                break;
+            };
+            equal_chars += ea.len() + eb.len();
+            w = CharDiff {
+                a: join(&w.a, &v1),
+                b: join(&w.b, &v2),
+            };
+            if w.a.end >= next.a.end {
+                equal.pop_front();
+            } else {
+                break;
+            }
+        }
+        if (equal_chars as f64) < (w.a.len() + w.b.len()) as f64 * 2.0 / 3.0 {
+            additional.push(w.clone());
+        }
+        last = (w.a.end, w.b.end);
+    };
+    while let Some(run) = equal.pop_front() {
+        if run.a.is_empty() {
+            continue;
+        }
+        scan((run.a.start, run.b.start), &run, &mut equal);
+        scan((run.a.end - 1, run.b.end - 1), &run, &mut equal);
+    }
+    merge(diffs, additional)
+}
+
+/// VS Code `removeShortMatches`: changes two characters apart or less are one.
+fn remove_short_matches(diffs: Vec<CharDiff>) -> Vec<CharDiff> {
+    let mut out: Vec<CharDiff> = Vec::with_capacity(diffs.len());
+    for d in diffs {
+        match out.last_mut() {
+            Some(last)
+                if d.a.start.saturating_sub(last.a.end) <= 2
+                    || d.b.start.saturating_sub(last.b.end) <= 2 =>
+            {
+                *last = CharDiff {
+                    a: join(&last.a, &d.a),
+                    b: join(&last.b, &d.b),
+                }
+            }
+            _ => out.push(d),
+        }
+    }
+    out
+}
+
+fn inner_changes(a: &[&str], b: &[&str], c: &LineChange, deadline: Instant) -> Vec<InnerChange> {
     let join = |ls: &[&str], r: &Range<u32>| ls[r.start as usize..r.end as usize].join("\n");
     let (o, m) = (join(a, &c.original), join(b, &c.modified));
     if o.is_empty() || m.is_empty() || o.len() + m.len() > MAX_INNER_CHARS {
@@ -101,31 +265,33 @@ fn inner_changes(a: &[&str], b: &[&str], c: &LineChange) -> Vec<InnerChange> {
         oc.iter().map(|x| x.1).collect(),
         mc.iter().map(|x| x.1).collect(),
     );
-    let byte =
-        |chars: &[(usize, char)], text: &str, i: usize| chars.get(i).map_or(text.len(), |x| x.0);
-    let deadline = Instant::now() + MAX_COMPUTATION;
-    let mut out: Vec<InnerChange> = Vec::new();
+    let mut diffs: Vec<CharDiff> = Vec::new();
     for op in capture_diff_slices_deadline(Algorithm::Myers, &ok, &mk, Some(deadline)) {
         if let DiffOp::Equal { .. } = op {
             continue;
         }
-        let (or, mr) = (op.old_range(), op.new_range());
-        let change = InnerChange {
-            original: byte(&oc, &o, or.start)..byte(&oc, &o, or.end),
-            modified: byte(&mc, &m, mr.start)..byte(&mc, &m, mr.end),
+        let d = CharDiff {
+            a: op.old_range(),
+            b: op.new_range(),
         };
-        match out.last_mut() {
-            Some(last)
-                if last.original.end == change.original.start
-                    && last.modified.end == change.modified.start =>
-            {
-                last.original.end = change.original.end;
-                last.modified.end = change.modified.end;
+        match diffs.last_mut() {
+            Some(last) if last.a.end == d.a.start && last.b.end == d.b.start => {
+                last.a.end = d.a.end;
+                last.b.end = d.b.end;
             }
-            _ => out.push(change),
+            _ => diffs.push(d),
         }
     }
-    out
+    let diffs = remove_short_matches(extend_to_words(&ok, &mk, diffs));
+    let byte =
+        |chars: &[(usize, char)], text: &str, i: usize| chars.get(i).map_or(text.len(), |x| x.0);
+    diffs
+        .into_iter()
+        .map(|d| InnerChange {
+            original: byte(&oc, &o, d.a.start)..byte(&oc, &o, d.a.end),
+            modified: byte(&mc, &m, d.b.start)..byte(&mc, &m, d.b.end),
+        })
+        .collect()
 }
 
 /// A quick diff mark's shape (`dirty-diff-added`, `-modified`, `-deleted`).
@@ -180,4 +346,85 @@ pub fn gutter_marks(primary: &[LineChange], secondary: &[LineChange]) -> Vec<Gut
     );
     marks.sort_by_key(|m| (m.lines.start, m.secondary));
     marks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `changes` turn `a` into `b`: the lines between them are equal.
+    fn check(a: &str, b: &str, changes: &[LineChange]) {
+        let (a, b) = (lines(a), lines(b));
+        let (mut i, mut j) = (0u32, 0u32);
+        for c in changes.iter().map(Some).chain([None]) {
+            let (oe, me) = c.map_or((a.len() as u32, b.len() as u32), |c| {
+                (c.original.start, c.modified.start)
+            });
+            assert_eq!(oe - i, me - j, "equal runs have one length");
+            while i < oe {
+                assert_eq!(a[i as usize], b[j as usize]);
+                (i, j) = (i + 1, j + 1);
+            }
+            if let Some(c) = c {
+                (i, j) = (c.original.end, c.modified.end);
+            }
+        }
+    }
+
+    #[test]
+    fn inner_changes_are_ordered_char_ranges_for_any_text() {
+        // A small xorshift over word-ish, punctuation and multi-byte characters.
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let alphabet: Vec<char> = "ab c-_.xyz19 éü字\t".chars().collect();
+        let opts = DiffOptions {
+            ignore_trim_whitespace: true,
+            inner: true,
+        };
+        for _ in 0..500 {
+            let mut text = |n: u32| -> String {
+                (0..n)
+                    .map(|_| alphabet[next() as usize % alphabet.len()])
+                    .collect()
+            };
+            let (a, b) = (text(24), text(24));
+            for c in diff(&a, &b, opts) {
+                let mut last = (0, 0);
+                for i in &c.inner {
+                    assert!(i.original.start >= last.0 && i.modified.start >= last.1);
+                    assert!(
+                        a.is_char_boundary(i.original.end) && b.is_char_boundary(i.modified.end)
+                    );
+                    last = (i.original.end, i.modified.end);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn past_the_deadline_the_diff_is_coarser_never_wrong() {
+        let a: String = (0..3_000).map(|i| format!("line {i}\n")).collect();
+        let b: String = (0..3_000)
+            .map(|i| match i % 7 {
+                0 => format!("changed {i}\n"),
+                _ => format!("line {i}\n"),
+            })
+            .collect();
+        let opts = DiffOptions {
+            ignore_trim_whitespace: false,
+            inner: true,
+        };
+        let fine = diff(&a, &b, opts);
+        check(&a, &b, &fine);
+        // A deadline already past: similar gives up on the search and still covers every
+        // difference.
+        let coarse = diff_until(&a, &b, opts, Instant::now());
+        check(&a, &b, &coarse);
+        assert!(coarse.len() <= fine.len());
+    }
 }
