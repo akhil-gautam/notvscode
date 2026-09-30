@@ -1,6 +1,6 @@
 mod support;
 
-use nv_scm::{RefKind, Repository, Rev, Status, sanitize_branch_name};
+use nv_scm::{RefKind, Repository, Rev, ScmError, Status, sanitize_branch_name};
 use support::TestRepo;
 
 fn open(repo: &TestRepo) -> Repository {
@@ -45,8 +45,15 @@ fn stage_unstage_and_commit() {
     assert!(err.to_string().starts_with("Git: "), "{err}");
     r.commit_empty("nothing").unwrap();
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "nothing\n");
-    // Paths outside the repository are ignored.
-    r.stage(&["/definitely/elsewhere.txt".into()]).unwrap();
+    // A path outside the repository is an error, not a silent success.
+    let err = r.stage(&["/definitely/elsewhere.txt".into()]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Git: '/definitely/elsewhere.txt' is outside repository at '{}'",
+            repo.root.display()
+        )
+    );
 }
 
 #[test]
@@ -241,4 +248,63 @@ fn glob_characters_in_file_names_are_literal() {
     r.clean(&[u]).unwrap();
     assert!(!untracked_glob.exists());
     assert!(a_log.exists(), "a.log is not deleted");
+}
+
+#[test]
+fn failures_are_errors_not_empty_results() {
+    let repo = TestRepo::new();
+    let r = open(&repo);
+    let a = repo.write("a.txt", "one\n");
+    // Not in HEAD or the index yet: no text, not an error.
+    assert_eq!(r.show(Rev::Head, &a).unwrap(), None);
+    assert_eq!(r.show(Rev::Index, &a).unwrap(), None);
+    repo.commit_all("first");
+    let b = repo.write("b.txt", "new\n");
+    assert_eq!(r.show(Rev::Head, &b).unwrap(), None);
+    assert_eq!(r.show(Rev::Index, &b).unwrap(), None);
+    // Another spelling of a path in the repository (macOS's /var for /private/var) is the
+    // same file.
+    if let Ok(short) = repo.root.strip_prefix("/private") {
+        let alias = std::path::Path::new("/").join(short).join("b.txt");
+        r.stage(&[alias]).unwrap();
+        assert_eq!(r.state().unwrap().index[0].status, Status::IndexAdded);
+    }
+    // A corrupt index is an error, not "the file is new".
+    std::fs::write(repo.root.join(".git/index"), b"garbage").unwrap();
+    let err = r.show(Rev::Index, &a).unwrap_err();
+    assert!(err.to_string().starts_with("Git: "), "{err}");
+    assert!(r.state().is_err());
+    // So is a HEAD git cannot read.
+    std::fs::write(repo.root.join(".git/HEAD"), b"garbage").unwrap();
+    assert!(r.head().is_err());
+}
+
+#[test]
+fn git_messages_are_vs_codes() {
+    let failed = |stdout: &str, stderr: &str| {
+        ScmError::Git {
+            args: vec!["commit".into()],
+            code: Some(128),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        }
+        .to_string()
+    };
+    assert_eq!(
+        failed(
+            "",
+            "Author identity unknown\n\n*** Please tell me who you are.\n\nRun\n\n  git config --global user.email"
+        ),
+        "Make sure you configure your \"user.name\" and \"user.email\" in git."
+    );
+    assert_eq!(
+        failed("", "error: pathspec 'x' did not match\nhint: more"),
+        "Git: pathspec 'x' did not match"
+    );
+    // With output on stdout, the last line counts.
+    assert_eq!(
+        failed("On branch main\nnothing to commit, working tree clean", ""),
+        "Git: nothing to commit, working tree clean"
+    );
+    assert_eq!(failed("", ""), "Git error");
 }

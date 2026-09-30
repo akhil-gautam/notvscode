@@ -201,3 +201,26 @@ fn status_of_a_real_repository() {
     assert_eq!(s.head.name, None);
     assert_eq!(s.head_label().len(), 8 + 2);
 }
+
+#[test]
+fn non_utf8_names_keep_their_bytes() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let name = OsStr::from_bytes(b"caf\xe9.txt");
+    assert_eq!(
+        parse_status(b"?? caf\xe9.txt\0R  n\xff\0o\xfe\0"),
+        vec![
+            StatusEntry {
+                x: '?',
+                y: '?',
+                path: name.into(),
+                rename: None,
+            },
+            StatusEntry {
+                x: 'R',
+                y: ' ',
+                path: OsStr::from_bytes(b"o\xfe").into(),
+                rename: Some(OsStr::from_bytes(b"n\xff").into()),
+            },
+        ]
+    );
+}

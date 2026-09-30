@@ -3,6 +3,7 @@
 //! picker lists, checkout, a new branch, and a file's text in HEAD or the index.
 use crate::{Repository, Resource, ScmError, Status};
 use std::{
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -67,20 +68,36 @@ pub fn sanitize_branch_name(name: &str, whitespace: &str) -> String {
 }
 
 impl Repository {
-    /// `path` relative to the root, with `/` separators; `None` outside the repository.
-    fn relative(&self, path: &Path) -> Option<String> {
-        let rel = path.strip_prefix(self.root()).ok()?;
-        let rel = rel.to_string_lossy().replace('\\', "/");
-        (!rel.is_empty()).then_some(rel)
+    /// `path` relative to the root; `None` outside the repository. Another spelling of a path
+    /// in it (`/var/…` for `/private/var/…`) is compared through its folder's real path, since
+    /// the file itself may be gone.
+    fn relative(&self, path: &Path) -> Option<PathBuf> {
+        let rel = match path.strip_prefix(self.root()) {
+            Ok(rel) => rel.to_path_buf(),
+            Err(_) => {
+                let real = path.parent()?.canonicalize().ok()?.join(path.file_name()?);
+                real.strip_prefix(self.root()).ok()?.to_path_buf()
+            }
+        };
+        (!rel.as_os_str().is_empty()).then_some(rel)
     }
 
-    /// Run `git <args> -- <paths>` in chunks; paths outside the repository are ignored.
+    /// Run `git <args> -- <paths>` in chunks. A path outside the repository is an error, not
+    /// a silent success.
     fn with_paths(&self, args: &[&str], paths: &[PathBuf]) -> Result<(), ScmError> {
-        let rel: Vec<String> = paths.iter().filter_map(|p| self.relative(p)).collect();
+        let rel = paths
+            .iter()
+            .map(|p| {
+                self.relative(p).ok_or_else(|| ScmError::OutsideRepository {
+                    path: p.clone(),
+                    root: self.root().to_path_buf(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         for chunk in rel.chunks(PATHS_PER_CALL) {
-            let mut all: Vec<&str> = args.to_vec();
-            all.push("--");
-            all.extend(chunk.iter().map(String::as_str));
+            let mut all: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            all.push(OsStr::new("--"));
+            all.extend(chunk.iter().map(|p| p.as_os_str()));
             self.git(&all)?;
         }
         Ok(())
@@ -119,7 +136,7 @@ impl Repository {
         if all {
             args.push("--all");
         }
-        self.git_input(&args, message.as_bytes()).map(|_| ())
+        self.git_commit(&args, message.as_bytes()).map(|_| ())
     }
 
     /// `git.commit` with nothing to commit, answered "Create Empty Commit":
@@ -133,7 +150,7 @@ impl Repository {
             "--file",
             "-",
         ];
-        self.git_input(&args, message.as_bytes()).map(|_| ())
+        self.git_commit(&args, message.as_bytes()).map(|_| ())
     }
 
     /// Branches, remote branches and tags, most recently committed first
@@ -222,14 +239,28 @@ impl Repository {
         let Some(rel) = self.relative(path) else {
             return Ok(None);
         };
-        let spec = match rev {
-            Rev::Index => format!(":{rel}"),
-            Rev::Head => format!("HEAD:{rel}"),
-        };
-        match self.git(&["show", "--textconv", &spec]) {
+        let mut spec = OsString::from(match rev {
+            Rev::Index => ":",
+            Rev::Head => "HEAD:",
+        });
+        spec.push(&rel);
+        match self.git(&[OsStr::new("show"), OsStr::new("--textconv"), &spec]) {
             Ok(bytes) => Ok(Some(bytes)),
-            Err(ScmError::Git { .. }) => Ok(None),
+            Err(ScmError::Git { stderr, .. }) if not_in_rev(&stderr) => Ok(None),
             Err(e) => Err(e),
         }
     }
+}
+
+/// git's words for "that path is not in that version" (new, untracked, conflicted, or no
+/// commit yet); any other failure of `git show` is an error, not an empty file.
+fn not_in_rev(stderr: &str) -> bool {
+    [
+        "does not exist",
+        "exists on disk, but not in",
+        "is in the index, but not at stage",
+        "invalid object name 'HEAD'",
+    ]
+    .iter()
+    .any(|m| stderr.contains(m))
 }

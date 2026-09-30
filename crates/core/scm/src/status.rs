@@ -147,35 +147,41 @@ impl GroupKind {
 pub struct StatusEntry {
     pub x: char,
     pub y: char,
-    pub path: String,
-    pub rename: Option<String>,
+    /// The path as git printed it, byte for byte (a name need not be UTF-8).
+    pub path: PathBuf,
+    pub rename: Option<PathBuf>,
 }
 
 /// Parse `git status -z` (porcelain v1) like VS Code's `GitStatusParser`: `XY path\0`, with
 /// the new path first for a rename (`R  new\0old\0`). Entries ending in `/` (nested
 /// repositories) are skipped; a truncated entry at the end is dropped.
 pub fn parse_status(raw: &[u8]) -> Vec<StatusEntry> {
-    let text = String::from_utf8_lossy(raw);
-    let mut fields = text.split('\0');
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let path = |b: &[u8]| PathBuf::from(OsStr::from_bytes(b));
+    let mut fields = raw.split(|&b| b == 0);
     let mut out = Vec::new();
     while let Some(field) = fields.next() {
-        let mut chars = field.chars();
-        let (Some(x), Some(y), Some(' ')) = (chars.next(), chars.next(), chars.next()) else {
+        let [x, y, b' ', first @ ..] = field else {
             continue;
         };
-        let first = chars.as_str().to_string();
-        let (path, rename) = if x == 'R' || y == 'R' || x == 'C' {
+        let (x, y) = (char::from(*x), char::from(*y));
+        let (name, rename) = if x == 'R' || y == 'R' || x == 'C' {
             match fields.next() {
-                Some(original) => (original.to_string(), Some(first)),
+                Some(original) => (original, Some(first)),
                 None => break,
             }
         } else {
             (first, None)
         };
-        if path.is_empty() || path.ends_with('/') {
+        if name.is_empty() || name.ends_with(b"/") {
             continue;
         }
-        out.push(StatusEntry { x, y, path, rename });
+        out.push(StatusEntry {
+            x,
+            y,
+            path: path(name),
+            rename: rename.map(path),
+        });
     }
     out
 }
