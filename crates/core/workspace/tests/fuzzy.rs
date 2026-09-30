@@ -98,3 +98,62 @@ fn score_label_matches_symbol_names() {
         Some((0, vec![]))
     );
 }
+
+/// `compare_items` must be a total order: Rust's sort panics on comparators that are not
+/// (VS Code's JS sort tolerates them). Labels that differ only in case, or descriptions
+/// that tie, must still fall through to the paths.
+#[test]
+fn compare_items_is_a_total_order_over_case_variants() {
+    use nv_workspace::fuzzy::compare_items;
+    use std::cmp::Ordering;
+    let names = [
+        "README.md",
+        "readme.md",
+        "ReadMe.md",
+        "index.ts",
+        "Index.ts",
+        "é.md",
+        "ab.md",
+    ];
+    let dirs = ["x", "y", "z", "X", "Z"];
+    let owned: Vec<(String, String, String)> = names
+        .iter()
+        .flat_map(|n| {
+            dirs.iter()
+                .map(move |d| (n.to_string(), d.to_string(), format!("/w/{d}/{n}")))
+        })
+        .collect();
+    let items: Vec<ScoredItem> = owned
+        .iter()
+        .map(|(l, d, p)| ScoredItem {
+            label: l,
+            description: d,
+            path: p,
+        })
+        .collect();
+    for query in ["md", "e", "a"] {
+        let q = prepare_query(query);
+        let scores: Vec<_> = items.iter().map(|i| score_item(*i, &q, true)).collect();
+        let cmp =
+            |a: usize, b: usize| compare_items(items[a], &scores[a], items[b], &scores[b], &q);
+        let n = items.len();
+        for a in 0..n {
+            for b in 0..n {
+                let ab = cmp(a, b);
+                assert_eq!(ab, cmp(b, a).reverse(), "antisymmetry {a} {b}");
+                assert_eq!(
+                    ab == Ordering::Equal,
+                    a == b,
+                    "{:?} vs {:?}",
+                    items[a],
+                    items[b]
+                );
+                for c in 0..n {
+                    if ab == Ordering::Less && cmp(b, c) == Ordering::Less {
+                        assert_eq!(cmp(a, c), Ordering::Less, "transitivity {a} {b} {c}");
+                    }
+                }
+            }
+        }
+    }
+}

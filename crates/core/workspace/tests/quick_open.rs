@@ -245,3 +245,39 @@ fn quick_open_queries_can_end_in_a_line_and_column() {
     assert_eq!(q("a:b").filter, "a:b");
     assert_eq!(q("x.rs#20").line, Some(20));
 }
+
+/// A large index of names that differ only in case (the probe that panicked Rust's sort
+/// with "does not correctly implement a total order").
+#[test]
+fn ranking_many_case_variant_names_does_not_panic() {
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let stems = ["readme", "index", "main", "lib", "mod"];
+    for _ in 0..8 {
+        let files: Vec<String> = (0..3000)
+            .map(|_| {
+                let stem: String = stems[(next() % 5) as usize]
+                    .chars()
+                    .map(|c| {
+                        if next() % 2 == 0 {
+                            c.to_ascii_uppercase()
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                format!("d{}/e{}/{stem}.md", next() % 7, next() % 5)
+            })
+            .collect();
+        let ix = FileIndex::from_paths(Path::new("/ws"), files);
+        for q in ["md", "readme", "e", "d1"] {
+            let r = ix.search(q, &[], 512);
+            assert!(!r.files.is_empty());
+        }
+    }
+}

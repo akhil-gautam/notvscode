@@ -416,8 +416,11 @@ fn compare_anything(one: &str, other: &str, look_for: &str) -> Ordering {
             Ordering::Greater
         };
     }
-    if ap && bp && a.len() != b.len() {
-        return a.chars().count().cmp(&b.chars().count());
+    if ap && bp {
+        let by_length = a.chars().count().cmp(&b.chars().count());
+        if by_length != Ordering::Equal {
+            return by_length;
+        }
     }
     let (asuf, bsuf) = (a.ends_with(look_for), b.ends_with(look_for));
     if asuf != bsuf {
@@ -491,11 +494,13 @@ pub fn compare_items(
     if len(a.path) != len(b.path) {
         return len(a.path).cmp(&len(b.path));
     }
-    if a.label != b.label {
-        return compare_anything(a.label, b.label, &look_for);
-    }
-    if a.description != b.description {
-        return compare_anything(a.description, b.description, &look_for);
-    }
-    compare_anything(a.path, b.path, &look_for)
+    // VS Code returns the label comparison whenever the labels differ, even when it finds
+    // them equal (case variants); Rust's sort panics on that non-total order, so equal
+    // results fall through, and the raw paths settle the rest.
+    compare_anything(a.label, b.label, &look_for)
+        .then_with(|| compare_anything(a.description, b.description, &look_for))
+        .then_with(|| compare_anything(a.path, b.path, &look_for))
+        .then_with(|| a.path.cmp(b.path))
+        .then_with(|| a.label.cmp(b.label))
+        .then_with(|| a.description.cmp(b.description))
 }
