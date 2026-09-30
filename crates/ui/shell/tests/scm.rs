@@ -277,28 +277,28 @@ fn the_changes_view_lists_groups_and_files(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn groups_collapse_and_files_open_from_the_list(cx: &mut TestAppContext) {
+fn groups_collapse_and_rows_open_their_changes(cx: &mut TestAppContext) {
     let h = setup(cx);
     changed_repo(&h, cx);
     h.click(cx, "scm-row-0");
     assert_eq!(rows(&h, cx)[1].0, ScmRow::Group(GroupKind::WorkingTree));
     h.click(cx, "scm-row-0");
     assert_eq!(rows(&h, cx).len(), 6);
-    // A single click previews the file and keeps focus in the list.
+    // A single click previews the change and keeps focus in the list.
     h.click(cx, "scm-row-3");
     let (tabs, preview) = h
         .window
         .update(cx, |wb, _, cx| {
-            let doc = wb.active_document().map(|d| d.path.clone());
-            (wb.documents.len(), doc.flatten().zip(Some(wb.context(cx))))
+            let doc = wb.active_document().map(|d| d.file_name());
+            (wb.documents.len(), doc.zip(Some(wb.context(cx))))
         })
         .unwrap();
     assert_eq!(tabs, 1);
-    let (path, ctx) = preview.unwrap();
-    assert_eq!(path, h.dir.join("a.txt"));
+    let (title, ctx) = preview.unwrap();
+    assert_eq!(title, "a.txt (Working Tree)");
     assert!(!ctx.is_true("editorTextFocus"), "the list keeps focus");
     assert!(!ctx.is_true("scmRepository"));
-    // A deleted file has nothing on disk to open.
+    // A deleted file's change replaces the preview.
     h.click(cx, "scm-row-4");
     assert_eq!(h.tabs(cx), 1);
     assert_eq!(

@@ -49,6 +49,8 @@ pub struct Document {
     /// The file is still being read; the editor is an empty read-only placeholder.
     pub loading: bool,
     pub view: Entity<EditorView>,
+    /// A diff tab (`view` is its modified pane): no path, never dirty, never saved.
+    pub diff: Option<crate::diff_editor::DiffDoc>,
     pub meta: FileMeta,
     /// The file's stamp when this document last read or wrote it: a different one on disk
     /// means the file changed behind its back.
@@ -138,7 +140,14 @@ impl Document {
 
     /// The path the tab's file icon is chosen by (none for an untitled document).
     pub fn icon_path(&self) -> &Path {
-        self.path.as_deref().unwrap_or(Path::new(""))
+        self.file().unwrap_or(Path::new(""))
+    }
+
+    /// The file this tab shows: its own, or the one a diff tab compares.
+    pub fn file(&self) -> Option<&Path> {
+        self.path
+            .as_deref()
+            .or_else(|| self.diff.as_ref().map(|d| d.change.file.as_path()))
     }
 
     fn untitled_label(&self) -> Option<String> {
@@ -159,7 +168,7 @@ impl Document {
     /// VS Code's medium description, which tells same-name tabs apart: the file's folder
     /// (home as `~`), or an untitled editor's `Untitled-N` when its name differs.
     pub fn description(&self) -> Option<String> {
-        match (&self.path, self.untitled_label()) {
+        match (self.file(), self.untitled_label()) {
             (None, Some(label)) => (label != self.name).then_some(label),
             (Some(path), _) => {
                 let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -215,7 +224,7 @@ impl Document {
 
     pub fn is_dirty(&self, cx: &App) -> bool {
         let ed = self.view.read(cx).editor();
-        if self.loading {
+        if self.loading || self.diff.is_some() {
             false
         } else if self.new_file {
             true
@@ -441,7 +450,7 @@ impl Workbench {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn insert_document(
+    pub(crate) fn insert_document(
         &mut self,
         path: Option<PathBuf>,
         untitled: Option<u32>,
@@ -472,6 +481,7 @@ impl Workbench {
             new_file: false,
             loading: false,
             view,
+            diff: None,
             meta,
             disk: None,
             conflict: false,
@@ -486,6 +496,14 @@ impl Workbench {
         doc.name = doc_name(&doc, cx);
         self.documents.push(doc);
         id
+    }
+
+    /// Make `id` a diff tab.
+    pub(crate) fn set_diff(&mut self, id: DocId, diff: crate::diff_editor::DiffDoc, cx: &App) {
+        if let Some(doc) = self.doc_mut(id) {
+            doc.diff = Some(diff);
+        }
+        self.refresh_name(id, cx);
     }
 
     /// Re-derive a document's tab label (an untitled editor follows its first line).
@@ -816,7 +834,7 @@ impl Workbench {
         };
         let dir = self.default_save_dir();
         let doc = &self.documents[ix];
-        if doc.loading {
+        if doc.loading || doc.diff.is_some() {
             return Task::ready(false);
         }
         self.documents[ix].conflict = false;
@@ -1639,6 +1657,9 @@ impl Workbench {
 /// A document's tab label: the file name; for an untitled editor, its first line's words
 /// (VS Code `workbench.editor.untitled.labelFormat: content`) or `Untitled-N`.
 fn doc_name(doc: &Document, cx: &App) -> String {
+    if let Some(diff) = &doc.diff {
+        return diff.change.title.clone();
+    }
     if let Some(path) = &doc.path {
         return path
             .file_name()

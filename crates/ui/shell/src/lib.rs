@@ -6,6 +6,7 @@ pub mod chat;
 pub mod commands;
 mod completion;
 pub mod context_menus;
+pub mod diff_editor;
 pub mod documents;
 pub mod editor_commands;
 pub mod explorer;

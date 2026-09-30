@@ -159,7 +159,7 @@ impl Workbench {
     /// cursor.
     pub fn crumbs(&self, doc: &Document) -> Vec<Crumb> {
         // An untitled editor's breadcrumb is its name.
-        let segments = match &doc.path {
+        let segments = match doc.file() {
             Some(path) => path_segments(path, self.folder.as_deref()),
             None => vec![doc.file_name()],
         };

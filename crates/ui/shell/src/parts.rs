@@ -968,7 +968,10 @@ impl Workbench {
             Some(doc) => column
                 .child(self.render_tabs(gi, cx))
                 .child(self.render_breadcrumbs(gi, doc, cx))
-                .child(body.child(doc.view.clone())),
+                .child(match &doc.diff {
+                    Some(diff) => body.child(diff.editor.clone()),
+                    None => body.child(doc.view.clone()),
+                }),
             None => column.child(body),
         }
     }

@@ -318,6 +318,32 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Rows scrolled from the top (fractional while pixel-scrolling) and pixels from the left.
+    pub fn scroll_position(&self) -> (f32, f32) {
+        (self.editor.scroll_row(), self.scroll_x)
+    }
+
+    /// How far the text scrolls right, as of the last frame (0 before one).
+    pub fn max_scroll_x(&self) -> f32 {
+        self.layout.as_ref().map_or(0.0, |l| {
+            l.metrics
+                .max_scroll_x(self.editor.display_row_count(), self.max_line_width)
+        })
+    }
+
+    /// Scroll to `row` (clamped to the rows) and `x` (whole pixels up to
+    /// [`Self::max_scroll_x`]); returns where it landed.
+    pub fn set_scroll_position(
+        &mut self,
+        (row, x): (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> (f32, f32) {
+        self.editor.set_scroll_row(row);
+        self.scroll_x = x.trunc().clamp(0.0, self.max_scroll_x());
+        cx.notify();
+        self.scroll_position()
+    }
+
     /// Quick diff marks, or a diff pane's backgrounds and numbers.
     pub fn set_decorations(&mut self, decorations: Decorations, cx: &mut Context<Self>) {
         if *self.decorations != decorations {

@@ -126,7 +126,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.doc(id) else { return };
+        // A diff tab's panes have their own decorations.
+        let Some(doc) = self.doc(id).filter(|d| d.diff.is_none()) else {
+            return;
+        };
         let view = doc.view.clone();
         let path = doc.key.clone().or_else(|| doc.path.clone());
         let (Some(repo), Some(state), Some(path), false) = (

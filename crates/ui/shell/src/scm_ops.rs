@@ -124,7 +124,10 @@ impl Workbench {
         {
             return find(*kind, path).into_iter().collect();
         }
-        let Some(path) = self.active_document().and_then(|d| d.path.clone()) else {
+        let Some(path) = self
+            .active_document()
+            .and_then(|d| d.file().map(|p| p.to_path_buf()))
+        else {
             return Vec::new();
         };
         groups
@@ -132,6 +135,29 @@ impl Workbench {
             .find_map(|&kind| find(kind, &path))
             .into_iter()
             .collect()
+    }
+
+    /// `git.openChange`'s resource: the selected row with the list focused, else the active
+    /// editor's file (its working tree change first).
+    pub fn scm_change_target(&self) -> Option<(GroupKind, Resource)> {
+        let state = self.scm.state()?;
+        let find = |kind: GroupKind, path: &std::path::Path| {
+            state
+                .group(kind)
+                .iter()
+                .find(|r| r.path == path)
+                .map(|r| (kind, r.clone()))
+        };
+        if let Some(v) = &self.scm.view
+            && v.list_focused
+            && let Some((kind, path)) = &v.selected
+        {
+            return find(*kind, path);
+        }
+        let path = self.active_document()?.file()?.to_path_buf();
+        [GroupKind::WorkingTree, GroupKind::Index, GroupKind::Merge]
+            .into_iter()
+            .find_map(|k| find(k, &path))
     }
 
     fn scm_group(&self, kind: GroupKind) -> Vec<Resource> {

@@ -354,15 +354,14 @@ impl Workbench {
                 if let Some(v) = &mut self.scm.view {
                     v.selected = Some((kind, r.path.clone()));
                 }
-                if !r.status.is_deleted() {
-                    let mode = if double {
-                        OpenMode::Pinned
-                    } else {
-                        OpenMode::Preview
-                    };
-                    self.preserve_focus = !double;
-                    self.open_path_with(r.path, mode, window, cx);
-                }
+                // `scm.openDiffOnClick`: the change, else the file.
+                let mode = if double {
+                    OpenMode::Pinned
+                } else {
+                    OpenMode::Preview
+                };
+                self.preserve_focus = !double;
+                self.open_resource(kind, r, mode, window, cx);
             }
         }
         cx.notify();

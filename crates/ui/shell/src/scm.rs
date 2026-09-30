@@ -117,6 +117,7 @@ impl Workbench {
                 };
                 wb.sync_scm_input(cx);
                 wb.refresh_quick_diffs(window, cx);
+                wb.refresh_diffs(window, cx);
                 cx.notify();
             })
             .await;
@@ -162,6 +163,7 @@ impl Workbench {
                 }
                 wb.sync_scm_input(cx);
                 wb.refresh_quick_diffs(window, cx);
+                wb.refresh_diffs(window, cx);
                 cx.notify();
             })
             .await;
@@ -377,6 +379,17 @@ pub fn register_scm_commands(reg: &mut Registry<AppHandler>) {
         "Accept",
         None,
         Workbench::commit_scm,
+    );
+    register(
+        reg,
+        "git.openChange",
+        "Open Changes",
+        Some("Git"),
+        |wb, w, cx| {
+            if let Some((kind, r)) = wb.scm_change_target() {
+                wb.open_resource(kind, r, nv_workspace::OpenMode::Pinned, w, cx)
+            }
+        },
     );
     register(
         reg,
