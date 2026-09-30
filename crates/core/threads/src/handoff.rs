@@ -1,13 +1,43 @@
 //! Portable threads: what the next agent is told when a thread changes hands. Agents cannot
 //! read each other's sessions, so the thread's own record is rendered as a transcript and
 //! sent ahead of the user's first message to the new agent.
-use crate::model::{Entry, Part, Thread, ToolContent};
+use crate::model::{Entry, Part, Thread, ToolContent, ToolStatus};
 use std::fmt::Write;
 
-/// Characters of transcript handed over at most; older entries are dropped first.
+/// Bytes of transcript handed over at most (UTF-8, so a little fewer characters); older
+/// entries are dropped first, and an entry too long on its own keeps its start and end.
 pub const HANDOFF_MAX_CHARS: usize = 24_000;
 
 const OMITTED: &str = "(Earlier messages omitted.)\n\n";
+const CLOSE: &str = "</conversation-so-far>";
+
+fn status_words(status: ToolStatus) -> &'static str {
+    match status {
+        ToolStatus::Pending => "pending",
+        ToolStatus::InProgress => "in progress",
+        ToolStatus::Completed => "completed",
+        ToolStatus::Failed => "failed",
+    }
+}
+
+/// `text` cut to about `budget` bytes: its start and its end, with a marker between.
+fn clip(text: &str, budget: usize) -> String {
+    let half = budget / 2;
+    let mut head = half.min(text.len());
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = text.len().saturating_sub(half).max(head);
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!(
+        "{}\n\n(… {} bytes omitted …)\n\n{}",
+        &text[..head],
+        tail - head,
+        &text[tail..]
+    )
+}
 
 fn entry_text(thread: &Thread, entry: &Entry) -> Option<String> {
     let agent = |run: usize| {
@@ -29,7 +59,7 @@ fn entry_text(thread: &Thread, entry: &Entry) -> Option<String> {
                     // Private reasoning stays with the agent that had it.
                     Part::Thought { .. } => {}
                     Part::Tool(call) => {
-                        let status = format!("{:?}", call.status).to_lowercase();
+                        let status = status_words(call.status);
                         let _ = write!(out, "- Tool: {} ({status})", call.title);
                         let files: Vec<String> = call
                             .content
@@ -58,18 +88,24 @@ pub fn transcript(thread: &Thread, upto: usize, max_chars: usize) -> Option<Stri
     let parts: Vec<String> = thread.entries[..upto.min(thread.entries.len())]
         .iter()
         .filter_map(|e| entry_text(thread, e))
+        // A message quoting the closing tag must not end the transcript early.
+        .map(|t| t.replace(CLOSE, "</conversation-so-far\u{200b}>"))
         .collect();
     if parts.is_empty() {
         return None;
     }
-    let mut kept = Vec::new();
+    let mut kept: Vec<std::borrow::Cow<str>> = Vec::new();
     let mut size = 0;
     for p in parts.iter().rev() {
-        if size + p.len() + 1 > max_chars && !kept.is_empty() {
+        if size + p.len() + 1 > max_chars {
+            if kept.is_empty() {
+                // The newest entry alone is too long: its start and end go.
+                kept.push(clip(p, max_chars.saturating_sub(64)).into());
+            }
             break;
         }
         size += p.len() + 1;
-        kept.push(p.as_str());
+        kept.push(p.as_str().into());
     }
     let omitted = kept.len() < parts.len();
     kept.reverse();
@@ -81,7 +117,7 @@ pub fn transcript(thread: &Thread, upto: usize, max_chars: usize) -> Option<Stri
         out.push_str(OMITTED);
     }
     out.push_str(&kept.join("\n"));
-    out.push_str("</conversation-so-far>");
+    out.push_str(CLOSE);
     Some(out)
 }
 
