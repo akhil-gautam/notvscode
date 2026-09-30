@@ -39,6 +39,7 @@ unicode-segmentation = "1"
 regex = "1"
 # The fallback for look-around and backreferences (crates/core/regex).
 fancy-regex = "0.19"
+similar = "3"
 tempfile = "3"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
@@ -63,6 +64,7 @@ nv_settings = { path = "crates/core/settings" }
 nv_workspace = { path = "crates/core/workspace" }
 nv_jsonrpc = { path = "crates/core/jsonrpc" }
 nv_keymap = { path = "crates/core/keymap" }
+nv_review = { path = "crates/core/review" }
 nv_theme = { path = "crates/core/theme" }
 nv_threads = { path = "crates/core/threads" }
 nv_text = { path = "crates/core/text" }

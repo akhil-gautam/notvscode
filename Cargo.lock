@@ -3790,6 +3790,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_review"
+version = "0.1.0"
+dependencies = [
+ "nv_text",
+ "proptest 1.11.0",
+ "similar",
+]
+
+[[package]]
 name = "nv_settings"
 version = "0.1.0"
 dependencies = [
@@ -5470,6 +5479,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95890f873bec569a0362c235787f3aca6e1e887302ba4840839bcc6459c42da6"
 dependencies = [
  "quote",
+]
+
+[[package]]
+name = "similar"
+version = "3.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f66ca1f7aca2474dc10c942eb22feffc897735f54cd1db90138c2fddb490987"
+dependencies = [
+ "bstr",
 ]
 
 [[package]]
