@@ -322,3 +322,59 @@ fn replace_patterns_follow_vs_code() {
         "NewValue"
     );
 }
+
+/// VS Code searches line by line unless the regex source has a literal LF, `\n`, `\r` or
+/// `\W` (`isMultilineRegexSource`): `\s`, `[^x]` and friends never cross a line break.
+#[test]
+fn regexes_search_line_by_line_unless_the_source_is_multiline() {
+    let mut ed = editor("|a  \n\nb \nc");
+    exec(&mut ed, "editor.action.startFindReplaceAction");
+    exec(&mut ed, "toggleFindRegex");
+    ed.set_find_search("\\s+$");
+    assert_eq!(ed.find_matches(), &[1..3, 6..7]);
+    ed.set_find_replace("");
+    exec(&mut ed, "editor.action.replaceAll");
+    // The blank line survives trimming trailing whitespace.
+    assert_eq!(ed.text(), "a\n\nb\nc");
+
+    let mut ed = editor("|a\n\n\nb");
+    exec(&mut ed, "toggleFindRegex");
+    ed.set_find_search("^\\s*$");
+    assert_eq!(ed.find_matches(), &[2..2, 3..3]);
+    ed.set_find_search("a\\sb");
+    assert_eq!(ed.find_match_info().count, 0);
+    let mut ed2 = editor("|x\n;");
+    exec(&mut ed2, "toggleFindRegex");
+    ed2.set_find_search("x[^;]*;");
+    assert_eq!(ed2.find_match_info().count, 0);
+    // `\n` (and `\W`) make it a multi-line search.
+    ed2.set_find_search("x\\n;");
+    assert_eq!(ed2.find_matches(), &[0..3]);
+    ed2.set_find_search("x\\W;");
+    assert_eq!(ed2.find_matches(), &[0..3]);
+    // A literal search with a line break is multi-line too.
+    let mut ed3 = editor("|a\nb a\nb");
+    ed3.set_find_search("a\nb");
+    assert_eq!(ed3.find_matches(), &[0..3, 4..7]);
+}
+
+/// Multi-line searches run over the text with LF line breaks and map back, so `\n`
+/// matches a CRLF break (and covers the `\r` too).
+#[test]
+fn multiline_searches_match_crlf_line_breaks() {
+    let mut ed = editor("|a\r\nb a\r\nb");
+    ed.set_find_search("a\nb");
+    assert_eq!(ed.find_matches(), &[0..4, 5..9]);
+    exec(&mut ed, "toggleFindRegex");
+    ed.set_find_search("a\\nb");
+    assert_eq!(ed.find_matches(), &[0..4, 5..9]);
+    ed.set_find_search("a\\s+b");
+    assert_eq!(ed.find_match_info().count, 0);
+    ed.set_find_search("a\\W+b");
+    assert_eq!(ed.find_matches(), &[0..4, 5..9]);
+    exec(&mut ed, "editor.action.startFindReplaceAction");
+    ed.set_find_search("a\\n(b)");
+    ed.set_find_replace("[$1]");
+    exec(&mut ed, "editor.action.replaceAll");
+    assert_eq!(ed.text(), "[b] [b]");
+}

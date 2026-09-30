@@ -193,6 +193,140 @@ struct Query<'a> {
     re: Regex,
     whole_word: bool,
     seps: &'a str,
+    /// Search the text as a whole (with LF line breaks) instead of line by line.
+    multiline: bool,
+    /// A literal search without line breaks: matches never touch a line break, so the
+    /// haystacks are searched whole (the same matches as line by line, faster).
+    single_line_literal: bool,
+}
+
+/// VS Code `isMultilineRegexSource`: a literal LF, or `\n`, `\r` or `\W`.
+pub fn is_multiline_regex_source(source: &str) -> bool {
+    let mut chars = source.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => return true,
+            '\\' => match chars.next() {
+                Some('n' | 'r' | 'W') => return true,
+                Some(_) => {}
+                None => break,
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The content ranges of the lines in `text[h]` (line breaks excluded; `\r\n`, `\n` and a
+/// lone `\r` break lines, like the rope). A range ending after a break has an empty last
+/// line.
+fn lines_in(text: &str, h: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
+    let bytes = text.as_bytes();
+    let mut start = Some(h.start);
+    std::iter::from_fn(move || {
+        let s = start?;
+        match bytes[s..h.end]
+            .iter()
+            .position(|&b| b == b'\n' || b == b'\r')
+        {
+            Some(i) => {
+                let brk = s + i;
+                let crlf = bytes[brk] == b'\r' && bytes.get(brk + 1) == Some(&b'\n');
+                start = Some(brk + if crlf && brk + 1 < h.end { 2 } else { 1 });
+                Some(s..brk)
+            }
+            None => {
+                start = None;
+                Some(s..h.end)
+            }
+        }
+    })
+}
+
+/// One text a search runs over: a slice of the document at `base`, or (multi-line) the
+/// slice with its `\r\n` breaks turned into `\n`, with the positions of those `\n` so
+/// offsets map back (VS Code `LineFeedCounter`).
+struct Segment<'t> {
+    text: std::borrow::Cow<'t, str>,
+    base: usize,
+    crlf_lfs: Vec<usize>,
+}
+
+impl Segment<'_> {
+    fn original(&self, offset: usize) -> usize {
+        self.base + offset + self.crlf_lfs.partition_point(|&i| i < offset)
+    }
+}
+
+fn segments<'t>(text: &'t str, q: &Query, h: Range<usize>) -> Vec<Segment<'t>> {
+    let borrowed = |r: Range<usize>| Segment {
+        text: std::borrow::Cow::Borrowed(&text[r.clone()]),
+        base: r.start,
+        crlf_lfs: Vec::new(),
+    };
+    if q.single_line_literal {
+        return vec![borrowed(h)];
+    }
+    if !q.multiline {
+        return lines_in(text, h).map(borrowed).collect();
+    }
+    let slice = &text[h.clone()];
+    if !slice.contains("\r\n") {
+        return vec![borrowed(h)];
+    }
+    let mut lf = String::with_capacity(slice.len());
+    let mut crlf_lfs = Vec::new();
+    let mut rest = slice;
+    while let Some(i) = rest.find("\r\n") {
+        lf.push_str(&rest[..i]);
+        crlf_lfs.push(lf.len());
+        lf.push('\n');
+        rest = &rest[i + 2..];
+    }
+    lf.push_str(rest);
+    vec![Segment {
+        text: std::borrow::Cow::Owned(lf),
+        base: h.start,
+        crlf_lfs,
+    }]
+}
+
+/// Every match (at most `limit`, counting rejected whole-word candidates like VS Code's
+/// loop), with its groups when `with_groups`.
+fn search(
+    text: &str,
+    q: &Query,
+    scope: Option<&[Range<usize>]>,
+    limit: usize,
+    with_groups: bool,
+) -> Vec<(Range<usize>, Vec<Option<String>>)> {
+    let mut out = Vec::new();
+    for h in haystacks(text, scope) {
+        for seg in segments(text, q, h) {
+            let hay: &str = &seg.text;
+            let mut push = |r: Range<usize>, groups: Vec<Option<String>>| {
+                if out.len() >= limit {
+                    return false;
+                }
+                if !q.whole_word || is_valid_match(hay, &r, q.seps) {
+                    out.push((seg.original(r.start)..seg.original(r.end), groups));
+                }
+                true
+            };
+            let more = if with_groups {
+                q.re.captures_iter(hay).all(|caps| match caps.get(0) {
+                    Some(m) => push(m.range(), groups(&caps)),
+                    None => true,
+                })
+            } else {
+                q.re.find_iter(hay).all(|m| push(m.range(), Vec::new()))
+            };
+            if !more {
+                return out;
+            }
+        }
+    }
+    out
 }
 
 fn find_all(
@@ -201,20 +335,10 @@ fn find_all(
     scope: Option<&[Range<usize>]>,
     limit: usize,
 ) -> Vec<Range<usize>> {
-    let mut out = Vec::new();
-    for h in haystacks(text, scope) {
-        let hay = &text[h.clone()];
-        for m in q.re.find_iter(hay) {
-            if out.len() >= limit {
-                return out;
-            }
-            let r = m.range();
-            if !q.whole_word || is_valid_match(hay, &r, q.seps) {
-                out.push(h.start + r.start..h.start + r.end);
-            }
-        }
-    }
-    out
+    search(text, q, scope, limit, false)
+        .into_iter()
+        .map(|(r, _)| r)
+        .collect()
 }
 
 /// Matches with their capture groups (`None` for a group that did not take part).
@@ -223,19 +347,7 @@ fn find_all_captures(
     q: &Query,
     scope: Option<&[Range<usize>]>,
 ) -> Vec<(Range<usize>, Vec<Option<String>>)> {
-    let mut out = Vec::new();
-    for h in haystacks(text, scope) {
-        let hay = &text[h.clone()];
-        for caps in q.re.captures_iter(hay) {
-            let Some(m) = caps.get(0) else { continue };
-            let r = m.range();
-            if q.whole_word && !is_valid_match(hay, &r, q.seps) {
-                continue;
-            }
-            out.push((h.start + r.start..h.start + r.end, groups(&caps)));
-        }
-    }
-    out
+    search(text, q, scope, usize::MAX, true)
 }
 
 fn groups(caps: &Captures) -> Vec<Option<String>> {
@@ -590,10 +702,18 @@ impl Editor {
     }
 
     fn query(&self) -> Result<Option<Query<'_>>, String> {
-        Ok(compile(&self.find.state)?.map(|re| Query {
+        let s = &self.find.state;
+        let multiline = if s.is_regex {
+            is_multiline_regex_source(&s.search)
+        } else {
+            s.search.contains('\n')
+        };
+        Ok(compile(s)?.map(|re| Query {
             re,
-            whole_word: self.find.state.whole_word,
+            whole_word: s.whole_word,
             seps: &self.options.word_separators,
+            multiline,
+            single_line_literal: !s.is_regex && !s.search.contains(['\n', '\r']),
         }))
     }
 
