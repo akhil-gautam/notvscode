@@ -77,6 +77,7 @@ nv_scm = { path = "crates/core/scm" }
 nv_keymap = { path = "crates/core/keymap" }
 nv_review = { path = "crates/core/review" }
 nv_lsp = { path = "crates/core/lsp" }
+nv_fake_lsp = { path = "crates/tools/fake_lsp" }
 nv_theme = { path = "crates/core/theme" }
 nv_threads = { path = "crates/core/threads" }
 nv_text = { path = "crates/core/text" }

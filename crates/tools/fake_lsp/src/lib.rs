@@ -1,0 +1,1061 @@
+//! A scripted language server for tests: a tiny "word language" over LSP stdio framing.
+//!
+//! Words are `[A-Za-z_][A-Za-z0-9_]*`. `fn NAME`, `let NAME`, `type NAME` and `struct NAME`
+//! define NAME; `impl NAME` implements it. The server keeps every open document's text
+//! (applying incremental or full changes with its own UTF-16 arithmetic, independent of the
+//! client's) and answers from it:
+//!
+//! - diagnostics: every `error`, `warning`, `info` and `hint` word, `unused` (a hint tagged
+//!   unnecessary) and `deprecated` (a warning tagged deprecated);
+//! - definition / declaration (the defining words), type definition (`type`/`struct` only),
+//!   implementation (`impl NAME`), references (every occurrence), document highlights;
+//! - hover (the defining line), completion (keywords, the documents' words, a snippet; after
+//!   `.` three methods) with resolve, signature help inside `NAME(`, prepare rename and
+//!   rename, formatting (trailing whitespace), code actions, `fake.applyEdit`, semantic
+//!   tokens, workspace symbols;
+//! - `fake/documentText` returns its copy of a document, so tests can check sync.
+//!
+//! Options (command-line arguments): `--full-sync`, `--bare` (text sync only),
+//! `--no-diagnostics`, `--crash-on WORD` (exit with [`CRASH_EXIT_CODE`] once a document
+//! contains WORD), `--init-delay MS`, `--stderr TEXT` (printed at start).
+
+// lsp-types keys `WorkspaceEdit::changes` by `Uri`, whose hash and equality are its string
+// (fluent-uri's interior cell is a parse cache).
+#![allow(clippy::mutable_key_type)]
+use lsp_types::{
+    CodeAction, CodeActionKind, CodeActionOrCommand, Command, CompletionItem, CompletionItemKind,
+    CompletionList, Diagnostic, DiagnosticSeverity, DiagnosticTag, DocumentHighlight,
+    DocumentHighlightKind, Documentation, Hover, HoverContents, InsertTextFormat, Location,
+    MarkupContent, MarkupKind, NumberOrString, ParameterInformation, ParameterLabel, Position,
+    Range, SemanticToken, SemanticTokens, SignatureHelp, SignatureInformation, SymbolInformation,
+    SymbolKind, TextEdit, Uri, WorkspaceEdit,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::{self, BufRead, BufReader, Write},
+    str::FromStr,
+    time::Duration,
+};
+
+/// The exit code of a `--crash-on` crash.
+pub const CRASH_EXIT_CODE: i32 = 3;
+pub const SEMANTIC_TOKEN_TYPES: [&str; 5] =
+    ["keyword", "function", "variable", "type", "parameter"];
+pub const SEMANTIC_TOKEN_MODIFIERS: [&str; 2] = ["declaration", "readonly"];
+const KEYWORDS: [&str; 5] = ["fn", "let", "type", "struct", "impl"];
+const DEFINERS: [&str; 4] = ["fn", "let", "type", "struct"];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub full_sync: bool,
+    pub bare: bool,
+    pub no_diagnostics: bool,
+    pub crash_on: Option<String>,
+    pub init_delay_ms: u64,
+    pub stderr: Option<String>,
+}
+
+impl Options {
+    /// Unknown arguments are ignored.
+    pub fn from_args<S: AsRef<str>>(args: &[S]) -> Options {
+        let mut o = Options::default();
+        let mut it = args.iter().map(AsRef::as_ref);
+        while let Some(a) = it.next() {
+            match a {
+                "--full-sync" => o.full_sync = true,
+                "--bare" => o.bare = true,
+                "--no-diagnostics" => o.no_diagnostics = true,
+                "--crash-on" => o.crash_on = it.next().map(str::to_string),
+                "--init-delay" => {
+                    o.init_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
+                }
+                "--stderr" => o.stderr = it.next().map(str::to_string),
+                _ => {}
+            }
+        }
+        o
+    }
+}
+
+/// The server's end of an in-process connection (tests): write requests to `stdin`, read
+/// replies from `stdout`. The server stops at end of input, `exit`, or a crash.
+pub struct InProcess {
+    pub stdin: io::PipeWriter,
+    pub stdout: io::PipeReader,
+    pub stderr: io::PipeReader,
+    pub thread: std::thread::JoinHandle<i32>,
+}
+
+/// Run the fake server on a thread over pipes.
+pub fn in_process(options: Options) -> io::Result<InProcess> {
+    let (stdin_r, stdin_w) = io::pipe()?;
+    let (stdout_r, stdout_w) = io::pipe()?;
+    let (stderr_r, stderr_w) = io::pipe()?;
+    let thread = std::thread::Builder::new()
+        .name("nv-fake-lsp".into())
+        .spawn(move || serve(BufReader::new(stdin_r), stdout_w, stderr_w, &options))?;
+    Ok(InProcess {
+        stdin: stdin_w,
+        stdout: stdout_r,
+        stderr: stderr_r,
+        thread,
+    })
+}
+
+/// Serve until the input ends or `exit` arrives; the process exit code (0 after `shutdown`
+/// then `exit`, 1 for `exit` without `shutdown` or a closed input, [`CRASH_EXIT_CODE`]).
+pub fn serve(
+    input: impl BufRead,
+    output: impl Write,
+    mut stderr: impl Write,
+    options: &Options,
+) -> i32 {
+    if let Some(text) = &options.stderr {
+        let _ = writeln!(stderr, "{text}");
+    }
+    let mut server = Server {
+        out: output,
+        options: options.clone(),
+        docs: BTreeMap::new(),
+        shut_down: false,
+        next_id: 0,
+        pending: HashMap::new(),
+        result_id: 0,
+    };
+    let mut input = input;
+    loop {
+        let msg = match read_message(&mut input) {
+            Ok(Some(m)) => m,
+            Ok(None) | Err(_) => return 1,
+        };
+        match server.handle(msg) {
+            Ok(Flow::Continue) => {}
+            Ok(Flow::Exit(code)) => return code,
+            Err(_) => return 1,
+        }
+    }
+}
+
+/// One framed message; `None` at end of input.
+pub fn read_message(input: &mut impl BufRead) -> io::Result<Option<Value>> {
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse::<usize>().ok();
+        }
+    }
+    let Some(length) = length else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "no Content-Length",
+        ));
+    };
+    let mut body = vec![0; length];
+    input.read_exact(&mut body)?;
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+pub fn write_message(out: &mut impl Write, msg: &Value) -> io::Result<()> {
+    let body = serde_json::to_string(msg).map_err(io::Error::other)?;
+    write!(out, "Content-Length: {}\r\n\r\n{body}", body.len())?;
+    out.flush()
+}
+
+enum Flow {
+    Continue,
+    Exit(i32),
+}
+
+/// What a request the server sent is for.
+enum Pending {
+    Configuration,
+    /// Reply to this `workspace/executeCommand` once the client applied the edit.
+    ApplyEdit(Value),
+}
+
+struct Doc {
+    text: String,
+    version: i32,
+}
+
+struct Server<W: Write> {
+    out: W,
+    options: Options,
+    docs: BTreeMap<String, Doc>,
+    shut_down: bool,
+    next_id: u64,
+    pending: HashMap<String, Pending>,
+    result_id: u64,
+}
+
+impl<W: Write> Server<W> {
+    fn send(&mut self, msg: Value) -> io::Result<()> {
+        write_message(&mut self.out, &msg)
+    }
+
+    fn reply(&mut self, id: &Value, result: Value) -> io::Result<()> {
+        self.send(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    }
+
+    fn reply_error(&mut self, id: &Value, code: i64, message: &str) -> io::Result<()> {
+        self.send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}))
+    }
+
+    fn notify(&mut self, method: &str, params: Value) -> io::Result<()> {
+        self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}))
+    }
+
+    fn request(&mut self, method: &str, params: Value, pending: Pending) -> io::Result<()> {
+        self.next_id += 1;
+        let id = format!("fake-{}", self.next_id);
+        self.pending.insert(id.clone(), pending);
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+    }
+
+    fn log(&mut self, message: String) -> io::Result<()> {
+        self.notify("window/logMessage", json!({"type": 4, "message": message}))
+    }
+
+    fn handle(&mut self, msg: Value) -> io::Result<Flow> {
+        let method = msg
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let id = msg.get("id").cloned();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        match (method, id) {
+            (Some(method), Some(id)) => self.on_request(&method, &id, params),
+            (Some(method), None) => self.on_notification(&method, params),
+            (None, Some(id)) => {
+                self.on_response(&id, msg.get("result").cloned())?;
+                Ok(Flow::Continue)
+            }
+            (None, None) => Ok(Flow::Continue),
+        }
+    }
+
+    fn on_response(&mut self, id: &Value, result: Option<Value>) -> io::Result<()> {
+        let key = id.as_str().unwrap_or_default().to_string();
+        match self.pending.remove(&key) {
+            Some(Pending::Configuration) => {
+                let value = result.unwrap_or(Value::Null);
+                self.log(format!("configuration: {value}"))
+            }
+            Some(Pending::ApplyEdit(command_id)) => {
+                let applied = result
+                    .as_ref()
+                    .and_then(|r| r.get("applied"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.reply(&command_id, json!({"applied": applied}))
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn on_notification(&mut self, method: &str, params: Value) -> io::Result<Flow> {
+        match method {
+            "initialized" => {
+                self.request(
+                    "workspace/configuration",
+                    json!({"items": [{"section": "fake"}]}),
+                    Pending::Configuration,
+                )?;
+                self.next_id += 1;
+                let token = "fake/indexing";
+                let create_id = format!("fake-{}", self.next_id);
+                self.send(json!({"jsonrpc": "2.0", "id": create_id,
+                    "method": "window/workDoneProgress/create", "params": {"token": token}}))?;
+                self.notify(
+                    "$/progress",
+                    json!({"token": token,
+                    "value": {"kind": "begin", "title": "Indexing", "percentage": 0}}),
+                )?;
+                self.notify(
+                    "$/progress",
+                    json!({"token": token, "value": {"kind": "end"}}),
+                )?;
+            }
+            "exit" => return Ok(Flow::Exit(if self.shut_down { 0 } else { 1 })),
+            "textDocument/didOpen" => {
+                let doc = &params["textDocument"];
+                let uri = doc["uri"].as_str().unwrap_or_default().to_string();
+                let text = doc["text"].as_str().unwrap_or_default().to_string();
+                let version = doc["version"].as_i64().unwrap_or(0) as i32;
+                self.docs.insert(uri.clone(), Doc { text, version });
+                return self.after_change(&uri);
+            }
+            "textDocument/didChange" => {
+                let uri = params["textDocument"]["uri"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let version = params["textDocument"]["version"].as_i64().unwrap_or(0) as i32;
+                let Some(doc) = self.docs.get_mut(&uri) else {
+                    return Ok(Flow::Continue);
+                };
+                for change in params["contentChanges"].as_array().into_iter().flatten() {
+                    let text = change["text"].as_str().unwrap_or_default();
+                    match serde_json::from_value::<Range>(change["range"].clone()) {
+                        Ok(r) => {
+                            let a = offset(&doc.text, r.start);
+                            let b = offset(&doc.text, r.end).max(a);
+                            doc.text.replace_range(a..b, text);
+                        }
+                        Err(_) => doc.text = text.to_string(),
+                    }
+                }
+                doc.version = version;
+                return self.after_change(&uri);
+            }
+            "textDocument/didClose" => {
+                let uri = params["textDocument"]["uri"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                self.docs.remove(&uri);
+                if !self.options.no_diagnostics && !self.options.bare {
+                    self.notify(
+                        "textDocument/publishDiagnostics",
+                        json!({"uri": uri, "diagnostics": []}),
+                    )?;
+                }
+            }
+            "textDocument/didSave" => {
+                let uri = params["textDocument"]["uri"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                self.log(format!("saved {uri}"))?;
+            }
+            _ => {}
+        }
+        Ok(Flow::Continue)
+    }
+
+    /// Crash or publish diagnostics after a document changed.
+    fn after_change(&mut self, uri: &str) -> io::Result<Flow> {
+        let Some(doc) = self.docs.get(uri) else {
+            return Ok(Flow::Continue);
+        };
+        if let Some(word) = &self.options.crash_on
+            && words(&doc.text).iter().any(|(w, _)| w == word)
+        {
+            return Ok(Flow::Exit(CRASH_EXIT_CODE));
+        }
+        if self.options.no_diagnostics || self.options.bare {
+            return Ok(Flow::Continue);
+        }
+        let diagnostics = diagnostics(&doc.text);
+        let version = doc.version;
+        self.notify(
+            "textDocument/publishDiagnostics",
+            json!({"uri": uri, "version": version, "diagnostics": diagnostics}),
+        )?;
+        Ok(Flow::Continue)
+    }
+
+    fn on_request(&mut self, method: &str, id: &Value, params: Value) -> io::Result<Flow> {
+        if method == "initialize" {
+            if self.options.init_delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(self.options.init_delay_ms));
+            }
+            let result = json!({"capabilities": self.capabilities(),
+                "serverInfo": {"name": "fake", "version": "1.0"}});
+            self.reply(id, result)?;
+            return Ok(Flow::Continue);
+        }
+        if method == "shutdown" {
+            self.shut_down = true;
+            self.reply(id, Value::Null)?;
+            return Ok(Flow::Continue);
+        }
+        let result = match method {
+            "fake/documentText" => {
+                let uri = params["uri"].as_str().unwrap_or_default();
+                self.docs
+                    .get(uri)
+                    .map(|d| json!(d.text))
+                    .unwrap_or(Value::Null)
+            }
+            "fake/openDocuments" => json!(self.docs.keys().collect::<Vec<_>>()),
+            "workspace/executeCommand" => {
+                return self.execute_command(id, params);
+            }
+            _ if self.options.bare => {
+                self.reply_error(id, -32601, &format!("unhandled method {method}"))?;
+                return Ok(Flow::Continue);
+            }
+            "textDocument/rename" if params["newName"] == "bad" => {
+                self.reply_error(id, -32803, "The name 'bad' is not allowed.")?;
+                return Ok(Flow::Continue);
+            }
+            _ => self.feature(method, &params),
+        };
+        match result {
+            Value::String(s) if s == "\u{0}unhandled" => {
+                self.reply_error(id, -32601, &format!("unhandled method {method}"))?
+            }
+            result => self.reply(id, result)?,
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn execute_command(&mut self, id: &Value, params: Value) -> io::Result<Flow> {
+        if params["command"] != "fake.applyEdit" {
+            self.reply_error(id, -32602, "unknown command")?;
+            return Ok(Flow::Continue);
+        }
+        let uri = params["arguments"][0]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let edit = json!({"changes": {uri: [{"range": {"start": {"line": 0, "character": 0},
+            "end": {"line": 0, "character": 0}}, "newText": "// applied\n"}]}});
+        self.request(
+            "workspace/applyEdit",
+            json!({"label": "Fake Edit", "edit": edit}),
+            Pending::ApplyEdit(id.clone()),
+        )?;
+        Ok(Flow::Continue)
+    }
+
+    fn capabilities(&self) -> Value {
+        let change = if self.options.full_sync { 1 } else { 2 };
+        let sync = json!({"openClose": true, "change": change, "save": {"includeText": false}});
+        if self.options.bare {
+            return json!({"positionEncoding": "utf-16", "textDocumentSync": sync});
+        }
+        json!({
+            "positionEncoding": "utf-16",
+            "textDocumentSync": sync,
+            "completionProvider": {"triggerCharacters": ["."], "resolveProvider": true},
+            "hoverProvider": true,
+            "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [","]},
+            "definitionProvider": true,
+            "declarationProvider": true,
+            "typeDefinitionProvider": true,
+            "implementationProvider": true,
+            "referencesProvider": true,
+            "documentHighlightProvider": true,
+            "documentFormattingProvider": true,
+            "documentRangeFormattingProvider": true,
+            "renameProvider": {"prepareProvider": true},
+            "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "source"]},
+            "executeCommandProvider": {"commands": ["fake.applyEdit"]},
+            "semanticTokensProvider": {
+                "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
+                "full": true
+            },
+            "workspaceSymbolProvider": true
+        })
+    }
+
+    /// Answer a language feature request; `"\0unhandled"` for unknown methods.
+    fn feature(&mut self, method: &str, params: &Value) -> Value {
+        let uri = params["textDocument"]["uri"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let position: Option<Position> = serde_json::from_value(params["position"].clone()).ok();
+        let text = self
+            .docs
+            .get(&uri)
+            .map(|d| d.text.clone())
+            .unwrap_or_default();
+        let word = position.and_then(|p| word_at(&text, p));
+        match method {
+            "textDocument/definition" | "textDocument/declaration" => {
+                let Some((w, _)) = word else {
+                    return Value::Null;
+                };
+                js(&self.definitions(&w, &DEFINERS))
+            }
+            "textDocument/typeDefinition" => {
+                let Some((w, _)) = word else {
+                    return Value::Null;
+                };
+                js(&self.definitions(&w, &["type", "struct"]))
+            }
+            "textDocument/implementation" => {
+                let Some((w, _)) = word else {
+                    return Value::Null;
+                };
+                js(&self.definitions(&w, &["impl"]))
+            }
+            "textDocument/references" => {
+                let Some((w, _)) = word else {
+                    return Value::Null;
+                };
+                let include = params["context"]["includeDeclaration"]
+                    .as_bool()
+                    .unwrap_or(true);
+                let defs: Vec<Location> = self.definitions(&w, &DEFINERS);
+                let refs: Vec<Location> = self
+                    .occurrences(&w)
+                    .into_iter()
+                    .filter(|l| include || !defs.contains(l))
+                    .collect();
+                js(&refs)
+            }
+            "textDocument/documentHighlight" => {
+                let Some((w, _)) = word else {
+                    return Value::Null;
+                };
+                let hl: Vec<DocumentHighlight> = words(&text)
+                    .into_iter()
+                    .filter(|(x, _)| *x == w)
+                    .map(|(_, r)| {
+                        let before = previous_word(&text, r.start);
+                        let kind = if before.is_some_and(|b| b == "let" || b == "fn") {
+                            DocumentHighlightKind::WRITE
+                        } else {
+                            DocumentHighlightKind::READ
+                        };
+                        DocumentHighlight {
+                            range: range_of(&text, r),
+                            kind: Some(kind),
+                        }
+                    })
+                    .collect();
+                js(&hl)
+            }
+            "textDocument/hover" => {
+                let Some((w, r)) = word else {
+                    return Value::Null;
+                };
+                let Some(def) = self.definitions(&w, &DEFINERS).into_iter().next() else {
+                    return Value::Null;
+                };
+                let def_text = self
+                    .docs
+                    .get(def.uri.as_str())
+                    .map(|d| d.text.clone())
+                    .unwrap_or_default();
+                let line = def_text
+                    .lines()
+                    .nth(def.range.start.line as usize)
+                    .unwrap_or("")
+                    .trim();
+                let file = def
+                    .uri
+                    .as_str()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                js(&Hover {
+                    contents: HoverContents::Markup(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: format!("```fake\n{line}\n```\n\nDefined in `{file}`"),
+                    }),
+                    range: Some(range_of(&text, r)),
+                })
+            }
+            "textDocument/completion" => js(&self.completion(params)),
+            "completionItem/resolve" => {
+                let mut item: CompletionItem = match serde_json::from_value(params.clone()) {
+                    Ok(i) => i,
+                    Err(_) => return Value::Null,
+                };
+                item.documentation = Some(Documentation::MarkupContent(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: format!("Docs for `{}`", item.label),
+                }));
+                js(&item)
+            }
+            "textDocument/signatureHelp" => {
+                let Some(p) = position else {
+                    return Value::Null;
+                };
+                signature_help(&text, p)
+                    .map(|s| js(&s))
+                    .unwrap_or(Value::Null)
+            }
+            "textDocument/prepareRename" => {
+                let Some((_, r)) = word else {
+                    return Value::Null;
+                };
+                js(&range_of(&text, r))
+            }
+            "textDocument/rename" => {
+                let Some((w, _)) = word else {
+                    return Value::Null;
+                };
+                let new_name = params["newName"].as_str().unwrap_or_default().to_string();
+                let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
+                for loc in self.occurrences(&w) {
+                    changes.entry(loc.uri).or_default().push(TextEdit {
+                        range: loc.range,
+                        new_text: new_name.clone(),
+                    });
+                }
+                js(&WorkspaceEdit {
+                    changes: Some(changes),
+                    ..Default::default()
+                })
+            }
+            "textDocument/formatting" => js(&format_edits(&text, None)),
+            "textDocument/rangeFormatting" => {
+                let range: Option<Range> = serde_json::from_value(params["range"].clone()).ok();
+                js(&format_edits(&text, range))
+            }
+            "textDocument/codeAction" => js(&code_actions(&uri, &text, params)),
+            "textDocument/semanticTokens/full" => {
+                self.result_id += 1;
+                js(&SemanticTokens {
+                    result_id: Some(self.result_id.to_string()),
+                    data: semantic_tokens(&text, &self.defined_kinds()),
+                })
+            }
+            "workspace/symbol" => {
+                let query = params["query"].as_str().unwrap_or_default().to_lowercase();
+                js(&self.symbols(&query))
+            }
+            _ => json!("\u{0}unhandled"),
+        }
+    }
+
+    fn completion(&self, params: &Value) -> CompletionList {
+        let dot = params["context"]["triggerCharacter"] == ".";
+        let mut items = Vec::new();
+        if dot {
+            for m in ["len", "push", "pop"] {
+                items.push(CompletionItem {
+                    label: m.into(),
+                    kind: Some(CompletionItemKind::METHOD),
+                    detail: Some(format!("fn {m}(&self)")),
+                    ..Default::default()
+                });
+            }
+            return CompletionList {
+                is_incomplete: false,
+                items,
+            };
+        }
+        for k in KEYWORDS {
+            items.push(CompletionItem {
+                label: k.into(),
+                kind: Some(CompletionItemKind::KEYWORD),
+                ..Default::default()
+            });
+        }
+        let kinds = self.defined_kinds();
+        let mut seen: Vec<String> = Vec::new();
+        for doc in self.docs.values() {
+            for (w, _) in words(&doc.text) {
+                if KEYWORDS.contains(&w.as_str()) || seen.contains(&w) {
+                    continue;
+                }
+                seen.push(w.clone());
+                let kind = match kinds.get(&w).map(String::as_str) {
+                    Some("fn") => CompletionItemKind::FUNCTION,
+                    Some("type" | "struct") => CompletionItemKind::STRUCT,
+                    _ => CompletionItemKind::VARIABLE,
+                };
+                items.push(CompletionItem {
+                    label: w.clone(),
+                    kind: Some(kind),
+                    detail: Some("fake".into()),
+                    data: Some(json!({"label": w})),
+                    ..Default::default()
+                });
+            }
+        }
+        items.push(CompletionItem {
+            label: "fnsnip".into(),
+            kind: Some(CompletionItemKind::SNIPPET),
+            detail: Some("function snippet".into()),
+            insert_text: Some("fn ${1:name}(${2}) {\n\t$0\n}".into()),
+            insert_text_format: Some(InsertTextFormat::SNIPPET),
+            ..Default::default()
+        });
+        CompletionList {
+            is_incomplete: false,
+            items,
+        }
+    }
+
+    /// Word → the keyword that defines it (`fn`, `let`, `type`, `struct`), across documents.
+    fn defined_kinds(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for doc in self.docs.values() {
+            let ws = words(&doc.text);
+            for pair in ws.windows(2) {
+                if DEFINERS.contains(&pair[0].0.as_str()) {
+                    out.entry(pair[1].0.clone())
+                        .or_insert_with(|| pair[0].0.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Where `word` follows one of `keywords`, in every document.
+    fn definitions(&self, word: &str, keywords: &[&str]) -> Vec<Location> {
+        let mut out = Vec::new();
+        for (uri, doc) in &self.docs {
+            let ws = words(&doc.text);
+            for pair in ws.windows(2) {
+                if keywords.contains(&pair[0].0.as_str()) && pair[1].0 == word {
+                    out.push(location(uri, &doc.text, pair[1].1.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    fn occurrences(&self, word: &str) -> Vec<Location> {
+        let mut out = Vec::new();
+        for (uri, doc) in &self.docs {
+            for (w, r) in words(&doc.text) {
+                if w == word {
+                    out.push(location(uri, &doc.text, r));
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(deprecated)]
+    fn symbols(&self, query: &str) -> Vec<SymbolInformation> {
+        let mut out = Vec::new();
+        for (uri, doc) in &self.docs {
+            let ws = words(&doc.text);
+            for pair in ws.windows(2) {
+                let kind = match pair[0].0.as_str() {
+                    "fn" => SymbolKind::FUNCTION,
+                    "type" | "struct" => SymbolKind::STRUCT,
+                    "let" => SymbolKind::VARIABLE,
+                    _ => continue,
+                };
+                let name = &pair[1].0;
+                if !is_subsequence(query, &name.to_lowercase()) {
+                    continue;
+                }
+                out.push(SymbolInformation {
+                    name: name.clone(),
+                    kind,
+                    tags: None,
+                    deprecated: None,
+                    location: location(uri, &doc.text, pair[1].1.clone()),
+                    container_name: uri.rsplit('/').next().map(str::to_string),
+                });
+            }
+        }
+        out
+    }
+}
+
+fn js<T: serde::Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+fn is_subsequence(needle: &str, hay: &str) -> bool {
+    let mut it = hay.chars();
+    needle.chars().all(|c| it.any(|h| h == c))
+}
+
+fn location(uri: &str, text: &str, r: std::ops::Range<usize>) -> Location {
+    Location {
+        uri: Uri::from_str(uri).expect("the client's URI parses"),
+        range: range_of(text, r),
+    }
+}
+
+/// Every word and its byte range.
+pub fn words(text: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, c) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
+        let is_word = c.is_ascii_alphanumeric() || c == '_';
+        match (start, is_word) {
+            (None, true) if !c.is_ascii_digit() => start = Some(i),
+            (Some(s), false) => {
+                out.push((text[s..i].to_string(), s..i));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn previous_word(text: &str, before: usize) -> Option<String> {
+    words(&text[..before]).pop().map(|(w, _)| w)
+}
+
+fn word_at(text: &str, p: Position) -> Option<(String, std::ops::Range<usize>)> {
+    let at = offset(text, p);
+    words(text)
+        .into_iter()
+        .find(|(_, r)| r.start <= at && at <= r.end)
+}
+
+/// Byte offset of an LSP position, with the server's own UTF-16 arithmetic.
+pub fn offset(text: &str, p: Position) -> usize {
+    let bytes = text.as_bytes();
+    let mut line = 0;
+    let mut i = 0;
+    while line < p.line {
+        match bytes.get(i) {
+            None => return text.len(),
+            Some(b'\n') => line += 1,
+            Some(b'\r') if bytes.get(i + 1) != Some(&b'\n') => line += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    let mut units = 0;
+    for (j, ch) in text[i..].char_indices() {
+        if units >= p.character || ch == '\n' || ch == '\r' {
+            return i + j;
+        }
+        units += ch.len_utf16() as u32;
+    }
+    text.len()
+}
+
+pub fn position(text: &str, byte: usize) -> Position {
+    let mut line = 0;
+    let mut line_start = 0;
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < byte.min(text.len()) {
+        match bytes[i] {
+            b'\n' => {
+                line += 1;
+                line_start = i + 1;
+            }
+            b'\r' if bytes.get(i + 1) != Some(&b'\n') => {
+                line += 1;
+                line_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let character: usize = text[line_start..byte.min(text.len())]
+        .chars()
+        .map(char::len_utf16)
+        .sum();
+    Position::new(line, character as u32)
+}
+
+fn range_of(text: &str, r: std::ops::Range<usize>) -> Range {
+    Range::new(position(text, r.start), position(text, r.end))
+}
+
+fn diagnostics(text: &str) -> Vec<Diagnostic> {
+    words(text)
+        .into_iter()
+        .filter_map(|(w, r)| {
+            let (severity, tags) = match w.as_str() {
+                "error" => (DiagnosticSeverity::ERROR, None),
+                "warning" => (DiagnosticSeverity::WARNING, None),
+                "info" => (DiagnosticSeverity::INFORMATION, None),
+                "hint" => (DiagnosticSeverity::HINT, None),
+                "unused" => (
+                    DiagnosticSeverity::HINT,
+                    Some(vec![DiagnosticTag::UNNECESSARY]),
+                ),
+                "deprecated" => (
+                    DiagnosticSeverity::WARNING,
+                    Some(vec![DiagnosticTag::DEPRECATED]),
+                ),
+                _ => return None,
+            };
+            Some(Diagnostic {
+                range: range_of(text, r),
+                severity: Some(severity),
+                code: Some(NumberOrString::String(w.clone())),
+                source: Some("fake".into()),
+                message: format!("found {w}"),
+                tags,
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
+fn signature_help(text: &str, p: Position) -> Option<SignatureHelp> {
+    let at = offset(text, p);
+    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let before = &text[line_start..at];
+    // The innermost `NAME(` that is not closed before the cursor.
+    let mut depth = 0i32;
+    let mut commas = 0u32;
+    for (i, c) in before.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            ',' if depth == 0 => commas += 1,
+            '(' if depth > 0 => depth -= 1,
+            '(' => {
+                let name = words(&before[..i]).pop().filter(|(_, r)| r.end == i)?.0;
+                let params = ["a: i32", "b: i32"];
+                return Some(SignatureHelp {
+                    signatures: vec![SignatureInformation {
+                        label: format!("{name}({}) -> i32", params.join(", ")),
+                        documentation: Some(Documentation::String(format!("Calls {name}"))),
+                        parameters: Some(
+                            params
+                                .iter()
+                                .map(|p| ParameterInformation {
+                                    label: ParameterLabel::Simple(p.to_string()),
+                                    documentation: None,
+                                })
+                                .collect(),
+                        ),
+                        active_parameter: None,
+                    }],
+                    active_signature: Some(0),
+                    active_parameter: Some(commas),
+                });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn format_edits(text: &str, range: Option<Range>) -> Vec<TextEdit> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (n, line) in text.split('\n').enumerate() {
+        let n = n as u32;
+        let content = line.strip_suffix('\r').unwrap_or(line);
+        let trimmed = content.trim_end_matches([' ', '\t']);
+        let in_range = range.is_none_or(|r| r.start.line <= n && n <= r.end.line);
+        if in_range && trimmed.len() < content.len() {
+            let a = start + trimmed.len();
+            let b = start + content.len();
+            out.push(TextEdit {
+                range: range_of(text, a..b),
+                new_text: String::new(),
+            });
+        }
+        start += line.len() + 1;
+    }
+    out
+}
+
+fn code_actions(uri: &str, text: &str, params: &Value) -> Vec<CodeActionOrCommand> {
+    let mut out = Vec::new();
+    let diags: Vec<Diagnostic> =
+        serde_json::from_value(params["context"]["diagnostics"].clone()).unwrap_or_default();
+    let uri_parsed = Uri::from_str(uri).expect("the client's URI parses");
+    for d in diags
+        .iter()
+        .filter(|d| d.code == Some(NumberOrString::String("error".into())))
+    {
+        let mut changes = HashMap::new();
+        changes.insert(
+            uri_parsed.clone(),
+            vec![TextEdit {
+                range: d.range,
+                new_text: "fixed".into(),
+            }],
+        );
+        out.push(CodeActionOrCommand::CodeAction(CodeAction {
+            title: "Replace 'error' with 'fixed'".into(),
+            kind: Some(CodeActionKind::QUICKFIX),
+            diagnostics: Some(vec![d.clone()]),
+            edit: Some(WorkspaceEdit {
+                changes: Some(changes),
+                ..Default::default()
+            }),
+            is_preferred: Some(true),
+            ..Default::default()
+        }));
+    }
+    if let Ok(range) = serde_json::from_value::<Range>(params["range"].clone())
+        && let Some((w, r)) = word_at(text, range.start)
+    {
+        let mut changes = HashMap::new();
+        changes.insert(
+            uri_parsed.clone(),
+            vec![TextEdit {
+                range: range_of(text, r),
+                new_text: w.to_uppercase(),
+            }],
+        );
+        out.push(CodeActionOrCommand::CodeAction(CodeAction {
+            title: format!("Uppercase '{w}'"),
+            kind: Some(CodeActionKind::REFACTOR_REWRITE),
+            edit: Some(WorkspaceEdit {
+                changes: Some(changes),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }));
+    }
+    out.push(CodeActionOrCommand::CodeAction(CodeAction {
+        title: "Run Fake Command".into(),
+        kind: Some(CodeActionKind::SOURCE),
+        command: Some(Command {
+            title: "Run Fake Command".into(),
+            command: "fake.applyEdit".into(),
+            arguments: Some(vec![json!(uri)]),
+        }),
+        ..Default::default()
+    }));
+    out
+}
+
+/// Tokens in LSP's relative encoding: keywords, defined words (declaration where defined).
+fn semantic_tokens(text: &str, kinds: &HashMap<String, String>) -> Vec<SemanticToken> {
+    let ws = words(text);
+    let mut out = Vec::new();
+    let (mut last_line, mut last_start) = (0u32, 0u32);
+    for (i, (w, r)) in ws.iter().enumerate() {
+        let after = i.checked_sub(1).map(|j| ws[j].0.as_str());
+        let (ty, declaration) = if KEYWORDS.contains(&w.as_str()) {
+            (0, false)
+        } else {
+            let definer = match after {
+                Some(k) if DEFINERS.contains(&k) => Some((k, true)),
+                _ => kinds.get(w).map(|k| (k.as_str(), false)),
+            };
+            match definer {
+                Some(("fn", d)) => (1, d),
+                Some(("let", d)) => (2, d),
+                Some(("type" | "struct", d)) => (3, d),
+                _ => continue,
+            }
+        };
+        let p = position(text, r.start);
+        let length: usize = text[r.clone()].chars().map(char::len_utf16).sum();
+        let delta_line = p.line - last_line;
+        let delta_start = if delta_line == 0 {
+            p.character - last_start
+        } else {
+            p.character
+        };
+        out.push(SemanticToken {
+            delta_line,
+            delta_start,
+            length: length as u32,
+            token_type: ty,
+            token_modifiers_bitset: u32::from(declaration),
+        });
+        last_line = p.line;
+        last_start = p.character;
+    }
+    out
+}

@@ -3848,6 +3848,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_fake_lsp"
+version = "0.1.0"
+dependencies = [
+ "lsp-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nv_fs"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,262 @@
+//! The fake server over in-process pipes and as a real process.
+use nv_fake_lsp::{CRASH_EXIT_CODE, InProcess, Options, in_process, read_message, write_message};
+use serde_json::{Value, json};
+use std::io::BufReader;
+
+struct Client {
+    server: InProcess,
+    reader: BufReader<std::io::PipeReader>,
+    next: i64,
+    /// Notifications and requests from the server, in order.
+    inbox: Vec<Value>,
+}
+
+impl Client {
+    fn new(options: Options) -> Client {
+        let server = in_process(options).unwrap();
+        let reader = BufReader::new(server.stdout.try_clone().unwrap());
+        Client {
+            server,
+            reader,
+            next: 0,
+            inbox: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, msg: Value) {
+        write_message(&mut self.server.stdin, &msg).unwrap();
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    /// Send a request and read until its response; other messages go to the inbox.
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let msg = read_message(&mut self.reader).unwrap().expect("a reply");
+            if msg.get("id") == Some(&json!(id)) && msg.get("method").is_none() {
+                return msg;
+            }
+            self.inbox.push(msg);
+        }
+    }
+
+    /// The next message from the server that has `method`.
+    fn next_message(&mut self, method: &str) -> Value {
+        if let Some(i) = self.inbox.iter().position(|m| m["method"] == method) {
+            return self.inbox.remove(i);
+        }
+        loop {
+            let msg = read_message(&mut self.reader).unwrap().expect("a message");
+            if msg["method"] == method {
+                return msg;
+            }
+            self.inbox.push(msg);
+        }
+    }
+
+    fn initialize(&mut self) -> Value {
+        let reply = self.request("initialize", json!({"capabilities": {}}));
+        self.notify("initialized", json!({}));
+        reply
+    }
+
+    fn open(&mut self, uri: &str, text: &str) {
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "fake", "version": 1, "text": text}}),
+        );
+    }
+
+    fn text(&mut self, uri: &str) -> Value {
+        self.request("fake/documentText", json!({"uri": uri}))["result"].clone()
+    }
+}
+
+const URI: &str = "file:///ws/a.fake";
+
+fn pos(line: u32, character: u32) -> Value {
+    json!({"line": line, "character": character})
+}
+
+#[test]
+fn initialize_reports_every_capability() {
+    let mut c = Client::new(Options::default());
+    let caps = c.initialize()["result"]["capabilities"].clone();
+    assert_eq!(caps["textDocumentSync"]["change"], 2);
+    for key in [
+        "completionProvider",
+        "hoverProvider",
+        "definitionProvider",
+        "renameProvider",
+        "codeActionProvider",
+        "semanticTokensProvider",
+        "workspaceSymbolProvider",
+    ] {
+        assert!(!caps[key].is_null(), "{key}");
+    }
+    let bare = Client::new(Options::from_args(&["--bare", "--full-sync"])).initialize();
+    let caps = &bare["result"]["capabilities"];
+    assert_eq!(caps["textDocumentSync"]["change"], 1);
+    assert!(caps["hoverProvider"].is_null());
+}
+
+#[test]
+fn the_server_asks_for_configuration_and_reports_progress() {
+    let mut c = Client::new(Options::default());
+    c.initialize();
+    let req = c.next_message("workspace/configuration");
+    assert_eq!(req["params"]["items"][0]["section"], "fake");
+    c.send(json!({"jsonrpc": "2.0", "id": req["id"], "result": [{"answer": 42}]}));
+    let log = c.next_message("window/logMessage");
+    assert_eq!(log["params"]["message"], "configuration: [{\"answer\":42}]");
+    assert_eq!(
+        c.next_message("$/progress")["params"]["value"]["kind"],
+        "begin"
+    );
+}
+
+#[test]
+fn incremental_changes_keep_the_servers_copy_in_sync() {
+    let mut c = Client::new(Options::default());
+    c.initialize();
+    c.open(URI, "let x = 1;\r\n😀 error\n");
+    let d = c.next_message("textDocument/publishDiagnostics");
+    assert_eq!(d["params"]["diagnostics"][0]["message"], "found error");
+    assert_eq!(d["params"]["diagnostics"][0]["range"]["start"], pos(1, 3));
+    c.notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": URI, "version": 2}, "contentChanges": [
+            {"range": {"start": pos(1, 3), "end": pos(1, 8)}, "text": "fine"},
+            {"range": {"start": pos(0, 4), "end": pos(0, 5)}, "text": "value"}
+        ]}),
+    );
+    assert_eq!(c.text(URI), "let value = 1;\r\n😀 fine\n");
+    let d = c.next_message("textDocument/publishDiagnostics");
+    assert_eq!(d["params"]["version"], 2);
+    assert_eq!(d["params"]["diagnostics"], json!([]));
+}
+
+#[test]
+fn features_answer_from_the_words() {
+    let mut c = Client::new(Options::default());
+    c.initialize();
+    c.open(URI, "fn add(a, b) {}\nlet sum = add(1, 2);\n");
+    let at = |p: Value| json!({"textDocument": {"uri": URI}, "position": p});
+    let def = c.request("textDocument/definition", at(pos(1, 11)));
+    assert_eq!(def["result"][0]["range"]["start"], pos(0, 3));
+    let refs = c.request(
+        "textDocument/references",
+        json!({"textDocument": {"uri": URI}, "position": pos(0, 4),
+            "context": {"includeDeclaration": false}}),
+    );
+    assert_eq!(refs["result"].as_array().unwrap().len(), 1);
+    let hover = c.request("textDocument/hover", at(pos(1, 12)));
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("fn add(a, b) {}")
+    );
+    let sig = c.request("textDocument/signatureHelp", at(pos(1, 17)));
+    assert_eq!(sig["result"]["activeParameter"], 1);
+    let rename = c.request(
+        "textDocument/rename",
+        json!({"textDocument": {"uri": URI}, "position": pos(0, 4), "newName": "plus"}),
+    );
+    assert_eq!(
+        rename["result"]["changes"][URI].as_array().unwrap().len(),
+        2
+    );
+    let bad = c.request(
+        "textDocument/rename",
+        json!({"textDocument": {"uri": URI}, "position": pos(0, 4), "newName": "bad"}),
+    );
+    assert_eq!(bad["error"]["code"], -32803);
+    let tokens = c.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": URI}}),
+    );
+    // `fn` keyword, then `add` a function declaration, at relative positions.
+    assert_eq!(
+        tokens["result"]["data"].as_array().unwrap()[..10],
+        [0, 0, 2, 0, 0, 0, 3, 3, 1, 1]
+    );
+    let symbols = c.request("workspace/symbol", json!({"query": "ad"}));
+    assert_eq!(symbols["result"][0]["name"], "add");
+}
+
+#[test]
+fn execute_command_waits_for_the_applied_edit() {
+    let mut c = Client::new(Options::default());
+    c.initialize();
+    c.open(URI, "x\n");
+    c.next += 1;
+    let id = c.next;
+    c.send(
+        json!({"jsonrpc": "2.0", "id": id, "method": "workspace/executeCommand",
+        "params": {"command": "fake.applyEdit", "arguments": [URI]}}),
+    );
+    let apply = c.next_message("workspace/applyEdit");
+    assert_eq!(apply["params"]["label"], "Fake Edit");
+    c.send(json!({"jsonrpc": "2.0", "id": apply["id"], "result": {"applied": true}}));
+    loop {
+        let msg = read_message(&mut c.reader).unwrap().unwrap();
+        if msg["id"] == id {
+            assert_eq!(msg["result"]["applied"], true);
+            break;
+        }
+    }
+}
+
+#[test]
+fn crash_on_a_word_and_exit_codes() {
+    let mut c = Client::new(Options::from_args(&["--crash-on", "boom"]));
+    c.initialize();
+    c.open(URI, "fine\n");
+    c.notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": URI, "version": 2}, "contentChanges": [{"text": "boom"}]}),
+    );
+    assert_eq!(c.server.thread.join().unwrap(), CRASH_EXIT_CODE);
+
+    let mut c = Client::new(Options::default());
+    c.initialize();
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert_eq!(c.server.thread.join().unwrap(), 0);
+}
+
+#[test]
+fn the_binary_speaks_over_stdio() {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nv-fake-lsp"))
+        .args(["--stderr", "fake server starting"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    write_message(
+        &mut stdin,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"capabilities": {}}}),
+    )
+    .unwrap();
+    let reply = read_message(&mut stdout).unwrap().unwrap();
+    assert_eq!(reply["result"]["serverInfo"]["name"], "fake");
+    write_message(&mut stdin, &json!({"jsonrpc": "2.0", "method": "exit"})).unwrap();
+    let out = child.wait_with_output().unwrap();
+    // `exit` without `shutdown` exits with 1, as the LSP spec says.
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "fake server starting\n"
+    );
+}
