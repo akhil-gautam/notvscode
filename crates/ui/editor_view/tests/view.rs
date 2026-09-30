@@ -129,6 +129,19 @@ fn the_cursor_blinks_and_typing_holds_it_solid(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_solid_cursor_never_blinks(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|");
+    view.update(cx, |v, cx| v.set_cursor_blinking(false, cx));
+    cx.executor().advance_clock(Duration::from_millis(1100));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.cursor_visible()));
+    view.update(cx, |v, cx| v.set_cursor_blinking(true, cx));
+    cx.executor().advance_clock(Duration::from_millis(510));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.cursor_visible()));
+}
+
+#[gpui::test]
 fn ime_composition_marks_then_commits(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, "a|");
     view.update_in(cx, |v, window, cx| {

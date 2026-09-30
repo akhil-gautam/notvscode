@@ -173,6 +173,8 @@ pub struct EditorView {
     /// The pointer over the editor (for the slider's hover colour).
     pointer: Option<Point<Pixels>>,
     autoscroll_epoch: usize,
+    /// `editor.cursorBlinking` is not `solid`.
+    blinking: bool,
     blink_epoch: usize,
     /// The window this view lives in, for its timers' updates ([`nv_widgets::busy`]).
     window: AnyWindowHandle,
@@ -226,6 +228,7 @@ impl EditorView {
             window: window.window_handle(),
             row_builds: 0,
             autoscroll_epoch: 0,
+            blinking: true,
             blink_epoch: 0,
             _subscriptions: subs,
         }
@@ -264,6 +267,16 @@ impl EditorView {
         self.autoscroll = None;
         cx.emit(EditorEvent::Changed);
         cx.notify();
+    }
+
+    /// `editor.cursorBlinking`: `false` (`solid`) keeps the cursor on; every other mode
+    /// blinks at [`BLINK_INTERVAL`] (VS Code's smooth/phase/expand animations are not drawn).
+    pub fn set_cursor_blinking(&mut self, blinking: bool, cx: &mut Context<Self>) {
+        if self.blinking != blinking {
+            self.blinking = blinking;
+            self.restart_blink(cx);
+            cx.notify();
+        }
     }
 
     pub fn is_focused(&self) -> bool {
@@ -416,6 +429,9 @@ impl EditorView {
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
         self.cursor_visible = true;
         self.blink_epoch += 1;
+        if !self.blinking {
+            return;
+        }
         let (epoch, window) = (self.blink_epoch, self.window);
         cx.spawn(async move |this, cx| {
             loop {

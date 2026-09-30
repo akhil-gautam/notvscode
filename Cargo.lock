@@ -3281,6 +3281,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "nv_settings",
  "nv_shell",
  "tracing",
  "tracing-subscriber",
@@ -3554,6 +3555,7 @@ dependencies = [
 name = "nv_shell"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gpui",
  "nv_command",
  "nv_editor",
@@ -3563,6 +3565,7 @@ dependencies = [
  "nv_jsonc",
  "nv_keymap",
  "nv_palette",
+ "nv_settings",
  "nv_syntax",
  "nv_text",
  "nv_theme",

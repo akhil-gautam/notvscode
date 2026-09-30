@@ -232,6 +232,30 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
     )
     .expect("unique");
     reg.register(
+        meta("workbench.action.files.saveAll", "Save All", "File"),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.save_all(window, cx))
+        }),
+    )
+    .expect("unique");
+    // No Settings editor yet: Open Settings opens the JSON file, as with VS Code's
+    // `"workbench.settings.editor": "json"`.
+    for (id, title) in [
+        (
+            "workbench.action.openSettingsJson",
+            "Open User Settings (JSON)",
+        ),
+        ("workbench.action.openSettings", "Open Settings"),
+    ] {
+        reg.register(
+            meta(id, title, "Preferences"),
+            Rc::new(|_, _window, cx| {
+                Workbench::update_active(cx, |wb, window, cx| wb.open_user_settings(window, cx))
+            }),
+        )
+        .expect("unique");
+    }
+    reg.register(
         meta("workbench.action.closeActiveEditor", "Close Editor", "View"),
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |wb, window, cx| wb.close_active(window, cx))

@@ -12,6 +12,7 @@ use nv_keymap::ContextKeys;
 use nv_palette::{
     COMMANDS_PREFIX, CommandPalette, KeybindingLabelStyle, PaletteEvent, PaletteItem, PaletteStyle,
 };
+use nv_settings::SettingsStore;
 use nv_syntax::LanguageRegistry;
 use nv_widgets::TextInputStyle;
 
@@ -71,6 +72,8 @@ pub struct Workbench {
     pub context: ContextKeys,
     /// Frames this workbench has rendered (tests check that a reveal redraws).
     pub(crate) renders: u64,
+    /// Default, user and (with a folder open) workspace settings, merged.
+    pub settings: SettingsStore,
 }
 
 /// What set a status bar error, so a later success clears only the error it supersedes.
@@ -80,6 +83,8 @@ pub(crate) enum MessageSource {
     Open(std::path::PathBuf),
     /// Saving this document failed.
     Save(crate::documents::DocId),
+    /// Anything else (settings, file operations): the next open or save clears it.
+    Other,
 }
 
 #[derive(Clone, Debug)]
@@ -100,9 +105,16 @@ impl Workbench {
         // frames for a window it is not showing (covered, or in Stage Manager's strip), and
         // one revealed or activated later must not keep a stale frame, such as the loading
         // placeholder of a file that loaded meanwhile.
-        cx.observe_window_activation(window, |_, window, cx| {
+        cx.observe_window_activation(window, |wb: &mut Self, window, cx| {
             if !window.is_window_active() {
                 crate::keys::clear_pending_chord(cx);
+                // `files.autoSave` `onFocusChange` and `onWindowChange` save on window change.
+                if matches!(
+                    wb.settings.settings().files.auto_save,
+                    nv_settings::AutoSave::OnFocusChange | nv_settings::AutoSave::OnWindowChange
+                ) {
+                    wb.save_all(window, cx);
+                }
             }
             window.refresh();
             cx.notify();
@@ -120,6 +132,10 @@ impl Workbench {
             this.update(cx, |wb, cx| wb.should_close(window, cx))
                 .unwrap_or(true)
         });
+        let mut settings = SettingsStore::new();
+        if let Err(err) = settings.set_user(crate::settings::user_settings_text(cx).as_deref()) {
+            tracing::warn!(%err, "user settings not applied");
+        }
         Self {
             focus_handle: cx.focus_handle(),
             sidebar_visible: true,
@@ -141,6 +157,7 @@ impl Workbench {
                 .and_then(|m| m.0.clone()),
             context: ContextKeys::new(),
             renders: 0,
+            settings,
         }
     }
 
@@ -161,9 +178,22 @@ impl Workbench {
 
     /// Clear the error `source` set, if it is the one shown.
     pub(crate) fn clear_message(&mut self, source: &MessageSource) {
-        if self.message.as_ref().is_some_and(|m| &m.source == source) {
+        if self
+            .message
+            .as_ref()
+            .is_some_and(|m| &m.source == source || m.source == MessageSource::Other)
+        {
             self.message = None;
         }
+    }
+
+    /// Show `text` in the status bar until the next open or save (VS Code shows an error
+    /// notification).
+    pub(crate) fn show_error(&mut self, text: impl Into<String>) {
+        self.message = Some(StatusMessage {
+            text: text.into(),
+            source: MessageSource::Other,
+        });
     }
 
     /// Run `f` against the active workbench and its window.

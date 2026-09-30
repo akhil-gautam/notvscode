@@ -255,3 +255,19 @@ fn light_2026_loads() {
         Some(Rgba::rgb(0xff, 0xff, 0xff))
     );
 }
+
+#[test]
+fn builtin_themes_load_by_id_and_label() {
+    for b in nv_theme::BUILTIN_THEMES {
+        let t = Theme::builtin(b.id).unwrap_or_else(|| panic!("{} loads", b.id));
+        assert_eq!(t.kind, b.kind, "{}", b.id);
+        assert_eq!(t.name, b.id);
+        assert_eq!(t.skipped_entries(), 0, "{}", b.id);
+    }
+    assert_eq!(
+        Theme::builtin("Dark (Visual Studio)").unwrap().name,
+        "Visual Studio Dark"
+    );
+    assert!(Theme::builtin(nv_theme::DEFAULT_THEME_ID).is_some());
+    assert!(Theme::builtin("Solarized Dark").is_none());
+}

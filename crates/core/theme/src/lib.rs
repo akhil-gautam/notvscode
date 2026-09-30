@@ -107,6 +107,77 @@ fn embedded(name: &str) -> Option<String> {
         .map(|(_, s)| s.to_string())
 }
 
+/// A color theme VS Code ships (extension `theme-defaults`) and notvscode embeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuiltinTheme {
+    /// The `workbench.colorTheme` value (the theme's `id` in VS Code's package.json).
+    pub id: &'static str,
+    /// The name the Color Theme picker shows (`package.nls.json`).
+    pub label: &'static str,
+    pub kind: ThemeKind,
+    file: &'static str,
+}
+
+const fn builtin(
+    id: &'static str,
+    label: &'static str,
+    kind: ThemeKind,
+    file: &'static str,
+) -> BuiltinTheme {
+    BuiltinTheme {
+        id,
+        label,
+        kind,
+        file,
+    }
+}
+
+/// The embedded themes in VS Code's package.json order (the high contrast themes are not
+/// embedded yet).
+pub const BUILTIN_THEMES: [BuiltinTheme; 8] = [
+    builtin(
+        "Light 2026",
+        "Light 2026",
+        ThemeKind::Light,
+        "./2026-light.json",
+    ),
+    builtin(
+        "Dark 2026",
+        "Dark 2026",
+        ThemeKind::Dark,
+        "./2026-dark.json",
+    ),
+    builtin("Dark+", "Dark+", ThemeKind::Dark, "./dark_plus.json"),
+    builtin(
+        "Dark Modern",
+        "Dark Modern",
+        ThemeKind::Dark,
+        "./dark_modern.json",
+    ),
+    builtin("Light+", "Light+", ThemeKind::Light, "./light_plus.json"),
+    builtin(
+        "Light Modern",
+        "Light Modern",
+        ThemeKind::Light,
+        "./light_modern.json",
+    ),
+    builtin(
+        "Visual Studio Dark",
+        "Dark (Visual Studio)",
+        ThemeKind::Dark,
+        "./dark_vs.json",
+    ),
+    builtin(
+        "Visual Studio Light",
+        "Light (Visual Studio)",
+        ThemeKind::Light,
+        "./light_vs.json",
+    ),
+];
+
+/// VS Code's `workbench.colorTheme` default on a dark system.
+pub const DEFAULT_THEME_ID: &str = "Dark 2026";
+
 impl Theme {
     pub fn from_json(
         name: &str,
@@ -134,6 +205,23 @@ impl Theme {
     /// True when the theme (or its include chain) sets `key` itself.
     pub fn defines(&self, key: &str) -> bool {
         self.colors.contains_key(key)
+    }
+
+    /// The embedded theme whose `workbench.colorTheme` id is `id`. VS Code also accepts a
+    /// theme's label (settings written before themes had ids), so labels match too.
+    pub fn builtin(id: &str) -> Option<Theme> {
+        let b = BUILTIN_THEMES
+            .iter()
+            .find(|b| b.id == id)
+            .or_else(|| BUILTIN_THEMES.iter().find(|b| b.label == id))?;
+        let json = embedded(b.file)?;
+        match Self::from_json(b.id, &json, &embedded) {
+            Ok(t) => Some(t),
+            Err(err) => {
+                tracing::warn!(id, %err, "embedded theme failed to load");
+                None
+            }
+        }
     }
 
     /// VS Code's default dark theme since 1.139 ("Dark 2026"; includes Dark Modern).

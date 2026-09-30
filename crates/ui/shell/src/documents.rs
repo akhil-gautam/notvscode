@@ -3,7 +3,6 @@
 //! quit, the window title and the status bar items.
 use crate::{
     completion::{Completer, Completion, completion},
-    globals::ThemeExt,
     labels::{tab_descriptions, tildify, untitled_name},
     workbench::{MessageSource, StatusMessage, Workbench},
 };
@@ -12,11 +11,15 @@ use gpui::{
     PromptLevel, Subscription, Task, WeakEntity, Window, WindowHandle,
 };
 use nv_editor::{Editor, EditorOptions};
-use nv_editor_view::{EditorEvent, EditorStyle, EditorView};
+use nv_editor_view::{EditorEvent, EditorView};
 use nv_fs::{FileMeta, FsError, Loaded};
+use nv_settings::AutoSave;
 use nv_text::{Buffer, LineEnding};
 use nv_widgets::busy::BUSY_RETRY;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// A document's identity for work that finishes later (a load, a save, a prompt): tabs move
 /// and close meanwhile.
@@ -45,6 +48,8 @@ pub struct Document {
     /// The tab label, kept current by [`Workbench::refresh_name`].
     name: String,
     saves: Saves,
+    /// Bumped by every edit; an `afterDelay` auto save only runs if it is unchanged.
+    autosave_epoch: u64,
     _subscription: Subscription,
 }
 
@@ -294,13 +299,16 @@ impl Workbench {
         let id = self.next_doc_id;
         self.next_doc_id += 1;
         let saved_version = editor.alternative_version();
-        let style = EditorStyle::from_theme(cx.theme());
-        let view = cx.new(|cx| EditorView::new(editor, style, window, cx));
+        let settings = self.settings.for_language(editor.language().id);
+        let style = crate::settings::editor_style(&settings, cx);
+        let blinks = crate::settings::cursor_blinks(&settings);
+        let view = cx.new(|cx| {
+            let mut view = EditorView::new(editor, style, window, cx);
+            view.set_cursor_blinking(blinks, cx);
+            view
+        });
         let subscription = cx.subscribe_in(&view, window, move |wb, _, ev, window, cx| {
-            if *ev == EditorEvent::Changed {
-                wb.refresh_name(id, cx);
-            }
-            wb.sync_editor_state(window, cx);
+            wb.on_editor_event(id, *ev, window, cx);
         });
         let mut doc = Document {
             id,
@@ -314,6 +322,7 @@ impl Workbench {
             saved_version,
             name: String::new(),
             saves: Saves::default(),
+            autosave_epoch: 0,
             _subscription: subscription,
         };
         doc.name = doc_name(&doc, cx);
@@ -385,11 +394,18 @@ impl Workbench {
         } else {
             self.languages.for_path(&path)
         };
+        let settings = self
+            .settings
+            .for_language(language.as_ref().map_or("plaintext", |l| l.config.id));
         let options = EditorOptions {
             read_only: loaded.meta.read_only,
+            tab_size: settings.editor.tab_size,
+            insert_spaces: settings.editor.insert_spaces,
             ..EditorOptions::default()
         };
         let editor = Editor::new(Buffer::from_rope(loaded.rope), language, options);
+        let style = crate::settings::editor_style(&settings, cx);
+        let blinks = crate::settings::cursor_blinks(&settings);
         let doc = &mut self.documents[ix];
         doc.saved_version = editor.alternative_version();
         doc.key = Some(key);
@@ -397,7 +413,11 @@ impl Workbench {
         doc.loading = false;
         doc.new_file = new_file;
         let view = doc.view.clone();
-        view.update(cx, |v, cx| v.set_editor(editor, cx));
+        view.update(cx, |v, cx| {
+            v.set_editor(editor, cx);
+            v.set_style(style, cx);
+            v.set_cursor_blinking(blinks, cx);
+        });
         self.refresh_name(id, cx);
         self.clear_message(&MessageSource::Open(path));
         self.sync_editor_state(window, cx);
@@ -458,6 +478,36 @@ impl Workbench {
         if let Some(id) = self.active_document().map(|d| d.id) {
             self.save_document(id, true, window, cx).detach();
         }
+    }
+
+    /// `workbench.action.files.saveAll`: every dirty editor.
+    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty: Vec<DocId> = self
+            .documents
+            .iter()
+            .filter(|d| d.is_dirty(cx))
+            .map(|d| d.id)
+            .collect();
+        for id in dirty {
+            self.save_document(id, false, window, cx).detach();
+        }
+    }
+
+    /// `workbench.action.openSettingsJson`: the user's `settings.json`, created with VS
+    /// Code's `{}` content first when it does not exist.
+    pub fn open_user_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = crate::settings::user_settings_file(cx) else {
+            self.show_error("Unable to open settings: no home directory");
+            cx.notify();
+            return;
+        };
+        if let Err(err) = crate::settings::create_if_not_exists(&path) {
+            tracing::warn!(path = %path.display(), %err, "cannot create user settings");
+            self.show_error(format!("Unable to create '{}' ({err}).", path.display()));
+            cx.notify();
+            return;
+        }
+        self.open_path(path, window, cx);
     }
 
     /// Where Save As starts: VS Code `defaultFilePath`, the folder of the most recently
@@ -613,6 +663,9 @@ impl Workbench {
         let ok = result.is_ok();
         match result {
             Ok((path, key)) => {
+                if Some(&path) == crate::settings::user_settings_file(cx).as_ref() {
+                    crate::settings::reload_user_settings(cx);
+                }
                 if let Some(ix) = self.index_of(id) {
                     let d = &mut self.documents[ix];
                     d.saved_version = version;
@@ -809,6 +862,73 @@ impl Workbench {
         if self.should_close(window, cx) {
             window.remove_window();
         }
+    }
+
+    /// An open editor changed, gained or lost focus: its tab label, title and status bar,
+    /// then `files.autoSave` (`afterDelay` saves once edits pause for `files.autoSaveDelay`,
+    /// `onFocusChange` saves when the editor loses focus).
+    fn on_editor_event(
+        &mut self,
+        id: DocId,
+        ev: EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ev == EditorEvent::Changed {
+            self.refresh_name(id, cx);
+        }
+        self.sync_editor_state(window, cx);
+        let Some(ix) = self.index_of(id) else { return };
+        // An untitled file has nowhere to go without asking, so auto save skips it.
+        if self.documents[ix].path.is_none() || !self.documents[ix].is_dirty(cx) {
+            return;
+        }
+        let files = &self.settings.settings().files;
+        let (mode, delay) = (files.auto_save, files.auto_save_delay);
+        match (ev, mode) {
+            (EditorEvent::Changed, AutoSave::AfterDelay) => {
+                let doc = &mut self.documents[ix];
+                doc.autosave_epoch += 1;
+                let epoch = doc.autosave_epoch;
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(delay))
+                        .await;
+                    this.update_in(cx, |wb, window, cx| {
+                        let Some(ix) = wb.index_of(id) else { return };
+                        let doc = &wb.documents[ix];
+                        if doc.autosave_epoch == epoch && doc.is_dirty(cx) {
+                            wb.save_document(id, false, window, cx).detach();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            (EditorEvent::Blurred, AutoSave::OnFocusChange | AutoSave::OnWindowChange) => {
+                self.save_document(id, false, window, cx).detach();
+            }
+            _ => {}
+        }
+    }
+
+    /// Re-apply the merged settings (and the current theme) to every open editor.
+    pub fn apply_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        for doc in &self.documents {
+            let language = doc.view.read(cx).editor().language().id;
+            let settings = self.settings.for_language(language);
+            let style = crate::settings::editor_style(&settings, cx);
+            let blinks = crate::settings::cursor_blinks(&settings);
+            doc.view.update(cx, |v, cx| {
+                v.set_style(style, cx);
+                v.set_cursor_blinking(blinks, cx);
+                v.update_editor(cx, |ed| {
+                    ed.set_tab_size(settings.editor.tab_size);
+                    ed.options.insert_spaces = settings.editor.insert_spaces;
+                });
+            });
+        }
+        cx.notify();
     }
 
     /// Window title, edited dot and status bar after any editor change. (Context keys are

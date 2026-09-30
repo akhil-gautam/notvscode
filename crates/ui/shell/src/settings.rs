@@ -1,0 +1,216 @@
+//! `settings.json`, live: the user's file is read at startup, watched, and re-applied on every
+//! change (and on save from inside the app); each window merges it with its folder's
+//! `.vscode/settings.json`. Applying settings restyles every open editor and switches the
+//! color theme, like VS Code's configuration change events.
+use crate::{globals::ThemeGlobal, workbench::Workbench};
+use futures::StreamExt;
+use gpui::{App, Context, Global, Window, px};
+use nv_editor_view::EditorStyle;
+use nv_fs::watch::Watcher;
+use nv_settings::{CursorBlinking, Settings, SettingsStore};
+use nv_theme::Theme;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+/// VS Code's content for a user `settings.json` it creates (`createIfNotExists`).
+pub const NEW_SETTINGS_FILE: &str = "{\n}";
+
+/// How long file events must be quiet before the settings are re-read.
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// The user's `settings.json`: where it is, its last text, and the watch on its folder.
+pub struct UserSettings {
+    pub path: Option<PathBuf>,
+    pub text: Option<String>,
+    _watcher: Option<Watcher>,
+}
+impl Global for UserSettings {}
+
+/// Font names the platform has, read once (listing the system fonts is slow).
+struct FontNames(Vec<String>);
+impl Global for FontNames {}
+
+/// The user settings text, or `None` before [`load_user_settings`] ran or without a file.
+pub fn user_settings_text(cx: &App) -> Option<String> {
+    cx.try_global::<UserSettings>().and_then(|u| u.text.clone())
+}
+
+/// The user's `settings.json` path: the loaded one, else the default location.
+pub fn user_settings_file(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<UserSettings>()
+        .and_then(|u| u.path.clone())
+        .or_else(nv_settings::user_settings_path)
+}
+
+/// File watching is on (the app turns it on at startup). gpui's test scheduler rejects
+/// wakeups from other threads, so tests leave it off and re-read files explicitly.
+pub struct FileWatching;
+impl Global for FileWatching {}
+
+/// Turn on watching of settings files and open folders.
+pub fn enable_file_watching(cx: &mut App) {
+    cx.set_global(FileWatching);
+}
+
+/// Read the user's `settings.json` at `path`, apply it, and (with [`FileWatching`]) watch it
+/// for changes. A missing file is an empty layer; the watch covers the file being created
+/// later.
+pub fn load_user_settings(cx: &mut App, path: PathBuf) {
+    let watcher = if cx.has_global::<FileWatching>() {
+        watch_file(cx, &path, reload_user_settings)
+    } else {
+        None
+    };
+    cx.set_global(UserSettings {
+        path: Some(path),
+        text: None,
+        _watcher: watcher,
+    });
+    reload_user_settings(cx);
+}
+
+/// Watch the folder of `path` and run `on_change` on the main thread whenever `path`
+/// changes. `None` (logged) when the folder cannot be watched, e.g. it does not exist.
+pub fn watch_file(cx: &mut App, path: &Path, on_change: fn(&mut App)) -> Option<Watcher> {
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+    let watched = path.to_path_buf();
+    let dir = path.parent()?;
+    let watcher = match Watcher::new(dir, false, WATCH_DEBOUNCE, move |batch| {
+        if batch.rescan || batch.paths.iter().any(|p| p == &watched) {
+            let _ = tx.unbounded_send(());
+        }
+    }) {
+        Ok(w) => w,
+        Err(err) => {
+            tracing::info!(%err, "settings file is not watched");
+            return None;
+        }
+    };
+    cx.spawn(async move |cx| {
+        while rx.next().await.is_some() {
+            cx.update(on_change);
+        }
+    })
+    .detach();
+    Some(watcher)
+}
+
+/// Re-read the user's `settings.json` and apply it everywhere. A file that fails to parse
+/// keeps the previous settings (logged), as VS Code keeps working with a broken file.
+pub fn reload_user_settings(cx: &mut App) {
+    let Some(path) = cx.try_global::<UserSettings>().and_then(|u| u.path.clone()) else {
+        return;
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            tracing::warn!(path = %path.display(), %err, "cannot read user settings");
+            return;
+        }
+    };
+    let mut store = SettingsStore::new();
+    if let Err(err) = store.set_user(text.as_deref()) {
+        tracing::warn!(path = %path.display(), %err, "user settings not applied");
+        return;
+    }
+    if cx
+        .try_global::<UserSettings>()
+        .and_then(|u| u.text.as_ref())
+        == text.as_ref()
+    {
+        return;
+    }
+    cx.global_mut::<UserSettings>().text = text.clone();
+    set_theme_by_id(cx, &store.settings().workbench.color_theme);
+    for_each_workbench(cx, move |wb, window, cx| {
+        if let Err(err) = wb.settings.set_user(text.as_deref()) {
+            tracing::warn!(%err, "user settings not applied");
+        }
+        wb.apply_settings(window, cx);
+    });
+}
+
+/// Switch to the embedded theme `id` (`workbench.colorTheme`); an unknown id falls back to
+/// VS Code's default. Does nothing when that theme is already current.
+pub fn set_theme_by_id(cx: &mut App, id: &str) {
+    if cx.global::<ThemeGlobal>().0.name == id {
+        return;
+    }
+    let theme = Theme::builtin(id).unwrap_or_else(|| {
+        tracing::warn!(id, "unknown color theme; using the default");
+        Theme::builtin(nv_theme::DEFAULT_THEME_ID).unwrap_or_else(Theme::dark_2026)
+    });
+    set_theme(cx, Arc::new(theme));
+}
+
+/// Make `theme` current and restyle every window (the Color Theme picker previews this way).
+pub fn set_theme(cx: &mut App, theme: Arc<Theme>) {
+    if cx.global::<ThemeGlobal>().0.name == theme.name {
+        return;
+    }
+    cx.set_global(ThemeGlobal(theme));
+    for_each_workbench(cx, |wb, window, cx| wb.apply_settings(window, cx));
+}
+
+/// Run `f` on every workbench window after the current update (a window being updated
+/// cannot be updated again, and settings changes arrive from inside one).
+pub fn for_each_workbench(
+    cx: &mut App,
+    f: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+) {
+    cx.defer(move |cx| {
+        for handle in cx.windows() {
+            if let Some(handle) = handle.downcast::<Workbench>() {
+                handle.update(cx, |wb, window, cx| f(wb, window, cx)).ok();
+            }
+        }
+        cx.refresh_windows();
+    });
+}
+
+/// The first family of VS Code's comma-separated `editor.fontFamily` that the platform has
+/// (quotes stripped; the generic `monospace` is Menlo on macOS). Falls back to Menlo.
+pub fn resolve_font_family(families: &str, available: &[String]) -> String {
+    families
+        .split(',')
+        .map(|f| f.trim().trim_matches(|c| c == '\'' || c == '"').trim())
+        .filter(|f| !f.is_empty())
+        .map(|f| if f == "monospace" { "Menlo" } else { f })
+        .find(|f| available.iter().any(|a| a.eq_ignore_ascii_case(f)))
+        .unwrap_or("Menlo")
+        .to_string()
+}
+
+/// The editor style for `settings` under the current theme.
+pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
+    if cx.try_global::<FontNames>().is_none() {
+        let names = cx.text_system().all_font_names();
+        cx.set_global(FontNames(names));
+    }
+    let mut style = EditorStyle::from_theme(&cx.global::<ThemeGlobal>().0);
+    style.font_family =
+        resolve_font_family(&settings.editor.font_family, &cx.global::<FontNames>().0).into();
+    style.font_size = px(settings.editor.font_size);
+    style.line_height = px(settings.editor.line_height);
+    style
+}
+
+/// `editor.cursorBlinking` other than `solid` blinks.
+pub fn cursor_blinks(settings: &Settings) -> bool {
+    settings.editor.cursor_blinking != CursorBlinking::Solid
+}
+
+/// Create the settings file with VS Code's initial content when it does not exist.
+pub fn create_if_not_exists(path: &Path) -> std::io::Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, NEW_SETTINGS_FILE)
+}

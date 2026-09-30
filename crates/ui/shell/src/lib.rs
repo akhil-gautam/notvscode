@@ -10,6 +10,7 @@ pub mod labels;
 pub mod layout;
 pub mod menus;
 pub mod parts;
+pub mod settings;
 pub mod theme_ext;
 pub mod user;
 pub mod window;
@@ -18,6 +19,7 @@ pub mod workbench;
 pub use globals::{
     AppHandler, Commands, ContextKeysGlobal, KeymapGlobal, ThemeExt, ThemeGlobal, dispatch_command,
 };
+pub use settings::{load_user_settings, reload_user_settings};
 pub use user::{load_user_keybindings, user_keybindings_path};
 pub use workbench::Workbench;
 

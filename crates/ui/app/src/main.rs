@@ -8,9 +8,13 @@ fn main() {
     tracing_subscriber::fmt().with_env_filter(filter).init();
     gpui_platform::application().run(|cx: &mut App| {
         nv_shell::init(cx);
+        nv_shell::settings::enable_file_watching(cx);
         nv_shell::keyboard::use_system_layout(cx);
         if let Some(path) = nv_shell::user_keybindings_path() {
             nv_shell::load_user_keybindings(cx, &path);
+        }
+        if let Some(path) = nv_settings::user_settings_path() {
+            nv_shell::load_user_settings(cx, path);
         }
         // VS Code's new-window size, centred on the primary display and, when it is the only
         // one, fitted into its visible frame; NOTVSCODE_WINDOW_BOUNDS (the parity capture) pins

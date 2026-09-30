@@ -1,0 +1,176 @@
+//! `settings.json` live: the user file styles editors, sets per-language options, switches
+//! the color theme, reloads on save, and drives `files.autoSave`.
+mod support;
+
+use gpui::TestAppContext;
+use nv_shell::{ThemeGlobal, settings::resolve_font_family};
+use std::time::Duration;
+use support::{Harness, setup};
+
+fn with_user_settings(cx: &mut TestAppContext, h: &Harness, json: &str) -> std::path::PathBuf {
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, json).unwrap();
+    let p = path.clone();
+    cx.update(|cx| nv_shell::load_user_settings(cx, p));
+    cx.run_until_parked();
+    path
+}
+
+fn font(h: &Harness, cx: &mut TestAppContext) -> (String, f32, f32, u32, bool) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            let v = v.read(cx);
+            let s = v.style();
+            (
+                s.font_family.to_string(),
+                f32::from(s.font_size),
+                f32::from(s.line_height),
+                v.editor().options.tab_size,
+                v.editor().options.insert_spaces,
+            )
+        })
+        .unwrap()
+}
+
+fn theme_name(cx: &mut TestAppContext) -> String {
+    cx.update(|cx| cx.global::<ThemeGlobal>().0.name.clone())
+}
+
+#[test]
+fn font_family_picks_the_first_installed_family() {
+    let fonts = vec!["Menlo".to_string(), "Fira Code".to_string()];
+    assert_eq!(
+        resolve_font_family("'JetBrains Mono', \"Fira Code\", monospace", &fonts),
+        "Fira Code"
+    );
+    assert_eq!(resolve_font_family("Nope, monospace", &fonts), "Menlo");
+    assert_eq!(resolve_font_family("", &fonts), "Menlo");
+}
+
+#[gpui::test]
+fn user_settings_style_new_and_open_editors(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let rs = h.file("main.rs", "fn main() {}\n");
+    h.open(cx, &rs);
+    // VS Code's defaults: Menlo 12, line height 1.5 × 12, tab size 4, spaces.
+    assert_eq!(font(&h, cx), ("Menlo".into(), 12., 18., 4, true));
+
+    let path = with_user_settings(
+        cx,
+        &h,
+        r#"{
+            // JSONC: comments and trailing commas
+            "editor.fontSize": 14,
+            "editor.lineHeight": 1.5,
+            "[rust]": { "editor.tabSize": 2, "editor.insertSpaces": false },
+        }"#,
+    );
+    assert_eq!(font(&h, cx), ("Menlo".into(), 14., 21., 2, false));
+
+    let txt = h.file("a.txt", "x\n");
+    h.open(cx, &txt);
+    assert_eq!(font(&h, cx), ("Menlo".into(), 14., 21., 4, true));
+
+    std::fs::write(&path, r#"{ "editor.fontSize": 20 }"#).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert_eq!(font(&h, cx), ("Menlo".into(), 20., 30., 4, true));
+}
+
+#[gpui::test]
+fn color_theme_setting_switches_the_theme(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    assert_eq!(theme_name(cx), "Dark 2026");
+    let path = with_user_settings(cx, &h, r#"{ "workbench.colorTheme": "Light Modern" }"#);
+    assert_eq!(theme_name(cx), "Light Modern");
+    let rs = h.file("main.rs", "fn main() {}\n");
+    h.open(cx, &rs);
+    let bg = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).style().background
+        })
+        .unwrap();
+    let light = nv_theme::Theme::light_modern();
+    assert_eq!(
+        bg,
+        nv_editor_view::style::hsla(light.color("editor.background").unwrap())
+    );
+
+    // A broken file keeps the last good settings; an unknown theme falls back to Dark 2026.
+    std::fs::write(&path, "{ \"workbench.colorTheme\": ").unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert_eq!(theme_name(cx), "Light Modern");
+    std::fs::write(&path, r#"{ "workbench.colorTheme": "Monokai Pro" }"#).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert_eq!(theme_name(cx), "Dark 2026");
+}
+
+#[gpui::test]
+fn open_user_settings_creates_the_file_and_saving_applies_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.dir.join("user").join("settings.json");
+    let p = path.clone();
+    cx.update(|cx| nv_shell::load_user_settings(cx, p));
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.openSettingsJson", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\n}");
+    assert_eq!(h.title(cx), "settings.json");
+
+    let visible_after_blink = |h: &Harness, cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view().unwrap().read(cx).cursor_visible()
+            })
+            .unwrap()
+    };
+    assert!(!visible_after_blink(&h, cx), "the default cursor blinks");
+    cx.simulate_keystrokes(h.any, "down");
+    cx.simulate_input(h.any, "\"editor.cursorBlinking\": \"solid\"\n");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert!(visible_after_blink(&h, cx), "a solid cursor stays visible");
+}
+
+#[gpui::test]
+fn auto_save_after_delay(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    with_user_settings(
+        cx,
+        &h,
+        r#"{ "files.autoSave": "afterDelay", "files.autoSaveDelay": 500 }"#,
+    );
+    let a = h.file("a.txt", "hello\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "well ");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "hello\n");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "well hello\n");
+    assert_eq!(h.title(cx), "a.txt");
+}
+
+#[gpui::test]
+fn auto_save_on_focus_change(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    with_user_settings(cx, &h, r#"{ "files.autoSave": "onFocusChange" }"#);
+    let a = h.file("a.txt", "hello\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    // Opening the command palette moves focus out of the editor.
+    cx.simulate_keystrokes(h.any, "shift-cmd-p");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "xhello\n");
+}

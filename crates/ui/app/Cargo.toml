@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
+nv_settings.workspace = true
 nv_shell.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
