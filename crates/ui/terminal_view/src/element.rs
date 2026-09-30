@@ -3,14 +3,15 @@
 //! way xterm.js's WebGL renderer places them) → underlines → the other cursor shapes.
 use crate::{TerminalStyle, TerminalView, style::hsla, view::Measured};
 use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, Entity, Font, FontStyle, GlobalElementId, Hsla,
-    IntoElement, LayoutId, Pixels, ShapedLine, SharedString, StrikethroughStyle, Style, TextRun,
+    App, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, Font,
+    FontStyle, GlobalElementId, Hsla, IntoElement, LayoutId, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, ShapedLine, SharedString, StrikethroughStyle, Style, TextRun,
     UnderlineStyle, Window, fill, font, point, px, relative, size,
 };
 use nv_terminal::{
     frame::{Frame, FrameCell, FrameCursor, FrameCursorShape, Underline},
     links::TerminalLink,
-    metrics::{PADDING_LEFT, PADDING_TOP},
+    metrics::{PADDING_LEFT, PADDING_TOP, SCROLLBAR_WIDTH},
 };
 
 pub struct TerminalElement {
@@ -21,6 +22,14 @@ impl TerminalElement {
     pub fn new(view: Entity<TerminalView>) -> Self {
         Self { view }
     }
+}
+
+/// The grid's top-left inside the pane: after `.xterm`'s padding.
+pub(crate) fn content_origin(bounds: Bounds<Pixels>) -> gpui::Point<Pixels> {
+    point(
+        bounds.origin.x + px(PADDING_LEFT),
+        bounds.origin.y + px(PADDING_TOP),
+    )
 }
 
 pub(crate) fn cell_font(style: &TerminalStyle, bold: bool, italic: bool) -> Font {
@@ -50,6 +59,33 @@ pub struct Prepaint {
     /// The cursor to draw (`None` while blinked off or hidden).
     cursor: Option<FrameCursor>,
     link: Option<TerminalLink>,
+    /// The IME composition, shaped, drawn over the cursor.
+    marked: Option<ShapedLine>,
+    /// The scrollbar slider (shown while hovered or after a wheel scroll).
+    slider: Option<(Bounds<Pixels>, Hsla)>,
+}
+
+/// Minimum slider height, VS Code's `ScrollbarState` `MINIMUM_SLIDER_SIZE`.
+const MIN_SLIDER: f32 = 20.0;
+
+/// The vertical slider: the viewport's share of scrollback + screen, placed by the scroll
+/// position.
+fn slider_bounds(bounds: Bounds<Pixels>, frame: &Frame) -> Option<Bounds<Pixels>> {
+    if frame.history_size == 0 {
+        return None;
+    }
+    let total = (frame.history_size + frame.rows) as f32;
+    let h = bounds.size.height.as_f32();
+    let slider = (h * frame.rows as f32 / total).max(MIN_SLIDER).min(h);
+    let top_line = (frame.history_size - frame.display_offset.min(frame.history_size)) as f32;
+    let y = (h - slider) * top_line / frame.history_size as f32;
+    Some(Bounds::new(
+        point(
+            bounds.right() - px(SCROLLBAR_WIDTH),
+            bounds.origin.y + px(y),
+        ),
+        size(px(SCROLLBAR_WIDTH), px(slider)),
+    ))
 }
 
 /// Shape one row: its text up to the last visible character, in runs split where the font
@@ -158,7 +194,38 @@ impl Element for TerminalElement {
                 .collect();
             let cursor = frame.cursor.filter(|c| !(c.blinking && !view.blink_on));
             view.frames += 1;
+            let marked = view.marked.clone().map(|text| {
+                let run = TextRun {
+                    len: text.len(),
+                    font: cell_font(&style, false, false),
+                    color: hsla(
+                        frame
+                            .cells
+                            .first()
+                            .map_or(style.palette.foreground, |c| c.fg),
+                    ),
+                    background_color: Some(style.background()),
+                    underline: Some(UnderlineStyle {
+                        color: None,
+                        thickness: px(1.0),
+                        wavy: false,
+                    }),
+                    strikethrough: None,
+                };
+                window.text_system().shape_line(
+                    SharedString::from(text),
+                    style.font_size,
+                    &[run],
+                    None,
+                )
+            });
+            let slider = (view.hovered || view.scrolled || view.selecting)
+                .then(|| slider_bounds(bounds, &frame))
+                .flatten()
+                .map(|b| (b, style.slider));
             Prepaint {
+                marked,
+                slider,
                 cursor,
                 rows,
                 measured,
@@ -177,15 +244,18 @@ impl Element for TerminalElement {
         _: &mut (),
         p: &mut Prepaint,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
+        let focus_handle = self.view.read(cx).focus_handle.clone();
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.view.clone()),
+            cx,
+        );
         let g = p.measured.geometry;
         let cw = g.cell_width_pt();
         let ch = g.cell_height_pt();
-        let origin = point(
-            bounds.origin.x + px(PADDING_LEFT),
-            bounds.origin.y + px(PADDING_TOP),
-        );
+        let origin = content_origin(bounds);
         let cell_bounds = |row: usize, col: usize, cols: usize| {
             Bounds::new(
                 point(
@@ -367,6 +437,36 @@ impl Element for TerminalElement {
                     }
                     FrameCursorShape::Block => {}
                 }
+            }
+            if let (Some(text), Some(c)) = (&p.marked, p.frame.cursor) {
+                let at = point(
+                    origin.x + px(c.col as f32 * cw),
+                    origin.y + px(c.row as f32 * ch),
+                );
+                if let Err(err) = text.paint(at, px(ch), gpui::TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint the composition");
+                }
+            }
+            if let Some((b, color)) = p.slider {
+                window.paint_quad(fill(b, color));
+            }
+        });
+        // A selection drag follows the pointer out of the view and ends wherever the button
+        // comes up.
+        let view = self.view.clone();
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble && ev.pressed_button == Some(MouseButton::Left) {
+                view.update(cx, |v, cx| {
+                    if v.selecting && v.bounds.is_some_and(|b| !b.contains(&ev.position)) {
+                        v.drag_to(ev.position, cx)
+                    }
+                });
+            }
+        });
+        let view = self.view.clone();
+        window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                view.update(cx, |v, cx| v.on_mouse_up(ev, window, cx));
             }
         });
     }

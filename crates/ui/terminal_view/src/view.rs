@@ -2,12 +2,13 @@ use crate::{TerminalElement, TerminalStyle};
 use futures::StreamExt;
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable,
-    Pixels, Render, Subscription, Window, div, prelude::*,
+    MouseButton as GpuiButton, Pixels, Render, Subscription, Window, div, prelude::*,
 };
 use nv_terminal::{
     RawEvent, Terminal, TerminalEvent, TerminalSize,
     frame::{Frame, FrameOptions},
-    links::TerminalLink,
+    interact::WheelAccumulator,
+    links::{LinkTarget, TerminalLink},
     metrics::{CellGeometry, FontMetrics, content_size, grid_size},
 };
 use nv_widgets::busy::{self, Unavailable};
@@ -27,6 +28,8 @@ pub enum TerminalViewEvent {
     Bell,
     /// The shell exited, with its code (`None`: killed by a signal).
     Exited(Option<i32>),
+    /// cmd+click on a link.
+    OpenLink(LinkTarget),
 }
 
 /// The measured cell for a style at a scale factor.
@@ -55,6 +58,18 @@ pub struct TerminalView {
     /// The element's bounds at the last frame.
     pub(crate) bounds: Option<Bounds<Pixels>>,
     pub(crate) hovered_link: Option<TerminalLink>,
+    /// The IME's composition.
+    pub(crate) marked: Option<String>,
+    pub(crate) pointer: Option<gpui::Point<Pixels>>,
+    pub(crate) hovered: bool,
+    pub(crate) cmd_held: bool,
+    /// A left-button drag is selecting.
+    pub(crate) selecting: bool,
+    /// The wheel moved the view (the scrollbar shows).
+    pub(crate) scrolled: bool,
+    pub(crate) wheel: WheelAccumulator,
+    pub(crate) cwd: Option<std::path::PathBuf>,
+    pub(crate) home: Option<std::path::PathBuf>,
     process_name: Option<String>,
     process_polled: Option<Instant>,
     window: AnyWindowHandle,
@@ -101,6 +116,15 @@ impl TerminalView {
             measured: None,
             bounds: None,
             hovered_link: None,
+            marked: None,
+            pointer: None,
+            hovered: false,
+            cmd_held: false,
+            selecting: false,
+            scrolled: false,
+            wheel: WheelAccumulator::default(),
+            cwd: None,
+            home: None,
             process_name: None,
             process_polled: None,
             window: window.window_handle(),
@@ -371,12 +395,27 @@ impl Focusable for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // cmd over a link shows the hand, like xterm.js's linkifier.
+        let cursor = if self.cmd_held && self.hovered_link.is_some() {
+            CursorStyle::PointingHand
+        } else {
+            CursorStyle::IBeam
+        };
         div()
             .id("terminal")
             .track_focus(&self.focus_handle)
-            .cursor(CursorStyle::IBeam)
+            .cursor(cursor)
             .size_full()
             .bg(self.style.background())
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(GpuiButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(GpuiButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(GpuiButton::Right, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
+            .on_hover(cx.listener(Self::on_hover))
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
             .child(TerminalElement::new(cx.entity()))
     }
 }

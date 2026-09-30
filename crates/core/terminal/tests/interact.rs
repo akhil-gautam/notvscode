@@ -223,3 +223,15 @@ fn wheel_accumulator_keeps_fractions() {
     assert_eq!(w.lines(f32::NAN, 14.0, 1.0, None), 0);
     assert_eq!(w.lines(14.0, 0.0, 1.0, None), 0);
 }
+
+#[test]
+fn select_all_stops_at_the_last_line_with_text() {
+    let mut t = term(10, 6);
+    t.feed(b"one\r\ntwo");
+    t.select_all();
+    assert_eq!(t.selection_text().as_deref(), Some("one\ntwo"));
+    // The cursor's line counts even when empty (a fresh prompt line).
+    t.feed(b"\r\n\r\n");
+    t.select_all();
+    assert_eq!(t.selection_text().as_deref(), Some("one\ntwo\n\n"));
+}

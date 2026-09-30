@@ -25,6 +25,33 @@ pub struct TerminalStyle {
     pub slider: Hsla,
     pub slider_hover: Hsla,
     pub slider_active: Hsla,
+    pub behavior: TerminalBehavior,
+}
+
+/// Input settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerminalBehavior {
+    /// `terminal.integrated.macOptionIsMeta`.
+    pub option_is_meta: bool,
+    /// `terminal.integrated.copyOnSelection`.
+    pub copy_on_selection: bool,
+    /// `terminal.integrated.mouseWheelScrollSensitivity` / `fastScrollSensitivity` (alt).
+    pub wheel_sensitivity: f32,
+    pub fast_wheel_sensitivity: f32,
+    /// `terminal.integrated.ignoreBracketedPasteMode`.
+    pub ignore_bracketed_paste: bool,
+}
+
+impl TerminalBehavior {
+    pub fn from_settings(t: &TerminalSettings) -> Self {
+        Self {
+            option_is_meta: t.mac_option_is_meta,
+            copy_on_selection: t.copy_on_selection,
+            wheel_sensitivity: t.mouse_wheel_scroll_sensitivity,
+            fast_wheel_sensitivity: t.fast_scroll_sensitivity,
+            ignore_bracketed_paste: t.ignore_bracketed_paste_mode,
+        }
+    }
 }
 
 pub fn hsla(c: Rgb8) -> Hsla {
@@ -76,6 +103,7 @@ impl TerminalStyle {
             slider: color("scrollbarSlider.background"),
             slider_hover: color("scrollbarSlider.hoverBackground"),
             slider_active: color("scrollbarSlider.activeBackground"),
+            behavior: TerminalBehavior::from_settings(settings),
         }
     }
 

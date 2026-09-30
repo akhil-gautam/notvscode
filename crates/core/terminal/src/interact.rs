@@ -206,14 +206,19 @@ impl Terminal {
         self.with_term_mut(|term| term.selection = None);
     }
 
-    /// Select the whole buffer, scrollback included (`workbench.action.terminal.selectAll`).
+    /// Select the whole buffer, scrollback included (`workbench.action.terminal.selectAll`),
+    /// down to the cursor or the last line with text, whichever is lower.
     pub fn select_all(&mut self) {
         self.with_term_mut(|term| {
-            let top = Point::new(Line(-(term.grid().history_size() as i32)), Column(0));
-            let bottom = Point::new(
-                Line(term.screen_lines() as i32 - 1),
-                Column(term.columns() - 1),
-            );
+            let grid = term.grid();
+            let top = Point::new(Line(-(grid.history_size() as i32)), Column(0));
+            let cols = term.columns();
+            let last_text = (0..term.screen_lines() as i32)
+                .rev()
+                .find(|&l| (0..cols).any(|c| grid[Line(l)][Column(c)].c != ' '))
+                .unwrap_or(0);
+            let bottom_line = last_text.max(grid.cursor.point.line.0);
+            let bottom = Point::new(Line(bottom_line), Column(cols - 1));
             let mut s = Selection::new(SelectionType::Simple, top, Side::Left);
             s.update(bottom, Side::Right);
             term.selection = Some(s);
