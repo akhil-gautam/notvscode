@@ -247,31 +247,27 @@ impl Editor {
         self.syntax.as_mut()
     }
 
-    /// Is `offset` inside a string or comment node of the syntax tree? Strictly inside for
-    /// strings (just after a closing quote is outside); a line comment also covers its end.
-    /// Plain text and disabled syntax are neither.
+    /// Is the token at `offset` a string or comment? Like VS Code's
+    /// `AutoClosingPair.shouldAutoClose` (`findTokenIndexAtOffset(e-2)`), the token is the one
+    /// holding the char before `offset` (so just after a closing quote or `*/` is still
+    /// inside), or at a line start the one holding the char at `offset`. Plain text and
+    /// disabled syntax are neither.
     pub(crate) fn token_context(&mut self, offset: usize) -> TokenContext {
-        let line_comment = self.language.line_comment;
-        let rope = self.buffer.rope().clone();
+        let at_line_start = offset == self.line_start(self.row_of(offset));
+        let probe = if at_line_start { offset } else { offset - 1 };
         let Some(tree) = self.syntax.as_mut().and_then(|s| s.tree()) else {
             return TokenContext::default();
         };
         let mut ctx = TokenContext::default();
-        let mut node = tree
-            .root_node()
-            .descendant_for_byte_range(offset.saturating_sub(1), offset);
+        let mut node = tree.root_node().descendant_for_byte_range(probe, probe + 1);
         while let Some(n) = node {
-            let (start, end) = (n.start_byte(), n.end_byte());
-            let kind = n.kind();
-            if kind.contains("comment") && start < offset {
-                let is_line =
-                    line_comment.is_some_and(|t| rope.slice(start..start + t.len()).as_ref() == t);
-                ctx.in_comment |= offset < end || (offset == end && is_line);
-            } else if (kind.contains("string") || kind == "char_literal")
-                && start < offset
-                && offset < end
-            {
-                ctx.in_string = true;
+            if n.start_byte() <= probe && probe < n.end_byte() {
+                let kind = n.kind();
+                if kind.contains("comment") {
+                    ctx.in_comment = true;
+                } else if kind.contains("string") || kind == "char_literal" {
+                    ctx.in_string = true;
+                }
             }
             node = n.parent();
         }

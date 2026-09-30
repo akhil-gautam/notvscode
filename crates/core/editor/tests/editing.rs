@@ -56,8 +56,13 @@ fn quotes_do_not_auto_close_inside_strings_or_comments() {
     assert_eq!(type_into(&mut ts("// it |"), "'"), "// it '|");
     assert_eq!(type_into(&mut ts("x = |"), "'"), "x = '|'");
     assert_eq!(type_into(&mut ts("// x |"), "("), "// x (|)");
-    // Just after a string is outside it.
-    assert_eq!(type_into(&mut rust("f(\"a\"|)"), ","), "f(\"a\",|)");
+    // VS Code classifies by the token before the cursor (`findTokenIndexAtOffset(e-2)`):
+    // right after a closing quote or `*/` is still inside the string or comment.
+    assert_eq!(type_into(&mut rust("x(\"a\"|)"), "\""), "x(\"a\"\"|)");
+    assert_eq!(type_into(&mut ts("x = 'a'|"), "'"), "x = 'a''|");
+    assert_eq!(type_into(&mut ts("/* a */|"), "'"), "/* a */'|");
+    // At a line start the token is the one at the cursor.
+    assert_eq!(type_into(&mut ts("x = 1;\n|"), "'"), "x = 1;\n'|'");
 }
 
 #[test]

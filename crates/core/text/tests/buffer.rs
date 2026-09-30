@@ -490,3 +490,52 @@ fn alternative_version_returns_to_an_undone_state() {
     assert_ne!(b.alternative_version(), after_c);
     assert_eq!(b.history().undo_len(), 2, "d joined c's step");
 }
+
+/// Dirty tracking on top of [`History::alternative_version`]: a document saved at id `saved`
+/// is clean exactly when the buffer's id equals it.
+#[test]
+fn alternative_version_tracks_a_saved_state() {
+    let mut b = Buffer::new("");
+    let t0 = Instant::now();
+    let type_at = |b: &mut Buffer, at: usize, s: &str| {
+        b.break_undo_group();
+        b.edit_at(t0, &[(at..at, s)], &cursors(&[at]), UndoGroup::Auto)
+            .unwrap();
+    };
+    type_at(&mut b, 0, "a");
+    type_at(&mut b, 1, "b");
+    let saved = b.alternative_version();
+    b.break_undo_group(); // the undo stop a save pushes
+
+    // Undo back to the saved version reports clean.
+    type_at(&mut b, 2, "c");
+    assert_ne!(b.alternative_version(), saved, "an edit is dirty");
+    b.undo().unwrap();
+    assert_eq!(b.text(), "ab");
+    assert_eq!(b.alternative_version(), saved, "undo to the save is clean");
+
+    // Redo past it reports dirty; undo past it too.
+    b.redo().unwrap();
+    assert_ne!(
+        b.alternative_version(),
+        saved,
+        "redo past the save is dirty"
+    );
+    b.undo().unwrap();
+    b.undo().unwrap();
+    assert_eq!(b.text(), "a");
+    assert_ne!(
+        b.alternative_version(),
+        saved,
+        "undo past the save is dirty"
+    );
+
+    // An edit after undo is dirty even when it recreates the saved text.
+    type_at(&mut b, 1, "b");
+    assert_eq!(b.text(), "ab");
+    assert_ne!(
+        b.alternative_version(),
+        saved,
+        "same text, new history state"
+    );
+}
