@@ -50,6 +50,35 @@ fn preview_tabs_are_replaced_and_pinned_by_a_pinned_open() {
     assert_eq!(show(&g), ">[a d *e c]");
 }
 
+/// VS Code `openEditor`: a preview open goes right of the active tab, closing the old
+/// preview wherever it is (the probe gave `[*~x a]`).
+#[test]
+fn a_preview_open_replaces_an_inactive_preview_right_of_the_active_tab() {
+    let mut g = EditorGroups::new();
+    g.open('p', Preview, None);
+    g.open('a', Pinned, None);
+    assert_eq!(show(&g), ">[~p *a]");
+    assert_eq!(g.open('x', Preview, None), Some('p'));
+    assert_eq!(show(&g), ">[a *~x]");
+    // A preview already right of the active tab is replaced in place.
+    g.open('b', Pinned, None);
+    g.activate(0, 0);
+    assert_eq!(show(&g), ">[*a ~x b]");
+    assert_eq!(g.open('y', Preview, None), Some('x'));
+    assert_eq!(show(&g), ">[a *~y b]");
+    // A preview further right comes back next to the active tab.
+    g.open('c', Pinned, None);
+    g.activate(0, 3);
+    g.activate(0, 0);
+    g.move_tab(0, 1, 2);
+    assert_eq!(show(&g), ">[*a c ~y b]");
+    assert_eq!(g.open('z', Preview, None), Some('y'));
+    assert_eq!(show(&g), ">[a *~z c b]");
+    // The replaced preview leaves the MRU: closing the active tab goes back to `a`.
+    g.close(0, 'z');
+    assert_eq!(show(&g), ">[*a c b]");
+}
+
 #[test]
 fn closing_the_active_tab_activates_the_most_recently_used() {
     let mut g = EditorGroups::new();

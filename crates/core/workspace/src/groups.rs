@@ -79,8 +79,8 @@ impl<D: Copy + PartialEq + Debug> Group<D> {
     }
 
     /// Open per `EditorGroupModel.openEditor`: an open doc is activated (and pinned when
-    /// opened pinned); a preview open replaces the preview tab; anything else goes right of
-    /// the active tab. Returns the doc a preview replaced.
+    /// opened pinned); a new tab goes right of the active tab, and a preview open closes
+    /// the old preview tab wherever it is. Returns the doc a preview replaced.
     fn open(&mut self, doc: D, mode: OpenMode) -> Option<D> {
         if let Some(i) = self.index_of(doc) {
             if mode == OpenMode::Pinned {
@@ -93,18 +93,22 @@ impl<D: Copy + PartialEq + Debug> Group<D> {
             doc,
             preview: mode == OpenMode::Preview,
         };
+        let mut at = self.active.map_or(self.tabs.len(), |a| a + 1);
+        let mut replaced = None;
         if mode == OpenMode::Preview
             && let Some(p) = self.preview_index()
         {
-            let old = std::mem::replace(&mut self.tabs[p], tab).doc;
+            // The old preview closes, so a target past it moves one left.
+            if p < at {
+                at -= 1;
+            }
+            let old = self.tabs.remove(p).doc;
             self.mru.retain(|d| *d != old);
-            self.set_active(p);
-            return Some(old);
+            replaced = Some(old);
         }
-        let at = self.active.map_or(self.tabs.len(), |a| a + 1);
         self.tabs.insert(at, tab);
         self.set_active(at);
-        None
+        replaced
     }
 
     /// Remove `doc`; if it was active, the most recently used remaining tab becomes active.
