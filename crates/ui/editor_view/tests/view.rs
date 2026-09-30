@@ -324,3 +324,20 @@ fn blink_and_unchanged_frames_reuse_the_rows(cx: &mut TestAppContext) {
     });
     assert_eq!(frame(cx), built + 3, "a style change");
 }
+
+#[gpui::test]
+fn blink_frames_reuse_the_minimap(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, &format!("|{}", "line\n".repeat(200)));
+    let frame = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| v.minimap_builds())
+    };
+    let built = frame(cx);
+    assert!(built > 0, "the minimap is on");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(frame(cx), built, "a blink frame");
+    cx.simulate_input("x");
+    assert_eq!(frame(cx), built + 1, "an edit");
+}

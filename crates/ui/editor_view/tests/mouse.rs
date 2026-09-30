@@ -19,12 +19,12 @@ fn open<'a>(
 ) -> (Entity<EditorView>, &'a mut VisualTestContext) {
     let text = text.to_string();
     let (view, cx) = cx.add_window_view(move |window, cx| {
-        EditorView::new(
-            editor(&text),
-            EditorStyle::from_theme(&Theme::dark_2026()),
-            window,
-            cx,
-        )
+        // Without the minimap, so the text area reaches the right edge.
+        let style = EditorStyle {
+            minimap: None,
+            ..EditorStyle::from_theme(&Theme::dark_2026())
+        };
+        EditorView::new(editor(&text), style, window, cx)
     });
     let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
     // The test platform does not activate new windows, and focus events need an active one.
@@ -515,6 +515,38 @@ fn the_vertical_scrollbar_scrolls_and_never_selects(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(on, MouseButton::Left, Modifiers::default());
     assert_eq!(thumb(&view, cx, RectKind::ScrollbarThumb).0, after);
     assert_eq!(text(&view, cx), before);
+}
+
+#[gpui::test]
+fn the_vertical_scrollbar_lies_right_of_the_minimap(cx: &mut TestAppContext) {
+    // VS Code puts the minimap left of the vertical scrollbar: a press on the scrollbar
+    // track scrolls there, it is not a minimap click.
+    let content = format!("|{}", "line\n".repeat(300));
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(
+            editor(&content),
+            EditorStyle::from_theme(&Theme::dark_2026()),
+            window,
+            cx,
+        )
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let (w, h) = cx.update(|window, _| {
+        let s = window.viewport_size();
+        (s.width.as_f32(), s.height.as_f32())
+    });
+    let (_, size) = thumb(&view, cx, RectKind::ScrollbarThumb);
+    let y = h * 0.75;
+    let down = point(px(w - 5.0), px(y));
+    cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(down, MouseButton::Left, Modifiers::default());
+    let (top, _) = thumb(&view, cx, RectKind::ScrollbarThumb);
+    assert!(
+        (top + size / 2.0 - y).abs() <= 1.0,
+        "{top} + {size}/2 vs {y}"
+    );
+    assert_eq!(text(&view, cx), format!("|{}", "line\n".repeat(300)));
 }
 
 #[gpui::test]

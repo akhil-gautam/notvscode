@@ -6,7 +6,7 @@ use crate::{
     cache::LayoutKey,
     plan::{self, LineMeasure, Metrics, RectKind, RenderPlan, ViewState},
     scrollbars::SliderState,
-    view::{self, LayoutSnapshot, RowsKey, ScrollState},
+    view::{self, LayoutSnapshot, MinimapKey, RowsKey, ScrollState},
 };
 use gpui::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
@@ -17,6 +17,9 @@ use gpui::{
 };
 use nv_display::DisplayLine;
 use std::rc::Rc;
+
+/// How much of a minimap char cell VS Code's 1 × 2px glyphs cover, on average.
+const MINIMAP_CHAR_OPACITY: f32 = 0.5;
 
 pub struct EditorElement {
     view: Entity<EditorView>,
@@ -30,6 +33,9 @@ impl EditorElement {
 
 pub struct Prepaint {
     plan: Rc<RenderPlan>,
+    minimap: Rc<Vec<plan::MinimapRun>>,
+    /// The slider's colour when it shows (hovered, dragged or `showSlider: always`).
+    slider: Option<Hsla>,
     lines: Vec<ShapedLine>,
     numbers: Vec<(ShapedLine, f32)>,
     style: EditorStyle,
@@ -150,15 +156,23 @@ impl Element for EditorElement {
                 let run = plain_run(&style, 1, style.foreground);
                 shape(window, &style, "0".into(), &[run]).width()
             });
-            let metrics = Metrics {
+            let mut metrics = Metrics {
                 line_height: style.line_height.as_f32(),
                 digit_width: digit_width.as_f32(),
                 width: bounds.size.width.as_f32(),
                 height: bounds.size.height.as_f32(),
                 cursor_width: style.cursor_width.as_f32(),
+                minimap_width: 0.0,
             };
             view.editor.set_viewport_rows(metrics.full_rows());
             let total = view.editor.display_row_count();
+            let minimap_max_column = style.minimap.as_ref().map(|m| m.max_column);
+            if let Some(max) = minimap_max_column {
+                let text_x = metrics.text_x(total);
+                let scroll = view.editor.scroll_row();
+                metrics.minimap_width =
+                    plan::MinimapLayout::new(&metrics, text_x, total, scroll, max).width;
+            }
             let rows = plan::rows_to_shape(view.editor.scroll_row(), &metrics, total);
             let marked = view.marked.clone();
             let key = RowsKey {
@@ -240,6 +254,7 @@ impl Element for EditorElement {
                 find_matches,
                 current_match,
                 find_scope,
+                minimap_max_column,
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
             let plan = Rc::new(plan::build_plan(
@@ -265,6 +280,37 @@ impl Element for EditorElement {
                 })
                 .collect();
 
+            // Like the rows, the minimap's runs are built again only when what they show
+            // changes.
+            let minimap_key = plan.minimap.map(|mm| MinimapKey {
+                version: key.version,
+                rows: mm.rows(&metrics, total),
+                tab_size: key.tab_size,
+                width: mm.width.to_bits(),
+            });
+            let reused = view
+                .layout
+                .as_ref()
+                .filter(|l| l.minimap.0.is_some() && l.minimap.0 == minimap_key)
+                .map(|l| l.minimap.1.clone());
+            let minimap = match (reused, &plan.minimap, &minimap_key) {
+                (Some(runs), ..) => runs,
+                (None, Some(mm), Some(k)) => {
+                    view.minimap_builds += 1;
+                    let lines = view.editor.display_lines(k.rows.clone());
+                    Rc::new(plan::minimap_runs(&lines, mm))
+                }
+                _ => Rc::default(),
+            };
+            let slider = style.minimap.as_ref().and_then(|ms| {
+                if view.minimap_drag.is_some() {
+                    Some(ms.slider_active)
+                } else if view.minimap_hover {
+                    Some(ms.slider_hover)
+                } else {
+                    ms.show_slider_always.then_some(ms.slider)
+                }
+            });
             // The plan's rows are the shaped rows inside the viewport, in order.
             let lines_out = shaped
                 .iter()
@@ -280,6 +326,7 @@ impl Element for EditorElement {
                 rows: shaped,
                 rows_key: Some(key),
                 plan: plan.clone(),
+                minimap: (minimap_key, minimap.clone()),
             });
 
             let now = cx.background_executor().now();
@@ -313,6 +360,8 @@ impl Element for EditorElement {
                 .collect();
             Prepaint {
                 plan,
+                minimap,
+                slider,
                 lines: lines_out,
                 numbers,
                 style,
@@ -369,11 +418,13 @@ impl Element for EditorElement {
         };
         let plan = &prepaint.plan;
         window.paint_quad(fill(bounds, style.background));
-        // Text-area layers are clipped at the gutter, like VS Code's scrollable content.
+        // Text-area layers are clipped at the gutter and the minimap, like VS Code's
+        // scrollable content.
+        let content_right = plan.minimap.map_or(bounds.size.width, |mm| px(mm.x));
         let text_area = Bounds::new(
             point(origin.x + px(plan.text_x), origin.y),
             size(
-                (bounds.size.width - px(plan.text_x)).max(px(0.)),
+                (content_right - px(plan.text_x)).max(px(0.)),
                 bounds.size.height,
             ),
         )
@@ -411,6 +462,33 @@ impl Element for EditorElement {
                 let at = point(x, origin.y + px(*y));
                 if let Err(err) = number.paint(at, lh, TextAlign::Left, None, window, cx) {
                     tracing::warn!(%err, "failed to paint line number");
+                }
+            }
+            if let Some(mm) = &plan.minimap {
+                for run in prepaint.minimap.iter() {
+                    let c = style.token(run.highlight).color.unwrap_or(style.foreground);
+                    let r = plan::Rect::new(
+                        RectKind::Selection,
+                        run.x,
+                        run.y,
+                        run.w,
+                        plan::MINIMAP_LINE_HEIGHT,
+                    );
+                    let mut q = quad(&r);
+                    q.background = c.opacity(MINIMAP_CHAR_OPACITY).into();
+                    window.paint_quad(q);
+                }
+                if let Some(c) = prepaint.slider {
+                    let r = plan::Rect::new(
+                        RectKind::ScrollbarThumb,
+                        mm.x,
+                        mm.slider_top,
+                        mm.width,
+                        mm.slider_height,
+                    );
+                    let mut q = quad(&r);
+                    q.background = c.into();
+                    window.paint_quad(q);
                 }
             }
             for r in &plan.rects {

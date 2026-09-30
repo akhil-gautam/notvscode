@@ -14,6 +14,7 @@ const M: Metrics = Metrics {
     width: 400.0,
     height: 54.0,
     cursor_width: 2.0,
+    minimap_width: 0.0,
 };
 
 fn focused() -> ViewState {
@@ -49,6 +50,7 @@ fn a_four_line_document_at_12pt_menlo_lays_out_like_vs_code() {
         width: 786.0,
         height: 800.0,
         cursor_width: 2.0,
+        minimap_width: 0.0,
     };
     // glyph margin 18 (lineHeight x 1 lane), numbers round(3 x 7.22) = 22, decorations
     // 10 + 16 (folding): contentLeft 66.

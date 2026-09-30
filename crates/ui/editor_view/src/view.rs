@@ -66,6 +66,16 @@ pub(crate) struct RowsKey {
     pub marked: Option<Range<usize>>,
 }
 
+/// What the minimap's runs were built from (its rows follow the scroll, its columns the
+/// width).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MinimapKey {
+    pub version: u64,
+    pub rows: Range<u32>,
+    pub tab_size: u32,
+    pub width: u32,
+}
+
 /// What the last paint drew, for hit-testing and IME bounds.
 pub(crate) struct LayoutSnapshot {
     pub bounds: Bounds<Pixels>,
@@ -76,6 +86,10 @@ pub(crate) struct LayoutSnapshot {
     pub rows: Vec<(DisplayLine, ShapedLine)>,
     pub rows_key: Option<RowsKey>,
     pub plan: std::rc::Rc<crate::plan::RenderPlan>,
+    pub minimap: (
+        Option<MinimapKey>,
+        std::rc::Rc<Vec<crate::plan::MinimapRun>>,
+    ),
 }
 
 /// Where a drag left the text area (VS Code `outsidePosition`).
@@ -155,6 +169,8 @@ pub struct EditorView {
     pub(crate) layout: Option<LayoutSnapshot>,
     /// How many frames built their rows (the others reused the last frame's).
     pub(crate) row_builds: usize,
+    /// Times the minimap's runs were built (tests check blink frames reuse them).
+    pub(crate) minimap_builds: usize,
     pub(crate) cache: LineLayoutCache<LayoutKey, ShapedLine>,
     pub(crate) digit_width: Option<Pixels>,
     pub(crate) focused: bool,
@@ -182,6 +198,10 @@ pub struct EditorView {
     /// The window this view lives in, for its timers' updates ([`nv_widgets::busy`]).
     window: AnyWindowHandle,
     pub(crate) find_widget: crate::find_widget::FindWidget,
+    /// The pointer is over the minimap (its slider shows).
+    pub(crate) minimap_hover: bool,
+    /// Dragging the minimap slider: where in the slider it was grabbed.
+    pub(crate) minimap_drag: Option<f32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -215,6 +235,8 @@ impl EditorView {
             editor,
             focus_handle,
             find_widget,
+            minimap_hover: false,
+            minimap_drag: None,
             style,
             marked: None,
             layout: None,
@@ -233,6 +255,7 @@ impl EditorView {
             pointer: None,
             window: window.window_handle(),
             row_builds: 0,
+            minimap_builds: 0,
             autoscroll_epoch: 0,
             blinking: true,
             blink_epoch: 0,
@@ -311,6 +334,19 @@ impl EditorView {
         }
     }
 
+    /// Where the editor was drawn in the last frame.
+    pub fn last_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.layout.as_ref().map(|l| l.bounds)
+    }
+
+    /// The minimap's width in the last frame (0 without one).
+    pub fn minimap_width(&self) -> f32 {
+        self.layout
+            .as_ref()
+            .and_then(|l| l.plan.minimap)
+            .map_or(0.0, |m| m.width)
+    }
+
     /// What the last frame painted.
     pub fn last_plan(&self) -> Option<&crate::plan::RenderPlan> {
         self.layout.as_ref().map(|l| &*l.plan)
@@ -322,10 +358,15 @@ impl EditorView {
         self.row_builds
     }
 
+    pub fn minimap_builds(&self) -> usize {
+        self.minimap_builds
+    }
+
     /// The next frame builds its rows again.
     fn forget_rows(&mut self) {
         if let Some(l) = &mut self.layout {
             l.rows_key = None;
+            l.minimap.0 = None;
         }
     }
 
@@ -634,6 +675,7 @@ impl EditorView {
         } else {
             self.scrollbars.mouse_leave(now);
             self.pointer = None;
+            self.minimap_hover = false;
         }
         self.sync_hide_timer(cx);
         cx.notify();
@@ -642,7 +684,10 @@ impl EditorView {
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let before = self.slider_states();
         self.pointer = Some(ev.position);
-        if self.slider_states() != before {
+        // The pointer over the minimap shows its slider.
+        let minimap_hover = self.minimap_at(ev.position).is_some();
+        if self.slider_states() != before || minimap_hover != self.minimap_hover {
+            self.minimap_hover = minimap_hover;
             cx.notify();
         }
     }
@@ -751,6 +796,13 @@ impl EditorView {
             self.drag_slider(position, cx);
             return;
         }
+        if let Some(grab) = self.minimap_drag {
+            if let Some(l) = &self.layout {
+                let y = (position.y - l.bounds.origin.y).as_f32();
+                self.drag_minimap_to(y - grab, cx);
+            }
+            return;
+        }
         if !self.editor.is_dragging() {
             return;
         }
@@ -799,6 +851,9 @@ impl EditorView {
 
     /// The left button went up anywhere in the window.
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.minimap_drag.take().is_some() {
+            cx.notify();
+        }
         self.autoscroll = None;
         if self.slider_drag.take().is_some() {
             self.scrollbars.drag_end(cx.background_executor().now());
@@ -931,7 +986,53 @@ impl EditorView {
         }
     }
 
+    /// The minimap under a window position, and the position relative to its top-left.
+    fn minimap_at(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<(crate::plan::MinimapLayout, f32, f32)> {
+        let l = self.layout.as_ref()?;
+        let mm = l.plan.minimap?;
+        let x = (position.x - l.bounds.origin.x).as_f32() - mm.x;
+        let y = (position.y - l.bounds.origin.y).as_f32();
+        (x >= 0.0 && x < mm.width && y >= 0.0 && y < l.metrics.height).then_some((mm, x, y))
+    }
+
+    /// Scroll so the minimap slider's top is at minimap `top`.
+    fn drag_minimap_to(&mut self, top: f32, cx: &mut Context<Self>) {
+        let Some(l) = &self.layout else { return };
+        let Some(mm) = l.plan.minimap else { return };
+        let row = mm.scroll_for_slider_top(&l.metrics, top);
+        self.update_editor(cx, |ed| ed.set_scroll_row(row));
+    }
+
+    /// A press on the minimap: on the slider it starts a drag; elsewhere it centres that
+    /// line (VS Code reveals it in the centre) and drags from there.
+    fn minimap_mouse_down(
+        &mut self,
+        mm: crate::plan::MinimapLayout,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if y >= mm.slider_top && y < mm.slider_top + mm.slider_height {
+            self.minimap_drag = Some(y - mm.slider_top);
+            cx.notify();
+            return;
+        }
+        let Some(l) = &self.layout else { return };
+        let viewport = l.metrics.height / l.metrics.line_height;
+        let row = (mm.row_at(y) - viewport / 2.0).floor();
+        self.update_editor(cx, |ed| ed.set_scroll_row(row));
+        self.minimap_drag = Some(mm.slider_height / 2.0);
+        cx.notify();
+    }
+
+    /// The pointer over the minimap shows its slider.
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((mm, _, y)) = self.minimap_at(ev.position) {
+            self.minimap_mouse_down(mm, y, cx);
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         // The scrollbars scroll; they never move the cursor or start a text drag.
         if let Some((bar, pointer)) = self.scrollbar_at(ev.position) {

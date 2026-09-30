@@ -20,7 +20,8 @@ pub const FIND_WIDGET_HEIGHT: f32 = 34.;
 pub const FIND_WIDGET_REPLACE_HEIGHT: f32 = 62.;
 /// `.find-widget { margin-top: 4px }`.
 pub const FIND_WIDGET_TOP: f32 = 4.;
-/// `TOP_RIGHT_CORNER` overlay widgets sit `2 × verticalScrollbarWidth` from the right.
+/// `TOP_RIGHT_CORNER` overlay widgets sit `2 × verticalScrollbarWidth` (plus the
+/// minimap's width) from the right.
 pub const FIND_WIDGET_RIGHT: f32 = 2. * crate::plan::SCROLLBAR_WIDTH;
 /// `.find-widget { padding: 0 4px 0 9px }` and `.find-part { margin: 3px 25px 0 17px }`.
 const PADDING_LEFT: f32 = 9.;
@@ -179,6 +180,7 @@ impl EditorView {
             return None;
         }
         let info = self.editor.find_match_info();
+        let right = FIND_WIDGET_RIGHT + self.minimap_width();
         let s = self.style.find.clone();
         let has_matches = info.count > 0;
         let button = |id: &'static str, i: Icon, enabled: bool, command: &'static str| {
@@ -426,7 +428,7 @@ impl EditorView {
                 .occlude()
                 .absolute()
                 .top(px(FIND_WIDGET_TOP))
-                .right(px(FIND_WIDGET_RIGHT))
+                .right(px(right))
                 .w(px(FIND_WIDGET_WIDTH))
                 .h(px(if state.replace_revealed {
                     FIND_WIDGET_REPLACE_HEIGHT

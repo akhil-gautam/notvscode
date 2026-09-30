@@ -5,7 +5,7 @@
 use crate::{globals::ThemeGlobal, workbench::Workbench};
 use futures::StreamExt;
 use gpui::{App, Context, Global, Window, px};
-use nv_editor_view::EditorStyle;
+use nv_editor_view::{EditorStyle, MinimapStyle};
 use nv_fs::watch::Watcher;
 use nv_settings::{CursorBlinking, Settings, SettingsStore};
 use nv_theme::Theme;
@@ -196,6 +196,15 @@ pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
         resolve_font_family(&settings.editor.font_family, &cx.global::<FontNames>().0).into();
     style.font_size = px(settings.editor.font_size);
     style.line_height = px(settings.editor.line_height);
+    let minimap = &settings.editor.minimap;
+    style.minimap = style
+        .minimap
+        .filter(|_| minimap.enabled)
+        .map(|m| MinimapStyle {
+            max_column: minimap.max_column,
+            show_slider_always: minimap.show_slider_always,
+            ..m
+        });
     style
 }
 

@@ -34,6 +34,159 @@ pub const SLIDER_RADIUS: f32 = 4.0;
 /// `SelectionsOverlay.ROUNDED_PIECE_WIDTH`: the pieces that join a selection's inner corners.
 pub const ROUNDED_PIECE_WIDTH: f32 = 10.0;
 
+/// Minimap rows and chars in CSS pixels (`renderCharacters`: 2px lines, 1px chars at
+/// `editor.minimap.scale` 1 on any pixel ratio).
+pub const MINIMAP_LINE_HEIGHT: f32 = 2.0;
+pub const MINIMAP_CHAR_WIDTH: f32 = 1.0;
+/// `MINIMAP_GUTTER_WIDTH`.
+pub const MINIMAP_GUTTER: f32 = 8.0;
+
+/// Where the minimap sits and what it shows (VS Code `MinimapLayout`, `size: proportional`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MinimapLayout {
+    /// Left edge; the minimap ends at the vertical scrollbar.
+    pub x: f32,
+    pub width: f32,
+    /// First display row drawn at the minimap's top.
+    pub start_row: u32,
+    pub slider_top: f32,
+    pub slider_height: f32,
+    /// Whether every row (and the scroll-beyond-last-line space) fits: the slider then
+    /// moves 2px per row instead of across the whole height.
+    pub fits: bool,
+    pub max_scroll: f32,
+}
+
+impl MinimapLayout {
+    /// VS Code `EditorLayoutInfoComputer`: the minimap takes a share of the width left of
+    /// the gutter, at most `max_column` chars.
+    pub fn new(
+        m: &Metrics,
+        text_x: f32,
+        total_rows: u32,
+        scroll_row: f32,
+        max_column: u32,
+    ) -> Self {
+        let remaining = (m.width - text_x).max(0.0);
+        let mut width = ((remaining - SCROLLBAR_WIDTH - 2.0) * MINIMAP_CHAR_WIDTH
+            / (m.digit_width + MINIMAP_CHAR_WIDTH))
+            .floor()
+            .max(0.0)
+            + MINIMAP_GUTTER;
+        if width / MINIMAP_CHAR_WIDTH > max_column as f32 {
+            width = (max_column as f32 * MINIMAP_CHAR_WIDTH).floor();
+        }
+        let x = (m.width - SCROLLBAR_WIDTH - width).max(0.0);
+        let viewport_rows = m.height / m.line_height;
+        let slider_height = (viewport_rows * MINIMAP_LINE_HEIGHT).floor();
+        let max_scroll = total_rows.saturating_sub(1) as f32;
+        let fits = (total_rows as f32 + viewport_rows - 1.0) * MINIMAP_LINE_HEIGHT <= m.height;
+        let (start_row, slider_top) = if fits {
+            (0, scroll_row * MINIMAP_LINE_HEIGHT)
+        } else {
+            let max_top = (m.height - slider_height).max(0.0);
+            let top = if max_scroll > 0.0 {
+                scroll_row / max_scroll * max_top
+            } else {
+                0.0
+            };
+            let start = (scroll_row - top / MINIMAP_LINE_HEIGHT).floor().max(0.0) as u32;
+            (start, top)
+        };
+        Self {
+            x,
+            width,
+            start_row,
+            slider_top,
+            slider_height,
+            fits,
+            max_scroll,
+        }
+    }
+
+    /// Display rows the minimap draws.
+    pub fn rows(&self, m: &Metrics, total_rows: u32) -> Range<u32> {
+        let count = (m.height / MINIMAP_LINE_HEIGHT).ceil() as u32 + 1;
+        self.start_row.min(total_rows)..(self.start_row + count).min(total_rows)
+    }
+
+    /// The scroll row that puts the slider's top at `top` (dragging the slider).
+    pub fn scroll_for_slider_top(&self, m: &Metrics, top: f32) -> f32 {
+        let row = if self.fits {
+            top / MINIMAP_LINE_HEIGHT
+        } else {
+            let max_top = (m.height - self.slider_height).max(0.0);
+            if max_top > 0.0 {
+                top / max_top * self.max_scroll
+            } else {
+                0.0
+            }
+        };
+        row.clamp(0.0, self.max_scroll)
+    }
+
+    /// The display row drawn at minimap-relative `y`.
+    pub fn row_at(&self, y: f32) -> f32 {
+        self.start_row as f32 + (y / MINIMAP_LINE_HEIGHT).max(0.0)
+    }
+}
+
+/// One run of non-blank chars in the minimap, coloured like its token.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinimapRun {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub highlight: Option<HighlightId>,
+}
+
+/// The minimap's runs for `lines` (which start at `layout.start_row`): after the gutter
+/// (where VS Code draws decorations) each char is `MINIMAP_CHAR_WIDTH` wide, whitespace is
+/// left empty, text past the minimap is cut.
+pub fn minimap_runs(lines: &[DisplayLine], layout: &MinimapLayout) -> Vec<MinimapRun> {
+    let columns = ((layout.width - MINIMAP_GUTTER).max(0.0) / MINIMAP_CHAR_WIDTH) as usize;
+    let mut out = Vec::new();
+    for l in lines {
+        let y = l.row.saturating_sub(layout.start_row) as f32 * MINIMAP_LINE_HEIGHT;
+        let chunk_at = |ix: usize| {
+            l.chunks
+                .iter()
+                .find(|c| c.range.contains(&ix))
+                .and_then(|c| c.highlight)
+        };
+        let mut run: Option<(usize, usize, Option<HighlightId>)> = None;
+        let mut flush = |run: &mut Option<(usize, usize, Option<HighlightId>)>| {
+            if let Some((start, end, highlight)) = run.take() {
+                out.push(MinimapRun {
+                    x: layout.x + MINIMAP_GUTTER + start as f32 * MINIMAP_CHAR_WIDTH,
+                    y,
+                    w: (end - start) as f32 * MINIMAP_CHAR_WIDTH,
+                    highlight,
+                });
+            }
+        };
+        for (col, (ix, c)) in l.text.char_indices().enumerate() {
+            if col >= columns {
+                break;
+            }
+            if c.is_whitespace() {
+                flush(&mut run);
+                continue;
+            }
+            let h = chunk_at(ix);
+            match &mut run {
+                Some((_, end, rh)) if *rh == h && *end == col => *end = col + 1,
+                _ => {
+                    flush(&mut run);
+                    run = Some((col, col + 1, h));
+                }
+            }
+        }
+        flush(&mut run);
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
     pub line_height: f32,
@@ -42,6 +195,8 @@ pub struct Metrics {
     pub width: f32,
     pub height: f32,
     pub cursor_width: f32,
+    /// The minimap's width (0 without one): the text area ends where it starts.
+    pub minimap_width: f32,
 }
 
 /// The left of VS Code's editor layout (`EditorLayoutInfoComputer.computeLayout`), pixels
@@ -101,10 +256,10 @@ impl Metrics {
         ((self.height / self.line_height).floor() as u32).max(1)
     }
 
-    /// Width of the text area (VS Code `contentWidth` without a minimap: the vertical
-    /// scrollbar lies over it).
+    /// Width of the text area (VS Code `contentWidth`, `remainingWidth - minimapWidth`: the
+    /// vertical scrollbar lies over its right end).
     pub fn content_width(&self, total_rows: u32) -> f32 {
-        (self.width - self.text_x(total_rows)).max(0.0)
+        (self.width - self.text_x(total_rows) - self.minimap_width).max(0.0)
     }
 
     /// VS Code `_computeContentWidth`: the longest line seen, room for
@@ -172,6 +327,8 @@ pub struct ViewState {
     pub find_matches: Vec<Range<usize>>,
     pub current_match: Option<Range<usize>>,
     pub find_scope: Vec<Range<usize>>,
+    /// `editor.minimap.maxColumn` with the minimap on.
+    pub minimap_max_column: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,7 +388,7 @@ impl Rect {
         }
     }
 
-    fn new(kind: RectKind, x: f32, y: f32, w: f32, h: f32) -> Rect {
+    pub fn new(kind: RectKind, x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect {
             kind,
             x,
@@ -266,6 +423,7 @@ pub struct PlannedRow {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderPlan {
+    pub minimap: Option<MinimapLayout>,
     pub rows: Vec<PlannedRow>,
     /// Paint order: current-line highlights, selection joins (selection and cutout pieces,
     /// in order), selections, cursors, scrollbar thumb.
@@ -376,6 +534,11 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         y < m.height && y + m.line_height > 0.0
     };
     let sels = editor.selections().ranges();
+    let minimap = state
+        .minimap_max_column
+        .map(|max| MinimapLayout::new(m, text_x, total, scroll, max));
+    // Whole-line highlights stop at the minimap.
+    let content_right = minimap.map_or(m.width, |mm| mm.x);
     // Each line's buffer range (to its end, not just its rendered part), looked up once.
     let ends: Vec<usize> = lines
         .iter()
@@ -427,7 +590,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                 RectKind::CurrentLine,
                 text_x,
                 y_of(row),
-                (m.width - text_x).max(0.0),
+                (content_right - text_x).max(0.0),
                 m.line_height,
             ));
         }
@@ -531,7 +694,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                     RectKind::FindScope,
                     text_x,
                     y_of(l.row),
-                    (m.width - text_x).max(0.0),
+                    (content_right - text_x).max(0.0),
                     m.line_height,
                 ));
             }
@@ -617,6 +780,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         ));
     }
     RenderPlan {
+        minimap,
         rows,
         rects,
         number_right,

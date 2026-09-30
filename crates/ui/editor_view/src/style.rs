@@ -38,6 +38,38 @@ pub struct EditorStyle {
     /// Indexed by `HighlightId.0`.
     pub tokens: Vec<TokenPaint>,
     pub find: FindStyle,
+    /// `None` with `editor.minimap.enabled: false`.
+    pub minimap: Option<MinimapStyle>,
+}
+
+/// `editor.minimap.*` and the `minimapSlider.*` colours.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinimapStyle {
+    pub max_column: u32,
+    /// `showSlider: always` (the default `mouseover` shows it while hovered).
+    pub show_slider_always: bool,
+    pub slider: Hsla,
+    pub slider_hover: Hsla,
+    pub slider_active: Hsla,
+}
+
+impl MinimapStyle {
+    pub fn from_theme(theme: &Theme) -> Self {
+        let clear = nv_theme::Rgba {
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a: 0.,
+        };
+        let color = |key: &str| hsla(theme.color_or(key, clear));
+        Self {
+            max_column: 120,
+            show_slider_always: false,
+            slider: color("minimapSlider.background"),
+            slider_hover: color("minimapSlider.hoverBackground"),
+            slider_active: color("minimapSlider.activeBackground"),
+        }
+    }
 }
 
 /// The find widget and the find decorations (`findWidget.css`, `editor.find*` colours).
@@ -157,6 +189,7 @@ impl EditorStyle {
                 })
                 .collect(),
             find: FindStyle::from_theme(theme),
+            minimap: Some(MinimapStyle::from_theme(theme)),
         }
     }
 

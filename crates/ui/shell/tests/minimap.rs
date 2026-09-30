@@ -1,0 +1,63 @@
+//! The minimap beside the scrollbar: on by default, off with `editor.minimap.enabled`,
+//! and a click on it scrolls the editor there without moving the cursor.
+mod support;
+
+use gpui::{Modifiers, TestAppContext, point, px};
+use support::setup;
+
+#[gpui::test]
+fn a_click_on_the_minimap_scrolls_there(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let text: String = (0..2000).map(|i| format!("line {i}\n")).collect();
+    let p = h.file("long.txt", &text);
+    h.open(cx, &p);
+    h.bounds(cx, "editor-card").expect("drawn");
+    let (width, bounds) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            let v = v.read(cx);
+            (v.minimap_width(), v.last_bounds())
+        })
+        .unwrap();
+    assert!(width > 8.0, "the minimap is drawn: {width}");
+    let bounds = bounds.expect("laid out");
+    // Near the bottom of the minimap, just left of the scrollbar.
+    let at = point(
+        bounds.origin.x + bounds.size.width - px(14. + width / 2.),
+        bounds.origin.y + bounds.size.height - px(10.),
+    );
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_click(at, Modifiers::none());
+    vcx.run_until_parked();
+    let (scroll, cursor) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            let e = v.read(cx).editor();
+            (e.scroll_row(), e.selections().primary().head)
+        })
+        .unwrap();
+    assert!(scroll > 100.0, "scrolled to {scroll}");
+    assert_eq!(cursor, 0, "the cursor stays");
+}
+
+#[gpui::test]
+fn the_setting_turns_the_minimap_off(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{ "editor.minimap.enabled": false }"#).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+    let p = h.file("a.txt", "one\n");
+    h.open(cx, &p);
+    h.bounds(cx, "editor-card").expect("drawn");
+    let width = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).minimap_width()
+        })
+        .unwrap();
+    assert_eq!(width, 0.0);
+}
