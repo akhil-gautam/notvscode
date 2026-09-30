@@ -8,7 +8,9 @@ pub mod launcher;
 pub mod markdown;
 pub mod metrics;
 mod panel;
+pub mod pickers;
 mod response;
+mod review;
 pub mod todo;
 mod view;
 

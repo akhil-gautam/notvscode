@@ -173,14 +173,17 @@ impl AgentPanel {
             c.input_border
         };
         let todo = self.render_todo(cx);
+        let working_set = self.render_working_set(todo.is_none(), cx);
         // Widgets stacked on the input square off its top corners.
-        let top_radius = if todo.is_some() { 0. } else { m::INPUT_RADIUS };
+        let stacked = todo.is_some() || working_set.is_some();
+        let top_radius = if stacked { 0. } else { m::INPUT_RADIUS };
         div()
             .debug_selector(|| "chat-input-part".into())
             .flex_none()
             .mx(px(m::INPUT_PART_MARGIN_X))
             .py(px(m::INPUT_PART_PADDING_Y))
             .children(todo)
+            .children(working_set)
             .child(
                 div()
                     .id("chat-input-container")
@@ -206,7 +209,7 @@ impl AgentPanel {
                             .flex()
                             .items_center()
                             .gap(px(m::TOOLBAR_GAP))
-                            .child(div().flex_1())
+                            .child(self.render_pickers(cx))
                             .child(self.render_execute(cx)),
                     ),
             )
@@ -225,6 +228,7 @@ impl Render for AgentPanel {
             .id("agent-panel")
             .debug_selector(|| "agent-panel".into())
             .track_focus(&self.focus_handle)
+            .capture_key_down(cx.listener(Self::menu_key))
             .size_full()
             .flex()
             .flex_col()

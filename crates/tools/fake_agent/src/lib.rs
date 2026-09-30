@@ -9,12 +9,14 @@ use agent_client_protocol_schema::{
     ProtocolVersion,
     v1::{
         AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, ContentBlock, ContentChunk,
-        CreateTerminalRequest, CreateTerminalResponse, Diff, Implementation, InitializeResponse,
-        LoadSessionRequest, LoadSessionResponse, NewSessionResponse, PermissionOption,
-        PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
-        PromptCapabilities, PromptRequest, PromptResponse, ReadTextFileRequest,
+        CreateTerminalRequest, CreateTerminalResponse, CurrentModeUpdate, Diff, Implementation,
+        InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionResponse,
+        PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
+        PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse, ReadTextFileRequest,
         ReadTextFileResponse, ReleaseTerminalRequest, RequestPermissionOutcome,
-        RequestPermissionRequest, RequestPermissionResponse, SessionNotification, SessionUpdate,
+        RequestPermissionRequest, RequestPermissionResponse, SessionConfigOption,
+        SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode, SessionModeState,
+        SessionNotification, SessionUpdate, SetSessionConfigOptionResponse, SetSessionModeResponse,
         StopReason, Terminal, TerminalOutputRequest, TerminalOutputResponse, ToolCall,
         ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
         ToolKind, WaitForTerminalExitRequest, WriteTextFileRequest,
@@ -48,6 +50,11 @@ pub struct Script {
     pub new_session_error: Option<ScriptError>,
     /// Turns, tried in order: the first whose `when` occurs in the prompt text plays.
     pub turns: Vec<Turn>,
+    /// Session modes as `(id, name)`, the first current; `session/set_mode` switches.
+    pub modes: Vec<(String, String)>,
+    /// A `model` select option as `(id, name)`, the first current;
+    /// `session/set_config_option` switches.
+    pub models: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -280,6 +287,19 @@ fn prompt_text(prompt: &[ContentBlock]) -> String {
 }
 
 impl Agent {
+    fn model_options(&self, current: &str) -> Vec<SessionConfigOption> {
+        let options: Vec<SessionConfigSelectOption> = self
+            .script
+            .models
+            .iter()
+            .map(|(id, name)| SessionConfigSelectOption::new(id.clone(), name.clone()))
+            .collect();
+        vec![
+            SessionConfigOption::select("model", "Model", current.to_string(), options)
+                .category(SessionConfigOptionCategory::Model),
+        ]
+    }
+
     fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, SessionState>> {
         self.sessions.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -310,7 +330,51 @@ impl Agent {
                 }
                 let id = format!("fake-{}", self.next_session.fetch_add(1, Ordering::SeqCst));
                 self.sessions().insert(id.clone(), SessionState::default());
-                responder.respond(Ok(to_value(&NewSessionResponse::new(id))));
+                let mut response = NewSessionResponse::new(id);
+                if let Some((current, _)) = self.script.modes.first() {
+                    let modes = self.script.modes.iter();
+                    response = response.modes(SessionModeState::new(
+                        current.clone(),
+                        modes
+                            .map(|(id, name)| SessionMode::new(id.clone(), name.clone()))
+                            .collect(),
+                    ));
+                }
+                if let Some((current, _)) = self.script.models.first() {
+                    response = response.config_options(self.model_options(current));
+                }
+                responder.respond(Ok(to_value(&response)));
+            }
+            "session/set_mode" => {
+                let (Some(session), Some(mode)) =
+                    (params["sessionId"].as_str(), params["modeId"].as_str())
+                else {
+                    responder.respond(Err(RpcError::invalid_params("session/set_mode")));
+                    return;
+                };
+                if !self.script.modes.iter().any(|(id, _)| id == mode) {
+                    responder.respond(Err(RpcError::invalid_params(format!(
+                        "unknown mode {mode}"
+                    ))));
+                    return;
+                }
+                responder.respond(Ok(to_value(&SetSessionModeResponse::new())));
+                self.update(
+                    session,
+                    SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new(mode.to_string())),
+                );
+            }
+            "session/set_config_option" => {
+                let value = params["value"].as_str().unwrap_or_default();
+                if params["configId"] != "model"
+                    || !self.script.models.iter().any(|(id, _)| id == value)
+                {
+                    responder.respond(Err(RpcError::invalid_params("session/set_config_option")));
+                    return;
+                }
+                responder.respond(Ok(to_value(&SetSessionConfigOptionResponse::new(
+                    self.model_options(value),
+                ))));
             }
             "session/load" => {
                 let Ok(req) = serde_json::from_value::<LoadSessionRequest>(params) else {

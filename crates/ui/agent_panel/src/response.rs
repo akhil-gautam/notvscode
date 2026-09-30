@@ -83,6 +83,13 @@ impl AgentPanel {
                     .into_any_element(),
             });
         }
+        if response.stop.is_none()
+            && let Some(session) = self.session()
+        {
+            for (i, prompt) in session.permissions().iter().enumerate() {
+                body = body.child(self.render_confirmation(i, prompt, cx));
+            }
+        }
         if response.blocks.is_empty() && response.stop.is_none() {
             // `chat.thinking.*` before anything arrived.
             body = body.child(self.working_header(None, "Working", false, true));

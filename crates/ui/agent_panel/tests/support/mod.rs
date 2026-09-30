@@ -176,6 +176,15 @@ pub fn setup_with(
 }
 
 impl Harness {
+    /// Click-free focus on the chat input (buttons take focus when clicked).
+    pub fn focus_input(&mut self) {
+        let panel = self.panel.clone();
+        self.cx.update(|window, cx| {
+            let focus = panel.read(cx).input().focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+    }
+
     pub fn type_text(&mut self, text: &str) {
         self.cx.simulate_input(text);
     }

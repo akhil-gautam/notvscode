@@ -6,6 +6,7 @@ use crate::{
     colors::ChatColors,
     input::{ChatInput, ChatInputEvent, ChatInputStyle},
     launcher::{Agents, Launcher},
+    pickers::OpenMenu,
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
@@ -18,7 +19,7 @@ use nv_text::TextEdit;
 use nv_threads::{NoticeLevel, Thread, ThreadStore, now_ms};
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -58,9 +59,13 @@ impl Documents for NoEditors {
 }
 
 /// [`Documents`] as the session's [`HostDelegate`].
-struct Delegate<'a> {
+pub(crate) struct Delegate<'a> {
     docs: &'a dyn Documents,
     cx: &'a mut App,
+}
+
+pub(crate) fn delegate<'a>(docs: &'a dyn Documents, cx: &'a mut App) -> Delegate<'a> {
+    Delegate { docs, cx }
 }
 
 impl HostDelegate for Delegate<'_> {
@@ -122,6 +127,11 @@ pub struct AgentPanel {
     pub(crate) markdown_cache: RefCell<MarkdownCache>,
     /// The todo list above the input shows every item (else just the current one).
     pub(crate) plan_expanded: bool,
+    pub(crate) working_set_expanded: bool,
+    /// Changed files whose hunks the working set lists.
+    pub(crate) hunks_open: HashSet<PathBuf>,
+    /// The picker menu that is open.
+    pub(crate) menu: Option<OpenMenu>,
     pump: Option<Task<()>>,
     ticker: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -177,6 +187,9 @@ impl AgentPanel {
             expanded: HashMap::new(),
             markdown_cache: RefCell::new(HashMap::new()),
             plan_expanded: false,
+            working_set_expanded: false,
+            hunks_open: HashSet::new(),
+            menu: None,
             pump: None,
             ticker: None,
             _subs: vec![sub],
@@ -251,6 +264,10 @@ impl AgentPanel {
 
     pub fn page(&self) -> Page {
         self.page
+    }
+
+    pub(crate) fn docs(&self) -> Rc<dyn Documents> {
+        self.docs.clone()
     }
 
     pub fn cwd(&self) -> &Path {
@@ -340,6 +357,8 @@ impl AgentPanel {
         self.conversation = Conversation::Idle(Thread::new(self.cwd.clone(), now_ms()));
         self.expanded.clear();
         self.markdown_cache.borrow_mut().clear();
+        self.hunks_open.clear();
+        self.menu = None;
         self.queued = None;
         self.notices.clear();
         self.page = Page::Chat;
@@ -357,6 +376,20 @@ impl AgentPanel {
         };
         if let Some(id) = s.permissions().first().map(|p| p.tool_call_id.clone()) {
             s.answer_permission(&id, choice);
+        }
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
+    /// Answer the permission prompt of tool call `id` (the confirmation's buttons).
+    pub fn answer_permission_for(
+        &mut self,
+        id: &str,
+        choice: PermissionChoice,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.session_mut() {
+            s.answer_permission(id, choice);
         }
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
@@ -522,10 +555,7 @@ impl AgentPanel {
             return;
         };
         let events = {
-            let mut delegate = Delegate {
-                docs: &*docs,
-                cx: &mut *cx,
-            };
+            let mut delegate = delegate(&*docs, cx);
             session.handle(input, &mut delegate)
         };
         for event in events {
