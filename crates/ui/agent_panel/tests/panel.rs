@@ -602,3 +602,38 @@ fn a_replaced_chats_worktree_is_removed_and_never_starts_the_next(cx: &mut TestA
         "the repository's and the chat's: the replaced chat's is removed"
     );
 }
+
+#[gpui::test]
+fn a_message_queued_while_the_agent_fails_to_start_comes_back(cx: &mut TestAppContext) {
+    let mut script = steps(json!([{"do": "text", "text": "hi"}]));
+    script.new_session_error = Some(nv_fake_agent::ScriptError {
+        code: -32000,
+        message: "Authentication required".into(),
+    });
+    let mut h = setup(cx, script);
+    let panel = h.panel.clone();
+    h.type_text("first");
+    h.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.submit(cx);
+            p.input()
+                .clone()
+                .update(cx, |i, cx| i.set_text("second", cx));
+            p.queue_message(cx);
+        })
+    });
+    assert_eq!(h.input_text(), "", "queued");
+    h.until("the start fails", |p, _| {
+        !p.is_busy()
+            && p.session()
+                .is_some_and(|s| s.status() == nv_agent_host::Status::Closed)
+    });
+    assert_eq!(h.input_text(), "second", "the queued message is not lost");
+    assert!(h.read(|p, _| {
+        p.notices().iter().any(|n| {
+            n.level == nv_threads::NoticeLevel::Error
+                && n.text
+                    .starts_with("The agent stopped before it could take your queued message")
+        })
+    }));
+}

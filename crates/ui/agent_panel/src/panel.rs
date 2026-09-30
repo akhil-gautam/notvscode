@@ -850,7 +850,13 @@ impl AgentPanel {
                         }
                     }
                 }
-                HostEvent::PermissionRequested { .. } | HostEvent::Closed => {}
+                HostEvent::Closed => {
+                    // Closed with no turn to end (it could not start a session).
+                    if let Some(text) = self.queued.take() {
+                        self.unqueue(text, cx);
+                    }
+                }
+                HostEvent::PermissionRequested { .. } => {}
             }
         }
         if follow {
