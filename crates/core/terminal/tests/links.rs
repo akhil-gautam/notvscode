@@ -3,7 +3,10 @@ use nv_terminal::{
     interact::CellPoint,
     links::{LinkTarget, LinkText, detect_links, resolve},
 };
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 fn texts(line: &str) -> Vec<(String, LinkText)> {
     let chars: Vec<char> = line.chars().collect();
@@ -38,6 +41,53 @@ fn urls() {
     );
     assert_eq!(texts("<https://a.b/c>")[0].0, "https://a.b/c");
     assert!(texts("https://").is_empty());
+    // A scheme inside a URL does not start a second, overlapping one.
+    assert_eq!(
+        texts("ssh://h/https://x"),
+        vec![(
+            "ssh://h/https://x".into(),
+            LinkText::Url("ssh://h/https://x".into())
+        )]
+    );
+}
+
+#[test]
+fn a_closing_bracket_without_its_opener_is_not_part_of_a_path() {
+    assert_eq!(
+        texts("see [src/a.rs] or {src/b.rs}"),
+        vec![
+            ("src/a.rs".into(), path("src/a.rs", None, None)),
+            ("src/b.rs".into(), path("src/b.rs", None, None)),
+        ]
+    );
+    assert_eq!(texts("src/a.rs[3]")[0].1, path("src/a.rs", Some(3), None));
+}
+
+#[test]
+fn file_uris_are_percent_decoded_and_lose_their_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join("a b#é.rs"), "").unwrap();
+    let file = LinkTarget::File {
+        path: root.join("a b#é.rs"),
+        line: None,
+        col: None,
+    };
+    let encoded = format!("{}/a%20b%23%C3%A9.rs", root.display());
+    for uri in [
+        format!("file://{encoded}"),
+        format!("file://localhost{encoded}"),
+    ] {
+        assert_eq!(
+            resolve(&LinkText::Url(uri.clone()), None, None),
+            Some(file.clone()),
+            "{uri}"
+        );
+    }
+    assert_eq!(
+        resolve(&LinkText::Url("file://%zz".into()), None, None),
+        None
+    );
 }
 
 #[test]
@@ -193,6 +243,49 @@ fn link_under_the_pointer_including_wrapped_lines() {
         None,
         "outside the grid"
     );
+}
+
+#[test]
+fn link_detection_is_bounded_on_huge_wrapped_lines() {
+    // 185k characters in one wrapped line (minified JSON printed a few times) took ~0.9 s
+    // per hover in release; like VS Code only the text around the pointer is looked at.
+    let mut t = term(200, 50);
+    let chunk = r#"{"a":"https://example.com/x","b":[1,2,3],"c":"(see src/lib.rs:3)"},"#;
+    t.feed(chunk.repeat(185_000 / chunk.len()).as_bytes());
+    let start = Instant::now();
+    for row in 0..10 {
+        let _ = t.link_at(at(row * 5, 100), None, None);
+    }
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "{elapsed:?} for 10 lookups"
+    );
+    // Links near the pointer are still found.
+    assert!((0..200).any(|col| {
+        t.link_at(at(49, col), None, None)
+            .is_some_and(|l| l.target == LinkTarget::Url("https://example.com/x".into()))
+    }));
+}
+
+#[test]
+fn a_wrapped_link_below_the_view_is_not_painted_there() {
+    let mut t = term(10, 3);
+    t.feed(b"0\r\n1\r\n2\r\n3\r\nhttps://abcdefghijklmnop");
+    t.scroll_lines(2);
+    let link = t.link_at(at(2, 3), None, None).unwrap();
+    assert_eq!(link.spans, vec![(2, 0..10)]);
+}
+
+#[test]
+fn a_wide_character_that_wrapped_is_under_its_spacer() {
+    // The spacer at the end of a row stands for the wide character on the next.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("中.rs"), "").unwrap();
+    let mut t = term(10, 3);
+    t.feed("12345678 中.rs".as_bytes());
+    let link = t.link_at(at(0, 9), Some(dir.path()), None).unwrap();
+    assert_eq!(link.spans, vec![(1, 0..5)]);
 }
 
 #[test]

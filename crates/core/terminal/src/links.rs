@@ -84,53 +84,61 @@ fn trim_trailing(chars: &[char], start: usize, mut end: usize) -> usize {
     end
 }
 
+/// The scheme `chars[i..]` starts with, ignoring case.
+fn scheme_at(chars: &[char], i: usize) -> Option<&'static str> {
+    SCHEMES.into_iter().find(|s| {
+        s.len() <= chars.len() - i
+            && s.chars()
+                .zip(&chars[i..])
+                .all(|(a, b)| b.to_ascii_lowercase() == a)
+    })
+}
+
+/// URLs, left to right in one pass; a scheme inside a URL found already starts nothing.
 fn find_urls(chars: &[char]) -> Vec<DetectedLink> {
-    let text: String = chars.iter().collect();
     let mut out: Vec<DetectedLink> = Vec::new();
-    let lower = text.to_ascii_lowercase();
-    let byte_to_char = |b: usize| text[..b].chars().count();
-    for scheme in SCHEMES {
-        let mut from = 0;
-        while let Some(pos) = lower[from..].find(scheme) {
-            let byte = from + pos;
-            from = byte + scheme.len();
-            let start = byte_to_char(byte);
-            // Part of a longer word (`xhttps://`) or inside a URL found already.
-            if start > 0 && chars[start - 1].is_alphanumeric()
-                || out.iter().any(|l| l.range.contains(&start))
-            {
-                continue;
-            }
-            let mut end = start + scheme.chars().count();
-            let mut depth = [0i32; 3];
-            while end < chars.len() && !is_delimiter(chars[end]) {
-                let slot = match chars[end] {
-                    '(' | ')' => 0,
-                    '[' | ']' => 1,
-                    '{' | '}' => 2,
-                    _ => usize::MAX,
-                };
-                if slot != usize::MAX {
-                    if matches!(chars[end], '(' | '[' | '{') {
-                        depth[slot] += 1;
-                    } else if depth[slot] == 0 {
-                        break;
-                    } else {
-                        depth[slot] -= 1;
-                    }
+    let mut start = 0;
+    while start < chars.len() {
+        let Some(scheme) = scheme_at(chars, start) else {
+            start += 1;
+            continue;
+        };
+        // Part of a longer word (`xhttps://`).
+        if start > 0 && chars[start - 1].is_alphanumeric() {
+            start += 1;
+            continue;
+        }
+        let mut end = start + scheme.len();
+        let mut depth = [0i32; 3];
+        while end < chars.len() && !is_delimiter(chars[end]) {
+            let slot = match chars[end] {
+                '(' | ')' => 0,
+                '[' | ']' => 1,
+                '{' | '}' => 2,
+                _ => usize::MAX,
+            };
+            if slot != usize::MAX {
+                if matches!(chars[end], '(' | '[' | '{') {
+                    depth[slot] += 1;
+                } else if depth[slot] == 0 {
+                    break;
+                } else {
+                    depth[slot] -= 1;
                 }
-                end += 1;
             }
-            let end = trim_trailing(chars, start, end);
-            if end > start + scheme.chars().count() {
-                out.push(DetectedLink {
-                    range: start..end,
-                    text: LinkText::Url(chars[start..end].iter().collect()),
-                });
-            }
+            end += 1;
+        }
+        let end = trim_trailing(chars, start, end);
+        if end > start + scheme.len() {
+            out.push(DetectedLink {
+                range: start..end,
+                text: LinkText::Url(chars[start..end].iter().collect()),
+            });
+            start = end;
+        } else {
+            start += scheme.len();
         }
     }
-    out.sort_by_key(|l| l.range.start);
     out
 }
 
@@ -200,11 +208,16 @@ fn suffix_space(chars: &[char], i: usize) -> bool {
         && chars.get(i + 1 + after) == Some(&')')
 }
 
+/// Paths outside `urls` (sorted, not overlapping), left to right in one pass.
 fn find_paths(chars: &[char], urls: &[DetectedLink]) -> Vec<DetectedLink> {
     let mut out = Vec::new();
     let mut i = 0;
+    let mut next_url = 0;
     while i < chars.len() {
-        if is_delimiter(chars[i]) || urls.iter().any(|u| u.range.contains(&i)) {
+        while urls.get(next_url).is_some_and(|u| u.range.end <= i) {
+            next_url += 1;
+        }
+        if is_delimiter(chars[i]) || urls.get(next_url).is_some_and(|u| u.range.contains(&i)) {
             i += 1;
             continue;
         }
@@ -213,20 +226,21 @@ fn find_paths(chars: &[char], urls: &[DetectedLink]) -> Vec<DetectedLink> {
         while end < chars.len() && (!is_delimiter(chars[end]) || suffix_space(chars, end)) {
             end += 1;
         }
-        // A token like `(src/a.rs:3)`: drop the opening bracket, and a closing one that
-        // does not belong to a `(L,C)` suffix.
+        // A token like `(src/a.rs:3)`: drop the opening bracket, and a closing one without
+        // its opener (not a `(L,C)` or `[L]` suffix).
         let mut start = i;
         while start < end && matches!(chars[start], '(' | '[' | '{') {
             start += 1;
         }
         let token_end = trim_trailing(chars, start, end);
-        let token: String = chars[start..token_end].iter().collect();
-        let token = token
-            .strip_suffix(')')
-            .filter(|t| !t.contains('('))
-            .unwrap_or(&token)
-            .to_string();
-        if let Some(caps) = SUFFIX.captures(&token) {
+        let owned: String = chars[start..token_end].iter().collect();
+        let mut token = owned.as_str();
+        for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
+            if let Some(t) = token.strip_suffix(close).filter(|t| !t.contains(open)) {
+                token = t;
+            }
+        }
+        if let Some(caps) = SUFFIX.captures(token) {
             let path = caps["path"].to_string();
             let num = |names: &[&str]| {
                 names
@@ -238,7 +252,8 @@ fn find_paths(chars: &[char], urls: &[DetectedLink]) -> Vec<DetectedLink> {
             let mut col = num(&["c1", "c2", "c3"]);
             let mut link_end = start + token.chars().count();
             if quoted && line.is_none() && end < chars.len() {
-                let rest: String = chars[end..].iter().collect();
+                // The suffix is short: look at a bounded slice, not the rest of the line.
+                let rest: String = chars[end..(end + 64).min(chars.len())].iter().collect();
                 if let Some(q) = QUOTED_SUFFIX.captures(&rest) {
                     line = q["l"].parse().ok();
                     col = q.name("c").and_then(|m| m.as_str().parse().ok());
@@ -272,7 +287,8 @@ pub fn detect_links(line: &str) -> Vec<DetectedLink> {
 pub fn resolve(text: &LinkText, cwd: Option<&Path>, home: Option<&Path>) -> Option<LinkTarget> {
     let (path, line, col) = match text {
         LinkText::Url(url) => match url.strip_prefix("file://") {
-            Some(p) => (p.replace("%20", " "), None, None),
+            // `file://host/path`: the host (empty, or `localhost`) is not part of the path.
+            Some(p) => (percent_decode(&p[p.find('/')?..])?, None, None),
             None => return Some(LinkTarget::Url(url.clone())),
         },
         LinkText::Path { path, line, col } => (path.clone(), *line, *col),
@@ -305,6 +321,29 @@ pub fn resolve(text: &LinkText, cwd: Option<&Path>, home: Option<&Path>) -> Opti
     None
 }
 
+/// A URI path with its `%XX` escapes decoded; `None` for a malformed escape.
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// How far a wrapped line is followed each way from the pointer, in characters: VS Code's
+/// link detection looks only at the text around it (`MaxLineLength` 2000), so a huge
+/// wrapped line costs no more than a short one.
+const LINK_CONTEXT: usize = 2048;
+
 /// A link under the pointer: where to underline it and what it opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalLink {
@@ -322,7 +361,7 @@ impl Terminal {
         cwd: Option<&Path>,
         home: Option<&Path>,
     ) -> Option<TerminalLink> {
-        let (chars, cells, pointer, uris) = self.with_term(|term| {
+        let (chars, cells, pointer, uris, rows) = self.with_term(|term| {
             let grid = term.grid();
             let offset = grid.display_offset() as i32;
             let rows = term.screen_lines();
@@ -338,12 +377,13 @@ impl Terminal {
                     .contains(Flags::WRAPLINE)
             };
             let at = Line(p.row as i32 - offset);
+            let reach = (LINK_CONTEXT / cols.max(1) + 1) as i32;
             let mut first = at.0;
-            while first > top && wraps(first - 1) {
+            while first > top && first > at.0 - reach && wraps(first - 1) {
                 first -= 1;
             }
             let mut last = at.0;
-            while last < bottom && wraps(last) {
+            while last < bottom && last < at.0 + reach && wraps(last) {
                 last += 1;
             }
             let mut chars = Vec::new();
@@ -358,7 +398,14 @@ impl Terminal {
                         .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
                     {
                         if line == at.0 && col == p.col {
-                            pointer = Some(chars.len().saturating_sub(1));
+                            // A spacer after a wide character stands for it; one at the end
+                            // of a row, for the wide character that wrapped onto the next.
+                            let leading = cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+                            pointer = Some(if leading {
+                                chars.len()
+                            } else {
+                                chars.len().saturating_sub(1)
+                            });
                         }
                         continue;
                     }
@@ -376,12 +423,13 @@ impl Terminal {
                 }
             }
             let pointer = pointer.filter(|&i| i < chars.len())?;
-            Some((chars, cells, pointer, uris))
+            Some((chars, cells, pointer, uris, rows))
         })?;
         let span_of = |range: Range<usize>| {
             let mut spans: Vec<(usize, Range<usize>)> = Vec::new();
             for &(row, col, width) in &cells[range] {
-                if row < 0 {
+                // Rows above or below the view are not painted.
+                if row < 0 || row as usize >= rows {
                     continue;
                 }
                 let row = row as usize;
