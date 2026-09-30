@@ -472,11 +472,17 @@ impl Workbench {
         .detach();
     }
 
-    /// Open documents at or under `path`.
+    /// Open documents of the file or folder at `path` (while it exists): by their path, or
+    /// by the resolved identity of their file, so an editor opened through a symlink or in
+    /// another letter case (on a case-insensitive volume) counts too.
     fn documents_under(&self, path: &Path) -> Vec<DocId> {
+        let key = crate::documents::dedupe_key(path);
         self.documents
             .iter()
-            .filter(|d| d.path.as_deref().is_some_and(|p| p.starts_with(path)))
+            .filter(|d| {
+                d.path.as_deref().is_some_and(|p| p.starts_with(path))
+                    || d.key.as_deref().is_some_and(|k| k.starts_with(&key))
+            })
             .map(|d| d.id)
             .collect()
     }

@@ -426,3 +426,52 @@ fn a_folder_cannot_be_dropped_into_itself_and_new_files_are_indexed(cx: &mut Tes
     assert!(files.contains(&"docs/renamed.md".to_string()), "{files:?}");
     assert!(!files.contains(&"docs/fresh.md".to_string()));
 }
+
+/// Replace and delete find a file's editors by the file, not by how its path was spelled:
+/// another letter case on a case-insensitive volume, or a path through a symlink.
+#[gpui::test]
+fn replace_and_delete_find_editors_by_the_file_they_show(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    // A symlinked path to src/, outside the workspace.
+    let alias = h.dir.join("alias");
+    std::os::unix::fs::symlink(ws.join("src"), &alias).unwrap();
+    h.open(cx, &alias.join("main.rs"));
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "src");
+    cx.simulate_keystrokes(h.any, "alt-cmd-backspace");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.1),
+        Some("Your changes will be lost if you don't save them.".to_string()),
+        "the unsaved editor is under the deleted folder"
+    );
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    assert!(!ws.join("src").exists());
+    assert!(documents(&h, cx, &ws).is_empty());
+
+    if !ws.join("B.TXT").exists() {
+        return; // a case-sensitive volume: `B.txt` is another file
+    }
+    std::fs::write(ws.join("docs/b.txt"), "dest").unwrap();
+    // The same file as docs/b.txt, spelled another way.
+    h.open(cx, &ws.join("docs/B.txt"));
+    h.open(cx, &ws.join("b.txt"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    let rows = tree(&h, cx);
+    let b = rows.iter().rposition(|r| r == "b.txt").unwrap();
+    let from: &'static str = format!("explorer-row-{b}").leak();
+    drag_row(&h, cx, from, "explorer-row-0");
+    cx.simulate_prompt_answer("Move");
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(ws.join("docs/b.txt")).unwrap(), "b");
+    assert_eq!(
+        documents(&h, cx, &ws),
+        [("docs/b.txt".to_string(), false, "b".to_string())],
+        "one editor for the file"
+    );
+}
