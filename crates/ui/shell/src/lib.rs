@@ -1,4 +1,5 @@
 //! App shell: globals, keystroke interception, command dispatch, Workbench layout.
+pub mod branch_picker;
 pub mod breadcrumb_picker;
 pub mod breadcrumbs;
 pub mod chat;

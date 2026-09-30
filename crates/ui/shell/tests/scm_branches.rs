@@ -1,0 +1,192 @@
+//! The checkout picker (the status bar's branch item, `git.checkout`) and new branches
+//! (`git.branch`, `git.branchFrom`), in real repositories.
+mod support;
+
+use gpui::TestAppContext;
+use support::{
+    Harness,
+    git::{commit_all, git, init_repo, open_folder},
+    setup,
+};
+
+fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// The open picker's placeholder and rows: (label, description, separator).
+fn picker(h: &Harness, cx: &mut TestAppContext) -> (String, Vec<(String, String, Option<String>)>) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let p = wb.quick.as_ref().expect("a picker is open").picker.read(cx);
+            let rows = p
+                .items()
+                .iter()
+                .map(|i| {
+                    (
+                        i.label.clone(),
+                        i.description.clone().unwrap_or_default(),
+                        i.separator.clone(),
+                    )
+                })
+                .collect();
+            (p.placeholder(cx), rows)
+        })
+        .unwrap()
+}
+
+fn message(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let q = wb.quick.as_ref()?;
+            q.picker.read(cx).message().map(str::to_string)
+        })
+        .unwrap()
+}
+
+fn head(h: &Harness) -> String {
+    git(&h.dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_string()
+}
+
+/// `main` with one commit, a `feature` branch and an annotated tag `v1` on it.
+fn repo(h: &Harness, cx: &mut TestAppContext) -> String {
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    git(&h.dir, &["branch", "feature"]);
+    git(&h.dir, &["tag", "-a", "v1", "-m", "v1"]);
+    open_folder(h, cx, &h.dir);
+    git(&h.dir, &["rev-parse", "HEAD"]).trim()[..7].to_string()
+}
+
+#[gpui::test]
+fn the_branch_item_opens_the_checkout_picker(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let short = repo(&h, cx);
+    h.click(cx, "status-branch");
+    let (placeholder, rows) = picker(&h, cx);
+    assert_eq!(placeholder, "Select a branch or tag to checkout");
+    let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(
+        labels[..3],
+        [
+            "Create new branch...",
+            "Create new branch from...",
+            "Checkout detached..."
+        ]
+    );
+    // The two branches point at one commit, so their order is git's.
+    let mut branches = labels[3..5].to_vec();
+    branches.sort();
+    assert_eq!(branches, ["feature", "main"]);
+    assert_eq!(labels[5], "v1");
+    assert_eq!(
+        rows.iter().map(|r| r.2.as_deref()).collect::<Vec<_>>(),
+        [None, None, None, Some("branches"), None, Some("tags")]
+    );
+    assert_eq!(rows[3].1, short);
+    assert_eq!(rows[5].1, format!("Tag at {short}"));
+    // Typing filters the refs, which come before the actions.
+    cx.simulate_input(h.any, "feat");
+    let (_, rows) = picker(&h, cx);
+    assert_eq!(rows[0].0, "feature");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(head(&h), "feature");
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.scm_branch())
+            .unwrap()
+            .map(|b| b.1),
+        Some("feature".into())
+    );
+}
+
+#[gpui::test]
+fn new_branch_names_are_checked_like_vs_code(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    run(&h, cx, "git.branch");
+    let (placeholder, rows) = picker(&h, cx);
+    assert_eq!(placeholder, "Branch name");
+    assert!(rows.is_empty());
+    assert_eq!(
+        message(&h, cx).as_deref(),
+        Some("Please provide a new branch name (Press 'Enter' to confirm or 'Escape' to cancel)")
+    );
+    cx.simulate_input(h.any, "main");
+    assert_eq!(
+        message(&h, cx).as_deref(),
+        Some("Branch \"main\" already exists")
+    );
+    cx.simulate_keystrokes(h.any, "cmd-a backspace");
+    cx.simulate_input(h.any, "my topic");
+    assert_eq!(
+        message(&h, cx).as_deref(),
+        Some("The new branch will be \"my-topic\"")
+    );
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(head(&h), "my-topic");
+}
+
+#[gpui::test]
+fn a_branch_from_a_tag_and_a_detached_checkout(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    h.file("a.txt", "two\n");
+    commit_all(&h.dir, "second");
+    run(&h, cx, "git.branchFrom");
+    let (placeholder, _) = picker(&h, cx);
+    assert_eq!(placeholder, "Select a ref to create the branch from");
+    cx.simulate_input(h.any, "v1");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "from-tag");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(head(&h), "from-tag");
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("a.txt")).unwrap(),
+        "one\n",
+        "the branch starts at the tag"
+    );
+    // Detached: the picker has no tags.
+    run(&h, cx, "git.checkoutDetached");
+    let (placeholder, rows) = picker(&h, cx);
+    assert_eq!(placeholder, "Select a branch to checkout in detached mode");
+    assert!(rows.iter().all(|r| r.0 != "v1"));
+    cx.simulate_input(h.any, "main");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(head(&h), "HEAD");
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("a.txt")).unwrap(),
+        "two\n"
+    );
+}
+
+#[gpui::test]
+fn a_refused_checkout_shows_gits_reason(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    git(&h.dir, &["checkout", "-q", "feature"]);
+    h.file("a.txt", "on feature\n");
+    commit_all(&h.dir, "feature change");
+    git(&h.dir, &["checkout", "-q", "main"]);
+    h.file("a.txt", "uncommitted\n");
+    run(&h, cx, "git.refresh");
+    run(&h, cx, "git.checkout");
+    cx.simulate_input(h.any, "feature");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(head(&h), "main");
+    assert_eq!(
+        h.status_message(cx).as_deref(),
+        Some("Git: Your local changes to the following files would be overwritten by checkout:")
+    );
+}

@@ -2,7 +2,10 @@
 //! extension runs for each (`git.ts`): stage, unstage, discard, commit, the refs a branch
 //! picker lists, checkout, a new branch, and a file's text in HEAD or the index.
 use crate::{Repository, Resource, ScmError, Status};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 /// Paths per git invocation, so a long selection stays under the command line limit.
 const PATHS_PER_CALL: usize = 100;
@@ -42,6 +45,25 @@ impl Ref {
             .map_or(self.commit.len(), |(i, _)| i);
         &self.commit[..end]
     }
+}
+
+/// What git refuses in a ref name (VS Code's `sanitizeBranchName` pattern).
+static INVALID_BRANCH_CHARS: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"^\.|/\.|\.\.|~|\^|:|/$|\.lock$|\.lock/|\\|\*|\s|^\s*$|\.$|\[|\]$")
+        .expect("a valid pattern")
+});
+
+/// A branch name git accepts from what was typed: trimmed, leading dashes dropped, and each
+/// invalid part replaced with `whitespace` (`git.branchWhitespaceChar`, `-`). Nothing left
+/// is no name (VS Code's pattern would make it `-`, which git refuses).
+pub fn sanitize_branch_name(name: &str, whitespace: &str) -> String {
+    let name = name.trim().trim_start_matches('-');
+    if name.is_empty() {
+        return String::new();
+    }
+    INVALID_BRANCH_CHARS
+        .replace_all(name, regex::NoExpand(whitespace))
+        .into_owned()
 }
 
 impl Repository {
@@ -158,6 +180,33 @@ impl Repository {
     /// `git checkout -q <treeish>`.
     pub fn checkout(&self, treeish: &str) -> Result<(), ScmError> {
         self.git(&["checkout", "-q", treeish]).map(|_| ())
+    }
+
+    /// A detached checkout (`git checkout -q --detach <treeish>`).
+    pub fn checkout_detached(&self, treeish: &str) -> Result<(), ScmError> {
+        self.git(&["checkout", "-q", "--detach", treeish])
+            .map(|_| ())
+    }
+
+    /// A new local branch tracking remote branch `remote` (`git checkout -q --track`).
+    pub fn checkout_tracking(&self, remote: &str) -> Result<(), ScmError> {
+        self.git(&["checkout", "-q", "--track", remote]).map(|_| ())
+    }
+
+    /// The local branches whose upstream is `remote` (`findTrackingBranches`).
+    pub fn tracking_branches(&self, remote: &str) -> Result<Vec<String>, ScmError> {
+        let out = self.git(&[
+            "for-each-ref",
+            "--format",
+            "%(refname:short)%00%(upstream:short)",
+            "refs/heads",
+        ])?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| l.trim().split_once('\0'))
+            .filter(|(_, upstream)| *upstream == remote)
+            .map(|(name, _)| name.to_string())
+            .collect())
     }
 
     /// `git.branch`: `git checkout -q -b <name> --no-track`, from `from` or HEAD.

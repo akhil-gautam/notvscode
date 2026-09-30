@@ -10,5 +10,5 @@ mod ops;
 pub mod status;
 
 pub use git::{Repository, ScmError};
-pub use ops::{Ref, RefKind, Rev};
+pub use ops::{Ref, RefKind, Rev, sanitize_branch_name};
 pub use status::{GroupKind, Head, RepoState, Resource, Status};

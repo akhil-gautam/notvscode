@@ -30,6 +30,8 @@ pub enum QuickKind {
     Theme(crate::theme_picker::ThemePick),
     /// A free text box (VS Code's `showInputBox`); Enter submits the text for `InputPurpose`.
     Input(InputPurpose),
+    /// `git.checkout`'s branches and tags.
+    Branch(crate::branch_picker::BranchPick),
 }
 
 /// What an input box's text is for.
@@ -38,6 +40,11 @@ pub enum InputPurpose {
     /// A commit message (the Changes input was empty); `all` and `empty` as in
     /// [`Workbench::run_commit`].
     CommitMessage { all: bool, empty: bool },
+    /// A new branch's name, from `from` (else HEAD); `existing` are the local branches.
+    BranchName {
+        from: Option<String>,
+        existing: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,8 +271,23 @@ impl Workbench {
             picker.update(cx, |p, cx| p.set_items(items, Some(0), cx));
             return;
         }
-        if let QuickKind::Input(_) = &q.kind {
-            picker.update(cx, |p, cx| p.set_items(Vec::new(), None, cx));
+        if let QuickKind::Input(purpose) = &q.kind {
+            let message = match purpose {
+                InputPurpose::BranchName { existing, .. } => {
+                    Some(crate::branch_picker::branch_name_message(&query, existing))
+                }
+                InputPurpose::CommitMessage { .. } => None,
+            };
+            picker.update(cx, |p, cx| {
+                p.set_items(Vec::new(), None, cx);
+                if let Some(message) = message {
+                    p.set_message(Some(message), cx);
+                }
+            });
+            return;
+        }
+        if let QuickKind::Branch(_) = &q.kind {
+            self.refresh_branch_pick(&query, cx);
             return;
         }
         if let QuickKind::Theme(_) = &q.kind {
@@ -300,6 +322,7 @@ impl Workbench {
             }
             QuickKind::Theme(_) => self.accept_theme_row(row, window, cx),
             QuickKind::Input(_) => {}
+            QuickKind::Branch(_) => self.accept_branch_row(row, window, cx),
             QuickKind::OpenRecent { entries, rows } => {
                 let Some(&ix) = rows.get(row) else { return };
                 let entry = entries[ix].clone();
@@ -349,6 +372,7 @@ impl Workbench {
             InputPurpose::CommitMessage { all, empty } => {
                 self.run_commit(text, all, empty, false, window, cx)
             }
+            InputPurpose::BranchName { from, .. } => self.create_branch(text, from, window, cx),
         }
     }
 

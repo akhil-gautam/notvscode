@@ -340,6 +340,35 @@ pub fn register_scm_commands(reg: &mut Registry<AppHandler>) {
         Some("Git"),
         Workbench::commit_scm,
     );
+    use crate::branch_picker::PickPurpose;
+    register(
+        reg,
+        "git.checkout",
+        "Checkout to...",
+        Some("Git"),
+        |wb, w, cx| wb.pick_ref(PickPurpose::Checkout, w, cx),
+    );
+    register(
+        reg,
+        "git.checkoutDetached",
+        "Checkout to (Detached)...",
+        Some("Git"),
+        |wb, w, cx| wb.pick_ref(PickPurpose::Detached, w, cx),
+    );
+    register(
+        reg,
+        "git.branch",
+        "Create Branch...",
+        Some("Git"),
+        |wb, w, cx| wb.prompt_branch_name(None, w, cx),
+    );
+    register(
+        reg,
+        "git.branchFrom",
+        "Create Branch From...",
+        Some("Git"),
+        |wb, w, cx| wb.pick_ref(PickPurpose::BranchFrom, w, cx),
+    );
     register(
         reg,
         "scm.acceptInput",

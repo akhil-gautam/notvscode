@@ -1,6 +1,6 @@
 mod support;
 
-use nv_scm::{RefKind, Repository, Rev, Status};
+use nv_scm::{RefKind, Repository, Rev, Status, sanitize_branch_name};
 use support::TestRepo;
 
 fn open(repo: &TestRepo) -> Repository {
@@ -129,4 +129,47 @@ fn branches_checkout_and_errors() {
         err.to_string(),
         "Git: fatal: a branch named 'feature' already exists"
     );
+}
+
+#[test]
+fn branch_names_are_made_valid_like_vs_code() {
+    assert_eq!(sanitize_branch_name("  my feature ", "-"), "my-feature");
+    assert_eq!(sanitize_branch_name("--x", "-"), "x");
+    assert_eq!(sanitize_branch_name("a..b~c^d:e", "-"), "a-b-c-d-e");
+    assert_eq!(sanitize_branch_name("topic.lock", "-"), "topic-");
+    assert_eq!(sanitize_branch_name("dir/.hidden/", "-"), "dir-hidden-");
+    assert_eq!(sanitize_branch_name("   ", "-"), "");
+    assert_eq!(sanitize_branch_name("--", "-"), "");
+    assert_eq!(sanitize_branch_name("ünïcode", "-"), "ünïcode");
+}
+
+#[test]
+fn remote_branches_check_out_as_tracking_branches() {
+    let origin = TestRepo::new();
+    origin.write("a.txt", "one\n");
+    origin.commit_all("first");
+    origin.git(&["branch", "-q", "topic"]);
+    let clone_dir = tempfile::tempdir().unwrap();
+    let clone = clone_dir.path().join("clone");
+    let status = std::process::Command::new("git")
+        .args(["clone", "-q"])
+        .arg(&origin.root)
+        .arg(&clone)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let r = Repository::discover(&clone).unwrap().unwrap();
+    let refs = r.refs().unwrap();
+    assert!(
+        refs.iter()
+            .any(|x| x.kind == RefKind::RemoteHead && x.name == "origin/topic")
+    );
+    assert!(!refs.iter().any(|x| x.name == "origin/HEAD"));
+    assert!(r.tracking_branches("origin/topic").unwrap().is_empty());
+    r.checkout_tracking("origin/topic").unwrap();
+    assert_eq!(r.head().unwrap().name.as_deref(), Some("topic"));
+    assert_eq!(r.tracking_branches("origin/topic").unwrap(), vec!["topic"]);
+    let commit = r.head().unwrap().commit.unwrap();
+    r.checkout_detached(&commit).unwrap();
+    assert_eq!(r.head().unwrap().name, None);
 }

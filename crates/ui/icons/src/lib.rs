@@ -130,6 +130,8 @@ icons! {
     Tag = "tag", 0xEA66;
     Discard = "discard", 0xEAE2;
     Remove = "remove", 0xEB3B;
+    Cloud = "cloud", 0xEBAA;
+    DebugDisconnect = "debug-disconnect", 0xEAD0;
 }
 
 impl Icon {

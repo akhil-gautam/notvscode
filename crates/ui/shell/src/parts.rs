@@ -1185,9 +1185,13 @@ impl Workbench {
         if let Some((i, label)) = self.scm_branch() {
             left.push(
                 div()
+                    .id("status-branch")
                     .debug_selector(|| "status-branch".into())
                     .flex()
                     .items_center()
+                    .on_click(
+                        cx.listener(|wb, _, window, cx| wb.run_command("git.checkout", window, cx)),
+                    )
                     .child(ic(i, "status-branch-icon"))
                     .child(format!(" {label}"))
                     .into_any_element(),
