@@ -3634,6 +3634,7 @@ version = "0.1.0"
 dependencies = [
  "globset",
  "ignore",
+ "libc",
  "nv_fs",
  "nv_settings",
  "nv_text",

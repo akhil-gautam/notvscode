@@ -65,6 +65,12 @@ pub enum OpError {
         source_path: PathBuf,
         target: PathBuf,
     },
+    /// VS Code nls 3227: `target` (the entry that would be replaced) holds `source_path`.
+    #[error("Unable to move/copy '{}' into '{}' since a file would replace the folder it is contained in.", .source_path.display(), .target.display())]
+    ReplacesAncestor {
+        source_path: PathBuf,
+        target: PathBuf,
+    },
     #[error("{}: {source}", .path.display())]
     Io {
         path: PathBuf,
@@ -97,6 +103,69 @@ fn same_file(a: &Path, b: &Path) -> bool {
         (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
         _ => false,
     }
+}
+
+/// `rename(2)` that fails with [`io::ErrorKind::AlreadyExists`] instead of replacing an
+/// entry at `to`, atomically (`renamex_np(RENAME_EXCL)` on macOS, `renameat2(RENAME_NOREPLACE)`
+/// on Linux), so an entry created after a check is never overwritten.
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let c = |p: &Path| {
+            CString::new(p.as_os_str().as_bytes())
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+        };
+        let (f, t) = (c(from)?, c(to)?);
+        // SAFETY: both arguments are valid NUL-terminated strings that outlive the call.
+        #[cfg(target_os = "macos")]
+        let rc = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+        // SAFETY: as above; AT_FDCWD resolves relative paths like rename(2).
+        #[cfg(target_os = "linux")]
+        let rc = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                f.as_ptr(),
+                libc::AT_FDCWD,
+                t.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        // A file system without the flag: fall back to the check below.
+        if !matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP)) {
+            return Err(err);
+        }
+    }
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    std::fs::rename(from, to)
+}
+
+/// Rename `path` to an unused hidden sibling name, to be deleted once a replacement is in
+/// place or renamed back if it is not.
+fn set_aside(path: &Path) -> Result<PathBuf, OpError> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
+    for n in 0..100 {
+        let aside = path.with_file_name(format!(".{name}.nv-replace-{}-{n}", std::process::id()));
+        match rename_no_replace(path, &aside) {
+            Ok(()) => return Ok(aside),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = e,
+            Err(e) => return Err(io_err(path)(e)),
+        }
+    }
+    Err(io_err(path)(last))
+}
+
+/// VS Code `isEqualOrParent(path, ancestor)`, by file identity as well as by name so that a
+/// different case on case-insensitive APFS (or a symlinked spelling) still counts.
+fn is_equal_or_parent(path: &Path, ancestor: &Path) -> bool {
+    path.starts_with(ancestor) || path.ancestors().any(|a| same_file(a, ancestor))
 }
 
 /// VS Code `validateFileName` for a name typed in folder `parent`; `renaming` is the entry
@@ -166,7 +235,18 @@ pub fn rename(from: &Path, new_name: &str) -> Result<PathBuf, OpError> {
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).map_err(io_err(dir))?;
     }
-    std::fs::rename(from, &to).map_err(io_err(from))?;
+    // A case-only rename is the same entry on case-insensitive APFS, which RENAME_EXCL
+    // would refuse.
+    if same_file(from, &to) {
+        std::fs::rename(from, &to).map_err(io_err(from))?;
+    } else {
+        rename_no_replace(from, &to).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => OpError::Name(NameProblem::Exists(
+                new_name.trim_end_matches(['/', '\\']).to_string(),
+            )),
+            _ => io_err(from)(e),
+        })?;
+    }
     Ok(to)
 }
 
@@ -187,16 +267,41 @@ pub fn move_into(from: &Path, target: &Path, overwrite: bool) -> Result<PathBuf,
     if from.parent() == Some(target) {
         return Ok(to);
     }
+    let conflict = || OpError::Conflict {
+        name: name.to_string_lossy().into_owned(),
+        target: target.to_path_buf(),
+    };
+    let mut aside = None;
     if std::fs::symlink_metadata(&to).is_ok() {
         if !overwrite {
-            return Err(OpError::Conflict {
-                name: name.to_string_lossy().into_owned(),
-                target: target.to_path_buf(),
+            return Err(conflict());
+        }
+        // Replacing a folder that holds the source would delete the source with it.
+        if is_equal_or_parent(from, &to) {
+            return Err(OpError::ReplacesAncestor {
+                source_path: from.to_path_buf(),
+                target: to,
             });
         }
-        delete_permanently(&to)?;
+        // Set the replaced entry aside rather than deleting it, so a failed move loses nothing.
+        aside = Some(set_aside(&to)?);
     }
-    std::fs::rename(from, &to).map_err(io_err(from))?;
+    if let Err(e) = rename_no_replace(from, &to) {
+        if let Some(aside) = &aside
+            && let Err(err) = rename_no_replace(aside, &to)
+        {
+            tracing::error!(aside = %aside.display(), %err, "could not restore the replaced entry");
+        }
+        return Err(match e.kind() {
+            io::ErrorKind::AlreadyExists if aside.is_none() => conflict(),
+            _ => io_err(from)(e),
+        });
+    }
+    if let Some(aside) = aside
+        && let Err(err) = delete_permanently(&aside)
+    {
+        tracing::warn!(aside = %aside.display(), %err, "moved, but the replaced entry was not deleted");
+    }
     Ok(to)
 }
 
@@ -225,4 +330,29 @@ pub fn move_to_trash(path: &Path) -> Result<(), OpError> {
         path: path.to_path_buf(),
         message: e.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rename_no_replace;
+    use std::io;
+
+    #[test]
+    fn rename_no_replace_refuses_an_entry_that_appeared_at_the_target() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, e) = (d.path().join("a"), d.path().join("b"), d.path().join("e"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        std::fs::create_dir(&e).unwrap();
+        // Plain rename(2) would silently replace both a file and an empty folder.
+        for to in [&b, &e] {
+            let err = rename_no_replace(&a, to).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "{to:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b");
+        assert!(e.is_dir());
+        rename_no_replace(&a, &d.path().join("c")).unwrap();
+        assert_eq!(std::fs::read_to_string(d.path().join("c")).unwrap(), "a");
+    }
 }

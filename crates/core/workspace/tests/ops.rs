@@ -158,3 +158,77 @@ fn move_to_trash_moves_the_file_out() {
     nv_workspace::move_to_trash(&f).unwrap();
     assert!(!f.exists());
 }
+
+#[test]
+fn move_over_a_folder_that_contains_the_source_is_refused_and_keeps_the_tree() {
+    // Dropping `b/a/b` onto the root with Replace would replace `b`, which holds the source.
+    let (_d, dir) = tmp();
+    std::fs::create_dir_all(dir.join("b/a/b")).unwrap();
+    std::fs::write(dir.join("b/a/b/src.txt"), "src").unwrap();
+    std::fs::write(dir.join("b/keep.txt"), "keep").unwrap();
+    let err = move_into(&dir.join("b/a/b"), &dir, true).unwrap_err();
+    assert!(matches!(err, OpError::ReplacesAncestor { .. }), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Unable to move/copy '{}' into '{}' since a file would replace the folder it is contained in.",
+            dir.join("b/a/b").display(),
+            dir.join("b").display()
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("b/keep.txt")).unwrap(),
+        "keep"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("b/a/b/src.txt")).unwrap(),
+        "src"
+    );
+}
+
+#[test]
+fn a_failed_move_with_replace_keeps_the_replaced_entry() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, dir) = tmp();
+    std::fs::create_dir_all(dir.join("ro")).unwrap();
+    std::fs::create_dir_all(dir.join("dst")).unwrap();
+    std::fs::write(dir.join("ro/f.txt"), "new").unwrap();
+    std::fs::write(dir.join("dst/f.txt"), "old").unwrap();
+    // A read-only source folder: the entry cannot be unlinked from it, so the rename fails.
+    std::fs::set_permissions(dir.join("ro"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(dir.join("ro/probe"), "").is_ok() {
+        return; // root ignores the mode, so nothing can make the rename fail here
+    }
+    let result = move_into(&dir.join("ro/f.txt"), &dir.join("dst"), true);
+    std::fs::set_permissions(dir.join("ro"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(result, Err(OpError::Io { .. })), "{result:?}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("dst/f.txt")).unwrap(),
+        "old"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("ro/f.txt")).unwrap(),
+        "new"
+    );
+    let left: Vec<String> = std::fs::read_dir(dir.join("dst"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["f.txt"], "no set-aside copy is left behind");
+}
+
+#[test]
+fn move_with_replace_replaces_a_folder_and_leaves_no_set_aside_copy() {
+    let (_d, dir) = tmp();
+    std::fs::create_dir_all(dir.join("src/pkg")).unwrap();
+    std::fs::create_dir_all(dir.join("dst/pkg/old")).unwrap();
+    std::fs::write(dir.join("src/pkg/new.txt"), "n").unwrap();
+    let moved = move_into(&dir.join("src/pkg"), &dir.join("dst"), true).unwrap();
+    assert!(moved.join("new.txt").is_file());
+    assert!(!moved.join("old").exists());
+    let left: Vec<String> = std::fs::read_dir(dir.join("dst"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["pkg"]);
+}
