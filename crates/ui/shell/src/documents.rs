@@ -13,8 +13,11 @@ use gpui::{
 use nv_editor::{Editor, EditorOptions};
 use nv_editor_view::{EditorEvent, EditorStyle, EditorView};
 use nv_fs::{FileMeta, FsError, Loaded};
-use nv_text::{Buffer, LineEnding};
-use std::path::{Path, PathBuf};
+use nv_text::{Buffer, LineEnding, Selections};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+};
 
 /// A document's identity for work that finishes later (a load, a save, a prompt): tabs move
 /// and close meanwhile.
@@ -38,6 +41,9 @@ pub struct Document {
     pub saved_version: u64,
     /// The tab label, kept current by [`Workbench::refresh_name`].
     name: String,
+    /// Selected characters for the status bar, for the buffer version and selections they
+    /// were counted at (the status bar renders every frame).
+    selection_chars: RefCell<Option<(u64, Selections, usize)>>,
     _subscription: Subscription,
 }
 
@@ -73,6 +79,31 @@ impl Document {
             }
             (None, None) => None,
         }
+    }
+
+    /// VS Code `getCharacterCountInRange` summed over the selections: code points (a
+    /// surrogate pair is one), each line break its own length. Counted over the rope's
+    /// chunks and remembered until the text or the selections change.
+    fn selected_chars(&self, ed: &Editor) -> usize {
+        let key = (ed.version(), ed.selections());
+        if let Some((version, sels, n)) = &*self.selection_chars.borrow()
+            && (*version, sels) == key
+        {
+            return *n;
+        }
+        let n = ed
+            .selections()
+            .ranges()
+            .iter()
+            .map(|r| {
+                ed.rope()
+                    .chunks_in(r.range())
+                    .map(|c| c.chars().count())
+                    .sum::<usize>()
+            })
+            .sum();
+        *self.selection_chars.borrow_mut() = Some((key.0, key.1.clone(), n));
+        n
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {
@@ -263,6 +294,7 @@ impl Workbench {
             meta,
             saved_version,
             name: String::new(),
+            selection_chars: RefCell::new(None),
             _subscription: subscription,
         };
         doc.name = doc_name(&doc, cx);
@@ -686,16 +718,13 @@ impl Workbench {
         };
         let ed = doc.view.read(cx).editor();
         let (line, col) = ed.cursor_position();
-        let selected: usize = ed
-            .selections()
-            .ranges()
-            .iter()
-            .map(|r| ed.rope().slice(r.range()).chars().count())
-            .sum();
-        let position = if selected > 0 {
-            format!("Ln {line}, Col {col} ({selected} selected)")
-        } else {
-            format!("Ln {line}, Col {col}")
+        let selected = doc.selected_chars(ed);
+        // VS Code `getSelectionLabel`.
+        let position = match (ed.selections().len(), selected) {
+            (1, 0) => format!("Ln {line}, Col {col}"),
+            (1, n) => format!("Ln {line}, Col {col} ({n} selected)"),
+            (count, 0) => format!("{count} selections"),
+            (count, n) => format!("{count} selections ({n} characters selected)"),
         };
         let indent = if ed.options.insert_spaces {
             format!("Spaces: {}", ed.options.tab_size)

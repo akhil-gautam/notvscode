@@ -536,9 +536,12 @@ impl Workbench {
         let fg = hsla_of(c.status_foreground);
         let message = crate::keys::pending_chord_status(&cx.global::<KeymapGlobal>().pending)
             .or_else(|| self.message.clone());
-        let item = |child: AnyElement| {
+        // One status item: the label box (margin, padding) inside the item.
+        let item = |selector: String, child: AnyElement| {
             div()
+                .debug_selector(move || selector)
                 .h_full()
+                .mx(px(l::STATUS_ITEM_MARGIN))
                 .px(px(l::STATUS_ITEM_PADDING))
                 .flex()
                 .items_center()
@@ -554,6 +557,15 @@ impl Workbench {
             .child("0")
             .child(ic(Icon::Warning))
             .child("0");
+        let mut left = vec![ic(Icon::Remote), problems.into_any_element()];
+        left.extend(message.map(|m| m.into_any_element()));
+        let mut right: Vec<AnyElement> = self
+            .status_items(cx)
+            .into_iter()
+            .map(|s| s.into_any_element())
+            .collect();
+        right.push(ic(Icon::Bell));
+        let right_count = right.len();
         div()
             .debug_selector(|| "status-bar".into())
             .flex_none()
@@ -570,20 +582,31 @@ impl Workbench {
                 div()
                     .h_full()
                     .flex()
-                    .child(item(ic(Icon::Remote)))
-                    .child(item(problems.into_any_element()))
-                    .children(message.map(|m| item(m.into_any_element()))),
+                    .children(left.into_iter().enumerate().map(|(i, child)| {
+                        let label = item(format!("status-left-{i}"), child);
+                        if i == 0 {
+                            div()
+                                .h_full()
+                                .pl(px(l::STATUS_FIRST_ITEM_PADDING))
+                                .child(label.pl(px(l::STATUS_FIRST_ITEM_PADDING)))
+                        } else {
+                            div().h_full().child(label)
+                        }
+                    })),
             )
             .child(
                 div()
                     .h_full()
                     .flex()
-                    .children(
-                        self.status_items(cx)
-                            .into_iter()
-                            .map(|s| item(s.into_any_element())),
-                    )
-                    .child(item(ic(Icon::Bell))),
+                    .children(right.into_iter().enumerate().map(move |(i, child)| {
+                        let label = item(format!("status-right-{i}"), child);
+                        div()
+                            .h_full()
+                            .when(i + 1 == right_count, |d| {
+                                d.pr(px(l::STATUS_LAST_ITEM_PADDING))
+                            })
+                            .child(label)
+                    })),
             )
     }
 }

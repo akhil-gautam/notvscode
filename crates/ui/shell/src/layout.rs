@@ -101,8 +101,16 @@ pub const BREADCRUMBS_PADDING: f32 = 12.;
 pub const STATUS_BAR_HEIGHT: f32 = 32.;
 pub const STATUS_BAR_PADDING_X: f32 = tokens::SPACING_6;
 pub const STATUS_BAR_PADDING_BOTTOM: f32 = tokens::SPACING_4;
-/// Status items: 0 5px label padding, 12px text, 14px codicons (VS Code status bar CSS).
+/// Status items: `.statusbar-item-label{margin:0 3px;padding:0 5px}`, 12px text, 14px
+/// codicons (VS Code status bar CSS).
 pub const STATUS_ITEM_PADDING: f32 = 5.;
+pub const STATUS_ITEM_MARGIN: f32 = 3.;
+/// The first left item and its label pad their left side by the floating card margin
+/// (`.floating-panels ... .statusbar-item.left.first-visible-item{padding-left:
+/// var(--modern-ui-floating-card-margin)}`); the last right item pads its right by 2px
+/// (`.statusbar-item.right.last-visible-item{padding-right:2px}`).
+pub const STATUS_FIRST_ITEM_PADDING: f32 = CARD_MARGIN;
+pub const STATUS_LAST_ITEM_PADDING: f32 = tokens::SPACING_2;
 pub const STATUS_FONT: f32 = 12.;
 pub const STATUS_ICON: f32 = 14.;
 
