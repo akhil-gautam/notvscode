@@ -1,0 +1,223 @@
+//! The git operations agent sessions need, through the user's `git` CLI: checkpoints (the
+//! working tree as a tree object, taken without touching the user's index or history) to
+//! review what an agent changed on disk, and worktrees to give a session its own checkout.
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum GitError {
+    #[error("cannot run git: {0}")]
+    Spawn(#[from] std::io::Error),
+    #[error("git {args} failed ({code:?}): {stderr}")]
+    Failed {
+        args: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+}
+
+/// The working tree at one moment, as a git tree id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Checkpoint(pub String);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileChange {
+    /// Relative to the repository root.
+    pub path: PathBuf,
+    pub kind: ChangeKind,
+}
+
+static NEXT_INDEX: AtomicU64 = AtomicU64::new(0);
+
+/// A repository, by its working tree root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repo {
+    root: PathBuf,
+}
+
+fn run_in(dir: &Path, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Result<Output, GitError> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(dir)
+        .args(["-c", "core.quotepath=off"])
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output()?;
+    if out.status.success() {
+        Ok(out)
+    } else {
+        Err(GitError::Failed {
+            args: args
+                .iter()
+                .map(|a| a.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" "),
+            code: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        })
+    }
+}
+
+fn text(out: Output) -> String {
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+}
+
+impl Repo {
+    /// The repository containing `dir`, if any (and if git is installed).
+    pub fn discover(dir: &Path) -> Option<Repo> {
+        let out = run_in(
+            dir,
+            &[OsStr::new("rev-parse"), OsStr::new("--show-toplevel")],
+            &[],
+        )
+        .ok()?;
+        Some(Repo {
+            root: PathBuf::from(text(out)),
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn git(&self, args: &[&str]) -> Result<Output, GitError> {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        run_in(&self.root, &args, &[])
+    }
+
+    /// The commit `HEAD` points at; `None` in a repository with no commits yet.
+    pub fn head(&self) -> Option<String> {
+        self.git(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+            .ok()
+            .map(text)
+    }
+
+    /// Snapshot the working tree (tracked and untracked files, minus ignored ones) as a tree
+    /// object. Works on a copy of the index, so the user's staging area is untouched and the
+    /// copy's stat cache keeps it fast in large repositories.
+    pub fn checkpoint(&self) -> Result<Checkpoint, GitError> {
+        let index = PathBuf::from(text(self.git(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "index",
+        ])?));
+        let tmp = std::env::temp_dir().join(format!(
+            "notvscode-index-{}-{}",
+            std::process::id(),
+            NEXT_INDEX.fetch_add(1, Ordering::SeqCst)
+        ));
+        if index.exists() {
+            std::fs::copy(&index, &tmp)?;
+        }
+        let env = [("GIT_INDEX_FILE", tmp.as_os_str())];
+        let result = run_in(
+            &self.root,
+            &[
+                OsStr::new("add"),
+                OsStr::new("-A"),
+                OsStr::new("--"),
+                OsStr::new("."),
+            ],
+            &env,
+        )
+        .and_then(|_| run_in(&self.root, &[OsStr::new("write-tree")], &env));
+        let _ = std::fs::remove_file(&tmp);
+        Ok(Checkpoint(text(result?)))
+    }
+
+    /// Files that differ between two checkpoints (or any tree-ish), sorted by path.
+    pub fn changes(&self, from: &str, to: &str) -> Result<Vec<FileChange>, GitError> {
+        let out = self.git(&[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--name-status",
+            from,
+            to,
+        ])?;
+        let mut fields = out.stdout.split(|&b| b == 0).filter(|f| !f.is_empty());
+        let mut changes = Vec::new();
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            let kind = match status.first() {
+                Some(b'A') => ChangeKind::Added,
+                Some(b'D') => ChangeKind::Deleted,
+                _ => ChangeKind::Modified,
+            };
+            changes.push(FileChange {
+                path: PathBuf::from(String::from_utf8_lossy(path).into_owned()),
+                kind,
+            });
+        }
+        Ok(changes)
+    }
+
+    /// The text of `path` (relative to the root) in tree-ish `tree`; `None` if it is absent
+    /// there or not UTF-8.
+    pub fn read(&self, tree: &str, path: &Path) -> Option<String> {
+        let spec = format!("{tree}:{}", path.to_string_lossy());
+        let out = self.git(&["cat-file", "blob", &spec]).ok()?;
+        String::from_utf8(out.stdout).ok()
+    }
+
+    /// Where a session worktree for this repository lives: beside the repository, never
+    /// inside it (so the repository's own tooling does not see it).
+    pub fn worktree_dir(&self, id: &str) -> PathBuf {
+        let name = self
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "repo".into());
+        let parent = self.root.parent().unwrap_or(&self.root);
+        parent.join(".notvscode-worktrees").join(name).join(id)
+    }
+
+    /// `git worktree add -b <branch> <path> <base>`.
+    pub fn add_worktree(&self, path: &Path, branch: &str, base: &str) -> Result<(), GitError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let path = path.to_string_lossy();
+        self.git(&["worktree", "add", "--quiet", "-b", branch, &path, base])?;
+        Ok(())
+    }
+
+    /// Remove a worktree (and its uncommitted changes) and delete its branch if it was merged
+    /// or has no commits of its own; an unmerged branch is kept.
+    pub fn remove_worktree(&self, path: &Path, branch: &str) -> Result<(), GitError> {
+        let p = path.to_string_lossy();
+        self.git(&["worktree", "remove", "--force", &p])?;
+        if let Err(e) = self.git(&["branch", "-d", branch]) {
+            tracing::info!("keeping branch {branch}: {e}");
+        }
+        Ok(())
+    }
+
+    /// Paths of this repository's worktrees, the main one first.
+    pub fn worktrees(&self) -> Result<Vec<PathBuf>, GitError> {
+        let out = self.git(&["worktree", "list", "--porcelain", "-z"])?;
+        Ok(out
+            .stdout
+            .split(|&b| b == 0)
+            .filter_map(|f| f.strip_prefix(b"worktree "))
+            .map(|p| PathBuf::from(String::from_utf8_lossy(p).into_owned()))
+            .collect())
+    }
+}
