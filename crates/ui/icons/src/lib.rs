@@ -120,6 +120,8 @@ icons! {
     Exclude = "exclude", 0xEAE5;
     Book = "book", 0xEAA4;
     GoToFile = "go-to-file", 0xEA94;
+    Add = "add", 0xEA60;
+    Terminal = "terminal", 0xEA85;
 }
 
 impl Icon {

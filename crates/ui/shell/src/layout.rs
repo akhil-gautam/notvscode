@@ -182,6 +182,16 @@ pub const PANEL_ACTION_GAP: f32 = 4.;
 pub const PANEL_MESSAGE_PADDING: f32 = 20.;
 /// Panel card height when shown (VS Code's initial panel size is not in the reference).
 pub const PANEL_HEIGHT: f32 = 200.;
+/// The terminal tabs list: 120px wide in a bottom panel (`_getLastListWidth`), 22px rows
+/// inset 4px (`.modern-ui .monaco-pane-view .pane-body .monaco-list-row`) with 8px padding
+/// (`.modern-ui-tabs … .terminal-tabs-entry`), the codicon 4px before the title.
+pub const TERMINAL_TABS_WIDTH: f32 = 120.;
+pub const TERMINAL_TAB_INSET: f32 = tokens::SPACING_4;
+pub const TERMINAL_TAB_PADDING_X: f32 = tokens::SPACING_8;
+pub const TERMINAL_TAB_ICON_GAP: f32 = tokens::SPACING_4;
+/// The active terminal's name in the panel title (`.single-terminal-tab`): a 2px-padded
+/// action label, its codicon 4px before the text.
+pub const SINGLE_TERMINAL_TAB_PADDING: f32 = tokens::SPACING_2;
 
 /// Editor tab strip (measured y 36..68) and tab label inset (measured: file icon at x 363 in
 /// a tab starting at 353).

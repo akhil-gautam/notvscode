@@ -214,3 +214,82 @@ fn a_shell_that_cannot_start_says_why(cx: &mut TestAppContext) {
         PanelView::Terminal
     );
 }
+
+fn active_id(h: &Harness, cx: &mut TestAppContext) -> Option<u32> {
+    h.window
+        .update(cx, |wb, _, _| wb.terminals.active().map(|t| t.id))
+        .unwrap()
+}
+
+#[gpui::test]
+fn split_terminals_sit_side_by_side_with_a_tabs_list(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    run(&h, cx, "workbench.action.terminal.new");
+    assert!(
+        h.bounds(cx, "terminal-tabs").is_none(),
+        "one terminal: no tabs"
+    );
+    for id in [
+        "terminal-single-tab",
+        "terminal-new",
+        "terminal-split",
+        "terminal-kill",
+    ] {
+        assert!(h.bounds(cx, id).is_some(), "{id}");
+    }
+    let first = active_id(&h, cx);
+    // cmd+\ splits a focused terminal.
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    assert_eq!(count(&h, cx), (1, 2));
+    assert!(h.context_true(cx, "terminalSplitPaneActive"));
+    let left = h.bounds(cx, "terminal-pane-0").unwrap();
+    let right = h.bounds(cx, "terminal-pane-1").unwrap();
+    assert_eq!(left.top(), right.top());
+    assert!(left.right() <= right.left(), "{left:?} {right:?}");
+    let tabs = h.bounds(cx, "terminal-tabs").expect("the tabs list shows");
+    assert_eq!(tabs.size.width, gpui::px(120.));
+    assert!(right.right() <= tabs.left());
+    assert_eq!(
+        h.bounds(cx, "terminal-tab-0").unwrap().size.height,
+        gpui::px(22.)
+    );
+    let second = active_id(&h, cx);
+    assert_ne!(first, second);
+    assert!(active_focused(&h, cx));
+    // One group still shows the inline actions.
+    assert!(h.bounds(cx, "terminal-split").is_some());
+    run(&h, cx, "workbench.action.terminal.focusNextPane");
+    assert_eq!(active_id(&h, cx), first, "wraps around");
+    assert!(active_focused(&h, cx));
+    run(&h, cx, "workbench.action.terminal.focusPreviousPane");
+    assert_eq!(active_id(&h, cx), second);
+    // A second group: the title keeps New Terminal only.
+    run(&h, cx, "workbench.action.terminal.new");
+    assert_eq!(count(&h, cx), (2, 3));
+    assert!(h.bounds(cx, "terminal-new").is_some());
+    for id in ["terminal-single-tab", "terminal-split", "terminal-kill"] {
+        assert!(h.bounds(cx, id).is_none(), "{id}");
+    }
+    assert!(!h.context_true(cx, "terminalSplitPaneActive"));
+    // Clicking the first row focuses that terminal and shows its group.
+    h.click(cx, "terminal-tab-0");
+    assert_eq!(active_id(&h, cx), first);
+    assert!(active_focused(&h, cx));
+    assert!(
+        h.bounds(cx, "terminal-pane-1").is_some(),
+        "its group is shown"
+    );
+}
+
+#[gpui::test]
+fn the_title_actions_run_their_commands(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    run(&h, cx, "workbench.action.terminal.new");
+    h.click(cx, "terminal-split");
+    assert_eq!(count(&h, cx), (1, 2));
+    h.click(cx, "terminal-kill");
+    assert_eq!(count(&h, cx), (1, 1));
+    h.click(cx, "terminal-new");
+    assert_eq!(count(&h, cx), (2, 2));
+}

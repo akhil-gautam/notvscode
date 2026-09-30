@@ -1,12 +1,19 @@
 //! The Terminal panel view: terminal groups (split side by side), the active terminal, and
 //! the `workbench.action.terminal.*` commands (VS Code's `TerminalService` and
 //! `TerminalGroupService`).
-use crate::{globals::AppHandler, panel::PanelView, workbench::Workbench};
+use crate::{
+    globals::{AppHandler, ThemeExt},
+    layout as l,
+    panel::{PanelView, panel_action},
+    theme_ext::color,
+    workbench::Workbench,
+};
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, Global, Subscription, Window, div,
-    prelude::*,
+    AnyElement, App, AppContext, Context, Entity, Focusable, Global, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 use nv_command::{CommandId, CommandMeta, Registry};
+use nv_icons::{Icon, icon};
 use nv_keymap::ContextKeys;
 use nv_terminal::{
     Launch, LaunchContext, Terminal, TerminalOptions, TerminalSize,
@@ -321,6 +328,51 @@ impl Workbench {
         }
     }
 
+    /// Focus terminal `id`, making it (and its group) active.
+    pub fn focus_terminal_instance(
+        &mut self,
+        id: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminals.set_active(id);
+        self.panel_visible = true;
+        self.panel_view = PanelView::Terminal;
+        self.focus_active_terminal(window, cx);
+        cx.notify();
+    }
+
+    /// `workbench.action.terminal.split`: a terminal beside the active one (with none, the
+    /// first terminal).
+    pub fn split_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let split = !self.terminals.is_empty();
+        self.create_terminal(split, window, cx);
+    }
+
+    /// `focusNextPane` / `focusPreviousPane`: the next or previous terminal in the active
+    /// group, wrapping.
+    pub fn focus_terminal_pane(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self.terminals.groups.get_mut(self.terminals.active_group) else {
+            return;
+        };
+        let n = group.instances.len();
+        if n == 0 {
+            return;
+        }
+        group.active = if forward {
+            (group.active + 1) % n
+        } else {
+            (group.active + n - 1) % n
+        };
+        self.focus_active_terminal(window, cx);
+        cx.notify();
+    }
+
     /// `focusNext` / `focusPrevious`: the next or previous group, wrapping.
     pub fn focus_terminal_group(
         &mut self,
@@ -383,8 +435,12 @@ impl Workbench {
         );
     }
 
-    /// The terminal view's body: the active group's terminals side by side.
-    pub(crate) fn render_terminal_body(&self) -> AnyElement {
+    /// The terminal view's body: the active group's terminals side by side, a 1px
+    /// `terminal.border` between them, and the tabs list on the right once there is more than
+    /// one terminal (`terminal.integrated.tabs.hideCondition`: `singleTerminal`).
+    pub(crate) fn render_terminal_body(&self, cx: &Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        let border = color(t, "terminal.border");
         let views = self
             .terminals
             .active_group()
@@ -395,16 +451,183 @@ impl Workbench {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        let panes =
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .children(views.into_iter().enumerate().map(|(i, v)| {
+                    div()
+                        .debug_selector(move || format!("terminal-pane-{i}"))
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .when(i > 0, |d| d.border_l_1().border_color(border))
+                        .child(v)
+                }));
         div()
             .debug_selector(|| "terminal-body".into())
             .size_full()
             .flex()
-            .children(
-                views
-                    .into_iter()
-                    .map(|v| div().flex_1().min_w_0().h_full().child(v)),
-            )
+            .child(panes)
+            .when(self.terminals.count() > 1, |d| {
+                d.child(self.render_terminal_tabs(cx))
+            })
             .into_any_element()
+    }
+
+    /// The tabs list: one row per terminal, `$(terminal) title`, a split group's terminals
+    /// prefixed `┌ `, `├ `, `└ `; the active one selected with a 1px
+    /// `terminal.tab.activeBorder` bar. Clicking a row focuses that terminal.
+    fn render_terminal_tabs(&self, cx: &Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        let fg = color(t, "foreground");
+        let selected_bg = color(t, "list.inactiveSelectionBackground");
+        let selected_fg = t
+            .color("list.inactiveSelectionForeground")
+            .map(crate::theme_ext::hsla_of)
+            .unwrap_or(fg);
+        let hover = color(t, "list.hoverBackground");
+        let active_border = color(t, "terminal.tab.activeBorder");
+        let active_id = self.terminals.active().map(|i| i.id);
+        let mut rows = Vec::new();
+        for group in &self.terminals.groups {
+            let n = group.instances.len();
+            for (i, instance) in group.instances.iter().enumerate() {
+                let prefix = match (n, i) {
+                    (1, _) => "",
+                    (_, 0) => "\u{250C} ",
+                    (_, i) if i == n - 1 => "\u{2514} ",
+                    _ => "\u{251C} ",
+                };
+                let row = rows.len();
+                let id = instance.id;
+                let active = active_id == Some(id);
+                let text = if active { selected_fg } else { fg };
+                rows.push(
+                    div()
+                        .id(SharedString::from(format!("terminal-tab-{id}")))
+                        .debug_selector(move || format!("terminal-tab-{row}"))
+                        .relative()
+                        .flex_none()
+                        .h(px(l::LIST_ROW_HEIGHT))
+                        .mx(px(l::TERMINAL_TAB_INSET))
+                        .px(px(l::TERMINAL_TAB_PADDING_X))
+                        .flex()
+                        .items_center()
+                        .rounded(px(l::LIST_ROW_RADIUS))
+                        .text_size(px(l::PANEL_TAB_FONT))
+                        .text_color(text)
+                        .when(active, |d| d.bg(selected_bg))
+                        .when(!active, |d| d.hover(|d| d.bg(hover)))
+                        .when(!prefix.is_empty(), |d| {
+                            d.child(div().flex_none().child(prefix))
+                        })
+                        .child(icon(Icon::Terminal, px(16.), text))
+                        .child(
+                            div()
+                                .ml(px(l::TERMINAL_TAB_ICON_GAP))
+                                .min_w_0()
+                                .text_ellipsis()
+                                .child(instance.title(cx)),
+                        )
+                        .when(active, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(px(1.))
+                                    .bg(active_border),
+                            )
+                        })
+                        .on_click(cx.listener(move |wb, _, window, cx| {
+                            wb.focus_terminal_instance(id, window, cx)
+                        })),
+                );
+            }
+        }
+        div()
+            .debug_selector(|| "terminal-tabs".into())
+            .flex_none()
+            .w(px(l::TERMINAL_TABS_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(color(t, "terminal.border"))
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// The Terminal view's title actions (VS Code's `ViewTitle` menu with the default
+    /// `terminal.integrated.tabs.showActiveTerminal` and `showActions`,
+    /// `singleTerminalOrNarrow`): with one group, the active terminal's name, New Terminal,
+    /// Split Terminal and Kill; with more, New Terminal only (the tabs list has the rest).
+    pub(crate) fn render_terminal_actions(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let t = cx.theme();
+        let fg = color(t, "icon.foreground");
+        let single_group = self.terminals.groups.len() == 1;
+        let mut actions = Vec::new();
+        if single_group && let Some(active) = self.terminals.active() {
+            actions.push(
+                div()
+                    .id("terminal-single-tab")
+                    .debug_selector(|| "terminal-single-tab".into())
+                    .flex_none()
+                    .h(px(l::TOOLBAR_BUTTON))
+                    .ml(px(l::PANEL_ACTION_GAP))
+                    .px(px(l::SINGLE_TERMINAL_TAB_PADDING))
+                    .flex()
+                    .items_center()
+                    .rounded(px(l::LIST_ROW_RADIUS))
+                    .hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
+                    .text_size(px(l::PANEL_TAB_FONT))
+                    .text_color(fg)
+                    .child(icon(Icon::Terminal, px(16.), fg))
+                    .child(
+                        div()
+                            .ml(px(l::TERMINAL_TAB_ICON_GAP))
+                            .child(active.title(cx)),
+                    )
+                    .on_click(cx.listener(|wb, _, window, cx| {
+                        wb.run_command("workbench.action.terminal.focus", window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        actions.push(
+            panel_action(
+                "terminal-new",
+                Icon::Add,
+                Some("workbench.action.terminal.new"),
+                cx,
+            )
+            .into_any_element(),
+        );
+        if single_group {
+            actions.push(
+                panel_action(
+                    "terminal-split",
+                    Icon::SplitHorizontal,
+                    Some("workbench.action.terminal.split"),
+                    cx,
+                )
+                .into_any_element(),
+            );
+            actions.push(
+                panel_action(
+                    "terminal-kill",
+                    Icon::Trash,
+                    Some("workbench.action.terminal.kill"),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        actions
     }
 
     /// Open a cmd+clicked link: a URL in the browser, a file in the editor at its line and
@@ -449,6 +672,12 @@ pub fn register_terminal_commands(reg: &mut Registry<AppHandler>) {
     );
     register(
         reg,
+        "workbench.action.terminal.split",
+        "Split Terminal",
+        |wb, window, cx| wb.split_terminal(window, cx),
+    );
+    register(
+        reg,
         "workbench.action.terminal.kill",
         "Kill the Active Terminal Instance",
         |wb, window, cx| {
@@ -474,5 +703,17 @@ pub fn register_terminal_commands(reg: &mut Registry<AppHandler>) {
         "workbench.action.terminal.focusPrevious",
         "Focus Previous Terminal Group",
         |wb, window, cx| wb.focus_terminal_group(false, window, cx),
+    );
+    register(
+        reg,
+        "workbench.action.terminal.focusNextPane",
+        "Focus Next Terminal in Terminal Group",
+        |wb, window, cx| wb.focus_terminal_pane(true, window, cx),
+    );
+    register(
+        reg,
+        "workbench.action.terminal.focusPreviousPane",
+        "Focus Previous Terminal in Terminal Group",
+        |wb, window, cx| wb.focus_terminal_pane(false, window, cx),
     );
 }

@@ -1,6 +1,6 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 194 implemented, 809 deferred
+# commands: 197 implemented, 806 deferred
 # when keys: 68 implemented, 367 deferred
 implemented actions.find
 implemented actions.findWithSelection
@@ -185,8 +185,11 @@ implemented workbench.action.splitEditorLeft
 implemented workbench.action.splitEditorRight
 implemented workbench.action.terminal.focus
 implemented workbench.action.terminal.focusNext
+implemented workbench.action.terminal.focusNextPane
 implemented workbench.action.terminal.focusPrevious
+implemented workbench.action.terminal.focusPreviousPane
 implemented workbench.action.terminal.new
+implemented workbench.action.terminal.split
 implemented workbench.action.terminal.toggleTerminal
 implemented workbench.action.toggleAuxiliaryBar
 implemented workbench.action.togglePanel
@@ -930,8 +933,6 @@ deferred workbench.action.terminal.findPrevious
 deferred workbench.action.terminal.focusAccessibleBuffer
 deferred workbench.action.terminal.focusFind
 deferred workbench.action.terminal.focusHover
-deferred workbench.action.terminal.focusNextPane
-deferred workbench.action.terminal.focusPreviousPane
 deferred workbench.action.terminal.focusTabs
 deferred workbench.action.terminal.goToRecentDirectory
 deferred workbench.action.terminal.hideFind
@@ -970,7 +971,6 @@ deferred workbench.action.terminal.selectToPreviousCommand
 deferred workbench.action.terminal.sendSequence
 deferred workbench.action.terminal.showQuickFixes
 deferred workbench.action.terminal.sizeToContentWidth
-deferred workbench.action.terminal.split
 deferred workbench.action.terminal.splitActiveTab
 deferred workbench.action.terminal.suggestToggleDetails
 deferred workbench.action.terminal.suggestToggleDetailsFocus

@@ -10,7 +10,9 @@ use crate::{
     theme_ext::{color, hsla_of},
     workbench::Workbench,
 };
-use gpui::{AnyElement, Context, MouseButton, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, MouseButton, SharedString, Stateful, Window, div, prelude::*, px,
+};
 use nv_command::Registry;
 use nv_icons::{Icon, icon};
 use nv_keymap::ContextKeys;
@@ -346,25 +348,6 @@ impl Workbench {
                     }),
                 )
         });
-        let action = |id: &'static str, i: Icon, command: Option<&'static str>| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_string())
-                .flex_none()
-                .size(px(l::TOOLBAR_BUTTON))
-                .ml(px(l::PANEL_ACTION_GAP))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(l::LIST_ROW_RADIUS))
-                .hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
-                .child(icon(i, px(16.), color(t, "icon.foreground")))
-                .when_some(command, |d, command| {
-                    d.on_click(
-                        cx.listener(move |wb, _, window, cx| wb.run_command(command, window, cx)),
-                    )
-                })
-        };
         let title = div()
             .debug_selector(|| "panel-title".into())
             .flex_none()
@@ -381,8 +364,11 @@ impl Workbench {
             )
             .child(div().h_full().flex().children(tabs))
             .child(div().flex_1())
-            .child(action("panel-more", Icon::Ellipsis, None))
-            .child(action(
+            .when(self.panel_view == PanelView::Terminal, |d| {
+                d.children(self.render_terminal_actions(cx))
+            })
+            .child(panel_action("panel-more", Icon::Ellipsis, None, cx))
+            .child(panel_action(
                 "panel-maximize",
                 if self.panel_maximized {
                     Icon::ChevronDown
@@ -390,18 +376,20 @@ impl Workbench {
                     Icon::ChevronUp
                 },
                 Some("workbench.action.toggleMaximizedPanel"),
+                cx,
             ))
-            .child(action(
+            .child(panel_action(
                 "panel-close",
                 Icon::Close,
                 Some("workbench.action.closePanel"),
+                cx,
             ));
         let body = div()
             .debug_selector(|| "panel-body".into())
             .flex_1()
             .min_h_0()
             .when(self.panel_view == PanelView::Terminal, |d| {
-                d.child(self.render_terminal_body())
+                d.child(self.render_terminal_body(cx))
             })
             .children(self.panel_view.message().map(|m| {
                 div()
@@ -435,6 +423,31 @@ impl Workbench {
             .child(body)
             .into_any_element()
     }
+}
+
+/// A panel title action: a codicon button that runs `command`.
+pub(crate) fn panel_action(
+    id: &'static str,
+    i: Icon,
+    command: Option<&'static str>,
+    cx: &Context<Workbench>,
+) -> Stateful<Div> {
+    let t = cx.theme();
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .flex_none()
+        .size(px(l::TOOLBAR_BUTTON))
+        .ml(px(l::PANEL_ACTION_GAP))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(l::LIST_ROW_RADIUS))
+        .hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
+        .child(icon(i, px(16.), color(t, "icon.foreground")))
+        .when_some(command, |d, command| {
+            d.on_click(cx.listener(move |wb, _, window, cx| wb.run_command(command, window, cx)))
+        })
 }
 
 fn register(
