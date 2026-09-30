@@ -122,6 +122,8 @@ pub struct DiffEditor {
     pub laid: Laid,
     /// Where each pane was when last synced: one scrolled since moves the other.
     seen: [(f32, f32); 2],
+    /// Bumped by each refresh; a slower, older read that lands later is dropped.
+    generation: u64,
 }
 
 impl DiffEditor {
@@ -355,7 +357,15 @@ impl Workbench {
     }
 
     /// Show `diff`'s layout in its panes, side by side or inline, keeping the scroll row.
-    fn show_panes(&self, diff: &Entity<DiffEditor>, file: &Path, cx: &mut Context<Self>) {
+    /// With `keep` (a refresh) a pane whose text is unchanged is left alone and one whose
+    /// text changed keeps its selections and scroll.
+    fn show_panes(
+        &self,
+        diff: &Entity<DiffEditor>,
+        file: &Path,
+        keep: bool,
+        cx: &mut Context<Self>,
+    ) {
         let single = diff.read(cx).single;
         let inline = !single && !self.diff_side_by_side();
         let laid = diff.read(cx).laid.clone();
@@ -378,10 +388,17 @@ impl Workbench {
                 pane_decorations(&pane)
             };
             view.update(cx, |v, cx| {
-                v.set_editor(editor, cx);
-                v.set_style(style, cx);
+                if !keep {
+                    v.set_editor(editor, cx);
+                    v.set_scroll_position(at, cx);
+                } else if v.editor().text() != pane.text {
+                    v.replace_editor_keeping_view(editor, cx);
+                }
+                // A new style drops the shaped rows; only a changed one is set.
+                if *v.style() != style {
+                    v.set_style(style, cx);
+                }
                 v.set_decorations(decorations, cx);
-                v.set_scroll_position(at, cx);
             });
         }
         diff.update(cx, |d, cx| {
@@ -494,8 +511,9 @@ impl Workbench {
             single,
             laid,
             seen: [(0.0, 0.0); 2],
+            generation: 0,
         });
-        self.show_panes(&editor, &change.file, cx);
+        self.show_panes(&editor, &change.file, false, cx);
         self.set_diff(id, DiffDoc { change, editor }, cx);
         let replaced = self.groups.open(id, mode, None);
         self.drop_unshown(replaced);
@@ -513,8 +531,8 @@ impl Workbench {
             .collect()
     }
 
-    /// With the status: each diff tab's sides are read and laid out again, where they were
-    /// scrolled.
+    /// With the status: each diff tab's sides are read and laid out again, keeping each
+    /// pane's cursor, selection and scroll.
     pub(crate) fn refresh_diffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.scm.repository().cloned() else {
             return;
@@ -524,14 +542,26 @@ impl Workbench {
             let working = self.open_text(&change.file, cx);
             let repo = repo.clone();
             let read = change.clone();
+            let generation = editor.update(cx, |d, _| {
+                d.generation += 1;
+                d.generation
+            });
             let task = cx
                 .background_executor()
                 .spawn(async move { lay_out(&repo, &read, working.as_deref(), ignore_trim) });
             cx.spawn_in(window, async move |this, cx| {
                 let laid = task.await;
                 update_workbench(&this, cx, |wb, _, cx| {
-                    editor.update(cx, |d, _| d.laid = laid);
-                    wb.show_panes(&editor, &change.file, cx);
+                    let current = editor.update(cx, |d, _| {
+                        let current = d.generation == generation;
+                        if current {
+                            d.laid = laid;
+                        }
+                        current
+                    });
+                    if current {
+                        wb.show_panes(&editor, &change.file, true, cx);
+                    }
                 })
                 .await;
             })
@@ -544,7 +574,7 @@ impl Workbench {
     pub fn toggle_diff_inline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.diff_side_by_side = Some(!self.diff_side_by_side());
         for (change, editor) in self.diff_editors() {
-            self.show_panes(&editor, &change.file, cx);
+            self.show_panes(&editor, &change.file, false, cx);
         }
         self.focus_active_editor(window, cx);
     }

@@ -256,6 +256,87 @@ fn toggle_inline_view_shows_one_pane(cx: &mut TestAppContext) {
     assert_eq!(diff(&h, cx).1, "one\n");
 }
 
+/// A pane's selections and scroll.
+fn view_state(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    original: bool,
+) -> (nv_text::Selections, (f32, f32)) {
+    h.window
+        .update(cx, |_, window, _| window.refresh())
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+            let d = d.editor.read(cx);
+            let v = if original { &d.original } else { &d.modified };
+            let v = v.read(cx);
+            (v.editor().selections().clone(), v.scroll_position())
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_refresh_keeps_each_panes_cursor_and_scroll(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    let wide = "x".repeat(300);
+    let body: String = (0..60).map(|i| format!("{i} {wide}\n")).collect();
+    h.file("long.txt", &body);
+    commit_all(&h.dir, "first");
+    let changed = body
+        .replacen("\n10 ", "\nten ", 1)
+        .replacen("\n40 ", "\nforty ", 1);
+    h.file("long.txt", &changed);
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("long.txt"));
+    run(&h, cx, "git.openChange");
+    cx.simulate_keystrokes(h.any, "alt-f5 shift-end");
+    cx.run_until_parked();
+    view_state(&h, cx, false);
+    h.window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+            let modified = d.editor.read(cx).modified.clone();
+            modified.update(cx, |v, cx| v.set_scroll_x(100.0, cx));
+        })
+        .unwrap();
+    let modified = view_state(&h, cx, false);
+    assert!(!modified.0.primary().is_empty());
+    assert_eq!(modified.1.1, 100.0, "scrolled right");
+    // Window focus and file changes refresh the status: nothing moves.
+    run(&h, cx, "git.refresh");
+    assert_eq!(view_state(&h, cx, false), modified);
+    // Alt+F5 goes on from there (not back to the first change).
+    cx.simulate_keystrokes(h.any, "alt-f5");
+    cx.run_until_parked();
+    let row = |s: &(nv_text::Selections, (f32, f32))| s.0.primary().head;
+    let second = view_state(&h, cx, false);
+    assert!(row(&second) > row(&modified));
+    // A side whose text changed keeps its cursor too: staging rewrites the original.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+            let original = d.editor.read(cx).original.clone();
+            original.update(cx, |v, cx| v.update_editor(cx, |e| e.go_to_offset(500)));
+        })
+        .unwrap();
+    let original = view_state(&h, cx, true);
+    support::git::git(&h.dir, &["add", "long.txt"]);
+    run(&h, cx, "git.refresh");
+    let (text, now) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+            let v = d.editor.read(cx).original.read(cx);
+            (v.editor().text(), v.editor().selections().clone())
+        })
+        .unwrap();
+    assert!(text.contains("\nten "), "the index has the change now");
+    assert_eq!(now, original.0);
+}
+
 #[gpui::test]
 fn alt_f5_goes_from_change_to_change(cx: &mut TestAppContext) {
     let h = setup(cx);

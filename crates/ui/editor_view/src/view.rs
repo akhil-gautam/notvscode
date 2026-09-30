@@ -318,6 +318,21 @@ impl EditorView {
         cx.notify();
     }
 
+    /// New text for the view, keeping where it was: the selections (clipped to the new
+    /// text), the scroll and the widest line seen. VS Code updates a diff side's model in
+    /// place and keeps its view state.
+    pub fn replace_editor_keeping_view(&mut self, mut editor: Editor, cx: &mut Context<Self>) {
+        editor.set_selections(self.editor.selections().clone());
+        editor.set_scroll_row(self.editor.scroll_row());
+        self.editor = editor;
+        self.cache.clear();
+        self.forget_rows();
+        self.marked = None;
+        self.autoscroll = None;
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
     /// Rows scrolled from the top (fractional while pixel-scrolling) and pixels from the left.
     pub fn scroll_position(&self) -> (f32, f32) {
         (self.editor.scroll_row(), self.scroll_x)
