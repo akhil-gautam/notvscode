@@ -871,3 +871,25 @@ fn a_nested_repository_does_not_cost_the_turns_other_changes_their_review() {
         "the user is told what was left out"
     );
 }
+
+#[test]
+fn a_write_to_a_read_only_file_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    let file = cwd.join("locked.txt");
+    fs::write(&file, "old\n").expect("write");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).expect("chmod");
+    let script = steps(json!([
+        {"do": "write", "path": file, "content": "new\n"}
+    ]));
+    let mut h = Harness::start(script, dir, None, None);
+    h.turn("write");
+    assert!(
+        h.said().starts_with("write failed:"),
+        "the agent is told: {:?}",
+        h.said()
+    );
+    assert_eq!(fs::read_to_string(&file).expect("read"), "old\n");
+    assert!(h.session.review().is_empty());
+}

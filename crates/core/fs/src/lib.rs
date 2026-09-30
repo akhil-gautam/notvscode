@@ -397,8 +397,15 @@ pub fn save_checked_unless(
 /// Writes `bytes` to `path` the way [`save`] writes a document: atomically, keeping the
 /// file's permissions and symlink, falling back to an in-place write only when the directory
 /// refuses a temp file. For files that are not open in an editor (an agent's write, undoing
-/// one).
+/// one). A read-only file is refused, as the file system would refuse writing it in place:
+/// replacing it would get round its permissions.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(FsError::io(
+            path,
+            io::Error::from(io::ErrorKind::PermissionDenied),
+        ));
+    }
     replace(
         path,
         |file| {
