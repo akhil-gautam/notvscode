@@ -770,8 +770,8 @@ impl AgentSession {
     fn fail_start(&mut self, e: &RpcError, out: &mut Vec<HostEvent>) {
         let message = if e.code == AUTH_REQUIRED {
             format!(
-                "{} is not signed in. Run `{}` in a terminal to sign in, then try again.",
-                self.agent.name, self.agent.command
+                "{} could not sign in: {}\n\nRun `{}` in a terminal to sign in, then try again.",
+                self.agent.name, e.message, self.agent.command
             )
         } else {
             format!(

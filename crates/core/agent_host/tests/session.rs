@@ -424,8 +424,8 @@ fn a_signed_out_agent_says_how_to_sign_in() {
         notice,
         Some((
             NoticeLevel::Error,
-            "Fake Agent is not signed in. Run `nv-fake-agent` in a terminal to sign in, then \
-             try again."
+            "Fake Agent could not sign in: Authentication required\n\nRun `nv-fake-agent` in a \
+             terminal to sign in, then try again."
                 .into()
         ))
     );
