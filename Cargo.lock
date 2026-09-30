@@ -4012,6 +4012,7 @@ dependencies = [
  "futures",
  "libc",
  "nv_settings",
+ "nv_theme",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",

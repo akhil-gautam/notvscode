@@ -2,8 +2,10 @@
 //! `alacritty_terminal` (its PTY I/O thread, VT parser and scrollback), plus the parts of
 //! xterm.js's behaviour that VS Code's terminal has on top of it. No UI dependencies:
 //! `nv_terminal_view` draws a [`Terminal`] and feeds it keys.
+pub mod colors;
 pub mod input;
 mod launch;
+pub mod metrics;
 mod process;
 mod skip_shell;
 mod terminal;
