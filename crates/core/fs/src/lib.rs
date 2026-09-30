@@ -397,10 +397,10 @@ pub fn save_checked_unless(
 /// Writes `bytes` to `path` the way [`save`] writes a document: atomically, keeping the
 /// file's permissions and symlink, falling back to an in-place write only when the directory
 /// refuses a temp file. For files that are not open in an editor (an agent's write, undoing
-/// one). A read-only file is refused, as the file system would refuse writing it in place:
-/// replacing it would get round its permissions.
+/// one). A file this process may not write is refused, as the file system would refuse
+/// writing it in place: replacing it would get round its permissions.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
-    if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+    if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) || !may_write(path) {
         return Err(FsError::io(
             path,
             io::Error::from(io::ErrorKind::PermissionDenied),
@@ -416,6 +416,18 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
         &|| false,
     )
     .map(|_| ())
+}
+
+/// Whether this process may write the existing file `path` (`access(2)`: its owner, group
+/// and mode against this process's user). True when there is no such file.
+fn may_write(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return true;
+    };
+    // SAFETY: `c` is a NUL-terminated string that outlives the call; access only reads it.
+    let denied = unsafe { libc::access(c.as_ptr(), libc::W_OK) } != 0;
+    !(denied && io::Error::last_os_error().kind() == io::ErrorKind::PermissionDenied)
 }
 
 /// Replaces `path`'s contents with what `write` puts in a file; see [`save`]. A stamp that

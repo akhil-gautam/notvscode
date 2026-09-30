@@ -390,3 +390,20 @@ fn a_checked_save_refuses_a_file_that_changed_on_disk() {
     nv_fs::save_checked(&path, &rope, &loaded.meta, stamp).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
 }
+
+#[test]
+fn write_atomic_refuses_a_file_this_user_may_not_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("theirs.txt");
+    fs::write(&file, "old\n").expect("write");
+    // Others may write it, its owner (this user) may not: the directory would let a rename
+    // replace it all the same.
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o466)).expect("chmod");
+    let err = nv_fs::write_atomic(&file, b"new\n").expect_err("refused");
+    assert!(
+        matches!(&err, FsError::Io { source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied),
+        "{err:?}"
+    );
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert_eq!(fs::read_to_string(&file).expect("read"), "old\n");
+}
