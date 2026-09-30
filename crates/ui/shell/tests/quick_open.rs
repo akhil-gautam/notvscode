@@ -150,6 +150,28 @@ fn a_line_and_column_suffix_opens_the_file_there(cx: &mut TestAppContext) {
     assert_eq!(cursor(&h, cx).0, "one\ntwo\nt".len());
 }
 
+/// `file:l:c-l2:c2` selects the range, as VS Code's `extractRangeFromFilter` does.
+#[gpui::test]
+fn a_line_range_suffix_selects_the_range(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::write(ws.join("src/lib.rs"), "one\ntwo\nthree\n").unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-p");
+    cx.simulate_input(h.any, "lib.rs:1:2-3:3");
+    assert_eq!(labels(&h, cx), ["lib.rs"]);
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    let selection = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            let s = v.read(cx).editor().selections().primary();
+            (s.start(), s.end())
+        })
+        .unwrap();
+    assert_eq!(selection, (1, "one\ntwo\nth".len()));
+}
+
 #[gpui::test]
 fn ctrl_g_previews_the_line_and_escape_restores(cx: &mut TestAppContext) {
     let h = setup(cx);

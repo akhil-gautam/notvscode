@@ -223,7 +223,8 @@ fn quick_open_queries_can_end_in_a_line_and_column() {
         QuickOpenQuery {
             filter: "main.rs".into(),
             line: Some(12),
-            column: None
+            column: None,
+            end: None,
         }
     );
     assert_eq!(
@@ -231,7 +232,8 @@ fn quick_open_queries_can_end_in_a_line_and_column() {
         QuickOpenQuery {
             filter: "main.rs".into(),
             line: Some(12),
-            column: Some(5)
+            column: Some(5),
+            end: None,
         }
     );
     assert_eq!(
@@ -239,7 +241,8 @@ fn quick_open_queries_can_end_in_a_line_and_column() {
         QuickOpenQuery {
             filter: "lib".into(),
             line: None,
-            column: None
+            column: None,
+            end: None,
         }
     );
     assert_eq!(q("a:b").filter, "a:b");
@@ -317,6 +320,13 @@ fn quick_open_line_suffixes_follow_vs_code() {
     assert_eq!(q("main.rs :12"), (f("main.rs"), Some(12), None));
     assert_eq!(q("main.rs:12:5-13:2"), (f("main.rs"), Some(12), Some(5)));
     assert_eq!(q("main.rs:12-14"), (f("main.rs"), Some(12), None));
+    // A range's end is kept (VS Code selects the range); its column defaults to 1.
+    let end = |s: &str| parse_quick_open_query(s).end;
+    assert_eq!(end("main.rs:12:5-13:2"), Some((13, 2)));
+    assert_eq!(end("main.rs:12-14"), Some((14, 1)));
+    assert_eq!(end("main.rs(12,5-13,7)"), Some((13, 7)));
+    assert_eq!(end("main.rs:12:5"), None);
+    assert_eq!(end("main.rs:-3"), None, "no start line: the file's start");
     // Typing the colon before the number already lists the file (at its start).
     assert_eq!(q("main.rs:"), (f("main.rs"), Some(1), None));
     assert_eq!(q("main.rs#"), (f("main.rs"), Some(1), None));

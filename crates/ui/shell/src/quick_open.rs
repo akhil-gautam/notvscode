@@ -14,7 +14,7 @@ use gpui::{App, Context, Window};
 use nv_icons::Icon;
 use nv_keymap::ContextKeys;
 use nv_palette::{Glyph, PaletteItem, QuickPickItem, filter_suggested, separators};
-use nv_text::Selections;
+use nv_text::{SelRange, Selections};
 use nv_workspace::{FileIndex, MAX_FILE_RESULTS, fuzzy, parse_quick_open_query};
 use std::{
     path::PathBuf,
@@ -61,6 +61,8 @@ pub enum AccessRow {
         path: PathBuf,
         line: Option<u32>,
         column: Option<u32>,
+        /// A range's end (line, column): the range is selected.
+        end: Option<(u32, u32)>,
     },
     Command(&'static str),
     /// Put the cursor at this byte offset of the active editor.
@@ -84,6 +86,7 @@ pub struct PendingGoto {
     pub path: PathBuf,
     pub line: u32,
     pub column: Option<u32>,
+    pub end: Option<(u32, u32)>,
 }
 
 /// The folder's file list for Quick Open, built in the background when a folder opens.
@@ -195,6 +198,7 @@ impl Workbench {
                     path: m.path,
                     line: q.line,
                     column: q.column,
+                    end: q.end,
                 });
             }
         }
@@ -417,12 +421,18 @@ impl Workbench {
                     view.update(cx, |v, cx| v.update_editor(cx, |e| e.go_to_offset(offset)));
                 }
             }
-            AccessRow::File { path, line, column } => {
+            AccessRow::File {
+                path,
+                line,
+                column,
+                end,
+            } => {
                 self.close_quick(window, cx);
                 self.pending_goto = line.map(|line| PendingGoto {
                     path: path.clone(),
                     line,
                     column,
+                    end,
                 });
                 self.open_path(path, window, cx);
             }
@@ -451,8 +461,23 @@ impl Workbench {
         };
         view.update(cx, |v, cx| {
             v.update_editor(cx, |e| {
-                if let Some(target) = e.parse_goto_line(&input).target {
-                    e.go_to_offset(target);
+                let Some(target) = e.parse_goto_line(&input).target else {
+                    return;
+                };
+                // A range is selected (clamped to the text like the start), revealed at
+                // its start.
+                let end = goto.end.and_then(|(line, column)| {
+                    e.parse_goto_line(&format!("{line}:{column}")).target
+                });
+                match end {
+                    Some(end) if end != target => {
+                        e.set_selections(Selections::single(SelRange::new(
+                            target.min(end),
+                            target.max(end),
+                        )));
+                        e.reveal_offset_center(target.min(end));
+                    }
+                    _ => e.go_to_offset(target),
                 }
             })
         });

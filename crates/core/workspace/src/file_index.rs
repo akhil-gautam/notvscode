@@ -49,13 +49,15 @@ pub struct QuickOpenResults {
 }
 
 /// A Quick Open query split from a trailing line (and column) suffix, like VS Code's "Go to
-/// file and line": `:12`, `:12:5`, `#12`, `(12,5)`, `:12:5-13:2` (the range end is not
-/// kept; the editor goes to its start), and a bare `:` or `#` (the file's start).
+/// file and line": `:12`, `:12:5`, `#12`, `(12,5)`, a range `:12:5-13:2` (selected), and a
+/// bare `:` or `#` (the file's start).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickOpenQuery {
     pub filter: String,
     pub line: Option<u32>,
     pub column: Option<u32>,
+    /// A range's end as (line, column); the column is 1 when not given.
+    pub end: Option<(u32, u32)>,
 }
 
 /// VS Code `quickAccess.ts` `LINE_COLON_PATTERN` (`\d` is ASCII in JS).
@@ -73,6 +75,7 @@ pub fn parse_quick_open_query(query: &str) -> QuickOpenQuery {
         filter: q.to_string(),
         line: None,
         column: None,
+        end: None,
     };
     // Go to Symbol's `@` wins unless a line suffix follows it.
     if let Some(at) = q.find('@')
@@ -90,15 +93,20 @@ pub fn parse_quick_open_query(query: &str) -> QuickOpenQuery {
             .filter(|d| !d.is_empty())
             .map(|d| d.parse::<u32>().unwrap_or(u32::MAX))
     };
-    let (line, column) = match number(1) {
-        Some(line) => (line, number(2)),
+    let (line, column, end) = match number(1) {
+        Some(line) => (
+            line,
+            number(2),
+            number(3).map(|end| (end, number(4).unwrap_or(1))),
+        ),
         // "something:" or "something#": the start of the file.
-        None => (1, None),
+        None => (1, None, None),
     };
     QuickOpenQuery {
         filter: q[..caps.get(0).map_or(q.len(), |m| m.start())].to_string(),
         line: Some(line),
         column,
+        end,
     }
 }
 
