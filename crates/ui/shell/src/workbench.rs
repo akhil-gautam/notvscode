@@ -96,6 +96,8 @@ pub struct Workbench {
     pub search: Option<crate::search_view::SearchView>,
     /// A search match to select once its file is the active editor (path, line, range).
     pub(crate) pending_selection: Option<(PathBuf, u32, std::ops::Range<usize>)>,
+    /// Each visible editor's symbol path at the cursor (the breadcrumbs).
+    pub(crate) breadcrumb_symbols: HashMap<DocId, Vec<(String, nv_syntax::SymbolKind)>>,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -206,6 +208,7 @@ impl Workbench {
             sidebar_view: Default::default(),
             search: None,
             pending_selection: None,
+            breadcrumb_symbols: HashMap::new(),
             _focus_subscriptions: focus_subscriptions,
         }
     }

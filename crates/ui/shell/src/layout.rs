@@ -189,6 +189,10 @@ pub const TAB_DESCRIPTION_OPACITY: f32 = 0.7;
 /// Breadcrumbs row under the tabs (measured y 68..90, 13pt).
 pub const BREADCRUMBS_HEIGHT: f32 = 22.;
 pub const BREADCRUMBS_PADDING: f32 = 12.;
+/// `.monaco-breadcrumb-item:last-child { padding-right: 8px }`.
+pub const BREADCRUMB_LAST_PADDING: f32 = 8.;
+/// `.shows-symbol-icon .codicon[class*=codicon-symbol-] { padding-right: 6px }`.
+pub const BREADCRUMB_SYMBOL_ICON_GAP: f32 = 6.;
 
 /// Status bar: `StatusbarPart.HEIGHT` 22 + `FLOATING_BOTTOM_PADDING` 6 = 28 (measured
 /// y 872..900, below the cards' 4pt bottom margin; no fill, the shell shows through).

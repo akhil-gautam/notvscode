@@ -824,25 +824,7 @@ impl Workbench {
         match doc {
             Some(doc) => column
                 .child(self.render_tabs(gi, cx))
-                .child(
-                    div()
-                        .debug_selector(move || {
-                            if gi == 0 {
-                                "breadcrumbs".into()
-                            } else {
-                                format!("breadcrumbs-{gi}")
-                            }
-                        })
-                        .flex_none()
-                        .h(px(l::BREADCRUMBS_HEIGHT))
-                        .px(px(l::BREADCRUMBS_PADDING))
-                        .flex()
-                        .items_center()
-                        .text_size(px(13.))
-                        .bg(color(t, "breadcrumb.background"))
-                        .text_color(color(t, "breadcrumb.foreground"))
-                        .child(doc.file_name()),
-                )
+                .child(self.render_breadcrumbs(gi, doc, cx))
                 .child(body.child(doc.view.clone())),
             None => column.child(body),
         }

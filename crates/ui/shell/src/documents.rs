@@ -1129,6 +1129,7 @@ impl Workbench {
             window.set_window_edited(edited);
             self.edited = edited;
         }
+        self.refresh_breadcrumbs(cx);
         cx.notify();
     }
 

@@ -1,4 +1,5 @@
 //! App shell: globals, keystroke interception, command dispatch, Workbench layout.
+pub mod breadcrumbs;
 pub mod commands;
 mod completion;
 pub mod documents;
