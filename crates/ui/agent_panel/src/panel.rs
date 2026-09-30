@@ -1,0 +1,513 @@
+//! The agent panel's state: which agent, the conversation (a thread, live in an
+//! [`AgentSession`] once the user sends), the input, and the actions VS Code's chat commands
+//! run. The session's inputs are pumped on the UI thread; documents open in editors are
+//! reached through the shell's [`Documents`].
+use crate::{
+    colors::ChatColors,
+    input::{ChatInput, ChatInputEvent, ChatInputStyle},
+    launcher::{Agents, Launcher},
+};
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
+    Subscription, Task, Window,
+};
+use nv_agent_host::{AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, Status};
+use nv_keymap::ContextKeys;
+use nv_text::TextEdit;
+use nv_threads::{NoticeLevel, Thread, ThreadStore, now_ms};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+/// The editors, as the shell has them.
+pub trait Documents {
+    /// The text of `path` if it is open in an editor (unsaved changes included).
+    fn open_text(&self, path: &Path, cx: &App) -> Option<String>;
+    /// Apply `edits` to the open document for `path`, and save it.
+    fn edit_open(&self, path: &Path, edits: &[TextEdit], cx: &mut App) -> Result<(), String>;
+    /// These files changed on disk: reload their editors.
+    fn reload(&self, paths: &[PathBuf], cx: &mut App);
+    /// Show `path` in an editor, at `line` (1-based) when given.
+    fn open(&self, path: &Path, line: Option<u32>, window: &mut Window, cx: &mut App);
+}
+
+/// No editors: everything goes to disk.
+pub struct NoEditors;
+
+impl Documents for NoEditors {
+    fn open_text(&self, _: &Path, _: &App) -> Option<String> {
+        None
+    }
+    fn edit_open(&self, path: &Path, _: &[TextEdit], _: &mut App) -> Result<(), String> {
+        Err(format!("{} is not open", path.display()))
+    }
+    fn reload(&self, _: &[PathBuf], _: &mut App) {}
+    fn open(&self, _: &Path, _: Option<u32>, _: &mut Window, _: &mut App) {}
+}
+
+/// [`Documents`] as the session's [`HostDelegate`].
+struct Delegate<'a> {
+    docs: &'a dyn Documents,
+    cx: &'a mut App,
+}
+
+impl HostDelegate for Delegate<'_> {
+    fn open_text(&mut self, path: &Path) -> Option<String> {
+        self.docs.open_text(path, self.cx)
+    }
+    fn edit_open(&mut self, path: &Path, edits: &[TextEdit]) -> Result<(), String> {
+        self.docs.edit_open(path, edits, self.cx)
+    }
+}
+
+/// The conversation: a thread nobody runs yet (new, or opened from history), or one an agent
+/// is working on.
+#[allow(clippy::large_enum_variant)] // one per panel
+enum Conversation {
+    Idle(Thread),
+    Live(AgentSession),
+}
+
+/// What the panel shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Chat,
+    History,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentPanelEvent {
+    /// The panel's state changed in a way the workbench's context keys see.
+    ContextChanged,
+}
+
+/// A panel-level notice (the agent could not start): shown under the transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelNotice {
+    pub level: NoticeLevel,
+    pub text: String,
+}
+
+pub struct AgentPanel {
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) colors: ChatColors,
+    pub(crate) input: Entity<ChatInput>,
+    pub(crate) agents: Option<Agents>,
+    /// The agent the picker shows; the first installed one until the user picks.
+    pub(crate) agent_id: Option<String>,
+    launcher: Rc<dyn Launcher>,
+    docs: Rc<dyn Documents>,
+    store: Option<ThreadStore>,
+    cwd: PathBuf,
+    conversation: Conversation,
+    /// `workbench.action.chat.queueMessage`: sent when the running turn ends.
+    pub(crate) queued: Option<String>,
+    pub(crate) notices: Vec<PanelNotice>,
+    pub(crate) page: Page,
+    pub(crate) scroll: ScrollHandle,
+    pump: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<AgentPanelEvent> for AgentPanel {}
+
+pub(crate) fn input_style(c: &ChatColors) -> ChatInputStyle {
+    ChatInputStyle {
+        foreground: c.input_foreground,
+        placeholder: c.placeholder,
+        selection: c.selection,
+        cursor: c.cursor,
+    }
+}
+
+impl AgentPanel {
+    pub fn new(
+        colors: ChatColors,
+        cwd: PathBuf,
+        store: Option<ThreadStore>,
+        launcher: Rc<dyn Launcher>,
+        docs: Rc<dyn Documents>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| ChatInput::new("", input_style(&colors), cx));
+        let sub = cx.subscribe(
+            &input,
+            |this: &mut Self, _, ev: &ChatInputEvent, cx| match ev {
+                ChatInputEvent::Changed => {
+                    cx.emit(AgentPanelEvent::ContextChanged);
+                    cx.notify();
+                }
+                ChatInputEvent::Submit => this.submit(cx),
+            },
+        );
+        let thread = Thread::new(cwd.clone(), now_ms());
+        AgentPanel {
+            focus_handle: cx.focus_handle(),
+            colors,
+            input,
+            agents: None,
+            agent_id: None,
+            launcher,
+            docs,
+            store,
+            cwd,
+            conversation: Conversation::Idle(thread),
+            queued: None,
+            notices: Vec::new(),
+            page: Page::Chat,
+            scroll: ScrollHandle::new(),
+            pump: None,
+            _subs: vec![sub],
+        }
+    }
+
+    /// Find the installed agents in the background ([`Agents::detect`]).
+    pub fn detect_agents(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async { Agents::detect() });
+        cx.spawn(async move |this, cx| {
+            let agents = task.await;
+            let _ = this.update(cx, |this, cx| this.set_agents(agents, cx));
+        })
+        .detach();
+    }
+
+    pub fn set_agents(&mut self, agents: Agents, cx: &mut Context<Self>) {
+        for w in &agents.warnings {
+            self.notices.push(PanelNotice {
+                level: NoticeLevel::Warning,
+                text: format!("agents.json: {w}"),
+            });
+        }
+        let keep = self
+            .agent_id
+            .as_deref()
+            .is_some_and(|id| agents.get(id).is_some_and(|a| a.installed()));
+        if !keep {
+            self.agent_id = agents.installed().next().map(|a| a.spec.id.clone());
+        }
+        self.agents = Some(agents);
+        self.update_placeholder(cx);
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
+    pub fn set_colors(&mut self, colors: ChatColors, cx: &mut Context<Self>) {
+        self.colors = colors;
+        self.input
+            .update(cx, |i, cx| i.set_style(input_style(&colors), cx));
+        cx.notify();
+    }
+
+    pub fn input(&self) -> &Entity<ChatInput> {
+        &self.input
+    }
+
+    pub fn thread(&self) -> &Thread {
+        match &self.conversation {
+            Conversation::Idle(t) => t,
+            Conversation::Live(s) => s.thread(),
+        }
+    }
+
+    pub fn session(&self) -> Option<&AgentSession> {
+        match &self.conversation {
+            Conversation::Live(s) => Some(s),
+            Conversation::Idle(_) => None,
+        }
+    }
+
+    pub(crate) fn session_mut(&mut self) -> Option<&mut AgentSession> {
+        match &mut self.conversation {
+            Conversation::Live(s) => Some(s),
+            Conversation::Idle(_) => None,
+        }
+    }
+
+    pub fn notices(&self) -> &[PanelNotice] {
+        &self.notices
+    }
+
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    pub fn store(&self) -> Option<&ThreadStore> {
+        self.store.as_ref()
+    }
+
+    /// The agent the picker shows.
+    pub fn agent(&self) -> Option<&nv_agents::Detected> {
+        let id = self.agent_id.as_deref()?;
+        self.agents.as_ref()?.get(id)
+    }
+
+    /// A turn is running (from the user's message until the agent ends it).
+    pub fn is_busy(&self) -> bool {
+        self.session().is_some_and(|s| s.is_busy())
+    }
+
+    fn update_placeholder(&mut self, cx: &mut Context<Self>) {
+        // `chat.input.placeholder.lockedToAgent`
+        let text = self
+            .agent()
+            .map(|a| format!("Chat with {}", a.spec.name))
+            .unwrap_or_default();
+        self.input.update(cx, |i, cx| i.set_placeholder(text, cx));
+    }
+
+    // ---- actions (VS Code's chat commands) ------------------------------------------------
+
+    /// `workbench.action.chat.submit`: send the input to the agent, starting it if needed.
+    pub fn submit(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text().to_string();
+        if text.trim().is_empty() || self.is_busy() {
+            return;
+        }
+        if !self.ensure_session(cx) {
+            return;
+        }
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        match session.prompt(&text) {
+            Ok(()) => {
+                self.input.update(cx, |i, cx| {
+                    i.take(cx);
+                });
+                self.page = Page::Chat;
+            }
+            Err(e) => tracing::warn!("prompt refused: {e:?}"),
+        }
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
+    /// `workbench.action.chat.queueMessage`: send the input once the running turn ends.
+    pub fn queue_message(&mut self, cx: &mut Context<Self>) {
+        if !self.is_busy() {
+            return self.submit(cx);
+        }
+        let text = self.input.update(cx, |i, cx| i.take(cx));
+        if text.trim().is_empty() {
+            return;
+        }
+        self.queued = Some(match self.queued.take() {
+            Some(q) => format!("{q}\n\n{text}"),
+            None => text,
+        });
+        cx.notify();
+    }
+
+    /// `workbench.action.chat.cancel`.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.queued = None;
+        if let Some(s) = self.session_mut() {
+            s.cancel();
+        }
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
+    /// `workbench.action.chat.newChat`: stop the agent and start over with an empty thread.
+    pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_session();
+        self.conversation = Conversation::Idle(Thread::new(self.cwd.clone(), now_ms()));
+        self.queued = None;
+        self.notices.clear();
+        self.page = Page::Chat;
+        self.input.update(cx, |i, cx| i.set_text("", cx));
+        window.focus(&self.input.focus_handle(cx), cx);
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
+    /// Answer the oldest permission prompt (`workbench.action.chat.acceptTool`, `skipTool`,
+    /// the confirmation's buttons).
+    pub fn answer_permission(&mut self, choice: PermissionChoice, cx: &mut Context<Self>) {
+        let Some(s) = self.session_mut() else {
+            return;
+        };
+        if let Some(id) = s.permissions().first().map(|p| p.tool_call_id.clone()) {
+            s.answer_permission(&id, choice);
+        }
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
+    /// Pick the agent for the next message. The thread carries over: the new agent gets
+    /// the conversation so far (VS Code's "continue in").
+    pub fn set_agent(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.agent_id.as_deref() == Some(id) || self.is_busy() {
+            return;
+        }
+        let Some(agents) = &self.agents else {
+            return;
+        };
+        if !agents.get(id).is_some_and(|a| a.installed()) {
+            return;
+        }
+        self.agent_id = Some(id.to_string());
+        if self.session().is_some() {
+            self.stop_session();
+        }
+        self.update_placeholder(cx);
+        cx.notify();
+    }
+
+    /// `workbench.action.chat.focusInput`.
+    pub fn focus_input(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.input.focus_handle(cx), cx);
+    }
+
+    // ---- the session ----------------------------------------------------------------------
+
+    /// Turn a closed session back into its thread, dropping the pump.
+    fn stop_session(&mut self) {
+        self.pump = None;
+        let conversation = std::mem::replace(
+            &mut self.conversation,
+            Conversation::Idle(Thread::with_id(String::new(), PathBuf::new(), 0)),
+        );
+        self.conversation = match conversation {
+            Conversation::Live(mut s) => {
+                s.shutdown();
+                Conversation::Idle(s.into_thread())
+            }
+            idle => idle,
+        };
+    }
+
+    /// Start the picked agent on the thread unless one is running. False (with a notice) if
+    /// it cannot start.
+    fn ensure_session(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.session().is_some_and(|s| s.status() != Status::Closed) {
+            return true;
+        }
+        self.stop_session();
+        let Some(agent) = self.agent().cloned() else {
+            self.notices.push(PanelNotice {
+                level: NoticeLevel::Error,
+                text: match &self.agents {
+                    None => "Looking for installed agents…".to_string(),
+                    Some(_) => "No agent is installed. Install Claude Code, Codex, Gemini CLI \
+                                or OpenCode and sign in to it."
+                        .to_string(),
+                },
+            });
+            cx.notify();
+            return false;
+        };
+        let path_var = self
+            .agents
+            .as_ref()
+            .map(|a| a.path_var.clone())
+            .unwrap_or_default();
+        let thread = self.thread().clone();
+        match self.launcher.start(
+            &agent,
+            &path_var,
+            self.cwd.clone(),
+            thread,
+            self.store.clone(),
+        ) {
+            Ok((session, rx)) => {
+                self.notices.clear();
+                self.conversation = Conversation::Live(session);
+                self.pump = Some(self.pump(rx, cx));
+                true
+            }
+            Err(e) => {
+                self.notices.push(PanelNotice {
+                    level: NoticeLevel::Error,
+                    text: format!("Could not start {}: {e}", agent.spec.name),
+                });
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn pump(&self, rx: async_channel::Receiver<Input>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Ok(input) = rx.recv().await {
+                if this
+                    .update(cx, |this, cx| this.handle_input(input, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn handle_input(&mut self, input: Input, cx: &mut Context<Self>) {
+        let docs = self.docs.clone();
+        let Conversation::Live(session) = &mut self.conversation else {
+            return;
+        };
+        let events = {
+            let mut delegate = Delegate {
+                docs: &*docs,
+                cx: &mut *cx,
+            };
+            session.handle(input, &mut delegate)
+        };
+        for event in events {
+            match event {
+                HostEvent::FilesChanged(paths) => docs.reload(&paths, cx),
+                HostEvent::TurnEnded(_) => {
+                    if let Some(text) = self.queued.take()
+                        && let Some(s) = self.session_mut()
+                        && let Err(e) = s.prompt(&text)
+                    {
+                        tracing::warn!("queued message refused: {e:?}");
+                    }
+                }
+                HostEvent::PermissionRequested { .. } | HostEvent::Closed => {}
+            }
+        }
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
+    // ---- context keys ---------------------------------------------------------------------
+
+    /// The chat context keys VS Code sets for the chat view (`ChatContextKeys`).
+    pub fn write_context(&self, ctx: &mut ContextKeys, window: &Window, cx: &App) {
+        let in_chat = self.focus_handle.contains_focused(window, cx)
+            || self.input.focus_handle(cx).is_focused(window);
+        let in_input = self.input.focus_handle(cx).is_focused(window);
+        let input = self.input.read(cx);
+        let has_text = !input.text().is_empty();
+        let session = self.session();
+        let busy = self.is_busy();
+        ctx.set_bool("chatIsEnabled", true);
+        ctx.set("chatLocation", "panel");
+        ctx.set_bool("inChat", in_chat);
+        ctx.set_bool("inChatInput", in_input);
+        ctx.set_bool("chatInputHasText", has_text);
+        ctx.set_bool("chatInputHasSendableContent", !input.is_empty());
+        ctx.set_bool("chatSessionOptionsValid", self.agent().is_some());
+        ctx.set_bool("chatSessionRequestInProgress", busy);
+        ctx.set_bool("chatSessionHasActiveRequest", busy);
+        ctx.set_bool(
+            "chatHasToolConfirmation",
+            session.is_some_and(|s| !s.permissions().is_empty()),
+        );
+        ctx.set_bool(
+            "hasUndecidedChatEditingResource",
+            session.is_some_and(|s| s.review().pending().next().is_some()),
+        );
+    }
+}
+
+impl Focusable for AgentPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}

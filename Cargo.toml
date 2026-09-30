@@ -79,6 +79,7 @@ nv_shell = { path = "crates/ui/shell" }
 nv_editor_view = { path = "crates/ui/editor_view" }
 nv_fake_agent = { path = "crates/tools/fake_agent" }
 nv_icons = { path = "crates/ui/icons" }
+nv_agent_panel = { path = "crates/ui/agent_panel" }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

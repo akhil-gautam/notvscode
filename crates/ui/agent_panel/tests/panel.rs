@@ -1,0 +1,161 @@
+//! The panel end to end against the fake agent: send, stream, cancel, context keys.
+mod support;
+
+use gpui::TestAppContext;
+use serde_json::json;
+use support::*;
+
+#[gpui::test]
+fn enter_sends_the_prompt_and_the_response_streams_in(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "text", "text": "Hello "},
+            {"do": "text", "text": "there."}
+        ])),
+    );
+    assert!(
+        h.bounds("chat-welcome").is_some(),
+        "an empty chat shows the welcome view"
+    );
+    h.type_text("Say hi");
+    h.keys("enter");
+    assert_eq!(h.input_text(), "", "sending clears the input");
+    h.until("the turn ends", |p, _| {
+        !p.is_busy() && said(p) == "Hello there."
+    });
+    let t = h.read(|p, _| p.thread().clone());
+    assert_eq!(t.title, "Say hi");
+    assert_eq!(
+        h.launcher.started.borrow().as_slice(),
+        [("fake".to_string(), 0)]
+    );
+    assert!(h.bounds("chat-welcome").is_none());
+    let request = h.bounds("chat-request").expect("the request bubble");
+    let response = h.bounds("chat-response").expect("the response");
+    assert!(request.bottom() <= response.top());
+    // The bubble hugs the right edge: 16 px item padding inside the 292 px card.
+    assert_eq!(f32::from(request.right()), 292. - 16.);
+}
+
+#[gpui::test]
+fn shift_enter_is_a_newline_and_up_recalls_the_last_request(cx: &mut TestAppContext) {
+    let mut h = setup(cx, steps(json!([{"do": "text", "text": "ok"}])));
+    h.type_text("one");
+    h.keys("shift-enter");
+    h.type_text("two");
+    assert_eq!(h.input_text(), "one\ntwo");
+    h.keys("enter");
+    h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "ok");
+    h.keys("up");
+    assert_eq!(
+        h.input_text(),
+        "one\ntwo",
+        "up on an empty input recalls the request"
+    );
+    h.keys("down");
+    assert_eq!(h.input_text(), "", "down comes back to the draft");
+}
+
+#[gpui::test]
+fn the_send_button_sends_and_the_stop_button_cancels(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "text", "text": "Working on it"},
+            {"do": "sleep", "ms": 10000},
+            {"do": "text", "text": " never"}
+        ])),
+    );
+    h.type_text("Long task");
+    h.click("chat-send");
+    h.until("the agent answers", |p, _| said(p) == "Working on it");
+    assert!(h.read(|p, _| p.is_busy()));
+    assert!(
+        h.bounds("chat-send").is_none(),
+        "a running turn shows stop, not send"
+    );
+    h.click("chat-stop");
+    h.until("the turn is cancelled", |p, _| !p.is_busy());
+    let stop = h.read(|p, _| match p.thread().entries.last() {
+        Some(nv_threads::Entry::Agent { stop, .. }) => stop.clone(),
+        _ => None,
+    });
+    assert_eq!(stop, Some(nv_threads::Stop::Cancelled));
+    assert!(h.bounds("chat-send").is_some());
+}
+
+#[gpui::test]
+fn chat_context_keys_follow_focus_input_and_turns(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "permission", "tool": "t1", "title": "Run ls"},
+            {"do": "text", "text": "done"}
+        ])),
+    );
+    let ctx = h.context();
+    assert!(ctx.is_true("inChat") && ctx.is_true("inChatInput"));
+    assert!(ctx.is_true("chatIsEnabled") && ctx.is_true("chatSessionOptionsValid"));
+    assert!(!ctx.is_true("chatInputHasText") && !ctx.is_true("chatInputHasSendableContent"));
+    assert_eq!(
+        ctx.get("chatLocation"),
+        Some(&nv_keymap::Value::Str("panel".into()))
+    );
+    h.type_text("  ");
+    let ctx = h.context();
+    assert!(ctx.is_true("chatInputHasText") && !ctx.is_true("chatInputHasSendableContent"));
+    h.type_text("go");
+    h.keys("enter");
+    h.until("the agent asks", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    let ctx = h.context();
+    assert!(ctx.is_true("chatSessionRequestInProgress"));
+    assert!(ctx.is_true("chatSessionHasActiveRequest"));
+    assert!(ctx.is_true("chatHasToolConfirmation"));
+    h.panel.update(&mut h.cx, |p, cx| {
+        p.answer_permission(nv_agent_host::PermissionChoice::AllowOnce, cx)
+    });
+    h.until("the turn ends", |p, _| !p.is_busy());
+    let ctx = h.context();
+    assert!(!ctx.is_true("chatSessionRequestInProgress"));
+    assert!(!ctx.is_true("chatHasToolConfirmation"));
+    assert_eq!(h.read(|p, _| said(p)), "done");
+}
+
+#[gpui::test]
+fn without_an_installed_agent_sending_explains(cx: &mut TestAppContext) {
+    let mut none = agents();
+    none.list.retain(|a| !a.installed());
+    let mut h = setup_with(cx, steps(json!([])), Some(none), None);
+    assert!(!h.context().is_true("chatSessionOptionsValid"));
+    h.type_text("hello");
+    h.panel.update(&mut h.cx, |p, cx| p.submit(cx));
+    let notices = h.read(|p, _| p.notices().to_vec());
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].text.starts_with("No agent is installed."));
+    assert_eq!(h.input_text(), "hello", "the message is kept");
+    assert!(h.bounds("chat-notice").is_some());
+    assert!(h.launcher.started.borrow().is_empty());
+}
+
+#[gpui::test]
+fn the_placeholder_names_the_agent(cx: &mut TestAppContext) {
+    let mut h = setup(cx, steps(json!([])));
+    assert_eq!(
+        h.read(|p, cx| p.input().read(cx).placeholder().to_string()),
+        "Chat with Fake Agent"
+    );
+    h.panel.update(&mut h.cx, |p, cx| p.set_agent("other", cx));
+    assert_eq!(
+        h.read(|p, cx| p.input().read(cx).placeholder().to_string()),
+        "Chat with Other Agent"
+    );
+    h.panel
+        .update(&mut h.cx, |p, cx| p.set_agent("missing", cx));
+    assert_eq!(
+        h.read(|p, _| p.agent().map(|a| a.spec.id.clone())),
+        Some("other".into())
+    );
+}

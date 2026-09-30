@@ -1,0 +1,30 @@
+[package]
+name = "nv_agent_panel"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+gpui.workspace = true
+nv_agent_host.workspace = true
+nv_agents.workspace = true
+nv_chat.workspace = true
+nv_icons.workspace = true
+nv_keymap.workspace = true
+nv_review.workspace = true
+nv_text.workspace = true
+nv_theme.workspace = true
+nv_threads.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+nv_fake_agent.workspace = true
+nv_jsonrpc.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
