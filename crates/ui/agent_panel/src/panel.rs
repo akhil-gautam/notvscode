@@ -459,6 +459,16 @@ impl AgentPanel {
         cx.notify();
     }
 
+    /// Answer the permission prompt of tool call `id` with the agent's option `option` (a
+    /// confirmation button).
+    pub fn answer_permission_option(&mut self, id: &str, option: &str, cx: &mut Context<Self>) {
+        if let Some(s) = self.session_mut() {
+            s.answer_permission_option(id, option);
+        }
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
     /// Pick the agent for the next message. The thread carries over: the new agent gets
     /// the conversation so far (VS Code's "continue in").
     pub fn set_agent(&mut self, id: &str, cx: &mut Context<Self>) {

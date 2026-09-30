@@ -134,12 +134,16 @@ pub enum Step {
         path: PathBuf,
         content: String,
     },
-    /// `session/request_permission` for tool call `tool` with Allow / Always Allow / Reject.
-    /// Rejected: the tool call fails, "Permission denied." is sent and the turn ends.
-    /// Cancelled: the turn ends `cancelled`.
+    /// `session/request_permission` for tool call `tool` with Allow / Always Allow / Reject,
+    /// or with `options` (`[id, name, kind]`), after which the chosen id is said ("Allowed
+    /// with <id>."). An allow kind lets the call run; anything else, including an id that
+    /// was not offered, is a rejection: the tool call fails, "Permission denied." is sent and
+    /// the turn ends. Cancelled: the turn ends `cancelled`.
     Permission {
         tool: String,
         title: String,
+        #[serde(default)]
+        options: Vec<(String, String, PermissionOptionKind)>,
     },
     /// `terminal/create` → `wait_for_exit` → `output` → `release`, as a tool call `id` with the
     /// terminal embedded; with `echo` the output is also sent as text.
@@ -590,27 +594,52 @@ impl Agent {
                     self.text(session, &format!("write failed: {e}"), said);
                 }
             }
-            Step::Permission { tool, title } => {
-                let options = vec![
-                    PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
-                    PermissionOption::new(
-                        "always",
-                        "Always Allow",
-                        PermissionOptionKind::AllowAlways,
-                    ),
-                    PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
-                ];
+            Step::Permission {
+                tool,
+                title,
+                options: custom,
+            } => {
+                let options: Vec<PermissionOption> = if custom.is_empty() {
+                    vec![
+                        PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+                        PermissionOption::new(
+                            "always",
+                            "Always Allow",
+                            PermissionOptionKind::AllowAlways,
+                        ),
+                        PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+                    ]
+                } else {
+                    custom
+                        .iter()
+                        .map(|(id, name, kind)| PermissionOption::new(id.clone(), name, *kind))
+                        .collect()
+                };
                 let req = RequestPermissionRequest::new(
                     session.to_string(),
                     ToolCallUpdate::new(tool.clone(), ToolCallUpdateFields::new().title(title)),
-                    options,
+                    options.clone(),
                 );
                 let got: Result<RequestPermissionResponse, String> =
                     self.call("session/request_permission", to_value(&req));
+                // Fail closed: only an allow option this agent offered lets the call run.
+                let allowed = |id: &str| {
+                    options.iter().any(|o| {
+                        o.option_id.0.as_ref() == id
+                            && matches!(
+                                o.kind,
+                                PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
+                            )
+                    })
+                };
                 match got.map(|r| r.outcome) {
                     Ok(RequestPermissionOutcome::Selected(s))
-                        if s.option_id.0.as_ref() != "reject" =>
+                        if allowed(s.option_id.0.as_ref()) =>
                     {
+                        if !custom.is_empty() {
+                            let said_id = format!("Allowed with {}.", s.option_id.0);
+                            self.text(session, &said_id, said);
+                        }
                         self.tool_update(
                             session,
                             &tool,

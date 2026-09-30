@@ -92,11 +92,13 @@ pub enum PermissionChoice {
 }
 
 impl PermissionPrompt {
-    /// The agent's option for `choice`, falling back to the nearest kind it offers.
+    /// The agent's option for `choice`. A fallback is only ever narrower than the choice:
+    /// Always Allow may become a one-time allow, but Allow never becomes a standing
+    /// permission the user did not grant.
     pub fn option_for(&self, choice: PermissionChoice) -> Option<&PermissionOptionInfo> {
         use PermissionOptionKind as K;
         let order: &[K] = match choice {
-            PermissionChoice::AllowOnce => &[K::AllowOnce, K::AllowAlways],
+            PermissionChoice::AllowOnce => &[K::AllowOnce],
             PermissionChoice::AllowAlways => &[K::AllowAlways, K::AllowOnce],
             PermissionChoice::Reject => &[K::RejectOnce, K::RejectAlways],
         };
@@ -439,7 +441,9 @@ impl AgentSession {
         }
     }
 
-    /// Answer the permission prompt for `tool_call_id`. False if there is none.
+    /// Answer the permission prompt for `tool_call_id`. False if there is none, or if the
+    /// agent offers no allow of that scope (the prompt then stays for the user to pick one
+    /// of the agent's own options, [`AgentSession::answer_permission_option`]).
     pub fn answer_permission(&mut self, tool_call_id: &str, choice: PermissionChoice) -> bool {
         let Some(i) = self
             .permissions
@@ -448,14 +452,34 @@ impl AgentSession {
         else {
             return false;
         };
-        let p = self.permissions.remove(i);
-        let outcome = match p.option_for(choice) {
+        let outcome = match self.permissions[i].option_for(choice) {
             Some(o) => {
                 RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(o.id.clone()))
             }
-            None => RequestPermissionOutcome::Cancelled,
+            // Nothing to reject with: cancelling the call rejects it too.
+            None if choice == PermissionChoice::Reject => RequestPermissionOutcome::Cancelled,
+            // No allow of that scope on offer: the prompt waits for the user's own pick.
+            None => return false,
         };
+        let p = self.permissions.remove(i);
         p.reply.ok(RequestPermissionResponse::new(outcome));
+        true
+    }
+
+    /// Answer the prompt for `tool_call_id` with the agent's own option `option_id` (one of
+    /// its [`PermissionPrompt::options`]). False if there is no such prompt or option.
+    pub fn answer_permission_option(&mut self, tool_call_id: &str, option_id: &str) -> bool {
+        let Some(i) = self.permissions.iter().position(|p| {
+            p.tool_call_id == tool_call_id && p.options.iter().any(|o| o.id == option_id)
+        }) else {
+            return false;
+        };
+        let p = self.permissions.remove(i);
+        p.reply.ok(RequestPermissionResponse::new(
+            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                option_id.to_string(),
+            )),
+        ));
         true
     }
 

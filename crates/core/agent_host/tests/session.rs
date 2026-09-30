@@ -667,3 +667,40 @@ fn worktrees_need_a_repository_with_commits() {
     ));
     assert!(thread.worktree.is_none());
 }
+
+#[test]
+fn allow_once_never_becomes_allow_always() {
+    let script = steps(json!([
+        {"do": "tool", "id": "rm", "title": "rm -rf build", "kind": "delete"},
+        {"do": "permission", "tool": "rm", "title": "rm -rf build", "options": [
+            ["always", "Yes, and don't ask again", "allow_always"],
+            ["no", "No", "reject_once"]
+        ]},
+        {"do": "text", "text": "Done."}
+    ]));
+    let mut h = Harness::new(script);
+    h.session.prompt("clean").expect("prompt");
+    h.until("the permission prompt", |s| !s.permissions().is_empty());
+    assert!(
+        h.session
+            .permissions()
+            .first()
+            .and_then(|p| p.option_for(PermissionChoice::AllowOnce))
+            .is_none(),
+        "no one-time allow on offer"
+    );
+    assert!(
+        !h.session
+            .answer_permission("rm", PermissionChoice::AllowOnce),
+        "Allow once is not answered with the agent's standing permission"
+    );
+    assert_eq!(
+        h.session.permissions().len(),
+        1,
+        "still waiting for the user"
+    );
+    // The user picks the agent's own option explicitly.
+    assert!(h.session.answer_permission_option("rm", "always"));
+    h.until("the turn ends", |s| !s.is_busy());
+    assert_eq!(h.said(), "Allowed with always.Done.");
+}

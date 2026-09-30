@@ -194,3 +194,35 @@ fn pickers_switch_agent_mode_and_model(cx: &mut TestAppContext) {
     });
     h.keys("escape");
 }
+
+#[gpui::test]
+fn the_confirmation_offers_the_agents_own_options(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "tool", "id": "t1", "title": "Run `ls`", "kind": "execute"},
+            {"do": "permission", "tool": "t1", "title": "Run `ls`", "options": [
+                ["forever", "Yes, and don't ask again", "allow_always"],
+                ["no", "No, and tell me what to do", "reject_once"]
+            ]},
+            {"do": "text", "text": " listed"}
+        ])),
+    );
+    send(&mut h, "ls");
+    h.until("the agent asks", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    assert!(
+        h.bounds("chat-allow").is_none(),
+        "no one-time Allow when the agent offers none"
+    );
+    assert!(h.bounds("chat-deny").is_some());
+    let labels = h.read(|p, _| p.confirmation_labels());
+    assert_eq!(
+        labels,
+        ["Yes, and don't ask again", "No, and tell me what to do"]
+    );
+    h.click("chat-allow-always");
+    h.until("the turn ends", |p, _| !p.is_busy());
+    assert_eq!(h.read(|p, _| said(p)), "Allowed with forever. listed");
+}

@@ -6,7 +6,8 @@ use gpui::{
     AnyElement, Context, ElementId, FontWeight, Hsla, IntoElement, ParentElement, SharedString,
     Styled, div, prelude::*, px,
 };
-use nv_agent_host::{PermissionChoice, PermissionPrompt, ReviewDecision};
+use nv_acp::schema::v1::PermissionOptionKind;
+use nv_agent_host::{PermissionPrompt, ReviewDecision};
 use nv_chat::working_set::{self, ChangedFile};
 use std::path::Path;
 
@@ -18,7 +19,7 @@ pub(crate) fn text_button(
     panel: &AgentPanel,
     id: impl Into<ElementId>,
     selector: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     primary: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let c = panel.colors;
@@ -54,7 +55,49 @@ pub(crate) fn text_button(
         .line_height(px(16.))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .child(label)
+        .child(label.into())
+}
+
+/// The confirmation's buttons: the agent's own options, in its order, with its labels. The
+/// first one-time allow (else the first allow) is the primary button.
+fn confirmation_buttons(prompt: &PermissionPrompt) -> Vec<(&'static str, &str, &str, bool)> {
+    use PermissionOptionKind as K;
+    let primary = prompt
+        .options
+        .iter()
+        .position(|o| o.kind == K::AllowOnce)
+        .or_else(|| prompt.options.iter().position(|o| o.kind == K::AllowAlways));
+    prompt
+        .options
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let selector = match o.kind {
+                K::AllowOnce => "chat-allow",
+                K::AllowAlways => "chat-allow-always",
+                K::RejectOnce => "chat-deny",
+                K::RejectAlways => "chat-deny-always",
+                // A kind from a newer protocol: shown, never primary.
+                _ => "chat-permission-option",
+            };
+            (selector, o.name.as_str(), o.id.as_str(), primary == Some(i))
+        })
+        .collect()
+}
+
+impl AgentPanel {
+    /// The labels on the oldest confirmation's buttons, in order.
+    pub fn confirmation_labels(&self) -> Vec<String> {
+        self.session()
+            .and_then(|s| s.permissions().first())
+            .map(|p| {
+                confirmation_buttons(p)
+                    .into_iter()
+                    .map(|(_, name, _, _)| name.to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 fn icon_button(
@@ -485,17 +528,22 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = self.colors;
-        let id = prompt.tool_call_id.clone();
-        let (a, b, d) = (id.clone(), id.clone(), id);
-        let button = |selector: &'static str, label: &'static str, primary: bool| {
-            text_button(
-                self,
-                ElementId::NamedInteger(selector.into(), i as u64),
-                selector,
-                label,
-                primary,
-            )
-        };
+        let buttons = confirmation_buttons(prompt).into_iter().enumerate().map(
+            |(n, (selector, label, option, primary))| {
+                let tool = prompt.tool_call_id.clone();
+                let option = option.to_string();
+                text_button(
+                    self,
+                    ElementId::NamedInteger(format!("chat-permission-{i}").into(), n as u64),
+                    selector,
+                    label.to_string(),
+                    primary,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.answer_permission_option(&tool, &option, cx)
+                }))
+            },
+        );
         div()
             .debug_selector(|| "chat-confirmation".into())
             .w_full()
@@ -522,22 +570,7 @@ impl AgentPanel {
                     .flex()
                     .flex_wrap()
                     .gap(px(4.))
-                    // `agentHost.permission.allow` / `.allowAlways` / `.deny`
-                    .child(button("chat-allow", "Allow", true).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.answer_permission_for(&a, PermissionChoice::AllowOnce, cx)
-                        },
-                    )))
-                    .child(button("chat-allow-always", "Always Allow", false).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.answer_permission_for(&b, PermissionChoice::AllowAlways, cx)
-                        }),
-                    ))
-                    .child(button("chat-deny", "Deny", false).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.answer_permission_for(&d, PermissionChoice::Reject, cx)
-                        },
-                    ))),
+                    .children(buttons),
             )
             .into_any_element()
     }
