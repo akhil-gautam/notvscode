@@ -47,6 +47,18 @@ pub struct EditorStyle {
     /// `editor.folding` (a diff pane turns it off) and `editor.glyphMargin`.
     pub folding: bool,
     pub glyph_margin: bool,
+    /// `editorLink.activeForeground`: the cmd+hover link.
+    pub link: Hsla,
+    pub message: MessageStyle,
+}
+
+/// The overlay message (`.monaco-editor-overlaymessage .message`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MessageStyle {
+    pub background: Hsla,
+    pub foreground: Hsla,
+    /// `inputValidation.infoBorder`: the border and the anchor.
+    pub border: Hsla,
 }
 
 /// `editor.minimap.*` and the `minimapSlider.*` colours.
@@ -323,6 +335,12 @@ impl EditorStyle {
             minimap: Some(MinimapStyle::from_theme(theme)),
             folding: true,
             glyph_margin: true,
+            link: color("editorLink.activeForeground"),
+            message: MessageStyle {
+                background: color("editorHoverWidget.background"),
+                foreground: color("editorHoverWidget.foreground"),
+                border: color("inputValidation.infoBorder"),
+            },
         }
     }
 

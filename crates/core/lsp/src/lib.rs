@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod edit;
 pub mod hub;
 pub mod launch;
+pub mod locations;
 pub mod position;
 pub mod registry;
 pub mod sync;
@@ -21,6 +22,7 @@ pub use diagnostics::{
 pub use edit::{EditError, text_edits, workspace_edit_files};
 pub use hub::{Document, HubConfig, HubEvent, LspHub, MAX_RESTARTS, RESTART_WINDOW, ServerRef};
 pub use launch::{Launcher, ProcessLauncher, ServerCommand, Transport};
+pub use locations::{Reference, ReferencesModel};
 pub use lsp_types as lsp;
 pub use position::{to_byte_range, to_offset, to_position, to_range};
 pub use registry::{Registry, SearchPath, ServerSpec};

@@ -368,6 +368,8 @@ pub struct ViewState {
     /// `editor.minimap.maxColumn` with the minimap on.
     pub minimap_max_column: Option<u32>,
     pub decorations: Rc<Decorations>,
+    /// The cmd+hover link, buffer bytes.
+    pub link: Option<Range<usize>>,
 }
 
 /// A quick diff mark's shape (`dirty-diff-added`, `-modified`, `-deleted`).
@@ -518,6 +520,8 @@ pub struct Run {
     pub faded: bool,
     /// Deprecated code (`squiggly-inline-deprecated`) is struck through.
     pub struck: bool,
+    /// The cmd+hover link: underlined in `editorLink.activeForeground`.
+    pub link: bool,
 }
 
 /// The squiggle under one row's part of a diagnostic, `x`..`x + w` wide and
@@ -606,6 +610,19 @@ pub fn inline_in_line(
         .collect()
 }
 
+/// [`inline_in_line`] and the part of `link` on `line`.
+pub fn line_inline(
+    line: &DisplayLine,
+    decorations: &[DiagnosticDecoration],
+    link: Option<&Range<usize>>,
+) -> Vec<(Range<usize>, InlineStyle)> {
+    let mut inline = inline_in_line(line, decorations);
+    if let Some(r) = marked_in_line(line, link) {
+        inline.push((r, InlineStyle::Link));
+    }
+    inline
+}
+
 /// Style runs covering all of `line.text`: highlight chunks, gaps unstyled, split around
 /// the marked range.
 pub fn runs_for(line: &DisplayLine, marked: Option<Range<usize>>) -> Vec<Run> {
@@ -650,6 +667,7 @@ pub fn runs_with(
                 underline: marked.as_ref().is_some_and(within),
                 faded: styled(InlineStyle::Unnecessary),
                 struck: styled(InlineStyle::Deprecated),
+                link: styled(InlineStyle::Link),
             });
         }
     }
@@ -743,7 +761,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             runs: runs_with(
                 l,
                 marked_in_line(l, state.marked.as_ref()),
-                &inline_in_line(l, editor.diagnostics()),
+                &line_inline(l, editor.diagnostics(), state.link.as_ref()),
             ),
         })
         .collect();
@@ -1276,12 +1294,13 @@ impl RenderPlan {
                 .iter()
                 .map(|run| {
                     format!(
-                        "{}:{}{}{}{}",
+                        "{}:{}{}{}{}{}",
                         run.len,
                         run.highlight.map(|h| h.name()).unwrap_or("-"),
                         if run.underline { "_" } else { "" },
                         if run.faded { "~" } else { "" },
-                        if run.struck { "/" } else { "" }
+                        if run.struck { "/" } else { "" },
+                        if run.link { "@" } else { "" }
                     )
                 })
                 .collect();

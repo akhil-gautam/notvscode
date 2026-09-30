@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 218 implemented, 785 deferred
-# when keys: 83 implemented, 352 deferred
+# commands: 221 implemented, 782 deferred
+# when keys: 84 implemented, 351 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -51,6 +51,7 @@ implemented editor.action.commentLine
 implemented editor.action.copyLinesDownAction
 implemented editor.action.copyLinesUpAction
 implemented editor.action.deleteLines
+implemented editor.action.goToImplementation
 implemented editor.action.indentLines
 implemented editor.action.insertCursorAbove
 implemented editor.action.insertCursorBelow
@@ -69,6 +70,7 @@ implemented editor.action.previousMatchFindAction
 implemented editor.action.previousSelectionMatchFindAction
 implemented editor.action.replaceAll
 implemented editor.action.replaceOne
+implemented editor.action.revealDefinition
 implemented editor.action.selectAll
 implemented editor.action.selectAllMatches
 implemented editor.action.selectHighlights
@@ -81,6 +83,7 @@ implemented filesExplorer.cut
 implemented filesExplorer.findInFolder
 implemented filesExplorer.openFilePreserveFocus
 implemented filesExplorer.paste
+implemented leaveEditorMessage
 implemented list.clear
 implemented list.collapse
 implemented list.collapseAll
@@ -332,7 +335,6 @@ deferred editor.action.formatDocument.none
 deferred editor.action.formatSelection
 deferred editor.action.goToBottomHover
 deferred editor.action.goToFocusedStickyScrollLine
-deferred editor.action.goToImplementation
 deferred editor.action.goToReferences
 deferred editor.action.goToTopHover
 deferred editor.action.hideColorPicker
@@ -368,7 +370,6 @@ deferred editor.action.refactor
 deferred editor.action.removeBrackets
 deferred editor.action.removeCommentLine
 deferred editor.action.rename
-deferred editor.action.revealDefinition
 deferred editor.action.revealDefinitionAside
 deferred editor.action.scrollDownHover
 deferred editor.action.scrollLeftHover
@@ -501,7 +502,6 @@ deferred keybindings.editor.removeKeybinding
 deferred keybindings.editor.searchKeybindings
 deferred keybindings.editor.toggleSortByPrecedence
 deferred lastCompressedFolder
-deferred leaveEditorMessage
 deferred leaveSnippet
 deferred lineBreakInsert
 deferred list.closeFind
@@ -1058,6 +1058,7 @@ when-implemented listFocus
 when-implemented listHasSelectionOrFocus
 when-implemented markersNavigationVisible
 when-implemented matchFocus
+when-implemented messageVisible
 when-implemented multipleEditorGroups
 when-implemented openFolderWorkspaceSupport
 when-implemented replaceActive
@@ -1308,7 +1309,6 @@ when-deferred listScrollAtBoundary
 when-deferred listSupportsFind
 when-deferred listSupportsMultiselect
 when-deferred markdownEditorFocus
-when-deferred messageVisible
 when-deferred mostRecentReplEditor
 when-deferred navigableContainerFocused
 when-deferred neverMatch

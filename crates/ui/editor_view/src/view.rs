@@ -34,7 +34,7 @@ const REVEAL_LEFT_PADDING: f32 = 30.0;
 const REVEAL_RIGHT_PADDING: f32 = 15.0;
 
 /// Context keys an editor owns; the shell clears them all when no editor has focus.
-pub const CONTEXT_KEYS: [&str; 10] = [
+pub const CONTEXT_KEYS: [&str; 11] = [
     "editorTextFocus",
     "editorFocus",
     "textInputFocus",
@@ -45,6 +45,7 @@ pub const CONTEXT_KEYS: [&str; 10] = [
     "findWidgetVisible",
     "findInputFocussed",
     "replaceInputFocussed",
+    "messageVisible",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,6 +61,11 @@ pub enum EditorEvent {
     /// Focus moved between the text and the find widget's inputs: the context keys
     /// (`findInputFocussed`, ...) are out of date, nothing else.
     WidgetFocusMoved,
+    /// With cmd held, the pointer is over this buffer offset (`None`: cmd went up or the
+    /// pointer left the text).
+    LinkHover(Option<usize>),
+    /// A cmd+click at this offset.
+    LinkClick(usize),
 }
 
 /// What the rows of a frame depend on: a frame with the same key reuses the last one's rows
@@ -72,6 +78,7 @@ pub(crate) struct RowsKey {
     pub tab_size: u32,
     pub marked: Option<Range<usize>>,
     pub diagnostics: u64,
+    pub link: Option<Range<usize>>,
 }
 
 /// What a frame's minimap rows were gathered from (its rows follow the scroll, its columns
@@ -205,7 +212,7 @@ pub struct EditorView {
     /// The deadline the running hide timer waits for.
     hide_timer: Option<Instant>,
     /// The pointer over the editor (for the slider's hover colour).
-    pointer: Option<Point<Pixels>>,
+    pub(crate) pointer: Option<Point<Pixels>>,
     autoscroll_epoch: usize,
     /// `editor.cursorBlinking` is not `solid`.
     blinking: bool,
@@ -220,6 +227,13 @@ pub struct EditorView {
     pub(crate) decorations: Rc<Decorations>,
     /// The views shown in the editor's view zones.
     pub(crate) zone_views: Vec<(nv_editor::ZoneId, gpui::AnyView)>,
+    /// The cmd+hover link ([`EditorView::set_link`]).
+    pub(crate) link: Option<Range<usize>>,
+    /// The offset reported by the last [`EditorEvent::LinkHover`].
+    pub(crate) link_hover: Option<usize>,
+    /// A cmd+press at this offset (a link click if the button comes up there).
+    pub(crate) link_down: Option<usize>,
+    pub(crate) message: Option<crate::message::OverlayMessage>,
     /// The colour of each zone's arrow.
     pub(crate) zone_arrows: Vec<(nv_editor::ZoneId, gpui::Hsla)>,
     _subscriptions: Vec<Subscription>,
@@ -246,6 +260,7 @@ impl EditorView {
             cx.on_blur(&focus_handle, window, |this, window, cx| {
                 this.focused = false;
                 this.cursor_visible = false;
+                this.close_message(cx);
                 this.track_widget_focus(window, cx);
                 cx.notify();
             }),
@@ -260,6 +275,10 @@ impl EditorView {
             decorations: Rc::default(),
             zone_views: Vec::new(),
             zone_arrows: Vec::new(),
+            link: None,
+            link_hover: None,
+            link_down: None,
+            message: None,
             style,
             marked: None,
             range_highlight: None,
@@ -324,9 +343,12 @@ impl EditorView {
     /// version, so a shaped row of the old one would otherwise be reused.
     pub fn set_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
         self.editor = editor;
-        // The zones were the old editor's.
+        // The zones, link and message were the old editor's.
         self.zone_views.clear();
         self.zone_arrows.clear();
+        self.link = None;
+        self.link_hover = None;
+        self.message = None;
         self.cache.clear();
         self.forget_rows();
         self.marked = None;
@@ -584,6 +606,7 @@ impl EditorView {
             }
             if before.0 != after.0 || before.1 != after.1 {
                 self.reveal_x = true;
+                self.message = None;
                 cx.emit(EditorEvent::Changed);
             }
             self.restart_blink(cx);
@@ -627,6 +650,7 @@ impl EditorView {
         ctx.set_bool("editorHasMultipleSelections", focused && sels.len() > 1);
         ctx.set("editorLangId", self.editor.language().id);
         ctx.set_bool("editorReadonly", self.editor.options.read_only);
+        ctx.set_bool("messageVisible", self.message.is_some());
     }
 
     // ---- clipboard ------------------------------------------------------------------------
@@ -885,6 +909,14 @@ impl EditorView {
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let before = self.slider_states();
         self.pointer = Some(ev.position);
+        self.link_mouse_move(ev, cx);
+        if self.message.is_some() {
+            let row = self
+                .editor
+                .display_point(self.offset_for_position(ev.position))
+                .row;
+            self.message_pointer_row(row, cx);
+        }
         // The pointer over the minimap shows its slider.
         let minimap_hover = self.minimap_at(ev.position).is_some();
         if self.slider_states() != before || minimap_hover != self.minimap_hover {
@@ -1067,6 +1099,7 @@ impl EditorView {
         if self.editor.is_dragging() {
             self.update_editor(cx, |ed| ed.mouse_up());
         }
+        self.link_mouse_up(cx);
     }
 
     fn start_autoscroll(&mut self, cx: &mut Context<Self>) {
@@ -1286,6 +1319,11 @@ impl EditorView {
         let kind = ClickKind::from_count(ev.click_count);
         let (shift, alt) = (ev.modifiers.shift, ev.modifiers.alt);
         self.update_editor(cx, |ed| ed.mouse_down(offset, kind, shift, alt));
+        if kind == ClickKind::Single {
+            self.link_mouse_down(ev.modifiers, offset);
+        } else {
+            self.link_down = None;
+        }
     }
 
     /// VS Code's wheel: the predominant axis only (`scrollPredominantAxis`). On macOS the
@@ -1388,9 +1426,15 @@ impl Focusable for EditorView {
 }
 
 impl Render for EditorView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let find_widget = self.render_find_widget(cx);
         let zones = self.render_zones();
+        let message = self.render_message(window);
+        let cursor = if self.link.is_some() {
+            CursorStyle::PointingHand
+        } else {
+            CursorStyle::IBeam
+        };
         div()
             .relative()
             .size_full()
@@ -1399,7 +1443,7 @@ impl Render for EditorView {
                 div()
                     .id("editor")
                     .track_focus(&self.focus_handle)
-                    .cursor(CursorStyle::IBeam)
+                    .cursor(cursor)
                     .size_full()
                     .on_key_down(cx.listener(Self::on_key_down))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -1409,10 +1453,16 @@ impl Render for EditorView {
                     .on_hover(cx.listener(Self::on_hover))
                     .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_modifiers_changed(cx.listener(
+                        |this, ev: &gpui::ModifiersChangedEvent, _, cx| {
+                            this.link_modifiers_changed(ev.modifiers, cx)
+                        },
+                    ))
                     .on_scroll_wheel(cx.listener(Self::on_scroll))
                     .child(EditorElement::new(cx.entity())),
             )
             .children(zones)
+            .children(message)
             .children(find_widget)
     }
 }

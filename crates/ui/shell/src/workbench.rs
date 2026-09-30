@@ -165,6 +165,8 @@ pub struct Workbench {
     pub(crate) marker_nav: Option<crate::marker_widget::MarkerSession>,
     /// F8 opened another file at a problem: its path, and the walk's direction and scope.
     pub(crate) pending_marker_nav: Option<(PathBuf, bool, bool)>,
+    /// Bumped by each cmd+hover: a definition reply for an older one is dropped.
+    pub(crate) link_request: u64,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -354,6 +356,7 @@ impl Workbench {
             problems: Default::default(),
             marker_nav: None,
             pending_marker_nav: None,
+            link_request: 0,
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }

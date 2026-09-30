@@ -1701,6 +1701,11 @@ impl Workbench {
             self.show_editor_context_menu(id, position, window, cx);
             return;
         }
+        match ev {
+            EditorEvent::LinkHover(offset) => return self.link_hover(id, offset, window, cx),
+            EditorEvent::LinkClick(offset) => return self.link_click(id, offset, window, cx),
+            _ => {}
+        }
         if ev == EditorEvent::Changed {
             self.lsp_changed(id, cx);
             self.marker_cursor_moved(id, cx);

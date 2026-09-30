@@ -47,6 +47,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::diff_editor::register_diff_commands(reg);
     crate::lsp::register_lsp_commands(reg);
     crate::marker_widget::register_marker_commands(reg);
+    crate::definition::register_definition_commands(reg);
     reg.register(
         meta(
             "workbench.action.toggleSidebarVisibility",

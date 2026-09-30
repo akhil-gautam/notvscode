@@ -40,6 +40,8 @@ pub enum Squiggle {
 pub enum InlineStyle {
     Unnecessary,
     Deprecated,
+    /// The cmd+hover link of Go to Definition (`goto-definition-link`).
+    Link,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

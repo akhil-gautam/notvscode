@@ -1,0 +1,85 @@
+use nv_lsp::lsp::{GotoDefinitionResponse, Location, LocationLink, Position, Range, Uri};
+use nv_lsp::{ReferencesModel, path_to_uri};
+use std::path::PathBuf;
+use std::str::FromStr;
+
+fn p(name: &str) -> PathBuf {
+    PathBuf::from("/ws").join(name)
+}
+
+fn r(line: u32, a: u32, b: u32) -> Range {
+    Range::new(Position::new(line, a), Position::new(line, b))
+}
+
+fn loc(name: &str, range: Range) -> Location {
+    Location {
+        uri: path_to_uri(&p(name)),
+        range,
+    }
+}
+
+#[test]
+fn locations_sort_by_file_and_range_drop_duplicates_and_keep_the_first() {
+    let model = ReferencesModel::from_response(Some(GotoDefinitionResponse::Array(vec![
+        loc("b.rs", r(3, 0, 1)),
+        loc("a.rs", r(9, 0, 1)),
+        loc("a.rs", r(2, 4, 5)),
+        loc("b.rs", r(3, 0, 1)),
+        Location {
+            uri: Uri::from_str("untitled:Untitled-1").unwrap(),
+            range: r(0, 0, 1),
+        },
+    ])));
+    let order: Vec<(String, u32)> = model
+        .references
+        .iter()
+        .map(|x| {
+            (
+                x.path.file_name().unwrap().to_string_lossy().into(),
+                x.range.start.line,
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        vec![("a.rs".into(), 2), ("a.rs".into(), 9), ("b.rs".into(), 3)]
+    );
+    // The server's first answer is what Go to Definition opens.
+    assert_eq!(model.first_reference().unwrap().path, p("b.rs"));
+    let groups: Vec<usize> = model.groups().iter().map(|(_, refs)| refs.len()).collect();
+    assert_eq!(groups, vec![2, 1]);
+}
+
+#[test]
+fn links_go_to_their_selection_range_and_reference_at_finds_the_origin() {
+    let model =
+        ReferencesModel::from_response(Some(GotoDefinitionResponse::Link(vec![LocationLink {
+            origin_selection_range: None,
+            target_uri: path_to_uri(&p("a.rs")),
+            target_range: r(1, 0, 20),
+            target_selection_range: r(1, 3, 6),
+        }])));
+    let first = model.first_reference().unwrap();
+    assert_eq!((first.range, first.full_range), (r(1, 3, 6), r(1, 0, 20)));
+    assert!(
+        model
+            .reference_at(&p("a.rs"), Position::new(1, 6))
+            .is_some()
+    );
+    assert!(
+        model
+            .reference_at(&p("a.rs"), Position::new(1, 7))
+            .is_none()
+    );
+    assert!(
+        model
+            .reference_at(&p("b.rs"), Position::new(1, 4))
+            .is_none()
+    );
+    assert!(ReferencesModel::from_response(None).is_empty());
+    assert!(
+        ReferencesModel::from_locations(Some(vec![]))
+            .first_reference()
+            .is_none()
+    );
+}

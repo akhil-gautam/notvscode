@@ -87,6 +87,10 @@ fn text_runs(style: &EditorStyle, runs: &[plan::Run]) -> Vec<TextRun> {
         .map(|r| {
             let t = style.token(r.highlight);
             let mut color = t.color.unwrap_or(style.foreground);
+            // `color: var(--vscode-editorLink-activeForeground) !important`.
+            if r.link {
+                color = style.link;
+            }
             if r.faded {
                 color = color.opacity(style.diagnostics.unnecessary_opacity);
             }
@@ -95,7 +99,7 @@ fn text_runs(style: &EditorStyle, runs: &[plan::Run]) -> Vec<TextRun> {
                 font: run_font(style, t.bold, t.italic),
                 color,
                 background_color: None,
-                underline: (r.underline || t.underline).then_some(UnderlineStyle {
+                underline: (r.underline || t.underline || r.link).then_some(UnderlineStyle {
                     color: Some(color),
                     thickness: px(1.),
                     wavy: false,
@@ -277,6 +281,7 @@ impl Element for EditorElement {
                 tab_size: view.editor.options.tab_size,
                 marked: marked.clone(),
                 diagnostics: view.editor.diagnostics_generation(),
+                link: view.link.clone(),
             };
             // A blink or a repaint reuses the last frame's rows: no row text, highlight query
             // or shaping (and the line cache keeps its generations).
@@ -295,7 +300,11 @@ impl Element for EditorElement {
                         .into_iter()
                         .map(|line| {
                             let m = plan::marked_in_line(&line, marked.as_ref());
-                            let inline = plan::inline_in_line(&line, view.editor.diagnostics());
+                            let inline = plan::line_inline(
+                                &line,
+                                view.editor.diagnostics(),
+                                key.link.as_ref(),
+                            );
                             let cache_key = LayoutKey {
                                 version: key.version,
                                 row: line.row,
@@ -356,6 +365,7 @@ impl Element for EditorElement {
                 range_highlight: view.range_highlight.clone(),
                 minimap_max_column,
                 decorations: view.decorations.clone(),
+                link: view.link.clone(),
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
             let plan = Rc::new(plan::build_plan(
