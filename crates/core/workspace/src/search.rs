@@ -19,8 +19,9 @@ use std::{
 
 /// VS Code `search.maxResults`.
 pub const MAX_RESULTS: usize = 20_000;
-/// Longest preview line kept (the rest of a minified line is cut).
-pub const MAX_PREVIEW_BYTES: usize = 10_000;
+/// VS Code's search preview `charsPerLine` (bytes here): the part of a line shown from each
+/// match on; a fifth of it is kept before the match.
+pub const PREVIEW_CHARS_PER_LINE: usize = 1000;
 /// Files larger than this are not searched: every walker thread would otherwise read a
 /// multi-GB log into memory before looking at it.
 pub const MAX_SEARCH_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -340,34 +341,66 @@ impl SearchOptions {
     }
 }
 
-/// One line with matches. `line` is 0-based; `ranges` are byte ranges in the line. `text`
-/// is the line, or for a line longer than [`MAX_PREVIEW_BYTES`] a window of it starting
-/// `preview_start` bytes in, a little before the first match.
+/// One line with matches. `line` is 0-based; `ranges` are byte ranges in the line.
+/// `text` is the line's preview, built like VS Code's `TextSearchMatch`: from each match,
+/// [`PREVIEW_CHARS_PER_LINE`] of the line starting a fifth of that before it, with
+/// windows far apart joined by `⟪ N characters skipped ⟫`. A line of normal length is its
+/// own preview. `preview_ranges` are the matches in `text`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineMatch {
     pub line: u32,
     pub text: String,
-    pub preview_start: usize,
     pub ranges: Vec<Range<usize>>,
+    pub preview_ranges: Vec<Range<usize>>,
 }
 
 impl LineMatch {
-    /// Match `i` as a byte range in `text`, clipped to it; `None` when the match lies
-    /// outside the preview window.
+    /// Match `i` as a byte range in `text` (clipped to it: a match longer than the
+    /// window is cut).
     pub fn preview_range(&self, i: usize) -> Option<Range<usize>> {
-        let r = self.ranges.get(i)?;
-        let start = r.start.checked_sub(self.preview_start)?;
-        if start > self.text.len() || !self.text.is_char_boundary(start) {
-            return None;
-        }
-        let mut end = r
-            .end
-            .saturating_sub(self.preview_start)
-            .min(self.text.len());
+        let r = self.preview_ranges.get(i)?;
+        let start = r.start.min(self.text.len());
+        let mut end = r.end.clamp(start, self.text.len());
         while !self.text.is_char_boundary(end) {
             end -= 1;
         }
         Some(start..end.max(start))
+    }
+}
+
+/// VS Code `TextSearchMatch`'s skip marker, and the gap below which windows are joined.
+const SKIP_OPEN: &str = "\u{27ea} ";
+const SKIP_CLOSE: &str = " characters skipped \u{27eb}";
+const SKIP_MIN_GAP: usize = (2 + 21 + 5) * 2;
+
+/// Where a line's preview has got to: `end` in the line, and `shift` from line offsets
+/// (past the last skip) to preview offsets.
+#[derive(Default)]
+struct Preview {
+    end: usize,
+    shift: usize,
+}
+
+impl Preview {
+    /// Extend `m.text` with the window of match `range` of `line` and record where the
+    /// match sits in it.
+    fn add(&mut self, m: &mut LineMatch, line: &str, range: &Range<usize>) {
+        let lead = PREVIEW_CHARS_PER_LINE / 5;
+        let from = floor_char_boundary(line, range.start.saturating_sub(lead));
+        let to = floor_char_boundary(line, (range.start + PREVIEW_CHARS_PER_LINE).min(line.len()));
+        if from > self.end + lead + SKIP_MIN_GAP {
+            let skipped = line[self.end..from].chars().count();
+            let marker = format!("{SKIP_OPEN}{skipped}{SKIP_CLOSE}");
+            // The marker is shorter than the gap it stands for.
+            self.shift += from - self.end - marker.len();
+            m.text.push_str(&marker);
+            m.text.push_str(&line[from..to]);
+        } else if to > self.end {
+            m.text.push_str(&line[self.end..to]);
+        }
+        self.end = self.end.max(to);
+        m.preview_ranges
+            .push(range.start - self.shift..range.end.saturating_sub(self.shift));
     }
 }
 
@@ -384,9 +417,6 @@ pub struct SearchSummary {
     /// Stopped at `max_results`.
     pub limit_hit: bool,
 }
-
-/// Bytes of a long line kept before its first match in the preview.
-const PREVIEW_LEAD_BYTES: usize = MAX_PREVIEW_BYTES / 5;
 
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {
     while !s.is_char_boundary(i) {
@@ -406,6 +436,7 @@ pub fn search_text(text: &str, re: &TextPattern, limit: usize) -> Vec<LineMatch>
     let mut line_start = 0usize;
     let mut line_end: Option<usize> = None;
     let mut scanned = 0usize;
+    let mut preview = Preview::default();
     re.visit(text, false, &mut |m, _| {
         if m.is_empty() {
             return true;
@@ -433,26 +464,19 @@ pub fn search_text(text: &str, re: &TextPattern, limit: usize) -> Vec<LineMatch>
             }
         });
         let range = (m.start - line_start)..(m.end.min(end).max(m.start) - line_start);
-        match out.last_mut() {
-            Some(last) if last.line == line => last.ranges.push(range),
-            _ => {
-                let line_text = &text[line_start..end.max(m.start)];
-                let preview_start = if line_text.len() > MAX_PREVIEW_BYTES {
-                    floor_char_boundary(line_text, range.start.saturating_sub(PREVIEW_LEAD_BYTES))
-                } else {
-                    0
-                };
-                let preview_end = floor_char_boundary(
-                    line_text,
-                    (preview_start + MAX_PREVIEW_BYTES).min(line_text.len()),
-                );
-                out.push(LineMatch {
-                    line,
-                    text: line_text[preview_start..preview_end].to_string(),
-                    preview_start,
-                    ranges: vec![range],
-                });
-            }
+        let line_text = &text[line_start..end.max(m.start)];
+        if out.last().is_none_or(|last| last.line != line) {
+            out.push(LineMatch {
+                line,
+                text: String::new(),
+                ranges: Vec::new(),
+                preview_ranges: Vec::new(),
+            });
+            preview = Preview::default();
+        }
+        if let Some(last) = out.last_mut() {
+            preview.add(last, line_text, &range);
+            last.ranges.push(range);
         }
         count += 1;
         true
@@ -640,6 +664,7 @@ fn truncate_matches(found: Vec<LineMatch>, mut keep: usize) -> Vec<LineMatch> {
             break;
         }
         m.ranges.truncate(keep);
+        m.preview_ranges.truncate(keep);
         keep -= m.ranges.len();
         out.push(m);
     }

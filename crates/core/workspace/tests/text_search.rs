@@ -167,8 +167,8 @@ fn workspace_search_honours_excludes_ignore_files_and_skips_binaries() {
         [LineMatch {
             line: 1,
             text: "    todo!()".into(),
-            preview_start: 0,
-            ranges: vec![4..8]
+            ranges: vec![4..8],
+            preview_ranges: vec![4..8],
         }]
     );
     // Includes narrow, excludes remove, and the settings toggle brings back ignored files.
@@ -319,28 +319,44 @@ fn replace_skips_empty_matches_like_the_search() {
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "ab#\ncd\n");
 }
 
-/// A minified line: the preview is a window around the first match, and every range maps
-/// into it (or is reported outside) instead of pointing past the preview's end.
+/// A minified line: like VS Code's `TextSearchMatch` (`charsPerLine` 1000), each match
+/// gets a window of the line from a fifth of that before it, and distant windows are
+/// joined by `⟪ N characters skipped ⟫`. Every match maps into the preview, and ranges
+/// stay line-relative so opening a match selects the right text.
 #[test]
-fn long_lines_preview_a_window_around_the_first_match() {
-    use nv_workspace::search::MAX_PREVIEW_BYTES;
+fn long_lines_give_every_match_its_own_preview_window() {
+    use nv_workspace::search::PREVIEW_CHARS_PER_LINE;
     let mut line = "x".repeat(12_000);
     line.push_str("needle");
     line.push_str(&"é".repeat(10_000));
-    line.push_str("needle\nnext needle\n");
+    line.push_str("needle needle\nnext needle\n");
     let re = compile(&q("needle")).unwrap();
     let found = search_text(&line, &re, 100);
     assert_eq!(found.len(), 2);
     let m = &found[0];
-    // Ranges stay line-relative, so opening the match selects the right text.
-    assert_eq!(m.ranges, [12_000..12_006, 32_006..32_012]);
-    assert!(m.text.len() <= MAX_PREVIEW_BYTES);
-    let first = m.preview_range(0).unwrap();
-    assert_eq!(&m.text[first], "needle");
-    assert!(m.preview_start > 0 && m.preview_start < 12_000);
-    // The second match is past the window.
-    assert_eq!(m.preview_range(1), None);
-    assert_eq!(found[1].preview_start, 0);
+    assert_eq!(m.ranges, [12_000..12_006, 32_006..32_012, 32_013..32_019]);
+    for i in 0..3 {
+        assert_eq!(&m.text[m.preview_range(i).unwrap()], "needle", "match {i}");
+    }
+    let lead = PREVIEW_CHARS_PER_LINE / 5;
+    assert!(
+        m.text.starts_with(&format!(
+            "\u{27ea} {} characters skipped \u{27eb}",
+            12_000 - lead
+        )),
+        "{}",
+        &m.text[..40]
+    );
+    // The é run between the first two matches is skipped too (counted in characters).
+    let skipped = (10_000 * 2 - (PREVIEW_CHARS_PER_LINE - 6) - lead) / 2;
+    assert!(
+        m.text
+            .contains(&format!("\u{27ea} {skipped} characters skipped \u{27eb}")),
+        "{}",
+        m.text
+    );
+    assert!(m.text.len() < 4 * PREVIEW_CHARS_PER_LINE);
+    // A short line is its own preview.
     assert_eq!(found[1].text, "next needle");
     assert_eq!(&found[1].text[found[1].preview_range(0).unwrap()], "needle");
 }

@@ -1202,7 +1202,7 @@ impl Workbench {
 fn match_preview(m: &LineMatch, ri: usize, replace: Option<&str>, cx: &App) -> StyledText {
     let t = cx.theme();
     let line = &m.text;
-    // A match past a long line's preview window shows the window unhighlighted.
+    // Every match has a place in the preview; a missing one shows the text unhighlighted.
     let Some(r) = m.preview_range(ri) else {
         return StyledText::new(line.clone());
     };
