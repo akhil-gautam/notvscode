@@ -184,6 +184,36 @@ fn open_changes_from_the_editor_and_scroll_both_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn keys_act_on_the_focused_pane(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h.click(cx, "scm-row-3");
+    h.click(cx, "diff-original");
+    assert!(h.context_true(cx, "editorTextFocus"));
+    cx.simulate_keystrokes(h.any, "cmd-a cmd-c");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("one\n"),
+        "the original pane's text"
+    );
+    let modified_untouched = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+            let d = d.editor.read(cx);
+            d.modified
+                .read(cx)
+                .editor()
+                .selections()
+                .primary()
+                .is_empty()
+        })
+        .unwrap();
+    assert!(modified_untouched);
+}
+
+#[gpui::test]
 fn toggle_inline_view_shows_one_pane(cx: &mut TestAppContext) {
     let h = setup(cx);
     changed_repo(&h, cx);

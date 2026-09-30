@@ -549,6 +549,19 @@ impl Workbench {
         self.focus_active_editor(window, cx);
     }
 
+    /// Where editor commands and the clipboard go: a diff tab's original pane while it has
+    /// focus, else the active document's view (VS Code acts on the focused sub-editor).
+    pub fn focused_view(&self, cx: &gpui::App) -> Option<Entity<EditorView>> {
+        let doc = self.active_document()?;
+        if let Some(d) = &doc.diff {
+            let original = &d.editor.read(cx).original;
+            if original.read(cx).contains_focus() {
+                return Some(original.clone());
+            }
+        }
+        Some(doc.view.clone())
+    }
+
     /// The active tab's diff editor, else the first one showing (VS Code's
     /// `navigateInDiffEditor` takes the active or a visible one); a single version is not
     /// one.
