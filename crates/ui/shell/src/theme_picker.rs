@@ -88,9 +88,12 @@ impl Workbench {
             return;
         };
         pick.epoch += 1;
+        let original = pick.original.clone();
         self.close_quick(window, cx);
         settings::set_theme_by_id(cx, id);
         if let Err(err) = self.save_color_theme(id, cx) {
+            // Not saved, so not kept (VS Code's picker sets the previous theme again).
+            settings::set_theme_by_id(cx, &original);
             tracing::warn!(%err, "workbench.colorTheme not saved");
             self.show_error(err);
             cx.notify();

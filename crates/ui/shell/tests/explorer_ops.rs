@@ -363,13 +363,29 @@ fn deleting_an_unsaved_file_warns_about_its_changes(cx: &mut TestAppContext) {
     assert_eq!(
         cx.pending_prompt().map(|p| p.0),
         Some(
-            "You are deleting a folder with unsaved changes in 2 files. Do you want to continue?"
+            "You are deleting a folder src with unsaved changes in 2 files. Do you want to continue?"
                 .to_string()
         )
     );
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     assert!(ws.join("src").exists());
+    // One unsaved file (`dirtyMessageFolderOneDelete`).
+    h.open(cx, &ws.join("src/deep/inner.rs"));
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    select(&h, cx, "src");
+    cx.simulate_keystrokes(h.any, "alt-cmd-backspace");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some(
+            "You are deleting a folder src with unsaved changes in 1 file. Do you want to continue?"
+                .to_string()
+        )
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
 }
 
 /// After a delete the selection moves on from the deleted row, even when it was moved
@@ -386,6 +402,16 @@ fn a_delete_selects_the_row_after_the_deleted_one(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!ws.join("A.txt").exists());
     assert_eq!(selected(&h, cx).as_deref(), Some("b.txt"));
+    // An expanded folder passes it past its own rows.
+    select(&h, cx, "docs");
+    cx.simulate_keystrokes(h.any, "right");
+    cx.run_until_parked();
+    assert_eq!(tree(&h, cx)[..2], ["docs/", "  guide.md"]);
+    cx.simulate_keystrokes(h.any, "cmd-backspace");
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+    assert!(!ws.join("docs").exists());
+    assert_eq!(selected(&h, cx).as_deref(), Some("src"));
 }
 
 /// A folder dropped into its own subtree is refused before any question (VS Code shows

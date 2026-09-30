@@ -326,9 +326,11 @@ impl Workbench {
                     (false, _) => format!(
                         "You are deleting {name} with unsaved changes. Do you want to continue?"
                     ),
-                    (true, 1) => "You are deleting a folder with unsaved changes in 1 file. Do you want to continue?".to_string(),
+                    (true, 1) => format!(
+                        "You are deleting a folder {name} with unsaved changes in 1 file. Do you want to continue?"
+                    ),
                     (true, n) => format!(
-                        "You are deleting a folder with unsaved changes in {n} files. Do you want to continue?"
+                        "You are deleting a folder {name} with unsaved changes in {n} files. Do you want to continue?"
                     ),
                 },
                 "Your changes will be lost if you don't save them.",
@@ -376,8 +378,7 @@ impl Workbench {
                         let parent = path.parent().map(Path::to_path_buf);
                         // The row after the deleted one, whatever was selected meanwhile.
                         if let Some(e) = &mut wb.explorer {
-                            e.tree.select(&path);
-                            e.tree.key_down();
+                            e.tree.select_after_deleting(&path);
                         }
                         // Their changes are lost, as the warning said.
                         for id in dirty {

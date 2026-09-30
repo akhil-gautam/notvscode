@@ -98,6 +98,8 @@ pub struct SearchView {
 struct ReplaceAll {
     query: TextQuery,
     files: Vec<FileResult>,
+    /// The untitled editors among `files`, as they were when the results were shown.
+    untitled: HashMap<PathBuf, DocId>,
     with: String,
     preserve_case: bool,
 }
@@ -519,6 +521,7 @@ impl Workbench {
         let job = ReplaceAll {
             query,
             files: s.results.clone(),
+            untitled: s.untitled.clone(),
             with: s.replace.read(cx).text().to_string(),
             preserve_case: s.preserve_case,
         };
@@ -565,10 +568,7 @@ impl Workbench {
         let (mut replaced, mut files) = (0, 0);
         let mut failed = None;
         for f in &job.files {
-            let untitled = self
-                .search
-                .as_ref()
-                .and_then(|s| s.untitled.get(&f.path).copied());
+            let untitled = job.untitled.get(&f.path).copied();
             let key = f.path.canonicalize().ok();
             if let Some(doc) = self.documents.iter().find(|d| {
                 !d.loading
@@ -669,19 +669,21 @@ impl Workbench {
                 };
                 let (path, line) = (f.path.clone(), m.line);
                 let untitled = s.untitled.get(&path).copied();
-                self.preserve_focus = !pin;
                 let mode = if pin {
                     OpenMode::Pinned
                 } else {
                     OpenMode::Preview
                 };
                 if let Some(id) = untitled {
+                    // An untitled editor closed since has nothing to show.
                     if let Some(view) = self.doc(id).map(|d| d.view.clone()) {
+                        self.preserve_focus = !pin;
                         self.show_document(id, mode, window, cx);
                         select_line_range(&view, line, range, cx);
                     }
                     return;
                 }
+                self.preserve_focus = !pin;
                 self.pending_selection = Some((path.clone(), line, range));
                 self.open_path_with(path, mode, window, cx);
             }
@@ -1082,17 +1084,16 @@ impl Workbench {
         let list = uniform_list(
             "search-results",
             rows.len(),
-            cx.processor(
-                move |wb: &mut Workbench, range: Range<usize>, _window, cx| {
-                    let Some(s) = &wb.search else {
-                        return Vec::new();
-                    };
-                    let rows = s.rows();
-                    range
-                        .filter_map(|ix| Some(wb.render_search_row(ix, *rows.get(ix)?, cx)))
-                        .collect()
-                },
-            ),
+            cx.processor(move |wb: &mut Workbench, range: Range<usize>, window, cx| {
+                let Some(s) = &wb.search else {
+                    return Vec::new();
+                };
+                let rows = s.rows();
+                let active = wb.search_results_focused(window);
+                range
+                    .filter_map(|ix| Some(wb.render_search_row(ix, *rows.get(ix)?, active, cx)))
+                    .collect()
+            }),
         )
         .track_scroll(&s.scroll)
         .flex_1();
@@ -1202,10 +1203,19 @@ impl Workbench {
         Some(text(children))
     }
 
+    /// The results list itself has focus (not one of the view's inputs): its selected row
+    /// shows the active selection colours.
+    pub fn search_results_focused(&self, window: &Window) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|s| s.focus.is_focused(window))
+    }
+
     fn render_search_row(
         &self,
         ix: usize,
         row: ResultRow,
+        active: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let t = cx.theme();
@@ -1227,7 +1237,7 @@ impl Workbench {
             .rounded(px(l::LIST_ROW_RADIUS))
             .text_color(fg)
             .when(selected, |d| {
-                if s.is_some_and(|s| s.focused) {
+                if active {
                     d.bg(color(t, "list.activeSelectionBackground"))
                         .text_color(color(t, "list.activeSelectionForeground"))
                 } else {

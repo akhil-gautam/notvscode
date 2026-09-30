@@ -113,8 +113,11 @@ fn unsaved_or_broken_user_settings_are_not_written(cx: &mut TestAppContext) {
     let user = user_settings(&h, cx, "{\n}");
     h.open(cx, &user);
     cx.simulate_input(h.any, " ");
+    let before = theme_name(cx);
     pick(&h, cx, "light+");
     assert_eq!(std::fs::read_to_string(&user).unwrap(), "{\n}");
+    // Not saved, so not kept: the theme goes back (VS Code's picker on a failed write).
+    assert_eq!(theme_name(cx), before);
     let message = h.window.update(cx, |wb, _, _| wb.status_message()).unwrap();
     assert_eq!(
         message.as_deref(),
@@ -126,6 +129,7 @@ fn unsaved_or_broken_user_settings_are_not_written(cx: &mut TestAppContext) {
     cx.run_until_parked();
     std::fs::write(&user, "[1]").unwrap();
     pick(&h, cx, "dark+");
+    assert_eq!(theme_name(cx), before);
     let message = h.window.update(cx, |wb, _, _| wb.status_message()).unwrap();
     assert_eq!(
         message.as_deref(),

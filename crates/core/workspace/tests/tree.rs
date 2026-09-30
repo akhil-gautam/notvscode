@@ -443,3 +443,26 @@ fn read_dir_entries_lists_a_real_directory() {
     );
     assert!(read_dir_entries(&dir.path().join("missing")).is_err());
 }
+
+/// After a delete the selection moves to the next visible row outside the deleted entry's
+/// subtree, else to the row before it (VS Code's explorer), never into the subtree.
+#[test]
+fn a_deleted_entry_passes_the_selection_on_outside_its_subtree() {
+    let mut t = tree();
+    let (a, b) = (root().join("a"), root().join("b.txt"));
+    t.set_children(&root(), entries(&["a/", "b.txt"]));
+    t.set_children(&a, entries(&["x.txt"]));
+    t.expand(&a);
+    assert_eq!(listing(&t), ["▾ a", "    x.txt", "  b.txt"]);
+    t.select_after_deleting(&a);
+    assert_eq!(t.selected(), Some(b.as_path()));
+    // The last row: the one before it.
+    t.select_after_deleting(&b);
+    assert_eq!(t.selected(), Some(a.join("x.txt").as_path()));
+    // The only row: nothing.
+    let mut t = tree();
+    t.set_children(&root(), entries(&["only.txt"]));
+    t.select(&root().join("only.txt"));
+    t.select_after_deleting(&root().join("only.txt"));
+    assert_eq!(t.selected(), None);
+}

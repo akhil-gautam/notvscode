@@ -423,6 +423,23 @@ impl FileTree {
         }
     }
 
+    /// After `path` is deleted: the next visible row past it and its subtree, else the row
+    /// before it, else nothing (VS Code's explorer moves focus the same way).
+    pub fn select_after_deleting(&mut self, path: &Path) {
+        let rows = self.rows();
+        let Some(ix) = rows.iter().position(|r| r.path == path) else {
+            return;
+        };
+        let next = rows[ix + 1..]
+            .iter()
+            .position(|r| !r.path.starts_with(path))
+            .map(|i| ix + 1 + i);
+        match next.or(ix.checked_sub(1)) {
+            Some(i) => self.select_row(&rows, i),
+            None => self.clear_selection(),
+        }
+    }
+
     /// `list.focusDown`: the next row (the first when nothing is selected).
     pub fn key_down(&mut self) {
         let rows = self.rows();

@@ -680,3 +680,46 @@ fn search_toggles_work_before_the_view_is_shown(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(regex, Some(true));
 }
+
+/// A result whose untitled editor was closed opens nothing, and leaves the next editor to
+/// take focus as usual.
+#[gpui::test]
+fn a_result_of_a_closed_untitled_editor_leaves_focus_alone(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let file = h.file("a.txt", "a\n");
+    cx.simulate_keystrokes(h.any, "cmd-n");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "a needle here\n");
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    assert_eq!(results(&h, cx), ["Untitled-1 (1)", "  1: needle"]);
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    h.click(cx, "search-row-1");
+    cx.run_until_parked();
+    h.open(cx, &file);
+    assert!(h.context_true(cx, "editorTextFocus"));
+}
+
+/// A selected result row takes the list's active selection colours only while the results
+/// have focus, not while the query input has it (VS Code's tree).
+#[gpui::test]
+fn results_are_active_only_while_they_have_focus(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    let active = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, window, _| wb.search_results_focused(window))
+            .unwrap()
+    };
+    assert!(!active(&h, cx), "the query input has focus");
+    h.click(cx, "search-row-1");
+    cx.run_until_parked();
+    assert!(active(&h, cx));
+}
