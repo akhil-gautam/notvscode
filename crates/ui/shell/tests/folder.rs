@@ -1,0 +1,176 @@
+//! Open Folder: the workspace root in the title and command center, the folder's
+//! `.vscode/settings.json`, Close Folder, Open Recent and what storage remembers.
+mod support;
+
+use gpui::TestAppContext;
+use support::{Harness, setup};
+
+fn open_folder(h: &Harness, cx: &mut TestAppContext, dir: &std::path::Path) {
+    let dir = dir.to_path_buf();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn quick_rows(
+    h: &Harness,
+    cx: &mut TestAppContext,
+) -> Vec<(String, Option<String>, Option<String>)> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.quick
+                .as_ref()
+                .map(|q| {
+                    q.picker
+                        .read(cx)
+                        .items()
+                        .iter()
+                        .map(|i| (i.label.clone(), i.description.clone(), i.separator.clone()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_folder_names_the_window_and_command_center(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = h.dir.join("ws");
+    std::fs::create_dir(&ws).unwrap();
+    std::fs::write(ws.join("main.rs"), "fn main() {}\n").unwrap();
+    open_folder(&h, cx, &ws);
+    assert_eq!(h.title(cx), "ws");
+    assert_eq!(
+        h.context(cx).get("workbenchState").cloned(),
+        Some(nv_keymap::Value::Str("folder".into()))
+    );
+    h.open(cx, &ws.join("main.rs"));
+    assert_eq!(h.title(cx), "main.rs — ws");
+    cx.simulate_input(h.any, "x");
+    assert_eq!(h.title(cx), "main.rs — ws");
+    assert!(h.edited(cx));
+    let _ = h.bounds(cx, "command-center").expect("drawn");
+}
+
+#[gpui::test]
+fn cmd_o_opens_a_folder_or_files(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = h.dir.join("ws");
+    std::fs::create_dir(&ws).unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-o");
+    cx.simulate_path_prompt_response(|opts| {
+        assert!(opts.files && opts.directories && opts.multiple);
+        Some(vec![ws.clone()])
+    });
+    cx.run_until_parked();
+    assert_eq!(h.title(cx), "ws");
+}
+
+#[gpui::test]
+fn workspace_settings_override_user_settings(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = h.dir.join("ws");
+    std::fs::create_dir_all(ws.join(".vscode")).unwrap();
+    std::fs::write(
+        ws.join(".vscode/settings.json"),
+        r#"{ "editor.tabSize": 2 }"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("a.txt"), "a").unwrap();
+    open_folder(&h, cx, &ws);
+    h.open(cx, &ws.join("a.txt"));
+    let tab = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view().unwrap().read(cx).editor().options.tab_size
+            })
+            .unwrap()
+    };
+    assert_eq!(tab(cx), 2);
+    // Saving the workspace settings from the editor applies them.
+    h.open(cx, &ws.join(".vscode/settings.json"));
+    cx.simulate_keystrokes(h.any, "cmd-a backspace");
+    cx.simulate_input(h.any, r#"{ "editor.tabSize": 8 }"#);
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    h.open(cx, &ws.join("a.txt"));
+    assert_eq!(tab(cx), 8);
+    run(&h, cx, "workbench.action.closeFolder");
+    assert_eq!(h.title(cx), "notvscode");
+    assert_eq!(h.tabs(cx), 0);
+}
+
+#[gpui::test]
+fn open_recent_lists_folders_then_files(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let storage = h.dir.join("storage.json");
+    let p = storage.clone();
+    cx.update(|cx| nv_shell::load_storage(cx, p));
+    let (a, b) = (h.dir.join("alpha"), h.dir.join("beta"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    let file = h.file("notes.md", "# notes\n");
+    open_folder(&h, cx, &a);
+    open_folder(&h, cx, &b);
+    cx.simulate_keystrokes(h.any, "cmd-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes(h.any, "ctrl-r");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "inQuickOpen"));
+    let parent = nv_shell::folder::tildify(&h.dir);
+    // The current folder (beta) is left out.
+    assert_eq!(
+        quick_rows(&h, cx),
+        vec![
+            (
+                "alpha".into(),
+                Some(parent.clone()),
+                Some("folders & workspaces".into())
+            ),
+            (
+                "notes.md".into(),
+                Some(parent.clone()),
+                Some("files".into())
+            ),
+        ]
+    );
+    cx.simulate_input(h.any, "not");
+    assert_eq!(quick_rows(&h, cx).len(), 1);
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "inQuickOpen"));
+    assert_eq!(h.title(cx), "notes.md — beta");
+
+    // Storage was written and survives a reload.
+    let saved = nv_workspace::Storage::load(&storage);
+    assert_eq!(saved.recent_folders, vec![b.clone(), a.clone()]);
+    assert_eq!(saved.recent_files, vec![file.clone()]);
+    assert_eq!(saved.editor_history(&b).first(), Some(&file));
+
+    // Escape closes Open Recent and focus returns to the editor.
+    cx.simulate_keystrokes(h.any, "ctrl-r");
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "inQuickOpen"));
+    assert!(h.context_true(cx, "editorTextFocus"));
+
+    run(&h, cx, "workbench.action.clearRecentFiles");
+    cx.simulate_prompt_answer("Clear");
+    cx.run_until_parked();
+    assert!(
+        nv_workspace::Storage::load(&storage)
+            .recent_folders
+            .is_empty()
+    );
+}

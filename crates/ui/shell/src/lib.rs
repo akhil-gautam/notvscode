@@ -4,6 +4,7 @@ mod completion;
 pub mod documents;
 pub mod editor_commands;
 pub mod file_icons;
+pub mod folder;
 pub mod globals;
 pub mod groups;
 pub mod keyboard;
@@ -12,12 +13,14 @@ pub mod labels;
 pub mod layout;
 pub mod menus;
 pub mod parts;
+pub mod quick_input;
 pub mod settings;
 pub mod theme_ext;
 pub mod user;
 pub mod window;
 pub mod workbench;
 
+pub use folder::load_storage;
 pub use globals::{
     AppHandler, Commands, ContextKeysGlobal, KeymapGlobal, ThemeExt, ThemeGlobal, dispatch_command,
 };
@@ -35,12 +38,14 @@ use std::sync::Arc;
 /// and the focused editor's (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 14] = [
+pub const CONTEXT_KEYS: [&str; 16] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
+    "emptyWorkspaceSupport",
     "inQuickOpen",
     "editorIsOpen",
+    "workbenchState",
     "activeEditorGroupEmpty",
     "multipleEditorGroups",
     "editorTextFocus",
@@ -69,6 +74,8 @@ pub fn init(cx: &mut App) {
     // Native macOS build with folder support: cmd+o resolves to `openFileFolder`.
     ctx.set_bool("isMacNative", true);
     ctx.set_bool("openFolderWorkspaceSupport", true);
+    // A window can be empty (no folder): Close Folder is available.
+    ctx.set_bool("emptyWorkspaceSupport", true);
     cx.set_global(ContextKeysGlobal(ctx));
 
     let mut reg: Registry<AppHandler> = Registry::new();

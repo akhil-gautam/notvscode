@@ -43,7 +43,7 @@ fn cmd_o_opens_the_file_panel(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(h.any, "cmd-o");
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|opts| {
-        assert!(opts.files && !opts.directories && opts.multiple);
+        assert!(opts.files && opts.directories && opts.multiple);
         Some(vec![a.clone(), b.clone()])
     });
     cx.run_until_parked();

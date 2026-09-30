@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 122 implemented, 881 deferred
-# when keys: 13 implemented, 422 deferred
+# commands: 124 implemented, 879 deferred
+# when keys: 15 implemented, 420 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -76,6 +76,7 @@ implemented undo
 implemented workbench.action.closeActiveEditor
 implemented workbench.action.closeAllEditors
 implemented workbench.action.closeEditorsInGroup
+implemented workbench.action.closeFolder
 implemented workbench.action.closeGroup
 implemented workbench.action.closeOtherEditors
 implemented workbench.action.closeQuickOpen
@@ -113,6 +114,7 @@ implemented workbench.action.openEditorAtIndex6
 implemented workbench.action.openEditorAtIndex7
 implemented workbench.action.openEditorAtIndex8
 implemented workbench.action.openEditorAtIndex9
+implemented workbench.action.openRecent
 implemented workbench.action.openSettings
 implemented workbench.action.previousEditor
 implemented workbench.action.quickOpen
@@ -801,7 +803,6 @@ deferred workbench.action.chat.toggleThinkingContentAccessibleView
 deferred workbench.action.chat.undoEdits
 deferred workbench.action.chat.voiceInputMode.holdToTalk
 deferred workbench.action.closeAllGroups
-deferred workbench.action.closeFolder
 deferred workbench.action.closeModalEditor
 deferred workbench.action.closeUnmodifiedEditors
 deferred workbench.action.compareEditor.nextChange
@@ -863,7 +864,6 @@ deferred workbench.action.nextEditorInGroup
 deferred workbench.action.openAgentsWindow
 deferred workbench.action.openChat
 deferred workbench.action.openGlobalKeybindings
-deferred workbench.action.openRecent
 deferred workbench.action.output.toggleOutput
 deferred workbench.action.pinEditor
 deferred workbench.action.previousEditorInGroup
@@ -1013,11 +1013,13 @@ when-implemented editorIsOpen
 when-implemented editorLangId
 when-implemented editorReadonly
 when-implemented editorTextFocus
+when-implemented emptyWorkspaceSupport
 when-implemented inQuickOpen
 when-implemented isMacNative
 when-implemented multipleEditorGroups
 when-implemented openFolderWorkspaceSupport
 when-implemented textInputFocus
+when-implemented workbenchState
 when-deferred LinkedEditingInputVisible
 when-deferred acceptSuggestionOnEnter
 when-deferred accessibilityHelpIsShown
@@ -1164,7 +1166,6 @@ when-deferred editorPartModalNavigation
 when-deferred editorPartMultipleEditorGroups
 when-deferred editorSimpleInput
 when-deferred editorTabMovesFocus
-when-deferred emptyWorkspaceSupport
 when-deferred exceptionWidgetVisible
 when-deferred explorerResourceCut
 when-deferred explorerResourceIsFolder
@@ -1439,4 +1440,3 @@ when-deferred workbench.panel.output.active
 when-deferred workbench.panel.repl.view.active
 when-deferred workbench.scm.active
 when-deferred workbench.view.search.active
-when-deferred workbenchState

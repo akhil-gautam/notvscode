@@ -40,7 +40,8 @@ pub fn panel_tab_label(label: impl Into<SharedString>, fg: Hsla) -> Div {
         .child(label.into())
 }
 
-/// VS Code's command center label with no folder open (`workspaceName || "Search"`).
+/// VS Code's command center label with no folder open (`workspaceName || "Search"`); with
+/// a folder it names the folder.
 pub const COMMAND_CENTER_LABEL: &str = "Search";
 
 fn tab_key(doc: DocId) -> SharedString {
@@ -287,7 +288,12 @@ impl Workbench {
             .bg(hsla_of(c.command_center_background))
             .text_color(hsla_of(c.command_center_foreground))
             .text_size(px(12.))
-            .child(COMMAND_CENTER_LABEL)
+            .child(
+                self.folder
+                    .as_deref()
+                    .map(crate::folder::folder_name)
+                    .unwrap_or_else(|| COMMAND_CENTER_LABEL.to_string()),
+            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|wb, _, window, cx| {
                 wb.run_command("workbench.action.showCommands", window, cx)
@@ -1096,7 +1102,15 @@ impl Render for Workbench {
         let panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
         let aux = self.aux_visible.then(|| self.render_aux_card(&c, cx));
         let status = self.render_status_bar(&c, cx);
-        let palette = self.palette.clone();
+        let palette = self
+            .palette
+            .clone()
+            .map(|p| p.into_any_element())
+            .or_else(|| {
+                self.quick
+                    .as_ref()
+                    .map(|q| q.picker.clone().into_any_element())
+            });
         div()
             .id("workbench")
             .track_focus(&self.focus_handle)

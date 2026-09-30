@@ -16,7 +16,7 @@ use nv_settings::SettingsStore;
 use nv_syntax::LanguageRegistry;
 use nv_widgets::TextInputStyle;
 use nv_workspace::{EditorGroups, GroupId};
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 
 /// The workbench (and its window) that commands act on. Set when a workbench is created and
 /// re-pointed at the window that received each keystroke, so it follows the user's focus.
@@ -79,6 +79,11 @@ pub struct Workbench {
     pub(crate) renders: u64,
     /// Default, user and (with a folder open) workspace settings, merged.
     pub settings: SettingsStore,
+    /// The open folder (VS Code's single-folder workspace).
+    pub folder: Option<PathBuf>,
+    pub(crate) workspace_watcher: Option<nv_fs::watch::Watcher>,
+    /// The open quick input (Open Recent, Quick Open, pickers).
+    pub quick: Option<crate::quick_input::QuickInput>,
 }
 
 /// What set a status bar error, so a later success clears only the error it supersedes.
@@ -137,6 +142,8 @@ impl Workbench {
             this.update(cx, |wb, cx| wb.should_close(window, cx))
                 .unwrap_or(true)
         });
+        let mut context = ContextKeys::new();
+        context.set("workbenchState", "empty");
         let mut settings = SettingsStore::new();
         if let Err(err) = settings.set_user(crate::settings::user_settings_text(cx).as_deref()) {
             tracing::warn!(%err, "user settings not applied");
@@ -161,9 +168,12 @@ impl Workbench {
             keybindings_message: cx
                 .try_global::<crate::user::UserKeybindingsMessage>()
                 .and_then(|m| m.0.clone()),
-            context: ContextKeys::new(),
+            context,
             renders: 0,
             settings,
+            folder: None,
+            workspace_watcher: None,
+            quick: None,
         }
     }
 
@@ -312,6 +322,7 @@ impl Workbench {
                 cursor: color(t, "editorCursor.foreground"),
             },
         };
+        self.quick = None;
         let palette = cx.new(|cx| CommandPalette::new(items, recent, value, style, window, cx));
         self.palette_subscription = Some(cx.subscribe_in(
             &palette,
@@ -354,6 +365,7 @@ impl Workbench {
         if let Some(p) = &self.palette {
             p.update(cx, |p, cx| p.accept(cx));
         }
+        self.accept_quick(cx);
     }
 }
 

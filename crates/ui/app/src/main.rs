@@ -16,6 +16,9 @@ fn main() {
         if let Some(path) = nv_settings::user_settings_path() {
             nv_shell::load_user_settings(cx, path);
         }
+        if let Some(path) = nv_workspace::Storage::default_path() {
+            nv_shell::load_storage(cx, path);
+        }
         // VS Code's new-window size, centred on the primary display and, when it is the only
         // one, fitted into its visible frame; NOTVSCODE_WINDOW_BOUNDS (the parity capture) pins
         // it instead.
@@ -51,12 +54,15 @@ fn main() {
                 |window, cx| cx.new(|cx| Workbench::new(window, cx)),
             )
             .expect("open window");
-        // `notvscode a b` opens every path like `code a b`; a missing one opens as a new file
-        // that the first save creates.
+        // `notvscode a b` opens every path like `code a b`: a folder becomes the workspace,
+        // files open in tabs, and a missing one opens as a new file that the first save
+        // creates.
         let paths: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
         if !paths.is_empty() {
             window
-                .update(cx, |wb, window, cx| wb.open_paths(paths, true, window, cx))
+                .update(cx, |wb, window, cx| {
+                    wb.open_paths_or_folder(paths, true, window, cx)
+                })
                 .expect("window is open");
         }
         if !background {

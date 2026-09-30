@@ -3,6 +3,9 @@ use gpui::App;
 use nv_command::{CommandId, CommandMeta, Registry};
 use std::rc::Rc;
 
+/// A workbench method a command runs.
+pub(crate) type WorkbenchFn = fn(&mut Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>);
+
 pub(crate) fn meta(id: &'static str, title: &'static str, category: &'static str) -> CommandMeta {
     CommandMeta {
         id: CommandId(id),
@@ -121,7 +124,10 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
             "Quick Open",
         ),
         Rc::new(|_, _window, cx| {
-            Workbench::update_active(cx, |wb, window, cx| wb.close_palette(window, cx))
+            Workbench::update_active(cx, |wb, window, cx| {
+                wb.close_palette(window, cx);
+                wb.close_quick(window, cx)
+            })
         }),
     )
     .expect("unique");
@@ -135,6 +141,9 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
             Workbench::update_active(cx, |wb, _, cx| {
                 if let Some(p) = &wb.palette {
                     p.update(cx, |p, cx| p.select_next(cx))
+                }
+                if let Some(q) = &wb.quick {
+                    q.picker.update(cx, |p, cx| p.select_next(cx))
                 }
             })
         }),
@@ -150,6 +159,9 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
             Workbench::update_active(cx, |wb, _, cx| {
                 if let Some(p) = &wb.palette {
                     p.update(cx, |p, cx| p.select_previous(cx))
+                }
+                if let Some(q) = &wb.quick {
+                    q.picker.update(cx, |p, cx| p.select_previous(cx))
                 }
             })
         }),
@@ -192,18 +204,47 @@ fn show_about(window: &mut gpui::Window, cx: &mut App) {
     .detach();
 }
 
-/// Open, save and close. On macOS VS Code binds cmd+o to `openFileFolder` (`openFile`'s
-/// binding has `when: false`); with no folder support yet both open files.
+/// Open, save and close. On macOS VS Code binds cmd+o to `openFileFolder` (files and
+/// folders in one panel; `openFile`'s binding has `when: false`).
 fn register_file_commands(reg: &mut Registry<AppHandler>) {
-    for (id, title) in [
-        ("workbench.action.files.openFile", "Open File..."),
-        ("workbench.action.files.openFileFolder", "Open..."),
-    ] {
+    reg.register(
+        meta("workbench.action.files.openFile", "Open File...", "File"),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.open_file_dialog(window, cx))
+        }),
+    )
+    .expect("unique");
+    let folder_commands: [(&str, &str, WorkbenchFn); 5] = [
+        (
+            "workbench.action.files.openFileFolder",
+            "Open...",
+            Workbench::open_file_folder_dialog,
+        ),
+        (
+            "workbench.action.files.openFolder",
+            "Open Folder...",
+            Workbench::open_folder_dialog,
+        ),
+        (
+            "workbench.action.closeFolder",
+            "Close Folder",
+            Workbench::close_folder,
+        ),
+        (
+            "workbench.action.openRecent",
+            "Open Recent...",
+            Workbench::open_recent,
+        ),
+        (
+            "workbench.action.clearRecentFiles",
+            "Clear Recently Opened...",
+            Workbench::clear_recent,
+        ),
+    ];
+    for (id, title, f) in folder_commands {
         reg.register(
             meta(id, title, "File"),
-            Rc::new(|_, _window, cx| {
-                Workbench::update_active(cx, |wb, window, cx| wb.open_file_dialog(window, cx))
-            }),
+            Rc::new(move |_, _window, cx| Workbench::update_active(cx, f)),
         )
         .expect("unique");
     }

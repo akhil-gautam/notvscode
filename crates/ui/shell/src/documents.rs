@@ -152,15 +152,21 @@ impl Document {
     }
 }
 
-/// VS Code's default `window.title` on macOS (`${activeEditorShort}${separator}${rootName}
-/// ${separator}${profileName}`) with no folder and the default profile: the active editor's
-/// short title alone, or the product name when there is none. The dirty state is the
-/// window's edited dot ([`Workbench::edited`]), not a title glyph.
-pub fn window_title(active_editor_short: Option<&str>) -> String {
-    match active_editor_short {
-        Some(title) if !title.trim().is_empty() => title.to_string(),
-        _ => "notvscode".to_string(),
+/// VS Code's default `window.title` on macOS, `${activeEditorShort}${separator}${rootName}
+/// ${separator}${profileName}`, where empty parts drop out with their separator
+/// (`main.rs — ws`) and the default profile has no name; the product name when all are
+/// empty. The dirty state is the window's edited dot ([`Workbench::edited`]), not a title
+/// glyph.
+pub fn window_title(active_editor_short: Option<&str>, root: Option<&str>) -> String {
+    let parts: Vec<&str> = [active_editor_short, root]
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.trim().is_empty())
+        .collect();
+    if parts.is_empty() {
+        return "notvscode".to_string();
     }
+    parts.join(" \u{2014} ")
 }
 
 /// `workbench.action.quit`: asks about each window's dirty files like closing it would, then
@@ -238,7 +244,7 @@ impl Workbench {
                 return;
             };
             update_workbench(&this, cx, |wb, window, cx| {
-                wb.open_paths(paths, false, window, cx)
+                wb.open_paths_or_folder(paths, false, window, cx)
             })
             .await;
         })
@@ -545,6 +551,14 @@ impl Workbench {
     /// Focus the active group's editor (the workbench itself when the group is empty),
     /// reveal its tab, and refresh the title and status bar.
     pub fn focus_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.active_document().and_then(|d| d.path.clone()) {
+            let folder = self.folder.clone().unwrap_or_default();
+            let already = crate::folder::storage(cx)
+                .is_some_and(|s| s.editor_history(&folder).first() == Some(&path));
+            if !already {
+                crate::folder::update_storage(cx, |s| s.add_editor_history(&folder, path));
+            }
+        }
         match self.active_view() {
             Some(view) => window.focus(&view.focus_handle(cx), cx),
             None => window.focus(&self.focus_handle, cx),
@@ -775,6 +789,14 @@ impl Workbench {
             Ok((path, key)) => {
                 if Some(&path) == crate::settings::user_settings_file(cx).as_ref() {
                     crate::settings::reload_user_settings(cx);
+                }
+                if self
+                    .folder
+                    .as_deref()
+                    .map(nv_settings::workspace_settings_path)
+                    == Some(path.clone())
+                {
+                    self.reload_workspace_settings(window, cx);
                 }
                 if let Some(ix) = self.index_of(id) {
                     let d = &mut self.documents[ix];
@@ -1076,7 +1098,8 @@ impl Workbench {
     /// read from the focused editor on each keystroke, see [`Workbench::context`].)
     pub fn sync_editor_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let short = self.active_document().map(|d| d.short_title());
-        let title = window_title(short.as_deref());
+        let root = self.folder.as_deref().map(crate::folder::folder_name);
+        let title = window_title(short.as_deref(), root.as_deref());
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
