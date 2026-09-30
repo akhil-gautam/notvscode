@@ -90,6 +90,37 @@ fn part_titles_are_label1_semibold() {
     assert_eq!(layout::PANE_TITLE_WEIGHT, gpui::FontWeight::SEMIBOLD);
 }
 
+#[test]
+fn panel_tab_labels_are_body1_regular() {
+    // The panel's title is its composite bar: `.modern-ui-tabs .pane-composite-part>:is(
+    // .title,.header-or-footer)>.composite-bar-container>.composite-bar>.monaco-action-bar
+    // .action-item:not(.icon) .action-label{font-size:var(--vscode-fontSize-body1);
+    // font-weight:var(--vscode-fontWeight-regular);line-height:22px}`, with `fontSize.body1`
+    // 13px and `fontWeight.regular` 400.
+    assert_eq!(layout::tokens::FONT_SIZE_BODY1, 13.);
+    assert_eq!(
+        layout::tokens::FONT_WEIGHT_REGULAR,
+        gpui::FontWeight::NORMAL
+    );
+    let mut label = nv_shell::parts::panel_tab_label("Terminal", gpui::white());
+    let text = &gpui::Styled::style(&mut label).text;
+    assert_eq!(text.font_size, Some(px(13.).into()));
+    assert_eq!(text.font_weight, Some(gpui::FontWeight::NORMAL));
+    assert_eq!(text.line_height, Some(px(22.).into()));
+}
+
+#[gpui::test]
+fn the_panel_draws_its_tab_label(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "cmd-j");
+    cx.run_until_parked();
+    let label = rect(
+        h.bounds(cx, "panel-tab-terminal")
+            .expect("the Terminal tab label"),
+    );
+    assert_eq!(label[3] - label[1], 22., "line-height 22px: {label:?}");
+}
+
 #[gpui::test]
 fn the_cards_sit_where_vs_code_puts_them(cx: &mut TestAppContext) {
     let h = setup(cx);

@@ -27,6 +27,17 @@ pub const ACTIVITY_ITEMS: [(Icon, &str); 6] = [
 pub const ACTIVITY_BOTTOM_ITEMS: [(Icon, &str); 2] =
     [(Icon::Account, "Accounts"), (Icon::SettingsGear, "Manage")];
 
+/// A tab label in the panel's composite bar ([`l::PANEL_TAB_FONT`]): body1, regular, 22px
+/// lines, not the part title's label1 semibold.
+pub fn panel_tab_label(label: impl Into<SharedString>, fg: Hsla) -> Div {
+    div()
+        .text_size(px(l::PANEL_TAB_FONT))
+        .font_weight(l::PANEL_TAB_WEIGHT)
+        .line_height(px(l::PANEL_TAB_LINE_HEIGHT))
+        .text_color(fg)
+        .child(label.into())
+}
+
 /// VS Code's command center label with no folder open (`workspaceName || "Search"`).
 pub const COMMAND_CENTER_LABEL: &str = "Search";
 
@@ -698,19 +709,15 @@ impl Workbench {
             .rounded(px(l::CARD_RADIUS))
             .px(px(l::PANE_TITLE_PADDING))
             .h(px(l::PANEL_HEIGHT))
-            .text_color(color(t, "panelTitle.activeForeground"))
-            // Not the `.title-label h2` semibold rule: the panel's title is its composite
-            // bar, whose tab labels are `.modern-ui-tabs .pane-composite-part>:is(.title,
-            // .header-or-footer)>.composite-bar-container>.composite-bar>.monaco-action-bar
-            // .action-item:not(.icon) .action-label{font-weight:var(--vscode-fontWeight-
-            // regular)}` (floating panels add `modern-ui-tabs`).
-            .text_size(px(l::PANE_TITLE_FONT))
             .child(
                 div()
                     .h(px(l::PANE_TITLE_HEIGHT))
                     .flex()
                     .items_center()
-                    .child("Terminal"),
+                    .child(
+                        panel_tab_label("Terminal", color(t, "panelTitle.activeForeground"))
+                            .debug_selector(|| "panel-tab-terminal".into()),
+                    ),
             )
     }
 

@@ -21,6 +21,12 @@ pub mod tokens {
     pub const RADIUS_LARGE: f32 = 8.;
     /// `strokeThickness`.
     pub const STROKE: f32 = 1.;
+    /// `fontSize.body1` / `fontSize.label1`.
+    pub const FONT_SIZE_BODY1: f32 = 13.;
+    pub const FONT_SIZE_LABEL1: f32 = 12.;
+    /// `fontWeight.regular` (400) / `fontWeight.semiBold` (600).
+    pub const FONT_WEIGHT_REGULAR: super::FontWeight = super::FontWeight::NORMAL;
+    pub const FONT_WEIGHT_SEMIBOLD: super::FontWeight = super::FontWeight::SEMIBOLD;
 }
 
 /// Margin around and between cards: `--modern-ui-floating-card-margin` = `spacing.size40`.
@@ -83,8 +89,16 @@ pub const PANE_TITLE_HEIGHT: f32 = 32.;
 /// Title label text: `.modern-ui.monaco-workbench .part>.title>.title-label h2{font-size:
 /// var(--vscode-fontSize-label1);font-weight:var(--vscode-fontWeight-semiBold)}`, 12px and
 /// 600 (measured: "Explorer" ink 48pt wide).
-pub const PANE_TITLE_FONT: f32 = 12.;
-pub const PANE_TITLE_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
+pub const PANE_TITLE_FONT: f32 = tokens::FONT_SIZE_LABEL1;
+pub const PANE_TITLE_WEIGHT: FontWeight = tokens::FONT_WEIGHT_SEMIBOLD;
+/// The panel's title is its composite bar, whose tab labels are `.modern-ui-tabs
+/// .pane-composite-part>:is(.title,.header-or-footer)>.composite-bar-container>.composite-bar>
+/// .monaco-action-bar .action-item:not(.icon) .action-label{font-size:var(--vscode-fontSize-
+/// body1);font-weight:var(--vscode-fontWeight-regular);line-height:22px}` (floating panels
+/// add `modern-ui-tabs`).
+pub const PANEL_TAB_FONT: f32 = tokens::FONT_SIZE_BODY1;
+pub const PANEL_TAB_WEIGHT: FontWeight = tokens::FONT_WEIGHT_REGULAR;
+pub const PANEL_TAB_LINE_HEIGHT: f32 = 22.;
 /// Title label inset: `.modern-ui.monaco-workbench .part>.title{padding-left:
 /// var(--vscode-spacing-size40)}` plus `.modern-ui ... .part>.title>.title-label{padding-left:
 /// var(--vscode-spacing-size80, 8px)}`.
