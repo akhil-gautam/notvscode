@@ -115,17 +115,22 @@ fn a_row_opens_its_change_side_by_side(cx: &mut TestAppContext) {
     h.file("a.txt", "three\n");
     run(&h, cx, "git.refresh");
     assert_eq!(diff(&h, cx).2, "three\n");
-    // A deleted file compares with nothing (a padding row faces the removed line); the
-    // preview tab is reused.
+    // A deleted file is one read-only editor on its HEAD text: VS Code has no left resource
+    // for it and opens the right one alone. The preview tab is reused.
     h.click(cx, "scm-row-4");
-    assert_eq!(
-        diff(&h, cx),
-        ("b.txt (Deleted)".into(), "bee\n".into(), "\n".into())
-    );
-    assert_eq!(panes(&h, cx)[1].0, [(0..1, LineKind::Padding)]);
-    assert_eq!(panes(&h, cx)[1].1, [None, Some(1)]);
+    assert_eq!(diff(&h, cx).0, "b.txt (Deleted)");
+    assert_eq!(diff(&h, cx).2, "bee\n");
+    assert!(h.bounds(cx, "diff-original").is_none());
+    assert!(h.bounds(cx, "diff-overview").is_none());
+    assert_eq!(panes(&h, cx)[1], (vec![], vec![], true));
+    assert!(!h.context_true(cx, "textCompareEditorActive"));
     assert_eq!(h.tabs(cx), 1);
-    // An untracked (or added) file opens itself.
+    // A staged new file is its index text.
+    h.click(cx, "scm-row-1");
+    assert_eq!(diff(&h, cx).0, "c.txt (Index)");
+    assert_eq!(diff(&h, cx).2, "staged\n");
+    assert!(h.bounds(cx, "diff-original").is_none());
+    // An untracked file opens itself.
     h.click(cx, "scm-row-5");
     let (path, is_diff) = h
         .window
@@ -212,11 +217,13 @@ fn toggle_inline_view_shows_one_pane(cx: &mut TestAppContext) {
         "the inline view is the modified editor, with its glyph margin"
     );
     // A diff opened meanwhile is inline too; toggling again puts both back side by side.
-    h.click(cx, "scm-row-4");
+    run(&h, cx, "workbench.action.closeActiveEditor");
+    h.click(cx, "scm-row-3");
     assert!(h.bounds(cx, "diff-original").is_none());
+    assert_eq!(diff(&h, cx).2, "one\ntwo\n");
     run(&h, cx, "toggle.diff.renderSideBySide");
     assert!(h.bounds(cx, "diff-original").is_some());
-    assert_eq!(diff(&h, cx).1, "bee\n");
+    assert_eq!(diff(&h, cx).1, "one\n");
 }
 
 #[gpui::test]
