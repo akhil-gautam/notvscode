@@ -153,8 +153,16 @@ impl Reader<'_> {
         merged_value_for(self.layers, key, self.language)
     }
 
+    /// The default, with the default `[language]` block applied.
     fn default_raw(&self, key: &str) -> Option<Value> {
-        merged_value_for(&[&Layer::defaults()], key, None)
+        static DEFAULTS: std::sync::OnceLock<Layer> = std::sync::OnceLock::new();
+        merged_value_for(&[DEFAULTS.get_or_init(Layer::defaults)], key, self.language)
+    }
+
+    fn default_num(&self, key: &str) -> f64 {
+        self.default_raw(key)
+            .and_then(|v| v.as_f64())
+            .unwrap_or_default()
     }
 
     /// The merged value converted by `f`; on failure the default's, counted as a problem.
@@ -220,7 +228,11 @@ impl Settings {
             language,
             problems: 0,
         };
-        let font_size = (r.num("editor.fontSize") as f32).clamp(6.0, 100.0);
+        // VS Code `EditorFontSize.validate`: 0 means the default size.
+        let font_size = match r.num("editor.fontSize") as f32 {
+            0.0 => r.default_num("editor.fontSize") as f32,
+            size => size.clamp(6.0, 100.0),
+        };
         let raw_line_height = (r.num("editor.lineHeight") as f32).clamp(0.0, 150.0);
         let line_height = if raw_line_height == 0.0 {
             GOLDEN_LINE_HEIGHT_RATIO * font_size

@@ -69,7 +69,7 @@ impl Layer {
 
     /// VS Code's defaults for every setting notvscode reads (macOS values).
     pub fn defaults() -> Self {
-        Self::from_value(json!({
+        let mut defaults = json!({
             "editor.fontFamily": "Menlo, Monaco, 'Courier New', monospace",
             "editor.fontSize": 12,
             "editor.lineHeight": 0,
@@ -105,8 +105,73 @@ impl Layer {
             },
             "search.useIgnoreFiles": true,
             "explorer.excludeGitIgnore": false
-        }))
-        .expect("defaults are an object")
+        });
+        // Language defaults: the workbench's `registerDefaultConfigurations` and the
+        // built-in extensions' `configurationDefaults` (1.139.1), merged per language.
+        let languages = json!({
+            "[plaintext]": {
+                "editor.unicodeHighlight.ambiguousCharacters": false,
+                "editor.unicodeHighlight.invisibleCharacters": false
+            },
+            "[markdown]": {
+                "editor.wordWrap": "on",
+                "editor.quickSuggestions": {"comments": "off", "strings": "off", "other": "off"},
+                "editor.unicodeHighlight.ambiguousCharacters": false,
+                "editor.unicodeHighlight.invisibleCharacters": false,
+                "diffEditor.ignoreTrimWhitespace": false
+            },
+            "[go]": {"editor.insertSpaces": false},
+            "[makefile]": {"editor.insertSpaces": false},
+            "[shellscript]": {"files.eol": "\n", "editor.defaultColorDecorators": "never"},
+            "[yaml]": {
+                "editor.insertSpaces": true,
+                "editor.tabSize": 2,
+                "editor.autoIndent": "advanced",
+                "diffEditor.ignoreTrimWhitespace": false,
+                "editor.defaultColorDecorators": "never",
+                "editor.quickSuggestions": {"strings": "on"}
+            },
+            "[dockercompose]": {
+                "editor.insertSpaces": true,
+                "editor.tabSize": 2,
+                "editor.autoIndent": "advanced"
+            },
+            "[prompt][instructions][chatagent][skill]": {
+                "editor.insertSpaces": true,
+                "editor.tabSize": 2,
+                "editor.autoIndent": "advanced",
+                "editor.unicodeHighlight.ambiguousCharacters": false,
+                "editor.unicodeHighlight.invisibleCharacters": false,
+                "diffEditor.ignoreTrimWhitespace": false,
+                "editor.wordWrap": "on",
+                "editor.quickSuggestions": {"comments": "off", "strings": "on", "other": "on"},
+                "editor.wordBasedSuggestions": "off"
+            },
+            "[git-commit]": {
+                "editor.rulers": [50, 72],
+                "editor.wordWrap": "off",
+                "workbench.editor.restoreViewState": false
+            },
+            "[git-rebase]": {"workbench.editor.restoreViewState": false},
+            "[clojure][fsharp][jade]": {"diffEditor.ignoreTrimWhitespace": false},
+            "[coffeescript][python]": {
+                "diffEditor.ignoreTrimWhitespace": false,
+                "editor.defaultColorDecorators": "never"
+            },
+            "[julia][ruby]": {"editor.defaultColorDecorators": "never"},
+            "[csharp][javascript]": {"editor.maxTokenizationLineLength": 2500},
+            "[css][scss][less][html][handlebars]": {"editor.suggest.insertMode": "replace"},
+            "[json][jsonc][snippets]": {
+                "editor.quickSuggestions": {"strings": true},
+                "editor.suggest.insertMode": "replace"
+            },
+            "[dockerfile]": {"editor.quickSuggestions": {"strings": true}},
+            "[search-result]": {"editor.lineNumbers": "off"}
+        });
+        if let (Value::Object(d), Value::Object(l)) = (&mut defaults, languages) {
+            d.extend(l);
+        }
+        Self::from_value(defaults).expect("defaults are an object")
     }
 
     pub(crate) fn get(&self, key: &str) -> Option<&Value> {

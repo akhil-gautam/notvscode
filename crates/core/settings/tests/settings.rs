@@ -165,6 +165,41 @@ fn language_overrides_win_over_every_layer() {
 }
 
 #[test]
+fn default_language_overrides_are_vs_code_configuration_defaults() {
+    let mut store = SettingsStore::new();
+    // `[markdown]` from markdown-language-features: wordWrap on, and like VS Code it beats
+    // a plain user value.
+    assert_eq!(
+        store.for_language("markdown").editor.word_wrap,
+        WordWrap::On
+    );
+    store
+        .set_user(Some(r#"{"editor.wordWrap": "off", "editor.tabSize": 8}"#))
+        .unwrap();
+    assert_eq!(
+        store.for_language("markdown").editor.word_wrap,
+        WordWrap::On
+    );
+    assert_eq!(store.settings().editor.word_wrap, WordWrap::Off);
+    // Core and extension defaults: go and makefile use tabs, yaml two spaces, shell LF.
+    assert!(!store.for_language("go").editor.insert_spaces);
+    assert!(!store.for_language("makefile").editor.insert_spaces);
+    let yaml = store.for_language("yaml").editor;
+    assert_eq!((yaml.tab_size, yaml.insert_spaces), (2, true));
+    assert_eq!(store.for_language("shellscript").files.eol, Eol::Lf);
+    assert_eq!(store.for_language("prompt").editor.tab_size, 2);
+    assert_eq!(store.for_language("rust").editor.tab_size, 8);
+    // A user `[markdown]` block still wins over the default one.
+    store
+        .set_user(Some(r#"{"[markdown]": {"editor.wordWrap": "bounded"}}"#))
+        .unwrap();
+    assert_eq!(
+        store.for_language("markdown").editor.word_wrap,
+        WordWrap::Bounded
+    );
+}
+
+#[test]
 fn a_broken_file_keeps_the_last_good_layer() {
     let mut store = SettingsStore::new();
     store.set_user(Some(r#"{"editor.fontSize": 16}"#)).unwrap();
@@ -213,6 +248,10 @@ fn line_height_follows_vs_code_font_info() {
     assert_eq!(s(json!({"editor.lineHeight": 2})).line_height, 24.0);
     assert_eq!(s(json!({"editor.fontSize": 200})).font_size, 100.0);
     assert_eq!(s(json!({"editor.fontSize": 1})).font_size, 6.0);
+    // VS Code `EditorFontSize.validate`: 0 means the default size, not the minimum.
+    assert_eq!(s(json!({"editor.fontSize": 0})).font_size, 12.0);
+    assert_eq!(s(json!({"editor.fontSize": 0})).line_height, 18.0);
+    assert_eq!(s(json!({"editor.fontSize": -3})).font_size, 6.0);
     // Clamped up to the 8px minimum.
     assert_eq!(
         s(json!({"editor.fontSize": 6, "editor.lineHeight": 1})).line_height,
