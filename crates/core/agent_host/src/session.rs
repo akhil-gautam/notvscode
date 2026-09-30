@@ -577,6 +577,8 @@ impl AgentSession {
                 self.queued = None;
                 let message = exit_message(&self.agent.name, &info);
                 if self.is_busy() {
+                    // What the agent changed on disk before it died still joins the review.
+                    self.collect_turn_diff();
                     let stop = Stop::Error { message };
                     self.end_turn(stop.clone());
                     out.push(HostEvent::TurnEnded(stop));

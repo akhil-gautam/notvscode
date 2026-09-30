@@ -973,3 +973,25 @@ fn a_message_sent_while_a_non_resuming_agent_starts_goes_once() {
         ]
     );
 }
+
+#[test]
+fn an_agent_that_dies_mid_turn_still_has_its_changes_reviewed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    git_repo(&cwd);
+    let target = cwd.join("main.rs");
+    let mut h = Harness::start(
+        steps(json!([
+            {"do": "disk", "path": target, "content": "fn main() { crashed() }\n"},
+            {"do": "crash", "code": 3}
+        ])),
+        dir,
+        None,
+        None,
+    );
+    h.session.prompt("go").expect("prompt");
+    h.until("the turn ends", |s| !s.is_busy());
+    h.until("the changes are collected", |s| {
+        s.review().file(&target).is_some()
+    });
+}
