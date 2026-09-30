@@ -1,0 +1,11 @@
+//! Canonical agent threads: the conversation model every agent backend (ACP, native adapters)
+//! maps into, its on-disk store, and the transcript a thread hands to the next agent. No UI
+//! dependencies.
+pub mod acp;
+pub mod model;
+
+pub use model::{
+    Entry, Location, NoticeLevel, Part, PlanItem, PlanStatus, Run, Stop, TITLE_MAX_CHARS, Thread,
+    ThreadEvent, ToolCall, ToolCallPatch, ToolContent, ToolKind, ToolStatus, WorktreeInfo, now_ms,
+    title_from,
+};
