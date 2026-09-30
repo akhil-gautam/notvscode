@@ -240,3 +240,82 @@ fn capture_styles_equal_resolving_their_scopes() {
         assert_eq!(t.style_for_capture("nope"), t.style_for_scopes(&[]));
     }
 }
+
+#[test]
+fn dark_2026_function_names_are_not_bold() {
+    // Dark 2026's `"markup.heading entity.name"` (bold, #79c0ff) needs a markup.heading
+    // ancestor; a lone entity.name token does not have one.
+    let t = Theme::dark_2026();
+    for capture in ["function", "function.macro", "function.method", "type"] {
+        let s = t.style_for_capture(capture);
+        assert!(!s.bold, "{capture} is bold");
+    }
+    assert_eq!(
+        hex(t.style_for_capture("function").foreground).as_deref(),
+        Some("#d2a8ff")
+    );
+    assert_eq!(
+        hex(t.style_for_capture("type").foreground).as_deref(),
+        Some("#4ec9b0"),
+        "Dark+'s entity.name.type (through the includes), not the heading rule"
+    );
+    let heading = t.style_for_scopes(&["entity.name", "markup.heading.markdown"]);
+    assert!(heading.bold);
+    assert_eq!(hex(heading.foreground).as_deref(), Some("#79c0ff"));
+    let lone = t.style_for_scopes(&["entity.name"]);
+    assert!(!lone.bold);
+    assert_eq!(hex(lone.foreground).as_deref(), Some("#ffa657"));
+}
+
+#[test]
+fn multi_part_selectors_match_ancestors_in_order_like_vscode_textmate() {
+    let t = theme(
+        r##"{ "tokenColors": [
+            { "scope": "entity", "settings": { "foreground": "#222222" } },
+            { "scope": "a b entity.name", "settings": { "fontStyle": "bold" } },
+            { "scope": "c > entity.other", "settings": { "fontStyle": "italic" } } ] }"##,
+    );
+    // Leaf first, then its ancestors innermost first: `a b` needs b inside a.
+    let s = t.style_for_scopes(&["entity.name.x", "b.y", "q", "a"]);
+    assert!(s.bold);
+    assert_eq!(
+        hex(s.foreground).as_deref(),
+        Some("#222222"),
+        "an unset property comes from the main rules"
+    );
+    assert!(
+        !t.style_for_scopes(&["entity.name", "a", "b"]).bold,
+        "wrong order"
+    );
+    assert!(
+        !t.style_for_scopes(&["entity.name", "b"]).bold,
+        "a is missing"
+    );
+    assert!(!t.style_for_scopes(&["entity.name"]).bold);
+    assert!(
+        !t.style_for_scopes(&["entity.name", "bb", "a"]).bold,
+        "segments"
+    );
+    // `>`: the parent must be the immediate one.
+    assert!(t.style_for_scopes(&["entity.other", "c"]).italic);
+    assert!(!t.style_for_scopes(&["entity.other", "x", "c"]).italic);
+}
+
+#[test]
+fn a_matching_parent_selector_beats_the_plain_rule_of_its_depth_only() {
+    let t = theme(
+        r##"{ "tokenColors": [
+            { "scope": "markup.heading entity.name", "settings": { "fontStyle": "bold", "foreground": "#111111" } },
+            { "scope": "entity.name", "settings": { "foreground": "#222222" } },
+            { "scope": "entity.name.function", "settings": { "foreground": "#333333" } } ] }"##,
+    );
+    // Same depth: the rule with a parent wins, whatever the order.
+    let s = t.style_for_scopes(&["entity.name.type", "markup.heading"]);
+    assert_eq!(hex(s.foreground).as_deref(), Some("#111111"));
+    assert!(s.bold);
+    // A deeper plain rule wins outright (vscode-textmate's trie): its unset fontStyle is
+    // inherited from the parent scope, not taken from the shallower heading rule.
+    let s = t.style_for_scopes(&["entity.name.function", "markup.heading"]);
+    assert_eq!(hex(s.foreground).as_deref(), Some("#333333"));
+    assert!(!s.bold);
+}

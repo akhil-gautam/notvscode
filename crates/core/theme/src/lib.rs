@@ -201,38 +201,16 @@ impl Theme {
     }
 
     /// Style for a token, resolved per property like vscode-textmate's theme trie and scope
-    /// stack. `scopes` go most specific first (the leaf scope, then its parents). For each
-    /// property, the first scope that some rule setting that property matches decides, and
-    /// among the rules matching it the most specific selector wins (ties: the later rule). So
-    /// a fontStyle-only rule keeps a less specific rule's color, and a rule on the leaf beats
-    /// a deeper rule on a parent. Scope-less rules come last, for every token. A selector
-    /// matches when its dot-segments are a prefix of the scope's segments. Multi-part
-    /// selectors ("source.rust entity.name") match on their last part only (v1).
+    /// stack. `scopes` go most specific first (the leaf scope, then its ancestors). For each
+    /// property, the first scope whose match sets that property decides (an unset property is
+    /// inherited from the enclosing scope); scope-less rules come last, for every token.
+    /// A selector's last part matches when its dot-segments are a prefix of the scope's;
+    /// the parts before it are ancestors (see [`Theme::rule_for`]).
     pub fn style_for_scopes(&self, scopes: &[&str]) -> TokenStyle {
-        let best = |scope: Option<&str>, wants: &dyn Fn(&TokenRule) -> bool| {
-            let mut best: Option<((usize, usize), &TokenRule)> = None;
-            for (ix, rule) in self.token_rules.iter().enumerate() {
-                if !wants(rule) {
-                    continue;
-                }
-                let depth = rule
-                    .scopes
-                    .iter()
-                    .filter_map(|sel| selector_depth(sel, scope))
-                    .max();
-                if let Some(depth) = depth
-                    && best.is_none_or(|(r, _)| (depth, ix) >= r)
-                {
-                    best = Some(((depth, ix), rule));
-                }
-            }
-            best.map(|(_, rule)| rule)
-        };
-        let resolve = |wants: &dyn Fn(&TokenRule) -> bool| {
-            scopes
-                .iter()
-                .find_map(|scope| best(Some(scope), wants))
-                .or_else(|| best(None, wants))
+        let resolve = |sets: &dyn Fn(&TokenRule) -> bool| {
+            (0..scopes.len())
+                .find_map(|i| self.rule_for(scopes[i], &scopes[i + 1..], sets))
+                .or_else(|| self.plain_rule_for(None, sets).map(|(_, rule)| rule))
         };
         let fg = resolve(&|r| r.style.foreground.is_some()).and_then(|r| r.style.foreground);
         let font = resolve(&|r| r.sets_font_style)
@@ -245,21 +223,173 @@ impl Theme {
             underline: font.underline,
         }
     }
+
+    /// The rule that sets a property (`sets`) for `scope` inside `ancestors` (innermost
+    /// first), ported from vscode-textmate's `Theme.match` over its `ThemeTrieElement`:
+    ///
+    /// ```text
+    /// match(e){…const t=e.scopeName,n=this._cachedMatchRoot.get(t).find((t=>function(e,t){
+    ///   if(0===t.length)return!0;for(let n=0;n<t.length;n++){let s=t[n],r=!1;
+    ///   if(">"===s){if(n===t.length-1)return!1;s=t[++n],r=!0}
+    ///   for(;e&&!o(e.scopeName,s);){if(r)return!1;e=e.parent}if(!e)return!1;e=e.parent}
+    ///   return!0}(e.parent,t.parentScopes)));…}
+    /// _cmpBySpecificity(e,t){if(e.scopeDepth!==t.scopeDepth)return t.scopeDepth-e.scopeDepth;
+    ///   …const r=t.parentScopes[s].length-e.parentScopes[n].length;if(0!==r)return r;…
+    ///   return t.parentScopes.length-e.parentScopes.length}
+    /// ```
+    ///
+    /// The trie node for `scope` offers its plain rule (every rule without ancestors, merged
+    /// along the dot-prefixes, its depth the deepest such selector) and the rules with
+    /// ancestors whose last part prefixes `scope`, sorted deepest first, then by their
+    /// ancestors' specificity; the first whose ancestors match wins outright. So a rule with
+    /// ancestors wins only at the plain rule's depth or deeper, and a property it leaves unset
+    /// comes from the plain rule (vscode-textmate fills it in at insertion).
+    fn rule_for(
+        &self,
+        scope: &str,
+        ancestors: &[&str],
+        sets: &dyn Fn(&TokenRule) -> bool,
+    ) -> Option<&TokenRule> {
+        let plain_depth = self
+            .token_rules
+            .iter()
+            .flat_map(|r| &r.scopes)
+            .filter(|sel| !sel.contains(' '))
+            .filter_map(|sel| selector_depth(sel, Some(scope)))
+            .max()
+            .unwrap_or(0);
+        let mut winner: Option<(usize, &str, Vec<&str>)> = None;
+        for sel in self.token_rules.iter().flat_map(|r| &r.scopes) {
+            let Some((leaf, parents)) = split_selector(sel) else {
+                continue;
+            };
+            let Some(depth) = selector_depth(leaf, Some(scope)) else {
+                continue;
+            };
+            if depth < plain_depth || !parents_match(&parents, ancestors) {
+                continue;
+            }
+            let better = winner.as_ref().is_none_or(|(d, _, p)| {
+                (depth, parent_specificity(&parents, p)) > (*d, std::cmp::Ordering::Equal)
+            });
+            if better {
+                winner = Some((depth, leaf, parents));
+            }
+        }
+        if let Some((_, winner_leaf, parents)) = winner {
+            // Rules with the same selector merge, later ones overriding what they set.
+            let own = self.token_rules.iter().rev().find(|r| {
+                sets(r)
+                    && r.scopes.iter().any(|sel| {
+                        split_selector(sel)
+                            .is_some_and(|(leaf, p)| leaf == winner_leaf && p == parents)
+                    })
+            });
+            if own.is_some() {
+                return own;
+            }
+        }
+        self.plain_rule_for(Some(scope), sets).map(|(_, rule)| rule)
+    }
+
+    /// Among the rules without ancestors that set a property, the one for `scope`: the
+    /// deepest matching selector, ties to the later rule. `None` asks for the scope-less
+    /// default.
+    fn plain_rule_for(
+        &self,
+        scope: Option<&str>,
+        sets: &dyn Fn(&TokenRule) -> bool,
+    ) -> Option<((usize, usize), &TokenRule)> {
+        let mut best: Option<((usize, usize), &TokenRule)> = None;
+        for (ix, rule) in self.token_rules.iter().enumerate() {
+            if !sets(rule) {
+                continue;
+            }
+            let depth = rule
+                .scopes
+                .iter()
+                .filter(|sel| !sel.contains(' '))
+                .filter_map(|sel| selector_depth(sel, scope))
+                .max();
+            if let Some(depth) = depth
+                && best.is_none_or(|(r, _)| (depth, ix) >= r)
+            {
+                best = Some(((depth, ix), rule));
+            }
+        }
+        best
+    }
+}
+
+/// A multi-part selector's last part and its ancestor parts, innermost first
+/// (vscode-textmate `parseTheme`: `s=i[t].trim().split(" "),o=s[s.length-1]`, then
+/// `f=s.slice(0,s.length-1),f.reverse()`). `None` for a single-part selector.
+fn split_selector(selector: &str) -> Option<(&str, Vec<&str>)> {
+    let mut parts: Vec<&str> = selector.split(' ').collect();
+    let leaf = parts.pop()?;
+    if parts.is_empty() {
+        return None;
+    }
+    parts.reverse();
+    Some((leaf, parts))
+}
+
+/// vscode-textmate's `_matchesScope` (`t===e||e.startsWith(t)&&"."===e[t.length]`).
+fn matches_scope(scope: &str, selector: &str) -> bool {
+    scope
+        .strip_prefix(selector)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// True when each ancestor part (innermost first) is found walking outwards through
+/// `ancestors` in order; after `>` it must be the very next ancestor.
+fn parents_match(parts: &[&str], ancestors: &[&str]) -> bool {
+    let mut stack = ancestors.iter();
+    let mut i = 0;
+    while i < parts.len() {
+        let mut part = parts[i];
+        let child = part == ">";
+        if child {
+            if i + 1 == parts.len() {
+                return false;
+            }
+            i += 1;
+            part = parts[i];
+        }
+        loop {
+            match stack.next() {
+                None => return false,
+                Some(scope) if matches_scope(scope, part) => break,
+                Some(_) if child => return false,
+                Some(_) => {}
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `_cmpBySpecificity` between two ancestor lists of equal depth: longer parts first
+/// (skipping `>`), then more parts. `Greater` means `a` is more specific.
+fn parent_specificity(a: &[&str], b: &[&str]) -> std::cmp::Ordering {
+    let strip =
+        |p: &[&str]| -> Vec<usize> { p.iter().filter(|s| **s != ">").map(|s| s.len()).collect() };
+    let (a_lens, b_lens) = (strip(a), strip(b));
+    a_lens
+        .iter()
+        .zip(&b_lens)
+        .map(|(x, y)| x.cmp(y))
+        .find(|o| o.is_ne())
+        .unwrap_or_else(|| a.len().cmp(&b.len()))
 }
 
 /// Specificity of `selector` for `scope`: its segment count when it is a dot-prefix of the
 /// scope, `None` when it does not match. The scope-less default (`""`) matches only when
 /// `scope` is `None` (the last-resort lookup), with depth 0.
-fn selector_depth(selector: &str, scope: Option<&str>) -> Option<usize> {
-    let sel = selector.rsplit(' ').next().unwrap_or(selector);
+fn selector_depth(sel: &str, scope: Option<&str>) -> Option<usize> {
     match scope {
         None => sel.is_empty().then_some(0),
         Some(_) if sel.is_empty() => None,
-        Some(scope) => {
-            let prefix = scope
-                .strip_prefix(sel)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
-            prefix.then(|| sel.split('.').count())
-        }
+        Some(scope) => matches_scope(scope, sel).then(|| sel.split('.').count()),
     }
 }
