@@ -65,7 +65,7 @@ fn start_of_today() -> u64 {
 }
 
 impl AgentPanel {
-    /// `workbench.action.chat.history`: list past chats (again, if already listed).
+    /// `workbench.action.chat.history`: list past chats; run again, back to the chat.
     pub fn show_history(&mut self, cx: &mut Context<Self>) {
         if self.page == crate::panel::Page::History {
             self.page = crate::panel::Page::Chat;
@@ -75,6 +75,11 @@ impl AgentPanel {
         self.page = crate::panel::Page::History;
         self.refresh_history(cx);
         cx.notify();
+    }
+
+    /// The past chats as last listed, newest first; `None` until the list has loaded.
+    pub fn history(&self) -> Option<&[ThreadSummary]> {
+        self.history.as_deref()
     }
 
     pub(crate) fn refresh_history(&mut self, cx: &mut Context<Self>) {
@@ -124,7 +129,10 @@ impl AgentPanel {
             tracing::warn!("delete thread {id}: {e}");
         }
         if self.thread().id == id {
+            // The user is in the list: they stay there.
+            let page = self.page;
             self.clear_thread(cx);
+            self.page = page;
         }
         if let Some(list) = &mut self.history {
             list.retain(|t| t.id != id);

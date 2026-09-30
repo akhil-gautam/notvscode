@@ -45,6 +45,7 @@ fn chats_are_listed_reopened_and_deleted(cx: &mut TestAppContext) {
     h.until("the second turn ends", |p, _| {
         !p.is_busy() && said(p) == "answer"
     });
+    let second = h.read(|p, _| p.thread().id.clone());
 
     h.panel.update(&mut h.cx, |p, cx| p.show_history(cx));
     h.until("the history loads", |p, _| p.page() == Page::History);
@@ -75,7 +76,9 @@ fn chats_are_listed_reopened_and_deleted(cx: &mut TestAppContext) {
     );
 
     h.panel.update(&mut h.cx, |p, cx| p.show_history(cx));
-    h.cx.run_until_parked();
+    h.until("both chats are listed", |p, _| {
+        p.page() == Page::History && p.history().is_some_and(|l| l.len() == 2)
+    });
     let id = h.read(|p, _| p.thread().id.clone());
     h.panel.update(&mut h.cx, |p, cx| p.delete_thread(&id, cx));
     assert_ne!(
@@ -83,12 +86,19 @@ fn chats_are_listed_reopened_and_deleted(cx: &mut TestAppContext) {
         id,
         "deleting the open chat clears it"
     );
-    h.panel.update(&mut h.cx, |p, cx| {
-        p.show_history(cx);
-        p.show_history(cx)
-    });
+    assert_eq!(
+        h.read(|p, _| p.page()),
+        Page::History,
+        "deleting from the list stays on it"
+    );
     h.cx.run_until_parked();
-    assert!(h.bounds("chat-history-row-1").is_none(), "one chat left");
+    let left = h.read(|p, _| {
+        p.history()
+            .map(|l| l.iter().map(|t| t.id.clone()).collect::<Vec<_>>())
+    });
+    assert_eq!(left, Some(vec![second]), "one chat left");
+    assert!(h.bounds("chat-history-row-0").is_some());
+    assert!(h.bounds("chat-history-row-1").is_none());
 }
 
 #[gpui::test]
