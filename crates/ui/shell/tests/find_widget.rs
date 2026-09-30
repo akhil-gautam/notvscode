@@ -165,6 +165,8 @@ fn a_regex_that_takes_too_long_shows_an_error_under_the_input(cx: &mut TestAppCo
     cx.simulate_keystrokes(h.any, "cmd-f alt-cmd-r");
     cx.run_until_parked();
     cx.simulate_input(h.any, "(a|a)*\\1b");
+    cx.executor()
+        .advance_clock(nv_editor_view::find_widget::FIND_ON_TYPE_DELAY);
     cx.run_until_parked();
     assert_eq!(find_input(&h, cx), "(a|a)*\\1b");
     let error = h
@@ -187,6 +189,46 @@ fn a_regex_that_takes_too_long_shows_an_error_under_the_input(cx: &mut TestAppCo
     cx.simulate_keystrokes(h.any, "cmd-a");
     cx.simulate_input(h.any, "a+");
     cx.run_until_parked();
+    assert!(h.bounds(cx, "find-input-message").is_none());
+}
+
+/// A pattern for the backtracking engine is searched once typing pauses, not on every
+/// keystroke; lines too long for that engine are skipped, and a warning under the input
+/// says how many.
+#[gpui::test]
+fn a_backtracking_find_waits_for_a_pause_and_reports_long_lines(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_text(&h, cx, &format!("bar foo\n{}\n", "a".repeat(20_000)));
+    cx.simulate_keystrokes(h.any, "cmd-f alt-cmd-r");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "(?=.*foo)bar");
+    cx.run_until_parked();
+    assert_eq!(
+        find_input(&h, cx),
+        "(?=.*foo",
+        "the last pattern `regex` takes"
+    );
+    cx.executor()
+        .advance_clock(nv_editor_view::find_widget::FIND_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    assert_eq!(find_input(&h, cx), "(?=.*foo)bar");
+    assert_eq!(found(&h, cx), ("1 of 1".to_string(), 0..3));
+    let skipped = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.find_match_info().long_lines_skipped)
+            })
+        })
+        .unwrap();
+    assert_eq!(skipped, 1);
+    assert!(h.bounds(cx, "find-input-message").is_some());
+    // A plain pattern is searched as you type again.
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "foo");
+    cx.run_until_parked();
+    assert_eq!(find_input(&h, cx), "foo");
     assert!(h.bounds(cx, "find-input-message").is_none());
 }
 

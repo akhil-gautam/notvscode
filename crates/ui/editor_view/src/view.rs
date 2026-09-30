@@ -199,7 +199,7 @@ pub struct EditorView {
     blinking: bool,
     blink_epoch: usize,
     /// The window this view lives in, for its timers' updates ([`nv_widgets::busy`]).
-    window: AnyWindowHandle,
+    pub(crate) window: AnyWindowHandle,
     pub(crate) find_widget: crate::find_widget::FindWidget,
     /// The pointer is over the minimap (its slider shows).
     pub(crate) minimap_hover: bool,

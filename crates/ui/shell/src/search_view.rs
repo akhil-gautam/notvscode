@@ -377,6 +377,7 @@ impl Workbench {
         options.includes = expand_glob_list(s.include.read(cx).text());
         options.excludes = expand_glob_list(s.exclude.read(cx).text());
         options.use_exclude_settings_and_ignore_files = s.use_excludes;
+        options.open_files = docs.iter().map(|(path, _)| path.clone()).collect();
         let (epoch, cancel) = (s.epoch, s.cancel.clone());
         let searched = query.clone();
         let task = cx.background_executor().spawn(async move {
@@ -394,32 +395,31 @@ impl Workbench {
                 }
             }
             let mut results = found.into_inner().unwrap_or_default();
-            // Open editors count with their unsaved text: those in the folder, and every
-            // one without a folder, under the same include and exclude rules.
+            // Open editors count with their unsaved text (the walk left their files out):
+            // those in the folder, and every one without a folder, under the same include
+            // and exclude rules.
             let filter = search::PathFilter::new(&options);
             for (path, text) in docs {
-                let known = results.iter().position(|f| f.path == path);
-                if known.is_none()
-                    && (folder.as_ref().is_some_and(|root| !path.starts_with(root))
-                        || !filter.includes(folder.as_deref(), &path))
+                if folder.as_ref().is_some_and(|root| !path.starts_with(root))
+                    || !filter.includes(folder.as_deref(), &path)
                 {
                     continue;
                 }
-                let matches = match search::search_text(&text, &re, options.max_results) {
-                    Ok(matches) => matches,
-                    Err(_) => {
-                        // Given up: the editor's text is left out, like a file on disk.
-                        summary.too_expensive += 1;
-                        Vec::new()
-                    }
-                };
-                match (known, matches.is_empty()) {
-                    (Some(i), true) => {
-                        results.remove(i);
-                    }
-                    (Some(i), false) => results[i].matches = matches,
-                    (None, false) => results.push(FileResult { path, matches }),
-                    (None, true) => {}
+                let never = AtomicBool::new(false);
+                let matches =
+                    match search::search_text_until(&text, &re, options.max_results, &never) {
+                        Ok(found) => {
+                            summary.long_lines_skipped += found.long_lines_skipped;
+                            found.matches
+                        }
+                        Err(_) => {
+                            // Given up: the editor's text is left out, like a file on disk.
+                            summary.too_expensive += 1;
+                            Vec::new()
+                        }
+                    };
+                if !matches.is_empty() {
+                    results.push(FileResult { path, matches });
                 }
             }
             results.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1124,6 +1124,11 @@ impl Workbench {
                     .into_any_element(),
             ]));
         }
+        let long_lines = (summary.long_lines_skipped > 0)
+            .then(|| search::long_lines_message(summary.long_lines_skipped));
+        if let Some(long_lines) = long_lines.clone().filter(|_| summary.matches == 0) {
+            return Some(text(vec![div().child(long_lines).into_any_element()]));
+        }
         if summary.matches == 0 {
             if self.folder.is_none() {
                 return Some(text(vec![
@@ -1155,6 +1160,9 @@ impl Workbench {
                     .child(format!(" - {}", nv_editor::find::TOO_EXPENSIVE))
                     .into_any_element(),
             );
+        }
+        if let Some(long_lines) = long_lines {
+            children.push(div().child(format!(" - {long_lines}")).into_any_element());
         }
         if summary.limit_hit {
             children.push(

@@ -98,6 +98,10 @@ pub struct FindStyle {
     /// under the find input.
     pub error_background: Hsla,
     pub error_message_foreground: Hsla,
+    /// `inputValidation.warning*`: the message saying long lines were skipped.
+    pub warning_border: Hsla,
+    pub warning_background: Hsla,
+    pub warning_message_foreground: Hsla,
     pub input_selection: Hsla,
     /// `editor.findMatchBackground`: the current match.
     pub match_background: Hsla,
@@ -137,6 +141,9 @@ impl FindStyle {
             error_border: color("inputValidation.errorBorder"),
             error_background: color("inputValidation.errorBackground"),
             error_message_foreground: color("inputValidation.errorForeground"),
+            warning_border: color("inputValidation.warningBorder"),
+            warning_background: color("inputValidation.warningBackground"),
+            warning_message_foreground: color("inputValidation.warningForeground"),
             input_selection: color("editor.selectionBackground"),
             match_background: color("editor.findMatchBackground"),
             match_highlight: color("editor.findMatchHighlightBackground"),

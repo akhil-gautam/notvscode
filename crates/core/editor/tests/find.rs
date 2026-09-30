@@ -310,6 +310,7 @@ fn the_count_label_caps_at_the_limit() {
         position: 1,
         count: MATCHES_LIMIT,
         error: None,
+        long_lines_skipped: 0,
     };
     assert_eq!(info.label(), "1 of 19999+");
     let text = "a".repeat(MATCHES_LIMIT + 5);
@@ -456,4 +457,53 @@ fn find_commands_match_the_command_table() {
     let mut listed = nv_editor::find::FIND_COMMANDS.to_vec();
     listed.sort_unstable();
     assert_eq!(routed, listed);
+}
+
+/// The backtracker skips lines too long for it (see `nv_regex::MAX_BACKTRACKING_LINE`):
+/// the count says how many, and the rest of the text is searched.
+#[test]
+fn a_look_ahead_skips_long_lines_and_says_so() {
+    let text = format!("bar foo\n{}\nfoo bar\n", "a".repeat(200_000));
+    let mut ed = editor(&format!("|{text}"));
+    exec(&mut ed, "toggleFindRegex");
+    exec(&mut ed, "actions.find");
+    let t = std::time::Instant::now();
+    ed.set_find_search("(?=.*foo)bar");
+    let info = ed.find_match_info();
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!((info.count, info.error.as_deref()), (1, None));
+    assert_eq!(info.long_lines_skipped, 1);
+    ed.set_find_search("bar");
+    assert_eq!(ed.find_match_info().long_lines_skipped, 0);
+}
+
+/// Past the highlight limit, navigation and replace search again without the limit; when
+/// that search gives up, the find input says so instead of silently doing nothing.
+#[test]
+fn a_search_past_the_limit_that_gives_up_is_reported() {
+    let text = format!("{}{}\n", "x\n".repeat(MATCHES_LIMIT + 1), "a".repeat(40));
+    let mut ed = editor(&format!("|{text}"));
+    exec(&mut ed, "toggleFindRegex");
+    exec(&mut ed, "actions.find");
+    ed.set_find_search("x|(a|a)*\\1b");
+    let info = ed.find_match_info();
+    assert_eq!(info.count, MATCHES_LIMIT);
+    exec(&mut ed, "editor.action.selectAllMatches");
+    let info = ed.find_match_info();
+    assert_eq!(info.error.as_deref(), Some(nv_editor::find::TOO_EXPENSIVE));
+    let mut ed = editor(&format!("|{text}"));
+    exec(&mut ed, "toggleFindRegex");
+    exec(&mut ed, "editor.action.startFindReplaceAction");
+    ed.set_find_search("x|(a|a)*\\1b");
+    ed.set_find_replace("y");
+    exec(&mut ed, "editor.action.replaceAll");
+    assert_eq!(ed.text(), text, "nothing is replaced");
+    assert_eq!(
+        ed.find_match_info().error.as_deref(),
+        Some(nv_editor::find::TOO_EXPENSIVE)
+    );
 }

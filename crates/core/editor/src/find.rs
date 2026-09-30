@@ -8,9 +8,9 @@ use crate::{
     words::{self, CharClass},
 };
 use nv_command::Args;
-pub use nv_regex::TOO_EXPENSIVE;
 pub use nv_regex::is_multiline_regex_source;
 use nv_regex::{Budget, SearchRegex, Segment};
+pub use nv_regex::{MAX_BACKTRACKING_LINE, TOO_EXPENSIVE, long_lines_message};
 use nv_text::{Assoc, Bias, SelRange, Selections, UndoGroup};
 use std::{ops::Range, time::Duration};
 
@@ -58,6 +58,9 @@ pub struct MatchInfo {
     /// The regex does not compile, or the search gave up ([`TOO_EXPENSIVE`]); the find
     /// input shows it as an error.
     pub error: Option<String>,
+    /// Lines too long for the backtracking engine, not searched
+    /// ([`MAX_BACKTRACKING_LINE`]); the find input says so ([`long_lines_message`]).
+    pub long_lines_skipped: usize,
 }
 
 impl MatchInfo {
@@ -102,6 +105,7 @@ pub(crate) struct FindModel {
     key: Option<CacheKey>,
     matches: Vec<Range<usize>>,
     error: Option<String>,
+    long_lines: usize,
 }
 
 /// Command ids handled here; `Editor::run` does not move the find start position for them.
@@ -217,15 +221,15 @@ type GroupMatch = (Range<usize>, Vec<Option<String>>);
 const FIND_BUDGET: Duration = Duration::from_millis(500);
 
 /// Every match (at most `limit`, counting rejected whole-word candidates like VS Code's
-/// loop), with its groups when `with_groups`. [`TOO_EXPENSIVE`] when the backtracking
-/// engine used up the search's budget.
+/// loop), with its groups when `with_groups`, and the lines skipped as too long for the
+/// backtracking engine. [`TOO_EXPENSIVE`] when that engine used up the search's budget.
 fn search(
     text: &str,
     q: &Query,
     scope: Option<&[Range<usize>]>,
     limit: usize,
     with_groups: bool,
-) -> Result<Vec<GroupMatch>, String> {
+) -> Result<(Vec<GroupMatch>, usize), String> {
     let mut out = Vec::new();
     let mut budget = Budget::new(FIND_BUDGET);
     for h in haystacks(text, scope) {
@@ -251,23 +255,22 @@ fn search(
                 return Err(TOO_EXPENSIVE.to_string());
             }
             if !more {
-                return Ok(out);
+                return Ok((out, budget.long_lines_skipped()));
             }
         }
     }
-    Ok(out)
+    Ok((out, budget.long_lines_skipped()))
 }
 
+/// The matches, and the lines skipped for their length.
 fn find_all(
     text: &str,
     q: &Query,
     scope: Option<&[Range<usize>]>,
     limit: usize,
-) -> Result<Vec<Range<usize>>, String> {
-    Ok(search(text, q, scope, limit, false)?
-        .into_iter()
-        .map(|(r, _)| r)
-        .collect())
+) -> Result<(Vec<Range<usize>>, usize), String> {
+    let (found, skipped) = search(text, q, scope, limit, false)?;
+    Ok((found.into_iter().map(|(r, _)| r).collect(), skipped))
 }
 
 /// Matches with their capture groups (`None` for a group that did not take part).
@@ -276,7 +279,7 @@ fn find_all_captures(
     q: &Query,
     scope: Option<&[Range<usize>]>,
 ) -> Result<Vec<GroupMatch>, String> {
-    search(text, q, scope, usize::MAX, true)
+    search(text, q, scope, usize::MAX, true).map(|(found, _)| found)
 }
 
 /// First match starting at or after `pos`, wrapping to the first (`matchAfterPosition`).
@@ -573,6 +576,17 @@ impl Editor {
         }
     }
 
+    /// Whether a find for `search` (with the current options) runs on the backtracking
+    /// engine, whose searches may cost up to their budget each: the widget then waits for
+    /// typing to pause before searching.
+    pub fn find_uses_backtracking(&self, search: &str) -> bool {
+        let state = FindState {
+            search: search.to_string(),
+            ..self.find.state.clone()
+        };
+        compile(&state).is_ok_and(|re| re.is_some_and(|re| re.is_fancy()))
+    }
+
     pub fn set_find_replace(&mut self, replace: &str) {
         self.find.state.replace = replace.to_string();
     }
@@ -646,21 +660,23 @@ impl Editor {
         if self.find.key.as_ref() != Some(&key) {
             let text = self.text();
             let scope = self.find_scope();
-            let (matches, error) = match self.query().and_then(|q| {
+            let ((matches, long_lines), error) = match self.query().and_then(|q| {
                 q.map(|q| find_all(&text, &q, scope.as_deref(), MATCHES_LIMIT))
                     .transpose()
             }) {
-                Ok(matches) => (matches.unwrap_or_default(), None),
-                Err(e) => (Vec::new(), Some(e)),
+                Ok(found) => (found.unwrap_or_default(), None),
+                Err(e) => ((Vec::new(), 0), Some(e)),
             };
             self.find.matches = matches;
             self.find.error = error;
+            self.find.long_lines = long_lines;
             self.find.key = Some(key);
         }
         &self.find.matches
     }
 
     /// Every match, past the highlight limit too (navigation and replace work on all).
+    /// A search that gives up past the limit finds nothing and says so on the find input.
     fn all_find_matches(&mut self) -> Vec<Range<usize>> {
         let limited = self.find_matches().to_vec();
         if limited.len() < MATCHES_LIMIT {
@@ -668,10 +684,34 @@ impl Editor {
         }
         let text = self.text();
         let scope = self.find_scope();
-        match self.query() {
-            Ok(Some(q)) => find_all(&text, &q, scope.as_deref(), usize::MAX).unwrap_or_default(),
-            _ => Vec::new(),
+        let found = match self.query() {
+            Ok(Some(q)) => find_all(&text, &q, scope.as_deref(), usize::MAX),
+            Ok(None) => return Vec::new(),
+            Err(e) => Err(e),
+        };
+        match found {
+            Ok((all, _)) => all,
+            Err(e) => {
+                self.find.error = Some(e);
+                Vec::new()
+            }
         }
+    }
+
+    /// Every match with its groups, for replacing; a search that gives up finds nothing
+    /// (so nothing is edited) and says so on the find input.
+    fn find_captures_for_replace(&mut self) -> Vec<GroupMatch> {
+        let text = self.text();
+        let scope = self.find_scope();
+        let found = match self.query() {
+            Ok(Some(q)) => find_all_captures(&text, &q, scope.as_deref()),
+            Ok(None) => return Vec::new(),
+            Err(e) => Err(e),
+        };
+        found.unwrap_or_else(|e| {
+            self.find.error = Some(e);
+            Vec::new()
+        })
     }
 
     pub fn find_match_info(&mut self) -> MatchInfo {
@@ -690,6 +730,7 @@ impl Editor {
             position,
             count,
             error: self.find.error.clone(),
+            long_lines_skipped: self.find.long_lines,
         }
     }
 
@@ -992,16 +1033,8 @@ pub fn replace_one(ed: &mut Editor, _: &Args) -> R {
         return Ok(());
     }
     let sel = ed.selections.primary().range();
-    let text = ed.text();
-    let scope = ed.find_scope();
     // A search that gave up edits nothing (its error is on the find input).
-    let found = match ed.query() {
-        Ok(Some(q)) => match find_all_captures(&text, &q, scope.as_deref()) {
-            Ok(found) => found,
-            Err(_) => return Ok(()),
-        },
-        _ => return Ok(()),
-    };
+    let found = ed.find_captures_for_replace();
     let target = found
         .iter()
         .find(|(m, _)| m.start >= sel.start)
@@ -1034,16 +1067,11 @@ pub fn replace_all(ed: &mut Editor, _: &Args) -> R {
     if !ed.find.state.revealed || ed.find_matches().is_empty() {
         return Ok(());
     }
-    let text = ed.text();
-    let scope = ed.find_scope();
     // A search that gave up edits nothing (its error is on the find input).
-    let found = match ed.query() {
-        Ok(Some(q)) => match find_all_captures(&text, &q, scope.as_deref()) {
-            Ok(found) => found,
-            Err(_) => return Ok(()),
-        },
-        _ => return Ok(()),
-    };
+    let found = ed.find_captures_for_replace();
+    if found.is_empty() {
+        return Ok(());
+    }
     let pattern = replace_pattern(&ed.find.state);
     let preserve = ed.find.state.preserve_case;
     let edits: Vec<(Range<usize>, String)> = found

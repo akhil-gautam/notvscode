@@ -70,3 +70,46 @@ fn a_backtracking_blowup_exhausts_the_search_budget() {
     assert_eq!(plain.find_iter("aa b aaa", &mut budget).count(), 2);
     assert!(!budget.is_exhausted());
 }
+
+/// A look-ahead the backtracker delegates (`(?=.*foo)`) scans to the line's end on every
+/// attempt: quadratic in the line, and one attempt cannot be interrupted, so the budget's
+/// deadline never fires (10 s on a 200k-char line). Lines over [`MAX_BACKTRACKING_LINE`]
+/// chars are skipped and counted instead; the linear engine searches them as usual.
+#[test]
+fn the_backtracker_skips_long_lines_and_counts_them() {
+    use nv_regex::MAX_BACKTRACKING_LINE;
+    let long = "a".repeat(200_000);
+    let re = SearchRegex::new("(?=.*foo)bar", false).unwrap();
+    let mut budget = Budget::new(Duration::from_millis(500));
+    let t = Instant::now();
+    assert_eq!(re.find_iter(&long, &mut budget).count(), 0);
+    assert!(
+        t.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(budget.long_lines_skipped(), 1);
+    assert!(!budget.is_exhausted(), "not an error: the rest is searched");
+    // Short lines still match.
+    assert_eq!(re.captures_iter("bar foo", &mut budget).count(), 1);
+    assert_eq!(re.captures_iter(&long, &mut budget).count(), 0);
+    assert_eq!(re.find_at(&long, 0, &mut budget), None);
+    assert_eq!(budget.long_lines_skipped(), 3);
+    // A line just under the limit is searched (a cheap look-ahead: one step a position);
+    // multi-byte text is measured in chars.
+    let cheap = SearchRegex::new("x(?=y)", false).unwrap();
+    let under = format!("{}xy", "a".repeat(MAX_BACKTRACKING_LINE - 3));
+    assert_eq!(under.chars().count(), MAX_BACKTRACKING_LINE - 1);
+    assert_eq!(cheap.find_iter(&under, &mut budget).count(), 1);
+    let wide = "é".repeat(MAX_BACKTRACKING_LINE - 10) + "xy";
+    assert_eq!(cheap.find_iter(&wide, &mut budget).count(), 1);
+    let over = format!("{}xy", "a".repeat(MAX_BACKTRACKING_LINE));
+    assert_eq!(cheap.find_iter(&over, &mut budget).count(), 0);
+    assert_eq!(budget.long_lines_skipped(), 4);
+    // The linear engine is not limited.
+    let plain = SearchRegex::new("a+", false).unwrap();
+    assert_eq!(plain.find_iter(&long, &mut budget).count(), 1);
+    assert_eq!(budget.long_lines_skipped(), 4);
+    assert_eq!(nv_regex::long_lines_message(1), "1 long line was skipped");
+    assert_eq!(nv_regex::long_lines_message(3), "3 long lines were skipped");
+}

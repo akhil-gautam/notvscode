@@ -7,10 +7,11 @@
 //! as VS Code falls back to PCRE2 (see `nv_regex`).
 use crate::ExcludeSet;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-pub use nv_regex::SearchRegex;
 use nv_regex::{Budget, Segment};
+pub use nv_regex::{SearchRegex, long_lines_message};
 use nv_settings::ExcludeValue;
 use std::{
+    collections::HashSet,
     io::Read,
     ops::Range,
     path::{Path, PathBuf},
@@ -128,29 +129,34 @@ impl TextPattern {
     }
 
     /// Call `f` with each non-empty match in `text` (byte ranges into `text`, with its
-    /// groups when `with_groups`), left to right, until it returns `false`. The whole text
-    /// shares one budget; [`SearchError::TooExpensive`] when it runs out.
+    /// groups when `with_groups`), left to right, until it returns `false` or `cancel` is
+    /// set (checked between lines). The whole text shares one budget;
+    /// [`SearchError::TooExpensive`] when it runs out. Returns the lines too long for the
+    /// backtracking engine, which were skipped ([`nv_regex::MAX_BACKTRACKING_LINE`]).
     fn visit(
         &self,
         text: &str,
         with_groups: bool,
+        cancel: &AtomicBool,
         f: &mut dyn FnMut(Range<usize>, Vec<Option<String>>) -> bool,
-    ) -> Result<(), SearchError> {
+    ) -> Result<usize, SearchError> {
         let mut budget = Budget::new(FILE_BUDGET);
-        self.visit_within(text, with_groups, f, &mut budget);
+        self.visit_within(text, with_groups, cancel, f, &mut budget);
         if budget.is_exhausted() {
             return Err(SearchError::TooExpensive);
         }
-        Ok(())
+        Ok(budget.long_lines_skipped())
     }
 
     fn visit_within(
         &self,
         text: &str,
         with_groups: bool,
+        cancel: &AtomicBool,
         f: &mut dyn FnMut(Range<usize>, Vec<Option<String>>) -> bool,
         budget: &mut Budget,
     ) {
+        let cancelled = || cancel.load(Ordering::Relaxed);
         let mut run = |seg: Segment, budget: &mut Budget| {
             let hay = seg.text();
             let map = |r: Range<usize>| seg.original(r.start)..seg.original(r.end);
@@ -174,7 +180,7 @@ impl TextPattern {
             run(Segment::borrowed(text, whole), budget);
         } else if self.skip_lines {
             let mut pos = 0;
-            while pos < text.len() {
+            while pos < text.len() && !cancelled() {
                 let Some(m) = self.re.find_at(text, pos, budget) else {
                     return;
                 };
@@ -203,7 +209,7 @@ impl TextPattern {
             }
         } else {
             for line in nv_regex::line_ranges(text, whole) {
-                if !run(Segment::borrowed(text, line), budget) {
+                if cancelled() || !run(Segment::borrowed(text, line), budget) {
                     return;
                 }
             }
@@ -213,7 +219,7 @@ impl TextPattern {
     /// Every match in `text`, left to right.
     pub fn find_iter(&self, text: &str) -> Result<Vec<Range<usize>>, SearchError> {
         let mut out = Vec::new();
-        self.visit(text, false, &mut |r, _| {
+        self.visit(text, false, &AtomicBool::new(false), &mut |r, _| {
             out.push(r);
             true
         })?;
@@ -223,7 +229,7 @@ impl TextPattern {
     /// Every match in `text` with its groups, left to right.
     pub fn captures(&self, text: &str) -> Result<Vec<TextMatch>, SearchError> {
         let mut out = Vec::new();
-        self.visit(text, true, &mut |range, groups| {
+        self.visit(text, true, &AtomicBool::new(false), &mut |range, groups| {
             out.push(TextMatch { range, groups });
             true
         })?;
@@ -347,6 +353,9 @@ pub struct SearchOptions {
     pub max_results: usize,
     /// Larger files are skipped ([`MAX_SEARCH_FILE_BYTES`]).
     pub max_file_size: u64,
+    /// Files the caller searches itself (open editors, from their buffers): the walk
+    /// leaves them out, so nothing about them is counted twice.
+    pub open_files: HashSet<PathBuf>,
 }
 
 impl SearchOptions {
@@ -367,6 +376,7 @@ impl SearchOptions {
             use_ignore_files,
             max_results: MAX_RESULTS,
             max_file_size: MAX_SEARCH_FILE_BYTES,
+            open_files: HashSet::new(),
         }
     }
 }
@@ -449,6 +459,16 @@ pub struct SearchSummary {
     /// Files whose search used up its regex budget ([`SearchError::TooExpensive`]); their
     /// matches are left out.
     pub too_expensive: usize,
+    /// Lines too long for the backtracking engine, not searched
+    /// ([`nv_regex::MAX_BACKTRACKING_LINE`]).
+    pub long_lines_skipped: usize,
+}
+
+/// A text's matches, and the lines the backtracking engine skipped for their length.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextSearch {
+    pub matches: Vec<LineMatch>,
+    pub long_lines_skipped: usize,
 }
 
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {
@@ -471,14 +491,15 @@ fn visit_line_matches(
     text: &str,
     re: &TextPattern,
     with_groups: bool,
+    cancel: &AtomicBool,
     f: &mut LineMatchVisitor,
-) -> Result<(), SearchError> {
+) -> Result<usize, SearchError> {
     let bytes = text.as_bytes();
     let mut line = 0u32;
     let mut line_start = 0usize;
     let mut line_end: Option<usize> = None;
     let mut scanned = 0usize;
-    re.visit(text, with_groups, &mut |m, groups| {
+    re.visit(text, with_groups, cancel, &mut |m, groups| {
         if m.is_empty() {
             return true;
         }
@@ -514,30 +535,50 @@ pub fn search_text(
     re: &TextPattern,
     limit: usize,
 ) -> Result<Vec<LineMatch>, SearchError> {
+    search_text_until(text, re, limit, &AtomicBool::new(false)).map(|s| s.matches)
+}
+
+/// [`search_text`], stopping when `cancel` is set (checked between lines; a cancelled
+/// search's matches are partial), with the count of lines skipped for their length.
+pub fn search_text_until(
+    text: &str,
+    re: &TextPattern,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<TextSearch, SearchError> {
     let mut out: Vec<LineMatch> = Vec::new();
     let mut count = 0;
     let mut preview = Preview::default();
-    visit_line_matches(text, re, false, &mut |line, line_text, range, _, _| {
-        if count >= limit {
-            return false;
-        }
-        if out.last().is_none_or(|last| last.line != line) {
-            out.push(LineMatch {
-                line,
-                text: String::new(),
-                ranges: Vec::new(),
-                preview_ranges: Vec::new(),
-            });
-            preview = Preview::default();
-        }
-        if let Some(last) = out.last_mut() {
-            preview.add(last, line_text, &range);
-            last.ranges.push(range);
-        }
-        count += 1;
-        true
-    })?;
-    Ok(out)
+    let skipped = visit_line_matches(
+        text,
+        re,
+        false,
+        cancel,
+        &mut |line, line_text, range, _, _| {
+            if count >= limit {
+                return false;
+            }
+            if out.last().is_none_or(|last| last.line != line) {
+                out.push(LineMatch {
+                    line,
+                    text: String::new(),
+                    ranges: Vec::new(),
+                    preview_ranges: Vec::new(),
+                });
+                preview = Preview::default();
+            }
+            if let Some(last) = out.last_mut() {
+                preview.add(last, line_text, &range);
+                last.ranges.push(range);
+            }
+            count += 1;
+            true
+        },
+    )?;
+    Ok(TextSearch {
+        matches: out,
+        long_lines_skipped: skipped,
+    })
 }
 
 /// The matches of `re` in `text` (with their groups) that are among `confirmed`, the
@@ -552,24 +593,31 @@ pub fn confirmed_captures(
 ) -> Result<Vec<TextMatch>, SearchError> {
     let mut out = Vec::new();
     let mut next = 0;
-    visit_line_matches(text, re, true, &mut |line, line_text, range, m, groups| {
-        while confirmed.get(next).is_some_and(|c| c.line < line) {
-            next += 1;
-        }
-        let Some(shown) = confirmed.get(next).filter(|c| c.line == line) else {
-            return next < confirmed.len();
-        };
-        let reads_as_shown = shown.ranges.iter().enumerate().any(|(i, r)| {
-            *r == range
-                && shown
-                    .preview_range(i)
-                    .is_some_and(|p| line_text[range.clone()].starts_with(&shown.text[p]))
-        });
-        if reads_as_shown {
-            out.push(TextMatch { range: m, groups });
-        }
-        true
-    })?;
+    let never = AtomicBool::new(false);
+    visit_line_matches(
+        text,
+        re,
+        true,
+        &never,
+        &mut |line, line_text, range, m, groups| {
+            while confirmed.get(next).is_some_and(|c| c.line < line) {
+                next += 1;
+            }
+            let Some(shown) = confirmed.get(next).filter(|c| c.line == line) else {
+                return next < confirmed.len();
+            };
+            let reads_as_shown = shown.ranges.iter().enumerate().any(|(i, r)| {
+                *r == range
+                    && shown
+                        .preview_range(i)
+                        .is_some_and(|p| line_text[range.clone()].starts_with(&shown.text[p]))
+            });
+            if reads_as_shown {
+                out.push(TextMatch { range: m, groups });
+            }
+            true
+        },
+    )?;
     Ok(out)
 }
 
@@ -700,6 +748,7 @@ pub fn search(
     let files = AtomicUsize::new(0);
     let limit_hit = AtomicBool::new(false);
     let too_expensive = AtomicUsize::new(0);
+    let long_lines = AtomicUsize::new(0);
     let rel = |p: &Path| -> Option<String> {
         Some(
             p.strip_prefix(root)
@@ -751,7 +800,7 @@ pub fn search(
             let Some(r) = rel(path) else {
                 return WalkState::Continue;
             };
-            if has_includes && !includes.is_match(&r) {
+            if (has_includes && !includes.is_match(&r)) || options.open_files.contains(path) {
                 return WalkState::Continue;
             }
             let Some(text) = read_text(path, options.max_file_size) else {
@@ -761,13 +810,19 @@ pub fn search(
                 .max_results
                 .saturating_sub(matches.load(Ordering::Relaxed));
             // One past what is left, so a file holding more than that hits the limit.
-            let found = match search_text(&text, &re, left.saturating_add(1)) {
-                Ok(found) => found,
+            let found = match search_text_until(&text, &re, left.saturating_add(1), cancel) {
+                Ok(found) => {
+                    long_lines.fetch_add(found.long_lines_skipped, Ordering::Relaxed);
+                    found.matches
+                }
                 Err(_) => {
                     too_expensive.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
                 }
             };
+            if cancel.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
             if found.is_empty() {
                 return WalkState::Continue;
             }
@@ -810,6 +865,7 @@ pub fn search(
         matches: matches.load(Ordering::Relaxed),
         limit_hit: limit_hit.load(Ordering::Relaxed),
         too_expensive: too_expensive.load(Ordering::Relaxed),
+        long_lines_skipped: long_lines.load(Ordering::Relaxed),
     })
 }
 

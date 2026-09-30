@@ -22,6 +22,32 @@ const SIZE_LIMIT: usize = 10 * (1 << 20);
 /// tens of milliseconds.
 const BACKTRACK_LIMIT: usize = 1_000_000;
 
+/// Lines (chars) the backtracking engine searches. A look-ahead it hands to `regex`, like
+/// `(?=.*foo)`, scans to the end of the line on every attempt, and one attempt cannot be
+/// interrupted: a search is quadratic in the line (about 25 ms at this length, 10 s at
+/// 200k). Longer lines are skipped and counted ([`Budget::long_lines_skipped`]) so the
+/// caller can say so; the cost is missing matches on minified lines, reported, not silent.
+pub const MAX_BACKTRACKING_LINE: usize = 10_000;
+
+/// "3 long lines were skipped": what a search that skipped lines shows next to its results.
+pub fn long_lines_message(n: usize) -> String {
+    if n == 1 {
+        "1 long line was skipped".to_string()
+    } else {
+        format!("{n} long lines were skipped")
+    }
+}
+
+/// How many lines of `hay` are too long for the backtracking engine.
+fn long_lines(hay: &str) -> usize {
+    if hay.len() < MAX_BACKTRACKING_LINE {
+        return 0;
+    }
+    hay.split(['\n', '\r'])
+        .filter(|l| l.len() >= MAX_BACKTRACKING_LINE && l.chars().count() >= MAX_BACKTRACKING_LINE)
+        .count()
+}
+
 /// Shown when a search used up its [`Budget`].
 pub const TOO_EXPENSIVE: &str = "The regular expression takes too long to evaluate (too much backtracking). Try a simpler pattern.";
 
@@ -31,6 +57,7 @@ pub const TOO_EXPENSIVE: &str = "The regular expression takes too long to evalua
 pub struct Budget {
     deadline: Option<Instant>,
     exhausted: bool,
+    long_lines: usize,
 }
 
 impl Budget {
@@ -39,12 +66,26 @@ impl Budget {
         Budget {
             deadline: Instant::now().checked_add(time),
             exhausted: false,
+            long_lines: 0,
         }
     }
 
     /// The backtracker hit its step limit or the time ran out: the search stopped early.
     pub fn is_exhausted(&self) -> bool {
         self.exhausted
+    }
+
+    /// Lines the backtracker skipped for being over [`MAX_BACKTRACKING_LINE`] chars.
+    pub fn long_lines_skipped(&self) -> usize {
+        self.long_lines
+    }
+
+    /// Whether the backtracker may search `hay` at all: not when a line of it is too long
+    /// (counted).
+    fn admits(&mut self, hay: &str) -> bool {
+        let long = long_lines(hay);
+        self.long_lines += long;
+        long == 0
     }
 
     /// Whether the backtracker may run another match attempt.
@@ -131,7 +172,8 @@ impl SearchRegex {
     }
 
     /// Non-overlapping matches, left to right. The backtracker stops when `budget` runs
-    /// out (see [`Budget::is_exhausted`]).
+    /// out (see [`Budget::is_exhausted`]), and finds nothing in a text with a line over
+    /// [`MAX_BACKTRACKING_LINE`] chars.
     pub fn find_iter<'r, 'h>(
         &'r self,
         hay: &'h str,
@@ -142,6 +184,7 @@ impl SearchRegex {
     {
         match self {
             SearchRegex::Plain(re) => Box::new(re.find_iter(hay).map(|m| m.range())),
+            SearchRegex::Fancy(_) if !budget.admits(hay) => Box::new(std::iter::empty()),
             SearchRegex::Fancy(re) => {
                 let mut matches = re.find_iter(hay);
                 Box::new(std::iter::from_fn(move || {
@@ -174,6 +217,7 @@ impl SearchRegex {
                 hay,
                 groups: c.iter().map(|g| g.map(|g| g.range())).collect(),
             })),
+            SearchRegex::Fancy(_) if !budget.admits(hay) => Box::new(std::iter::empty()),
             SearchRegex::Fancy(re) => {
                 let mut matches = re.captures_iter(hay);
                 Box::new(std::iter::from_fn(move || {
@@ -201,7 +245,7 @@ impl SearchRegex {
         match self {
             SearchRegex::Plain(re) => re.find_at(hay, start).map(|m| m.range()),
             SearchRegex::Fancy(re) => {
-                if !budget.allows() {
+                if !budget.allows() || !budget.admits(&hay[start.min(hay.len())..]) {
                     return None;
                 }
                 match re.find_from_pos(hay, start) {

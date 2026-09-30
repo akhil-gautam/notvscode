@@ -10,7 +10,7 @@ use gpui::{
 };
 use nv_command::Args;
 use nv_icons::{Icon, icon};
-use nv_widgets::{TextInput, TextInputEvent, TextInputStyle};
+use nv_widgets::{TextInput, TextInputEvent, TextInputStyle, busy};
 
 /// `FIND_WIDGET_INITIAL_WIDTH`.
 pub const FIND_WIDGET_WIDTH: f32 = 419.;
@@ -60,11 +60,19 @@ const CORNER_RADIUS_SMALL: f32 = 4.;
 pub const FIND_PLACEHOLDER: &str = "Find";
 pub const REPLACE_PLACEHOLDER: &str = "Replace";
 
+/// How long typing in the find input must pause before a search on the backtracking
+/// engine runs (VS Code's `SEARCH_START_DELAY`): each such search may cost up to its
+/// budget on the UI thread, so it should not run per keystroke. Other searches run as you
+/// type.
+pub const FIND_ON_TYPE_DELAY: std::time::Duration = std::time::Duration::from_millis(240);
+
 pub(crate) struct FindWidget {
     pub find: Entity<TextInput>,
     pub replace: Entity<TextInput>,
     pub find_focused: bool,
     pub replace_focused: bool,
+    /// Bumped by each change of the find input; a delayed search runs only if unchanged.
+    search_epoch: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -88,8 +96,7 @@ impl FindWidget {
             cx.subscribe(&find, |view, input, ev: &TextInputEvent, cx| {
                 if *ev == TextInputEvent::Changed {
                     let text = input.read(cx).text().to_string();
-                    view.update_editor(cx, |e| e.set_find_search(&text));
-                    cx.notify();
+                    view.find_input_changed(text, cx);
                 }
             }),
             cx.subscribe(&replace, |view, input, ev: &TextInputEvent, cx| {
@@ -117,6 +124,7 @@ impl FindWidget {
             replace,
             find_focused: false,
             replace_focused: false,
+            search_epoch: 0,
             _subscriptions: subs,
         }
     }
@@ -195,6 +203,28 @@ impl EditorView {
             window.focus(&self.focus_handle, cx);
         }
         cx.notify();
+    }
+
+    /// Find as you type; a pattern for the backtracking engine waits for typing to pause.
+    fn find_input_changed(&mut self, text: String, cx: &mut Context<Self>) {
+        self.find_widget.search_epoch += 1;
+        if !self.editor.find_uses_backtracking(&text) {
+            self.update_editor(cx, |e| e.set_find_search(&text));
+            cx.notify();
+            return;
+        }
+        let (epoch, window) = (self.find_widget.search_epoch, self.window);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FIND_ON_TYPE_DELAY).await;
+            busy::update_when_free(window, &this, cx, |view, cx| {
+                if view.find_widget.search_epoch == epoch {
+                    view.update_editor(cx, |e| e.set_find_search(&text));
+                    cx.notify();
+                }
+            })
+            .await;
+        })
+        .detach();
     }
 
     fn find_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -296,8 +326,27 @@ impl EditorView {
                 .children(options)
         };
         let w = &self.find_widget;
-        // VS Code's input validation message: a bad regex, or one that took too long.
-        let message = info.error.clone().map(|err| {
+        // VS Code's input validation message: a bad regex, or one that took too long (an
+        // error), or lines too long for the backtracking engine (a warning).
+        let message = match (&info.error, info.long_lines_skipped) {
+            (Some(err), _) => Some((err.clone(), true)),
+            (None, 0) => None,
+            (None, n) => Some((nv_editor::find::long_lines_message(n), false)),
+        };
+        let message = message.map(|(text, is_error)| {
+            let (bg, border, fg) = if is_error {
+                (
+                    s.error_background,
+                    s.error_border,
+                    s.error_message_foreground,
+                )
+            } else {
+                (
+                    s.warning_background,
+                    s.warning_border,
+                    s.warning_message_foreground,
+                )
+            };
             gpui::deferred(
                 div()
                     .debug_selector(|| "find-input-message".into())
@@ -306,13 +355,13 @@ impl EditorView {
                     .left_0()
                     .w(px(FIND_INPUT_WIDTH))
                     .p(px(MESSAGE_PADDING))
-                    .bg(s.error_background)
+                    .bg(bg)
                     .border_1()
-                    .border_color(s.error_border)
-                    .text_color(s.error_message_foreground)
+                    .border_color(border)
+                    .text_color(fg)
                     .text_size(px(12.))
                     .line_height(px(17.))
-                    .child(err),
+                    .child(text),
             )
             .with_priority(1)
         });

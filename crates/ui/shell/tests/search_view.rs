@@ -214,6 +214,37 @@ fn a_regex_that_gives_up_on_a_file_is_reported(cx: &mut TestAppContext) {
     assert!(h.bounds(cx, "search-message").is_some());
 }
 
+/// Lines too long for the backtracking engine are skipped, in files and open editors
+/// alike, and the view says how many next to the count.
+#[gpui::test]
+fn long_lines_skipped_by_a_look_ahead_are_reported(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    let minified = format!("{}\n", "a".repeat(20_000));
+    std::fs::write(ws.join("min.js"), &minified).unwrap();
+    std::fs::write(ws.join("open.js"), &minified).unwrap();
+    h.open(cx, &ws.join("open.js"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle(?= )");
+    h.click(cx, "search-regex");
+    cx.run_until_parked();
+    let skipped = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.search.as_ref()?.summary.map(|s| s.long_lines_skipped)
+        })
+        .unwrap();
+    assert_eq!(skipped, Some(2), "the file on disk and the open editor");
+    assert_eq!(summary(&h, cx), Some((3, 2)));
+    h.bounds(cx, "search-message")
+        .expect("the count and the skip are shown");
+    assert_eq!(
+        nv_workspace::search::long_lines_message(2),
+        "2 long lines were skipped"
+    );
+}
+
 #[gpui::test]
 fn a_click_on_a_match_previews_it_selected_and_f4_steps(cx: &mut TestAppContext) {
     let h = setup(cx);

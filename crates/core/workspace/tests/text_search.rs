@@ -715,3 +715,40 @@ fn open_files_follow_the_include_and_exclude_rules() {
         !nv_workspace::search::PathFilter::new(&opts).includes(None, Path::new("/tmp/src/a.rs"))
     );
 }
+
+/// The backtracker skips lines too long for it and the summary counts them; a search is
+/// cancelled between the lines of a file too, not only between files.
+#[test]
+fn long_lines_are_skipped_and_counted_and_cancel_stops_inside_a_file() {
+    let re = compile(&TextQuery {
+        is_regex: true,
+        ..q("(?=.*foo)bar")
+    })
+    .unwrap();
+    let text = format!("bar foo\n{}\nfoo bar\n", "a".repeat(200_000));
+    let found =
+        nv_workspace::search::search_text_until(&text, &re, 100, &AtomicBool::new(false)).unwrap();
+    assert_eq!(found.long_lines_skipped, 1);
+    assert_eq!(
+        found.matches.iter().map(|m| m.line).collect::<Vec<_>>(),
+        [0]
+    );
+    let cancelled =
+        nv_workspace::search::search_text_until(&text, &re, 100, &AtomicBool::new(true)).unwrap();
+    assert!(cancelled.matches.is_empty());
+    // Over a folder.
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "min.js", &text);
+    let summary = search(
+        dir.path(),
+        &TextQuery {
+            is_regex: true,
+            ..q("(?=.*foo)bar")
+        },
+        &defaults(),
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!((summary.matches, summary.long_lines_skipped), (1, 1));
+}
