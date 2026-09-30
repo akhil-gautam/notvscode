@@ -6,7 +6,8 @@ use std::borrow::Cow;
 /// The font family name inside `codicon.ttf`.
 pub const FONT_FAMILY: &str = "codicon";
 
-/// The bundled font (CC-BY-4.0, see `assets/fonts/NOTICE.md`).
+/// The bundled font: Codicons with an empty `m` glyph added so gpui loads it
+/// (`tools/patch-codicon.py`; CC-BY-4.0, see `assets/fonts/NOTICE.md`).
 pub const FONT: &[u8] = include_bytes!("../../../../assets/fonts/codicon.ttf");
 
 macro_rules! icons {
