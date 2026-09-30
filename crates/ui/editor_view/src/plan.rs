@@ -1,7 +1,7 @@
 //! One frame of the editor as plain data (no gpui types), so layout is snapshot-tested
 //! headlessly. Coordinates are pixels relative to the element's top-left corner.
 use nv_display::{ColumnRun, DisplayLine};
-use nv_editor::Editor;
+use nv_editor::{DiagnosticDecoration, Editor, InlineStyle, Squiggle};
 use nv_syntax::HighlightId;
 use std::{borrow::Borrow, fmt::Write as _, ops::Range, rc::Rc};
 
@@ -39,6 +39,8 @@ pub const SELECTION_RADIUS: f32 = 3.0;
 pub const SLIDER_RADIUS: f32 = 4.0;
 /// `SelectionsOverlay.ROUNDED_PIECE_WIDTH`: the pieces that join a selection's inner corners.
 pub const ROUNDED_PIECE_WIDTH: f32 = 10.0;
+/// The squiggle images are 3px tall, drawn at the bottom of the decoration's line box.
+pub const SQUIGGLE_HEIGHT: f32 = 3.0;
 
 /// A quick diff mark's place in the line decorations lane (`.dirty-diff-glyph{margin-left:5px}`)
 /// and width (`scm.diffDecorationsGutterWidth`, 3).
@@ -479,6 +481,21 @@ pub struct Run {
     pub highlight: Option<HighlightId>,
     /// Marked (IME) text is underlined.
     pub underline: bool,
+    /// Unnecessary code (`squiggly-inline-unnecessary`) is drawn at the
+    /// `editorUnnecessaryCode.opacity`.
+    pub faded: bool,
+    /// Deprecated code (`squiggly-inline-deprecated`) is struck through.
+    pub struck: bool,
+}
+
+/// The squiggle under one row's part of a diagnostic, `x`..`x + w` wide and
+/// [`SQUIGGLE_HEIGHT`] tall from `y`. VS Code repeats its image from the decoration's left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SquiggleMark {
+    pub kind: Squiggle,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -501,6 +518,8 @@ pub struct RenderPlan {
     /// (selection and cutout pieces, in order), selections, find scope, changed characters,
     /// find matches, quick diff marks, cursors, scrollbar thumbs.
     pub rects: Vec<Rect>,
+    /// Diagnostic squiggles under the text, hints first and errors last.
+    pub squiggles: Vec<SquiggleMark>,
     pub number_right: f32,
     pub text_x: f32,
     /// Text starts at `text_x - scroll_x`; everything in the text area is clipped at `text_x`.
@@ -520,9 +539,40 @@ pub fn marked_in_line(line: &DisplayLine, marked: Option<&Range<usize>>) -> Opti
     (a < b).then_some(a..b)
 }
 
+/// The inline styles of diagnostics on `line`, as text indices.
+pub fn inline_in_line(
+    line: &DisplayLine,
+    decorations: &[DiagnosticDecoration],
+) -> Vec<(Range<usize>, InlineStyle)> {
+    let start = line.buffer_start;
+    let end = start + line.buffer_len;
+    let upto = decorations.partition_point(|d| d.range.start < end);
+    decorations[..upto]
+        .iter()
+        .filter_map(|d| {
+            let style = d.inline?;
+            if d.range.end <= start {
+                return None;
+            }
+            let a = line.text_index(d.range.start.max(start) - start);
+            let b = line.text_index(d.range.end.min(end) - start);
+            (a < b).then_some((a..b, style))
+        })
+        .collect()
+}
+
 /// Style runs covering all of `line.text`: highlight chunks, gaps unstyled, split around
 /// the marked range.
 pub fn runs_for(line: &DisplayLine, marked: Option<Range<usize>>) -> Vec<Run> {
+    runs_with(line, marked, &[])
+}
+
+/// [`runs_for`], also split around diagnostics' inline styles.
+pub fn runs_with(
+    line: &DisplayLine,
+    marked: Option<Range<usize>>,
+    inline: &[(Range<usize>, InlineStyle)],
+) -> Vec<Run> {
     let mut spans: Vec<(Range<usize>, Option<HighlightId>)> = Vec::new();
     let mut at = 0;
     for c in &line.chunks {
@@ -539,26 +589,23 @@ pub fn runs_for(line: &DisplayLine, marked: Option<Range<usize>>) -> Vec<Run> {
     }
     let mut runs = Vec::new();
     for (r, highlight) in spans {
-        let cuts = match &marked {
-            Some(m) => vec![
-                r.start,
-                m.start.clamp(r.start, r.end),
-                m.end.clamp(r.start, r.end),
-                r.end,
-            ],
-            None => vec![r.start, r.end],
-        };
+        let mut cuts = vec![r.start, r.end];
+        for m in marked.iter().chain(inline.iter().map(|(m, _)| m)) {
+            cuts.push(m.start.clamp(r.start, r.end));
+            cuts.push(m.end.clamp(r.start, r.end));
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
         for w in cuts.windows(2) {
-            if w[1] > w[0] {
-                let underline = marked
-                    .as_ref()
-                    .is_some_and(|m| w[0] >= m.start && w[1] <= m.end);
-                runs.push(Run {
-                    len: w[1] - w[0],
-                    highlight,
-                    underline,
-                });
-            }
+            let within = |m: &Range<usize>| w[0] >= m.start && w[1] <= m.end;
+            let styled = |s: InlineStyle| inline.iter().any(|(m, st)| *st == s && within(m));
+            runs.push(Run {
+                len: w[1] - w[0],
+                highlight,
+                underline: marked.as_ref().is_some_and(within),
+                faded: styled(InlineStyle::Unnecessary),
+                struck: styled(InlineStyle::Deprecated),
+            });
         }
     }
     runs
@@ -648,7 +695,11 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             },
             active: primary_row == Some(l.row),
             text: l.text.clone(),
-            runs: runs_for(l, marked_in_line(l, state.marked.as_ref())),
+            runs: runs_with(
+                l,
+                marked_in_line(l, state.marked.as_ref()),
+                &inline_in_line(l, editor.diagnostics()),
+            ),
         })
         .collect();
 
@@ -896,6 +947,15 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             });
         }
     }
+    let squiggles = squiggles(editor.diagnostics(), lines, &ends, m, measure, |row| {
+        in_view(row).then(|| y_of(row))
+    })
+    .into_iter()
+    .map(|s| SquiggleMark {
+        x: origin_x + s.x,
+        ..s
+    })
+    .collect();
     if state.focused && state.cursor_visible {
         for s in touching() {
             let Some(ix) = line_of(s.head) else { continue };
@@ -944,10 +1004,98 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         minimap,
         rows,
         rects,
+        squiggles,
         number_right,
         text_x,
         scroll_x,
     }
+}
+
+/// VS Code's error, warning and info squiggle: a 6 × 3 image of three polygons, repeated
+/// along the bottom from the decoration's left.
+const SQUIGGLE_TILE: [&[(f32, f32)]; 3] = [
+    &[(5.5, 0.0), (2.5, 3.0), (1.1, 3.0), (4.1, 0.0)],
+    &[(4.0, 0.0), (6.0, 2.0), (6.0, 0.6), (5.4, 0.0)],
+    &[(0.0, 2.0), (1.0, 3.0), (2.4, 3.0), (0.0, 0.6)],
+];
+const SQUIGGLE_TILE_WIDTH: f32 = 6.0;
+/// The hint's 12 × 3 image (not repeated): dots of radius 1 at these x, y 1.
+const HINT_DOTS: [f32; 3] = [1.0, 5.0, 9.0];
+
+impl SquiggleMark {
+    /// The zigzag's polygons in absolute pixels; the last tile runs past `x + w`, so the
+    /// painter clips to the mark.
+    pub fn polygons(&self) -> Vec<Vec<(f32, f32)>> {
+        let tiles = (self.w / SQUIGGLE_TILE_WIDTH).ceil().max(0.0) as usize;
+        (0..tiles)
+            .flat_map(|i| {
+                let dx = self.x + i as f32 * SQUIGGLE_TILE_WIDTH;
+                SQUIGGLE_TILE.iter().map(move |poly| {
+                    poly.iter()
+                        .map(|&(px, py)| (dx + px, self.y + py))
+                        .collect()
+                })
+            })
+            .collect()
+    }
+
+    /// The hint's dot centres (radius 1) that show within the mark.
+    pub fn dots(&self) -> Vec<(f32, f32)> {
+        HINT_DOTS
+            .iter()
+            .filter(|&&cx| cx - 1.0 < self.w)
+            .map(|&cx| (self.x + cx, self.y + 1.0))
+            .collect()
+    }
+}
+
+/// Each visible row's part of each squiggled diagnostic (VS Code
+/// `DecorationsOverlay._renderNormalDecoration` with `showIfCollapsed`: a part narrower than
+/// a typical half-width char grows to one, centred), x from the text start, sorted by
+/// z-index. `row_y` is a row's top, `None` when it is out of view.
+fn squiggles(
+    decorations: &[DiagnosticDecoration],
+    lines: &[&DisplayLine],
+    ends: &[usize],
+    m: &Metrics,
+    measure: &dyn LineMeasure,
+    row_y: impl Fn(u32) -> Option<f32>,
+) -> Vec<SquiggleMark> {
+    let (Some(first), Some(&last)) = (lines.first(), ends.last()) else {
+        return Vec::new();
+    };
+    let first = first.buffer_start;
+    let upto = decorations.partition_point(|d| d.range.start <= last);
+    let mut marks: Vec<(u8, SquiggleMark)> = Vec::new();
+    for d in decorations[..upto].iter().filter(|d| d.range.end >= first) {
+        let Some(kind) = d.squiggle else { continue };
+        for (ix, l) in lines.iter().enumerate() {
+            let (start, end) = (l.buffer_start, ends[ix]);
+            let Some(y) = row_y(l.row) else { continue };
+            if d.range.end < start || d.range.start > end {
+                continue;
+            }
+            let x0 = measure.x_for_index(l, l.text_index(d.range.start.max(start) - start));
+            let x1 = measure.x_for_index(l, l.text_index(d.range.end.min(end) - start));
+            let (mut x, mut w) = (x0.round(), (x1 - x0).round());
+            if w < m.digit_width {
+                let center = (x + w / 2.0).round();
+                x = (center - m.digit_width / 2.0).round().max(0.0);
+                w = m.digit_width;
+            }
+            marks.push((
+                d.z,
+                SquiggleMark {
+                    kind,
+                    x,
+                    y: y + m.line_height - SQUIGGLE_HEIGHT,
+                    w,
+                },
+            ));
+        }
+    }
+    marks.sort_by_key(|(z, _)| *z);
+    marks.into_iter().map(|(_, s)| s).collect()
 }
 
 /// `[start top, start bottom, end top, end bottom]` for each row of one selection, from its
@@ -1062,10 +1210,12 @@ impl RenderPlan {
                 .iter()
                 .map(|run| {
                     format!(
-                        "{}:{}{}",
+                        "{}:{}{}{}{}",
                         run.len,
                         run.highlight.map(|h| h.name()).unwrap_or("-"),
-                        if run.underline { "_" } else { "" }
+                        if run.underline { "_" } else { "" },
+                        if run.faded { "~" } else { "" },
+                        if run.struck { "/" } else { "" }
                     )
                 })
                 .collect();
@@ -1097,6 +1247,13 @@ impl RenderPlan {
                 );
             }
             out.push('\n');
+        }
+        for s in &self.squiggles {
+            let _ = writeln!(
+                out,
+                "Squiggle {:?} x={:.1} y={:.1} w={:.1}",
+                s.kind, s.x, s.y, s.w
+            );
         }
         out
     }

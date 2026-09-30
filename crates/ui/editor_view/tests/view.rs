@@ -452,6 +452,34 @@ fn the_minimap_slider_shows_on_hover_and_drags_the_scroll(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn new_diagnostics_repaint_and_shape_their_rows_again(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|let old = 1;\nnext");
+    let frame = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| v.row_builds())
+    };
+    let built = frame(cx);
+    let deprecated = nv_editor::Diagnostic {
+        range: 4..7,
+        severity: nv_editor::Severity::Warning,
+        unnecessary: false,
+        deprecated: true,
+    };
+    let hint = nv_editor::Diagnostic {
+        range: 0..3,
+        severity: nv_editor::Severity::Hint,
+        unnecessary: false,
+        deprecated: false,
+    };
+    view.update(cx, |v, cx| v.set_diagnostics(&[deprecated, hint], cx));
+    assert_eq!(frame(cx), built + 1, "struck-through text is shaped again");
+    assert_eq!(frame(cx), built + 1, "and kept");
+    view.update(cx, |v, cx| v.set_diagnostics(&[], cx));
+    assert_eq!(frame(cx), built + 2);
+}
+
+#[gpui::test]
 fn blink_frames_reuse_the_minimap(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, &format!("|{}", "line\n".repeat(200)));
     let frame = |cx: &mut VisualTestContext| {

@@ -58,6 +58,12 @@ impl Editor {
             diagnostics.iter().map(|d| self.decoration_for(d)).collect();
         decorations.sort_by_key(|d| (d.range.start, d.z));
         self.diagnostics = decorations;
+        self.diagnostics_generation += 1;
+    }
+
+    /// Changes whenever [`Editor::set_diagnostics`] runs, so views know to redraw.
+    pub fn diagnostics_generation(&self) -> u64 {
+        self.diagnostics_generation
     }
 
     /// The diagnostic decorations in text order.

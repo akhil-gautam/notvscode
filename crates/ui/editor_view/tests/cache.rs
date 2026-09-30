@@ -7,6 +7,7 @@ fn key(version: u64, row: u32) -> LayoutKey {
         row,
         tab_size: 4,
         marked: None,
+        inline: Vec::new(),
     }
 }
 

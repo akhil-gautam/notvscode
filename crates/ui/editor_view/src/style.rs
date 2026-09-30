@@ -41,6 +41,7 @@ pub struct EditorStyle {
     pub tokens: Vec<TokenPaint>,
     pub find: FindStyle,
     pub diff: DiffStyle,
+    pub diagnostics: DiagnosticStyle,
     /// `None` with `editor.minimap.enabled: false`.
     pub minimap: Option<MinimapStyle>,
     /// `editor.folding` (a diff pane turns it off) and `editor.glyphMargin`.
@@ -139,6 +140,49 @@ impl DiffStyle {
             (Modified, true) => self.modified_secondary,
             (Deleted, false) => self.deleted,
             (Deleted, true) => self.deleted_secondary,
+        }
+    }
+}
+
+/// Diagnostic decorations: the squiggles' `editorError/Warning/Info/Hint.foreground` (none
+/// when the theme leaves one unset), the alpha of `editorUnnecessaryCode.opacity`, and the
+/// strike-through colour of deprecated code (`editor.foreground`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiagnosticStyle {
+    pub error: Option<Hsla>,
+    pub warning: Option<Hsla>,
+    pub info: Option<Hsla>,
+    pub hint: Option<Hsla>,
+    /// `editorUnnecessaryCode.border`: a dashed 2px underline for unnecessary code.
+    pub unnecessary_border: Option<Hsla>,
+    pub unnecessary_opacity: f32,
+    pub deprecated: Hsla,
+}
+
+impl DiagnosticStyle {
+    pub fn from_theme(theme: &Theme, foreground: Hsla) -> Self {
+        let color = |key: &str| theme.color(key).map(hsla);
+        Self {
+            error: color("editorError.foreground"),
+            warning: color("editorWarning.foreground"),
+            info: color("editorInfo.foreground"),
+            hint: color("editorHint.foreground"),
+            unnecessary_border: color("editorUnnecessaryCode.border"),
+            unnecessary_opacity: theme
+                .color("editorUnnecessaryCode.opacity")
+                .map_or(1.0, |c| c.a),
+            deprecated: foreground,
+        }
+    }
+
+    pub fn squiggle(&self, kind: nv_editor::Squiggle) -> Option<Hsla> {
+        use nv_editor::Squiggle::*;
+        match kind {
+            Error => self.error,
+            Warning => self.warning,
+            Info => self.info,
+            Hint => self.hint,
+            Unnecessary => self.unnecessary_border,
         }
     }
 }
@@ -275,6 +319,7 @@ impl EditorStyle {
                 .collect(),
             find: FindStyle::from_theme(theme),
             diff: DiffStyle::from_theme(theme),
+            diagnostics: DiagnosticStyle::from_theme(theme, foreground),
             minimap: Some(MinimapStyle::from_theme(theme)),
             folding: true,
             glyph_margin: true,

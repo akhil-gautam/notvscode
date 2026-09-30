@@ -12,6 +12,8 @@ pub struct LayoutKey {
     pub tab_size: u32,
     /// Marked (IME) text on the row, as text indices: it is drawn underlined.
     pub marked: Option<(usize, usize)>,
+    /// Diagnostics' faded and struck-through text on the row, as text indices.
+    pub inline: Vec<(usize, usize, nv_editor::InlineStyle)>,
 }
 
 #[derive(Debug)]

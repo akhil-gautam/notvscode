@@ -13,8 +13,8 @@ use gpui::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, Font, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     IntoElement, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
-    ShapedLine, SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font,
-    pattern_slash, point, px, relative, size,
+    ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle,
+    Window, fill, font, pattern_slash, point, px, relative, size,
 };
 use nv_display::DisplayLine;
 use std::rc::Rc;
@@ -84,7 +84,10 @@ fn text_runs(style: &EditorStyle, runs: &[plan::Run]) -> Vec<TextRun> {
     runs.iter()
         .map(|r| {
             let t = style.token(r.highlight);
-            let color = t.color.unwrap_or(style.foreground);
+            let mut color = t.color.unwrap_or(style.foreground);
+            if r.faded {
+                color = color.opacity(style.diagnostics.unnecessary_opacity);
+            }
             TextRun {
                 len: r.len,
                 font: run_font(style, t.bold, t.italic),
@@ -95,7 +98,10 @@ fn text_runs(style: &EditorStyle, runs: &[plan::Run]) -> Vec<TextRun> {
                     thickness: px(1.),
                     wavy: false,
                 }),
-                strikethrough: None,
+                strikethrough: r.struck.then_some(StrikethroughStyle {
+                    thickness: px(1.),
+                    color: Some(style.diagnostics.deprecated),
+                }),
             }
         })
         .collect()
@@ -115,6 +121,58 @@ fn plain_run(style: &EditorStyle, len: usize, color: Hsla) -> TextRun {
         background_color: None,
         underline: None,
         strikethrough: None,
+    }
+}
+
+/// Diagnostic squiggles, each clipped to its mark (VS Code's decoration box).
+fn paint_squiggles(
+    window: &mut Window,
+    style: &EditorStyle,
+    origin: gpui::Point<Pixels>,
+    marks: &[plan::SquiggleMark],
+) {
+    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+    for mark in marks {
+        let Some(color) = style.diagnostics.squiggle(mark.kind) else {
+            continue;
+        };
+        let clip = Bounds::new(
+            at(mark.x, mark.y),
+            size(px(mark.w), px(plan::SQUIGGLE_HEIGHT)),
+        );
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            match mark.kind {
+                nv_editor::Squiggle::Hint => {
+                    for (x, y) in mark.dots() {
+                        let dot = Bounds::new(at(x - 1.0, y - 1.0), size(px(2.), px(2.)));
+                        window.paint_quad(fill(dot, color).corner_radii(px(1.)));
+                    }
+                }
+                nv_editor::Squiggle::Unnecessary => {
+                    // `border-bottom: 2px dashed`: 2px dashes and gaps along the bottom.
+                    let mut x = mark.x;
+                    while x < mark.x + mark.w {
+                        let dash = Bounds::new(
+                            at(x, mark.y + plan::SQUIGGLE_HEIGHT - 2.0),
+                            size(px(2.), px(2.)),
+                        );
+                        window.paint_quad(fill(dash, color));
+                        x += 4.0;
+                    }
+                }
+                _ => {
+                    let mut path = PathBuilder::fill();
+                    for poly in mark.polygons() {
+                        let points: Vec<_> = poly.iter().map(|&(x, y)| at(x, y)).collect();
+                        path.add_polygon(&points, true);
+                    }
+                    match path.build() {
+                        Ok(path) => window.paint_path(path, color),
+                        Err(err) => tracing::warn!(%err, "failed to build a squiggle"),
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -191,6 +249,7 @@ impl Element for EditorElement {
                 rows: rows.clone(),
                 tab_size: view.editor.options.tab_size,
                 marked: marked.clone(),
+                diagnostics: view.editor.diagnostics_generation(),
             };
             // A blink or a repaint reuses the last frame's rows: no row text, highlight query
             // or shaping (and the line cache keeps its generations).
@@ -209,14 +268,16 @@ impl Element for EditorElement {
                         .into_iter()
                         .map(|line| {
                             let m = plan::marked_in_line(&line, marked.as_ref());
+                            let inline = plan::inline_in_line(&line, view.editor.diagnostics());
                             let cache_key = LayoutKey {
                                 version: key.version,
                                 row: line.row,
                                 tab_size: key.tab_size,
                                 marked: m.as_ref().map(|r| (r.start, r.end)),
+                                inline: inline.iter().map(|(r, s)| (r.start, r.end, *s)).collect(),
                             };
                             let s = view.cache.get_or_insert_with(cache_key, || {
-                                let runs = text_runs(&style, &plan::runs_for(&line, m));
+                                let runs = text_runs(&style, &plan::runs_with(&line, m, &inline));
                                 shape(window, &style, line.text.clone(), &runs)
                             });
                             (line, s)
@@ -479,6 +540,7 @@ impl Element for EditorElement {
                     paint(window, r);
                 }
             }
+            paint_squiggles(window, style, origin, &plan.squiggles);
             for (row, line) in plan.rows.iter().zip(&prepaint.lines) {
                 let at = point(
                     origin.x + px(plan.text_x - plan.scroll_x),

@@ -71,6 +71,7 @@ pub(crate) struct RowsKey {
     pub rows: Range<u32>,
     pub tab_size: u32,
     pub marked: Option<Range<usize>>,
+    pub diagnostics: u64,
 }
 
 /// What a frame's minimap rows were gathered from (its rows follow the scroll, its columns
@@ -299,6 +300,16 @@ impl EditorView {
         self.forget_rows();
         self.digit_width = None;
         self.max_line_width = 0.0;
+        cx.notify();
+    }
+
+    /// Show a server's latest diagnostics (squiggles, faded and struck-through text).
+    pub fn set_diagnostics(
+        &mut self,
+        diagnostics: &[nv_editor::Diagnostic],
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.set_diagnostics(diagnostics);
         cx.notify();
     }
 

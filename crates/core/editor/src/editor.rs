@@ -140,6 +140,8 @@ pub struct Editor {
     /// text in step (a language server).
     tracked: Option<Vec<ChangeSet>>,
     pub(crate) diagnostics: Vec<crate::diagnostics::DiagnosticDecoration>,
+    /// Bumped by [`Editor::set_diagnostics`] (edits bump the version instead).
+    pub(crate) diagnostics_generation: u64,
 }
 
 impl Editor {
@@ -172,6 +174,7 @@ impl Editor {
             symbols: None,
             tracked: None,
             diagnostics: Vec::new(),
+            diagnostics_generation: 0,
         }
     }
 
