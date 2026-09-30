@@ -4,6 +4,7 @@ mod completion;
 pub mod documents;
 pub mod editor_commands;
 pub mod explorer;
+pub mod explorer_ops;
 pub mod file_icons;
 pub mod folder;
 pub mod globals;
@@ -41,7 +42,7 @@ use std::sync::Arc;
 /// and the focused editor's (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 28] = [
+pub const CONTEXT_KEYS: [&str; 30] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -70,6 +71,8 @@ pub const CONTEXT_KEYS: [&str; 28] = [
     "treeElementHasParent",
     "treeElementHasChild",
     "viewContainer.workbench.view.explorer.enabled",
+    "explorerResourceReadonly",
+    "explorerResourceMoveableToTrash",
 ];
 
 pub fn init(cx: &mut App) {

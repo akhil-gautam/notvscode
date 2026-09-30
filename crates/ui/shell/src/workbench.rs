@@ -86,6 +86,8 @@ pub struct Workbench {
     pub explorer_focus: FocusHandle,
     /// The tree has keyboard focus (drives `listFocus` and the selection colors).
     pub(crate) explorer_focused: bool,
+    /// The pointer is over the Explorer (its title actions show).
+    pub(crate) explorer_hovered: bool,
     /// The next editor to open does not take focus (a single click in the tree).
     pub(crate) preserve_focus: bool,
     _focus_subscriptions: Vec<gpui::Subscription>,
@@ -193,6 +195,7 @@ impl Workbench {
             explorer: None,
             explorer_focus,
             explorer_focused: false,
+            explorer_hovered: false,
             preserve_focus: false,
             _focus_subscriptions: focus_subscriptions,
         }

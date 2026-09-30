@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 142 implemented, 861 deferred
-# when keys: 27 implemented, 408 deferred
+# commands: 145 implemented, 858 deferred
+# when keys: 29 implemented, 406 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -32,6 +32,7 @@ implemented cursorWordEndRightSelect
 implemented cursorWordLeft
 implemented cursorWordLeftSelect
 implemented deleteAllLeft
+implemented deleteFile
 implemented deleteLeft
 implemented deleteRight
 implemented deleteWordLeft
@@ -77,9 +78,11 @@ implemented list.focusPageUp
 implemented list.focusUp
 implemented list.select
 implemented list.toggleExpand
+implemented moveFileToTrash
 implemented outdent
 implemented redo
 implemented removeSecondaryCursors
+implemented renameFile
 implemented tab
 implemented toggleFindCaseSensitive
 implemented toggleFindInSelection
@@ -228,7 +231,6 @@ deferred debug.setVariable
 deferred debug.toggleBreakpoint
 deferred decreaseSearchEditorContextLines
 deferred deleteAllRight
-deferred deleteFile
 deferred deleteWordPartLeft
 deferred deleteWordPartRight
 deferred diffEditor.exitCompareMove
@@ -507,7 +509,6 @@ deferred markdown.showPreviewToSide
 deferred markdown.togglePreview
 deferred mergeEditor.acceptMerge
 deferred mergeEditor.toggleBetweenInputs
-deferred moveFileToTrash
 deferred multiDiffEditor.goToNextChange
 deferred multiDiffEditor.goToPreviousChange
 deferred nextCompressedFolder
@@ -614,7 +615,6 @@ deferred references-view.showCallHierarchy
 deferred remote.tunnel.closeInline
 deferred remote.tunnel.copyAddressInline
 deferred remote.tunnel.label
-deferred renameFile
 deferred repl.action.acceptInput
 deferred repl.action.filter
 deferred repl.action.find
@@ -1016,6 +1016,8 @@ when-implemented editorTextFocus
 when-implemented emptyWorkspaceSupport
 when-implemented explorerResourceIsFolder
 when-implemented explorerResourceIsRoot
+when-implemented explorerResourceMoveableToTrash
+when-implemented explorerResourceReadonly
 when-implemented explorerViewletFocus
 when-implemented filesExplorerFocus
 when-implemented foldersViewVisible
@@ -1180,8 +1182,6 @@ when-deferred editorSimpleInput
 when-deferred editorTabMovesFocus
 when-deferred exceptionWidgetVisible
 when-deferred explorerResourceCut
-when-deferred explorerResourceMoveableToTrash
-when-deferred explorerResourceReadonly
 when-deferred explorerViewletCompressedFirstFocus
 when-deferred explorerViewletCompressedFocus
 when-deferred explorerViewletCompressedLastFocus

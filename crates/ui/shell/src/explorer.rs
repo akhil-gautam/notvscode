@@ -3,6 +3,7 @@
 //! a recursive watch, VS Code's list keyboard commands while it has focus, single click to
 //! preview and double click to pin, and `explorer.autoReveal` of the active editor. With
 //! no folder it shows VS Code's "no folder" welcome.
+use crate::explorer_ops::{DraggedEntry, EditKind};
 use crate::{
     file_icons::file_icon,
     globals::{AppHandler, ThemeExt},
@@ -49,11 +50,45 @@ pub const HIDDEN_EXPLORER_COMMANDS: [&str; 14] = [
     "filesExplorer.openFilePreserveFocus",
 ];
 
+/// A row of the tree list.
+#[derive(Clone, Debug)]
+enum ViewRow {
+    Entry(nv_workspace::Row),
+    /// The New File / New Folder box.
+    New {
+        depth: usize,
+        folder: bool,
+    },
+}
+
+impl ViewRow {
+    fn depth(&self) -> usize {
+        match self {
+            ViewRow::Entry(r) => r.depth,
+            ViewRow::New { depth, .. } => *depth,
+        }
+    }
+}
+
+struct RowColors {
+    fg: gpui::Hsla,
+    ignored: gpui::Hsla,
+    hover: gpui::Hsla,
+    outline: gpui::Hsla,
+    drop: gpui::Hsla,
+    input_border: gpui::Hsla,
+    error_border: gpui::Hsla,
+    sel_bg: gpui::Hsla,
+    sel_fg: gpui::Hsla,
+}
+
 pub struct Explorer {
     pub tree: FileTree,
     pub(crate) scroll: UniformListScrollHandle,
     /// A path to select once its folders are loaded (`explorer.autoReveal`).
-    pending_reveal: Option<PathBuf>,
+    pub(crate) pending_reveal: Option<PathBuf>,
+    /// The inline New File / New Folder / Rename box.
+    pub edit: Option<crate::explorer_ops::ExplorerEdit>,
     /// `files.exclude` and `explorer.excludeGitIgnore` the tree filters with.
     filter: (Vec<(String, nv_settings::ExcludeValue)>, bool),
     _watcher: Option<Watcher>,
@@ -83,6 +118,7 @@ impl Workbench {
             tree,
             scroll: UniformListScrollHandle::new(),
             pending_reveal: None,
+            edit: None,
             filter,
             _watcher: watcher,
         });
@@ -242,6 +278,8 @@ impl Workbench {
         ctx.set_bool("foldersViewVisible", self.sidebar_visible && tree.is_some());
         ctx.set_bool("explorerResourceIsFolder", is_dir);
         ctx.set_bool("explorerResourceIsRoot", false);
+        ctx.set_bool("explorerResourceReadonly", false);
+        ctx.set_bool("explorerResourceMoveableToTrash", true);
         ctx.set_bool("viewContainer.workbench.view.explorer.enabled", true);
         ctx.set_bool("treeElementCanCollapse", expanded);
         ctx.set_bool("treeElementCanExpand", is_dir && !expanded);
@@ -327,6 +365,36 @@ impl Workbench {
         self.open_selected(double, !double, window, cx);
     }
 
+    /// The rows the list shows: the tree's, with the New File / New Folder box as the
+    /// first child of its folder.
+    fn view_rows(&self) -> Vec<ViewRow> {
+        let Some(e) = &self.explorer else {
+            return Vec::new();
+        };
+        let mut rows: Vec<ViewRow> = e.tree.rows().into_iter().map(ViewRow::Entry).collect();
+        if let Some(EditKind::New { parent, folder }) = e.edit.as_ref().map(|x| &x.kind) {
+            let (at, depth) = if parent == e.tree.root() {
+                (0, 0)
+            } else {
+                match rows
+                    .iter()
+                    .position(|r| matches!(r, ViewRow::Entry(r) if &r.path == parent))
+                {
+                    Some(i) => (i + 1, rows[i].depth() + 1),
+                    None => (0, 0),
+                }
+            };
+            rows.insert(
+                at,
+                ViewRow::New {
+                    depth,
+                    folder: *folder,
+                },
+            );
+        }
+        rows
+    }
+
     pub(crate) fn render_explorer(&self, c: &ShellColors, cx: &Context<Self>) -> AnyElement {
         let t = cx.theme();
         let Some(explorer) = &self.explorer else {
@@ -334,10 +402,28 @@ impl Workbench {
         };
         let header_fg = color(t, "sideBarSectionHeader.foreground");
         let name = crate::folder::folder_name(explorer.tree.root()).to_uppercase();
+        let show_actions = self.explorer_focused || self.explorer_hovered;
+        let action = |id: &'static str, i: Icon, command: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .size(px(l::TOOLBAR_BUTTON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(l::LIST_ROW_RADIUS))
+                .hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
+                .child(icon(i, px(16.), color(t, "icon.foreground")))
+                .on_click(cx.listener(move |wb, _, window, cx| {
+                    cx.stop_propagation();
+                    wb.run_command(command, window, cx)
+                }))
+        };
         let header = div()
             .debug_selector(|| "explorer-folder-header".into())
             .flex_none()
             .h(px(l::PANE_HEADER_HEIGHT))
+            .pr(px(l::LIST_ROW_INSET))
             .flex()
             .items_center()
             .text_size(px(l::PANE_HEADER_FONT))
@@ -348,8 +434,31 @@ impl Workbench {
                 px(16.),
                 header_fg,
             )))
-            .child(name);
-        let rows = explorer.tree.rows();
+            .child(div().flex_1().min_w_0().overflow_hidden().child(name))
+            .when(show_actions, |d| {
+                d.child(action(
+                    "explorer-new-file",
+                    Icon::NewFile,
+                    "explorer.newFile",
+                ))
+                .child(action(
+                    "explorer-new-folder",
+                    Icon::NewFolder,
+                    "explorer.newFolder",
+                ))
+                .child(action(
+                    "explorer-refresh",
+                    Icon::Refresh,
+                    "workbench.files.action.refreshFilesExplorer",
+                ))
+                .child(action(
+                    "explorer-collapse",
+                    Icon::CollapseAll,
+                    "workbench.files.action.collapseExplorerFolders",
+                ))
+            });
+        let rows = self.view_rows();
+        let count = rows.len();
         let focused = self.explorer_focused;
         let selected = explorer.tree.selected().map(|p| p.to_path_buf());
         let (sel_bg, sel_fg) = if focused {
@@ -363,78 +472,34 @@ impl Workbench {
                 hsla_of(c.list_selection_foreground),
             )
         };
-        let fg = color(t, "sideBar.foreground");
-        let ignored_fg = color(t, "list.deemphasizedForeground");
-        let hover = color(t, "list.hoverBackground");
-        let outline = color(t, "list.focusOutline");
+        let colors = RowColors {
+            fg: color(t, "sideBar.foreground"),
+            ignored: color(t, "list.deemphasizedForeground"),
+            hover: color(t, "list.hoverBackground"),
+            outline: color(t, "list.focusOutline"),
+            drop: color(t, "list.dropBackground"),
+            input_border: color(t, "focusBorder"),
+            error_border: color(t, "inputValidation.errorBorder"),
+            sel_bg,
+            sel_fg,
+        };
         let list = uniform_list(
             "explorer-tree",
-            rows.len(),
+            count,
             cx.processor(
                 move |wb: &mut Workbench, range: std::ops::Range<usize>, _window, cx| {
-                    let Some(e) = &wb.explorer else {
-                        return Vec::new();
-                    };
-                    let rows = e.tree.rows();
+                    let rows = wb.view_rows();
                     range
                         .filter_map(|ix| {
                             let row = rows.get(ix)?.clone();
-                            let is_sel = selected.as_ref() == Some(&row.path);
-                            let row_fg = if is_sel {
-                                sel_fg
-                            } else if row.ignored {
-                                ignored_fg
-                            } else {
-                                fg
-                            };
-                            let twistie = (row.kind == EntryKind::Dir).then(|| {
-                                let i = if row.expanded {
-                                    Icon::ChevronDown
-                                } else {
-                                    Icon::ChevronRight
-                                };
-                                icon(i, px(16.), row_fg)
-                            });
-                            let path = row.path.clone();
-                            let el = div()
-                                .id(("explorer-row", ix))
-                                .debug_selector(move || format!("explorer-row-{ix}"))
-                                .h(px(l::LIST_ROW_HEIGHT))
-                                .mx(px(l::LIST_ROW_INSET))
-                                .flex()
-                                .items_center()
-                                .rounded(px(l::LIST_ROW_RADIUS))
-                                .text_color(row_fg)
-                                .when(is_sel, |d| d.bg(sel_bg))
-                                .when(is_sel && focused, |d| d.border_1().border_color(outline))
-                                .when(!is_sel, |d| d.hover(|d| d.bg(hover)))
-                                .child(div().flex_none().w(px(row.depth as f32 * l::TREE_INDENT)))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .w(px(l::TREE_TWISTIE_WIDTH))
-                                        .mr(px(l::TREE_TWISTIE_PADDING))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .children(twistie),
-                                )
-                                .when(row.kind == EntryKind::File, |d| {
-                                    d.child(file_icon(&row.path, 13., row_fg, cx))
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(row.name.clone()),
-                                )
-                                .on_click(cx.listener(move |wb, ev: &ClickEvent, window, cx| {
-                                    wb.click_row(path.clone(), ev, window, cx)
-                                }));
-                            Some(el)
+                            Some(wb.render_tree_row(
+                                ix,
+                                row,
+                                selected.as_deref(),
+                                focused,
+                                &colors,
+                                cx,
+                            ))
                         })
                         .collect()
                 },
@@ -442,17 +507,226 @@ impl Workbench {
         )
         .track_scroll(&explorer.scroll)
         .flex_1();
+        let root = explorer.tree.root().to_path_buf();
+        let message = self.render_edit_message(&rows, cx);
         div()
             .id("explorer")
             .debug_selector(|| "explorer".into())
             .track_focus(&self.explorer_focus)
+            .relative()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
+            .on_hover(cx.listener(|wb, hovered: &bool, _, cx| {
+                wb.explorer_hovered = *hovered;
+                cx.notify();
+            }))
+            .on_drop(cx.listener(move |wb, d: &DraggedEntry, window, cx| {
+                wb.drop_entry(d.path.clone(), root.clone(), window, cx)
+            }))
             .child(header)
             .child(list)
+            .children(message)
             .into_any_element()
+    }
+
+    fn render_tree_row(
+        &self,
+        ix: usize,
+        row: ViewRow,
+        selected: Option<&std::path::Path>,
+        focused: bool,
+        k: &RowColors,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (depth, kind, name, path, expanded, ignored) = match &row {
+            ViewRow::Entry(r) => (
+                r.depth,
+                r.kind,
+                r.name.clone(),
+                Some(r.path.clone()),
+                r.expanded,
+                r.ignored,
+            ),
+            ViewRow::New { depth, folder } => (
+                *depth,
+                if *folder {
+                    EntryKind::Dir
+                } else {
+                    EntryKind::File
+                },
+                String::new(),
+                None,
+                false,
+                false,
+            ),
+        };
+        let edit = self.explorer.as_ref().and_then(|e| e.edit.as_ref());
+        let editing = match (&row, edit.map(|e| &e.kind)) {
+            (ViewRow::New { .. }, Some(EditKind::New { .. })) => true,
+            (ViewRow::Entry(r), Some(EditKind::Rename { path })) => &r.path == path,
+            _ => false,
+        };
+        let is_sel = !editing && path.is_some() && path.as_deref() == selected;
+        let row_fg = if is_sel {
+            k.sel_fg
+        } else if ignored {
+            k.ignored
+        } else {
+            k.fg
+        };
+        let twistie = (kind == EntryKind::Dir).then(|| {
+            let i = if expanded {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
+            icon(i, px(16.), row_fg)
+        });
+        let icon_path = path.clone().unwrap_or_else(|| PathBuf::from(&name));
+        let label: AnyElement = match edit.filter(|_| editing) {
+            Some(e) => {
+                let border = if e
+                    .problem
+                    .as_ref()
+                    .is_some_and(|p| p.severity() == nv_workspace::Severity::Error)
+                {
+                    k.error_border
+                } else {
+                    k.input_border
+                };
+                div()
+                    .debug_selector(|| "explorer-edit".into())
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(l::LIST_ROW_HEIGHT))
+                    .border_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .on_key_down(cx.listener(|wb, ev: &gpui::KeyDownEvent, window, cx| {
+                        wb.on_edit_key(ev, window, cx)
+                    }))
+                    .child(e.input.clone())
+                    .into_any_element()
+            }
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(name.clone())
+                .into_any_element(),
+        };
+        let mut el = div()
+            .id(("explorer-row", ix))
+            .debug_selector(move || format!("explorer-row-{ix}"))
+            .h(px(l::LIST_ROW_HEIGHT))
+            .mx(px(l::LIST_ROW_INSET))
+            .flex()
+            .items_center()
+            .rounded(px(l::LIST_ROW_RADIUS))
+            .text_color(row_fg)
+            .when(is_sel, |d| d.bg(k.sel_bg))
+            .when(is_sel && focused, |d| d.border_1().border_color(k.outline))
+            .when(!is_sel && !editing, |d| d.hover(|d| d.bg(k.hover)))
+            .child(div().flex_none().w(px(depth as f32 * l::TREE_INDENT)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(l::TREE_TWISTIE_WIDTH))
+                    .mr(px(l::TREE_TWISTIE_PADDING))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(twistie),
+            )
+            .when(kind == EntryKind::File, |d| {
+                d.child(file_icon(&icon_path, 13., row_fg, cx))
+            })
+            .child(label);
+        if let Some(path) = path.filter(|_| !editing) {
+            let drop_target = if kind == EntryKind::Dir {
+                path.clone()
+            } else {
+                path.parent().map(PathBuf::from).unwrap_or_default()
+            };
+            let click_path = path.clone();
+            el = el
+                .on_click(cx.listener(move |wb, ev: &ClickEvent, window, cx| {
+                    wb.click_row(click_path.clone(), ev, window, cx)
+                }))
+                .on_drag(
+                    DraggedEntry {
+                        path: path.clone(),
+                        name: name.clone().into(),
+                    },
+                    |d, _, _, cx| cx.new(|_| d.clone()),
+                )
+                .drag_over::<DraggedEntry>({
+                    let drop = k.drop;
+                    move |s, _, _, _| s.bg(drop)
+                })
+                .on_drop(cx.listener(move |wb, d: &DraggedEntry, window, cx| {
+                    cx.stop_propagation();
+                    wb.drop_entry(d.path.clone(), drop_target.clone(), window, cx)
+                }));
+        }
+        el
+    }
+
+    /// The inline box's validation message, under its row (VS Code's input message box).
+    fn render_edit_message(&self, rows: &[ViewRow], cx: &Context<Self>) -> Option<AnyElement> {
+        let e = self.explorer.as_ref()?;
+        let edit = e.edit.as_ref()?;
+        let problem = edit.problem.as_ref()?;
+        let ix = rows.iter().position(|r| match (r, &edit.kind) {
+            (ViewRow::New { .. }, EditKind::New { .. }) => true,
+            (ViewRow::Entry(r), EditKind::Rename { path }) => &r.path == path,
+            _ => false,
+        })?;
+        let depth = rows[ix].depth() as f32;
+        let scroll = f32::from(e.scroll.0.borrow().base_handle.offset().y);
+        let top = l::PANE_HEADER_HEIGHT + (ix + 1) as f32 * l::LIST_ROW_HEIGHT + scroll;
+        let left = l::LIST_ROW_INSET
+            + depth * l::TREE_INDENT
+            + l::TREE_TWISTIE_WIDTH
+            + l::TREE_TWISTIE_PADDING
+            + crate::file_icons::FILE_ICON_WIDTH
+            + crate::file_icons::FILE_ICON_GAP;
+        let t = cx.theme();
+        let (bg, border, fg) = match problem.severity() {
+            nv_workspace::Severity::Error => (
+                color(t, "inputValidation.errorBackground"),
+                color(t, "inputValidation.errorBorder"),
+                color(t, "inputValidation.errorForeground"),
+            ),
+            nv_workspace::Severity::Warning => (
+                color(t, "inputValidation.warningBackground"),
+                color(t, "inputValidation.warningBorder"),
+                color(t, "inputValidation.warningForeground"),
+            ),
+        };
+        // VS Code renders the message as Markdown: `**name**` is bold.
+        let text = problem.message().replace("**", "");
+        Some(
+            div()
+                .debug_selector(|| "explorer-edit-message".into())
+                .absolute()
+                .top(px(top))
+                .left(px(left))
+                .right(px(l::LIST_ROW_INSET))
+                .p(px(l::INPUT_MESSAGE_PADDING))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .text_color(fg)
+                .text_size(px(12.))
+                .child(text)
+                .into_any_element(),
+        )
     }
 
     fn render_no_folder(&self, cx: &Context<Self>) -> AnyElement {

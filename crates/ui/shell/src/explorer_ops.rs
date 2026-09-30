@@ -1,0 +1,496 @@
+//! Explorer file operations, VS Code style: New File / New Folder and Rename in an inline
+//! box in the tree (validated as you type, Enter or focus loss commits, Escape cancels),
+//! Delete to the Trash or permanently after VS Code's confirmation, and moving entries by
+//! drag and drop. Open editors follow renamed and moved files.
+use crate::{
+    globals::{AppHandler, ThemeExt},
+    theme_ext::color,
+    workbench::Workbench,
+};
+use gpui::{
+    App, Context, Entity, Focusable, KeyDownEvent, PromptLevel, SharedString, Subscription, Window,
+    prelude::*,
+};
+use nv_command::Registry;
+use nv_widgets::{TextInput, TextInputEvent, TextInputStyle};
+use nv_workspace::{EntryKind, NameProblem, OpError, Severity};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+/// What the inline box is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditKind {
+    /// A new entry in `parent`.
+    New {
+        parent: PathBuf,
+        folder: bool,
+    },
+    Rename {
+        path: PathBuf,
+    },
+}
+
+pub struct ExplorerEdit {
+    pub kind: EditKind,
+    pub input: Entity<TextInput>,
+    /// The name's problem as typed (errors block Enter; warnings do not).
+    pub problem: Option<NameProblem>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// A tree entry being dragged.
+#[derive(Clone, Debug)]
+pub struct DraggedEntry {
+    pub path: PathBuf,
+    pub name: SharedString,
+}
+
+impl Render for DraggedEntry {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        gpui::div()
+            .px(gpui::px(8.))
+            .py(gpui::px(2.))
+            .rounded(gpui::px(4.))
+            .bg(color(t, "list.activeSelectionBackground"))
+            .text_color(color(t, "list.activeSelectionForeground"))
+            .text_size(gpui::px(13.))
+            .child(self.name.clone())
+    }
+}
+
+fn input_style(cx: &App) -> TextInputStyle {
+    let t = cx.theme();
+    TextInputStyle {
+        background: color(t, "input.background"),
+        foreground: color(t, "input.foreground"),
+        placeholder: color(t, "input.placeholderForeground"),
+        selection: color(t, "editor.selectionBackground"),
+        cursor: color(t, "editorCursor.foreground"),
+    }
+}
+
+/// The part of a file name VS Code preselects for rename: up to the last `.` (all of a
+/// folder's name, or of a dotfile's).
+pub fn rename_selection(name: &str, is_dir: bool) -> std::ops::Range<usize> {
+    if is_dir {
+        return 0..name.len();
+    }
+    match name.rfind('.') {
+        Some(0) | None => 0..name.len(),
+        Some(i) => 0..i,
+    }
+}
+
+impl Workbench {
+    /// The folder a new entry goes in: the selected folder, the selected file's folder,
+    /// else the root.
+    fn new_entry_parent(&self) -> Option<PathBuf> {
+        let tree = &self.explorer.as_ref()?.tree;
+        Some(match tree.selected() {
+            Some(sel) if tree.kind(sel) == Some(EntryKind::Dir) => sel.to_path_buf(),
+            Some(sel) => sel.parent().unwrap_or(tree.root()).to_path_buf(),
+            None => tree.root().to_path_buf(),
+        })
+    }
+
+    /// `explorer.newFile` / `explorer.newFolder`.
+    pub fn start_new_entry(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(parent) = self.new_entry_parent() else {
+            return;
+        };
+        self.sidebar_visible = true;
+        if let Some(e) = &mut self.explorer
+            && e.tree.expand(&parent)
+        {
+            self.load_dir(parent.clone(), window, cx);
+        }
+        self.begin_edit(EditKind::New { parent, folder }, "", window, cx);
+    }
+
+    /// `renameFile` (Enter in the tree on macOS).
+    pub fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.explorer.as_ref().map(|e| &e.tree) else {
+            return;
+        };
+        let Some(path) = tree.selected().map(Path::to_path_buf) else {
+            return;
+        };
+        let is_dir = tree.kind(&path) == Some(EntryKind::Dir);
+        let name = crate::folder::folder_name(&path);
+        let select = rename_selection(&name, is_dir);
+        self.begin_edit(EditKind::Rename { path }, &name, window, cx);
+        if let Some(edit) = self.explorer.as_ref().and_then(|e| e.edit.as_ref()) {
+            edit.input.update(cx, |i, cx| i.select_range(select, cx));
+        }
+    }
+
+    fn begin_edit(
+        &mut self,
+        kind: EditKind,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let style = input_style(cx);
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("", style, cx);
+            input.set_text(text.to_string(), cx);
+            input
+        });
+        let changed = cx.subscribe(&input, |wb, _, ev: &TextInputEvent, cx| {
+            if *ev == TextInputEvent::Changed {
+                wb.validate_edit(cx);
+            }
+        });
+        // Focus leaving the box commits a valid name and cancels otherwise, like VS Code.
+        let blurred = cx.on_blur(&input.focus_handle(cx), window, |wb, window, cx| {
+            wb.finish_edit(true, window, cx);
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        if let Some(e) = &mut self.explorer {
+            e.edit = Some(ExplorerEdit {
+                kind,
+                input,
+                problem: None,
+                _subscriptions: [changed, blurred],
+            });
+        }
+        self.validate_edit(cx);
+        cx.notify();
+    }
+
+    fn validate_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.explorer.as_mut().and_then(|e| e.edit.as_mut()) else {
+            return;
+        };
+        let name = edit.input.read(cx).text().to_string();
+        edit.problem = match &edit.kind {
+            EditKind::New { parent, .. } => nv_workspace::validate_name(parent, &name, None),
+            EditKind::Rename { path } => {
+                let parent = path.parent().unwrap_or(Path::new("/"));
+                nv_workspace::validate_name(parent, &name, Some(path))
+            }
+        };
+        cx.notify();
+    }
+
+    /// Enter / Escape in the inline box.
+    pub(crate) fn on_edit_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev.keystroke.key.as_str() {
+            "enter" => {
+                cx.stop_propagation();
+                let blocked = self
+                    .explorer
+                    .as_ref()
+                    .and_then(|e| e.edit.as_ref())
+                    .and_then(|e| e.problem.as_ref())
+                    .is_some_and(|p| p.severity() == Severity::Error);
+                if !blocked {
+                    self.finish_edit(true, window, cx);
+                }
+            }
+            "escape" => {
+                cx.stop_propagation();
+                self.finish_edit(false, window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// End the inline edit; `commit` creates or renames when the name is acceptable.
+    fn finish_edit(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.explorer.as_mut().and_then(|e| e.edit.take()) else {
+            return;
+        };
+        let name = edit.input.read(cx).text().to_string();
+        let acceptable = edit
+            .problem
+            .as_ref()
+            .is_none_or(|p| p.severity() == Severity::Warning);
+        let unchanged = matches!(&edit.kind, EditKind::Rename { path } if crate::folder::folder_name(path) == name);
+        if !commit || !acceptable || unchanged {
+            window.focus(&self.explorer_focus, cx);
+            cx.notify();
+            return;
+        }
+        let result = match &edit.kind {
+            EditKind::New { parent, folder } => {
+                let r = if *folder {
+                    nv_workspace::create_folder(parent, &name)
+                } else {
+                    nv_workspace::create_file(parent, &name)
+                };
+                r.map(|p| (parent.clone(), None, p))
+            }
+            EditKind::Rename { path } => nv_workspace::rename(path, &name).map(|p| {
+                (
+                    path.parent().unwrap_or(Path::new("/")).to_path_buf(),
+                    Some(path.clone()),
+                    p,
+                )
+            }),
+        };
+        match result {
+            Ok((parent, from, to)) => {
+                if let Some(from) = &from {
+                    self.repoint_documents(from, &to, cx);
+                    self.sync_editor_state(window, cx);
+                }
+                // Names with `/` create folders on the way: reload from the first one.
+                let reload = to
+                    .ancestors()
+                    .find(|a| a.parent() == Some(parent.as_path()))
+                    .map(|_| parent.clone())
+                    .unwrap_or(parent);
+                if let Some(e) = &mut self.explorer {
+                    e.pending_reveal = Some(to.clone());
+                }
+                self.load_dir(reload, window, cx);
+                let new_file = matches!(edit.kind, EditKind::New { folder: false, .. });
+                if new_file {
+                    self.open_path(to, window, cx);
+                } else {
+                    window.focus(&self.explorer_focus, cx);
+                }
+                self.on_disk_changes(&[], false, window, cx);
+            }
+            Err(err) => self.show_op_error(err, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn show_op_error(&mut self, err: OpError, window: &mut Window, cx: &mut Context<Self>) {
+        tracing::warn!(%err, "file operation failed");
+        self.show_error(err.to_string());
+        window.focus(&self.explorer_focus, cx);
+    }
+
+    /// Open documents at or under `from` now live under `to` (and take its name).
+    fn repoint_documents(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        let mut moved = Vec::new();
+        for doc in &mut self.documents {
+            let Some(rest) = doc.path.as_deref().and_then(|p| p.strip_prefix(from).ok()) else {
+                continue;
+            };
+            doc.path = Some(if rest.as_os_str().is_empty() {
+                to.to_path_buf()
+            } else {
+                to.join(rest)
+            });
+            moved.push(doc.id);
+        }
+        for id in moved {
+            self.refresh_name(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// `moveFileToTrash` (Cmd+Backspace) and `deleteFile` (Alt+Cmd+Backspace), confirmed
+    /// with VS Code's dialog.
+    pub fn delete_selected(&mut self, trash: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.explorer.as_ref().map(|e| &e.tree) else {
+            return;
+        };
+        let Some(path) = tree.selected().map(Path::to_path_buf) else {
+            return;
+        };
+        let is_dir = tree.kind(&path) == Some(EntryKind::Dir);
+        let name = crate::folder::folder_name(&path);
+        let (message, detail, button, level) = if trash {
+            (
+                if is_dir {
+                    format!("Are you sure you want to delete '{name}' and its contents?")
+                } else {
+                    format!("Are you sure you want to delete '{name}'?")
+                },
+                "You can restore this file from the Trash.",
+                "Move to Trash",
+                PromptLevel::Info,
+            )
+        } else {
+            (
+                if is_dir {
+                    format!(
+                        "Are you sure you want to permanently delete '{name}' and its contents?"
+                    )
+                } else {
+                    format!("Are you sure you want to permanently delete '{name}'?")
+                },
+                "This action is irreversible!",
+                "Delete",
+                PromptLevel::Warning,
+            )
+        };
+        let answer = window.prompt(level, &message, Some(detail), &[button, "Cancel"], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            this.update_in(cx, |wb, window, cx| {
+                let result = if trash {
+                    nv_workspace::move_to_trash(&path)
+                } else {
+                    nv_workspace::delete_permanently(&path)
+                };
+                match result {
+                    Ok(()) => {
+                        let parent = path.parent().map(Path::to_path_buf);
+                        if let Some(e) = &mut wb.explorer {
+                            e.tree.key_down();
+                        }
+                        let changed = vec![path.clone()];
+                        wb.on_disk_changes(&changed, false, window, cx);
+                        if let Some(parent) = parent {
+                            wb.load_dir(parent, window, cx);
+                        }
+                    }
+                    Err(err) => wb.show_op_error(err, window, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// An entry dropped on folder `target`: confirm, then move (asking again to replace an
+    /// entry of the same name).
+    pub(crate) fn drop_entry(
+        &mut self,
+        from: PathBuf,
+        target: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from.parent() == Some(target.as_path()) || from == target {
+            return;
+        }
+        let message = format!(
+            "Are you sure you want to move '{}' into '{}'?",
+            crate::folder::folder_name(&from),
+            crate::folder::folder_name(&target)
+        );
+        let answer = window.prompt(PromptLevel::Info, &message, None, &["Move", "Cancel"], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let conflict = this
+                .update_in(cx, |wb, window, cx| {
+                    match nv_workspace::move_into(&from, &target, false) {
+                        Ok(to) => {
+                            wb.after_move(&from, &target, to, window, cx);
+                            None
+                        }
+                        Err(OpError::Conflict { name, .. }) => Some(window.prompt(
+                            PromptLevel::Warning,
+                            &format!("A file or folder with the name '{name}' already exists in the destination folder. Do you want to replace it?"),
+                            Some("This action is irreversible!"),
+                            &["Replace", "Cancel"],
+                            cx,
+                        )),
+                        Err(err) => {
+                            wb.show_op_error(err, window, cx);
+                            None
+                        }
+                    }
+                })
+                .ok()
+                .flatten();
+            let Some(replace) = conflict else { return };
+            if replace.await != Ok(0) {
+                return;
+            }
+            this.update_in(cx, |wb, window, cx| {
+                match nv_workspace::move_into(&from, &target, true) {
+                    Ok(to) => wb.after_move(&from, &target, to, window, cx),
+                    Err(err) => wb.show_op_error(err, window, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn after_move(
+        &mut self,
+        from: &Path,
+        target: &Path,
+        to: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.repoint_documents(from, &to, cx);
+        self.sync_editor_state(window, cx);
+        if let Some(e) = &mut self.explorer {
+            e.tree.expand(target);
+            e.pending_reveal = Some(to.clone());
+        }
+        let changed = vec![from.to_path_buf(), to];
+        self.on_disk_changes(&changed, false, window, cx);
+        self.load_dir(target.to_path_buf(), window, cx);
+        cx.notify();
+    }
+}
+
+fn register(
+    reg: &mut Registry<AppHandler>,
+    id: &'static str,
+    title: &'static str,
+    category: Option<&'static str>,
+    f: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + Copy + 'static,
+) {
+    reg.register(
+        nv_command::CommandMeta {
+            id: nv_command::CommandId(id),
+            title,
+            category,
+        },
+        Rc::new(move |_, _window, cx| Workbench::update_active(cx, f)),
+    )
+    .expect("unique");
+}
+
+/// Keybinding-only file commands (no palette entry in VS Code).
+pub const HIDDEN_FILE_COMMANDS: [&str; 3] = ["renameFile", "moveFileToTrash", "deleteFile"];
+
+pub fn register_file_op_commands(reg: &mut Registry<AppHandler>) {
+    register(
+        reg,
+        "explorer.newFile",
+        "New File...",
+        Some("File"),
+        |wb, w, cx| wb.start_new_entry(false, w, cx),
+    );
+    register(
+        reg,
+        "explorer.newFolder",
+        "New Folder...",
+        Some("File"),
+        |wb, w, cx| wb.start_new_entry(true, w, cx),
+    );
+    register(
+        reg,
+        "renameFile",
+        "Rename...",
+        None,
+        Workbench::start_rename,
+    );
+    register(reg, "moveFileToTrash", "Delete", None, |wb, w, cx| {
+        wb.delete_selected(true, w, cx)
+    });
+    register(
+        reg,
+        "deleteFile",
+        "Delete Permanently",
+        None,
+        |wb, w, cx| wb.delete_selected(false, w, cx),
+    );
+}

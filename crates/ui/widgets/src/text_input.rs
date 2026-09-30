@@ -88,6 +88,21 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Select `range` (byte offsets, clamped to char boundaries of the text).
+    pub fn select_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let clamp = |mut i: usize| {
+            i = i.min(self.content.len());
+            while !self.content.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        let (start, end) = (clamp(range.start), clamp(range.end));
+        self.selected_range = start.min(end)..end.max(start);
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
     pub fn selected_range(&self) -> Range<usize> {
         self.selected_range.clone()
     }

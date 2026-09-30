@@ -129,6 +129,8 @@ pub const WELCOME_GAP: f32 = 13.;
 pub const WELCOME_BUTTON_MAX_WIDTH: f32 = 300.;
 pub const WELCOME_BUTTON_HEIGHT: f32 = 28.;
 pub const WELCOME_BUTTON_RADIUS: f32 = tokens::RADIUS_SMALL;
+/// `.monaco-inputbox-message`: 0.4em padding at 12px.
+pub const INPUT_MESSAGE_PADDING: f32 = 5.;
 pub const LIST_ROW_INSET: f32 = 5.;
 pub const LIST_ROW_PADDING: f32 = 8.;
 pub const LIST_ROW_RADIUS: f32 = tokens::RADIUS_SMALL;

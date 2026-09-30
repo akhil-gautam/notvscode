@@ -401,7 +401,7 @@ impl Workbench {
     }
 
     /// Re-derive a document's tab label (an untitled editor follows its first line).
-    fn refresh_name(&mut self, id: DocId, cx: &App) {
+    pub(crate) fn refresh_name(&mut self, id: DocId, cx: &App) {
         if let Some(ix) = self.index_of(id) {
             let name = doc_name(&self.documents[ix], cx);
             self.documents[ix].name = name;
