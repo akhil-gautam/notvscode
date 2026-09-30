@@ -31,10 +31,6 @@ impl ThemeExt for App {
     }
 }
 
-pub fn set_context_key(cx: &mut App, key: &str, value: bool) {
-    cx.global_mut::<ContextKeysGlobal>().0.set_bool(key, value);
-}
-
 /// Look up a handler and run it. Returns false when the id is unknown.
 pub fn dispatch_command(id: &str, args: &Args, window: &mut Window, cx: &mut App) -> bool {
     let handler = cx.global::<Commands>().0.get(id).map(|e| e.handler.clone());

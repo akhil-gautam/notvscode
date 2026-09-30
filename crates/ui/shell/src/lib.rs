@@ -16,7 +16,6 @@ pub mod workbench;
 
 pub use globals::{
     AppHandler, Commands, ContextKeysGlobal, KeymapGlobal, ThemeExt, ThemeGlobal, dispatch_command,
-    set_context_key,
 };
 pub use user::{load_user_keybindings, user_keybindings_path};
 pub use workbench::Workbench;

@@ -84,7 +84,9 @@ impl Workbench {
             title: "notvscode".to_string(),
             edited: false,
             close_confirmed: false,
-            message: None,
+            message: cx
+                .try_global::<crate::user::UserKeybindingsMessage>()
+                .and_then(|m| m.0.clone()),
             context: ContextKeys::new(),
         }
     }

@@ -104,3 +104,54 @@ fn a_missing_keybindings_file_is_not_an_error(cx: &mut TestAppContext) {
             .is_none()
     );
 }
+
+#[gpui::test]
+fn a_user_removal_only_removes_defaults(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    // VS Code `handleRemovals`: `-command` never removes a user binding, whatever the order.
+    let path = h.file(
+        "keybindings.json",
+        r#"[
+  { "key": "cmd+b", "command": "workbench.action.togglePanel" },
+  { "key": "cmd+b", "command": "-workbench.action.togglePanel" },
+]"#,
+    );
+    cx.update(|cx| load_user_keybindings(cx, &path)).unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-b");
+    assert!(
+        h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap(),
+        "the user's cmd+b survives the user's own removal"
+    );
+}
+
+#[gpui::test]
+fn a_bom_and_skipped_entries_are_reported(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.file(
+        "keybindings.json",
+        "\u{feff}[{ \"key\": \"cmd+b\", \"command\": \"workbench.action.togglePanel\" },\n\
+         { \"key\": \"cmd+9\", \"command\": \"no.such.command\" },\n\
+         { \"key\": 3 }]",
+    );
+    let report = cx.update(|cx| load_user_keybindings(cx, &path)).unwrap();
+    assert_eq!(
+        (
+            report.loaded,
+            report.dropped_unregistered,
+            report.dropped_invalid
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.message.clone()).unwrap(),
+        Some("2 keybindings in keybindings.json were skipped".into())
+    );
+    // A window opened later shows it too.
+    let later = cx.add_window(Workbench::new);
+    assert_eq!(
+        later.update(cx, |wb, _, _| wb.message.clone()).unwrap(),
+        Some("2 keybindings in keybindings.json were skipped".into())
+    );
+    cx.simulate_keystrokes(h.any, "cmd-b");
+    assert!(h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+}

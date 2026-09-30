@@ -2,9 +2,10 @@ use gpui::{App, AppContext, TitlebarOptions, WindowBounds, WindowOptions, point,
 use nv_shell::{Workbench, window as nv_window};
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    // RUST_LOG when set, else info (keymap load reports, skipped keybindings).
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
     gpui_platform::application().run(|cx: &mut App| {
         nv_shell::init(cx);
         nv_shell::keyboard::use_system_layout(cx);
