@@ -885,13 +885,12 @@ impl Render for Workbench {
             )
             .child(status)
             .children(palette.map(|p| {
+                // VS Code `quickPickTop`: 6 with the command center on (it covers it).
+                let (left, _) = nv_palette::widget_frame(window.viewport_size().width.as_f32());
                 div()
                     .absolute()
-                    .top(px(l::TITLE_BAR_HEIGHT))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
+                    .top(px(l::QUICK_INPUT_TOP))
+                    .left(px(left))
                     .child(p)
             }))
     }

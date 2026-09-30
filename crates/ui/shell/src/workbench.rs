@@ -9,7 +9,9 @@ use gpui::{
     WeakEntity, Window, prelude::*,
 };
 use nv_keymap::ContextKeys;
-use nv_palette::{CommandPalette, PaletteEvent, PaletteItem, PaletteStyle};
+use nv_palette::{
+    COMMANDS_PREFIX, CommandPalette, KeybindingLabelStyle, PaletteEvent, PaletteItem, PaletteStyle,
+};
 use nv_syntax::LanguageRegistry;
 use nv_widgets::TextInputStyle;
 
@@ -20,6 +22,22 @@ pub struct ActiveWorkbench {
     pub workbench: WeakEntity<Workbench>,
 }
 impl Global for ActiveWorkbench {}
+
+/// Commands run from the palette, most recent first (VS Code `CommandsHistory`, 50 entries;
+/// kept for the session).
+#[derive(Default)]
+pub struct CommandHistory(pub Vec<&'static str>);
+impl Global for CommandHistory {}
+
+impl CommandHistory {
+    pub const LENGTH: usize = 50;
+
+    pub fn push(&mut self, id: &'static str) {
+        self.0.retain(|&r| r != id);
+        self.0.insert(0, id);
+        self.0.truncate(Self::LENGTH);
+    }
+}
 
 pub struct Workbench {
     pub focus_handle: FocusHandle,
@@ -139,7 +157,14 @@ impl Workbench {
         ShellColors::resolve(cx.theme(), window.is_window_active())
     }
 
+    /// `workbench.action.showCommands`: Quick Open with the `>` prefix.
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_quick_open(COMMANDS_PREFIX, window, cx);
+    }
+
+    /// Quick Open showing `value`: `>` lists commands; no prefix is the files mode (its
+    /// provider comes with the workspace).
+    pub fn open_quick_open(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         let items: Vec<PaletteItem> = {
             let commands = cx.global::<Commands>();
             let keymap = &cx.global::<KeymapGlobal>().keymap;
@@ -150,6 +175,7 @@ impl Workbench {
                 .map(|e| PaletteItem {
                     id: e.meta.id.0,
                     label: e.meta.display_title(),
+                    category: e.meta.category,
                     keybinding: keymap
                         .bindings_for(e.meta.id.0)
                         .first()
@@ -157,14 +183,29 @@ impl Workbench {
                 })
                 .collect()
         };
+        let recent = cx
+            .try_global::<CommandHistory>()
+            .map(|h| h.0.clone())
+            .unwrap_or_default();
         let t = cx.theme();
         let style = PaletteStyle {
             background: color(t, "quickInput.background"),
-            border: color(t, "widget.border"),
             foreground: color(t, "quickInput.foreground"),
-            selected_background: color(t, "quickInputList.focusBackground"),
+            border: color(t, "widget.border"),
+            focus_background: color(t, "quickInputList.focusBackground"),
+            focus_foreground: color(t, "quickInputList.focusForeground"),
+            focus_highlight: color(t, "quickInputList.focusHighlightForeground"),
             hover_background: color(t, "list.hoverBackground"),
-            keybinding_foreground: color(t, "descriptionForeground"),
+            hover_foreground: color(t, "list.hoverForeground"),
+            highlight: color(t, "list.highlightForeground"),
+            group_foreground: color(t, "pickerGroup.foreground"),
+            group_border: color(t, "pickerGroup.border"),
+            keybinding: KeybindingLabelStyle {
+                background: color(t, "keybindingLabel.background"),
+                foreground: color(t, "keybindingLabel.foreground"),
+                border: color(t, "keybindingLabel.border"),
+                bottom_border: color(t, "keybindingLabel.bottomBorder"),
+            },
             input: TextInputStyle {
                 background: color(t, "input.background"),
                 foreground: color(t, "input.foreground"),
@@ -173,7 +214,7 @@ impl Workbench {
                 cursor: color(t, "editorCursor.foreground"),
             },
         };
-        let palette = cx.new(|cx| CommandPalette::new(items, style, window, cx));
+        let palette = cx.new(|cx| CommandPalette::new(items, recent, value, style, window, cx));
         self.palette_subscription = Some(cx.subscribe_in(
             &palette,
             window,
@@ -184,10 +225,12 @@ impl Workbench {
                 }
                 match ev {
                     PaletteEvent::Accepted(id) => {
+                        cx.default_global::<CommandHistory>().push(id);
                         wb.close_palette(window, cx);
                         dispatch_command(id, &nv_command::Args::none(), window, cx);
                     }
                     PaletteEvent::Dismissed => wb.close_palette(window, cx),
+                    PaletteEvent::ModeChanged(_) => {}
                 }
             },
         ));

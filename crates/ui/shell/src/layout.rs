@@ -27,6 +27,9 @@ pub const CARD_MARGIN: f32 = tokens::SPACING_4;
 /// Card corner radius: `cornerRadius.large`.
 pub const CARD_RADIUS: f32 = tokens::RADIUS_LARGE;
 
+/// Quick input top: VS Code `quickPickTop` is 6 when the title bar shows the command
+/// center (`window.commandCenter`, default on), so the palette covers the command center.
+pub const QUICK_INPUT_TOP: f32 = tokens::SPACING_6;
 /// Title bar height (measured: y 0..35).
 pub const TITLE_BAR_HEIGHT: f32 = 35.;
 /// Command center box height (measured: y 6.5..30.5; CSS 22px + 1px border each side).

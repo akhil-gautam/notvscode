@@ -1,68 +1,136 @@
-use nucleo_matcher::{Config, Matcher};
-use nv_palette::{PaletteItem, filter};
+// Highlight ranges are compared as lists; a one-range list is not a range.
+#![allow(clippy::single_range_in_vec_init)]
+use nv_palette::{PaletteItem, filter, keycaps, list_max_height, separators, widget_frame};
+
+fn item(id: &'static str, label: &str) -> PaletteItem {
+    PaletteItem {
+        id,
+        label: label.to_string(),
+        category: label.split_once(": ").map(|(c, _)| match c {
+            "Developer" => "Developer",
+            _ => "Other",
+        }),
+        keybinding: None,
+    }
+}
 
 fn items() -> Vec<PaletteItem> {
-    [
-        "View: Toggle Primary Side Bar Visibility",
-        "View: Toggle Panel Visibility",
-        "Application: Quit",
-        "Show All Commands",
+    vec![
+        item("a", "View: Toggle Primary Side Bar Visibility"),
+        item("b", "View: Toggle Panel Visibility"),
+        item("c", "Application: Quit"),
+        item("d", "Show All Commands"),
     ]
-    .iter()
-    .enumerate()
-    .map(|(i, s)| PaletteItem {
-        id: ["a", "b", "c", "d"][i],
-        label: s.to_string(),
-        keybinding: None,
-    })
-    .collect()
+}
+
+fn ids(items: &[PaletteItem], query: &str, recent: &[&str]) -> Vec<&'static str> {
+    filter(query, items, recent)
+        .iter()
+        .map(|m| items[m.ix].id)
+        .collect()
 }
 
 #[test]
-fn empty_query_returns_all_in_order() {
-    let mut m = Matcher::new(Config::DEFAULT);
-    assert_eq!(filter(&mut m, "", &items()), vec![0, 1, 2, 3]);
-    assert_eq!(filter(&mut m, "   ", &items()), vec![0, 1, 2, 3]);
+fn an_empty_query_lists_everything_by_label() {
+    assert_eq!(ids(&items(), "", &[]), ["c", "d", "b", "a"]);
+    assert_eq!(ids(&items(), "   ", &[]), ["c", "d", "b", "a"]);
 }
 
 #[test]
-fn fuzzy_subsequence_matches_and_ranks() {
-    let mut m = Matcher::new(Config::DEFAULT);
-    let r = filter(&mut m, "tsb", &items());
-    assert_eq!(r.first(), Some(&0), "Toggle Side Bar ranks first: {r:?}");
-    let r = filter(&mut m, "panel", &items());
-    assert_eq!(r, vec![1]);
+fn a_contiguous_substring_wins_and_is_highlighted() {
+    let items = items();
+    let m = filter("toggle panel", &items, &[]);
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[0].highlights, [6..18]);
+    // Case-insensitive.
+    assert_eq!(ids(&items, "QUIT", &[]), ["c"]);
 }
 
 #[test]
-fn case_insensitive_and_no_match_is_empty() {
-    let mut m = Matcher::new(Config::DEFAULT);
-    assert_eq!(filter(&mut m, "QUIT", &items()), vec![2]);
-    assert!(filter(&mut m, "zzzzqqqq", &items()).is_empty());
+fn otherwise_the_query_matches_word_starts() {
+    // VS Code `matchesWords`: each char continues the current word or starts a later one.
+    let items = items();
+    let m = filter("tsb", &items, &[]);
+    assert_eq!(m.len(), 1);
+    assert_eq!(items[m[0].ix].id, "a");
+    assert_eq!(m[0].highlights, [6..7, 21..22, 26..27]);
+    // Not a fuzzy scorer: letters inside a word do not start a match.
+    assert!(filter("oggle", &items, &[]).len() == 2);
+    assert!(filter("tgl", &items, &[]).is_empty());
+    assert!(filter("zzzzqqqq", &items, &[]).is_empty());
 }
 
 #[test]
-fn unicode_query_does_not_panic() {
-    let mut m = Matcher::new(Config::DEFAULT);
-    let _ = filter(&mut m, "日本語🎉", &items());
-    let _ = filter(&mut m, "é", &items());
+fn a_query_equal_to_the_command_id_matches() {
+    let items = vec![item("workbench.action.quit", "Application: Quit")];
+    assert_eq!(filter("workbench.action.quit", &items, &[]).len(), 1);
 }
 
 #[test]
-fn query_operators_are_literal_characters() {
+fn recently_used_commands_come_first_in_their_own_group() {
+    let items = items();
+    let m = filter("", &items, &["b", "a"]);
+    let order: Vec<_> = m.iter().map(|m| items[m.ix].id).collect();
+    assert_eq!(order, ["b", "a", "c", "d"]);
+    assert_eq!(
+        separators(&m),
+        [Some("recently used"), None, Some("other commands"), None]
+    );
+    assert_eq!(separators(&filter("", &items, &[])), [None; 4]);
+}
+
+#[test]
+fn developer_commands_sort_last_and_duplicate_labels_show_their_ids() {
+    let items = vec![
+        item("x", "Developer: Inspect"),
+        item("y", "Zoom: Reset"),
+        item("z1", "Same"),
+        item("z2", "Same"),
+    ];
+    let m = filter("", &items, &[]);
+    let order: Vec<_> = m.iter().map(|m| items[m.ix].id).collect();
+    assert_eq!(order, ["z1", "z2", "y", "x"]);
+    let shown: Vec<_> = m.iter().map(|m| m.show_id).collect();
+    assert_eq!(shown, [true, true, false, false]);
+}
+
+#[test]
+fn unicode_queries_do_not_panic() {
+    let _ = filter("日本語🎉", &items(), &[]);
+    let _ = filter("é", &[item("e", "Café: é")], &[]);
+    assert_eq!(filter("é", &[item("e", "Café")], &[])[0].highlights, [3..5]);
+}
+
+#[test]
+fn separators_match_each_other() {
+    // VS Code `charactersMatch`: any word separator matches any other.
     let items: Vec<PaletteItem> = ["Toggle!", "Git: Stage", "a$b", "'quoted'", "^start"]
         .iter()
-        .map(|s| PaletteItem {
-            id: "x",
-            label: s.to_string(),
-            keybinding: None,
-        })
+        .map(|s| item("x", s))
         .collect();
-    let mut m = Matcher::new(Config::DEFAULT);
-    // nucleo's parse syntax would make `!git` "not git" and `^start` an anchor.
-    assert_eq!(filter(&mut m, "!", &items), vec![0]);
-    assert!(filter(&mut m, "!git", &items).is_empty());
-    assert_eq!(filter(&mut m, "$", &items), vec![2]);
-    assert_eq!(filter(&mut m, "'quo", &items), vec![3]);
-    assert_eq!(filter(&mut m, "^st", &items), vec![4]);
+    let labels = |q: &str| -> Vec<String> {
+        filter(q, &items, &[])
+            .iter()
+            .map(|m| items[m.ix].label.clone())
+            .collect()
+    };
+    assert_eq!(labels("!"), ["'quoted'", "Git: Stage", "Toggle!"]);
+    assert_eq!(labels("$"), ["a$b"]);
+    assert_eq!(labels("^st"), ["^start"]);
+}
+
+#[test]
+fn keybinding_labels_split_into_caps() {
+    assert_eq!(keycaps("⇧⌘P"), [vec!["⇧", "⌘", "P"]]);
+    assert_eq!(keycaps("⌘K ⌘S"), [vec!["⌘", "K"], vec!["⌘", "S"]]);
+    assert_eq!(keycaps("F1"), [vec!["F1"]]);
+    assert_eq!(keycaps("⌃⇧⌥⌘←"), [vec!["⌃", "⇧", "⌥", "⌘", "←"]]);
+}
+
+#[test]
+fn the_widget_is_sized_like_vs_code() {
+    assert_eq!(widget_frame(1440.), (420., 600.));
+    assert_eq!(widget_frame(800.), (152., 496.));
+    // floor(900 * .4 / 44) * 44 + 6.
+    assert_eq!(list_max_height(900.), 358.);
 }

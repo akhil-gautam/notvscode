@@ -91,6 +91,17 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     )
     .expect("unique");
     reg.register(
+        CommandMeta {
+            id: CommandId("workbench.action.quickOpen"),
+            title: "Go to File...",
+            category: None,
+        },
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.open_quick_open("", window, cx))
+        }),
+    )
+    .expect("unique");
+    reg.register(
         meta(
             "workbench.action.closeQuickOpen",
             "Close Quick Open",

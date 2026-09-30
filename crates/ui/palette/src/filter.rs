@@ -1,47 +1,250 @@
-use nucleo_matcher::{
-    Matcher,
-    pattern::{AtomKind, CaseMatching, Normalization, Pattern},
-};
+//! The command palette's matching and order: VS Code `CommandsQuickAccessProvider` with its
+//! `WORD_FILTER = or(matchesContiguousSubString, matchesWords)` (not a fuzzy scorer).
+use std::{cmp::Ordering, collections::HashMap, ops::Range};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaletteItem {
     pub id: &'static str,
+    /// "Category: Title".
     pub label: String,
+    pub category: Option<&'static str>,
+    /// The macOS label of the command's keybinding (`⇧⌘P`, chords space-separated).
     pub keybinding: Option<String>,
 }
 
-struct Hay<'a> {
-    ix: usize,
-    s: &'a str,
-}
-impl AsRef<str> for Hay<'_> {
-    fn as_ref(&self) -> &str {
-        self.s
-    }
+/// One row the palette shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaletteMatch {
+    /// Index into the items.
+    pub ix: usize,
+    /// Matched byte ranges of the label (drawn in `list.highlightForeground`).
+    pub highlights: Vec<Range<usize>>,
+    /// In the recently used commands.
+    pub recent: bool,
+    /// Another match has the same label, so the row shows its command id (VS Code sets
+    /// `description = commandId` on both).
+    pub show_id: bool,
 }
 
-/// Indices of matching items, best score first. Empty/whitespace query → all indices in order.
-///
-/// The query is one fuzzy atom per word (`AtomKind::Fuzzy`), so `!`, `^`, `'` and `$` are
-/// ordinary characters as in VS Code's palette, not nucleo's negation/anchor syntax.
-pub fn filter(matcher: &mut Matcher, query: &str, items: &[PaletteItem]) -> Vec<usize> {
+/// VS Code `_getPicks`: the items whose label passes the word filter (or whose id is the
+/// query), recently used first (most recent first), then Developer commands last, then by
+/// label. `recent` holds command ids, most recent first. An empty query keeps every item.
+pub fn filter(query: &str, items: &[PaletteItem], recent: &[&str]) -> Vec<PaletteMatch> {
     let q = query.trim();
-    if q.is_empty() {
-        return (0..items.len()).collect();
-    }
-    let pattern = Pattern::new(
-        q,
-        CaseMatching::Ignore,
-        Normalization::Smart,
-        AtomKind::Fuzzy,
-    );
-    let hays = items
+    let rank = |id: &str| recent.iter().position(|r| *r == id);
+    let mut out: Vec<PaletteMatch> = items
         .iter()
         .enumerate()
-        .map(|(ix, it)| Hay { ix, s: &it.label });
-    pattern
-        .match_list(hays, matcher)
-        .into_iter()
-        .map(|(h, _score)| h.ix)
+        .filter_map(|(ix, it)| {
+            let highlights = if q.is_empty() {
+                Vec::new()
+            } else if let Some(h) = word_filter(q, &it.label) {
+                h
+            } else if q == it.id {
+                Vec::new()
+            } else {
+                return None;
+            };
+            Some(PaletteMatch {
+                ix,
+                highlights,
+                recent: rank(it.id).is_some(),
+                show_id: false,
+            })
+        })
+        .collect();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for i in 0..out.len() {
+        match seen.get(items[out[i].ix].label.as_str()) {
+            Some(&first) => {
+                out[first].show_id = true;
+                out[i].show_id = true;
+            }
+            None => {
+                seen.insert(&items[out[i].ix].label, i);
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        let (x, y) = (&items[a.ix], &items[b.ix]);
+        match (rank(x.id), rank(y.id)) {
+            (Some(i), Some(j)) => return i.cmp(&j),
+            (Some(_), None) => return Ordering::Less,
+            (None, Some(_)) => return Ordering::Greater,
+            (None, None) => {}
+        }
+        let dev = |it: &PaletteItem| it.category == Some("Developer");
+        dev(x)
+            .cmp(&dev(y))
+            .then_with(|| locale_compare(&x.label, &y.label))
+    });
+    out
+}
+
+/// The label rows that start a group, and the group's label: VS Code puts "recently used"
+/// on the first row when it is recent, and "other commands" on the first row after them.
+pub fn separators(matches: &[PaletteMatch]) -> Vec<Option<&'static str>> {
+    let mut after_recent = false;
+    matches
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            if i == 0 && m.recent {
+                after_recent = true;
+                Some("recently used")
+            } else if after_recent && !m.recent {
+                after_recent = false;
+                Some("other commands")
+            } else {
+                None
+            }
+        })
         .collect()
+}
+
+/// VS Code `WORD_FILTER`: a contiguous substring, else word starts. Byte ranges of `target`.
+pub fn word_filter(word: &str, target: &str) -> Option<Vec<Range<usize>>> {
+    let w = normalize(word);
+    let t = normalize(target);
+    let ranges = matches_contiguous(&w, &t).or_else(|| matches_words(&w, &t))?;
+    // Char ranges to byte ranges.
+    let bytes: Vec<usize> = target
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain([target.len()])
+        .collect();
+    Some(
+        ranges
+            .into_iter()
+            .map(|r| bytes[r.start]..bytes[r.end])
+            .collect(),
+    )
+}
+
+/// VS Code lower-cases both sides (it also strips diacritics after NFD, which needs a
+/// Unicode normalization table this crate does not have). One char per char, so indices
+/// stay aligned with the target's chars.
+fn normalize(s: &str) -> Vec<char> {
+    s.chars()
+        .map(|c| {
+            let mut l = c.to_lowercase();
+            match (l.next(), l.next()) {
+                (Some(one), None) => one,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// `matchesContiguousSubString`.
+fn matches_contiguous(w: &[char], t: &[char]) -> Option<Vec<Range<usize>>> {
+    if w.len() > t.len() {
+        return None;
+    }
+    (0..=t.len() - w.len())
+        .find(|&i| t[i..i + w.len()] == *w)
+        .map(|i| std::iter::once(i..i + w.len()).collect())
+}
+
+/// `isWordSeparator`: whitespace and ``()[]{}<>`'"-/;:,.?!``.
+fn is_separator(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r') || "()[]{}<>`'\"-/;:,.?!".contains(c)
+}
+
+/// `charactersMatch`: equal, or both separators.
+fn chars_match(a: char, b: char) -> bool {
+    a == b || (is_separator(a) && is_separator(b))
+}
+
+/// `nextWord`: the next separator, or the char after one.
+fn next_word(t: &[char], from: usize) -> usize {
+    (from..t.len())
+        .find(|&e| is_separator(t[e]) || (e > 0 && is_separator(t[e - 1])))
+        .unwrap_or(t.len())
+}
+
+/// `matchesWords(word, target, contiguous = false)`.
+fn matches_words(w: &[char], t: &[char]) -> Option<Vec<Range<usize>>> {
+    let mut memo = HashMap::new();
+    let mut j = 0;
+    while j < t.len() {
+        if let Some(r) = words_at(w, t, 0, j, &mut memo) {
+            return Some(r);
+        }
+        j = next_word(t, j + 1);
+    }
+    None
+}
+
+type Memo = HashMap<(usize, usize), Option<Vec<Range<usize>>>>;
+
+/// `_matchesWords`: `w[i..]` matched from `t[j]`, each next char either continuing the
+/// word or starting a later one.
+fn words_at(
+    w: &[char],
+    t: &[char],
+    i: usize,
+    j: usize,
+    memo: &mut Memo,
+) -> Option<Vec<Range<usize>>> {
+    if i == w.len() {
+        return Some(Vec::new());
+    }
+    if j == t.len() {
+        return None;
+    }
+    if let Some(r) = memo.get(&(i, j)) {
+        return r.clone();
+    }
+    let result = if chars_match(w[i], t[j]) {
+        let mut c = j + 1;
+        let mut rest = words_at(w, t, i + 1, c, memo);
+        while rest.is_none() {
+            c = next_word(t, c);
+            if c >= t.len() {
+                break;
+            }
+            rest = words_at(w, t, i + 1, c, memo);
+            c += 1;
+        }
+        rest.map(|mut r| {
+            // `join`: extend the first range when it starts right after this char.
+            match r.first_mut() {
+                Some(first) if first.start == j + 1 => first.start = j,
+                _ => r.insert(0, j..j + 1),
+            }
+            r
+        })
+    } else {
+        None
+    };
+    memo.insert((i, j), result.clone());
+    result
+}
+
+/// An approximation of `String.prototype.localeCompare` (ICU root collation) for command
+/// labels: case-insensitive first, punctuation and spaces before digits before letters,
+/// then lowercase before uppercase.
+fn locale_compare(a: &str, b: &str) -> Ordering {
+    fn class(c: char) -> u8 {
+        if c.is_alphabetic() {
+            2
+        } else if c.is_numeric() {
+            1
+        } else {
+            0
+        }
+    }
+    let primary = |s: &str| {
+        s.chars()
+            .map(|c| (class(c), normalize(&c.to_string())[0]))
+            .collect::<Vec<_>>()
+    };
+    primary(a)
+        .cmp(&primary(b))
+        .then_with(|| {
+            let tertiary = |s: &str| s.chars().map(|c| c.is_uppercase()).collect::<Vec<_>>();
+            tertiary(a).cmp(&tertiary(b))
+        })
+        .then_with(|| a.cmp(b))
 }

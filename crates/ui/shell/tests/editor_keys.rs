@@ -49,7 +49,7 @@ fn palette_keeps_its_text_keys_and_returns_focus_to_the_editor(cx: &mut TestAppC
     let query = h
         .window
         .update(cx, |wb, _, cx| {
-            wb.palette.as_ref().unwrap().read(cx).query(cx)
+            wb.palette.as_ref().unwrap().read(cx).value(cx)
         })
         .unwrap();
     assert_eq!(query, "q");
@@ -72,7 +72,7 @@ fn enter_in_a_crlf_file_inserts_crlf(cx: &mut TestAppContext) {
 fn query(h: &support::Harness, cx: &mut TestAppContext) -> String {
     h.window
         .update(cx, |wb, _, cx| {
-            wb.palette.as_ref().unwrap().read(cx).query(cx)
+            wb.palette.as_ref().unwrap().read(cx).value(cx)
         })
         .unwrap()
 }
@@ -88,12 +88,13 @@ fn the_palette_input_copies_cuts_and_pastes(cx: &mut TestAppContext) {
     h.open(cx, &path);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
     cx.simulate_input(h.any, "hello");
+    // The input holds the `>` prefix too.
     cx.simulate_keystrokes(h.any, "cmd-a cmd-c");
-    assert_eq!(clipboard(cx).as_deref(), Some("hello"));
+    assert_eq!(clipboard(cx).as_deref(), Some(">hello"));
     cx.simulate_keystrokes(h.any, "cmd-x");
     assert_eq!(query(&h, cx), "");
     cx.simulate_keystrokes(h.any, "cmd-v cmd-v");
-    assert_eq!(query(&h, cx), "hellohello");
+    assert_eq!(query(&h, cx), ">hello>hello");
     assert_eq!(h.text(cx), "abc", "the editor is untouched");
 }
 
@@ -118,7 +119,7 @@ fn a_chord_of_editor_commands_waits_only_in_the_editor(cx: &mut TestAppContext) 
     let pending = cx.update(|cx| cx.global::<nv_shell::KeymapGlobal>().pending.len());
     assert_eq!(pending, 0);
     cx.simulate_keystrokes(h.any, "cmd-c");
-    assert_eq!(clipboard(cx).as_deref(), Some("hi"));
+    assert_eq!(clipboard(cx).as_deref(), Some(">hi"));
     cx.simulate_keystrokes(h.any, "escape");
     cx.simulate_keystrokes(h.any, "cmd-k cmd-c");
     assert_eq!(h.text(cx), "// abc", "in the editor the chord runs");
