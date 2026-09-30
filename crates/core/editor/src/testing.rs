@@ -146,3 +146,8 @@ pub fn type_into(ed: &mut Editor, text: &str) -> String {
     assert!(ed.run("type", &args).unwrap());
     marked(ed)
 }
+
+/// How many times the editor scanned its text for unmatched closing brackets.
+pub fn bracket_scans(ed: &Editor) -> usize {
+    ed.bracket_scans
+}

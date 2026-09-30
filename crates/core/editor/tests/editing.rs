@@ -1,8 +1,9 @@
 use nv_command::Args;
 use nv_editor::{
     EditorOptions,
-    testing::{editor, editor_with, exec, run, type_into},
+    testing::{bracket_scans, editor, editor_with, exec, run, type_into},
 };
+use std::time::Duration;
 
 #[test]
 fn typing_replaces_every_selection() {
@@ -149,6 +150,57 @@ fn a_bracket_does_not_auto_close_before_an_unmatched_closer() {
     // TypeScript's `${` opens a curly pair.
     let ts = |m: &str| editor_with(m, Some("typescript"), EditorOptions::default());
     assert_eq!(type_into(&mut ts("x = |;\n${a}"), "{"), "x = {|};\n${a}");
+}
+
+#[test]
+fn the_unmatched_closer_check_scans_the_text_once_per_keystroke() {
+    // 1 MB of plain text, a cursor at each of 100 line ends: one scan, not one per cursor.
+    let marked = format!("{}|\n", "x".repeat(10_000)).repeat(100);
+    let mut ed = editor(&marked);
+    type_into(&mut ed, "(");
+    assert_eq!(bracket_scans(&ed), 1);
+    assert_eq!(ed.text(), format!("{}()\n", "x".repeat(10_000)).repeat(100));
+    // An unmatched closer after the last cursor stops every one of them, still in one scan.
+    let mut ed = editor(&format!("{marked})"));
+    type_into(&mut ed, "(");
+    assert_eq!(bracket_scans(&ed), 1);
+    assert_eq!(
+        ed.text(),
+        format!("{}(\n", "x".repeat(10_000)).repeat(100) + ")"
+    );
+}
+
+#[test]
+fn without_accurate_tokens_brackets_auto_close_before_unmatched_closers() {
+    // VS Code `hasUnmatchedClosingBracketAfter`: `if(!this.textModel.tokenization
+    // .hasAccurateTokensForLine(this.textModel.getLineCount()))return!1`. A parse that timed
+    // out leaves no tree, so no tokens.
+    let mut ed = rust(&format!(
+        "{}x|\n)",
+        "fn f() { let x = [1, 2, 3]; }\n".repeat(4000)
+    ));
+    ed.syntax().unwrap().set_parse_timeout(Duration::ZERO);
+    type_into(&mut ed, "y");
+    type_into(&mut ed, "(");
+    assert_eq!(bracket_scans(&ed), 0);
+    assert!(
+        ed.text().ends_with("xy()\n)"),
+        "{:?}",
+        &ed.text()[ed.text().len() - 8..]
+    );
+}
+
+#[test]
+fn texts_too_long_for_the_bracket_tree_auto_close_before_unmatched_closers() {
+    // VS Code builds the bracket pair tree only when `canBuildAST`:
+    // `getValueLength()<=5e6` (UTF-16 units).
+    let at_limit = format!("|\n{})", "a".repeat(5_000_000 - 2));
+    assert!(type_into(&mut editor(&at_limit), "(").starts_with("(|\n"));
+    let over = format!("|\n{})", "a".repeat(5_000_000 - 1));
+    let mut ed = editor(&over);
+    type_into(&mut ed, "(");
+    assert_eq!(bracket_scans(&ed), 0);
+    assert!(ed.text().starts_with("()\n"));
 }
 
 #[test]

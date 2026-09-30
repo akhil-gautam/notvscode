@@ -82,6 +82,20 @@ fn only_an_active_composition_joins_the_previous_undo_step() {
 }
 
 #[test]
+fn ending_a_composition_starts_the_next_one_as_its_own_undo_step() {
+    // macOS `unmarkText` (an input source switch, or an IME committing in place) keeps the
+    // marked text and ends the composition.
+    let mut ed = editor("|");
+    ed.input_marked(None, "k", None).unwrap();
+    ed.end_composition();
+    let m = ed.input_marked(None, "x", None).unwrap();
+    ed.input_text(m, "x").unwrap();
+    assert_eq!(marked(&ed), "kx|");
+    ed.run("undo", &nv_command::Args::none()).unwrap();
+    assert_eq!(marked(&ed), "k|");
+}
+
+#[test]
 fn display_lines_carry_highlights() {
     let mut ed = editor_with("fn main() {}|", Some("rust"), EditorOptions::default());
     let lines = ed.display_lines(0..5);

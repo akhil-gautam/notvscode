@@ -146,6 +146,20 @@ fn ime_composition_marks_then_commits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn unmarking_ends_the_composition(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|");
+    view.update_in(cx, |v, window, cx| {
+        v.replace_and_mark_text_in_range(None, "k", None, window, cx);
+        v.unmark_text(window, cx);
+        assert_eq!(v.marked_text_range(window, cx), None);
+        v.replace_and_mark_text_in_range(None, "x", None, window, cx);
+        v.replace_text_in_range(None, "x", window, cx);
+        v.run_command("undo", &nv_command::Args::none(), cx);
+    });
+    assert_eq!(text(&view, cx), "k|");
+}
+
+#[gpui::test]
 fn input_handler_speaks_utf16(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, "😀b|");
     view.update_in(cx, |v, window, cx| {

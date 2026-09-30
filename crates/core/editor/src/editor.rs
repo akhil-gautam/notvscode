@@ -120,6 +120,8 @@ pub struct Editor {
     pub(crate) selection_start: Option<(Range<usize>, Selections)>,
     /// An IME composition is in progress: its updates and its commit join one undo step.
     pub(crate) composing: bool,
+    /// Whole-text scans for unmatched closing brackets (tests check they stay bounded).
+    pub(crate) bracket_scans: usize,
 }
 
 impl Editor {
@@ -153,6 +155,7 @@ impl Editor {
             autoclosed: Vec::new(),
             find_session: None,
             composing: false,
+            bracket_scans: 0,
             drag: None,
             selection_start: None,
         }
@@ -272,6 +275,16 @@ impl Editor {
             node = n.parent();
         }
         ctx
+    }
+
+    /// Whether every line has accurate tokens (VS Code's `hasAccurateTokensForLine(lineCount)`):
+    /// plain text always does (a TextMate model without a tokenizer answers `true`); a
+    /// language only while its syntax tree exists (not after a timeout or when too large).
+    pub(crate) fn has_accurate_tokens(&mut self) -> bool {
+        match &mut self.syntax {
+            Some(s) => s.tree().is_some(),
+            None => true,
+        }
     }
 
     /// Byte ranges of the strings and comments in the syntax tree, in order (VS Code's

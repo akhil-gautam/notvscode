@@ -38,6 +38,15 @@ impl Editor {
         self.replace_primary(range, text, SelRange::cursor(end), group)
     }
 
+    /// End the composition without committing anything (macOS `unmarkText`: the marked text
+    /// stays); the next composition is its own undo step.
+    pub fn end_composition(&mut self) {
+        if self.composing {
+            self.composing = false;
+            self.buffer.break_undo_group();
+        }
+    }
+
     /// Updates of an active composition join its undo step; anything else starts normally.
     fn composition_group(&self) -> UndoGroup {
         if self.composing {

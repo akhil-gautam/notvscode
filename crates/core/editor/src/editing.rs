@@ -161,6 +161,7 @@ fn auto_closing_pair(ed: &mut Editor, c: char) -> Option<AutoClosingPair> {
     let pair = pair?;
     let before_set = brackets.auto_close_before(is_quote(c));
     let seps = ed.options.word_separators.clone();
+    let mut unmatched: Option<Option<usize>> = None;
     for &h in &heads {
         if let Some(next) = ed.char_after(h)
             && !is_before_closing_brace(ed, h)
@@ -176,8 +177,13 @@ fn auto_closing_pair(ed: &mut Editor, c: char) -> Option<AutoClosingPair> {
         {
             return None;
         }
-        // VS Code: `hasUnmatchedClosingBracketAfter(position, pair.open)` for bracket pairs.
-        if brackets.is_bracket_open(pair.open) && has_unmatched_closer_after(ed, h, pair.open) {
+        // VS Code: `hasUnmatchedClosingBracketAfter(position, pair.open)` for bracket pairs;
+        // one scan answers it for every cursor.
+        if brackets.is_bracket_open(pair.open)
+            && unmatched
+                .get_or_insert_with(|| last_unmatched_closer(ed, pair.open))
+                .is_some_and(|closer| closer >= h)
+        {
             return None;
         }
         if pair.not_in_string || pair.not_in_comment {
@@ -190,55 +196,72 @@ fn auto_closing_pair(ed: &mut Editor, c: char) -> Option<AutoClosingPair> {
     Some(pair)
 }
 
-/// VS Code's bracket pair tree query: after parsing the whole text with the language's
-/// `brackets` (outside strings and comments), is a closer that `open` would close left
-/// unmatched at or after `at`? A closer matching an enclosing opener closes it (and the
-/// openers inside it stay unclosed); any other closer is unmatched.
-fn has_unmatched_closer_after(ed: &mut Editor, at: usize, open: &str) -> bool {
+/// VS Code builds the bracket pair tree only when `canBuildAST`: `getValueLength()<=5e6`
+/// (UTF-16 units).
+const MAX_BRACKET_TREE_LEN: usize = 5_000_000;
+
+/// VS Code's bracket pair tree query, for every cursor at once: after parsing the whole text
+/// with the language's `brackets` (outside strings and comments), the offset of the last
+/// closer that `open` would close left unmatched (a cursor at or before it does not
+/// auto-close). A closer matching an enclosing opener closes it (and the openers inside it
+/// stay unclosed); any other closer is unmatched. `None` when there is no such closer, or
+/// when VS Code would not ask: no accurate tokens, or a text too long for the tree.
+fn last_unmatched_closer(ed: &mut Editor, open: &str) -> Option<usize> {
     let brackets = ed.language().brackets.brackets;
-    let Some(&(_, target)) = brackets.iter().find(|(o, _)| *o == open) else {
-        return false;
-    };
+    let &(_, target) = brackets.iter().find(|(o, _)| *o == open)?;
+    if ed.rope().len_utf16() > MAX_BRACKET_TREE_LEN || !ed.has_accurate_tokens() {
+        return None;
+    }
+    ed.bracket_scans += 1;
     let skipped = ed.string_and_comment_ranges();
-    let text = ed.text();
-    let mut skipped = skipped.iter().peekable();
+    let rope = ed.rope();
     let mut stack: Vec<&str> = Vec::new();
-    let mut i = 0;
-    while i < text.len() {
-        while skipped.peek().is_some_and(|r| r.end <= i) {
-            skipped.next();
-        }
-        if let Some(r) = skipped.peek()
-            && r.start <= i
-        {
-            i = r.end;
-            continue;
-        }
-        let rest = &text[i..];
-        // The longest opener or closer here (`${` before `{`).
-        let token = brackets
-            .iter()
-            .flat_map(|(o, c)| [(*o, true), (*c, false)])
-            .filter(|(t, _)| rest.starts_with(t))
-            .max_by_key(|(t, _)| t.len());
-        match token {
-            Some((t, true)) => {
-                let close = brackets.iter().find(|(o, _)| *o == t).map(|(_, c)| *c);
-                stack.extend(close);
-                i += t.len();
-            }
-            Some((t, false)) => {
-                match stack.iter().rposition(|c| *c == t) {
-                    Some(ix) => stack.truncate(ix),
-                    None if t == target && i >= at => return true,
+    let mut last = None;
+    // The text between strings and comments, byte by byte (every bracket is ASCII).
+    let mut start = 0;
+    let end = rope.len_bytes()..rope.len_bytes();
+    for skip in skipped.iter().chain([&end]) {
+        let gap = start..skip.start.max(start);
+        start = start.max(skip.end);
+        let mut next = gap.start;
+        let mut pos = gap.start;
+        for chunk in rope.byte_chunks(gap.clone()) {
+            for (k, &b) in chunk.iter().enumerate() {
+                let i = pos + k;
+                if i < next {
+                    continue;
+                }
+                // The longest opener or closer here (`${` before `{`).
+                let token = brackets
+                    .iter()
+                    .flat_map(|(o, c)| [(*o, true), (*c, false)])
+                    .filter(|(t, _)| {
+                        t.as_bytes()[0] == b
+                            && i + t.len() <= gap.end
+                            && rope.slice(i..i + t.len()) == *t
+                    })
+                    .max_by_key(|(t, _)| t.len());
+                match token {
+                    Some((t, true)) => {
+                        let close = brackets.iter().find(|(o, _)| *o == t).map(|(_, c)| *c);
+                        stack.extend(close);
+                        next = i + t.len();
+                    }
+                    Some((t, false)) => {
+                        match stack.iter().rposition(|c| *c == t) {
+                            Some(ix) => stack.truncate(ix),
+                            None if t == target => last = Some(i),
+                            None => {}
+                        }
+                        next = i + t.len();
+                    }
                     None => {}
                 }
-                i += t.len();
             }
-            None => i += rest.chars().next().map_or(1, char::len_utf8),
+            pos += chunk.len();
         }
     }
-    false
+    last
 }
 
 /// Insert the typed char and the pair's closer at every cursor, the cursor between them.

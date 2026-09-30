@@ -62,6 +62,7 @@ impl EntityInputHandler for EditorView {
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
+        self.editor.end_composition();
         cx.notify();
     }
 
