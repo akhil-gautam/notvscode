@@ -6,6 +6,9 @@ use std::fmt::Debug;
 
 /// Minimum share of the row a group keeps when resized.
 pub const MIN_GROUP_FRACTION: f32 = 0.05;
+/// Groups whose sizes differ by at most this share of the row count as equal (VS Code
+/// `areViewsDistributed` allows 2px; this is 2px of a 1000px row).
+const DISTRIBUTED_EPSILON: f32 = 0.002;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GroupId(pub u32);
@@ -264,22 +267,41 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         others
     }
 
+    /// VS Code `areViewsDistributed`: every group has the same size.
+    fn are_distributed(&self) -> bool {
+        let (min, max) = self
+            .sizes
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), s| (lo.min(*s), hi.max(*s)));
+        max - min <= DISTRIBUTED_EPSILON
+    }
+
+    /// `workbench.editor.splitSizing: "auto"`: equal groups are distributed evenly again;
+    /// otherwise the removed group's share goes to its left neighbour (the right one for
+    /// the first group).
     fn remove_group(&mut self, index: usize) {
+        let distributed = self.are_distributed();
         self.groups.remove(index);
         let size = self.sizes.remove(index);
-        let neighbour = index.saturating_sub(1).min(self.sizes.len() - 1);
-        self.sizes[neighbour] += size;
+        if distributed {
+            self.even_sizes();
+        } else {
+            let neighbour = index.saturating_sub(1).min(self.sizes.len() - 1);
+            self.sizes[neighbour] += size;
+        }
         if self.active > index || self.active == self.groups.len() {
             self.active = self.active.saturating_sub(1);
         }
     }
 
+    /// `workbench.editor.splitSizing: "auto"`: equal groups are distributed evenly again;
+    /// otherwise the new group takes half of the group it splits from (the one on its left,
+    /// or the first group when inserted at 0).
     fn insert_group(&mut self, at: usize) -> usize {
         let id = GroupId(self.next_id);
         self.next_id += 1;
         let at = at.min(self.groups.len());
-        // The new group takes half of the group it splits from (the one on its left, or the
-        // first group when inserted at 0).
+        let distributed = self.are_distributed();
         let from = at.saturating_sub(1).min(self.sizes.len() - 1);
         let half = self.sizes[from] / 2.0;
         self.sizes[from] = half;
@@ -287,7 +309,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         self.groups.insert(at, Group::new(id));
         // Halving a group already at its minimum would leave two groups too narrow to
         // resize: VS Code's grid takes the space from the other groups instead.
-        if half < MIN_GROUP_FRACTION {
+        if distributed || half < MIN_GROUP_FRACTION {
             self.even_sizes();
         }
         at

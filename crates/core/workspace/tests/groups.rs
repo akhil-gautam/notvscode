@@ -29,6 +29,14 @@ fn show(g: &EditorGroups<char>) -> String {
         .join(" ")
 }
 
+fn assert_sizes(g: &EditorGroups<char>, want: &[f32]) {
+    let got = g.sizes();
+    assert!(
+        got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5),
+        "{got:?} != {want:?}"
+    );
+}
+
 #[test]
 fn preview_tabs_are_replaced_and_pinned_by_a_pinned_open() {
     let mut g = EditorGroups::new();
@@ -115,11 +123,12 @@ fn split_focus_and_empty_groups_closing() {
     assert!(g.focus_group(2));
     assert_eq!(show(&g), "[*~a] [a *b] >[]");
     assert!(!g.focus_group(4));
-    assert_eq!(g.sizes(), &[0.5, 0.25, 0.25]);
+    // `workbench.editor.splitSizing: "auto"`: equal groups stay equal.
+    assert_sizes(&g, &[1. / 3., 1. / 3., 1. / 3.]);
     // Closing the last tab of a group closes the group; the last group stays.
     g.close(0, 'a');
     assert_eq!(g.len(), 2);
-    assert_eq!(g.sizes(), &[0.75, 0.25]);
+    assert_sizes(&g, &[0.5, 0.5]);
     assert_eq!(g.close_group(0), vec!['a', 'b']);
     assert_eq!(show(&g), ">[]");
     assert_eq!(g.sizes(), &[1.0]);
@@ -257,4 +266,37 @@ fn resizing_tiny_groups_never_panics() {
         g.resize(sash, 0.5);
         assert_sane_sizes(&g);
     }
+}
+
+/// VS Code's splitview with `splitSizing: "auto"`: when every group has the same size
+/// (within 2px), adding or removing one distributes the row evenly again; otherwise the
+/// new group takes half of the group it splits and a removed group's share goes to its
+/// neighbour (the probe gave `[0.5, 0.25, 0.25]` and `[2/3, 1/3]`).
+#[test]
+fn equal_groups_stay_equal_when_splitting_and_closing() {
+    let mut g: EditorGroups<char> = EditorGroups::new();
+    g.split_right();
+    g.split_right();
+    assert_sizes(&g, &[1. / 3., 1. / 3., 1. / 3.]);
+    g.split_right();
+    assert_sizes(&g, &[0.25, 0.25, 0.25, 0.25]);
+    // Removing the middle of equal groups: the rest are equal again.
+    g.close_group(1);
+    assert_sizes(&g, &[1. / 3., 1. / 3., 1. / 3.]);
+    g.close_group(1);
+    assert_sizes(&g, &[0.5, 0.5]);
+    // Uneven groups: split halves the active group, close gives the share to the left
+    // neighbour (the right one for the first group).
+    g.resize(0, 0.1);
+    assert_sizes(&g, &[0.6, 0.4]);
+    g.focus_group(0);
+    g.split_right();
+    assert_sizes(&g, &[0.3, 0.3, 0.4]);
+    g.close_group(2);
+    assert_sizes(&g, &[0.3, 0.7]);
+    g.split_right();
+    g.resize(0, 0.1);
+    assert_sizes(&g, &[0.4, 0.25, 0.35]);
+    g.close_group(0);
+    assert_sizes(&g, &[0.65, 0.35]);
 }
