@@ -183,6 +183,8 @@ pub struct Workbench {
     pub(crate) parameter_hints: crate::parameter_hints::ParameterHintsState,
     /// The rename box, while it shows.
     pub(crate) rename: Option<crate::rename::RenameSession>,
+    /// The code action list and light bulb.
+    pub(crate) code_actions: crate::code_actions::CodeActionState,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -381,6 +383,7 @@ impl Workbench {
             hover: Default::default(),
             parameter_hints: Default::default(),
             rename: None,
+            code_actions: Default::default(),
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }
@@ -485,6 +488,7 @@ impl Workbench {
             self.write_lsp_context(doc.id, &mut view);
             self.write_suggest_context(doc.id, &mut view, cx);
             self.write_parameter_hints_context(doc.id, &mut view);
+            self.write_code_action_context(doc.id, &mut view);
         }
         self.write_diff_context(&mut view, cx);
         ContextKeys::layered(&[

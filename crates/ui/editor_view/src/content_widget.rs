@@ -15,13 +15,27 @@ pub struct ContentWidget {
     pub view: AnyView,
     /// The buffer offset it is anchored at.
     pub offset: usize,
-    /// Above the line (`ContentWidgetPositionPreference.ABOVE`), else below it.
-    pub above: bool,
+    pub placement: Placement,
     /// Its outer size, borders included; with `measure`, the most it may take.
     pub width: f32,
     pub height: f32,
     /// The view sizes itself (within `width` × `height`) and the editor measures it.
     pub measure: bool,
+}
+
+/// Where a content widget goes (`ContentWidgetPositionPreference`); a measured widget
+/// takes the other side when its own does not fit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Placement {
+    Above,
+    Below,
+    /// On the line itself, `dx` pixels right of the position (`EXACT`).
+    Exact {
+        dx: f32,
+    },
+    /// On the line, in the glyph margin at the editor's left edge (a glyph margin
+    /// decoration).
+    Gutter,
 }
 
 pub(crate) struct Slot {
@@ -122,21 +136,40 @@ impl EditorView {
     fn placement(&self, slot: &Slot) -> Option<WidgetPlacement> {
         let w = &slot.widget;
         let b = self.line_box(w.offset)?;
-        let (width, height, above) = if w.measure {
-            let (width, height) = slot.measured.get()?;
+        let (width, height) = if w.measure {
+            slot.measured.get()?
+        } else {
+            (w.width, w.height)
+        };
+        let on_line = match w.placement {
+            Placement::Exact { dx } => Some((b.x + dx).min(b.editor_width - width).max(0.0)),
+            Placement::Gutter => Some(0.0),
+            Placement::Above | Placement::Below => None,
+        };
+        if let Some(left) = on_line {
+            return Some(WidgetPlacement {
+                left,
+                top: b.top,
+                width,
+                height,
+                above: false,
+            });
+        }
+        let prefer_above = w.placement == Placement::Above;
+        let (height, above) = if w.measure {
             let space_above = b.top;
             let space_below = b.editor_height - b.bottom;
             let fits_above = height <= space_above;
             let fits_below = height <= space_below;
-            let above = if w.above {
-                fits_above || (!fits_below && space_above > space_below)
+            let above = if prefer_above {
+                fits_above || (!fits_below && space_above >= space_below)
             } else {
                 !fits_below && (fits_above || space_above > space_below)
             };
             let space = if above { space_above } else { space_below };
-            (width, height.min(space.max(0.0)), above)
+            (height.min(space.max(0.0)), above)
         } else {
-            (w.width, w.height, w.above)
+            (height, prefer_above)
         };
         let left = b.x.min(b.editor_width - width).max(0.0);
         let top = if above { b.top - height } else { b.bottom };

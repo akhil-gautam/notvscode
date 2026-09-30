@@ -13,7 +13,8 @@
 //!   whose resolve adds an import, a snippet; after `.` three methods committed by `(`)
 //!   with resolve, signature help inside `NAME(` (two overloads for `over…`), prepare
 //!   rename and
-//!   rename, formatting (trailing whitespace), code actions, `fake.applyEdit`, semantic
+//!   rename, formatting (trailing whitespace), code actions (`lazy`'s edit comes from
+//!   `codeAction/resolve`), `fake.applyEdit`, semantic
 //!   tokens, workspace symbols;
 //! - `fake/documentText` returns its copy of a document, so tests can check sync.
 //!
@@ -407,6 +408,7 @@ impl<W: Write> Server<W> {
             "workspace/executeCommand" => {
                 return self.execute_command(id, params);
             }
+            "codeAction/resolve" => resolve_code_action(&params),
             _ if self.options.bare => {
                 self.reply_error(id, -32601, &format!("unhandled method {method}"))?;
                 return Ok(Flow::Continue);
@@ -466,7 +468,10 @@ impl<W: Write> Server<W> {
             "documentFormattingProvider": !self.options.no_document_formatting,
             "documentRangeFormattingProvider": true,
             "renameProvider": {"prepareProvider": true},
-            "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "source"]},
+            "codeActionProvider": {
+                "codeActionKinds": ["quickfix", "refactor.extract", "refactor.rewrite", "source"],
+                "resolveProvider": true
+            },
             "executeCommandProvider": {"commands": ["fake.applyEdit"]},
             "semanticTokensProvider": {
                 "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
@@ -1076,6 +1081,17 @@ fn code_actions(uri: &str, text: &str, params: &Value) -> Vec<CodeActionOrComman
             ..Default::default()
         }));
     }
+    if let Ok(range) = serde_json::from_value::<Range>(params["range"].clone())
+        && let Some((w, r)) = word_at(text, range.start)
+        && w == "lazy"
+    {
+        out.push(CodeActionOrCommand::CodeAction(CodeAction {
+            title: "Extract 'lazy'".into(),
+            kind: Some(CodeActionKind::REFACTOR_EXTRACT),
+            data: Some(json!({"uri": uri, "range": range_of(text, r)})),
+            ..Default::default()
+        }));
+    }
     out.push(CodeActionOrCommand::CodeAction(CodeAction {
         title: "Run Fake Command".into(),
         kind: Some(CodeActionKind::SOURCE),
@@ -1087,6 +1103,18 @@ fn code_actions(uri: &str, text: &str, params: &Value) -> Vec<CodeActionOrComman
         ..Default::default()
     }));
     out
+}
+
+/// `codeAction/resolve`: the edit of an action that left it out (it replaces the word
+/// in its `data` with `extracted`).
+fn resolve_code_action(params: &Value) -> Value {
+    let mut action = params.clone();
+    let data = &params["data"];
+    if let Some(uri) = data["uri"].as_str() {
+        action["edit"] =
+            json!({"changes": {uri: [{"range": data["range"], "newText": "extracted"}]}});
+    }
+    action
 }
 
 /// Tokens in LSP's relative encoding: keywords, defined words (declaration where defined).

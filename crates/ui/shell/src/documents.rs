@@ -1739,6 +1739,7 @@ impl Workbench {
                 self.suggest_cancel(cx);
                 self.hover_hide(cx);
                 self.parameter_hints_cancel(cx);
+                self.code_action_blurred(id, cx);
             }
             _ => {}
         }
@@ -1747,6 +1748,7 @@ impl Workbench {
             self.lsp_changed(id, cx);
             self.suggest_changed(id, window, cx);
             self.parameter_hints_changed(id, window, cx);
+            self.code_action_changed(id, window, cx);
             self.marker_cursor_moved(id, cx);
             self.refresh_name(id, cx);
             self.schedule_quick_diff(id, window, cx);

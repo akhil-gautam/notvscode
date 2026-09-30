@@ -19,7 +19,7 @@ use gpui::{
     px,
 };
 use nv_editor::Editor;
-use nv_editor_view::{ContentWidget, EditorView};
+use nv_editor_view::{ContentWidget, EditorView, Placement};
 use nv_icons::{Icon, icon};
 use nv_keymap::ContextKeys;
 use nv_lsp::completion::{CompletionRequest, Match, parse_response};
@@ -723,7 +723,11 @@ impl Workbench {
                 Some(ContentWidget {
                     view: widget.into(),
                     offset: head,
-                    above,
+                    placement: if above {
+                        Placement::Above
+                    } else {
+                        Placement::Below
+                    },
                     width,
                     height,
                     measure: false,

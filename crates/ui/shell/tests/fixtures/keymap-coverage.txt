@@ -1,9 +1,10 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 253 implemented, 750 deferred
-# when keys: 97 implemented, 338 deferred
+# commands: 259 implemented, 744 deferred
+# when keys: 98 implemented, 337 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
+implemented acceptSelectedCodeAction
 implemented acceptSelectedSuggestion
 implemented actions.find
 implemented actions.findWithSelection
@@ -80,6 +81,8 @@ implemented editor.action.peekDefinition
 implemented editor.action.peekImplementation
 implemented editor.action.previousMatchFindAction
 implemented editor.action.previousSelectionMatchFindAction
+implemented editor.action.quickFix
+implemented editor.action.refactor
 implemented editor.action.rename
 implemented editor.action.replaceAll
 implemented editor.action.replaceOne
@@ -101,6 +104,7 @@ implemented filesExplorer.openFilePreserveFocus
 implemented filesExplorer.paste
 implemented goToNextReference
 implemented goToPreviousReference
+implemented hideCodeActionWidget
 implemented hideSuggestWidget
 implemented jumpToNextSnippetPlaceholder
 implemented jumpToPrevSnippetPlaceholder
@@ -137,8 +141,10 @@ implemented search.action.remove
 implemented search.action.replace
 implemented search.action.replaceAll
 implemented search.action.replaceAllInFile
+implemented selectNextCodeAction
 implemented selectNextPageSuggestion
 implemented selectNextSuggestion
+implemented selectPrevCodeAction
 implemented selectPrevPageSuggestion
 implemented selectPrevSuggestion
 implemented showNextParameterHint
@@ -256,7 +262,6 @@ implemented workbench.view.explorer
 implemented workbench.view.scm
 implemented workbench.view.search
 deferred acceptRenameInputWithPreview
-deferred acceptSelectedCodeAction
 deferred addCursorsAtSearchResults
 deferred agentSession.archive
 deferred agentSession.exitAgentSessionProjection
@@ -385,8 +390,6 @@ deferred editor.action.pasteAsText
 deferred editor.action.previousCommentThreadAction
 deferred editor.action.previousCommentedRangeAction
 deferred editor.action.previousCommentingRange
-deferred editor.action.quickFix
-deferred editor.action.refactor
 deferred editor.action.removeBrackets
 deferred editor.action.removeCommentLine
 deferred editor.action.revealDefinitionAside
@@ -473,7 +476,6 @@ deferred focusSuggestion
 deferred git.revertSelectedRanges
 deferred git.stageSelectedRanges
 deferred git.unstageSelectedRanges
-deferred hideCodeActionWidget
 deferred history.showNext
 deferred history.showPrevious
 deferred iconSelectBox.focusDown
@@ -711,8 +713,6 @@ deferred search.focus.nextInputBox
 deferred search.focus.previousInputBox
 deferred search.searchEditor.action.deleteFileResults
 deferred selectAllSearchEditorMatches
-deferred selectNextCodeAction
-deferred selectPrevCodeAction
 deferred settings.action.clearSearchResults
 deferred settings.action.focusLevelUp
 deferred settings.action.focusSearchFromSettings
@@ -1016,6 +1016,7 @@ when-implemented chatLocation
 when-implemented chatSessionHasActiveRequest
 when-implemented chatSessionOptionsValid
 when-implemented chatSessionRequestInProgress
+when-implemented codeActionMenuVisible
 when-implemented editorFocus
 when-implemented editorHasCodeActionsProvider
 when-implemented editorHasCompletionItemProvider
@@ -1181,7 +1182,6 @@ when-deferred chatSpeechToTextConfigured
 when-deferred chatSpeechToTextRecording
 when-deferred chatTranscriptProgressActive
 when-deferred codeActionMenuFilterFocused
-when-deferred codeActionMenuVisible
 when-deferred commentEditorFocused
 when-deferred commentFocused
 when-deferred commentWidgetVisible

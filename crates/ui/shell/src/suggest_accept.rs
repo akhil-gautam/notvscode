@@ -286,7 +286,7 @@ impl Workbench {
 
     /// The item's command: `editor.action.triggerSuggest` asks again; a command of ours
     /// runs; one the server executes goes to `workspace/executeCommand`.
-    fn suggest_run_command(
+    pub(crate) fn suggest_run_command(
         &mut self,
         id: DocId,
         command: &lsp::Command,

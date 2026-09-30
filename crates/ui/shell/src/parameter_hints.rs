@@ -19,7 +19,7 @@ use gpui::{
     App, BoxShadow, Context, Entity, FontWeight, Hsla, MouseButton, Render, StyledText, TextRun,
     WeakEntity, Window, div, font, point, prelude::*, px, rgba,
 };
-use nv_editor_view::{ContentWidget, EditorView};
+use nv_editor_view::{ContentWidget, EditorView, Placement};
 use nv_icons::{Icon, icon};
 use nv_keymap::ContextKeys;
 use nv_lsp::lsp::{
@@ -539,7 +539,7 @@ impl Workbench {
                 Some(ContentWidget {
                     view: widget.clone().into(),
                     offset: head,
-                    above: true,
+                    placement: Placement::Above,
                     width: MAX_WIDTH + 2.0 * BORDER,
                     height: max_height,
                     measure: true,

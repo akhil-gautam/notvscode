@@ -36,6 +36,8 @@ pub struct Marker {
     pub unnecessary: bool,
     pub deprecated: bool,
     pub related: Vec<Related>,
+    /// As the server sent it, `data` included: code action requests send it back.
+    pub diagnostic: lsp_types::Diagnostic,
 }
 
 impl Marker {
@@ -83,6 +85,7 @@ impl Marker {
             unnecessary: tags.contains(&DiagnosticTag::UNNECESSARY),
             deprecated: tags.contains(&DiagnosticTag::DEPRECATED),
             related,
+            diagnostic: d.clone(),
         })
     }
 }

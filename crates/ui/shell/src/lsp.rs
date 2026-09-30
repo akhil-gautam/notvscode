@@ -257,12 +257,16 @@ impl Workbench {
         &mut self,
         id: ServerId,
         event: ServerEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(lsp) = &mut self.lsp else { return };
+        let before = lsp.diagnostics.version();
         lsp.hub.handle(id, event, Instant::now());
         self.lsp_drain(cx);
+        if self.diagnostics().is_some_and(|d| d.version() != before) {
+            self.code_action_markers_changed(window, cx);
+        }
     }
 
     fn lsp_drain(&mut self, cx: &mut Context<Self>) {

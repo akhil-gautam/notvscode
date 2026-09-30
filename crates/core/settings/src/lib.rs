@@ -14,7 +14,7 @@ pub use terminal::{
 };
 pub use typed::{
     AutoReveal, AutoSave, CursorBlinking, EditorSettings, Eol, ExcludeValue, ExplorerSettings,
-    FilesSettings, GitSettings, HoverSettings, MinimapSettings, ParameterHintsSettings,
+    FilesSettings, GitSettings, HoverSettings, Lightbulb, MinimapSettings, ParameterHintsSettings,
     RenderWhitespace, SearchSettings, Settings, SuggestSettings, WordWrap, WorkbenchSettings,
 };
 

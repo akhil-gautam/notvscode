@@ -191,6 +191,31 @@ fn features_answer_from_the_words() {
 }
 
 #[test]
+fn a_lazy_code_action_gets_its_edit_from_resolve() {
+    let mut c = Client::new(Options::default());
+    c.initialize();
+    c.open(URI, "let lazy = 1;\n");
+    let range = json!({"start": pos(0, 5), "end": pos(0, 5)});
+    let actions = c.request(
+        "textDocument/codeAction",
+        json!({"textDocument": {"uri": URI}, "range": range, "context": {"diagnostics": []}}),
+    );
+    let lazy = actions["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["title"] == "Extract 'lazy'")
+        .expect("the lazy action")
+        .clone();
+    assert!(lazy["edit"].is_null());
+    let resolved = c.request("codeAction/resolve", lazy);
+    let edit = &resolved["result"]["edit"]["changes"][URI][0];
+    assert_eq!(edit["newText"], "extracted");
+    assert_eq!(edit["range"]["start"], pos(0, 4));
+    assert_eq!(edit["range"]["end"], pos(0, 8));
+}
+
+#[test]
 fn execute_command_waits_for_the_applied_edit() {
     let mut c = Client::new(Options::default());
     c.initialize();

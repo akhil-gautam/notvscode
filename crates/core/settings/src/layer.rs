@@ -101,6 +101,8 @@ impl Layer {
             "editor.hover.above": true,
             "editor.parameterHints.enabled": true,
             "editor.parameterHints.cycle": true,
+            "editor.lightbulb.enabled": "onCode",
+            "editor.codeActionWidget.showHeaders": true,
             "workbench.colorTheme": "Dark 2026",
             "workbench.iconTheme": "vs-seti",
             "workbench.editor.preventPinnedEditorClose": "keyboardAndMouse",

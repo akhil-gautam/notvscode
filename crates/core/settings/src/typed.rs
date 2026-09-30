@@ -108,6 +108,19 @@ pub struct EditorSettings {
     pub suggest: SuggestSettings,
     pub hover: HoverSettings,
     pub parameter_hints: ParameterHintsSettings,
+    /// `editor.lightbulb.enabled`.
+    pub lightbulb: Lightbulb,
+    /// `editor.codeActionWidget.showHeaders`.
+    pub code_action_headers: bool,
+}
+
+/// `editor.lightbulb.enabled`: never, with the cursor on code (not between spaces), or
+/// wherever code actions are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lightbulb {
+    Off,
+    OnCode,
+    On,
 }
 
 /// `editor.parameterHints.*`.
@@ -456,6 +469,15 @@ impl Settings {
                 enabled: r.bool("editor.parameterHints.enabled"),
                 cycle: r.bool("editor.parameterHints.cycle"),
             },
+            lightbulb: r.one_of(
+                "editor.lightbulb.enabled",
+                &[
+                    ("off", Lightbulb::Off),
+                    ("onCode", Lightbulb::OnCode),
+                    ("on", Lightbulb::On),
+                ],
+            ),
+            code_action_headers: r.bool("editor.codeActionWidget.showHeaders"),
         };
         let workbench = WorkbenchSettings {
             color_theme: r.string("workbench.colorTheme"),

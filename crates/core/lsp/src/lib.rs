@@ -2,6 +2,7 @@
 //! URIs, incremental text sync, the client that runs one server, the table of servers, and
 //! the hub that runs them for a window's documents. No UI dependencies; the shell drives it.
 pub mod client;
+pub mod code_action;
 pub mod completion;
 pub mod diagnostics;
 pub mod edit;

@@ -18,7 +18,7 @@ use gpui::{
     BoxShadow, Context, Entity, Hsla, Render, ScrollHandle, StyledText, TextRun, WeakEntity,
     Window, div, font, point, prelude::*, px, rgba,
 };
-use nv_editor_view::{ContentWidget, EditorView};
+use nv_editor_view::{ContentWidget, EditorView, Placement};
 use nv_lsp::lsp::{
     Hover, HoverParams, TextDocumentIdentifier, TextDocumentPositionParams, request::HoverRequest,
 };
@@ -461,7 +461,11 @@ impl Workbench {
                 Some(ContentWidget {
                     view: widget.clone().into(),
                     offset: range.start,
-                    above: settings.above,
+                    placement: if settings.above {
+                        Placement::Above
+                    } else {
+                        Placement::Below
+                    },
                     width: max_width,
                     height: max_height,
                     measure: true,

@@ -112,6 +112,9 @@ icons! {
     SearchFuzzy = "search-fuzzy", 0xEC0D;
     ListTree = "list-tree", 0xEB86;
     ListFlat = "list-flat", 0xEB84;
+    LightBulb = "light-bulb", 0xEA61;
+    LightbulbAutofix = "lightbulb-autofix", 0xEB13;
+    SurroundWith = "surround-with", 0xEC24;
     ExpandAll = "expand-all", 0xEB95;
     Folder = "folder", 0xEA83;
     File = "file", 0xEA7B;

@@ -16,7 +16,7 @@ use gpui::{
     App, BoxShadow, Context, Entity, Focusable, Hsla, KeyDownEvent, Render, SharedString,
     Subscription, Window, div, font, point, prelude::*, px,
 };
-use nv_editor_view::{ContentWidget, EditorView};
+use nv_editor_view::{ContentWidget, EditorView, Placement};
 use nv_lsp::lsp::{
     OneOf, PrepareRenameResponse, RenameParams, TextDocumentIdentifier, TextDocumentPositionParams,
     request::{PrepareRenameRequest, Rename},
@@ -290,7 +290,11 @@ impl Workbench {
                 Some(ContentWidget {
                     view: widget.clone().into(),
                     offset: range.start,
-                    above: !below,
+                    placement: if below {
+                        Placement::Below
+                    } else {
+                        Placement::Above
+                    },
                     width: 10_000.0,
                     height: 10_000.0,
                     measure: true,
