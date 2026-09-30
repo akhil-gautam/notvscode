@@ -99,6 +99,62 @@ fn show_reads_the_index_and_head() {
 }
 
 #[test]
+fn refs_carry_commit_details() {
+    // VS Code's `includeCommitDetails`: author, date and subject, only for a commit with a
+    // parent; an annotated tag's are its commit's.
+    let repo = TestRepo::new();
+    let r = open(&repo);
+    repo.write("a.txt", "one\n");
+    repo.commit_all("first");
+    repo.git(&["branch", "root"]);
+    repo.write("a.txt", "two\n");
+    repo.commit_all("second");
+    repo.git(&["tag", "-a", "v2", "-m", "the tag's own message"]);
+    let refs = r.refs().unwrap();
+    let find = |name: &str| refs.iter().find(|x| x.name == name).unwrap();
+    let main = find("main").details.clone().expect("main has details");
+    assert_eq!(
+        (main.author.as_str(), main.subject.as_str()),
+        ("Test", "second")
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!((now - main.date).abs() < 600, "{} vs {now}", main.date);
+    assert_eq!(find("v2").details.as_ref(), Some(&main));
+    assert_eq!(find("root").details, None, "a root commit has no details");
+}
+
+#[test]
+fn relative_dates_are_vs_codes_from_now() {
+    use nv_scm::from_now;
+    let cases = [
+        (0, "now"),
+        (29, "now"),
+        (30, "30 seconds ago"),
+        (60, "1 minute ago"),
+        (119, "1 minute ago"),
+        (3600, "1 hour ago"),
+        (7199, "1 hour ago"),
+        (86_400, "1 day ago"),
+        (2 * 86_400 + 5, "2 days ago"),
+        (7 * 86_400, "1 week ago"),
+        (29 * 86_400, "4 weeks ago"),
+        (30 * 86_400, "1 month ago"),
+        (364 * 86_400, "12 months ago"),
+        (365 * 86_400, "1 year ago"),
+        (800 * 86_400, "2 years ago"),
+        (-20, "now"),
+        (-120, "in 2 mins"),
+        (-3 * 3600, "in 3 hrs"),
+    ];
+    for (ago, text) in cases {
+        assert_eq!(from_now(1_000_000_000 - ago, 1_000_000_000), text, "{ago}s");
+    }
+}
+
+#[test]
 fn branches_checkout_and_errors() {
     let repo = TestRepo::new();
     let r = open(&repo);

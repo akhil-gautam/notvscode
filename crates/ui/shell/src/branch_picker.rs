@@ -9,8 +9,8 @@ use crate::{
 };
 use gpui::{Context, Window};
 use nv_icons::Icon;
-use nv_palette::{Glyph, QuickPickItem};
-use nv_scm::{Ref, RefKind, sanitize_branch_name};
+use nv_palette::{DetailPart, Glyph, QuickPickItem};
+use nv_scm::{Ref, RefKind, from_now, sanitize_branch_name};
 use nv_workspace::fuzzy::{self, ScoredItem};
 
 pub const CHECKOUT_PLACEHOLDER: &str = "Select a branch or tag to checkout";
@@ -82,6 +82,15 @@ impl CheckoutItem {
             CheckoutItem::Head(short) => ("HEAD".into(), short.clone(), None),
             CheckoutItem::Ref(r) => {
                 let short = r.short_commit().to_string();
+                // `git.showReferenceDetails` (default true): the commit's relative date.
+                if let Some(d) = &r.details {
+                    let icon = match r.kind {
+                        RefKind::Head => Icon::GitBranch,
+                        RefKind::RemoteHead => Icon::Cloud,
+                        RefKind::Tag => Icon::Tag,
+                    };
+                    return (r.name.clone(), from_now(d.date, unix_now()), Some(icon));
+                }
                 match r.kind {
                     RefKind::Head => (r.name.clone(), short, Some(Icon::GitBranch)),
                     RefKind::RemoteHead => (
@@ -93,6 +102,23 @@ impl CheckoutItem {
                 }
             }
         }
+    }
+
+    /// A ref's second line: `author $(circle-small-filled) hash $(circle-small-filled)
+    /// subject`.
+    fn detail(&self) -> Option<Vec<DetailPart>> {
+        let CheckoutItem::Ref(r) = self else {
+            return None;
+        };
+        let d = r.details.as_ref()?;
+        let dot = || DetailPart::Glyph(glyph(Icon::CircleSmallFilled));
+        Some(vec![
+            DetailPart::Text(d.author.clone()),
+            dot(),
+            DetailPart::Text(r.short_commit().to_string()),
+            dot(),
+            DetailPart::Text(d.subject.clone()),
+        ])
     }
 
     /// The checkout picker's actions, which a filtered list puts after the refs.
@@ -109,6 +135,12 @@ impl CheckoutItem {
     fn always_shown(&self) -> bool {
         !matches!(self, CheckoutItem::Ref(_))
     }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// The separator above a ref kind's first row.
@@ -207,6 +239,7 @@ pub fn checkout_rows(items: &[CheckoutItem], query: &str) -> (Vec<QuickPickItem>
             label_highlights: highlights.clone(),
             description: (!description.is_empty()).then_some(description),
             icon: i.map(glyph),
+            detail: item.detail(),
             separator,
             ..QuickPickItem::default()
         });

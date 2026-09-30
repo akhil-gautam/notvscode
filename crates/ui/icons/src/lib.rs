@@ -48,6 +48,7 @@ icons! {
     SettingsGear = "settings-gear", 0xEB51;
     Close = "close", 0xEA76;
     CircleFilled = "circle-filled", 0xEA71;
+    CircleSmallFilled = "circle-small-filled", 0xEB8A;
     ArrowLeft = "arrow-left", 0xEA9B;
     ArrowRight = "arrow-right", 0xEA9C;
     Layout = "layout", 0xEBEB;

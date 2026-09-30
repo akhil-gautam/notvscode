@@ -106,6 +106,81 @@ fn the_branch_item_opens_the_checkout_picker(cx: &mut TestAppContext) {
     );
 }
 
+/// Commit everything with author and committer dates `ago` seconds back.
+fn commit_ago(dir: &std::path::Path, message: &str, ago: u64) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let date = format!("@{} +0000", now - ago);
+    git(dir, &["add", "-A"]);
+    let out = std::process::Command::new("git")
+        .args(["commit", "-q", "-m", message])
+        .env("GIT_AUTHOR_DATE", &date)
+        .env("GIT_COMMITTER_DATE", &date)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+}
+
+#[gpui::test]
+fn ref_rows_show_the_commit_date_and_details(cx: &mut TestAppContext) {
+    // `git.showReferenceDetails` (default true): the description is the commit's relative
+    // date and a second line reads author, short hash and subject; the row is 44px.
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_ago(&h.dir, "first", 3 * 86_400);
+    git(&h.dir, &["branch", "feature"]);
+    h.file("a.txt", "two\n");
+    commit_ago(&h.dir, "second change", 2 * 86_400 + 100);
+    open_folder(&h, cx, &h.dir);
+    let short = git(&h.dir, &["rev-parse", "HEAD"]).trim()[..7].to_string();
+    let root = git(&h.dir, &["rev-parse", "feature"]).trim()[..7].to_string();
+    run(&h, cx, "git.checkout");
+    let (_, rows) = picker(&h, cx);
+    assert_eq!(rows[3].0, "main");
+    assert_eq!(rows[3].1, "2 days ago");
+    // A root commit has no details (VS Code needs its parents): the short hash.
+    assert_eq!(rows[4], ("feature".to_string(), root, None));
+    let details: Vec<Option<Vec<nv_palette::DetailPart>>> = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let p = wb.quick.as_ref().unwrap().picker.read(cx);
+            p.items().iter().map(|i| i.detail.clone()).collect()
+        })
+        .unwrap();
+    let text: Vec<String> = details[3]
+        .as_ref()
+        .expect("main has a detail line")
+        .iter()
+        .map(|p| match p {
+            nv_palette::DetailPart::Text(t) => t.clone(),
+            nv_palette::DetailPart::Glyph(g) => format!("<{:x}>", g.character as u32),
+        })
+        .collect();
+    assert_eq!(text, ["Test", "<eb8a>", &short, "<eb8a>", "second change"]);
+    assert!(
+        details[..3]
+            .iter()
+            .chain(&details[4..])
+            .all(Option::is_none)
+    );
+    let mut bounds = |s| h.bounds(cx, s).unwrap();
+    let (r2, r3, r4) = (
+        bounds("palette-row-2"),
+        bounds("palette-row-3"),
+        bounds("palette-row-4"),
+    );
+    assert_eq!(r2.size.height, gpui::px(22.));
+    assert_eq!(r3.size.height, gpui::px(44.));
+    assert_eq!(r4.size.height, gpui::px(22.));
+    assert_eq!((r3.top(), r4.top()), (r2.bottom(), r3.bottom()));
+    let detail = bounds("palette-row-3-detail");
+    assert!(detail.top() >= r3.top() + gpui::px(22.) && detail.bottom() <= r3.bottom());
+}
+
 #[gpui::test]
 fn new_branch_names_are_checked_like_vs_code(cx: &mut TestAppContext) {
     let h = setup(cx);

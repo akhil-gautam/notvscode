@@ -4,14 +4,19 @@
 //! moves the active row and reports what happened.
 use gpui::{
     AnyElement, App, BoxShadow, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, Hsla, KeyDownEvent, Render, ScrollStrategy, SharedString, StyledText,
-    Subscription, UniformListScrollHandle, Window, div, hsla, point, prelude::*, px, uniform_list,
+    HighlightStyle, Hsla, KeyDownEvent, ListAlignment, ListState, Render, ScrollStrategy,
+    SharedString, StyledText, Subscription, UniformListScrollHandle, Window, div, hsla, point,
+    prelude::*, px, relative, uniform_list,
 };
 use nv_widgets::{TextInput, TextInputEvent, TextInputStyle};
 use std::ops::Range;
 
 /// `.quick-input-list{line-height:22px}`.
 pub const QUICK_INPUT_ROW_HEIGHT: f32 = 22.;
+/// A row with a detail line (`QuickInputList`'s delegate: `saneDetail ? 44 : 22`).
+pub const QUICK_INPUT_DETAIL_ROW_HEIGHT: f32 = 44.;
+/// `.codicon{font:16px/1 codicon}` in a detail line.
+const DETAIL_ICON_SIZE: f32 = 16.;
 /// `QuickInputController.MAX_WIDTH`; the width is `min(62% of the window, 600)`.
 const MAX_WIDTH: f32 = 600.;
 /// `.quick-input-header{padding:6px 6px 4px}`.
@@ -139,6 +144,23 @@ pub struct QuickPickItem {
     pub separator: Option<String>,
     /// Italic label (a preview-only entry, e.g. a dirty editor).
     pub italic: bool,
+    /// A second line under the label (VS Code's `detail`, `.quick-input-list-label-meta`).
+    pub detail: Option<Vec<DetailPart>>,
+}
+
+/// A run of a detail line: text, or an inline codicon (`$(name)`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DetailPart {
+    Text(String),
+    Glyph(Glyph),
+}
+
+fn row_height(item: &QuickPickItem) -> f32 {
+    if item.detail.is_some() {
+        QUICK_INPUT_DETAIL_ROW_HEIGHT
+    } else {
+        QUICK_INPUT_ROW_HEIGHT
+    }
 }
 
 impl QuickPickItem {
@@ -171,6 +193,8 @@ pub struct QuickPick {
     active: Option<usize>,
     style: QuickPickStyle,
     scroll: UniformListScrollHandle,
+    /// The rows when any has a detail line, so they have two heights.
+    list: ListState,
     /// A line under the input (VS Code's `quick-input-message`), e.g. a validation message.
     message: Option<String>,
     /// Rows that fit in the list at the last layout (Page Up / Page Down move by this).
@@ -209,6 +233,7 @@ impl QuickPick {
             active: None,
             style,
             scroll: UniformListScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(0.)),
             message: None,
             page: 1,
             input_box: false,
@@ -265,6 +290,7 @@ impl QuickPick {
         cx: &mut Context<Self>,
     ) {
         self.items = items;
+        self.list.reset(self.items.len());
         let active = active
             .filter(|_| !self.items.is_empty())
             .map(|a| a.min(self.items.len() - 1));
@@ -275,6 +301,7 @@ impl QuickPick {
     pub fn set_active(&mut self, active: Option<usize>, cx: &mut Context<Self>) {
         if let Some(a) = active {
             self.scroll.scroll_to_item(a, ScrollStrategy::Nearest);
+            self.list.scroll_to_reveal_item(a);
         }
         if self.active != active {
             self.active = active;
@@ -387,71 +414,107 @@ impl QuickPick {
             st.highlight
         };
         let group_id = SharedString::from(format!("palette-row-{row}-group"));
-        // `.quick-input-list-entry.quick-input-list-separator-border`: a line above every
-        // group but the first row's.
-        let entry =
+        let detail_id = SharedString::from(format!("palette-row-{row}-detail"));
+        let label_row = div()
+            .h(px(QUICK_INPUT_ROW_HEIGHT))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .children(item.icon.clone().map(|g| {
+                div()
+                    .flex_none()
+                    .w(px(ICON_WIDTH))
+                    .mr(px(ICON_GAP))
+                    .flex()
+                    .justify_center()
+                    .font_family(g.font_family)
+                    .text_size(px(g.size))
+                    .text_color(g.color.unwrap_or(fg))
+                    .child(g.character.to_string())
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .when(item.italic, |d| d.italic())
+                    .child(highlighted(&item.label, &item.label_highlights, hl)),
+            )
+            .children(item.description.as_ref().map(|d| {
+                // `.label-description{opacity:.7;margin-left:.5em;font-size:.9em}`.
+                div()
+                    .ml(px(13. * 0.5))
+                    .text_size(px(13. * 0.9))
+                    .text_color(st.description)
+                    .opacity(0.7)
+                    .child(highlighted(d, &item.description_highlights, hl))
+            }))
+            .child(div().flex_1())
+            .children(
+                item.keybinding
+                    .as_deref()
+                    .map(|kb| render_keycaps(row, kb, st.keybinding, focused.then_some(fg))),
+            );
+        // `.quick-input-list-label-meta{opacity:.7;line-height:normal}`, opaque when focused;
+        // its codicons are `16px/1`.
+        let detail = item.detail.as_ref().map(|parts| {
             div()
-                .size_full()
-                .px(px(ENTRY_PADDING_X))
+                .debug_selector(move || detail_id.to_string())
                 .flex()
                 .items_center()
-                .when(item.separator.is_some() && row > 0, |d| {
-                    d.border_t_1().border_color(st.separator_border)
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .ml(px(LABEL_MARGIN))
-                        .flex()
-                        .items_center()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .children(item.icon.clone().map(|g| {
-                            div()
-                                .flex_none()
-                                .w(px(ICON_WIDTH))
-                                .mr(px(ICON_GAP))
-                                .flex()
-                                .justify_center()
-                                .font_family(g.font_family)
-                                .text_size(px(g.size))
-                                .text_color(g.color.unwrap_or(fg))
-                                .child(g.character.to_string())
-                        }))
-                        .child(
-                            div()
-                                .flex_none()
-                                .when(item.italic, |d| d.italic())
-                                .child(highlighted(&item.label, &item.label_highlights, hl)),
-                        )
-                        .children(item.description.as_ref().map(|d| {
-                            // `.label-description{opacity:.7;margin-left:.5em;font-size:.9em}`.
-                            div()
-                                .ml(px(13. * 0.5))
-                                .text_size(px(13. * 0.9))
-                                .text_color(st.description)
-                                .opacity(0.7)
-                                .child(highlighted(d, &item.description_highlights, hl))
-                        }))
-                        .child(div().flex_1())
-                        .children(item.keybinding.as_deref().map(|kb| {
-                            render_keycaps(row, kb, st.keybinding, focused.then_some(fg))
-                        })),
-                )
-                .children(item.separator.clone().map(|g| {
-                    div()
-                        .debug_selector(move || group_id.to_string())
-                        .flex_none()
-                        .ml(px(GROUP_MARGIN))
-                        .text_size(px(GROUP_FONT))
-                        .text_color(if focused { fg } else { st.separator_foreground })
-                        .child(g)
-                }));
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .line_height(relative(1.2))
+                .when(!focused, |d| d.opacity(0.7))
+                .children(parts.iter().map(|part| {
+                    match part {
+                        DetailPart::Text(t) => div().flex_none().child(t.clone()),
+                        DetailPart::Glyph(g) => div()
+                            .flex_none()
+                            .font_family(g.font_family.clone())
+                            .text_size(px(g.size.max(DETAIL_ICON_SIZE)))
+                            .line_height(px(DETAIL_ICON_SIZE))
+                            .text_color(g.color.unwrap_or(fg))
+                            .child(g.character.to_string()),
+                    }
+                }))
+        });
+        // `.quick-input-list-entry.quick-input-list-separator-border`: a line above every
+        // group but the first row's. `.quick-input-list-rows` stacks the label row and the
+        // detail; the group label sits beside the label row.
+        let entry = div()
+            .size_full()
+            .px(px(ENTRY_PADDING_X))
+            .flex()
+            .items_start()
+            .when(item.separator.is_some() && row > 0, |d| {
+                d.border_t_1().border_color(st.separator_border)
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .ml(px(LABEL_MARGIN))
+                    .flex()
+                    .flex_col()
+                    .child(label_row)
+                    .children(detail),
+            )
+            .children(item.separator.clone().map(|g| {
+                div()
+                    .debug_selector(move || group_id.to_string())
+                    .flex_none()
+                    .h(px(QUICK_INPUT_ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .ml(px(GROUP_MARGIN))
+                    .text_size(px(GROUP_FONT))
+                    .text_color(if focused { fg } else { st.separator_foreground })
+                    .child(g)
+            }));
         div()
             .id(row)
             .debug_selector(move || format!("palette-row-{row}"))
-            .h(px(QUICK_INPUT_ROW_HEIGHT))
+            .h(px(row_height(item)))
             .rounded(px(ROW_RADIUS))
             .overflow_hidden()
             .text_color(fg)
@@ -582,25 +645,47 @@ impl Render for QuickPick {
         let viewport = window.viewport_size();
         let (_, width) = widget_frame(viewport.width.as_f32());
         let max_height = list_max_height(viewport.height.as_f32());
-        self.page = (max_height / QUICK_INPUT_ROW_HEIGHT).floor() as usize;
         let rows = self.items.len();
-        let list_height = (QUICK_INPUT_ROW_HEIGHT * rows as f32).min(max_height);
-        let list = uniform_list(
-            "quick-pick-list",
-            rows,
-            cx.processor(
-                move |this: &mut Self,
-                      range: std::ops::Range<usize>,
-                      _window: &mut Window,
-                      cx: &mut Context<Self>| {
-                    range
-                        .map(|row| this.render_row(row, cx))
-                        .collect::<Vec<_>>()
-                },
-            ),
-        )
-        .track_scroll(&self.scroll)
-        .h(px(list_height));
+        let details = self.items.iter().any(|i| i.detail.is_some());
+        let row = if details {
+            QUICK_INPUT_DETAIL_ROW_HEIGHT
+        } else {
+            QUICK_INPUT_ROW_HEIGHT
+        };
+        self.page = (max_height / row).floor() as usize;
+        let list_height = self
+            .items
+            .iter()
+            .map(row_height)
+            .sum::<f32>()
+            .min(max_height);
+        let render_row = |this: &mut Self, row: usize, _: &mut Window, cx: &mut Context<Self>| {
+            this.render_row(row, cx)
+        };
+        // Rows of two heights need gpui's measuring `list`; one height keeps `uniform_list`.
+        let list = if details {
+            gpui::list(self.list.clone(), cx.processor(render_row))
+                .h(px(list_height))
+                .into_any_element()
+        } else {
+            uniform_list(
+                "quick-pick-list",
+                rows,
+                cx.processor(
+                    move |this: &mut Self,
+                          range: std::ops::Range<usize>,
+                          _window: &mut Window,
+                          cx: &mut Context<Self>| {
+                        range
+                            .map(|row| this.render_row(row, cx))
+                            .collect::<Vec<_>>()
+                    },
+                ),
+            )
+            .track_scroll(&self.scroll)
+            .h(px(list_height))
+            .into_any_element()
+        };
 
         div()
             .id("command-palette")

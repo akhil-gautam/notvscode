@@ -34,6 +34,58 @@ pub struct Ref {
     /// `main`, `origin/main`, `v1.0`.
     pub name: String,
     pub commit: String,
+    /// The commit's author, date and subject (VS Code's `commitDetails`), when git gave all
+    /// of them and the commit has a parent.
+    pub details: Option<CommitDetails>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitDetails {
+    pub author: String,
+    pub subject: String,
+    /// The committer date, in seconds since the epoch.
+    pub date: i64,
+}
+
+/// VS Code's `fromNow(date, appendAgoLabel: true, useFullTimeWords: true)` for a date `then`
+/// seen at `now` (both in seconds): "now" under 30 seconds, "5 minutes ago", "2 days ago",
+/// and a future date as "in 3 hrs".
+pub fn from_now(then: i64, now: i64) -> String {
+    let seconds = now.saturating_sub(then);
+    if seconds < -30 {
+        return format!("in {}", ago_text(seconds.saturating_neg(), false));
+    }
+    if seconds < 30 {
+        return "now".into();
+    }
+    ago_text(seconds, true)
+}
+
+/// `fromNow`'s amount: full words with "ago", else the short words (VS Code's
+/// `useFullTimeWords` is only passed with `appendAgoLabel`).
+fn ago_text(seconds: i64, ago: bool) -> String {
+    const UNITS: [(i64, &str, &str); 7] = [
+        (1, "second", "sec"),
+        (60, "minute", "min"),
+        (3600, "hour", "hr"),
+        (86_400, "day", "day"),
+        (7 * 86_400, "week", "wk"),
+        (30 * 86_400, "month", "mo"),
+        (365 * 86_400, "year", "yr"),
+    ];
+    let unit = UNITS
+        .iter()
+        .rposition(|(size, _, _)| seconds >= *size)
+        .unwrap_or(0);
+    let (size, full, short) = UNITS[unit];
+    let n = seconds / size;
+    let word = if ago { full } else { short };
+    let plural = if n == 1 { "" } else { "s" };
+    if ago {
+        format!("{n} {word}{plural} ago")
+    } else {
+        format!("{n} {word}{plural}")
+    }
 }
 
 impl Ref {
@@ -159,7 +211,11 @@ impl Repository {
         let out = self.git(&[
             "for-each-ref",
             "--sort=-committerdate",
-            "--format=%(refname)%00%(objectname)%00%(*objectname)",
+            // VS Code's format with `includeCommitDetails` (a tag's `*` fields are its
+            // commit's).
+            "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(parent)%00%(*parent)\
+             %00%(authorname)%00%(*authorname)%00%(committerdate:unix)\
+             %00%(*committerdate:unix)%00%(subject)%00%(*subject)",
             "refs/heads",
             "refs/remotes",
             "refs/tags",
@@ -173,6 +229,20 @@ impl Repository {
             };
             // An annotated tag's commit is the peeled object.
             let peeled = parts.next().filter(|p| !p.is_empty());
+            let mut field = || parts.next().unwrap_or_default();
+            let mut pair = || {
+                let (own, tagged) = (field(), field());
+                if tagged.is_empty() { own } else { tagged }
+            };
+            let (parents, author, date, subject) = (pair(), pair(), pair(), pair());
+            let details = (!parents.is_empty() && !author.is_empty() && !subject.is_empty())
+                .then(|| date.parse().ok())
+                .flatten()
+                .map(|date| CommitDetails {
+                    author: author.to_string(),
+                    subject: subject.to_string(),
+                    date,
+                });
             let (kind, short) = if let Some(n) = name.strip_prefix("refs/heads/") {
                 (RefKind::Head, n)
             } else if let Some(n) = name.strip_prefix("refs/remotes/") {
@@ -189,6 +259,7 @@ impl Repository {
                 kind,
                 name: short.to_string(),
                 commit: peeled.unwrap_or(object).to_string(),
+                details,
             });
         }
         Ok(refs)
