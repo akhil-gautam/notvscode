@@ -3467,6 +3467,7 @@ dependencies = [
  "nv_command",
  "nv_display",
  "nv_editor",
+ "nv_icons",
  "nv_keymap",
  "nv_syntax",
  "nv_text",

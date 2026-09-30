@@ -1,0 +1,155 @@
+//! The editor's find widget: Cmd+F opens it seeded and focused, typing finds as you type,
+//! Enter / Shift+Enter step, the toggles and Replace, Escape closes back into the text.
+mod support;
+
+use gpui::{TestAppContext, px};
+use support::{Harness, setup};
+
+fn open_text(h: &Harness, cx: &mut TestAppContext, text: &str) {
+    let p = h.file("a.txt", text);
+    h.open(cx, &p);
+}
+
+fn find_input(h: &Harness, cx: &mut TestAppContext) -> String {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.read(cx).editor().find_state().search.clone()
+        })
+        .unwrap()
+}
+
+/// The count label and the primary selection.
+fn found(h: &Harness, cx: &mut TestAppContext) -> (String, std::ops::Range<usize>) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    (
+                        e.find_match_info().label(),
+                        e.selections().primary().range(),
+                    )
+                })
+            })
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn cmd_f_opens_the_widget_focused_and_finds_as_you_type(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_text(&h, cx, "abc abc\nABC\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "findWidgetVisible"));
+    assert!(h.context_true(cx, "findInputFocussed"));
+    assert!(h.context_true(cx, "editorFocus"));
+    assert!(!h.context_true(cx, "editorTextFocus"));
+    // Seeded with the word at the cursor.
+    assert_eq!(find_input(&h, cx), "abc");
+    let widget = h.bounds(cx, "find-widget").expect("drawn");
+    assert_eq!(widget.size, gpui::size(px(419.), px(34.)));
+    let input = h.bounds(cx, "find-input").expect("drawn");
+    assert_eq!(input.size.height, px(25.));
+    let option = h.bounds(cx, "find-match-case").expect("drawn");
+    assert_eq!(option.size.width, px(20.));
+    // Typing replaces the seed (it was selected) and selects the first match.
+    cx.simulate_input(h.any, "b");
+    cx.run_until_parked();
+    assert_eq!(find_input(&h, cx), "b");
+    assert_eq!(found(&h, cx), ("1 of 3".to_string(), 1..2));
+    assert_eq!(h.text(cx), "abc abc\nABC\n", "the text is untouched");
+    cx.simulate_keystrokes(h.any, "enter");
+    assert_eq!(found(&h, cx), ("2 of 3".to_string(), 5..6));
+    cx.simulate_keystrokes(h.any, "shift-enter");
+    assert_eq!(found(&h, cx), ("1 of 3".to_string(), 1..2));
+    // Backspace edits the find input, not the text.
+    cx.simulate_keystrokes(h.any, "backspace");
+    cx.run_until_parked();
+    assert_eq!(find_input(&h, cx), "");
+    assert_eq!(found(&h, cx).0, "No results");
+    assert_eq!(h.text(cx), "abc abc\nABC\n");
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "findWidgetVisible"));
+    assert!(
+        h.context_true(cx, "editorTextFocus"),
+        "focus is back in the text"
+    );
+    assert!(h.bounds(cx, "find-widget").is_none());
+}
+
+#[gpui::test]
+fn the_toggles_narrow_the_matches(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_text(&h, cx, "abc abc\nABC abcd\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.run_until_parked();
+    assert_eq!(found(&h, cx).0, "1 of 4");
+    h.click(cx, "find-match-case");
+    assert_eq!(found(&h, cx).0, "1 of 3");
+    cx.simulate_keystrokes(h.any, "alt-cmd-w");
+    cx.run_until_parked();
+    assert_eq!(
+        found(&h, cx).0,
+        "1 of 2",
+        "Match Whole Word from the keyboard"
+    );
+    h.click(cx, "find-regex");
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "a(");
+    cx.run_until_parked();
+    let error = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.find_match_info().error)
+            })
+        })
+        .unwrap();
+    assert!(error.is_some(), "an invalid regex is reported");
+}
+
+#[gpui::test]
+fn replace_one_and_replace_all_from_the_replace_input(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_text(&h, cx, "foo foo foo\n");
+    cx.simulate_keystrokes(h.any, "alt-cmd-f");
+    cx.run_until_parked();
+    // No selection: the find input is focused, the replace row is open.
+    assert!(h.context_true(cx, "findInputFocussed"));
+    let widget = h.bounds(cx, "find-widget").expect("drawn");
+    assert_eq!(widget.size.height, px(62.));
+    cx.simulate_input(h.any, "foo");
+    cx.run_until_parked();
+    // The chevron closes the row, then opens it with focus in the replace input.
+    h.click(cx, "find-toggle-replace");
+    assert_eq!(h.bounds(cx, "find-widget").unwrap().size.height, px(34.));
+    h.click(cx, "find-toggle-replace");
+    assert!(h.context_true(cx, "replaceInputFocussed"));
+    cx.simulate_input(h.any, "bar");
+    cx.run_until_parked();
+    // Typing selected the first match; Enter replaces it and moves on.
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "bar foo foo\n");
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "bar bar bar\n");
+    assert_eq!(found(&h, cx).0, "No results");
+}
+
+#[gpui::test]
+fn the_close_button_hides_the_widget(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_text(&h, cx, "one two\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.run_until_parked();
+    let close = h.bounds(cx, "find-close").expect("drawn");
+    assert_eq!(close.size.width, px(22.));
+    h.click(cx, "find-close");
+    assert!(!h.context_true(cx, "findWidgetVisible"));
+    assert!(h.context_true(cx, "editorTextFocus"));
+}

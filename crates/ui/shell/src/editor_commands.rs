@@ -11,6 +11,11 @@ pub const CLIPBOARD_COMMANDS: [(&str, &str); 3] = [
     ("editor.action.clipboardPasteAction", "Paste"),
 ];
 
+/// Find commands also claim their keys from the find widget's inputs (`editorFocus`).
+pub fn is_find_command(id: &str) -> bool {
+    nv_editor::find::FIND_COMMANDS.contains(&id)
+}
+
 /// Commands that act on the focused editor (the interceptor's `editorTextFocus` gate).
 pub fn is_editor_command(id: &str) -> bool {
     nv_editor::find_command(id).is_some() || CLIPBOARD_COMMANDS.iter().any(|(c, _)| *c == id)
@@ -23,9 +28,12 @@ pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
             cmd.meta,
             Rc::new(move |args: &Args, _window, cx| {
                 let args = args.clone();
-                Workbench::update_active(cx, move |wb, _, cx| {
+                Workbench::update_active(cx, move |wb, window, cx| {
                     if let Some(view) = wb.active_view() {
-                        view.update(cx, |v, cx| v.run_command(id, &args, cx));
+                        view.update(cx, |v, cx| {
+                            v.run_command(id, &args, cx);
+                            v.sync_find_widget(window, cx);
+                        });
                     }
                 })
             }),

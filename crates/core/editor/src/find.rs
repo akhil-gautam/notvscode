@@ -156,7 +156,9 @@ fn compile(state: &FindState) -> Result<Option<Regex>, String> {
 /// VS Code `isValidMatch` for "Match Whole Word": each end touches the haystack edge, a
 /// non-word char, or the match itself starts/ends with a non-word char.
 fn is_valid_match(hay: &str, m: &Range<usize>, seps: &str) -> bool {
-    let regular = |c: char| words::classify(c, seps) == CharClass::Regular;
+    // A line break is a boundary too (VS Code `leftIsWordBounday` / `rightIsWordBounday`).
+    let regular =
+        |c: char| c != '\n' && c != '\r' && words::classify(c, seps) == CharClass::Regular;
     let inner = &hay[m.clone()];
     let left = m.start == 0
         || hay[..m.start]
@@ -544,6 +546,11 @@ impl Editor {
     pub fn set_find_options(&mut self, is_regex: bool, whole_word: bool, match_case: bool) {
         let s = &mut self.find.state;
         (s.is_regex, s.whole_word, s.match_case) = (is_regex, whole_word, match_case);
+    }
+
+    /// The widget's chevron: show or hide the replace row.
+    pub fn set_find_replace_revealed(&mut self, revealed: bool) {
+        self.find.state.replace_revealed = revealed;
     }
 
     /// The scope actually searched: multi-line ranges cover whole lines, and a range ending

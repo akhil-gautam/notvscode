@@ -285,7 +285,11 @@ impl Workbench {
         crate::groups::write_group_context(self, &mut view);
         self.write_explorer_context(&mut view);
         self.write_search_context(&mut view);
-        if let Some(doc) = self.documents.iter().find(|d| d.view.read(cx).is_focused()) {
+        if let Some(doc) = self
+            .documents
+            .iter()
+            .find(|d| d.view.read(cx).contains_focus())
+        {
             doc.view.read(cx).write_context(&mut view);
         }
         ContextKeys::layered(&[&cx.global::<ContextKeysGlobal>().0, &self.context, &view])

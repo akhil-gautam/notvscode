@@ -3,6 +3,7 @@
 //! draws it.
 pub mod cache;
 mod element;
+pub mod find_widget;
 mod input;
 pub mod plan;
 pub mod scrollbars;

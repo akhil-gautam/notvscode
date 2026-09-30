@@ -1,6 +1,6 @@
 use crate::keyboard::KeyboardLayoutGlobal;
 use crate::{
-    editor_commands::is_editor_command,
+    editor_commands::{is_editor_command, is_find_command},
     globals::{ContextKeysGlobal, KeymapGlobal, dispatch_command},
     workbench::{ActiveWorkbench, Workbench},
 };
@@ -154,8 +154,13 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     // Editor commands only claim their keys (and chord prefixes) while an editor has text
     // focus; otherwise the key goes on to the focused widget (the palette's text field
     // handles cmd+a/c/v/x).
+    // The find widget's commands also claim theirs while its inputs have focus (VS Code
+    // binds them `when: editorFocus`).
     let editor_focus = ctx.is_true("editorTextFocus");
-    let keep = |command: &str| editor_focus || !is_editor_command(command);
+    let widget_focus = ctx.is_true("editorFocus");
+    let keep = |command: &str| {
+        editor_focus || !is_editor_command(command) || (widget_focus && is_find_command(command))
+    };
 
     let (resolution, had_pending, since) = cx.update_global::<KeymapGlobal, _>(|km, _| {
         if km

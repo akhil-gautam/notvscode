@@ -221,6 +221,15 @@ impl Element for EditorElement {
                 .trunc()
                 .clamp(0.0, metrics.max_scroll_x(total, view.max_line_width));
 
+            let (find_matches, current_match, find_scope) = if view.editor.find_state().revealed {
+                (
+                    view.editor.find_matches().to_vec(),
+                    view.editor.current_find_match(),
+                    view.editor.find_scope().unwrap_or_default(),
+                )
+            } else {
+                Default::default()
+            };
             let state = ViewState {
                 // Not `focus_handle.is_focused`: that stays true in an inactive window.
                 focused: view.focused,
@@ -228,6 +237,9 @@ impl Element for EditorElement {
                 marked,
                 scroll_x: view.scroll_x,
                 max_line_width: view.max_line_width,
+                find_matches,
+                current_match,
+                find_scope,
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
             let plan = Rc::new(plan::build_plan(
@@ -370,7 +382,12 @@ impl Element for EditorElement {
             for r in &plan.rects {
                 if matches!(
                     r.kind,
-                    RectKind::CurrentLine | RectKind::Selection | RectKind::SelectionCutout
+                    RectKind::CurrentLine
+                        | RectKind::Selection
+                        | RectKind::SelectionCutout
+                        | RectKind::FindScope
+                        | RectKind::FindMatch
+                        | RectKind::CurrentFindMatch
                 ) {
                     paint(window, r);
                 }

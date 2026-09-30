@@ -157,6 +157,11 @@ fn whole_word_uses_word_separators_and_non_word_match_edges() {
     // A match that starts and ends with separators is a whole word anywhere.
     ed.set_find_search("(x)");
     assert_eq!(ed.find_matches(), &[9..12, 13..16]);
+    // Line breaks are word boundaries.
+    let mut ed = editor("|abc abc\nabc\r\nabcd");
+    exec(&mut ed, "toggleFindWholeWord");
+    ed.set_find_search("abc");
+    assert_eq!(ed.find_matches(), &[0..3, 4..7, 8..11]);
 }
 
 #[test]

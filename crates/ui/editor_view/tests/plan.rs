@@ -322,3 +322,26 @@ fn horizontal_scroll_shifts_the_text_and_sizes_a_12px_scrollbar() {
         "{snap}"
     );
 }
+
+#[test]
+fn find_matches_scope_and_current_match_are_painted_over_selections() {
+    let mut ed = editor("|ab ab\ncd ab");
+    let state = ViewState {
+        find_matches: vec![0..2, 3..5, 10..12],
+        current_match: Some(3..5),
+        find_scope: std::iter::once(7..12).collect(),
+        ..focused()
+    };
+    let snap = plan(&mut ed, &state).snapshot();
+    let kinds: Vec<&str> = snap
+        .lines()
+        .filter_map(|l| l.split(' ').next())
+        .filter(|k| k.starts_with("Find") || k.starts_with("CurrentFind"))
+        .collect();
+    assert_eq!(
+        kinds,
+        ["FindScope", "FindMatch", "CurrentFindMatch", "FindMatch"],
+        "{snap}"
+    );
+    assert!(snap.contains("CurrentFindMatch x="), "{snap}");
+}

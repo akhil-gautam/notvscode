@@ -37,6 +37,74 @@ pub struct EditorStyle {
     pub scrollbar_thumb_active: Hsla,
     /// Indexed by `HighlightId.0`.
     pub tokens: Vec<TokenPaint>,
+    pub find: FindStyle,
+}
+
+/// The find widget and the find decorations (`findWidget.css`, `editor.find*` colours).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FindStyle {
+    pub background: Hsla,
+    pub foreground: Hsla,
+    pub border: Hsla,
+    /// `--vscode-shadow-lg`: `0 0 12px rgba(0, 0, 0, .14)`.
+    pub shadow: Hsla,
+    pub input_background: Hsla,
+    pub input_border: Hsla,
+    pub input_foreground: Hsla,
+    pub placeholder: Hsla,
+    pub focus_border: Hsla,
+    pub option_active_background: Hsla,
+    pub option_active_border: Hsla,
+    pub option_active_foreground: Hsla,
+    pub option_hover_background: Hsla,
+    pub icon: Hsla,
+    pub hover_background: Hsla,
+    pub disabled: Hsla,
+    pub error_foreground: Hsla,
+    pub error_border: Hsla,
+    pub input_selection: Hsla,
+    /// `editor.findMatchBackground`: the current match.
+    pub match_background: Hsla,
+    /// `editor.findMatchHighlightBackground`: the other matches.
+    pub match_highlight: Hsla,
+    /// `editor.findRangeHighlightBackground`: the Find in Selection scope.
+    pub range_highlight: Hsla,
+}
+
+impl FindStyle {
+    pub fn from_theme(theme: &Theme) -> Self {
+        let clear = nv_theme::Rgba {
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a: 0.,
+        };
+        let color = |key: &str| hsla(theme.color_or(key, clear));
+        Self {
+            background: color("editorWidget.background"),
+            foreground: color("editorWidget.foreground"),
+            border: color("widget.border"),
+            shadow: gpui::hsla(0., 0., 0., 0.14),
+            input_background: color("input.background"),
+            input_border: color("input.border"),
+            input_foreground: color("input.foreground"),
+            placeholder: color("input.placeholderForeground"),
+            focus_border: color("focusBorder"),
+            option_active_background: color("inputOption.activeBackground"),
+            option_active_border: color("inputOption.activeBorder"),
+            option_active_foreground: color("inputOption.activeForeground"),
+            option_hover_background: color("inputOption.hoverBackground"),
+            icon: color("icon.foreground"),
+            hover_background: color("toolbar.hoverBackground"),
+            disabled: color("disabledForeground"),
+            error_foreground: color("errorForeground"),
+            error_border: color("inputValidation.errorBorder"),
+            input_selection: color("editor.selectionBackground"),
+            match_background: color("editor.findMatchBackground"),
+            match_highlight: color("editor.findMatchHighlightBackground"),
+            range_highlight: color("editor.findRangeHighlightBackground"),
+        }
+    }
 }
 
 pub fn hsla(c: nv_theme::Rgba) -> Hsla {
@@ -88,6 +156,7 @@ impl EditorStyle {
                     }
                 })
                 .collect(),
+            find: FindStyle::from_theme(theme),
         }
     }
 
@@ -100,6 +169,9 @@ impl EditorStyle {
             Selection if focused => Some(self.selection),
             Selection => Some(self.inactive_selection),
             SelectionCutout => Some(self.background),
+            FindScope => Some(self.find.range_highlight),
+            FindMatch => Some(self.find.match_highlight),
+            CurrentFindMatch => Some(self.find.match_background),
             Cursor => Some(self.cursor),
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),
         }

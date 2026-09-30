@@ -167,6 +167,11 @@ pub struct ViewState {
     pub scroll_x: f32,
     /// Widest line painted so far (VS Code `_maxLineWidth`): sizes the horizontal scrollbar.
     pub max_line_width: f32,
+    /// With the find widget open: the highlighted matches (sorted), the current one, and
+    /// the Find in Selection scope.
+    pub find_matches: Vec<Range<usize>>,
+    pub current_match: Option<Range<usize>>,
+    pub find_scope: Vec<Range<usize>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +181,12 @@ pub enum RectKind {
     /// Editor background over a selection piece, rounded the other way: the inner corner
     /// where two rows of a selection meet (VS Code's `monaco-editor-background` piece).
     SelectionCutout,
+    /// `findScope`: whole lines of the Find in Selection scope.
+    FindScope,
+    /// `findMatch`.
+    FindMatch,
+    /// `currentFindMatch`.
+    CurrentFindMatch,
     Cursor,
     ScrollbarThumb,
     HorizontalScrollbarThumb,
@@ -510,6 +521,57 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         }
     }
     rects.append(&mut mains);
+    // Find decorations paint over the selections (VS Code's `DecorationsOverlay` comes after
+    // `SelectionsOverlay`): the Find in Selection scope's whole lines, then each match
+    // clipped to its rows (a matched line break adds a half-width sliver).
+    for scope in &state.find_scope {
+        for (ix, l) in lines.iter().enumerate() {
+            if in_view(l.row) && scope.start <= ends[ix] && scope.end >= l.buffer_start {
+                rects.push(Rect::new(
+                    RectKind::FindScope,
+                    text_x,
+                    y_of(l.row),
+                    (m.width - text_x).max(0.0),
+                    m.line_height,
+                ));
+            }
+        }
+    }
+    let begin = state.find_matches.partition_point(|r| r.end < first_byte);
+    for r in state.find_matches[begin..]
+        .iter()
+        .take_while(|r| !lines.is_empty() && r.start <= last_byte)
+    {
+        let kind = if state.current_match.as_ref() == Some(r) {
+            RectKind::CurrentFindMatch
+        } else {
+            RectKind::FindMatch
+        };
+        for (ix, l) in lines.iter().enumerate() {
+            let (start, end) = (l.buffer_start, ends[ix]);
+            if !in_view(l.row)
+                || r.end < start
+                || r.start > end
+                || (r.end == start && r.start < start)
+            {
+                continue;
+            }
+            let x0 = measure.x_for_index(l, l.text_index(r.start.max(start) - start));
+            let mut x1 = measure.x_for_index(l, l.text_index(r.end.min(end) - start));
+            if r.end > end {
+                x1 += m.digit_width;
+            }
+            if x1 > x0 {
+                rects.push(Rect::new(
+                    kind,
+                    origin_x + x0,
+                    y_of(l.row),
+                    x1 - x0,
+                    m.line_height,
+                ));
+            }
+        }
+    }
     if state.focused && state.cursor_visible {
         for s in touching() {
             let Some(ix) = line_of(s.head) else { continue };

@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
 # commands: 155 implemented, 848 deferred
-# when keys: 33 implemented, 402 deferred
+# when keys: 36 implemented, 399 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -1020,6 +1020,8 @@ when-implemented explorerResourceMoveableToTrash
 when-implemented explorerResourceReadonly
 when-implemented explorerViewletFocus
 when-implemented filesExplorerFocus
+when-implemented findInputFocussed
+when-implemented findWidgetVisible
 when-implemented foldersViewVisible
 when-implemented hasSearchResult
 when-implemented inQuickOpen
@@ -1029,6 +1031,7 @@ when-implemented listHasSelectionOrFocus
 when-implemented multipleEditorGroups
 when-implemented openFolderWorkspaceSupport
 when-implemented replaceActive
+when-implemented replaceInputFocussed
 when-implemented searchViewletFocus
 when-implemented searchViewletVisible
 when-implemented textInputFocus
@@ -1195,8 +1198,6 @@ when-deferred fileMatchFocus
 when-deferred fileMatchOrFolderMatchFocus
 when-deferred fileMatchOrFolderMatchWithResourceFocus
 when-deferred fileMatchOrMatchFocus
-when-deferred findInputFocussed
-when-deferred findWidgetVisible
 when-deferred firstMatchFocus
 when-deferred focusedSessionIsAttach
 when-deferred focusedView
@@ -1340,7 +1341,6 @@ when-deferred relatedInformationFocus
 when-deferred remoteFileDialogVisible
 when-deferred renameInputVisible
 when-deferred replaceInputBoxFocus
-when-deferred replaceInputFocussed
 when-deferred resource
 when-deferred resourceLangId
 when-deferred resourceScheme

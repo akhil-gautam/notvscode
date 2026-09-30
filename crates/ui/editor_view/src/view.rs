@@ -33,7 +33,7 @@ const REVEAL_LEFT_PADDING: f32 = 30.0;
 const REVEAL_RIGHT_PADDING: f32 = 15.0;
 
 /// Context keys an editor owns; the shell clears them all when no editor has focus.
-pub const CONTEXT_KEYS: [&str; 7] = [
+pub const CONTEXT_KEYS: [&str; 10] = [
     "editorTextFocus",
     "editorFocus",
     "textInputFocus",
@@ -41,6 +41,9 @@ pub const CONTEXT_KEYS: [&str; 7] = [
     "editorHasMultipleSelections",
     "editorLangId",
     "editorReadonly",
+    "findWidgetVisible",
+    "findInputFocussed",
+    "replaceInputFocussed",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +181,7 @@ pub struct EditorView {
     blink_epoch: usize,
     /// The window this view lives in, for its timers' updates ([`nv_widgets::busy`]).
     window: AnyWindowHandle,
+    pub(crate) find_widget: crate::find_widget::FindWidget,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -206,9 +210,11 @@ impl EditorView {
                 cx.notify();
             }),
         ];
+        let find_widget = crate::find_widget::FindWidget::new(&style.find, window, cx);
         Self {
             editor,
             focus_handle,
+            find_widget,
             style,
             marked: None,
             layout: None,
@@ -371,12 +377,17 @@ impl EditorView {
         })
     }
 
-    /// Context keys for the shell's `when` clauses.
+    /// Context keys for the shell's `when` clauses. In the find widget's inputs the editor
+    /// has focus (`editorFocus`) but its text does not (`editorTextFocus`).
     pub fn write_context(&self, ctx: &mut ContextKeys) {
         let focused = self.focused;
+        let w = &self.find_widget;
         ctx.set_bool("editorTextFocus", focused);
-        ctx.set_bool("editorFocus", focused);
-        ctx.set_bool("textInputFocus", focused);
+        ctx.set_bool("editorFocus", self.contains_focus());
+        ctx.set_bool("textInputFocus", self.contains_focus());
+        ctx.set_bool("findWidgetVisible", self.editor.find_state().revealed);
+        ctx.set_bool("findInputFocussed", w.find_focused);
+        ctx.set_bool("replaceInputFocussed", w.replace_focused);
         let sels = self.editor.selections();
         ctx.set_bool(
             "editorHasSelection",
@@ -910,7 +921,8 @@ impl EditorView {
     /// composing) and has no editor binding, so the view types the line break itself.
     fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let m = ev.keystroke.modifiers;
-        if ev.keystroke.key == "enter"
+        if self.focused
+            && ev.keystroke.key == "enter"
             && !(m.control || m.alt || m.platform || m.function)
             && self.marked.is_none()
         {
@@ -1038,19 +1050,26 @@ impl Focusable for EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let find_widget = self.render_find_widget(cx);
         div()
-            .id("editor")
-            .track_focus(&self.focus_handle)
-            .cursor(CursorStyle::IBeam)
+            .relative()
             .size_full()
-            .on_key_down(cx.listener(Self::on_key_down))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            // VS Code's scrollable element listens on the whole editor (`listenOnDomNode`);
-            // typing must not count as the pointer leaving.
-            .on_hover(cx.listener(Self::on_hover))
-            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_scroll_wheel(cx.listener(Self::on_scroll))
-            .child(EditorElement::new(cx.entity()))
+            .child(
+                div()
+                    .id("editor")
+                    .track_focus(&self.focus_handle)
+                    .cursor(CursorStyle::IBeam)
+                    .size_full()
+                    .on_key_down(cx.listener(Self::on_key_down))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    // VS Code's scrollable element listens on the whole editor
+                    // (`listenOnDomNode`); typing must not count as the pointer leaving.
+                    .on_hover(cx.listener(Self::on_hover))
+                    .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                    .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_scroll_wheel(cx.listener(Self::on_scroll))
+                    .child(EditorElement::new(cx.entity())),
+            )
+            .children(find_widget)
     }
 }
