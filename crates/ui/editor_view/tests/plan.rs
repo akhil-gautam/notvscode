@@ -429,6 +429,26 @@ fn quick_diff_marks_sit_in_the_line_decorations_lane() {
 }
 
 #[test]
+fn diff_line_bands_stay_inside_the_editor_when_scrolled_mid_line() {
+    // Scrolled half a row: the first and last rows stick out of the 54px view; their
+    // bands are cut at its edges instead of painting over what is above and below.
+    let mut ed = editor("|a\nb\nc\nd\ne\nf\ng\nh");
+    ed.set_scroll_row(0.5);
+    let state = decorated(Decorations {
+        lines: vec![(0..4, LineKind::Inserted), (4..8, LineKind::Removed)],
+        ..Decorations::default()
+    });
+    let p = plan(&mut ed, &state);
+    let bands: Vec<(f32, f32)> = p
+        .rects
+        .iter()
+        .filter(|r| matches!(r.kind, RectKind::Line(_)))
+        .map(|r| (r.y, r.h))
+        .collect();
+    assert_eq!(bands, [(0.0, 9.0), (9.0, 18.0), (27.0, 18.0), (45.0, 9.0)]);
+}
+
+#[test]
 fn a_diff_pane_paints_line_and_char_backgrounds_and_its_own_numbers() {
     let mut ed = editor("|same\nnew line\n\nend");
     let state = decorated(Decorations {

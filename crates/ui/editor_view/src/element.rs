@@ -434,14 +434,16 @@ impl Element for EditorElement {
         };
         let plan = &prepaint.plan;
         window.paint_quad(fill(bounds, style.background));
-        for r in &plan.rects {
-            if matches!(
-                r.kind,
-                RectKind::Line(LineKind::Inserted | LineKind::Removed)
-            ) {
-                paint(window, r);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for r in &plan.rects {
+                if matches!(
+                    r.kind,
+                    RectKind::Line(LineKind::Inserted | LineKind::Removed)
+                ) {
+                    paint(window, r);
+                }
             }
-        }
+        });
         // Text-area layers are clipped at the gutter and the minimap, like VS Code's
         // scrollable content.
         let content_right = plan.minimap.map_or(bounds.size.width, |mm| px(mm.x));

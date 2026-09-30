@@ -665,12 +665,18 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                 } else {
                     0.0
                 };
+                // Cut at the view's edges: a row scrolled partly out must not paint over
+                // what is above or below the editor.
+                let (top, bottom) = (
+                    y_of(l.row).max(0.0),
+                    (y_of(l.row) + m.line_height).min(m.height),
+                );
                 rects.push(Rect::new(
                     RectKind::Line(*kind),
                     x,
-                    y_of(l.row),
+                    top,
                     (content_right - x).max(0.0),
-                    m.line_height,
+                    (bottom - top).max(0.0),
                 ));
                 if decorations.signs && *kind != LineKind::Padding {
                     rects.push(Rect::new(
