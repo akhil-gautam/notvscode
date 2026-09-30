@@ -1,7 +1,12 @@
 //! Agent replies as CommonMark (plus GitHub tables, strikethrough and task lists), parsed into
 //! blocks for rendering. Partial markdown (a reply still streaming) parses too: an unclosed
-//! code fence is a code block running to the end.
+//! code fence is a code block running to the end. Quotes and lists nest at most
+//! [`MAX_DEPTH`] deep; deeper ones are flattened into the innermost, so no reply (or saved
+//! thread) can nest deep enough to overflow the stack of whatever walks the blocks.
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+/// How many quotes and lists deep [`parse`]'s blocks may go.
+pub const MAX_DEPTH: usize = 16;
 
 /// A run of text with one style.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -90,6 +95,9 @@ struct Builder {
     heading: Option<u8>,
     code: Option<(Option<String>, String)>,
     table: Option<TableBuild>,
+    /// Quotes, lists and items open beyond [`MAX_DEPTH`]: their content goes to the
+    /// innermost frame kept.
+    flattened: usize,
 }
 
 #[derive(Default)]
@@ -101,6 +109,30 @@ struct TableBuild {
 }
 
 impl Builder {
+    /// A quote, list or item starts; `false` if it is flattened away.
+    fn open_container(&mut self) -> bool {
+        let depth = self
+            .frames
+            .iter()
+            .filter(|f| matches!(f, Frame::Quote(_) | Frame::List { .. }))
+            .count();
+        if self.flattened > 0 || depth >= MAX_DEPTH {
+            self.flattened += 1;
+            return false;
+        }
+        true
+    }
+
+    /// A quote, list or item ends; `false` if it was flattened away.
+    fn close_container(&mut self) -> bool {
+        if self.flattened > 0 {
+            self.flattened -= 1;
+            self.flush_loose();
+            return false;
+        }
+        true
+    }
+
     fn push_block(&mut self, block: Block) {
         // Loose text inside a list item arrives without a paragraph; a list frame on top means
         // an item is missing, which pulldown-cmark never produces.
@@ -156,6 +188,7 @@ pub fn parse(text: &str) -> Vec<Block> {
         heading: None,
         code: None,
         table: None,
+        flattened: 0,
     };
     for event in Parser::new_ext(text, options) {
         match event {
@@ -188,19 +221,32 @@ pub fn parse(text: &str) -> Vec<Block> {
                 }
                 Tag::BlockQuote(_) => {
                     b.flush_loose();
-                    b.frames.push(Frame::Quote(Vec::new()));
+                    if b.open_container() {
+                        b.frames.push(Frame::Quote(Vec::new()));
+                    }
                 }
                 Tag::List(start) => {
                     b.flush_loose();
-                    b.frames.push(Frame::List {
-                        start,
-                        items: Vec::new(),
-                    });
+                    if b.open_container() {
+                        b.frames.push(Frame::List {
+                            start,
+                            items: Vec::new(),
+                        });
+                    }
                 }
-                Tag::Item => b.frames.push(Frame::Item {
-                    checked: None,
-                    blocks: Vec::new(),
-                }),
+                Tag::Item => {
+                    // An item's list is open (never flattened alone), so only an item inside
+                    // a flattened container is flattened.
+                    if b.flattened > 0 {
+                        b.flush_loose();
+                        b.flattened += 1;
+                    } else {
+                        b.frames.push(Frame::Item {
+                            checked: None,
+                            blocks: Vec::new(),
+                        });
+                    }
+                }
                 Tag::Table(_) => {
                     b.flush_loose();
                     b.table = Some(TableBuild::default());
@@ -234,20 +280,25 @@ pub fn parse(text: &str) -> Vec<Block> {
                 }
                 TagEnd::BlockQuote(_) => {
                     b.flush_loose();
-                    if let Some(Frame::Quote(blocks)) = b.frames.pop() {
+                    if b.close_container()
+                        && let Some(Frame::Quote(blocks)) = b.frames.pop()
+                    {
                         b.push_block(Block::Quote(blocks));
                     }
                 }
                 TagEnd::Item => {
                     b.flush_loose();
-                    if let Some(Frame::Item { checked, blocks }) = b.frames.pop()
+                    if b.close_container()
+                        && let Some(Frame::Item { checked, blocks }) = b.frames.pop()
                         && let Some(Frame::List { items, .. }) = b.frames.last_mut()
                     {
                         items.push(ListItem { checked, blocks });
                     }
                 }
                 TagEnd::List(_) => {
-                    if let Some(Frame::List { start, items }) = b.frames.pop() {
+                    if b.close_container()
+                        && let Some(Frame::List { start, items }) = b.frames.pop()
+                    {
                         b.push_block(Block::List { start, items });
                     }
                 }

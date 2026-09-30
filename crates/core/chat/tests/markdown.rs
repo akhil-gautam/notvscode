@@ -107,3 +107,57 @@ fn empty_and_odd_input_does_not_panic() {
         let _ = parse(text);
     }
 }
+
+/// How many containers (quotes, lists) deep `blocks` go.
+fn depth(blocks: &[Block]) -> usize {
+    // Iterative, so measuring a deep result cannot overflow either.
+    let mut deepest = 0;
+    let mut stack: Vec<(&[Block], usize)> = vec![(blocks, 0)];
+    while let Some((blocks, d)) = stack.pop() {
+        deepest = deepest.max(d);
+        for b in blocks {
+            match b {
+                Block::Quote(inner) => stack.push((inner, d + 1)),
+                Block::List { items, .. } => {
+                    for item in items {
+                        stack.push((&item.blocks, d + 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    deepest
+}
+
+#[test]
+fn ten_thousand_levels_of_nesting_are_flattened() {
+    let n = 10_000;
+    let quotes = format!("{}deep\n", "> ".repeat(n));
+    let lists: String = (0..n)
+        .map(|i| format!("{}- item\n", "  ".repeat(i)))
+        .collect();
+    let emphasis = format!("{}x{}", "*_".repeat(n), "_*".repeat(n));
+    for (what, text) in [
+        ("quotes", &quotes),
+        ("lists", &lists),
+        ("emphasis", &emphasis),
+    ] {
+        let blocks = parse(text);
+        assert!(
+            depth(&blocks) <= nv_chat::markdown::MAX_DEPTH,
+            "{what}: {} levels",
+            depth(&blocks)
+        );
+    }
+    // The innermost text survives the flattening.
+    let blocks = parse(&quotes);
+    let mut at = &blocks[..];
+    while let [Block::Quote(inner)] = at {
+        at = inner;
+    }
+    assert!(
+        matches!(at, [Block::Paragraph(s)] if plain(s) == "deep"),
+        "{at:?}"
+    );
+}

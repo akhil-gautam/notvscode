@@ -109,134 +109,167 @@ impl<'a> Markdown<'a> {
             .into_any_element()
     }
 
+    // Each kind of block renders in its own function, so the recursion through quotes and
+    // lists (block -> quote/list -> render -> block) keeps small stack frames.
     fn block(&mut self, b: &Block, last: bool) -> AnyElement {
-        let c = *self.colors;
         let gap = if last { 0. } else { m::PARAGRAPH_GAP };
         match b {
-            Block::Paragraph(spans) => div()
-                .w_full()
-                .mb(px(gap))
-                .child(self.spans(spans, c.foreground, FontWeight::NORMAL))
-                .into_any_element(),
-            Block::Heading { level, spans } => {
-                let em = match level {
-                    1 => 1.538,
-                    2 => 1.231,
-                    3 => 1.077,
-                    _ => 1.,
-                };
-                let size = m::FONT_SIZE * em;
-                div()
-                    .w_full()
-                    .mt(px(size * 1.5))
-                    .mb(px(if last { 0. } else { size * 0.875 }))
-                    .text_size(px(size))
-                    .line_height(px(size * 1.5))
-                    .child(self.spans(spans, c.foreground, FontWeight::SEMIBOLD))
-                    .into_any_element()
-            }
-            Block::Code { text, .. } => {
-                let body = text.strip_suffix('\n').unwrap_or(text).to_string();
-                let id = self.text_id();
-                div()
-                    .debug_selector(|| "chat-code-block".into())
-                    .w_full()
-                    .my(px(if last { 0. } else { m::PARAGRAPH_GAP }))
-                    .border_1()
-                    .border_color(c.input_border)
-                    .rounded(px(m::RADIUS_SMALL))
-                    .bg(c.editor_background)
-                    .child(
-                        div()
-                            .id(id)
-                            .w_full()
-                            .overflow_x_scroll()
-                            .px(px(10.))
-                            .py(px(8.))
-                            .font_family(m::CODE_FONT)
-                            .text_size(px(m::CODE_FONT_SIZE))
-                            .line_height(px(m::CODE_LINE_HEIGHT))
-                            .text_color(c.foreground)
-                            .whitespace_nowrap()
-                            .child(body),
-                    )
-                    .into_any_element()
-            }
-            Block::List { start, items } => {
-                let indent = if start.is_some() { 28. } else { 24. };
-                let mut col = div().w_full().mb(px(gap)).flex().flex_col();
-                for (i, item) in items.iter().enumerate() {
-                    let marker = self.marker(*start, i, item);
-                    col = col.child(
-                        div()
-                            .w_full()
-                            .my(px(4.))
-                            .flex()
-                            .child(div().flex_none().w(px(indent)).child(marker))
-                            .child(div().flex_1().min_w_0().child(self.render(&item.blocks))),
-                    );
-                }
-                col.into_any_element()
-            }
-            Block::Quote(blocks) => div()
-                .w_full()
-                .mb(px(gap))
-                .pl(px(10.))
-                .pr(px(16.))
-                .border_l(px(5.))
-                .border_color(c.quote_border)
-                .rounded(px(m::RADIUS_XSMALL))
-                .bg(c.quote_background)
-                .child(self.render(blocks))
-                .into_any_element(),
-            Block::Rule => div()
-                .w_full()
-                .h(px(1.))
-                .mb(px(gap))
-                .bg(c.separator.opacity(0.33))
-                .into_any_element(),
-            Block::Table { header, rows } => {
-                let cols = header
-                    .len()
-                    .max(rows.iter().map(Vec::len).max().unwrap_or(0));
-                let mut table = div()
-                    .w_full()
-                    .mb(px(gap))
-                    .border_1()
-                    .border_color(c.request_border)
-                    .rounded(px(m::BUBBLE_RADIUS))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col();
-                let all = std::iter::once((header, true)).chain(rows.iter().map(|r| (r, false)));
-                let count = rows.len() + 1;
-                for (r, (cells, head)) in all.enumerate() {
-                    let mut row = div().w_full().flex();
-                    for i in 0..cols {
-                        let empty = Vec::new();
-                        let spans = cells.get(i).unwrap_or(&empty);
-                        let weight = if head {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        };
-                        row = row.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .px(px(6.))
-                                .py(px(4.))
-                                .border_color(c.request_border)
-                                .when(i + 1 < cols, |d| d.border_r_1())
-                                .when(r + 1 < count, |d| d.border_b_1())
-                                .child(self.spans(spans, c.foreground, weight)),
-                        );
-                    }
-                    table = table.child(row);
-                }
-                table.into_any_element()
-            }
+            Block::Paragraph(spans) => self.paragraph(spans, gap),
+            Block::Heading { level, spans } => self.heading(*level, spans, last),
+            Block::Code { text, .. } => self.code_block(text, last),
+            Block::List { start, items } => self.list(*start, items, gap),
+            Block::Quote(blocks) => self.quote(blocks, gap),
+            Block::Rule => self.rule(gap),
+            Block::Table { header, rows } => self.table(header, rows, gap),
         }
+    }
+
+    #[inline(never)]
+    fn paragraph(&mut self, spans: &[Span], gap: f32) -> AnyElement {
+        let c = *self.colors;
+        div()
+            .w_full()
+            .mb(px(gap))
+            .child(self.spans(spans, c.foreground, FontWeight::NORMAL))
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn heading(&mut self, level: u8, spans: &[Span], last: bool) -> AnyElement {
+        let c = *self.colors;
+        let em = match level {
+            1 => 1.538,
+            2 => 1.231,
+            3 => 1.077,
+            _ => 1.,
+        };
+        let size = m::FONT_SIZE * em;
+        div()
+            .w_full()
+            .mt(px(size * 1.5))
+            .mb(px(if last { 0. } else { size * 0.875 }))
+            .text_size(px(size))
+            .line_height(px(size * 1.5))
+            .child(self.spans(spans, c.foreground, FontWeight::SEMIBOLD))
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn code_block(&mut self, text: &str, last: bool) -> AnyElement {
+        let c = *self.colors;
+        let body = text.strip_suffix('\n').unwrap_or(text).to_string();
+        let id = self.text_id();
+        div()
+            .debug_selector(|| "chat-code-block".into())
+            .w_full()
+            .my(px(if last { 0. } else { m::PARAGRAPH_GAP }))
+            .border_1()
+            .border_color(c.input_border)
+            .rounded(px(m::RADIUS_SMALL))
+            .bg(c.editor_background)
+            .child(
+                div()
+                    .id(id)
+                    .w_full()
+                    .overflow_x_scroll()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .font_family(m::CODE_FONT)
+                    .text_size(px(m::CODE_FONT_SIZE))
+                    .line_height(px(m::CODE_LINE_HEIGHT))
+                    .text_color(c.foreground)
+                    .whitespace_nowrap()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn list(&mut self, start: Option<u64>, items: &[ListItem], gap: f32) -> AnyElement {
+        let indent = if start.is_some() { 28. } else { 24. };
+        let mut col = div().w_full().mb(px(gap)).flex().flex_col();
+        for (i, item) in items.iter().enumerate() {
+            let marker = self.marker(start, i, item);
+            col = col.child(
+                div()
+                    .w_full()
+                    .my(px(4.))
+                    .flex()
+                    .child(div().flex_none().w(px(indent)).child(marker))
+                    .child(div().flex_1().min_w_0().child(self.render(&item.blocks))),
+            );
+        }
+        col.into_any_element()
+    }
+
+    #[inline(never)]
+    fn quote(&mut self, blocks: &[Block], gap: f32) -> AnyElement {
+        let c = *self.colors;
+        div()
+            .w_full()
+            .mb(px(gap))
+            .pl(px(10.))
+            .pr(px(16.))
+            .border_l(px(5.))
+            .border_color(c.quote_border)
+            .rounded(px(m::RADIUS_XSMALL))
+            .bg(c.quote_background)
+            .child(self.render(blocks))
+            .into_any_element()
+    }
+
+    fn rule(&self, gap: f32) -> AnyElement {
+        let c = *self.colors;
+        div()
+            .w_full()
+            .h(px(1.))
+            .mb(px(gap))
+            .bg(c.separator.opacity(0.33))
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn table(&mut self, header: &[Vec<Span>], rows: &[Vec<Vec<Span>>], gap: f32) -> AnyElement {
+        let c = *self.colors;
+        let cols = header
+            .len()
+            .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+        let mut table = div()
+            .w_full()
+            .mb(px(gap))
+            .border_1()
+            .border_color(c.request_border)
+            .rounded(px(m::BUBBLE_RADIUS))
+            .overflow_hidden()
+            .flex()
+            .flex_col();
+        let all = std::iter::once((header, true)).chain(rows.iter().map(|r| (r.as_slice(), false)));
+        let count = rows.len() + 1;
+        for (r, (cells, head)) in all.enumerate() {
+            let mut row = div().w_full().flex();
+            for i in 0..cols {
+                let empty = Vec::new();
+                let spans = cells.get(i).unwrap_or(&empty);
+                let weight = if head {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                };
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(6.))
+                        .py(px(4.))
+                        .border_color(c.request_border)
+                        .when(i + 1 < cols, |d| d.border_r_1())
+                        .when(r + 1 < count, |d| d.border_b_1())
+                        .child(self.spans(spans, c.foreground, weight)),
+                );
+            }
+            table = table.child(row);
+        }
+        table.into_any_element()
     }
 
     fn marker(&self, start: Option<u64>, i: usize, item: &ListItem) -> AnyElement {

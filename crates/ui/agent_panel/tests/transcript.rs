@@ -115,3 +115,15 @@ fn a_failed_turn_says_why(cx: &mut TestAppContext) {
         matches!(stop, Some(nv_threads::Stop::Error { message }) if message.contains("Model overloaded"))
     );
 }
+
+#[gpui::test]
+fn deeply_nested_markdown_renders_without_overflowing(cx: &mut TestAppContext) {
+    let lists: String = (0..1_000)
+        .map(|i| format!("{}- {}\n", "  ".repeat(i), "> ".repeat(i % 3)))
+        .collect();
+    let deep = format!("{}bottom\n\n{lists}", "> ".repeat(10_000));
+    let mut h = setup(cx, steps(json!([{"do": "text", "text": deep}])));
+    send(&mut h, "nest");
+    h.until("the turn ends", |p, _| !p.is_busy());
+    assert!(h.bounds("chat-response").is_some());
+}
