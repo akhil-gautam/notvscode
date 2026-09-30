@@ -213,9 +213,25 @@ impl Keymap {
         candidates: &[KeyChord],
         ctx: &ContextKeys,
     ) -> (Resolution, Option<KeyChord>) {
+        self.resolve_chords_where(pending, candidates, ctx, &|_| true)
+    }
+
+    /// [`Keymap::resolve_chords`] over only the bindings whose command `keep` accepts, as if
+    /// the others were not bound (a chord prefix is pending only if a kept binding continues
+    /// it).
+    pub fn resolve_chords_where(
+        &self,
+        pending: &[KeyChord],
+        candidates: &[KeyChord],
+        ctx: &ContextKeys,
+        keep: &dyn Fn(&str) -> bool,
+    ) -> (Resolution, Option<KeyChord>) {
         let want_len = pending.len() + 1;
         for b in self.bindings.iter().rev() {
             if b.keys.len() < want_len || b.keys[..pending.len()] != *pending {
+                continue;
+            }
+            if !keep(&b.command) {
                 continue;
             }
             let Some(chord) = candidates.iter().find(|c| b.keys[pending.len()] == **c) else {

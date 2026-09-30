@@ -220,3 +220,36 @@ fn non_array_top_level_is_one_layer_failure() {
     assert_eq!(report.loaded, 0);
     assert_eq!(report.dropped_invalid, 1);
 }
+
+#[test]
+fn resolve_chords_where_skips_rejected_commands() {
+    let mut km = Keymap::new();
+    km.load_layer(
+        Layer::Default,
+        r#"[
+          { "key": "cmd+c", "command": "workbench.copy" },
+          { "key": "cmd+c", "command": "editor.copy" },
+          { "key": "cmd+k cmd+c", "command": "editor.comment" }
+        ]"#,
+        &all,
+    );
+    let ctx = ContextKeys::new();
+    let not_editor = |c: &str| !c.starts_with("editor.");
+    // The rejected, higher-precedence binding falls through to the lower one.
+    match km
+        .resolve_chords_where(&[], &[chord("cmd+c")], &ctx, &not_editor)
+        .0
+    {
+        Resolution::Match { command, .. } => assert_eq!(command, "workbench.copy"),
+        other => panic!("{other:?}"),
+    }
+    // A prefix that only rejected bindings continue is not pending.
+    assert_eq!(
+        km.resolve_chords_where(&[], &[chord("cmd+k")], &ctx, &not_editor),
+        (Resolution::NoMatch, None)
+    );
+    assert_eq!(
+        km.resolve_chords(&[], &[chord("cmd+k")], &ctx).0,
+        Resolution::Pending
+    );
+}

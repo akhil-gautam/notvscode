@@ -121,6 +121,15 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     // and `when` clauses see that window's context keys.
     let ctx = match window.root::<Workbench>() {
         Some(Some(root)) => {
+            // An IME composition in the focused editor owns the keys (VS Code's keybinding
+            // dispatch skips composition events), whatever gpui_macos sends here.
+            let composing = root.read(cx).documents.iter().any(|d| {
+                let view = d.view.read(cx);
+                view.is_focused() && view.marked_range().is_some()
+            });
+            if composing {
+                return;
+            }
             cx.set_global(ActiveWorkbench {
                 window: window.window_handle(),
                 workbench: root.downgrade(),
@@ -129,6 +138,11 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
         }
         _ => cx.global::<ContextKeysGlobal>().0.clone(),
     };
+    // Editor commands only claim their keys (and chord prefixes) while an editor has text
+    // focus; otherwise the key goes on to the focused widget (the palette's text field
+    // handles cmd+a/c/v/x).
+    let editor_focus = ctx.is_true("editorTextFocus");
+    let keep = |command: &str| editor_focus || !is_editor_command(command);
 
     let (resolution, had_pending, since) = cx.update_global::<KeymapGlobal, _>(|km, _| {
         if km
@@ -139,7 +153,9 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
             km.pending_since = None;
         }
         let had_pending = !km.pending.is_empty();
-        let (r, used) = km.keymap.resolve_chords(&km.pending, &candidates, &ctx);
+        let (r, used) = km
+            .keymap
+            .resolve_chords_where(&km.pending, &candidates, &ctx, &keep);
         match (&r, used) {
             (Resolution::Pending, Some(chord)) => {
                 km.pending.push(chord);
@@ -152,17 +168,6 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
         }
         (r, had_pending, km.pending_since)
     });
-
-    // Editor commands only claim their keys while an editor has text focus; otherwise the
-    // key goes on to the focused widget (the palette's text field handles cmd+a/c/v/x).
-    let resolution = match resolution {
-        Resolution::Match { command, .. }
-            if is_editor_command(&command) && !ctx.is_true("editorTextFocus") =>
-        {
-            Resolution::NoMatch
-        }
-        r => r,
-    };
 
     match resolution {
         Resolution::Match { command, args } => {

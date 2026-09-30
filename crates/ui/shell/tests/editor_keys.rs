@@ -68,3 +68,95 @@ fn enter_in_a_crlf_file_inserts_crlf(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(h.any, "cmd-right enter");
     assert_eq!(h.text(cx), "a\r\n\r\nb\r\n");
 }
+
+fn query(h: &support::Harness, cx: &mut TestAppContext) -> String {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.palette.as_ref().unwrap().read(cx).query(cx)
+        })
+        .unwrap()
+}
+
+fn clipboard(cx: &mut TestAppContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|i| i.text())
+}
+
+#[gpui::test]
+fn the_palette_input_copies_cuts_and_pastes(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.file("p.txt", "abc");
+    h.open(cx, &path);
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    cx.simulate_input(h.any, "hello");
+    cx.simulate_keystrokes(h.any, "cmd-a cmd-c");
+    assert_eq!(clipboard(cx).as_deref(), Some("hello"));
+    cx.simulate_keystrokes(h.any, "cmd-x");
+    assert_eq!(query(&h, cx), "");
+    cx.simulate_keystrokes(h.any, "cmd-v cmd-v");
+    assert_eq!(query(&h, cx), "hellohello");
+    assert_eq!(h.text(cx), "abc", "the editor is untouched");
+}
+
+#[gpui::test]
+fn a_chord_of_editor_commands_waits_only_in_the_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    // No default chord runs an implemented command, so bind one without a `when`.
+    cx.update(|cx| {
+        cx.global_mut::<nv_shell::KeymapGlobal>().keymap.load_layer(
+            nv_keymap::Layer::User,
+            r#"[{ "key": "cmd+k cmd+c", "command": "editor.action.commentLine" }]"#,
+            &|_| true,
+        )
+    });
+    let path = h.file("p.rs", "abc");
+    h.open(cx, &path);
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    cx.simulate_input(h.any, "hi");
+    // Like a completed editor chord, the prefix is not claimed outside the editor: cmd+c
+    // after it copies the palette's query instead of being swallowed as the second key.
+    cx.simulate_keystrokes(h.any, "cmd-a cmd-k");
+    let pending = cx.update(|cx| cx.global::<nv_shell::KeymapGlobal>().pending.len());
+    assert_eq!(pending, 0);
+    cx.simulate_keystrokes(h.any, "cmd-c");
+    assert_eq!(clipboard(cx).as_deref(), Some("hi"));
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.simulate_keystrokes(h.any, "cmd-k cmd-c");
+    assert_eq!(h.text(cx), "// abc", "in the editor the chord runs");
+}
+
+#[gpui::test]
+fn keys_go_to_the_ime_while_composing(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let h = setup(cx);
+    let path = h.file("p.txt", "ab");
+    h.open(cx, &path);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.replace_and_mark_text_in_range(None, "k", None, window, cx)
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "kab");
+    // backspace is deleteLeft, but the composition owns the key.
+    cx.simulate_keystrokes(h.any, "backspace");
+    assert_eq!(h.text(cx), "kab");
+    let marked = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).marked_range()
+        })
+        .unwrap();
+    assert_eq!(marked, Some(0..1));
+}
+
+#[gpui::test]
+fn an_unbound_printable_key_is_typed(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.file("p.txt", "");
+    h.open(cx, &path);
+    // Keystrokes with no binding reach the editor's input handler as their text.
+    cx.simulate_keystrokes(h.any, "shift-q é");
+    assert_eq!(h.text(cx), "Qé");
+}
