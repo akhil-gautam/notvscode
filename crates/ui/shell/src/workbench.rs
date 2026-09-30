@@ -179,6 +179,8 @@ pub struct Workbench {
     pub(crate) suggest_epoch: u64,
     /// The hover shown, or being worked out.
     pub(crate) hover: crate::hover::HoverState,
+    /// Signature help, asked for or shown.
+    pub(crate) parameter_hints: crate::parameter_hints::ParameterHintsState,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -375,6 +377,7 @@ impl Workbench {
             suggest: None,
             suggest_epoch: 0,
             hover: Default::default(),
+            parameter_hints: Default::default(),
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }
@@ -478,6 +481,7 @@ impl Workbench {
             doc.view.read(cx).write_context(&mut view);
             self.write_lsp_context(doc.id, &mut view);
             self.write_suggest_context(doc.id, &mut view, cx);
+            self.write_parameter_hints_context(doc.id, &mut view);
         }
         self.write_diff_context(&mut view, cx);
         ContextKeys::layered(&[

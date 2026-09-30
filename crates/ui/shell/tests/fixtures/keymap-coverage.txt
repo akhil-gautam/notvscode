@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 246 implemented, 757 deferred
-# when keys: 95 implemented, 340 deferred
+# commands: 250 implemented, 753 deferred
+# when keys: 97 implemented, 338 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptSelectedSuggestion
 implemented actions.find
@@ -11,6 +11,7 @@ implemented chatEditing.acceptAllFiles
 implemented chatEditing.discardAllFiles
 implemented closeFindWidget
 implemented closeMarkersNavigation
+implemented closeParameterHints
 implemented closeReferenceSearch
 implemented copyFilePath
 implemented copyRelativeFilePath
@@ -85,6 +86,7 @@ implemented editor.action.selectAllMatches
 implemented editor.action.selectHighlights
 implemented editor.action.showHover
 implemented editor.action.startFindReplaceAction
+implemented editor.action.triggerParameterHints
 implemented editor.action.triggerSuggest
 implemented explorer.openAndPassFocus
 implemented explorer.openToSide
@@ -136,6 +138,8 @@ implemented selectNextPageSuggestion
 implemented selectNextSuggestion
 implemented selectPrevPageSuggestion
 implemented selectPrevSuggestion
+implemented showNextParameterHint
+implemented showPrevParameterHint
 implemented tab
 implemented toggleFindCaseSensitive
 implemented toggleFindInSelection
@@ -289,7 +293,6 @@ deferred chatEditor.action.toggleDiff
 deferred chatEditor.action.undoHunk
 deferred clearFilterCodeActionWidget
 deferred closeBreakpointWidget
-deferred closeParameterHints
 deferred closeQuickDiff
 deferred closeReplaceInFilesWidget
 deferred collapseSectionCodeAction
@@ -405,7 +408,6 @@ deferred editor.action.toggleScreenReaderAccessibilityMode
 deferred editor.action.toggleTabFocusMode
 deferred editor.action.toggleWordWrap
 deferred editor.action.transposeLetters
-deferred editor.action.triggerParameterHints
 deferred editor.action.trimTrailingWhitespace
 deferred editor.action.webvieweditor.findNext
 deferred editor.action.webvieweditor.findPrevious
@@ -723,8 +725,6 @@ deferred settings.action.search
 deferred settings.action.showContextMenu
 deferred settings.action.showPreviousSearch
 deferred settings.action.toggleAiSearch
-deferred showNextParameterHint
-deferred showPrevParameterHint
 deferred suggestWidgetCopy
 deferred terminalSuggestToggleExplainMode
 deferred testing.cancelRun
@@ -1065,6 +1065,8 @@ when-implemented matchFocus
 when-implemented messageVisible
 when-implemented multipleEditorGroups
 when-implemented openFolderWorkspaceSupport
+when-implemented parameterHintsMultipleSignatures
+when-implemented parameterHintsVisible
 when-implemented reference-list.hasResult
 when-implemented referenceSearchVisible
 when-implemented references-view.canNavigate
@@ -1347,8 +1349,6 @@ when-deferred notificationCenterVisible
 when-deferred notificationFocus
 when-deferred notificationToastsVisible
 when-deferred operationInProgress
-when-deferred parameterHintsMultipleSignatures
-when-deferred parameterHintsVisible
 when-deferred pasteWidgetVisible
 when-deferred problemFocus
 when-deferred problemsFilterFocus

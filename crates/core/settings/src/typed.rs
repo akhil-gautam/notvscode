@@ -107,6 +107,16 @@ pub struct EditorSettings {
     pub format_on_save: bool,
     pub suggest: SuggestSettings,
     pub hover: HoverSettings,
+    pub parameter_hints: ParameterHintsSettings,
+}
+
+/// `editor.parameterHints.*`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParameterHintsSettings {
+    /// `editor.parameterHints.enabled`: typing asks for them.
+    pub enabled: bool,
+    /// `editor.parameterHints.cycle`: going past the last signature wraps to the first.
+    pub cycle: bool,
 }
 
 /// `editor.hover.*`.
@@ -442,6 +452,10 @@ impl Settings {
             format_on_save: r.bool("editor.formatOnSave"),
             suggest: suggest_settings(&mut r),
             hover: hover_settings(&mut r),
+            parameter_hints: ParameterHintsSettings {
+                enabled: r.bool("editor.parameterHints.enabled"),
+                cycle: r.bool("editor.parameterHints.cycle"),
+            },
         };
         let workbench = WorkbenchSettings {
             color_theme: r.string("workbench.colorTheme"),

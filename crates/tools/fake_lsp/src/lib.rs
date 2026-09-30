@@ -11,7 +11,8 @@
 //!   implementation (`impl NAME`), references (every occurrence), document highlights;
 //! - hover (the defining line), completion (keywords, the documents' words, `Imported`
 //!   whose resolve adds an import, a snippet; after `.` three methods committed by `(`)
-//!   with resolve, signature help inside `NAME(`, prepare rename and
+//!   with resolve, signature help inside `NAME(` (two overloads for `over…`), prepare
+//!   rename and
 //!   rename, formatting (trailing whitespace), code actions, `fake.applyEdit`, semantic
 //!   tokens, workspace symbols;
 //! - `fake/documentText` returns its copy of a document, so tests can check sync.
@@ -970,22 +971,30 @@ fn signature_help(text: &str, p: Position) -> Option<SignatureHelp> {
             '(' if depth > 0 => depth -= 1,
             '(' => {
                 let name = words(&before[..i]).pop().filter(|(_, r)| r.end == i)?.0;
-                let params = ["a: i32", "b: i32"];
+                let signature = |params: &[&str]| SignatureInformation {
+                    label: format!("{name}({}) -> i32", params.join(", ")),
+                    documentation: Some(Documentation::String(format!("Calls {name}"))),
+                    parameters: Some(
+                        params
+                            .iter()
+                            .map(|p| ParameterInformation {
+                                label: ParameterLabel::Simple(p.to_string()),
+                                documentation: p
+                                    .starts_with("a:")
+                                    .then(|| Documentation::String("the first".into())),
+                            })
+                            .collect(),
+                    ),
+                    active_parameter: None,
+                };
+                // `over…` has two overloads.
+                let signatures = if name.starts_with("over") {
+                    vec![signature(&["a: i32"]), signature(&["a: i32", "b: i32"])]
+                } else {
+                    vec![signature(&["a: i32", "b: i32"])]
+                };
                 return Some(SignatureHelp {
-                    signatures: vec![SignatureInformation {
-                        label: format!("{name}({}) -> i32", params.join(", ")),
-                        documentation: Some(Documentation::String(format!("Calls {name}"))),
-                        parameters: Some(
-                            params
-                                .iter()
-                                .map(|p| ParameterInformation {
-                                    label: ParameterLabel::Simple(p.to_string()),
-                                    documentation: None,
-                                })
-                                .collect(),
-                        ),
-                        active_parameter: None,
-                    }],
+                    signatures,
                     active_signature: Some(0),
                     active_parameter: Some(commas),
                 });

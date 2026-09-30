@@ -1731,12 +1731,14 @@ impl Workbench {
             EditorEvent::LinkClick(offset) => return self.link_click(id, offset, window, cx),
             EditorEvent::Typed => {
                 self.hover_hide(cx);
+                self.parameter_hints_typed(id, window, cx);
                 return self.suggest_typed(id, window, cx);
             }
             EditorEvent::MouseHover(offset) => return self.hover_mouse(id, offset, window, cx),
             EditorEvent::Blurred => {
                 self.suggest_cancel(cx);
                 self.hover_hide(cx);
+                self.parameter_hints_cancel(cx);
             }
             _ => {}
         }
@@ -1744,6 +1746,7 @@ impl Workbench {
             self.hover_hide(cx);
             self.lsp_changed(id, cx);
             self.suggest_changed(id, window, cx);
+            self.parameter_hints_changed(id, window, cx);
             self.marker_cursor_moved(id, cx);
             self.refresh_name(id, cx);
             self.schedule_quick_diff(id, window, cx);

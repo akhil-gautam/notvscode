@@ -99,6 +99,8 @@ impl Layer {
             "editor.hover.sticky": true,
             "editor.hover.hidingDelay": 300,
             "editor.hover.above": true,
+            "editor.parameterHints.enabled": true,
+            "editor.parameterHints.cycle": true,
             "workbench.colorTheme": "Dark 2026",
             "workbench.iconTheme": "vs-seti",
             "workbench.editor.preventPinnedEditorClose": "keyboardAndMouse",

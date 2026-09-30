@@ -48,6 +48,7 @@ fn defaults_are_vs_code_macos_defaults() {
         (hv.enabled, hv.delay, hv.sticky, hv.hiding_delay, hv.above),
         (true, 300, true, 300, true)
     );
+    assert!(s.editor.parameter_hints.enabled && s.editor.parameter_hints.cycle);
     assert!(q.on_trigger_characters && q.accept_on_enter && !q.replace);
     assert!(q.accept_on_commit_character);
     assert!(q.filter_graceful && q.match_on_word_start_only);
