@@ -453,3 +453,40 @@ proptest! {
         prop_assert_eq!(b.text(), edited);
     }
 }
+
+/// VS Code's `alternativeVersionId`: undo back to a state gives that state's id again, so a
+/// document saved there reads clean; any new edit (or one merged into the saved step) gets
+/// a fresh id.
+#[test]
+fn alternative_version_returns_to_an_undone_state() {
+    let mut b = Buffer::new("");
+    let t0 = Instant::now();
+    assert_eq!(b.alternative_version(), 0);
+    b.edit_at(t0, &[(0..0, "a")], &cursors(&[0]), UndoGroup::Auto)
+        .unwrap();
+    let after_a = b.alternative_version();
+    assert_ne!(after_a, 0);
+    b.break_undo_group();
+    b.edit_at(t0, &[(1..1, "b")], &cursors(&[1]), UndoGroup::Auto)
+        .unwrap();
+    let after_b = b.alternative_version();
+    assert_ne!(after_b, after_a);
+    b.undo().unwrap();
+    assert_eq!(b.alternative_version(), after_a);
+    b.redo().unwrap();
+    assert_eq!(b.alternative_version(), after_b);
+    b.undo().unwrap();
+    b.undo().unwrap();
+    assert_eq!(b.alternative_version(), 0);
+    b.redo().unwrap();
+    // A new edit after an undo is a new state, not the undone one.
+    b.edit_at(t0, &[(1..1, "c")], &cursors(&[1]), UndoGroup::Auto)
+        .unwrap();
+    let after_c = b.alternative_version();
+    assert!(![0, after_a, after_b].contains(&after_c));
+    // Typing merged into the step also changes the state.
+    b.edit_at(t0, &[(2..2, "d")], &cursors(&[2]), UndoGroup::Auto)
+        .unwrap();
+    assert_ne!(b.alternative_version(), after_c);
+    assert_eq!(b.history().undo_len(), 2, "d joined c's step");
+}

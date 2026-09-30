@@ -55,6 +55,8 @@ struct Group {
     selections_after: Selections,
     kind: EditKind,
     last_edit: Instant,
+    /// The text state this group leaves behind; changes whenever the group does.
+    id: u64,
 }
 
 #[derive(Debug)]
@@ -65,6 +67,7 @@ pub struct History {
     force_break: bool,
     /// The newest group holds the last edit and nothing (undo, redo) has happened since.
     amendable: bool,
+    next_id: u64,
 }
 
 impl History {
@@ -75,7 +78,20 @@ impl History {
             interval: group_interval,
             force_break: false,
             amendable: false,
+            next_id: 1,
         }
+    }
+
+    /// VS Code's `alternativeVersionId`: names the text state, so undoing back to a state
+    /// yields its id again (0 for the state with nothing to undo). Any edit gives a new id.
+    pub fn alternative_version(&self) -> u64 {
+        self.undo.last().map_or(0, |g| g.id)
+    }
+
+    fn fresh_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
     }
 
     pub fn break_group(&mut self) {
@@ -121,8 +137,10 @@ impl History {
             }
         };
         self.force_break = false;
+        let id = self.fresh_id();
         if can_group {
             let g = self.undo.last_mut().unwrap();
+            g.id = id;
             g.changes = g.changes.compose(&tx.changes);
             g.inverse = inverse.compose(&g.inverse);
             g.selections_after = tx.selections_after;
@@ -138,6 +156,7 @@ impl History {
                 selections_after: tx.selections_after,
                 kind,
                 last_edit: now,
+                id,
             });
         }
     }

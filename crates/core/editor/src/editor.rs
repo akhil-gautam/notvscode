@@ -184,6 +184,16 @@ impl Editor {
     pub fn language(&self) -> &LanguageInfo {
         &self.language
     }
+    /// The text state's id, which undo and redo return to (VS Code `alternativeVersionId`);
+    /// compare with the id at save time to know whether the document is dirty.
+    pub fn alternative_version(&self) -> u64 {
+        self.buffer.alternative_version()
+    }
+    /// End the current undo step, so the next edit starts a new one (VS Code pushes a stack
+    /// element on save).
+    pub fn push_undo_stop(&mut self) {
+        self.buffer.break_undo_group();
+    }
     pub fn is_dirty_since(&self, version: u64) -> bool {
         self.buffer.version() != version
     }

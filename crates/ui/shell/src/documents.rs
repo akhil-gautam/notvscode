@@ -14,7 +14,8 @@ pub struct Document {
     pub path: PathBuf,
     pub view: Entity<EditorView>,
     pub meta: FileMeta,
-    /// Buffer version last written to (or read from) disk.
+    /// [`Editor::alternative_version`] of the text last written to (or read from) disk, so
+    /// undoing back to it reads clean like VS Code.
     pub saved_version: u64,
     _subscription: Subscription,
 }
@@ -28,7 +29,7 @@ impl Document {
     }
 
     pub fn is_dirty(&self, cx: &gpui::App) -> bool {
-        self.view.read(cx).editor().version() != self.saved_version
+        self.view.read(cx).editor().alternative_version() != self.saved_version
     }
 }
 
@@ -122,7 +123,7 @@ impl Workbench {
             ..EditorOptions::default()
         };
         let editor = Editor::new(Buffer::from_rope(loaded.rope), language, options);
-        let saved_version = editor.version();
+        let saved_version = editor.alternative_version();
         let style = EditorStyle::from_theme(cx.theme());
         let view = cx.new(|cx| EditorView::new(editor, style, window, cx));
         let subscription = cx.subscribe_in(&view, window, |wb, _, _: &EditorEvent, window, cx| {
@@ -176,10 +177,14 @@ impl Workbench {
         let doc = &self.documents[ix];
         let path = doc.path.clone();
         let meta = doc.meta.clone();
-        let (rope, version) = {
-            let ed = doc.view.read(cx).editor();
-            (ed.rope().clone(), ed.version())
-        };
+        // VS Code pushes an undo stop on save, so later typing is a new step and undoing it
+        // returns to exactly the saved text.
+        let (rope, version) = doc.view.update(cx, |view, cx| {
+            view.update_editor(cx, |ed| {
+                ed.push_undo_stop();
+                (ed.rope().clone(), ed.alternative_version())
+            })
+        });
         let task = cx
             .background_executor()
             .spawn(async move { nv_fs::save(&path, &rope, &meta).map(|_| path) });

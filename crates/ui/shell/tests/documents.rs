@@ -128,3 +128,41 @@ fn non_utf8_files_open_read_only(cx: &mut TestAppContext) {
     let message = h.window.update(cx, |wb, _, _| wb.message.clone()).unwrap();
     assert!(message.is_some());
 }
+
+#[gpui::test]
+fn undo_back_to_the_saved_text_is_clean(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    assert_eq!(h.title(cx), "● a.txt — notvscode");
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    assert_eq!(h.text(cx), "a");
+    assert_eq!(h.title(cx), "a.txt — notvscode", "undo to the opened text");
+    cx.simulate_keystrokes(h.any, "cmd-shift-z");
+    assert_eq!(h.title(cx), "● a.txt — notvscode");
+
+    // Saved at "xa": typing more then undoing returns to the saved state, clean again;
+    // undoing past it is dirty.
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(h.title(cx), "a.txt — notvscode");
+    cx.simulate_input(h.any, "y");
+    assert_eq!(h.title(cx), "● a.txt — notvscode");
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    assert_eq!(h.text(cx), "xa");
+    assert_eq!(h.title(cx), "a.txt — notvscode", "undo to the saved text");
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    assert_eq!(h.text(cx), "a");
+    assert_eq!(h.title(cx), "● a.txt — notvscode", "undo past the save");
+    cx.simulate_keystrokes(h.any, "cmd-shift-z");
+    assert_eq!(h.title(cx), "a.txt — notvscode", "redo to the saved text");
+
+    // The close prompt follows: clean after undo closes without asking.
+    cx.simulate_input(h.any, "z");
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    assert!(!cx.has_pending_prompt());
+    cx.run_until_parked();
+    assert_eq!(h.tabs(cx), 0);
+}

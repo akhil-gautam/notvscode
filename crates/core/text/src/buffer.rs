@@ -121,6 +121,10 @@ impl Buffer {
     pub fn version(&self) -> u64 {
         self.version
     }
+    /// See [`History::alternative_version`].
+    pub fn alternative_version(&self) -> u64 {
+        self.history.alternative_version()
+    }
     pub fn line_ending(&self) -> LineEnding {
         self.line_ending
     }
