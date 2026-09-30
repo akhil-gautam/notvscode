@@ -1,0 +1,417 @@
+//! Editor groups and their tabs, headless: VS Code's `EditorGroupModel` (preview tabs, open
+//! position, most-recently-used activation on close) and the editor grid reduced to one row
+//! of side-by-side groups (split right, focus by index, move between groups, empty groups
+//! closing themselves). Documents are opaque ids; the shell owns the documents.
+use std::fmt::Debug;
+
+/// Minimum share of the row a group keeps when resized.
+pub const MIN_GROUP_FRACTION: f32 = 0.05;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GroupId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tab<D> {
+    pub doc: D,
+    /// Preview (italic) tab: replaced by the next preview open (`workbench.editor.enablePreview`).
+    pub preview: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenMode {
+    Preview,
+    Pinned,
+}
+
+#[derive(Clone, Debug)]
+pub struct Group<D> {
+    pub id: GroupId,
+    tabs: Vec<Tab<D>>,
+    active: Option<usize>,
+    /// Most recently active first.
+    mru: Vec<D>,
+}
+
+impl<D: Copy + PartialEq + Debug> Group<D> {
+    fn new(id: GroupId) -> Self {
+        Self {
+            id,
+            tabs: Vec::new(),
+            active: None,
+            mru: Vec::new(),
+        }
+    }
+
+    pub fn tabs(&self) -> &[Tab<D>] {
+        &self.tabs
+    }
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+    pub fn active_index(&self) -> Option<usize> {
+        self.active
+    }
+    pub fn active_doc(&self) -> Option<D> {
+        self.active.map(|i| self.tabs[i].doc)
+    }
+    pub fn index_of(&self, doc: D) -> Option<usize> {
+        self.tabs.iter().position(|t| t.doc == doc)
+    }
+    pub fn contains(&self, doc: D) -> bool {
+        self.index_of(doc).is_some()
+    }
+    pub fn preview_index(&self) -> Option<usize> {
+        self.tabs.iter().position(|t| t.preview)
+    }
+    /// Most recently active first.
+    pub fn mru(&self) -> &[D] {
+        &self.mru
+    }
+
+    fn set_active(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.active = Some(index);
+        let doc = self.tabs[index].doc;
+        self.mru.retain(|d| *d != doc);
+        self.mru.insert(0, doc);
+    }
+
+    /// Open per `EditorGroupModel.openEditor`: an open doc is activated (and pinned when
+    /// opened pinned); a preview open replaces the preview tab; anything else goes right of
+    /// the active tab. Returns the doc a preview replaced.
+    fn open(&mut self, doc: D, mode: OpenMode) -> Option<D> {
+        if let Some(i) = self.index_of(doc) {
+            if mode == OpenMode::Pinned {
+                self.tabs[i].preview = false;
+            }
+            self.set_active(i);
+            return None;
+        }
+        let tab = Tab {
+            doc,
+            preview: mode == OpenMode::Preview,
+        };
+        if mode == OpenMode::Preview
+            && let Some(p) = self.preview_index()
+        {
+            let old = std::mem::replace(&mut self.tabs[p], tab).doc;
+            self.mru.retain(|d| *d != old);
+            self.set_active(p);
+            return Some(old);
+        }
+        let at = self.active.map_or(self.tabs.len(), |a| a + 1);
+        self.tabs.insert(at, tab);
+        self.set_active(at);
+        None
+    }
+
+    /// Remove `doc`; if it was active, the most recently used remaining tab becomes active.
+    fn close(&mut self, doc: D) -> bool {
+        let Some(i) = self.index_of(doc) else {
+            return false;
+        };
+        let was_active = self.active == Some(i);
+        self.tabs.remove(i);
+        self.mru.retain(|d| *d != doc);
+        if self.tabs.is_empty() {
+            self.active = None;
+        } else if was_active {
+            let next = self
+                .mru
+                .first()
+                .and_then(|d| self.index_of(*d))
+                .unwrap_or(i.min(self.tabs.len() - 1));
+            self.set_active(next);
+        } else if let Some(a) = self.active {
+            self.active = Some(if a > i { a - 1 } else { a });
+        }
+        true
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EditorGroups<D> {
+    groups: Vec<Group<D>>,
+    /// Share of the row each group takes (sums to 1).
+    sizes: Vec<f32>,
+    active: usize,
+    next_id: u32,
+}
+
+impl<D: Copy + PartialEq + Debug> Default for EditorGroups<D> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
+    /// One empty group.
+    pub fn new() -> Self {
+        Self {
+            groups: vec![Group::new(GroupId(1))],
+            sizes: vec![1.0],
+            active: 0,
+            next_id: 2,
+        }
+    }
+
+    pub fn groups(&self) -> &[Group<D>] {
+        &self.groups
+    }
+    pub fn sizes(&self) -> &[f32] {
+        &self.sizes
+    }
+    pub fn len(&self) -> usize {
+        self.groups.len()
+    }
+    /// Never true: there is always at least one group.
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+    pub fn active_group(&self) -> &Group<D> {
+        &self.groups[self.active]
+    }
+    pub fn active_doc(&self) -> Option<D> {
+        self.active_group().active_doc()
+    }
+    pub fn index_of_group(&self, id: GroupId) -> Option<usize> {
+        self.groups.iter().position(|g| g.id == id)
+    }
+    /// Whether any group shows `doc` (the shell drops documents shown nowhere).
+    pub fn is_open(&self, doc: D) -> bool {
+        self.groups.iter().any(|g| g.contains(doc))
+    }
+
+    fn group_mut(&mut self, index: usize) -> Option<&mut Group<D>> {
+        self.groups.get_mut(index)
+    }
+
+    /// Open `doc` in group `group` (the active group when `None`) and focus that group.
+    /// Returns a doc that a preview open replaced.
+    pub fn open(&mut self, doc: D, mode: OpenMode, group: Option<usize>) -> Option<D> {
+        let index = group
+            .filter(|g| *g < self.groups.len())
+            .unwrap_or(self.active);
+        self.active = index;
+        self.groups[index].open(doc, mode)
+    }
+
+    /// `workbench.action.keepEditor`, or an edit to a preview document: pin it everywhere.
+    pub fn pin(&mut self, doc: D) {
+        for g in &mut self.groups {
+            if let Some(i) = g.index_of(doc) {
+                g.tabs[i].preview = false;
+            }
+        }
+    }
+
+    /// Click a tab.
+    pub fn activate(&mut self, group: usize, tab: usize) {
+        if let Some(g) = self.group_mut(group) {
+            g.set_active(tab);
+            self.active = group;
+        }
+    }
+
+    /// Close `doc` in `group`. An emptied group other than the last one closes
+    /// (`workbench.editor.closeEmptyGroups`).
+    pub fn close(&mut self, group: usize, doc: D) -> bool {
+        let Some(g) = self.group_mut(group) else {
+            return false;
+        };
+        if !g.close(doc) {
+            return false;
+        }
+        if g.is_empty() && self.groups.len() > 1 {
+            self.remove_group(group);
+        }
+        true
+    }
+
+    /// `workbench.action.closeEditorsInGroup` / `closeGroup`: every tab goes and the group
+    /// closes unless it is the only one. Returns the closed docs.
+    pub fn close_group(&mut self, group: usize) -> Vec<D> {
+        let Some(g) = self.group_mut(group) else {
+            return Vec::new();
+        };
+        let docs: Vec<D> = g.tabs.drain(..).map(|t| t.doc).collect();
+        g.active = None;
+        g.mru.clear();
+        if self.groups.len() > 1 {
+            self.remove_group(group);
+        }
+        docs
+    }
+
+    /// `workbench.action.closeOtherEditors`: keep only `doc` in `group`.
+    pub fn close_others(&mut self, group: usize, doc: D) -> Vec<D> {
+        let Some(g) = self.group_mut(group) else {
+            return Vec::new();
+        };
+        let others: Vec<D> = g.tabs.iter().map(|t| t.doc).filter(|d| *d != doc).collect();
+        for d in &others {
+            g.close(*d);
+        }
+        others
+    }
+
+    fn remove_group(&mut self, index: usize) {
+        self.groups.remove(index);
+        let size = self.sizes.remove(index);
+        let neighbour = index.saturating_sub(1).min(self.sizes.len() - 1);
+        self.sizes[neighbour] += size;
+        if self.active > index || self.active == self.groups.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+    }
+
+    fn insert_group(&mut self, at: usize) -> usize {
+        let id = GroupId(self.next_id);
+        self.next_id += 1;
+        let at = at.min(self.groups.len());
+        // The new group takes half of the group it splits from (the one on its left, or the
+        // first group when inserted at 0).
+        let from = at.saturating_sub(1).min(self.sizes.len() - 1);
+        let half = self.sizes[from] / 2.0;
+        self.sizes[from] = half;
+        self.sizes.insert(at, half);
+        self.groups.insert(at, Group::new(id));
+        at
+    }
+
+    /// `workbench.action.splitEditor` (Cmd+\): a new group right of the active one showing
+    /// the active document, focused. Without an active document the new group is empty.
+    pub fn split_right(&mut self) -> usize {
+        let doc = self.active_doc();
+        let at = self.insert_group(self.active + 1);
+        self.active = at;
+        if let Some(doc) = doc {
+            self.groups[at].open(doc, OpenMode::Pinned);
+        }
+        at
+    }
+
+    /// `workbench.action.focus{First,Second,…}EditorGroup` (Cmd+1…): the group at `index`,
+    /// or a new empty group right of the last when `index` is one past the end.
+    pub fn focus_group(&mut self, index: usize) -> bool {
+        if index < self.groups.len() {
+            self.active = index;
+            return true;
+        }
+        if index == self.groups.len() {
+            self.active = self.insert_group(index);
+            return true;
+        }
+        false
+    }
+
+    /// Drag a tab within its group.
+    pub fn move_tab(&mut self, group: usize, from: usize, to: usize) {
+        let Some(g) = self.group_mut(group) else {
+            return;
+        };
+        if from >= g.tabs.len() {
+            return;
+        }
+        let active_doc = g.active_doc();
+        let tab = g.tabs.remove(from);
+        let to = to.min(g.tabs.len());
+        g.tabs.insert(to, tab);
+        g.active = active_doc.and_then(|d| g.index_of(d));
+    }
+
+    /// Drag a tab to another group (at `index`), or `workbench.action.moveEditorToNextGroup`.
+    /// The doc moves (keeping its preview state), becomes active there, and an emptied
+    /// source group closes.
+    pub fn move_to_group(&mut self, doc: D, from: usize, to: usize, index: Option<usize>) {
+        if from == to || from >= self.groups.len() || to >= self.groups.len() {
+            return;
+        }
+        let Some(i) = self.groups[from].index_of(doc) else {
+            return;
+        };
+        let preview = self.groups[from].tabs[i].preview;
+        self.groups[from].close(doc);
+        let target = &mut self.groups[to];
+        if let Some(existing) = target.index_of(doc) {
+            target.set_active(existing);
+        } else {
+            let at = index
+                .unwrap_or_else(|| target.active.map_or(target.tabs.len(), |a| a + 1))
+                .min(target.tabs.len());
+            target.tabs.insert(at, Tab { doc, preview });
+            target.set_active(at);
+        }
+        self.active = to;
+        if self.groups[from].is_empty() && self.groups.len() > 1 {
+            self.remove_group(from);
+        }
+    }
+
+    /// Ctrl+Cmd+Right: move the active document to the next group, creating one if needed.
+    pub fn move_active_to_next_group(&mut self) {
+        let Some(doc) = self.active_doc() else {
+            return;
+        };
+        if self.active_group().tabs.len() == 1 && self.active + 1 == self.groups.len() {
+            return;
+        }
+        let from = self.active;
+        let to = if from + 1 < self.groups.len() {
+            from + 1
+        } else {
+            self.insert_group(from + 1)
+        };
+        self.move_to_group(doc, from, to, None);
+    }
+
+    /// `workbench.action.nextEditor` / `previousEditor`: the next tab in the group, then the
+    /// first tab of the next group, wrapping around.
+    pub fn cycle_editor(&mut self, forward: bool) {
+        let g = &self.groups[self.active];
+        if let Some(a) = g.active {
+            let next = if forward { a + 1 } else { a.wrapping_sub(1) };
+            if next < g.tabs.len() {
+                self.groups[self.active].set_active(next);
+                return;
+            }
+        }
+        let n = self.groups.len();
+        for step in 1..=n {
+            let gi = if forward {
+                (self.active + step) % n
+            } else {
+                (self.active + n - step) % n
+            };
+            let len = self.groups[gi].tabs.len();
+            if len > 0 {
+                self.groups[gi].set_active(if forward { 0 } else { len - 1 });
+                self.active = gi;
+                return;
+            }
+        }
+    }
+
+    /// Drag the sash after group `index` by `delta` (a share of the row).
+    pub fn resize(&mut self, index: usize, delta: f32) {
+        if index + 1 >= self.sizes.len() {
+            return;
+        }
+        let total = self.sizes[index] + self.sizes[index + 1];
+        let left =
+            (self.sizes[index] + delta).clamp(MIN_GROUP_FRACTION, total - MIN_GROUP_FRACTION);
+        self.sizes[index] = left;
+        self.sizes[index + 1] = total - left;
+    }
+
+    /// Double-click a sash: every group gets the same share.
+    pub fn even_sizes(&mut self) {
+        let n = self.sizes.len() as f32;
+        self.sizes.iter_mut().for_each(|s| *s = 1.0 / n);
+    }
+}

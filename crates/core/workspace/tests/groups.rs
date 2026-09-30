@@ -1,0 +1,155 @@
+use nv_workspace::{EditorGroups, OpenMode::*};
+
+/// Tabs of every group: `[a *b ~c]` = active `*`, preview `~`; the active group is marked `>`.
+fn show(g: &EditorGroups<char>) -> String {
+    g.groups()
+        .iter()
+        .enumerate()
+        .map(|(gi, group)| {
+            let tabs: Vec<String> = group
+                .tabs()
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let mut s = String::new();
+                    if group.active_index() == Some(i) {
+                        s.push('*');
+                    }
+                    if t.preview {
+                        s.push('~');
+                    }
+                    s.push(t.doc);
+                    s
+                })
+                .collect();
+            let mark = if gi == g.active_index() { ">" } else { "" };
+            format!("{mark}[{}]", tabs.join(" "))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn preview_tabs_are_replaced_and_pinned_by_a_pinned_open() {
+    let mut g = EditorGroups::new();
+    assert_eq!(g.open('a', Pinned, None), None);
+    assert_eq!(g.open('b', Preview, None), None);
+    assert_eq!(show(&g), ">[a *~b]");
+    // The next preview replaces the preview tab in place.
+    assert_eq!(g.open('c', Preview, None), Some('b'));
+    assert_eq!(show(&g), ">[a *~c]");
+    // Opening an open preview doc pinned pins it.
+    g.open('c', Pinned, None);
+    assert_eq!(show(&g), ">[a *c]");
+    // New tabs open right of the active one.
+    g.activate(0, 0);
+    g.open('d', Pinned, None);
+    assert_eq!(show(&g), ">[a *d c]");
+    g.open('e', Preview, None);
+    g.pin('e');
+    assert_eq!(show(&g), ">[a d *e c]");
+}
+
+#[test]
+fn closing_the_active_tab_activates_the_most_recently_used() {
+    let mut g = EditorGroups::new();
+    for d in ['a', 'b', 'c', 'd'] {
+        g.open(d, Pinned, None);
+    }
+    g.activate(0, 0);
+    g.activate(0, 2);
+    assert_eq!(show(&g), ">[a b *c d]");
+    assert!(g.close(0, 'c'));
+    assert_eq!(show(&g), ">[*a b d]");
+    // Closing an inactive tab keeps the active one.
+    g.close(0, 'b');
+    assert_eq!(show(&g), ">[*a d]");
+    assert_eq!(g.close_others(0, 'd'), vec!['a']);
+    assert_eq!(show(&g), ">[*d]");
+    g.close(0, 'd');
+    assert_eq!(show(&g), ">[]");
+    assert!(!g.close(0, 'z'));
+}
+
+#[test]
+fn split_focus_and_empty_groups_closing() {
+    let mut g = EditorGroups::new();
+    g.open('a', Preview, None);
+    assert_eq!(g.split_right(), 1);
+    assert_eq!(show(&g), "[*~a] >[*a]");
+    assert_eq!(g.sizes(), &[0.5, 0.5]);
+    g.open('b', Pinned, None);
+    assert_eq!(show(&g), "[*~a] >[a *b]");
+    // Cmd+1 focuses group 1; Cmd+3 creates an empty third group; Cmd+5 does nothing.
+    assert!(g.focus_group(0));
+    assert_eq!(g.active_doc(), Some('a'));
+    assert!(g.focus_group(2));
+    assert_eq!(show(&g), "[*~a] [a *b] >[]");
+    assert!(!g.focus_group(4));
+    assert_eq!(g.sizes(), &[0.5, 0.25, 0.25]);
+    // Closing the last tab of a group closes the group; the last group stays.
+    g.close(0, 'a');
+    assert_eq!(g.len(), 2);
+    assert_eq!(g.sizes(), &[0.75, 0.25]);
+    assert_eq!(g.close_group(0), vec!['a', 'b']);
+    assert_eq!(show(&g), ">[]");
+    assert_eq!(g.sizes(), &[1.0]);
+    assert!(g.close_group(0).is_empty());
+    assert_eq!(g.len(), 1);
+}
+
+#[test]
+fn moving_tabs_within_and_between_groups() {
+    let mut g = EditorGroups::new();
+    for d in ['a', 'b', 'c'] {
+        g.open(d, Pinned, None);
+    }
+    g.move_tab(0, 0, 2);
+    assert_eq!(show(&g), ">[b *c a]");
+    // Ctrl+Cmd+Right with no next group creates one.
+    g.move_active_to_next_group();
+    assert_eq!(show(&g), "[*b a] >[*c]");
+    g.move_to_group('a', 0, 1, Some(0));
+    assert_eq!(show(&g), "[*b] >[*a c]");
+    // Moving the only tab out closes the source group.
+    g.move_to_group('b', 0, 1, None);
+    assert_eq!(show(&g), ">[a *b c]");
+    // A lone tab in the last group has nowhere to go.
+    let mut single = EditorGroups::new();
+    single.open('x', Pinned, None);
+    single.move_active_to_next_group();
+    assert_eq!(show(&single), ">[*x]");
+}
+
+#[test]
+fn next_and_previous_editor_cross_groups_and_wrap() {
+    let mut g = EditorGroups::new();
+    g.open('a', Pinned, None);
+    g.open('b', Pinned, None);
+    g.split_right();
+    g.open('c', Pinned, None);
+    assert_eq!(show(&g), "[a *b] >[b *c]");
+    // Each group keeps its own active tab.
+    g.cycle_editor(true);
+    assert_eq!(show(&g), ">[*a b] [b *c]");
+    g.cycle_editor(true);
+    assert_eq!(show(&g), ">[a *b] [b *c]");
+    g.cycle_editor(false);
+    g.cycle_editor(false);
+    assert_eq!(show(&g), "[*a b] >[b *c]");
+    assert!(g.is_open('c'));
+    assert!(!g.is_open('z'));
+}
+
+#[test]
+fn resizing_keeps_a_minimum_and_can_even_out() {
+    let mut g: EditorGroups<char> = EditorGroups::new();
+    g.split_right();
+    g.resize(0, 0.3);
+    assert!((g.sizes()[0] - 0.8).abs() < 1e-6);
+    g.resize(0, 1.0);
+    assert!((g.sizes()[1] - 0.05).abs() < 1e-6);
+    g.resize(1, 0.1);
+    g.even_sizes();
+    assert_eq!(g.sizes(), &[0.5, 0.5]);
+}

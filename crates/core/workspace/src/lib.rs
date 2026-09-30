@@ -1,10 +1,11 @@
 //! The open folder, headless: VS Code's exclude globs and .gitignore rules, the explorer's
-//! file tree, file operations, Quick Open's file index and fuzzy scoring, and workspace
-//! text search. No UI dependencies.
+//! file tree, file operations, Quick Open's file index and fuzzy scoring, workspace text
+//! search, and the editor groups with their tabs. No UI dependencies.
 mod exclude;
 mod file_index;
 pub mod fuzzy;
 mod gitignore;
+mod groups;
 mod names;
 mod ops;
 pub mod search;
@@ -17,6 +18,7 @@ pub use file_index::{
     parse_quick_open_query,
 };
 pub use gitignore::GitIgnore;
+pub use groups::{EditorGroups, Group, GroupId, MIN_GROUP_FRACTION, OpenMode, Tab};
 pub use names::compare_file_names;
 pub use ops::{
     NameProblem, OpError, Severity, create_file, create_folder, delete_permanently, move_into,
