@@ -86,6 +86,11 @@ impl SyntaxState {
         &self.language
     }
 
+    /// The text the tree describes (after the last recorded edit).
+    pub fn rope(&self) -> &Rope {
+        &self.rope
+    }
+
     pub fn disabled(&self) -> Option<&DisabledReason> {
         self.disabled.as_ref()
     }

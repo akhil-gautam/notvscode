@@ -3,11 +3,13 @@
 mod edit;
 mod highlight;
 mod language;
+mod outline;
 mod syntax;
 
 pub use edit::input_edits;
 pub use highlight::{HIGHLIGHT_NAMES, HighlightId, highlight_id_for_capture};
 pub use language::{HighlightQuery, Language, LanguageConfig, LanguageRegistry};
+pub use outline::{FlatSymbol, Symbol, SymbolKind, document_symbols, flatten, symbol_path_at};
 pub use syntax::{
     DisabledReason, MAX_HIGHLIGHT_RANGE, MAX_PARSE_BYTES, PARSE_TIMEOUT, SyntaxState,
 };

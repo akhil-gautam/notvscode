@@ -1,0 +1,613 @@
+//! Document symbols (outline, breadcrumbs, Go to Symbol) from the syntax tree, shaped like
+//! the providers VS Code uses: TypeScript's navtree kinds for JS/TS, rust-analyzer's for Rust,
+//! the JSON and Markdown language services for JSON and Markdown.
+use crate::SyntaxState;
+use nv_text::Rope;
+use std::ops::Range;
+use tree_sitter::Node;
+
+/// VS Code `SymbolKind`, same order and values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum SymbolKind {
+    File = 0,
+    Module,
+    Namespace,
+    Package,
+    Class,
+    Method,
+    Property,
+    Field,
+    Constructor,
+    Enum,
+    Interface,
+    Function,
+    Variable,
+    Constant,
+    String,
+    Number,
+    Boolean,
+    Array,
+    Object,
+    Key,
+    Null,
+    EnumMember,
+    Struct,
+    Event,
+    Operator,
+    TypeParameter,
+}
+
+impl SymbolKind {
+    /// The `symbol-*` codicon.
+    pub fn codicon(self) -> &'static str {
+        use SymbolKind::*;
+        match self {
+            File => "symbol-file",
+            Module => "symbol-module",
+            Namespace => "symbol-namespace",
+            Package => "symbol-package",
+            Class => "symbol-class",
+            Method => "symbol-method",
+            Property => "symbol-property",
+            Field => "symbol-field",
+            Constructor => "symbol-constructor",
+            Enum => "symbol-enum",
+            Interface => "symbol-interface",
+            Function => "symbol-function",
+            Variable => "symbol-variable",
+            Constant => "symbol-constant",
+            String => "symbol-string",
+            Number => "symbol-number",
+            Boolean => "symbol-boolean",
+            Array => "symbol-array",
+            Object => "symbol-object",
+            Key => "symbol-key",
+            Null => "symbol-null",
+            EnumMember => "symbol-enum-member",
+            Struct => "symbol-struct",
+            Event => "symbol-event",
+            Operator => "symbol-operator",
+            TypeParameter => "symbol-type-parameter",
+        }
+    }
+
+    /// The icon's theme color (`symbolIcon.*Foreground`).
+    pub fn color_key(self) -> &'static str {
+        use SymbolKind::*;
+        match self {
+            File => "symbolIcon.fileForeground",
+            Module => "symbolIcon.moduleForeground",
+            Namespace => "symbolIcon.namespaceForeground",
+            Package => "symbolIcon.packageForeground",
+            Class => "symbolIcon.classForeground",
+            Method => "symbolIcon.methodForeground",
+            Property => "symbolIcon.propertyForeground",
+            Field => "symbolIcon.fieldForeground",
+            Constructor => "symbolIcon.constructorForeground",
+            Enum => "symbolIcon.enumeratorForeground",
+            Interface => "symbolIcon.interfaceForeground",
+            Function => "symbolIcon.functionForeground",
+            Variable => "symbolIcon.variableForeground",
+            Constant => "symbolIcon.constantForeground",
+            String => "symbolIcon.stringForeground",
+            Number => "symbolIcon.numberForeground",
+            Boolean => "symbolIcon.booleanForeground",
+            Array => "symbolIcon.arrayForeground",
+            Object => "symbolIcon.objectForeground",
+            Key => "symbolIcon.keyForeground",
+            Null => "symbolIcon.nullForeground",
+            EnumMember => "symbolIcon.enumeratorMemberForeground",
+            Struct => "symbolIcon.structForeground",
+            Event => "symbolIcon.eventForeground",
+            Operator => "symbolIcon.operatorForeground",
+            TypeParameter => "symbolIcon.typeParameterForeground",
+        }
+    }
+
+    /// Go to Symbol by Category (`@:`) group label; `{0}` is the count.
+    pub fn group_label(self) -> &'static str {
+        use SymbolKind::*;
+        match self {
+            File => "files ({0})",
+            Module => "modules ({0})",
+            Namespace => "namespaces ({0})",
+            Package => "packages ({0})",
+            Class => "classes ({0})",
+            Method => "methods ({0})",
+            Property => "properties ({0})",
+            Field => "fields ({0})",
+            Constructor => "constructors ({0})",
+            Enum => "enumerations ({0})",
+            Interface => "interfaces ({0})",
+            Function => "functions ({0})",
+            Variable => "variables ({0})",
+            Constant => "constants ({0})",
+            String => "strings ({0})",
+            Number => "numbers ({0})",
+            Boolean => "booleans ({0})",
+            Array => "arrays ({0})",
+            Object => "objects ({0})",
+            Key => "keys ({0})",
+            Null => "symbols ({0})",
+            EnumMember => "enumeration members ({0})",
+            Struct => "structs ({0})",
+            Event => "events ({0})",
+            Operator => "operators ({0})",
+            TypeParameter => "type parameters ({0})",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    pub name: String,
+    /// Shown after the name (JSON scalar values).
+    pub detail: Option<String>,
+    pub kind: SymbolKind,
+    /// The whole declaration.
+    pub range: Range<usize>,
+    /// The name; Go to Symbol selects it.
+    pub selection_range: Range<usize>,
+    pub children: Vec<Symbol>,
+}
+
+/// A symbol in document order with its parent's name (Go to Symbol's description).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlatSymbol<'a> {
+    pub symbol: &'a Symbol,
+    pub container: Option<&'a str>,
+    pub depth: usize,
+}
+
+/// Symbols of the whole document; empty for languages without an outline or no tree.
+pub fn document_symbols(state: &mut SyntaxState) -> Vec<Symbol> {
+    let id = state.language().config.id;
+    let rope = state.rope().clone();
+    let Some(tree) = state.tree() else {
+        return Vec::new();
+    };
+    let cx = Cx { rope: &rope, id };
+    let mut out = Vec::new();
+    let root = tree.root_node();
+    match id {
+        "json" => json_children(&cx, root, &mut out),
+        "toml" => toml_symbols(&cx, root, &mut out),
+        "markdown" => markdown_symbols(&cx, root, &mut out),
+        "rust" | "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "python" => {
+            walk(&cx, root, None, &mut out)
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The symbols containing `offset`, outermost first (the breadcrumbs).
+pub fn symbol_path_at(symbols: &[Symbol], offset: usize) -> Vec<&Symbol> {
+    let mut path = Vec::new();
+    let mut level = symbols;
+    while let Some(s) = level
+        .iter()
+        .find(|s| s.range.start <= offset && offset <= s.range.end)
+    {
+        path.push(s);
+        level = &s.children;
+    }
+    path
+}
+
+/// Every symbol, depth first in document order.
+pub fn flatten(symbols: &[Symbol]) -> Vec<FlatSymbol<'_>> {
+    fn go<'a>(
+        level: &'a [Symbol],
+        container: Option<&'a str>,
+        depth: usize,
+        out: &mut Vec<FlatSymbol<'a>>,
+    ) {
+        for s in level {
+            out.push(FlatSymbol {
+                symbol: s,
+                container,
+                depth,
+            });
+            go(&s.children, Some(&s.name), depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    go(symbols, None, 0, &mut out);
+    out
+}
+
+struct Cx<'a> {
+    rope: &'a Rope,
+    id: &'static str,
+}
+
+impl Cx<'_> {
+    fn text(&self, node: Node) -> String {
+        self.rope.slice(node.byte_range()).into_owned()
+    }
+}
+
+fn symbol(kind: SymbolKind, name: String, node: Node, name_node: Node) -> Symbol {
+    Symbol {
+        name,
+        detail: None,
+        kind,
+        range: node.byte_range(),
+        selection_range: name_node.byte_range(),
+        children: Vec::new(),
+    }
+}
+
+fn named(cx: &Cx, kind: SymbolKind, node: Node, field: &str) -> Option<Symbol> {
+    let name = node.child_by_field_name(field)?;
+    Some(symbol(kind, cx.text(name), node, name))
+}
+
+/// Recursive walk for code languages: a declaration becomes a symbol whose children are
+/// the declarations inside it; other nodes are transparent.
+fn walk(cx: &Cx, node: Node, parent: Option<SymbolKind>, out: &mut Vec<Symbol>) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        let found = match cx.id {
+            "rust" => rust_symbol(cx, child, parent),
+            "python" => python_symbol(cx, child, parent),
+            _ => js_symbol(cx, child, parent),
+        };
+        match found {
+            Some(Found::Symbol(mut s)) => {
+                walk(cx, child, Some(s.kind), &mut s.children);
+                out.push(s);
+            }
+            Some(Found::Many(many)) => out.extend(many),
+            None => walk(cx, child, parent, out),
+        }
+    }
+}
+
+enum Found {
+    Symbol(Symbol),
+    /// Several symbols from one node (`const a = 1, b = 2`), children already walked.
+    Many(Vec<Symbol>),
+}
+
+fn rust_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found> {
+    use SymbolKind::*;
+    let s = match node.kind() {
+        "function_item" | "function_signature_item" => {
+            let kind = if matches!(parent, Some(Object | Interface)) {
+                Method
+            } else {
+                Function
+            };
+            named(cx, kind, node, "name")
+        }
+        "struct_item" | "union_item" => named(cx, Struct, node, "name"),
+        "enum_item" => named(cx, Enum, node, "name"),
+        "enum_variant" => named(cx, EnumMember, node, "name"),
+        "field_declaration" => named(cx, Field, node, "name"),
+        "trait_item" => named(cx, Interface, node, "name"),
+        "mod_item" => named(cx, Module, node, "name"),
+        "const_item" => named(cx, Constant, node, "name"),
+        "static_item" => named(cx, Variable, node, "name"),
+        "type_item" | "associated_type" => named(cx, TypeParameter, node, "name"),
+        "macro_definition" => named(cx, Function, node, "name"),
+        "impl_item" => {
+            let ty = node.child_by_field_name("type")?;
+            let name = match node.child_by_field_name("trait") {
+                Some(tr) => format!("impl {} for {}", cx.text(tr), cx.text(ty)),
+                None => format!("impl {}", cx.text(ty)),
+            };
+            Some(symbol(Object, name, node, ty))
+        }
+        _ => None,
+    };
+    s.map(Found::Symbol)
+}
+
+fn python_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found> {
+    use SymbolKind::*;
+    let s = match node.kind() {
+        "class_definition" => named(cx, Class, node, "name"),
+        "function_definition" => {
+            let kind = if parent == Some(Class) {
+                Method
+            } else {
+                Function
+            };
+            named(cx, kind, node, "name")
+        }
+        "expression_statement" if parent.is_none() && node.parent()?.kind() == "module" => {
+            let assign = node.named_child(0).filter(|n| n.kind() == "assignment")?;
+            let left = assign
+                .child_by_field_name("left")
+                .filter(|n| n.kind() == "identifier")?;
+            Some(symbol(Variable, cx.text(left), node, left))
+        }
+        _ => None,
+    };
+    s.map(Found::Symbol)
+}
+
+fn js_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found> {
+    use SymbolKind::*;
+    let s = match node.kind() {
+        "function_declaration" | "generator_function_declaration" | "function_signature" => {
+            named(cx, Function, node, "name")
+        }
+        "class_declaration" | "abstract_class_declaration" | "class" => {
+            named(cx, Class, node, "name")
+        }
+        "method_definition" | "method_signature" | "abstract_method_signature" => {
+            let name = node.child_by_field_name("name")?;
+            let text = cx.text(name);
+            let kind = if text == "constructor" && parent == Some(Class) {
+                Constructor
+            } else {
+                Method
+            };
+            Some(symbol(kind, text, node, name))
+        }
+        "public_field_definition" | "property_signature" => named(cx, Property, node, "name"),
+        "field_definition" => named(cx, Property, node, "property"),
+        "interface_declaration" => named(cx, Interface, node, "name"),
+        "enum_declaration" => named(cx, Enum, node, "name"),
+        "property_identifier" if node.parent()?.kind() == "enum_body" => {
+            Some(symbol(EnumMember, cx.text(node), node, node))
+        }
+        "enum_assignment" => named(cx, EnumMember, node, "name"),
+        "type_alias_declaration" => named(cx, Variable, node, "name"),
+        "internal_module" | "module" => named(cx, Module, node, "name"),
+        "lexical_declaration" | "variable_declaration" => {
+            let mut many = Vec::new();
+            let mut cursor = node.walk();
+            for decl in node.named_children(&mut cursor) {
+                if decl.kind() != "variable_declarator" {
+                    continue;
+                }
+                let Some(name) = decl.child_by_field_name("name") else {
+                    continue;
+                };
+                if name.kind() != "identifier" {
+                    continue;
+                }
+                let value = decl.child_by_field_name("value");
+                let kind = match value.map(|v| v.kind()) {
+                    Some("arrow_function" | "function_expression" | "function") => Function,
+                    Some("class") => Class,
+                    _ => Variable,
+                };
+                let mut s = symbol(kind, cx.text(name), decl, name);
+                if let Some(v) = value {
+                    walk_value(cx, v, kind, &mut s.children);
+                }
+                many.push(s);
+            }
+            return Some(Found::Many(many));
+        }
+        _ => None,
+    };
+    s.map(Found::Symbol)
+}
+
+/// A variable's initializer: the declarations inside a function or class value.
+fn walk_value(cx: &Cx, value: Node, kind: SymbolKind, out: &mut Vec<Symbol>) {
+    if matches!(kind, SymbolKind::Function | SymbolKind::Class) {
+        walk(cx, value, Some(kind), out);
+    }
+}
+
+// ---- JSON -------------------------------------------------------------------------------
+
+fn json_kind(value: Node) -> SymbolKind {
+    match value.kind() {
+        "object" => SymbolKind::Module,
+        "string" => SymbolKind::String,
+        "number" => SymbolKind::Number,
+        "array" => SymbolKind::Array,
+        "true" | "false" => SymbolKind::Boolean,
+        _ => SymbolKind::Variable,
+    }
+}
+
+fn json_string(cx: &Cx, node: Node) -> String {
+    let mut cursor = node.walk();
+    let inner: String = node
+        .named_children(&mut cursor)
+        .map(|c| cx.text(c))
+        .collect();
+    inner
+}
+
+/// VS Code `getKeyLabel`: newlines become ↵; a blank key is shown quoted.
+fn json_key_label(key: &str) -> String {
+    let key = key.replace('\n', "\u{21B5}");
+    if key.trim().is_empty() {
+        format!("\"{key}\"")
+    } else {
+        key
+    }
+}
+
+fn json_detail(cx: &Cx, value: Node) -> Option<String> {
+    match value.kind() {
+        "string" => Some(json_string(cx, value)),
+        "number" | "true" | "false" | "null" => Some(cx.text(value)),
+        "array" if value.named_child_count() == 0 => Some("[]".to_string()),
+        "object" if value.named_child_count() == 0 => Some("{}".to_string()),
+        _ => None,
+    }
+}
+
+/// Symbols for the members of an object or the items of an array (named by index).
+fn json_children(cx: &Cx, node: Node, out: &mut Vec<Symbol>) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match (node.kind(), child.kind()) {
+            ("document", "object" | "array") => json_children(cx, child, out),
+            ("object", "pair") => {
+                let (Some(key), Some(value)) = (
+                    child.child_by_field_name("key"),
+                    child.child_by_field_name("value"),
+                ) else {
+                    continue;
+                };
+                let mut s = symbol(
+                    json_kind(value),
+                    json_key_label(&json_string(cx, key)),
+                    child,
+                    key,
+                );
+                s.detail = json_detail(cx, value);
+                json_children(cx, value, &mut s.children);
+                out.push(s);
+            }
+            ("array", _) if !child.is_extra() => {
+                let mut s = symbol(json_kind(child), out.len().to_string(), child, child);
+                s.detail = json_detail(cx, child);
+                json_children(cx, child, &mut s.children);
+                out.push(s);
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---- TOML -------------------------------------------------------------------------------
+
+fn toml_kind(value: Node) -> SymbolKind {
+    match value.kind() {
+        "inline_table" => SymbolKind::Module,
+        "string" => SymbolKind::String,
+        "integer" | "float" => SymbolKind::Number,
+        "boolean" => SymbolKind::Boolean,
+        "array" => SymbolKind::Array,
+        _ => SymbolKind::Variable,
+    }
+}
+
+fn toml_pairs(cx: &Cx, node: Node, out: &mut Vec<Symbol>) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.kind() != "pair" {
+            continue;
+        }
+        let (Some(key), Some(value)) = (child.named_child(0), child.named_child(1)) else {
+            continue;
+        };
+        let mut s = symbol(toml_kind(value), cx.text(key), child, key);
+        if value.kind() == "inline_table" {
+            toml_pairs(cx, value, &mut s.children);
+        }
+        out.push(s);
+    }
+}
+
+fn toml_symbols(cx: &Cx, root: Node, out: &mut Vec<Symbol>) {
+    toml_pairs(cx, root, out);
+    let mut cursor = root.walk();
+    for child in root.named_children(&mut cursor) {
+        let kind = match child.kind() {
+            "table" => SymbolKind::Module,
+            "table_array_element" => SymbolKind::Array,
+            _ => continue,
+        };
+        let Some(key) = child.named_child(0) else {
+            continue;
+        };
+        let mut s = symbol(kind, cx.text(key), child, key);
+        toml_pairs(cx, child, &mut s.children);
+        out.push(s);
+    }
+}
+
+// ---- Markdown ---------------------------------------------------------------------------
+
+/// Headings as VS Code's Markdown language service names them ("## Title"). A heading's
+/// section runs to the line before the next heading of the same or a higher level.
+fn markdown_symbols(cx: &Cx, root: Node, out: &mut Vec<Symbol>) {
+    let mut headings = Vec::new();
+    collect_headings(cx, root, &mut headings);
+    let len = cx.rope.len_bytes();
+    // (level, symbol) stack of open sections.
+    let mut stack: Vec<(usize, Symbol)> = Vec::new();
+    for (i, (level, text, node)) in headings.iter().enumerate() {
+        let end = headings[i + 1..]
+            .iter()
+            .find(|(l, _, _)| l <= level)
+            .map_or(len, |(_, _, next)| next.start_byte());
+        let mut s = symbol(
+            SymbolKind::String,
+            format!("{} {}", "#".repeat(*level), text),
+            *node,
+            *node,
+        );
+        s.range = node.start_byte()..strip_line_break(cx.rope, node.start_byte(), end);
+        while stack.last().is_some_and(|(l, _)| l >= level) {
+            close_section(&mut stack, out);
+        }
+        stack.push((*level, s));
+    }
+    while !stack.is_empty() {
+        close_section(&mut stack, out);
+    }
+}
+
+fn close_section(stack: &mut Vec<(usize, Symbol)>, out: &mut Vec<Symbol>) {
+    if let Some((_, s)) = stack.pop() {
+        match stack.last_mut() {
+            Some((_, parent)) => parent.children.push(s),
+            None => out.push(s),
+        }
+    }
+}
+
+/// ATX and setext headings of the document body (not inside quotes or lists), in order.
+fn collect_headings<'t>(cx: &Cx, node: Node<'t>, out: &mut Vec<(usize, String, Node<'t>)>) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "section" => collect_headings(cx, child, out),
+            "atx_heading" | "setext_heading" => {
+                let (level, text) = heading_parts(cx, child);
+                out.push((level, text, child));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn heading_parts(cx: &Cx, heading: Node) -> (usize, String) {
+    let mut level = 1;
+    let mut text = String::new();
+    let mut cursor = heading.walk();
+    for part in heading.named_children(&mut cursor) {
+        let kind = part.kind();
+        if let Some(n) = kind
+            .strip_prefix("atx_h")
+            .and_then(|k| k.strip_suffix("_marker"))
+            .and_then(|n| n.parse().ok())
+        {
+            level = n;
+        } else if kind == "setext_h2_underline" {
+            level = 2;
+        } else if kind == "inline" || kind == "paragraph" {
+            text = cx.text(part);
+        }
+    }
+    let text = text.trim().trim_end_matches('#').trim().to_string();
+    (level, text)
+}
+
+/// `end` without the one line break before it.
+fn strip_line_break(rope: &Rope, start: usize, end: usize) -> usize {
+    let tail = rope.slice(start.max(end.saturating_sub(2))..end);
+    if tail.ends_with("\r\n") {
+        end - 2
+    } else if tail.ends_with('\n') || tail.ends_with('\r') {
+        end - 1
+    } else {
+        end
+    }
+}

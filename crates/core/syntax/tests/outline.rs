@@ -1,0 +1,193 @@
+use nv_syntax::{
+    LanguageRegistry, Symbol, SymbolKind, SyntaxState, document_symbols, flatten, symbol_path_at,
+};
+use nv_text::Rope;
+
+fn symbols(lang: &str, text: &str) -> Vec<Symbol> {
+    let language = LanguageRegistry::builtin().by_id(lang).unwrap();
+    let mut state = SyntaxState::new(language, &Rope::from_str(text));
+    document_symbols(&mut state)
+}
+
+/// `name:Kind` per symbol, children indented by two spaces.
+fn outline(symbols: &[Symbol]) -> String {
+    flatten(symbols)
+        .iter()
+        .map(|f| {
+            format!(
+                "{}{}:{:?}\n",
+                "  ".repeat(f.depth),
+                f.symbol.name,
+                f.symbol.kind
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn rust_items_nest_with_rust_analyzer_kinds() {
+    let src = r#"
+mod net {
+    pub struct Conn { addr: String, port: u16 }
+    pub enum State { Open, Closed(u8) }
+    pub trait Io { fn read(&self); type Item; }
+    impl Io for Conn { fn read(&self) {} type Item = u8; }
+    impl Conn { pub fn new() -> Self { fn helper() {} todo!() } }
+    const MAX: usize = 3;
+    static NAME: &str = "x";
+    type Alias = u32;
+    macro_rules! m { () => {} }
+}
+fn main() {}
+"#;
+    assert_eq!(
+        outline(&symbols("rust", src)),
+        "net:Module
+  Conn:Struct
+    addr:Field
+    port:Field
+  State:Enum
+    Open:EnumMember
+    Closed:EnumMember
+  Io:Interface
+    read:Method
+    Item:TypeParameter
+  impl Io for Conn:Object
+    read:Method
+    Item:TypeParameter
+  impl Conn:Object
+    new:Method
+      helper:Function
+  MAX:Constant
+  NAME:Variable
+  Alias:TypeParameter
+  m:Function
+main:Function
+"
+    );
+}
+
+#[test]
+fn typescript_uses_the_navtree_kinds() {
+    let src = r#"
+export class Point {
+  x: number;
+  constructor(x: number) { this.x = x; }
+  norm(): number { const inner = 1; return inner; }
+}
+interface Shape { area(): number; name: string }
+enum Color { Red, Green = 2 }
+type Id = string;
+namespace NS { export function f() {} }
+const handler = () => { function nested() {} };
+let a = 1, b = 2;
+"#;
+    assert_eq!(
+        outline(&symbols("typescript", src)),
+        "Point:Class
+  x:Property
+  constructor:Constructor
+  norm:Method
+    inner:Variable
+Shape:Interface
+  area:Method
+  name:Property
+Color:Enum
+  Red:EnumMember
+  Green:EnumMember
+Id:Variable
+NS:Module
+  f:Function
+handler:Function
+  nested:Function
+a:Variable
+b:Variable
+"
+    );
+}
+
+#[test]
+fn javascript_and_python() {
+    let js = "class A { #p = 1; m() {} }\nfunction g() {}\n";
+    assert_eq!(
+        outline(&symbols("javascript", js)),
+        "A:Class\n  #p:Property\n  m:Method\ng:Function\n"
+    );
+    let py = "X = 1\nclass C:\n    def m(self):\n        y = 2\n\ndef f():\n    pass\n";
+    assert_eq!(
+        outline(&symbols("python", py)),
+        "X:Variable\nC:Class\n  m:Method\nf:Function\n"
+    );
+}
+
+#[test]
+fn json_keys_by_value_type_with_details() {
+    let src = r#"{ "name": "nv", "n": 1, "ok": true, "none": null, "list": [1, {"k": 2}], "obj": {}, " ": 0 }"#;
+    let syms = symbols("json", src);
+    assert_eq!(
+        outline(&syms),
+        "name:String
+n:Number
+ok:Boolean
+none:Variable
+list:Array
+  0:Number
+  1:Module
+    k:Number
+obj:Module
+\" \":Number
+"
+    );
+    assert_eq!(syms[0].detail.as_deref(), Some("nv"));
+    assert_eq!(syms[5].detail.as_deref(), Some("{}"));
+    assert_eq!(&src[syms[0].selection_range.clone()], "\"name\"");
+}
+
+#[test]
+fn toml_tables_and_pairs() {
+    let src = "title = \"x\"\n[package]\nname = \"nv\"\nversion = 1\n[[bin]]\npath = \"a\"\n";
+    assert_eq!(
+        outline(&symbols("toml", src)),
+        "title:String\npackage:Module\n  name:String\n  version:Number\nbin:Array\n  path:String\n"
+    );
+}
+
+#[test]
+fn markdown_headings_become_sections() {
+    let src = "# Title\n\ntext\n\n## Part one ##\n\nmore\n\nSetext\n------\n\n# Next\n";
+    let syms = symbols("markdown", src);
+    assert_eq!(
+        outline(&syms),
+        "# Title:String\n  ## Part one:String\n  ## Setext:String\n# Next:String\n"
+    );
+    // The section keeps its trailing blank line, not the line break before "# Next".
+    assert_eq!(syms[0].range, 0..src.find("# Next").unwrap() - 1);
+}
+
+#[test]
+fn the_breadcrumb_path_is_the_chain_of_containing_symbols() {
+    let src = "mod a {\n    struct S { f: u8 }\n    fn g() {}\n}\n";
+    let syms = symbols("rust", src);
+    let at = src.find("f: u8").unwrap();
+    let path: Vec<&str> = symbol_path_at(&syms, at)
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(path, ["a", "S", "f"]);
+    assert!(symbol_path_at(&syms, src.len()).is_empty());
+    let flat = flatten(&syms);
+    assert_eq!(flat[1].container, Some("a"));
+    assert_eq!(SymbolKind::Struct as u8, 22);
+    assert_eq!(SymbolKind::Struct.codicon(), "symbol-struct");
+    assert_eq!(
+        SymbolKind::Enum.color_key(),
+        "symbolIcon.enumeratorForeground"
+    );
+}
+
+#[test]
+fn plain_or_broken_input_never_panics() {
+    assert!(symbols("rust", "fn (").iter().all(|s| !s.name.is_empty()));
+    assert!(symbols("json", "{\"a\": ").len() <= 1);
+    assert!(symbols("markdown", "").is_empty());
+}

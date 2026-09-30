@@ -123,6 +123,8 @@ pub struct Editor {
     /// Whole-text scans for unmatched closing brackets (tests check they stay bounded).
     pub(crate) bracket_scans: usize,
     pub(crate) find: crate::find::FindModel,
+    /// Document symbols and the buffer version they were computed for.
+    symbols: Option<(u64, Vec<nv_syntax::Symbol>)>,
 }
 
 impl Editor {
@@ -160,6 +162,7 @@ impl Editor {
             drag: None,
             selection_start: None,
             find: Default::default(),
+            symbols: None,
         }
     }
 
@@ -315,6 +318,20 @@ impl Editor {
                 }
             }
         }
+    }
+
+    /// Outline symbols (breadcrumbs, Go to Symbol), recomputed once per buffer version.
+    pub fn document_symbols(&mut self) -> &[nv_syntax::Symbol] {
+        let version = self.buffer.version();
+        if self.symbols.as_ref().is_none_or(|(v, _)| *v != version) {
+            let symbols = self
+                .syntax
+                .as_mut()
+                .map(nv_syntax::document_symbols)
+                .unwrap_or_default();
+            self.symbols = Some((version, symbols));
+        }
+        self.symbols.as_ref().map_or(&[], |(_, s)| s)
     }
 
     // ---- viewport -------------------------------------------------------------------------
