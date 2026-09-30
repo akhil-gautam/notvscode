@@ -50,6 +50,7 @@ tree-sitter-python = "0.25"
 tree-sitter-toml-ng = "0.7"
 
 nv_acp = { path = "crates/core/acp" }
+nv_agents = { path = "crates/core/agents" }
 nv_command = { path = "crates/core/command" }
 nv_display = { path = "crates/core/display" }
 nv_editor = { path = "crates/core/editor" }

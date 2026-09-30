@@ -3625,6 +3625,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_agents"
+version = "0.1.0"
+dependencies = [
+ "nv_jsonc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "nv_command"
 version = "0.1.0"
 dependencies = [

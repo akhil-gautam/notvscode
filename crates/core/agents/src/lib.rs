@@ -1,0 +1,11 @@
+//! The agents notvscode can run: the user's own installed, already-logged-in CLIs, spawned as
+//! unmodified binaries. This crate knows which agents exist (built-ins plus the user's
+//! `agents.json`), finds their binaries the way the user's shell would, and builds the command
+//! that starts each one. It never reads or stores credentials: login stays with each CLI.
+mod process;
+mod registry;
+mod search;
+
+pub use process::{output_with_timeout, parse_version, probe_version};
+pub use registry::{AgentSpec, Detected, Protocol, Registry, agents_config_path, builtin_agents};
+pub use search::{SearchPath, fallback_dirs, login_shell_path};
