@@ -8,11 +8,14 @@ pub const BOUNDS_ENV: &str = "NOTVSCODE_WINDOW_BOUNDS";
 /// focus, so a capture never steals focus from the user's apps.
 pub const BACKGROUND_ENV: &str = "NOTVSCODE_BACKGROUND";
 
-/// The first window's bounds: `spec` (see [`BOUNDS_ENV`]) when given, else
-/// [`crate::layout::REFERENCE_WINDOW`] centred on `display` the way VS Code centres a new
-/// window (`x = Math.round(bounds.x + bounds.width / 2 - width / 2)`, same for y).
+/// The first window's bounds: `spec` (see [`BOUNDS_ENV`]) when given, else VS Code's
+/// `doGetNewWindowState` for a window without a workspace: [`crate::layout::DEFAULT_WINDOW`]
+/// centred on `display` (`x = Math.round(bounds.x + bounds.width / 2 - width / 2)`, same for
+/// y), then, when `work_area` is given (the display's visible frame, when it is the only
+/// display), fitted into it like `validateWindowState`.
 pub fn initial_bounds(
     display: Option<Bounds<Pixels>>,
+    work_area: Option<Bounds<Pixels>>,
     spec: Option<&str>,
 ) -> Result<Bounds<Pixels>, String> {
     if let Some(spec) = spec {
@@ -29,14 +32,35 @@ pub fn initial_bounds(
         }
         return Ok(Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
     }
-    let (w, h) = crate::layout::REFERENCE_WINDOW;
-    let origin = display.map_or(point(px(0.), px(0.)), |d| {
+    let (mut w, mut h) = crate::layout::DEFAULT_WINDOW;
+    let (mut x, mut y) = display.map_or((0., 0.), |d| {
         let (dx, dy) = (f32::from(d.origin.x), f32::from(d.origin.y));
         let (dw, dh) = (f32::from(d.size.width), f32::from(d.size.height));
-        point(
-            px((dx + dw / 2. - w / 2.).round()),
-            px((dy + dh / 2. - h / 2.).round()),
+        (
+            (dx + dw / 2. - w / 2.).round(),
+            (dy + dh / 2. - h / 2.).round(),
         )
     });
-    Ok(Bounds::new(origin, size(px(w), px(h))))
+    if let Some(a) = work_area {
+        let (ax, ay) = (f32::from(a.origin.x), f32::from(a.origin.y));
+        let (aw, ah) = (f32::from(a.size.width), f32::from(a.size.height));
+        // VS Code: `o.x<c.x&&(o.x=c.x),o.y<c.y&&(o.y=c.y)`, then
+        // `o.width>c.width&&(o.width=c.width)` (and height), then
+        // `o.x>c.x+c.width-128&&(o.x=c.x+c.width-o.width)` (and y), then the first step again.
+        let inside = |x: &mut f32, y: &mut f32| {
+            *x = x.max(ax);
+            *y = y.max(ay);
+        };
+        inside(&mut x, &mut y);
+        w = w.min(aw);
+        h = h.min(ah);
+        if x > ax + aw - 128. {
+            x = ax + aw - w;
+        }
+        if y > ay + ah - 128. {
+            y = ay + ah - h;
+        }
+        inside(&mut x, &mut y);
+    }
+    Ok(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
 }

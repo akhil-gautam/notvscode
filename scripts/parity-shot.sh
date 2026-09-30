@@ -44,12 +44,31 @@ if [ -z "$found" ]; then
     echo "parity-shot: no notvscode window after 30 s" >&2
     exit 1
 fi
-set -- $found
-id=$1
-if [ "$2x$3" != "1440x900" ]; then
-    echo "parity-shot: window is $2x$3 pt, expected 1440x900" >&2
-    exit 1
-fi
+# The window manager may still be placing it (Stage Manager fits new windows into its stage,
+# and the app never fights that): wait until two readings in a row say 1440x900.
+stable=0
+i=0
+while :; do
+    set -- $found
+    id=$1
+    size="$2x$3"
+    if [ "$size" = "1440x900" ]; then
+        stable=$((stable + 1))
+        [ $stable -ge 2 ] && break
+    else
+        stable=0
+    fi
+    i=$((i + 1))
+    if [ $i -ge 8 ]; then
+        echo "parity-shot: window is $size pt, expected 1440x900 (Stage Manager on? turn it off for the capture)" >&2
+        exit 1
+    fi
+    sleep 0.5
+    found=$(swift scripts/window-id.swift notvscode 2>/dev/null) || {
+        echo "parity-shot: lost the notvscode window (or it became frontmost)" >&2
+        exit 1
+    }
+done
 sleep 1 # let the first frame (file loaded, highlighted) reach the screen
 if ! screencapture -x -o -l "$id" "$out"; then
     echo "parity-shot: screencapture failed (Screen Recording permission?)" >&2

@@ -143,6 +143,10 @@ pub const STATUS_LAST_ITEM_PADDING: f32 = tokens::SPACING_2;
 pub const STATUS_FONT: f32 = 12.;
 pub const STATUS_ICON: f32 = 16.;
 
+/// VS Code `DEFAULT_EMPTY_WINDOW_SIZE`, a new window without a workspace (main.js:
+/// `ER={width:1200,height:800}`; 1440x900 is the size with a folder, plan 3).
+pub const DEFAULT_WINDOW: (f32, f32) = (1200., 800.);
+
 /// VS Code's reference window size (the parity screenshots): 1440x900 pt.
 pub const REFERENCE_WINDOW: (f32, f32) = (1440., 900.);
 

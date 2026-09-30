@@ -12,14 +12,20 @@ fn main() {
         if let Some(path) = nv_shell::user_keybindings_path() {
             nv_shell::load_user_keybindings(cx, &path);
         }
-        // VS Code's reference window size (the parity screenshots are 1440x900 pt), centred,
-        // unless NOTVSCODE_WINDOW_BOUNDS pins it.
-        let display = cx.primary_display().map(|d| d.bounds());
+        // VS Code's new-window size, centred on the primary display and, when it is the only
+        // one, fitted into its visible frame; NOTVSCODE_WINDOW_BOUNDS (the parity capture) pins
+        // it instead.
+        let primary = cx.primary_display();
+        let display = primary.as_ref().map(|d| d.bounds());
+        let work_area = primary
+            .filter(|_| cx.displays().len() == 1)
+            .map(|d| d.visible_bounds());
         let spec = std::env::var(nv_window::BOUNDS_ENV).ok();
-        let bounds = nv_window::initial_bounds(display, spec.as_deref()).unwrap_or_else(|err| {
-            tracing::error!(%err, "ignoring window bounds");
-            nv_window::initial_bounds(display, None).expect("default bounds")
-        });
+        let bounds =
+            nv_window::initial_bounds(display, work_area, spec.as_deref()).unwrap_or_else(|err| {
+                tracing::error!(%err, "ignoring window bounds");
+                nv_window::initial_bounds(display, work_area, None).expect("default bounds")
+            });
         // NOTVSCODE_BACKGROUND=1: open behind the user's apps without activating (captures).
         let background = std::env::var_os(nv_window::BACKGROUND_ENV).is_some_and(|v| v == "1");
         let window = cx
@@ -41,19 +47,6 @@ fn main() {
                 |window, cx| cx.new(|cx| Workbench::new(window, cx)),
             )
             .expect("open window");
-        // Stage Manager (on here: `com.apple.WindowManager GloballyEnabled = 1`) may fit a new
-        // window into its stage, which would explain the 1412x882 at (50,50) the task-11 review
-        // saw. gpui passes the requested size to `initWithContentRect` unchanged, so re-assert
-        // it once the window is on screen and log what AppKit did.
-        window
-            .update(cx, |_, window, _| {
-                let actual = window.bounds();
-                if actual.size != bounds.size {
-                    tracing::warn!(?actual, requested = ?bounds, "window was resized on open");
-                    window.resize(bounds.size);
-                }
-            })
-            .expect("window is open");
         // `notvscode a b` opens every path like `code a b`; a missing one opens as a new file
         // that the first save creates.
         let paths: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
