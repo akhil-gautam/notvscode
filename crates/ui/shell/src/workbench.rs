@@ -74,6 +74,9 @@ pub struct Workbench {
     pub context: ContextKeys,
     /// Frames this workbench has rendered (tests check that a reveal redraws).
     pub(crate) renders: u64,
+    /// The window this workbench lives in, for its tasks' and timers' updates
+    /// ([`nv_widgets::busy`]).
+    pub(crate) window: AnyWindowHandle,
     /// Default, user and (with a folder open) workspace settings, merged.
     pub settings: SettingsStore,
     /// The open folder (VS Code's single-folder workspace).
@@ -128,6 +131,7 @@ impl Workbench {
             window: window.window_handle(),
             workbench: cx.entity().downgrade(),
         });
+        crate::settings::register_window(window.window_handle(), cx);
         // VS Code leaves chord mode when the window loses focus.
         // The shell's colours follow window activation; VS Code also leaves chord mode.
         // Both also redraw everything (`refresh`, past any cached view): macOS presents no
@@ -200,6 +204,7 @@ impl Workbench {
                 .and_then(|m| m.0.clone()),
             context,
             renders: 0,
+            window: window.window_handle(),
             settings,
             folder: None,
             workspace_watcher: None,

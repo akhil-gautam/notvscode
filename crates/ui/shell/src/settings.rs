@@ -4,13 +4,16 @@
 //! color theme, like VS Code's configuration change events.
 use crate::{globals::ThemeGlobal, workbench::Workbench};
 use futures::StreamExt;
-use gpui::{App, Context, Global, Window, px};
+use gpui::{AnyWindowHandle, App, AsyncApp, Context, Global, Window, px};
 use nv_editor_view::{EditorStyle, MinimapStyle};
 use nv_fs::watch::Watcher;
 use nv_settings::{CursorBlinking, Settings, SettingsStore};
 use nv_theme::Theme;
+use nv_widgets::busy::{self, Unavailable};
 use std::{
+    cell::RefCell,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -89,13 +92,48 @@ pub fn watch_file(cx: &mut App, path: &Path, on_change: fn(&mut App)) -> Option<
             return None;
         }
     };
+    let windows = cx.default_global::<WorkbenchWindows>().clone();
     cx.spawn(async move |cx| {
         while rx.next().await.is_some() {
-            cx.update(on_change);
+            update_app_when_free(&windows, cx, on_change).await;
         }
     })
     .detach();
     Some(watcher)
+}
+
+/// The workbench windows opened so far, shared with the settings watchers: a change applies
+/// to the whole app, and goes through one of them because an update through a window waits
+/// out a busy app where `AsyncApp::update` panics ([`nv_widgets::busy`]).
+#[derive(Clone, Default)]
+struct WorkbenchWindows(Rc<RefCell<Vec<AnyWindowHandle>>>);
+impl Global for WorkbenchWindows {}
+
+/// A workbench window opened (called by [`Workbench::new`]).
+pub(crate) fn register_window(window: AnyWindowHandle, cx: &mut App) {
+    cx.default_global::<WorkbenchWindows>()
+        .0
+        .borrow_mut()
+        .push(window);
+}
+
+/// Runs `update` through the first open window of `windows`, trying again every
+/// [`busy::BUSY_RETRY`] while the app is busy; closed windows are forgotten. With no window
+/// open (before the first one, after the last) it runs directly.
+async fn update_app_when_free(windows: &WorkbenchWindows, cx: &mut AsyncApp, update: fn(&mut App)) {
+    loop {
+        // Not borrowed across `update`, which may open a window.
+        let first = windows.0.borrow().first().copied();
+        let Some(window) = first else {
+            cx.update(update);
+            return;
+        };
+        match busy::try_update_window(window, cx, |_, cx| update(cx)) {
+            Ok(()) => return,
+            Err(Unavailable::Gone) => windows.0.borrow_mut().retain(|w| *w != window),
+            Err(Unavailable::Busy) => cx.background_executor().timer(busy::BUSY_RETRY).await,
+        }
+    }
 }
 
 /// Re-read the user's `settings.json` and apply it everywhere. A file that fails to parse

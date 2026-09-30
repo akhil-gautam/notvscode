@@ -1075,14 +1075,14 @@ impl Workbench {
                     cx.background_executor()
                         .timer(Duration::from_millis(delay))
                         .await;
-                    this.update_in(cx, |wb, window, cx| {
+                    update_workbench(&this, cx, |wb, window, cx| {
                         let Some(ix) = wb.index_of(id) else { return };
                         let doc = &wb.documents[ix];
                         if doc.autosave_epoch == epoch && doc.is_dirty(cx) {
                             wb.save_document(id, false, window, cx).detach();
                         }
                     })
-                    .ok();
+                    .await;
                 })
                 .detach();
             }
@@ -1244,7 +1244,7 @@ fn dedupe_key(path: &Path) -> PathBuf {
 /// and a dropped write its save in flight, for good. Tries again on a timer every
 /// [`BUSY_RETRY`] (16ms, not a frame callback, so it also runs for a window macOS is not
 /// drawing) until the update runs, or until the workbench is gone (`None`).
-async fn update_workbench<R>(
+pub(crate) async fn update_workbench<R>(
     this: &WeakEntity<Workbench>,
     cx: &mut AsyncWindowContext,
     update: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) -> R,

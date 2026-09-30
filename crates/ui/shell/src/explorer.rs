@@ -5,6 +5,7 @@
 //! no folder it shows VS Code's "no folder" welcome.
 use crate::explorer_ops::{DraggedEntry, EditKind};
 use crate::{
+    documents::update_workbench,
     file_icons::file_icon,
     globals::{AppHandler, ThemeExt},
     layout::{self as l, ShellColors},
@@ -146,12 +147,10 @@ impl Workbench {
         };
         cx.spawn_in(window, async move |this, cx| {
             while let Some(batch) = rx.next().await {
-                if this
-                    .update_in(cx, |wb, window, cx| {
-                        wb.on_disk_changes(&batch.paths, batch.rescan, window, cx)
-                    })
-                    .is_err()
-                {
+                let applied = update_workbench(&this, cx, |wb, window, cx| {
+                    wb.on_disk_changes(&batch.paths, batch.rescan, window, cx)
+                });
+                if applied.await.is_none() {
                     break;
                 }
             }
@@ -209,7 +208,7 @@ impl Workbench {
             .spawn(async move { read_dir_entries(&read) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            this.update_in(cx, |wb, window, cx| {
+            update_workbench(&this, cx, |wb, window, cx| {
                 let Some(explorer) = &mut wb.explorer else {
                     return;
                 };
@@ -223,7 +222,7 @@ impl Workbench {
                 }
                 cx.notify();
             })
-            .ok();
+            .await;
         })
         .detach();
     }

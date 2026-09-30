@@ -2,7 +2,7 @@
 //! Close Folder, the folder's `.vscode/settings.json`, the window title and command center
 //! naming it, and what is remembered across sessions (recently opened folders and files,
 //! each folder's editor history) in `storage.json`.
-use crate::{settings::FileWatching, workbench::Workbench};
+use crate::{documents::update_workbench, settings::FileWatching, workbench::Workbench};
 use gpui::{App, Context, Global, PathPromptOptions, PromptLevel, Window};
 use nv_fs::watch::Watcher;
 use nv_workspace::Storage;
@@ -97,10 +97,10 @@ impl Workbench {
             let Ok(Ok(Some(paths))) = rx.await else {
                 return;
             };
-            this.update_in(cx, |wb, window, cx| {
+            update_workbench(&this, cx, |wb, window, cx| {
                 wb.open_paths_or_folder(paths, false, window, cx)
             })
-            .ok();
+            .await;
         })
         .detach();
     }
@@ -224,10 +224,12 @@ impl Workbench {
             &["Clear", "Cancel"],
             cx,
         );
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if let Ok(0) = answer.await {
-                cx.update(|_, cx| update_storage(cx, Storage::clear_recent))
-                    .ok();
+                update_workbench(&this, cx, |_, _, cx| {
+                    update_storage(cx, Storage::clear_recent)
+                })
+                .await;
             }
         })
         .detach();

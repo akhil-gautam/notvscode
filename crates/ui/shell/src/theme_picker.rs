@@ -11,6 +11,7 @@ use crate::{
 use gpui::{App, Context, Window};
 use nv_palette::QuickPickItem;
 use nv_theme::{BUILTIN_THEMES, ThemeKind};
+use nv_widgets::busy;
 use nv_workspace::fuzzy;
 use std::time::Duration;
 
@@ -48,17 +49,17 @@ impl Workbench {
             return;
         };
         pick.epoch += 1;
-        let epoch = pick.epoch;
+        let (epoch, window) = (pick.epoch, self.window);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PREVIEW_DELAY).await;
-            this.update(cx, |wb, cx| {
+            busy::update_when_free(window, &this, cx, |wb, cx| {
                 if let Some(QuickKind::Theme(pick)) = wb.quick.as_ref().map(|q| &q.kind)
                     && pick.epoch == epoch
                 {
                     settings::set_theme_by_id(cx, id);
                 }
             })
-            .ok();
+            .await;
         })
         .detach();
     }

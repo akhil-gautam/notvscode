@@ -3,6 +3,7 @@
 //! Delete to the Trash or permanently after VS Code's confirmation, and moving entries by
 //! drag and drop. Open editors follow renamed and moved files.
 use crate::{
+    documents::update_workbench,
     globals::{AppHandler, ThemeExt},
     theme_ext::color,
     workbench::Workbench,
@@ -335,7 +336,7 @@ impl Workbench {
             if answer.await != Ok(0) {
                 return;
             }
-            this.update_in(cx, |wb, window, cx| {
+            update_workbench(&this, cx, |wb, window, cx| {
                 let result = if trash {
                     nv_workspace::move_to_trash(&path)
                 } else {
@@ -356,7 +357,7 @@ impl Workbench {
                     Err(err) => wb.show_op_error(err, window, cx),
                 }
             })
-            .ok();
+            .await;
         })
         .detach();
     }
@@ -383,39 +384,38 @@ impl Workbench {
             if answer.await != Ok(0) {
                 return;
             }
-            let conflict = this
-                .update_in(cx, |wb, window, cx| {
-                    match nv_workspace::move_into(&from, &target, false) {
-                        Ok(to) => {
-                            wb.after_move(&from, &target, to, window, cx);
-                            None
-                        }
-                        Err(OpError::Conflict { name, .. }) => Some(window.prompt(
-                            PromptLevel::Warning,
-                            &format!("A file or folder with the name '{name}' already exists in the destination folder. Do you want to replace it?"),
-                            Some("This action is irreversible!"),
-                            &["Replace", "Cancel"],
-                            cx,
-                        )),
-                        Err(err) => {
-                            wb.show_op_error(err, window, cx);
-                            None
-                        }
+            let conflict = update_workbench(&this, cx, |wb, window, cx| {
+                match nv_workspace::move_into(&from, &target, false) {
+                    Ok(to) => {
+                        wb.after_move(&from, &target, to, window, cx);
+                        None
                     }
-                })
-                .ok()
-                .flatten();
+                    Err(OpError::Conflict { name, .. }) => Some(window.prompt(
+                        PromptLevel::Warning,
+                        &format!("A file or folder with the name '{name}' already exists in the destination folder. Do you want to replace it?"),
+                        Some("This action is irreversible!"),
+                        &["Replace", "Cancel"],
+                        cx,
+                    )),
+                    Err(err) => {
+                        wb.show_op_error(err, window, cx);
+                        None
+                    }
+                }
+            })
+            .await
+            .flatten();
             let Some(replace) = conflict else { return };
             if replace.await != Ok(0) {
                 return;
             }
-            this.update_in(cx, |wb, window, cx| {
+            update_workbench(&this, cx, |wb, window, cx| {
                 match nv_workspace::move_into(&from, &target, true) {
                     Ok(to) => wb.after_move(&from, &target, to, window, cx),
                     Err(err) => wb.show_op_error(err, window, cx),
                 }
             })
-            .ok();
+            .await;
         })
         .detach();
     }

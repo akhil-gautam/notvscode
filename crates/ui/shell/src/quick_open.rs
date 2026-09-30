@@ -3,7 +3,7 @@
 //! commands, `:` go to line, `@` go to symbol (`@:` grouped by kind). Line and symbol
 //! picks preview in the active editor and restore it when the picker is cancelled.
 use crate::{
-    documents::DocId,
+    documents::{DocId, update_workbench},
     folder,
     globals::{Commands, KeymapGlobal, ThemeExt, dispatch_command},
     quick_input::{QuickKind, byte_ranges, file_glyph},
@@ -480,7 +480,7 @@ impl Workbench {
             .spawn(async move { FileIndex::build(&root, exclude, use_ignore_files, &flag) });
         cx.spawn_in(window, async move |this, cx| {
             let index = task.await;
-            this.update(cx, |wb, cx| {
+            update_workbench(&this, cx, |wb, _, cx| {
                 if let Some(state) = &mut wb.file_index
                     && Arc::ptr_eq(&state.cancel, &cancel)
                 {
@@ -493,7 +493,7 @@ impl Workbench {
                     }
                 }
             })
-            .ok();
+            .await;
         })
         .detach();
     }

@@ -4,6 +4,7 @@
 //! match count, one row per match, Replace All after confirmation. Open editors are
 //! searched and replaced in their buffers, so unsaved text counts.
 use crate::{
+    documents::update_workbench,
     file_icons::file_icon,
     folder,
     globals::{AppHandler, ThemeExt},
@@ -18,7 +19,7 @@ use gpui::{
 };
 use nv_command::Registry;
 use nv_icons::{Icon, icon};
-use nv_widgets::{TextInput, TextInputEvent, TextInputStyle};
+use nv_widgets::{TextInput, TextInputEvent, TextInputStyle, busy};
 use nv_workspace::OpenMode;
 use nv_workspace::search::{
     self, FileResult, LineMatch, SearchOptions, SearchSummary, TextQuery, expand_glob_list,
@@ -314,15 +315,15 @@ impl Workbench {
     fn schedule_search(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &mut self.search else { return };
         s.epoch += 1;
-        let epoch = s.epoch;
+        let (epoch, window) = (s.epoch, self.window);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SEARCH_ON_TYPE_DELAY).await;
-            this.update(cx, |wb, cx| {
+            busy::update_when_free(window, &this, cx, |wb, cx| {
                 if wb.search.as_ref().is_some_and(|s| s.epoch == epoch) {
                     wb.run_search(cx);
                 }
             })
-            .ok();
+            .await;
         })
         .detach();
     }
@@ -414,9 +415,10 @@ impl Workbench {
                 .sum();
             Ok((results, summary))
         });
+        let window = self.window;
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
-            this.update(cx, |wb, cx| {
+            busy::update_when_free(window, &this, cx, |wb, cx| {
                 let Some(s) = &mut wb.search else { return };
                 if s.epoch != epoch {
                     return;
@@ -431,7 +433,7 @@ impl Workbench {
                 }
                 cx.notify();
             })
-            .ok();
+            .await;
         })
         .detach();
         cx.notify();
@@ -464,10 +466,10 @@ impl Workbench {
             if answer.await != Ok(0) {
                 return;
             }
-            this.update_in(cx, |wb, window, cx| {
+            update_workbench(&this, cx, |wb, window, cx| {
                 wb.do_replace_all(&with, report, window, cx)
             })
-            .ok();
+            .await;
         })
         .detach();
     }
