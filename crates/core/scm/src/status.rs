@@ -249,6 +249,8 @@ pub struct RepoState {
     pub index: Vec<Resource>,
     pub working_tree: Vec<Resource>,
     pub merge_in_progress: bool,
+    /// A rebase stopped (VS Code's `rebaseCommit`).
+    pub rebase_in_progress: bool,
 }
 
 impl RepoState {
@@ -319,7 +321,7 @@ impl RepoState {
     }
 
     /// The status bar's branch label (`headLabel`): the branch or short commit, then `*`
-    /// with working tree changes, `+` with staged ones, `!` during a merge.
+    /// with working tree changes, `+` with staged ones, `!` during a merge or a rebase.
     pub fn head_label(&self) -> String {
         if self.head.name.is_none() && self.head.commit.is_none() {
             return String::new();
@@ -331,7 +333,7 @@ impl RepoState {
         if !self.index.is_empty() {
             label.push('+');
         }
-        if self.merge_in_progress {
+        if self.merge_in_progress || self.rebase_in_progress {
             label.push('!');
         }
         label

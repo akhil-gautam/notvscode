@@ -153,6 +153,34 @@ fn init_makes_a_repository_in_the_folder() {
 }
 
 #[test]
+fn a_stopped_rebase_marks_the_branch() {
+    // VS Code `headLabel`: `!` while a merge or a rebase is in progress (`rebaseCommit`).
+    let repo = TestRepo::new();
+    let r = Repository::discover(&repo.root).unwrap().unwrap();
+    repo.write("a.txt", "base\n");
+    repo.commit_all("base");
+    repo.git(&["checkout", "-q", "-b", "topic"]);
+    repo.write("a.txt", "topic\n");
+    repo.commit_all("topic");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("a.txt", "main\n");
+    repo.commit_all("main");
+    repo.git(&["checkout", "-q", "topic"]);
+    assert!(!r.state().unwrap().head_label().ends_with('!'));
+    let rebase = std::process::Command::new("git")
+        .args(["-c", "core.editor=true", "rebase", "main"])
+        .current_dir(&repo.root)
+        .output()
+        .unwrap();
+    assert!(!rebase.status.success(), "the rebase stops on the conflict");
+    let s = r.state().unwrap();
+    assert!(s.rebase_in_progress && !s.merge_in_progress);
+    assert!(s.head_label().ends_with('!'), "{}", s.head_label());
+    repo.git(&["rebase", "--abort"]);
+    assert!(!r.state().unwrap().head_label().ends_with('!'));
+}
+
+#[test]
 fn status_of_a_real_repository() {
     let repo = TestRepo::new();
     let r = Repository::discover(&repo.root).unwrap().unwrap();

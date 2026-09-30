@@ -268,16 +268,21 @@ impl Repository {
         Ok(Head { name, commit })
     }
 
-    /// `git status -z -uall`, HEAD, and whether a merge is in progress.
+    /// `git status -z -uall`, HEAD, and whether a merge or a rebase is in progress.
     pub fn state(&self) -> Result<RepoState, ScmError> {
         let out = self.git(&["status", "-z", "-uall"])?;
         let entries = status::parse_status(&out);
-        Ok(RepoState::new(
+        let mut state = RepoState::new(
             &self.root,
             &entries,
             self.head()?,
             self.git_dir.join("MERGE_HEAD").exists(),
-        ))
+        );
+        // VS Code `getRebaseCommit`: REBASE_HEAD, with rebase-apply or rebase-merge.
+        state.rebase_in_progress = self.git_dir.join("REBASE_HEAD").exists()
+            && (self.git_dir.join("rebase-apply").exists()
+                || self.git_dir.join("rebase-merge").exists());
+        Ok(state)
     }
 }
 
