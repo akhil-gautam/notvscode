@@ -20,7 +20,7 @@ fn focused() -> ViewState {
     ViewState {
         focused: true,
         cursor_visible: true,
-        marked: None,
+        ..ViewState::default()
     }
 }
 
@@ -187,7 +187,7 @@ fn unfocused_or_blinked_off_draws_no_cursor() {
         ViewState {
             focused: true,
             cursor_visible: false,
-            marked: None,
+            ..ViewState::default()
         },
     ] {
         let snap = plan(&mut ed, &state).snapshot();
@@ -270,4 +270,28 @@ fn control_characters_render_as_pictures() {
     let mut ed = editor("a\u{1}|b");
     let snap = plan(&mut ed, &focused()).snapshot();
     assert!(snap.contains("\"a\u{2401}b\""), "{snap}");
+}
+
+#[test]
+fn horizontal_scroll_shifts_the_text_and_sizes_a_12px_scrollbar() {
+    let mut ed = editor(&format!("xxxxx|{}", "x".repeat(55)));
+    let state = ViewState {
+        scroll_x: 20.0,
+        max_line_width: 432.0,
+        ..focused()
+    };
+    let snap = plan(&mut ed, &state).snapshot();
+    // Text area 320 wide; scroll width 432 + 4 x 7.2 + 14 = 474.8. VS Code ScrollbarState:
+    // available 320 - 14 = 306, slider round(max(20, floor(320 x 306 / 474.8))) = 206 at
+    // round(20 x (306 - 206) / (474.8 - 320)) = 13.
+    assert!(
+        snap.starts_with("text_x=80.0 numbers_right=54.0 scroll_x=20.0\n"),
+        "{snap}"
+    );
+    assert!(snap.contains("Cursor x=96.0 y=0.0"), "{snap}");
+    assert!(snap.contains("CurrentLine x=80.0 y=0.0 w=320.0"), "{snap}");
+    assert!(
+        snap.contains("HorizontalScrollbarThumb x=93.0 y=42.0 w=206.0 h=12.0"),
+        "{snap}"
+    );
 }

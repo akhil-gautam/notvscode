@@ -1,22 +1,31 @@
 use crate::{
     EditorElement, EditorStyle,
     cache::{LayoutKey, LineLayoutCache},
-    plan::Metrics,
+    plan::{self, Metrics},
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    ScrollWheelEvent, ShapedLine, Subscription, Window, div, prelude::*,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollWheelEvent, ShapedLine,
+    Subscription, Window, div, point, prelude::*, px,
 };
 use nv_command::Args;
 use nv_display::{DisplayLine, DisplayPoint};
 use nv_editor::{ClickKind, ClipboardPayload, Editor};
 use nv_keymap::ContextKeys;
 use nv_text::Bias;
-use std::{ops::Range, time::Duration};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 /// VS Code's cursor blink interval.
 pub const BLINK_INTERVAL: Duration = Duration::from_millis(500);
+/// Drag autoscroll tick (VS Code steps on each animation frame).
+const AUTOSCROLL_TICK: Duration = Duration::from_millis(16);
+/// VS Code `HORIZONTAL_EXTRA_PX` and `revealHorizontalRightPadding`: room kept left and
+/// right of a revealed cursor.
+const REVEAL_LEFT_PADDING: f32 = 30.0;
+const REVEAL_RIGHT_PADDING: f32 = 15.0;
 
 /// Context keys an editor owns; the shell clears them all when no editor has focus.
 pub const CONTEXT_KEYS: [&str; 7] = [
@@ -43,8 +52,18 @@ pub(crate) struct LayoutSnapshot {
     pub metrics: Metrics,
     pub text_x: f32,
     pub scroll_row: f32,
+    pub scroll_x: f32,
     pub rows: Vec<(DisplayLine, ShapedLine)>,
     pub plan: crate::plan::RenderPlan,
+}
+
+/// A drag held above or below the editor (VS Code `TopBottomDragScrolling`).
+struct Autoscroll {
+    below: bool,
+    /// How far past the edge the pointer is.
+    distance: f32,
+    x: Pixels,
+    last_tick: Instant,
 }
 
 pub struct EditorView {
@@ -57,6 +76,14 @@ pub struct EditorView {
     pub(crate) digit_width: Option<Pixels>,
     pub(crate) focused: bool,
     pub(crate) cursor_visible: bool,
+    /// Horizontal scroll offset of the text (whole pixels, like VS Code's scroll state).
+    pub(crate) scroll_x: f32,
+    /// VS Code `_maxLineWidth`: the widest line painted since the last full view.
+    pub(crate) max_line_width: f32,
+    /// The selections changed: scroll the primary into view horizontally at the next frame.
+    pub(crate) reveal_x: bool,
+    autoscroll: Option<Autoscroll>,
+    autoscroll_epoch: usize,
     blink_epoch: usize,
     _subscriptions: Vec<Subscription>,
 }
@@ -96,6 +123,11 @@ impl EditorView {
             digit_width: None,
             focused: false,
             cursor_visible: true,
+            scroll_x: 0.0,
+            max_line_width: 0.0,
+            reveal_x: false,
+            autoscroll: None,
+            autoscroll_epoch: 0,
             blink_epoch: 0,
             _subscriptions: subs,
         }
@@ -109,10 +141,13 @@ impl EditorView {
         &self.style
     }
 
+    /// A new font or theme: shaped rows and measured widths are stale (VS Code also resets
+    /// its max line width when the font changes).
     pub fn set_style(&mut self, style: EditorStyle, cx: &mut Context<Self>) {
         self.style = style;
         self.cache.clear();
         self.digit_width = None;
+        self.max_line_width = 0.0;
         cx.notify();
     }
 
@@ -122,6 +157,24 @@ impl EditorView {
 
     pub fn cursor_visible(&self) -> bool {
         self.cursor_visible
+    }
+
+    /// Horizontal scroll offset of the text, pixels.
+    pub fn scroll_x(&self) -> f32 {
+        self.scroll_x
+    }
+
+    /// Scroll horizontally, clamped to what the widest painted line allows.
+    pub fn set_scroll_x(&mut self, x: f32, cx: &mut Context<Self>) {
+        let max = self.layout.as_ref().map_or(0.0, |l| {
+            l.metrics
+                .max_scroll_x(self.editor.display_row_count(), self.max_line_width)
+        });
+        let x = x.trunc().clamp(0.0, max);
+        if x != self.scroll_x {
+            self.scroll_x = x;
+            cx.notify();
+        }
     }
 
     /// What the last frame painted.
@@ -154,6 +207,9 @@ impl EditorView {
         if before != after {
             if before.0 != after.0 && self.marked.is_some() {
                 self.marked = None;
+            }
+            if before.0 != after.0 || before.1 != after.1 {
+                self.reveal_x = true;
             }
             self.restart_blink(cx);
             cx.emit(EditorEvent::Changed);
@@ -205,14 +261,18 @@ impl EditorView {
         }
     }
 
+    /// Nothing happens without text on the clipboard (an image only), like VS Code's paste
+    /// handler.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let Some(text) = item.text().filter(|t| !t.is_empty()) else {
             return;
         };
         let payload = item
             .metadata()
             .and_then(|m| serde_json::from_str::<ClipboardPayload>(m).ok());
-        let text = item.text().unwrap_or_default();
         let result = self.update_editor(cx, |ed| match payload {
             // Our own copy, unchanged since: paste with its multi-cursor / whole-line shape.
             Some(p) if p.text == text => ed.paste(&p),
@@ -252,13 +312,14 @@ impl EditorView {
 
     // ---- geometry -------------------------------------------------------------------------
 
-    /// Buffer offset under a window position (clamped into the text area).
+    /// Buffer offset under a window position (clamped into the text area), at the current
+    /// scroll position (which a drag autoscroll moves between frames).
     pub(crate) fn offset_for_position(&self, position: Point<Pixels>) -> usize {
         let Some(l) = &self.layout else {
             return self.editor.selections().primary().head;
         };
         let local_y = (position.y - l.bounds.origin.y).as_f32();
-        let row_f = l.scroll_row + local_y / l.metrics.line_height;
+        let row_f = self.editor.scroll_row() + local_y / l.metrics.line_height;
         let last = self.editor.display_row_count().saturating_sub(1);
         if row_f < 0.0 {
             return 0;
@@ -267,7 +328,7 @@ impl EditorView {
         if row_f.floor() as u32 > last {
             return self.editor.rope().len_bytes();
         }
-        let x = (position.x - l.bounds.origin.x).as_f32() - l.text_x;
+        let x = (position.x - l.bounds.origin.x).as_f32() - l.text_x + self.scroll_x;
         match l.rows.iter().find(|(line, _)| line.row == row) {
             Some((line, shaped)) => {
                 let ix = closest_text_index(line, shaped, gpui::px(x.max(0.0)));
@@ -279,6 +340,131 @@ impl EditorView {
                     .offset_at(DisplayPoint::new(row, col), Bias::Left)
             }
         }
+    }
+
+    // ---- drag -----------------------------------------------------------------------------
+
+    /// A left-button move anywhere in the window (the element listens at window level, so a
+    /// drag keeps going outside the editor). Past the top or bottom edge, autoscroll takes
+    /// over the selection until the pointer comes back or the button is released.
+    pub(crate) fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.editor.is_dragging() {
+            return;
+        }
+        let Some(l) = &self.layout else { return };
+        let (top, bottom) = (l.bounds.top(), l.bounds.bottom());
+        let outside = if position.y < top {
+            Some((false, (top - position.y).as_f32()))
+        } else if position.y > bottom {
+            Some((true, (position.y - bottom).as_f32()))
+        } else {
+            None
+        };
+        match outside {
+            Some((below, distance)) => {
+                let last_tick = match &self.autoscroll {
+                    Some(a) => a.last_tick,
+                    None => cx.background_executor().now(),
+                };
+                let start = self.autoscroll.is_none();
+                self.autoscroll = Some(Autoscroll {
+                    below,
+                    distance,
+                    x: position.x,
+                    last_tick,
+                });
+                if start {
+                    self.start_autoscroll(cx);
+                }
+            }
+            None => {
+                self.autoscroll = None;
+                let offset = self.offset_for_position(position);
+                self.update_editor(cx, |ed| ed.mouse_drag(offset));
+            }
+        }
+    }
+
+    /// The left button went up anywhere in the window.
+    pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.autoscroll = None;
+        if self.editor.is_dragging() {
+            self.update_editor(cx, |ed| ed.mouse_up());
+        }
+    }
+
+    fn start_autoscroll(&mut self, cx: &mut Context<Self>) {
+        self.autoscroll_epoch += 1;
+        let epoch = self.autoscroll_epoch;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AUTOSCROLL_TICK).await;
+                let now = cx.background_executor().now();
+                let keep = this
+                    .update(cx, |this, cx| {
+                        this.autoscroll_epoch == epoch && this.autoscroll_tick(now, cx)
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// VS Code `TopBottomDragScrollingOperation._execute`: scroll at a speed that grows with
+    /// the distance past the edge, then drag the selection to the first visible line's start
+    /// (above) or to the pointer's x on the last visible line (below; the text end once it
+    /// shows). False when the autoscroll is over.
+    fn autoscroll_tick(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
+        let Some(l) = &self.layout else { return false };
+        let (bounds, m) = (l.bounds, l.metrics);
+        let Some(a) = self.autoscroll.as_mut() else {
+            return false;
+        };
+        if !self.editor.is_dragging() || m.line_height <= 0.0 {
+            self.autoscroll = None;
+            return false;
+        }
+        let lines = m.height / m.line_height;
+        let t = a.distance / m.line_height;
+        let speed = if t <= 1.5 {
+            (lines * (1.0 + t)).max(30.0)
+        } else if t <= 3.0 {
+            (lines * (2.0 + t)).max(60.0)
+        } else {
+            (lines * (7.0 + t)).max(200.0)
+        };
+        let rows = speed * now.saturating_duration_since(a.last_tick).as_secs_f32();
+        a.last_tick = now;
+        let (below, x) = (a.below, a.x);
+        self.update_editor(cx, |ed| {
+            let row = ed.scroll_row() + if below { rows } else { -rows };
+            ed.set_scroll_row(row);
+        });
+        let scroll = self.editor.scroll_row();
+        let offset = if below {
+            let total = self.editor.display_row_count();
+            let long_lines = m.max_scroll_x(total, self.max_line_width) > 0.0;
+            let bar = if long_lines {
+                plan::HORIZONTAL_SCROLLBAR_HEIGHT
+            } else {
+                0.0
+            };
+            let y = m.height - bar - 0.1;
+            let last_visible = (scroll + y / m.line_height).floor() as u32;
+            if last_visible + 1 >= total {
+                self.editor.rope().len_bytes()
+            } else {
+                self.offset_for_position(point(x, bounds.top() + px(y)))
+            }
+        } else {
+            self.editor
+                .offset_at(DisplayPoint::new(scroll.floor() as u32, 0), Bias::Left)
+        };
+        self.update_editor(cx, |ed| ed.mouse_drag(offset));
+        true
     }
 
     // ---- input events ---------------------------------------------------------------------
@@ -298,46 +484,67 @@ impl EditorView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        // A click commits a composition: gpui_macos hands the mouse-down to the input context
+        // first, so the IME has finished; the text stays and is no longer marked.
         self.marked = None;
+        self.autoscroll = None;
         let offset = self.offset_for_position(ev.position);
         let kind = ClickKind::from_count(ev.click_count);
         let (shift, alt) = (ev.modifiers.shift, ev.modifiers.alt);
         self.update_editor(cx, |ed| ed.mouse_down(offset, kind, shift, alt));
     }
 
-    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if ev.pressed_button != Some(MouseButton::Left) || !self.editor.is_dragging() {
-            return;
-        }
-        let offset = self.offset_for_position(ev.position);
-        // Dragging past the top or bottom edge scrolls a row per move.
-        let edge = self.layout.as_ref().map(|l| {
-            let y = ev.position.y - l.bounds.origin.y;
-            if y < gpui::px(0.) {
-                -1.0
-            } else if y > l.bounds.size.height {
-                1.0
-            } else {
-                0.0
-            }
-        });
-        self.update_editor(cx, |ed| {
-            ed.mouse_drag(offset);
-            if let Some(d) = edge.filter(|d| *d != 0.0) {
-                ed.set_scroll_row(ed.scroll_row() + d);
-            }
-        });
-    }
-
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.update_editor(cx, |ed| ed.mouse_up());
-    }
-
+    /// VS Code's wheel: the predominant axis only (`scrollPredominantAxis`). On macOS the
+    /// system turns shift+wheel into a horizontal delta, and VS Code adds no flip of its own
+    /// there (`!isMacintosh && shiftKey`).
     fn on_scroll(&mut self, ev: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         let lh = self.style.line_height;
-        let dy = ev.delta.pixel_delta(lh).y;
-        let rows = -(dy / lh);
-        self.update_editor(cx, |ed| ed.set_scroll_row(ed.scroll_row() + rows));
+        let d = ev.delta.pixel_delta(lh);
+        if d.y.abs() >= d.x.abs() {
+            let rows = -(d.y / lh);
+            self.update_editor(cx, |ed| ed.set_scroll_row(ed.scroll_row() + rows));
+        } else {
+            self.set_scroll_x(self.scroll_x - d.x.as_f32(), cx);
+        }
+    }
+}
+
+/// VS Code `_computeScrollLeftToReveal` for the primary selection, over this frame's shaped
+/// `rows`: the horizontal scroll that keeps it, 30px to its left and 15px to its right,
+/// inside the text area less the vertical scrollbar. A selection over several lines, or one
+/// wider than the text area, leaves `scroll_x` as it is.
+pub(crate) fn reveal_x(
+    editor: &Editor,
+    rows: &[(DisplayLine, ShapedLine)],
+    m: &Metrics,
+    scroll_x: f32,
+) -> f32 {
+    let sel = *editor.selections().primary();
+    let row = editor.display_point(sel.start()).row;
+    if editor.display_point(sel.end()).row != row {
+        return scroll_x;
+    }
+    let Some((line, shaped)) = rows.iter().find(|(line, _)| line.row == row) else {
+        return scroll_x;
+    };
+    let x_of = |offset: usize| {
+        let col = offset.saturating_sub(line.buffer_start);
+        shaped.x_for_index(line.text_index(col)).as_f32().round()
+    };
+    let box_start = (x_of(sel.start()) - REVEAL_LEFT_PADDING).max(0.0);
+    let box_end = x_of(sel.end()) + REVEAL_RIGHT_PADDING;
+    let width = m.content_width(editor.display_row_count());
+    if box_end - box_start > width {
+        return scroll_x;
+    }
+    let len = width - plan::SCROLLBAR_WIDTH;
+    // Wider than the viewport, or starting left of it: its start goes to the left edge.
+    if box_end - box_start >= len || box_start < scroll_x {
+        box_start
+    } else if box_end > scroll_x + len {
+        (box_end - len).max(0.0)
+    } else {
+        scroll_x
     }
 }
 
@@ -377,9 +584,6 @@ impl Render for EditorView {
             .size_full()
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(EditorElement::new(cx.entity()))
     }

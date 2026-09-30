@@ -202,3 +202,15 @@ fn foreign_clipboard_text_pastes_plainly(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| v.paste(cx));
     assert_eq!(text(&view, cx), "hi\nthere|");
 }
+
+#[gpui::test]
+fn pasting_without_text_on_the_clipboard_does_nothing(cx: &mut TestAppContext) {
+    // VS Code's paste handler returns early when the clipboard has no text (a screenshot).
+    let (view, cx) = open(cx, "a«bc|»d");
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0x89, b'P', b'N', b'G']);
+    cx.write_to_clipboard(gpui::ClipboardItem {
+        entries: vec![gpui::ClipboardEntry::Image(image)],
+    });
+    view.update(cx, |v, cx| v.paste(cx));
+    assert_eq!(text(&view, cx), "a«bc|»d");
+}

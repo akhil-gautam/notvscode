@@ -96,7 +96,7 @@ impl EditorStyle {
             Selection => Some(self.inactive_selection),
             SelectionCutout => Some(self.background),
             Cursor => Some(self.cursor),
-            ScrollbarThumb => Some(self.scrollbar_thumb),
+            ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),
         }
     }
 

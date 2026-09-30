@@ -5,12 +5,13 @@ use crate::{
     EditorStyle, EditorView,
     cache::LayoutKey,
     plan::{self, LineMeasure, Metrics, RectKind, RenderPlan, ViewState},
-    view::LayoutSnapshot,
+    view::{self, LayoutSnapshot},
 };
 use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, Font, FontStyle,
-    FontWeight, GlobalElementId, Hsla, IntoElement, LayoutId, Pixels, ShapedLine, SharedString,
-    Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px, relative, size,
+    App, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, Font,
+    FontStyle, FontWeight, GlobalElementId, Hsla, IntoElement, LayoutId, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, ShapedLine, SharedString, Style, TextAlign, TextRun,
+    UnderlineStyle, Window, fill, font, point, px, relative, size,
 };
 use nv_display::DisplayLine;
 
@@ -174,11 +175,34 @@ impl Element for EditorElement {
                 })
                 .collect();
 
+            // VS Code `_maxLineWidth`: the widest visible line (ceiled), kept while scrolling
+            // and recomputed when every line is visible.
+            let visible = plan::visible_rows(view.editor.scroll_row(), &metrics, total);
+            let widest = shaped
+                .iter()
+                .filter(|(l, _)| visible.contains(&l.row))
+                .map(|(_, s)| s.width().as_f32().ceil())
+                .fold(0.0, f32::max);
+            view.max_line_width = if visible.start == 0 && visible.end == total {
+                widest
+            } else {
+                view.max_line_width.max(widest)
+            };
+            if std::mem::take(&mut view.reveal_x) {
+                view.scroll_x = view::reveal_x(&view.editor, &shaped, &metrics, view.scroll_x);
+            }
+            view.scroll_x = view
+                .scroll_x
+                .trunc()
+                .clamp(0.0, metrics.max_scroll_x(total, view.max_line_width));
+
             let state = ViewState {
                 // Not `focus_handle.is_focused`: that stays true in an inactive window.
                 focused: view.focused,
                 cursor_visible: view.cursor_visible,
                 marked,
+                scroll_x: view.scroll_x,
+                max_line_width: view.max_line_width,
             };
             let display_lines: Vec<DisplayLine> = shaped.iter().map(|(l, _)| l.clone()).collect();
             let plan = plan::build_plan(
@@ -215,6 +239,7 @@ impl Element for EditorElement {
                 metrics,
                 text_x: plan.text_x,
                 scroll_row: view.editor.scroll_row(),
+                scroll_x: view.scroll_x,
                 rows: shaped,
                 plan: plan.clone(),
             });
@@ -292,7 +317,10 @@ impl Element for EditorElement {
                 }
             }
             for (row, line) in plan.rows.iter().zip(&prepaint.lines) {
-                let at = point(origin.x + px(plan.text_x), origin.y + px(row.y));
+                let at = point(
+                    origin.x + px(plan.text_x - plan.scroll_x),
+                    origin.y + px(row.y),
+                );
                 if let Err(err) = line.paint(at, lh, TextAlign::Left, None, window, cx) {
                     tracing::warn!(%err, "failed to paint line");
                 }
@@ -309,12 +337,27 @@ impl Element for EditorElement {
                     tracing::warn!(%err, "failed to paint line number");
                 }
             }
-            for r in plan
-                .rects
-                .iter()
-                .filter(|r| r.kind == RectKind::ScrollbarThumb)
-            {
+            for r in plan.rects.iter().filter(|r| {
+                matches!(
+                    r.kind,
+                    RectKind::ScrollbarThumb | RectKind::HorizontalScrollbarThumb
+                )
+            }) {
                 paint(window, r);
+            }
+        });
+        // A drag follows the pointer anywhere in the window (element listeners only see it
+        // while it hovers the editor), and ends wherever the button comes up.
+        let view = self.view.clone();
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble && ev.pressed_button == Some(MouseButton::Left) {
+                view.update(cx, |v, cx| v.drag_to(ev.position, cx));
+            }
+        });
+        let view = self.view.clone();
+        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                view.update(cx, |v, cx| v.end_drag(cx));
             }
         });
     }

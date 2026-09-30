@@ -1,12 +1,13 @@
 //! Mouse and wheel input on an EditorView. The test platform's text system advances every
 //! char by 0.6 × 12px = 7.2px, so the gutter is 18 + 5 × 7.2 + 26 = 80px wide and rows are 18px.
 use gpui::{
-    Entity, Focusable, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
-    ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px,
+    Entity, EntityInputHandler, Focusable, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    Pixels, Point, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px,
 };
 use nv_editor::testing::{editor, marked};
-use nv_editor_view::{EditorStyle, EditorView};
+use nv_editor_view::{EditorStyle, EditorView, plan::RectKind};
 use nv_theme::Theme;
+use std::time::Duration;
 
 const TEXT_X: f32 = 80.0;
 const CHAR: f32 = 7.2;
@@ -122,4 +123,241 @@ fn the_wheel_scrolls_by_rows_and_clamps(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), 2.5);
     wheel(cx, ScrollDelta::Lines(point(0., 100.)));
     assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), 0.0);
+}
+
+fn wheel(cx: &mut VisualTestContext, delta: ScrollDelta) {
+    cx.simulate_event(ScrollWheelEvent {
+        position: at(1, 1),
+        delta,
+        ..Default::default()
+    });
+}
+
+/// Paint a frame and return the view's horizontal scroll offset.
+fn scroll_x(view: &Entity<EditorView>, cx: &mut VisualTestContext) -> f32 {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| v.scroll_x())
+}
+
+#[gpui::test]
+fn horizontal_wheel_scrolls_and_clicks_hit_test_through_the_offset(cx: &mut TestAppContext) {
+    let long = "x".repeat(400);
+    let (view, cx) = open(cx, &format!("|{long}\nshort"));
+    scroll_x(&view, cx);
+    wheel(cx, ScrollDelta::Pixels(point(px(-100.), px(0.))));
+    assert_eq!(scroll_x(&view, cx), 100.0);
+    // VS Code `scrollPredominantAxis`: the smaller axis of a diagonal delta is dropped.
+    wheel(cx, ScrollDelta::Pixels(point(px(-30.), px(-10.))));
+    assert_eq!(scroll_x(&view, cx), 130.0);
+    assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), 0.0);
+    // 1px right of the gutter is text x 131: nearest boundary after 18 chars (129.6).
+    click(cx, at(0, 0), 1, Modifiers::default());
+    assert_eq!(
+        text(&view, cx),
+        format!("{}|{}\nshort", &long[..18], &long[18..])
+    );
+    wheel(cx, ScrollDelta::Pixels(point(px(1000.), px(0.))));
+    assert_eq!(scroll_x(&view, cx), 0.0);
+    wheel(cx, ScrollDelta::Pixels(point(px(-100_000.), px(0.))));
+    // Clamped at scrollWidth - contentWidth: the longest line + 4 chars + the vertical
+    // scrollbar (VS Code `_computeContentWidth`) past the text area.
+    let width = cx.update(|window, _| window.viewport_size().width.as_f32());
+    let max = (400.0f32 * CHAR).ceil() + 4.0 * CHAR + 14.0 - (width - TEXT_X);
+    assert!((scroll_x(&view, cx) - max).abs() <= 1.0, "max {max}");
+}
+
+#[gpui::test]
+fn a_12px_horizontal_scrollbar_shows_only_for_long_lines(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, &format!("|{}", "x".repeat(400)));
+    scroll_x(&view, cx);
+    let thumb = view.read_with(cx, |v, _| {
+        v.last_plan()
+            .unwrap()
+            .rects
+            .iter()
+            .find(|r| r.kind == RectKind::HorizontalScrollbarThumb)
+            .copied()
+    });
+    let thumb = thumb.expect("long line shows the horizontal scrollbar");
+    let height = cx.update(|window, _| window.viewport_size().height.as_f32());
+    assert_eq!((thumb.x, thumb.y, thumb.h), (TEXT_X, height - 12.0, 12.0));
+}
+
+#[gpui::test]
+fn short_lines_have_no_horizontal_scrollbar(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|short");
+    scroll_x(&view, cx);
+    let kinds: Vec<RectKind> = view.read_with(cx, |v, _| {
+        v.last_plan()
+            .unwrap()
+            .rects
+            .iter()
+            .map(|r| r.kind)
+            .collect()
+    });
+    assert!(
+        !kinds.contains(&RectKind::HorizontalScrollbarThumb),
+        "{kinds:?}"
+    );
+}
+
+#[gpui::test]
+fn the_cursor_is_revealed_horizontally(cx: &mut TestAppContext) {
+    let long = "x".repeat(400);
+    let (view, cx) = open(cx, &format!("{long}|"));
+    scroll_x(&view, cx);
+    cx.simulate_input("y");
+    // VS Code `_computeScrollLeftToReveal`: the cursor plus 15px right padding must fit in
+    // the viewport minus the vertical scrollbar.
+    let width = cx.update(|window, _| window.viewport_size().width.as_f32());
+    let cursor = (401.0 * CHAR).round();
+    assert_eq!(scroll_x(&view, cx), cursor + 15.0 - (width - TEXT_X - 14.0));
+    view.update(cx, |v, cx| {
+        v.run_command("cursorHome", &nv_command::Args::none(), cx);
+    });
+    assert_eq!(scroll_x(&view, cx), 0.0);
+}
+
+#[gpui::test]
+fn dragging_past_the_bottom_keeps_scrolling_while_the_button_is_held(cx: &mut TestAppContext) {
+    let body: String = (0..300).map(|i| format!("{i}\n")).collect();
+    let (view, cx) = open(cx, &format!("|{body}"));
+    let height = cx.update(|window, _| window.viewport_size().height.as_f32());
+    cx.simulate_mouse_down(at(0, 1), MouseButton::Left, Modifiers::default());
+    let below = point(px(TEXT_X + 1.0), px(height + 20.0));
+    cx.simulate_mouse_move(below, MouseButton::Left, Modifiers::default());
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let (scroll, head_row) = view.read_with(cx, |v, _| {
+        let ed = v.editor();
+        (
+            ed.scroll_row(),
+            ed.display_point(ed.selections().primary().head).row,
+        )
+    });
+    assert!(scroll > 1.0, "scrolled {scroll}");
+    // The selection follows to the last visible row (VS Code `_execute`).
+    let last_visible = (scroll + (height - 0.1) / ROW).floor() as u32;
+    assert_eq!(head_row, last_visible);
+    // Releasing the button (outside the editor) stops it.
+    cx.simulate_mouse_up(below, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let stopped = view.read_with(cx, |v, _| v.editor().scroll_row());
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), stopped);
+    assert!(!view.read_with(cx, |v, _| v.editor().is_dragging()));
+}
+
+#[gpui::test]
+fn dragging_above_selects_to_the_first_visible_row_start(cx: &mut TestAppContext) {
+    let body: String = (0..300).map(|i| format!("{i}\n")).collect();
+    let (view, cx) = open(cx, &format!("|{body}"));
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| ed.set_scroll_row(100.0))
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_down(at(3, 1), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        point(px(TEXT_X + 30.0), px(-40.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    let (scroll, head) = view.read_with(cx, |v, _| {
+        let ed = v.editor();
+        (ed.scroll_row(), ed.selections().primary().head)
+    });
+    assert!(scroll < 100.0, "scrolled {scroll}");
+    let expected = view.read_with(cx, |v, _| {
+        v.editor().rope().line_to_byte(scroll.floor() as usize)
+    });
+    assert_eq!(head, expected);
+    cx.simulate_mouse_up(
+        point(px(TEXT_X), px(-40.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+}
+
+#[gpui::test]
+fn clicks_land_on_the_nearest_boundary_of_any_glyph(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|héllo");
+    let x = |chars: f32| point(px(TEXT_X + chars * CHAR), px(5.0));
+    // Right half of the second glyph (é, two bytes) goes after it.
+    click(cx, x(1.75), 1, Modifiers::default());
+    assert_eq!(text(&view, cx), "hé|llo");
+    // Left half of it goes before.
+    click(cx, x(1.25), 1, Modifiers::default());
+    assert_eq!(text(&view, cx), "h|éllo");
+    click(cx, x(2.75), 1, Modifiers::default());
+    assert_eq!(text(&view, cx), "hél|lo");
+}
+
+fn drag(
+    cx: &mut VisualTestContext,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    count: usize,
+    m: Modifiers,
+) {
+    cx.simulate_event(MouseDownEvent {
+        position: from,
+        modifiers: m,
+        button: MouseButton::Left,
+        click_count: count,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_move(to, MouseButton::Left, m);
+    cx.simulate_event(MouseUpEvent {
+        position: to,
+        modifiers: m,
+        button: MouseButton::Left,
+        click_count: count,
+    });
+}
+
+#[gpui::test]
+fn shift_drag_extends_from_the_anchor(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "ab|cdef\nghij");
+    drag(cx, at(0, 4), at(1, 1), 1, Modifiers::shift());
+    assert_eq!(text(&view, cx), "ab«cdef\ng|»hij");
+    // Dragging up and left of the anchor reverses it.
+    drag(cx, at(1, 2), at(0, 1), 1, Modifiers::shift());
+    assert_eq!(text(&view, cx), "a«|b»cdef\nghij");
+}
+
+#[gpui::test]
+fn alt_drag_selects_with_the_added_cursor(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|abcdef\nghij");
+    drag(cx, at(1, 1), at(1, 3), 1, Modifiers::alt());
+    assert_eq!(text(&view, cx), "‖abcdef\ng«hi|»j");
+}
+
+#[gpui::test]
+fn double_click_drag_extends_by_words(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|one two three");
+    drag(cx, at(0, 1), at(0, 5), 2, Modifiers::default());
+    assert_eq!(text(&view, cx), "«one two|» three");
+}
+
+#[gpui::test]
+fn a_click_during_composition_commits_it(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "ab|");
+    view.update_in(cx, |v, window, cx| {
+        v.replace_and_mark_text_in_range(None, "に", None, window, cx);
+    });
+    click(cx, at(0, 1), 1, Modifiers::default());
+    view.update_in(cx, |v, window, cx| {
+        assert_eq!(v.marked_text_range(window, cx), None);
+    });
+    assert_eq!(text(&view, cx), "a|bに");
+    // The next composition starts at the click, not over the old marked text.
+    view.update_in(cx, |v, window, cx| {
+        v.replace_and_mark_text_in_range(None, "ほ", None, window, cx);
+        v.replace_text_in_range(None, "ほ", window, cx);
+    });
+    assert_eq!(text(&view, cx), "aほ|bに");
 }

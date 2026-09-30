@@ -13,6 +13,11 @@ pub const LINE_DECORATIONS: f32 = 26.0;
 pub const MIN_NUMBER_CHARS: usize = 5;
 /// VS Code `editor.scrollbar.verticalScrollbarSize`.
 pub const SCROLLBAR_WIDTH: f32 = 14.0;
+/// VS Code `editor.scrollbar.horizontalScrollbarSize` (the slider is as tall).
+pub const HORIZONTAL_SCROLLBAR_HEIGHT: f32 = 12.0;
+/// VS Code `editor.scrollBeyondLastColumn`: typical half-width chars of room after the
+/// longest line.
+pub const SCROLL_BEYOND_LAST_COLUMN: f32 = 4.0;
 /// VS Code's minimum scrollbar slider size.
 pub const MIN_THUMB: f32 = 20.0;
 /// `.monaco-editor .top-left-radius{border-top-left-radius:3px}` (and the other corners):
@@ -47,6 +52,27 @@ impl Metrics {
     /// Rows that fit entirely (page moves, reveal).
     pub fn full_rows(&self) -> u32 {
         ((self.height / self.line_height).floor() as u32).max(1)
+    }
+
+    /// Width of the text area (VS Code `contentWidth` without a minimap: the vertical
+    /// scrollbar lies over it).
+    pub fn content_width(&self, total_rows: u32) -> f32 {
+        (self.width - self.text_x(total_rows)).max(0.0)
+    }
+
+    /// VS Code `_computeContentWidth`: the longest line seen, room for
+    /// [`SCROLL_BEYOND_LAST_COLUMN`] chars and the vertical scrollbar; at least the viewport.
+    pub fn scroll_width(&self, total_rows: u32, max_line_width: f32) -> f32 {
+        let content =
+            max_line_width + SCROLL_BEYOND_LAST_COLUMN * self.digit_width + SCROLLBAR_WIDTH;
+        content.max(self.content_width(total_rows))
+    }
+
+    /// The largest horizontal scroll offset. VS Code's scroll state holds whole pixels.
+    pub fn max_scroll_x(&self, total_rows: u32, max_line_width: f32) -> f32 {
+        (self.scroll_width(total_rows, max_line_width).trunc()
+            - self.content_width(total_rows).trunc())
+        .max(0.0)
     }
 }
 
@@ -83,13 +109,17 @@ impl LineMeasure for MonoMeasure {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ViewState {
     pub focused: bool,
     /// Blink phase; cursors are drawn only when focused and visible.
     pub cursor_visible: bool,
     /// IME marked text, buffer bytes.
     pub marked: Option<Range<usize>>,
+    /// Horizontal scroll offset of the text, pixels.
+    pub scroll_x: f32,
+    /// Widest line painted so far (VS Code `_maxLineWidth`): sizes the horizontal scrollbar.
+    pub max_line_width: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +131,7 @@ pub enum RectKind {
     SelectionCutout,
     Cursor,
     ScrollbarThumb,
+    HorizontalScrollbarThumb,
 }
 
 /// Corner radii, clockwise from the top left.
@@ -170,6 +201,8 @@ pub struct RenderPlan {
     pub rects: Vec<Rect>,
     pub number_right: f32,
     pub text_x: f32,
+    /// Text starts at `text_x - scroll_x`; everything in the text area is clipped at `text_x`.
+    pub scroll_x: f32,
 }
 
 /// Marked text inside `line`, as text indices.
@@ -261,6 +294,9 @@ pub fn build_plan(
     let number_right = m.number_right(total);
     let text_x = m.text_x(total);
     let scroll = editor.scroll_row();
+    let scroll_x = state.scroll_x;
+    // Where x 0 of the text is.
+    let origin_x = text_x - scroll_x;
     let y_of = |row: u32| (row as f32 - scroll) * m.line_height;
     let in_view = |row: u32| {
         let y = y_of(row);
@@ -367,7 +403,7 @@ pub fn build_plan(
             };
             let y = y_of(lines[r.line].row) + top;
             let h = m.line_height - top - bottom;
-            let piece = |kind, x: f32| Rect::new(kind, text_x + x, y, ROUNDED_PIECE_WIDTH, h);
+            let piece = |kind, x: f32| Rect::new(kind, origin_x + x, y, ROUNDED_PIECE_WIDTH, h);
             let radius = |on: bool| if on { SELECTION_RADIUS } else { 0.0 };
             if start_top == Edge::Inner || start_bottom == Edge::Inner {
                 let x = r.left - ROUNDED_PIECE_WIDTH;
@@ -400,7 +436,13 @@ pub fn build_plan(
                         bottom_right: radius(end_bottom == Edge::Outer),
                         bottom_left: radius(start_bottom == Edge::Outer),
                     },
-                    ..Rect::new(RectKind::Selection, text_x + r.left, y, r.right - r.left, h)
+                    ..Rect::new(
+                        RectKind::Selection,
+                        origin_x + r.left,
+                        y,
+                        r.right - r.left,
+                        h,
+                    )
                 });
             }
         }
@@ -419,7 +461,7 @@ pub fn build_plan(
                 .round();
             rects.push(Rect::new(
                 RectKind::Cursor,
-                text_x + x,
+                origin_x + x,
                 y_of(l.row),
                 m.cursor_width,
                 m.line_height,
@@ -437,11 +479,25 @@ pub fn build_plan(
             h,
         ));
     }
+    // Horizontal: the text area's width, less the vertical scrollbar's (VS Code
+    // `oppositeScrollbarSize`), over the scroll width.
+    let visible = m.content_width(total);
+    let scroll_width = m.scroll_width(total, state.max_line_width);
+    if let Some((w, x)) = slider(visible, SCROLLBAR_WIDTH, scroll_width, scroll_x) {
+        rects.push(Rect::new(
+            RectKind::HorizontalScrollbarThumb,
+            text_x + x,
+            m.height - HORIZONTAL_SCROLLBAR_HEIGHT,
+            w,
+            HORIZONTAL_SCROLLBAR_HEIGHT,
+        ));
+    }
     RenderPlan {
         rows,
         rects,
         number_right,
         text_x,
+        scroll_x,
     }
 }
 
@@ -523,9 +579,13 @@ impl RenderPlan {
     /// Stable text form for snapshot tests.
     pub fn snapshot(&self) -> String {
         let mut out = format!(
-            "text_x={:.1} numbers_right={:.1}\n",
+            "text_x={:.1} numbers_right={:.1}",
             self.text_x, self.number_right
         );
+        if self.scroll_x != 0.0 {
+            let _ = write!(out, " scroll_x={:.1}", self.scroll_x);
+        }
+        out.push('\n');
         for r in &self.rows {
             let runs: Vec<String> = r
                 .runs

@@ -128,7 +128,7 @@ impl EntityInputHandler for EditorView {
         let y = (row as f32 - l.scroll_row) * l.metrics.line_height;
         Some(Bounds::new(
             point(
-                l.bounds.origin.x + px(l.text_x) + x0,
+                l.bounds.origin.x + px(l.text_x - l.scroll_x) + x0,
                 l.bounds.origin.y + px(y),
             ),
             size((x1 - x0).max(px(0.)), px(l.metrics.line_height)),
