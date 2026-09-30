@@ -41,6 +41,19 @@ fn main() {
                 |window, cx| cx.new(|cx| Workbench::new(window, cx)),
             )
             .expect("open window");
+        // Stage Manager (on here: `com.apple.WindowManager GloballyEnabled = 1`) may fit a new
+        // window into its stage, which would explain the 1412x882 at (50,50) the task-11 review
+        // saw. gpui passes the requested size to `initWithContentRect` unchanged, so re-assert
+        // it once the window is on screen and log what AppKit did.
+        window
+            .update(cx, |_, window, _| {
+                let actual = window.bounds();
+                if actual.size != bounds.size {
+                    tracing::warn!(?actual, requested = ?bounds, "window was resized on open");
+                    window.resize(bounds.size);
+                }
+            })
+            .expect("window is open");
         // `notvscode a b` opens every path like `code a b`; a missing one opens as a new file
         // that the first save creates.
         let paths: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
