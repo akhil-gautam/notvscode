@@ -1,0 +1,241 @@
+use nv_settings::{
+    AutoSave, CursorBlinking, Eol, ExcludeValue, Layer, RenderWhitespace, Settings, SettingsError,
+    SettingsStore, WordWrap,
+};
+use serde_json::json;
+
+/// Exclude patterns, sorted (their order carries no meaning).
+fn globs(list: &[(String, ExcludeValue)]) -> Vec<&str> {
+    let mut v: Vec<&str> = list.iter().map(|(g, _)| g.as_str()).collect();
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn defaults_are_vs_code_macos_defaults() {
+    let s = Settings::default();
+    assert_eq!(
+        s.editor.font_family,
+        "Menlo, Monaco, 'Courier New', monospace"
+    );
+    assert_eq!(s.editor.font_size, 12.0);
+    // lineHeight 0 → round(1.5 × fontSize) on macOS.
+    assert_eq!(s.editor.line_height, 18.0);
+    assert_eq!(s.editor.tab_size, 4);
+    assert!(s.editor.insert_spaces);
+    assert!(s.editor.detect_indentation);
+    assert_eq!(s.editor.word_wrap, WordWrap::Off);
+    assert_eq!(s.editor.word_wrap_column, 80);
+    assert!(s.editor.minimap.enabled);
+    assert!(s.editor.minimap.render_characters);
+    assert_eq!(s.editor.minimap.max_column, 120);
+    assert_eq!(s.editor.minimap.scale, 1);
+    assert_eq!(s.editor.render_whitespace, RenderWhitespace::Selection);
+    assert_eq!(s.editor.cursor_blinking, CursorBlinking::Blink);
+    assert_eq!(s.workbench.color_theme, "Dark 2026");
+    assert_eq!(s.workbench.icon_theme.as_deref(), Some("vs-seti"));
+    assert_eq!(s.files.auto_save, AutoSave::Off);
+    assert_eq!(s.files.auto_save_delay, 1000);
+    assert_eq!(s.files.eol, Eol::Auto);
+    assert_eq!(
+        globs(&s.files.exclude),
+        [
+            "**/.DS_Store",
+            "**/.git",
+            "**/.hg",
+            "**/.jj",
+            "**/.svn",
+            "**/Thumbs.db"
+        ]
+    );
+    assert_eq!(
+        globs(&s.search.exclude),
+        ["**/*.code-search", "**/bower_components", "**/node_modules"]
+    );
+    assert!(s.search.use_ignore_files);
+    assert!(!s.explorer.exclude_git_ignore);
+}
+
+#[test]
+fn user_settings_parse_as_jsonc_with_dotted_or_nested_keys() {
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(
+            r#"{
+            // comment
+            "editor.fontSize": 14,
+            "editor": { "tabSize": 2, },
+            "workbench.colorTheme": "Light 2026",
+            /* block */
+        }"#,
+        ))
+        .unwrap();
+    let s = store.settings();
+    assert_eq!(s.editor.font_size, 14.0);
+    assert_eq!(s.editor.line_height, 21.0);
+    assert_eq!(s.editor.tab_size, 2);
+    assert_eq!(s.workbench.color_theme, "Light 2026");
+    // Untouched keys keep their defaults.
+    assert!(s.editor.insert_spaces);
+}
+
+#[test]
+fn workspace_overrides_user_overrides_default() {
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(
+            r#"{"editor.tabSize": 2, "editor.insertSpaces": false}"#,
+        ))
+        .unwrap();
+    store
+        .set_workspace(Some(r#"{"editor.tabSize": 8}"#))
+        .unwrap();
+    let s = store.settings();
+    assert_eq!(s.editor.tab_size, 8);
+    assert!(!s.editor.insert_spaces);
+    store.set_workspace(None).unwrap();
+    assert_eq!(store.settings().editor.tab_size, 2);
+}
+
+#[test]
+fn object_settings_merge_across_layers_like_vs_code() {
+    // VS Code merges object values key by key: adding a pattern keeps the defaults, and a
+    // default is turned off with `false`.
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(
+            r#"{"files.exclude": {"**/target": true, "**/.git": false}}"#,
+        ))
+        .unwrap();
+    let active: Vec<(String, ExcludeValue)> = store
+        .settings()
+        .files
+        .exclude
+        .iter()
+        .filter(|(_, v)| v.is_active())
+        .cloned()
+        .collect();
+    assert_eq!(
+        globs(&active),
+        [
+            "**/.DS_Store",
+            "**/.hg",
+            "**/.jj",
+            "**/.svn",
+            "**/Thumbs.db",
+            "**/target"
+        ]
+    );
+}
+
+#[test]
+fn sibling_when_clauses_are_kept() {
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(
+            r#"{"files.exclude": {"**/*.js": {"when": "$(basename).ts"}}}"#,
+        ))
+        .unwrap();
+    let ex = &store.settings().files.exclude;
+    let (_, v) = ex.iter().find(|(g, _)| g == "**/*.js").unwrap();
+    assert_eq!(v.when(), Some("$(basename).ts"));
+    assert!(v.is_active());
+}
+
+#[test]
+fn language_overrides_win_over_every_layer() {
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(r#"{"[rust]": {"editor.tabSize": 4}, "[markdown][plaintext]": {"editor.wordWrap": "on"}}"#))
+        .unwrap();
+    store
+        .set_workspace(Some(r#"{"editor.tabSize": 2}"#))
+        .unwrap();
+    assert_eq!(store.settings().editor.tab_size, 2);
+    assert_eq!(store.for_language("rust").editor.tab_size, 4);
+    assert_eq!(
+        store.for_language("markdown").editor.word_wrap,
+        WordWrap::On
+    );
+    assert_eq!(
+        store.for_language("plaintext").editor.word_wrap,
+        WordWrap::On
+    );
+    assert_eq!(store.for_language("python").editor.word_wrap, WordWrap::Off);
+}
+
+#[test]
+fn a_broken_file_keeps_the_last_good_layer() {
+    let mut store = SettingsStore::new();
+    store.set_user(Some(r#"{"editor.fontSize": 16}"#)).unwrap();
+    let err = store.set_user(Some(r#"{"editor.fontSize": "#)).unwrap_err();
+    assert!(matches!(err, SettingsError::Json { .. }), "{err:?}");
+    assert_eq!(store.settings().editor.font_size, 16.0);
+    let err = store.set_user(Some("[1, 2]")).unwrap_err();
+    assert_eq!(err, SettingsError::NotAnObject);
+    assert_eq!(store.settings().editor.font_size, 16.0);
+}
+
+#[test]
+fn wrong_types_and_out_of_range_values_fall_back_or_clamp() {
+    let layer = Layer::parse(
+        r#"{
+        "editor.fontSize": "big",
+        "editor.tabSize": 0,
+        "editor.lineHeight": 1.2,
+        "editor.wordWrap": "sideways",
+        "editor.minimap.enabled": 1,
+        "files.autoSave": "afterDelay",
+        "files.eol": "\r\n"
+    }"#,
+    )
+    .unwrap();
+    let s = Settings::from_layers(&[&Layer::defaults(), &layer], None);
+    assert_eq!(s.editor.font_size, 12.0);
+    assert_eq!(s.editor.tab_size, 1);
+    // A line height below 8 is a multiple of the font size.
+    assert_eq!(s.editor.line_height, 14.0);
+    assert_eq!(s.editor.word_wrap, WordWrap::Off);
+    assert!(s.editor.minimap.enabled);
+    assert_eq!(s.files.auto_save, AutoSave::AfterDelay);
+    assert_eq!(s.files.eol, Eol::CrLf);
+    assert_eq!(s.problems, 3);
+}
+
+#[test]
+fn line_height_follows_vs_code_font_info() {
+    let s = |v: serde_json::Value| {
+        let layer = Layer::from_value(v).unwrap();
+        Settings::from_layers(&[&Layer::defaults(), &layer], None).editor
+    };
+    assert_eq!(s(json!({"editor.fontSize": 13})).line_height, 20.0); // round(19.5)
+    assert_eq!(s(json!({"editor.lineHeight": 24})).line_height, 24.0);
+    assert_eq!(s(json!({"editor.lineHeight": 2})).line_height, 24.0);
+    assert_eq!(s(json!({"editor.fontSize": 200})).font_size, 100.0);
+    assert_eq!(s(json!({"editor.fontSize": 1})).font_size, 6.0);
+    // Clamped up to the 8px minimum.
+    assert_eq!(
+        s(json!({"editor.fontSize": 6, "editor.lineHeight": 1})).line_height,
+        8.0
+    );
+}
+
+#[test]
+fn raw_values_are_readable_by_key() {
+    let mut store = SettingsStore::new();
+    store.set_user(Some(r#"{"my.ext.flag": true}"#)).unwrap();
+    assert_eq!(store.value("my.ext.flag"), Some(json!(true)));
+    assert_eq!(store.value("editor.fontSize"), Some(json!(12)));
+    assert_eq!(store.value("editor.nope"), None);
+}
+
+#[test]
+fn settings_files_live_where_vs_code_users_expect() {
+    let root = std::path::Path::new("/work/proj");
+    assert_eq!(
+        nv_settings::workspace_settings_path(root),
+        std::path::Path::new("/work/proj/.vscode/settings.json")
+    );
+    let user = nv_settings::user_settings_path().unwrap();
+    assert!(user.ends_with("Library/Application Support/notvscode/settings.json"));
+}

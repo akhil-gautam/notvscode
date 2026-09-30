@@ -3399,6 +3399,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_settings"
+version = "0.1.0"
+dependencies = [
+ "nv_jsonc",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "nv_shell"
 version = "0.1.0"
 dependencies = [

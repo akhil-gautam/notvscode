@@ -1,0 +1,324 @@
+//! The settings notvscode reads, typed, with VS Code's validation: a value of the wrong type
+//! or outside an enum falls back to the default (and is counted in `problems`), numbers are
+//! clamped to VS Code's ranges.
+use crate::layer::{Layer, merged_value_for};
+use serde_json::Value;
+
+/// VS Code `EDITOR_FONT_DEFAULTS` / `fontInfo.ts` on macOS.
+const GOLDEN_LINE_HEIGHT_RATIO: f32 = 1.5;
+const MINIMUM_LINE_HEIGHT: f32 = 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordWrap {
+    Off,
+    On,
+    WordWrapColumn,
+    Bounded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderWhitespace {
+    None,
+    Boundary,
+    Selection,
+    Trailing,
+    All,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorBlinking {
+    Blink,
+    Smooth,
+    Phase,
+    Expand,
+    Solid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoSave {
+    Off,
+    AfterDelay,
+    OnFocusChange,
+    OnWindowChange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Eol {
+    Lf,
+    CrLf,
+    Auto,
+}
+
+/// One entry of `files.exclude` / `search.exclude`: `true`/`false`, or a sibling condition
+/// (`{"when": "$(basename).ts"}`: exclude only when a sibling with that name exists).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExcludeValue {
+    Enabled(bool),
+    When(String),
+}
+
+impl ExcludeValue {
+    pub fn is_active(&self) -> bool {
+        !matches!(self, ExcludeValue::Enabled(false))
+    }
+    pub fn when(&self) -> Option<&str> {
+        match self {
+            ExcludeValue::When(w) => Some(w),
+            ExcludeValue::Enabled(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinimapSettings {
+    pub enabled: bool,
+    pub render_characters: bool,
+    pub max_column: u32,
+    /// 1, 2 or 3.
+    pub scale: u32,
+    /// `"always"` or `"mouseover"`.
+    pub show_slider_always: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditorSettings {
+    pub font_family: String,
+    pub font_size: f32,
+    /// Resolved line height in pixels (VS Code `FontInfo.lineHeight`).
+    pub line_height: f32,
+    pub tab_size: u32,
+    pub insert_spaces: bool,
+    pub detect_indentation: bool,
+    pub word_wrap: WordWrap,
+    pub word_wrap_column: u32,
+    pub minimap: MinimapSettings,
+    pub render_whitespace: RenderWhitespace,
+    pub cursor_blinking: CursorBlinking,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkbenchSettings {
+    /// A theme id (`"Dark 2026"`, `"Default Dark Modern"`…).
+    pub color_theme: String,
+    /// `None` when the setting is `null` (no file icons).
+    pub icon_theme: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilesSettings {
+    pub auto_save: AutoSave,
+    pub auto_save_delay: u64,
+    pub eol: Eol,
+    /// Patterns, in no meaningful order.
+    pub exclude: Vec<(String, ExcludeValue)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchSettings {
+    pub exclude: Vec<(String, ExcludeValue)>,
+    pub use_ignore_files: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExplorerSettings {
+    pub exclude_git_ignore: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub editor: EditorSettings,
+    pub workbench: WorkbenchSettings,
+    pub files: FilesSettings,
+    pub search: SearchSettings,
+    pub explorer: ExplorerSettings,
+    /// Values that had the wrong type or an unknown enum member and were replaced by the
+    /// default.
+    pub problems: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings::from_layers(&[&Layer::defaults()], None)
+    }
+}
+
+struct Reader<'a> {
+    layers: &'a [&'a Layer],
+    language: Option<&'a str>,
+    problems: usize,
+}
+
+impl Reader<'_> {
+    fn raw(&self, key: &str) -> Option<Value> {
+        merged_value_for(self.layers, key, self.language)
+    }
+
+    fn default_raw(&self, key: &str) -> Option<Value> {
+        merged_value_for(&[&Layer::defaults()], key, None)
+    }
+
+    /// The merged value converted by `f`; on failure the default's, counted as a problem.
+    fn get<T>(&mut self, key: &str, f: impl Fn(&Value) -> Option<T>) -> T {
+        if let Some(v) = self.raw(key)
+            && let Some(t) = f(&v)
+        {
+            return t;
+        }
+        if self.raw(key) != self.default_raw(key) {
+            tracing::warn!(key, "setting has an invalid value; using the default");
+            self.problems += 1;
+        }
+        self.default_raw(key)
+            .as_ref()
+            .and_then(f)
+            .expect("every typed setting has a valid default")
+    }
+
+    fn bool(&mut self, key: &str) -> bool {
+        self.get(key, Value::as_bool)
+    }
+    fn num(&mut self, key: &str) -> f64 {
+        self.get(key, Value::as_f64)
+    }
+    fn string(&mut self, key: &str) -> String {
+        self.get(key, |v| v.as_str().map(str::to_string))
+    }
+    fn one_of<T: Copy>(&mut self, key: &str, table: &[(&str, T)]) -> T {
+        self.get(key, |v| {
+            let s = v.as_str()?;
+            table.iter().find(|(n, _)| *n == s).map(|(_, t)| *t)
+        })
+    }
+
+    fn excludes(&mut self, key: &str) -> Vec<(String, ExcludeValue)> {
+        self.get(key, |v| {
+            let obj = v.as_object()?;
+            Some(
+                obj.iter()
+                    .filter_map(|(glob, v)| {
+                        let value = match v {
+                            Value::Bool(b) => ExcludeValue::Enabled(*b),
+                            Value::Object(o) => {
+                                ExcludeValue::When(o.get("when")?.as_str()?.to_string())
+                            }
+                            _ => return None,
+                        };
+                        Some((glob.clone(), value))
+                    })
+                    .collect(),
+            )
+        })
+    }
+}
+
+impl Settings {
+    /// Typed settings from `layers` (lowest precedence first), with every layer's
+    /// `[language]` overrides on top when `language` is given.
+    pub fn from_layers(layers: &[&Layer], language: Option<&str>) -> Settings {
+        let mut r = Reader {
+            layers,
+            language,
+            problems: 0,
+        };
+        let font_size = (r.num("editor.fontSize") as f32).clamp(6.0, 100.0);
+        let raw_line_height = (r.num("editor.lineHeight") as f32).clamp(0.0, 150.0);
+        let line_height = if raw_line_height == 0.0 {
+            GOLDEN_LINE_HEIGHT_RATIO * font_size
+        } else if raw_line_height < MINIMUM_LINE_HEIGHT {
+            raw_line_height * font_size
+        } else {
+            raw_line_height
+        }
+        .round()
+        .max(MINIMUM_LINE_HEIGHT);
+        let editor = EditorSettings {
+            font_family: r.string("editor.fontFamily"),
+            font_size,
+            line_height,
+            tab_size: (r.num("editor.tabSize").floor() as i64).clamp(1, 100) as u32,
+            insert_spaces: r.bool("editor.insertSpaces"),
+            detect_indentation: r.bool("editor.detectIndentation"),
+            word_wrap: r.one_of(
+                "editor.wordWrap",
+                &[
+                    ("off", WordWrap::Off),
+                    ("on", WordWrap::On),
+                    ("wordWrapColumn", WordWrap::WordWrapColumn),
+                    ("bounded", WordWrap::Bounded),
+                ],
+            ),
+            word_wrap_column: (r.num("editor.wordWrapColumn").floor() as i64).clamp(1, 1 << 30)
+                as u32,
+            minimap: MinimapSettings {
+                enabled: r.bool("editor.minimap.enabled"),
+                render_characters: r.bool("editor.minimap.renderCharacters"),
+                max_column: (r.num("editor.minimap.maxColumn").floor() as i64).clamp(1, 10_000)
+                    as u32,
+                scale: (r.num("editor.minimap.scale").round() as i64).clamp(1, 3) as u32,
+                show_slider_always: r.one_of(
+                    "editor.minimap.showSlider",
+                    &[("always", true), ("mouseover", false)],
+                ),
+            },
+            render_whitespace: r.one_of(
+                "editor.renderWhitespace",
+                &[
+                    ("none", RenderWhitespace::None),
+                    ("boundary", RenderWhitespace::Boundary),
+                    ("selection", RenderWhitespace::Selection),
+                    ("trailing", RenderWhitespace::Trailing),
+                    ("all", RenderWhitespace::All),
+                ],
+            ),
+            cursor_blinking: r.one_of(
+                "editor.cursorBlinking",
+                &[
+                    ("blink", CursorBlinking::Blink),
+                    ("smooth", CursorBlinking::Smooth),
+                    ("phase", CursorBlinking::Phase),
+                    ("expand", CursorBlinking::Expand),
+                    ("solid", CursorBlinking::Solid),
+                ],
+            ),
+        };
+        let workbench = WorkbenchSettings {
+            color_theme: r.string("workbench.colorTheme"),
+            icon_theme: match r.raw("workbench.iconTheme") {
+                Some(Value::Null) => None,
+                _ => Some(r.string("workbench.iconTheme")),
+            },
+        };
+        let files = FilesSettings {
+            auto_save: r.one_of(
+                "files.autoSave",
+                &[
+                    ("off", AutoSave::Off),
+                    ("afterDelay", AutoSave::AfterDelay),
+                    ("onFocusChange", AutoSave::OnFocusChange),
+                    ("onWindowChange", AutoSave::OnWindowChange),
+                ],
+            ),
+            auto_save_delay: r.num("files.autoSaveDelay").max(0.0) as u64,
+            eol: r.one_of(
+                "files.eol",
+                &[("\n", Eol::Lf), ("\r\n", Eol::CrLf), ("auto", Eol::Auto)],
+            ),
+            exclude: r.excludes("files.exclude"),
+        };
+        let search = SearchSettings {
+            exclude: r.excludes("search.exclude"),
+            use_ignore_files: r.bool("search.useIgnoreFiles"),
+        };
+        let explorer = ExplorerSettings {
+            exclude_git_ignore: r.bool("explorer.excludeGitIgnore"),
+        };
+        Settings {
+            editor,
+            workbench,
+            files,
+            search,
+            explorer,
+            problems: r.problems,
+        }
+    }
+}
