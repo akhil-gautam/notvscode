@@ -33,11 +33,11 @@ fn installed_agents_are_detected() {
     }
 }
 
-/// Each installed ACP agent answers one prompt, or fails with a notice the user can act on
+/// Each installed agent answers one prompt, or fails with a notice the user can act on
 /// (a CLI that is not signed in, a plan that does not allow it).
 #[test]
 #[ignore = "runs the user's installed agents; set NV_LIVE_AGENTS=1"]
-fn installed_acp_agents_answer_a_prompt() {
+fn installed_agents_answer_a_prompt() {
     if !enabled() {
         return;
     }
@@ -48,7 +48,7 @@ fn installed_acp_agents_answer_a_prompt() {
         let Some(binary) = d.binary.clone() else {
             continue;
         };
-        if d.spec.protocol != Protocol::Acp {
+        if d.spec.protocol == Protocol::CodexAppServer {
             continue;
         }
         let dir = tempfile::tempdir().expect("tempdir");

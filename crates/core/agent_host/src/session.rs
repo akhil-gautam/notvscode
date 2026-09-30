@@ -10,6 +10,7 @@ use nv_acp::{
     },
     text_block,
 };
+use nv_adapters::ProcessLaunch;
 use nv_agents::{AgentSpec, Protocol};
 use nv_git::{Checkpoint, Repo};
 use nv_jsonrpc::{CONNECTION_CLOSED, CloseInfo, Incoming, Peer, RequestId, RpcError};
@@ -18,6 +19,7 @@ use nv_threads::{NoticeLevel, Stop, Thread, ThreadEvent, ThreadLog, ThreadStore,
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
     thread,
 };
 
@@ -206,8 +208,8 @@ pub struct AgentSession {
 }
 
 impl AgentSession {
-    /// Start `spec`'s binary in `cwd` and open a session for `thread`. Only ACP agents run
-    /// here; Claude Code and Codex go through their adapters.
+    /// Start `spec`'s binary in `cwd` and open a session for `thread`. ACP agents speak to the
+    /// host directly; Claude Code goes through its bridge (`nv_adapters`).
     pub fn spawn(
         spec: &AgentSpec,
         binary: &Path,
@@ -216,13 +218,24 @@ impl AgentSession {
         thread: Thread,
         store: Option<ThreadStore>,
     ) -> std::io::Result<(AgentSession, async_channel::Receiver<Input>)> {
-        if spec.protocol != Protocol::Acp {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                format!("{} does not speak ACP", spec.name),
-            ));
-        }
-        let (peer, rx) = Peer::spawn(spec.command(binary, &cwd, path_var))?;
+        let (peer, rx) = match spec.protocol {
+            Protocol::Acp => Peer::spawn(spec.command(binary, &cwd, path_var))?,
+            Protocol::ClaudeStreamJson => {
+                let (reader, writer) = nv_adapters::claude::bridge(Arc::new(ProcessLaunch {
+                    binary: binary.to_path_buf(),
+                    args: spec.args.clone(),
+                    env: spec.env.clone(),
+                    path_var: path_var.to_string(),
+                }))?;
+                Peer::from_streams(reader, writer)
+            }
+            Protocol::CodexAppServer => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    format!("{} is not supported yet", spec.name),
+                ));
+            }
+        };
         Ok(AgentSession::connect(
             AgentRef::of(spec),
             peer,

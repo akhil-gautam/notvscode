@@ -1,0 +1,22 @@
+[package]
+name = "nv_adapters"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent-client-protocol-schema.workspace = true
+async-channel.workspace = true
+futures.workspace = true
+nv_jsonrpc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+nv_acp.workspace = true
+
+[lints]
+workspace = true
