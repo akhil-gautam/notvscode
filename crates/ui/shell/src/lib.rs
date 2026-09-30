@@ -14,6 +14,7 @@ pub mod layout;
 pub mod menus;
 pub mod parts;
 pub mod quick_input;
+pub mod quick_open;
 pub mod settings;
 pub mod theme_ext;
 pub mod user;

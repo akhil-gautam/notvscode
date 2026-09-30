@@ -23,11 +23,7 @@ fn quick_open_state_belongs_to_its_window(cx: &mut TestAppContext) {
     // Escape in B resolves against B's keys: it closes nothing in A.
     cx.simulate_keystrokes(b.into(), "escape");
     assert!(a.context_true(cx, "inQuickOpen"));
-    assert!(
-        a.window
-            .update(cx, |wb, _, _| wb.palette.is_some())
-            .unwrap()
-    );
+    assert!(a.window.update(cx, |wb, _, _| wb.quick.is_some()).unwrap());
 
     cx.simulate_keystrokes(a.any, "escape");
     assert!(!a.context_true(cx, "inQuickOpen"));

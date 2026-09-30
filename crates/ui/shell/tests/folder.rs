@@ -145,8 +145,10 @@ fn open_recent_lists_folders_then_files(cx: &mut TestAppContext) {
             ),
         ]
     );
-    cx.simulate_input(h.any, "not");
-    assert_eq!(quick_rows(&h, cx).len(), 1);
+    // Descriptions are fuzzy-matched too and hold the random temp folder name; a longer
+    // query keeps a chance match inside it out.
+    cx.simulate_input(h.any, "notes.md");
+    assert_eq!(quick_rows(&h, cx).len(), 1, "{:?}", quick_rows(&h, cx));
     cx.simulate_keystrokes(h.any, "enter");
     cx.run_until_parked();
     assert!(!h.context_true(cx, "inQuickOpen"));

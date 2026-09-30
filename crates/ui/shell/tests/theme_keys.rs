@@ -99,6 +99,8 @@ fn every_theme_key_used_by_the_ui_is_in_the_color_registry(cx: &mut TestAppConte
         for lit in string_literals(&std::fs::read_to_string(file).unwrap()) {
             if !looks_like_key(&lit)
                 || commands.contains(lit.as_str())
+                // Product command ids, registered or not.
+                || nv_shell::quick_open::SUGGESTED_COMMANDS.contains(&lit.as_str())
                 || NOT_COLOR_KEYS.contains(&lit.as_str())
             {
                 continue;

@@ -3,49 +3,113 @@
 //! owner supplies (and re-filters) the items on every query change; the widget draws them,
 //! moves the active row and reports what happened.
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla,
-    KeyDownEvent, Render, ScrollStrategy, SharedString, StyledText, Subscription,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    AnyElement, App, BoxShadow, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, Hsla, KeyDownEvent, Render, ScrollStrategy, SharedString, StyledText,
+    Subscription, UniformListScrollHandle, Window, div, hsla, point, prelude::*, px, uniform_list,
 };
 use nv_widgets::{TextInput, TextInputEvent, TextInputStyle};
 use std::ops::Range;
 
-/// `.quick-input-widget{width:600px}`.
-pub const QUICK_INPUT_WIDTH: f32 = 600.;
 /// `.quick-input-list{line-height:22px}`.
 pub const QUICK_INPUT_ROW_HEIGHT: f32 = 22.;
-/// `.quick-input-list .monaco-list{max-height:440px}`: 20 rows.
-pub const QUICK_INPUT_MAX_ROWS: usize = 20;
-/// `.quick-input-header{padding:6px 6px 4px}`, title bar `padding-top: 2px` (modern UI).
-const HEADER_PADDING: [f32; 3] = [8., 6., 4.];
-/// `.quick-input-list .monaco-scrollable-element{padding:0 6px}`, entries `0 4px`.
+/// `QuickInputController.MAX_WIDTH`; the width is `min(62% of the window, 600)`.
+const MAX_WIDTH: f32 = 600.;
+/// `.quick-input-header{padding:6px 6px 4px}`.
+const HEADER_PADDING: (f32, f32) = (6., 4.);
+/// `.quick-input-list .monaco-scrollable-element{padding:0 6px}`.
 const LIST_PADDING_X: f32 = 6.;
-const ENTRY_PADDING_X: f32 = 4.;
 /// `.quick-input-list .monaco-list{padding-bottom:7px}`.
 const LIST_PADDING_BOTTOM: f32 = 7.;
+/// Modern `.quick-input-list-entry{padding:0 spacing.size40}`.
+const ENTRY_PADDING_X: f32 = 4.;
+/// `.quick-input-list-rows{margin-left:5px}`.
+const LABEL_MARGIN: f32 = 5.;
 /// `.quick-input-list .monaco-list-row{border-radius:3px}`.
 const ROW_RADIUS: f32 = 3.;
 /// Icon slot: 16px wide plus `padding-right: 6px`.
 const ICON_WIDTH: f32 = 16.;
 const ICON_GAP: f32 = 6.;
-/// `cornerRadius.large` (modern UI) and the filter box's `cornerRadius.medium`.
-const WIDGET_RADIUS: f32 = 8.;
+/// Modern `.quick-input-list-separator{margin-left:spacing.size40}`, `bodyFontSize.xSmall`.
+const GROUP_MARGIN: f32 = 4.;
+const GROUP_FONT: f32 = 11.;
+/// Modern `.quick-input-widget{border-radius:cornerRadius.large}` and the filter box's
+/// `cornerRadius.medium`.
+const RADIUS: f32 = 8.;
 const INPUT_RADIUS: f32 = 6.;
+/// `.monaco-keybinding>.monaco-keybinding-key{font-size:11px;padding:3px 5px;margin:0 2px;
+/// min-width:12px;border-radius:3px}` in a `line-height:10px` row; chords 6px apart.
+const KEY_FONT: f32 = 11.;
+const KEY_LINE: f32 = 10.;
+const KEY_PADDING: (f32, f32) = (5., 3.);
+const KEY_MARGIN: f32 = 2.;
+const KEY_MIN_WIDTH: f32 = 12.;
+const KEY_RADIUS: f32 = 3.;
+const CHORD_GAP: f32 = 6.;
+
+/// The widget's left (outer) edge and CSS width, VS Code `updateLayout`: `width = min(62%
+/// of the window, 600)` and `left = round(50% of the window - width / 2)`. The width is the
+/// content box: the 1px border adds to it.
+pub fn widget_frame(window_width: f32) -> (f32, f32) {
+    let width = (window_width * 0.62).min(MAX_WIDTH);
+    ((window_width * 0.5 - width / 2.).round(), width)
+}
+
+/// The list's max height: `QuickInputList.layout(height * .4)` sets
+/// `maxHeight = floor(h / 44) * 44 + 6`.
+pub fn list_max_height(window_height: f32) -> f32 {
+    ((window_height * 0.4) / 44.).floor() * 44. + 6.
+}
+
+/// A macOS keybinding label (`⇧⌘P`, chords space-separated) as key caps: VS Code's
+/// `KeybindingLabel` draws each modifier (⌃⇧⌥⌘) and the key in its own cap.
+pub fn keycaps(label: &str) -> Vec<Vec<String>> {
+    label
+        .split(' ')
+        .filter(|c| !c.is_empty())
+        .map(|chord| {
+            let mut caps = Vec::new();
+            let mut rest = chord;
+            while let Some(c) = rest.chars().next().filter(|c| "⌃⇧⌥⌘".contains(*c)) {
+                caps.push(c.to_string());
+                rest = &rest[c.len_utf8()..];
+            }
+            if !rest.is_empty() {
+                caps.push(rest.to_string());
+            }
+            caps
+        })
+        .collect()
+}
+
+/// `keybindingLabel.*`: the key caps.
+#[derive(Clone, Copy, Debug)]
+pub struct KeybindingLabelStyle {
+    pub background: Hsla,
+    pub foreground: Hsla,
+    pub border: Hsla,
+    pub bottom_border: Hsla,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct QuickPickStyle {
+    /// `quickInput.background` / `.foreground`, `widget.border`.
     pub background: Hsla,
     pub border: Hsla,
     pub foreground: Hsla,
     pub description: Hsla,
+    /// `quickInputList.focusBackground` / `.focusForeground` / `.focusHighlightForeground`.
     pub focus_background: Hsla,
     pub focus_foreground: Hsla,
-    pub hover_background: Hsla,
-    pub highlight: Hsla,
     pub focus_highlight: Hsla,
+    /// `list.hoverBackground` / `.hoverForeground`.
+    pub hover_background: Hsla,
+    pub hover_foreground: Hsla,
+    /// `list.highlightForeground`: matched characters.
+    pub highlight: Hsla,
+    /// `pickerGroup.border` / `.foreground`: the line above a group and its label.
     pub separator_border: Hsla,
     pub separator_foreground: Hsla,
-    pub keybinding: Hsla,
+    pub keybinding: KeybindingLabelStyle,
     pub input_border: Hsla,
     pub input: TextInputStyle,
 }
@@ -107,6 +171,8 @@ pub struct QuickPick {
     scroll: UniformListScrollHandle,
     /// A line under the input (VS Code's `quick-input-message`), e.g. a validation message.
     message: Option<String>,
+    /// Rows that fit in the list at the last layout (Page Up / Page Down move by this).
+    page: usize,
     _subs: [Subscription; 2],
 }
 
@@ -140,6 +206,7 @@ impl QuickPick {
             style,
             scroll: UniformListScrollHandle::new(),
             message: None,
+            page: 1,
             _subs: [changed, blurred],
         }
     }
@@ -246,13 +313,13 @@ impl QuickPick {
                 let n = self.items.len();
                 if n > 0 {
                     let a = self.active.unwrap_or(0);
-                    self.set_active(Some((a + QUICK_INPUT_MAX_ROWS - 1).min(n - 1)), cx);
+                    self.set_active(Some((a + self.page.max(2) - 1).min(n - 1)), cx);
                 }
             }
             "pageup" => {
                 if !self.items.is_empty() {
                     let a = self.active.unwrap_or(0);
-                    self.set_active(Some(a.saturating_sub(QUICK_INPUT_MAX_ROWS - 1)), cx);
+                    self.set_active(Some(a.saturating_sub(self.page.max(2) - 1)), cx);
                 }
             }
             _ => return,
@@ -280,6 +347,205 @@ fn highlighted(text: &str, ranges: &[Range<usize>], color: Hsla) -> StyledText {
     StyledText::new(text.to_string()).with_highlights(highlights)
 }
 
+impl QuickPick {
+    fn render_row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        let st = self.style;
+        let item = &self.items[row];
+        let focused = self.active == Some(row);
+        let fg = if focused {
+            st.focus_foreground
+        } else {
+            st.foreground
+        };
+        let hl = if focused {
+            st.focus_highlight
+        } else {
+            st.highlight
+        };
+        let group_id = SharedString::from(format!("palette-row-{row}-group"));
+        // `.quick-input-list-entry.quick-input-list-separator-border`: a line above every
+        // group but the first row's.
+        let entry =
+            div()
+                .size_full()
+                .px(px(ENTRY_PADDING_X))
+                .flex()
+                .items_center()
+                .when(item.separator.is_some() && row > 0, |d| {
+                    d.border_t_1().border_color(st.separator_border)
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .ml(px(LABEL_MARGIN))
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .children(item.icon.clone().map(|g| {
+                            div()
+                                .flex_none()
+                                .w(px(ICON_WIDTH))
+                                .mr(px(ICON_GAP))
+                                .flex()
+                                .justify_center()
+                                .font_family(g.font_family)
+                                .text_size(px(g.size))
+                                .text_color(g.color.unwrap_or(fg))
+                                .child(g.character.to_string())
+                        }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .when(item.italic, |d| d.italic())
+                                .child(highlighted(&item.label, &item.label_highlights, hl)),
+                        )
+                        .children(item.description.as_ref().map(|d| {
+                            // `.label-description{opacity:.7;margin-left:.5em;font-size:.9em}`.
+                            div()
+                                .ml(px(13. * 0.5))
+                                .text_size(px(13. * 0.9))
+                                .text_color(st.description)
+                                .opacity(0.7)
+                                .child(highlighted(d, &item.description_highlights, hl))
+                        }))
+                        .child(div().flex_1())
+                        .children(item.keybinding.as_deref().map(|kb| {
+                            render_keycaps(row, kb, st.keybinding, focused.then_some(fg))
+                        })),
+                )
+                .children(item.separator.clone().map(|g| {
+                    div()
+                        .debug_selector(move || group_id.to_string())
+                        .flex_none()
+                        .ml(px(GROUP_MARGIN))
+                        .text_size(px(GROUP_FONT))
+                        .text_color(if focused { fg } else { st.separator_foreground })
+                        .child(g)
+                }));
+        div()
+            .id(row)
+            .debug_selector(move || format!("palette-row-{row}"))
+            .h(px(QUICK_INPUT_ROW_HEIGHT))
+            .rounded(px(ROW_RADIUS))
+            .overflow_hidden()
+            .text_color(fg)
+            .when(focused, |d| d.bg(st.focus_background))
+            .when(!focused, |d| {
+                d.hover(move |s| s.bg(st.hover_background).text_color(st.hover_foreground))
+            })
+            .child(entry)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_active(Some(row), cx);
+                this.accept(cx);
+            }))
+            .into_any_element()
+    }
+}
+
+/// VS Code `KeybindingLabel`: one cap per modifier and key. In the focused row (`focused`
+/// holds its text colour) the caps take that colour with no fill and a 30% `currentColor`
+/// border (`:is(.vs,.vs-dark) .quick-input-list .monaco-list-row.focused
+/// .monaco-keybinding-key`).
+fn render_keycaps(
+    row: usize,
+    label: &str,
+    st: KeybindingLabelStyle,
+    focused: Option<Hsla>,
+) -> AnyElement {
+    let chords = keycaps(label);
+    let count: usize = chords.iter().map(Vec::len).sum();
+    let mut n = 0;
+    let caps = chords.into_iter().enumerate().flat_map(|(ci, chord)| {
+        let caps: Vec<AnyElement> = chord
+            .into_iter()
+            .map(|cap| {
+                let (first, last) = (n == 0, n + 1 == count);
+                n += 1;
+                let colors = match focused {
+                    Some(fg) => {
+                        let border = Hsla {
+                            a: fg.a * 0.3,
+                            ..fg
+                        };
+                        (None, border, border, None)
+                    }
+                    None => (
+                        Some(st.background),
+                        st.border,
+                        st.bottom_border,
+                        Some(st.foreground),
+                    ),
+                };
+                keycap(cap, colors)
+                    .when(!first, |d| d.ml(px(KEY_MARGIN)))
+                    .when(!last, |d| d.mr(px(KEY_MARGIN)))
+                    .into_any_element()
+            })
+            .collect();
+        let gap = (ci > 0).then(|| div().w(px(CHORD_GAP)).into_any_element());
+        gap.into_iter().chain(caps)
+    });
+    div()
+        .debug_selector(move || format!("palette-row-{row}-keys"))
+        .flex_none()
+        .flex()
+        .items_center()
+        .children(caps.collect::<Vec<_>>())
+        .into_any_element()
+}
+
+/// One cap: (fill, border, bottom border, text colour; `None` inherits the row's).
+fn keycap(
+    text: String,
+    (background, border, bottom, foreground): (Option<Hsla>, Hsla, Hsla, Option<Hsla>),
+) -> gpui::Div {
+    // gpui borders have one colour: the top/left/right border is the cap's, and an overlay
+    // draws the bottom border in `keybindingLabel.bottomBorder`.
+    div()
+        .relative()
+        .min_w(px(KEY_MIN_WIDTH + 2. * KEY_PADDING.0 + 2.))
+        .px(px(KEY_PADDING.0))
+        .pt(px(KEY_PADDING.1))
+        .pb(px(KEY_PADDING.1 + 1.))
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .border_color(border)
+        .rounded(px(KEY_RADIUS))
+        .when_some(background, |d, bg| d.bg(bg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(KEY_FONT))
+        .line_height(px(KEY_LINE))
+        .when_some(foreground, |d, fg| d.text_color(fg))
+        .child(text)
+        .child(
+            div()
+                .absolute()
+                .top(px(-1.))
+                .left(px(-1.))
+                .right(px(-1.))
+                .bottom_0()
+                .rounded(px(KEY_RADIUS))
+                .border_b_1()
+                .border_color(bottom),
+        )
+}
+
+/// `--vscode-shadow-xl: 0 0 20px rgba(0, 0, 0, .15)` (`.quick-input-widget{box-shadow}`).
+fn shadow_xl() -> BoxShadow {
+    BoxShadow {
+        color: hsla(0., 0., 0., 0.15),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(20.),
+        spread_radius: px(0.),
+        inset: false,
+    }
+}
+
 impl Focusable for QuickPick {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.input.focus_handle(cx)
@@ -287,161 +553,69 @@ impl Focusable for QuickPick {
 }
 
 impl Render for QuickPick {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let st = self.style;
-        let rows = self.items.len().min(QUICK_INPUT_MAX_ROWS);
+        let viewport = window.viewport_size();
+        let (_, width) = widget_frame(viewport.width.as_f32());
+        let max_height = list_max_height(viewport.height.as_f32());
+        self.page = (max_height / QUICK_INPUT_ROW_HEIGHT).floor() as usize;
+        let rows = self.items.len();
+        let list_height = (QUICK_INPUT_ROW_HEIGHT * rows as f32).min(max_height);
         let list = uniform_list(
             "quick-pick-list",
-            self.items.len(),
+            rows,
             cx.processor(
                 move |this: &mut Self,
                       range: std::ops::Range<usize>,
                       _window: &mut Window,
                       cx: &mut Context<Self>| {
                     range
-                        .map(|row| {
-                            let item = &this.items[row];
-                            let focused = this.active == Some(row);
-                            let fg = if focused {
-                                st.focus_foreground
-                            } else {
-                                st.foreground
-                            };
-                            let hl = if focused {
-                                st.focus_highlight
-                            } else {
-                                st.highlight
-                            };
-                            let separator_line = item.separator.is_some() && row > 0;
-                            div()
-                                .id(row)
-                                .debug_selector(move || format!("quick-pick-row-{row}"))
-                                .h(px(QUICK_INPUT_ROW_HEIGHT))
-                                .rounded(px(ROW_RADIUS))
-                                .text_color(fg)
-                                .when(!focused, |d| d.hover(move |s| s.bg(st.hover_background)))
-                                .when(focused, |d| d.bg(st.focus_background))
-                                .child(
-                                    div()
-                                        .size_full()
-                                        .px(px(ENTRY_PADDING_X))
-                                        .flex()
-                                        .items_center()
-                                        .when(separator_line, |d| {
-                                            d.border_t_1().border_color(st.separator_border)
-                                        })
-                                        .children(item.icon.clone().map(|g| {
-                                            div()
-                                                .flex_none()
-                                                .w(px(ICON_WIDTH))
-                                                .mr(px(ICON_GAP))
-                                                .flex()
-                                                .justify_center()
-                                                .font_family(g.font_family)
-                                                .text_size(px(g.size))
-                                                .text_color(g.color.unwrap_or(fg))
-                                                .child(g.character.to_string())
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .child(
-                                                    div()
-                                                        .flex_none()
-                                                        .when(item.italic, |d| d.italic())
-                                                        .child(highlighted(
-                                                            &item.label,
-                                                            &item.label_highlights,
-                                                            hl,
-                                                        )),
-                                                )
-                                                .children(item.description.as_ref().map(|d| {
-                                                    div()
-                                                        .ml(px(6.5))
-                                                        .text_size(px(11.7))
-                                                        .text_color(st.description)
-                                                        .when(!focused, |d| d.opacity(0.7))
-                                                        .child(highlighted(
-                                                            d,
-                                                            &item.description_highlights,
-                                                            hl,
-                                                        ))
-                                                })),
-                                        )
-                                        .children(item.separator.clone().map(|s| {
-                                            div()
-                                                .flex_none()
-                                                .ml(px(4.))
-                                                .text_size(px(11.))
-                                                .text_color(if focused {
-                                                    fg
-                                                } else {
-                                                    st.separator_foreground
-                                                })
-                                                .child(s)
-                                        }))
-                                        .children(item.keybinding.clone().map(|kb| {
-                                            div()
-                                                .flex_none()
-                                                .ml(px(4.))
-                                                .text_color(if focused {
-                                                    fg
-                                                } else {
-                                                    st.keybinding
-                                                })
-                                                .text_size(px(11.))
-                                                .child(kb)
-                                        })),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_active(Some(row), cx);
-                                    this.accept(cx);
-                                }))
-                        })
+                        .map(|row| this.render_row(row, cx))
                         .collect::<Vec<_>>()
                 },
             ),
         )
         .track_scroll(&self.scroll)
-        .h(px(QUICK_INPUT_ROW_HEIGHT * rows as f32));
+        .h(px(list_height));
 
-        let [top, x, bottom] = HEADER_PADDING;
         div()
-            .id("quick-pick")
-            .debug_selector(|| "quick-pick".into())
+            .id("command-palette")
+            .debug_selector(|| "command-palette".into())
             .on_key_down(cx.listener(Self::on_key_down))
             // Clicks inside must not move focus to a focusable ancestor (that would blur the
             // input and dismiss the widget before the click lands).
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                 window.prevent_default()
             })
-            .w(px(QUICK_INPUT_WIDTH))
+            // `width` is CSS's content box; the 1px `widget.border` is outside it.
+            .w(px(width + 2.))
             .bg(st.background)
+            .text_color(st.foreground)
             .border_1()
             .border_color(st.border)
-            .rounded(px(WIDGET_RADIUS))
-            .shadow_lg()
+            .rounded(px(RADIUS))
+            .overflow_hidden()
+            .shadow(vec![shadow_xl()])
             .flex()
             .flex_col()
             .text_size(px(13.))
             .child(
-                div().pt(px(top)).px(px(x)).pb(px(bottom)).child(
-                    div()
-                        .rounded(px(INPUT_RADIUS))
-                        .border_1()
-                        .border_color(st.input_border)
-                        .bg(st.input.background)
-                        .child(self.input.clone()),
-                ),
+                div()
+                    .px(px(HEADER_PADDING.0))
+                    .pt(px(HEADER_PADDING.0))
+                    .pb(px(HEADER_PADDING.1))
+                    .child(
+                        div()
+                            .rounded(px(INPUT_RADIUS))
+                            .border_1()
+                            .border_color(st.input_border)
+                            .bg(st.input.background)
+                            .child(self.input.clone()),
+                    ),
             )
             .children(self.message.clone().map(|m| {
                 div()
-                    .px(px(x + 5.))
+                    .px(px(HEADER_PADDING.0 + LABEL_MARGIN))
                     .py(px(5.))
                     .text_color(st.foreground)
                     .child(m)

@@ -1,14 +1,12 @@
-//! Command palette: VS Code's command filter over `PaletteItem`s and the quick input view;
-//! and the general quick input list (`QuickPick`) the other pickers are built on.
+//! Command palette: VS Code's command filter over `PaletteItem`s, and the quick input list
+//! (`QuickPick`) every quick access provider and picker draws in.
 mod filter;
 mod quick_pick;
-mod view;
-pub use filter::{PaletteItem, PaletteMatch, filter, separators, word_filter};
+pub use filter::{PaletteItem, PaletteMatch, filter, filter_suggested, separators, word_filter};
 pub use quick_pick::{
-    Glyph, QUICK_INPUT_MAX_ROWS, QUICK_INPUT_ROW_HEIGHT, QUICK_INPUT_WIDTH, QuickPick,
-    QuickPickEvent, QuickPickItem, QuickPickStyle,
+    Glyph, KeybindingLabelStyle, QUICK_INPUT_ROW_HEIGHT, QuickPick, QuickPickEvent, QuickPickItem,
+    QuickPickStyle, keycaps, list_max_height, widget_frame,
 };
-pub use view::{
-    COMMANDS_PREFIX, CommandPalette, KeybindingLabelStyle, PaletteEvent, PaletteMode, PaletteStyle,
-    keycaps, list_max_height, widget_frame,
-};
+
+/// `CommandsQuickAccessProvider.PREFIX`.
+pub const COMMANDS_PREFIX: &str = ">";

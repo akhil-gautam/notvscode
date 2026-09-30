@@ -1,0 +1,595 @@
+//! VS Code's quick access (`workbench.action.quickOpen`, Cmd+P): one quick input whose
+//! prefix picks the provider, like `QuickAccessController`: files (no prefix), `>`
+//! commands, `:` go to line, `@` go to symbol (`@:` grouped by kind). Line and symbol
+//! picks preview in the active editor and restore it when the picker is cancelled.
+use crate::{
+    documents::DocId,
+    folder,
+    globals::{Commands, KeymapGlobal, ThemeExt, dispatch_command},
+    quick_input::{QuickKind, byte_ranges, file_glyph},
+    theme_ext::color,
+    workbench::{CommandHistory, HIDDEN_FROM_PALETTE, Workbench},
+};
+use gpui::{App, Context, Window};
+use nv_icons::Icon;
+use nv_keymap::ContextKeys;
+use nv_palette::{Glyph, PaletteItem, QuickPickItem, filter_suggested, separators};
+use nv_text::Selections;
+use nv_workspace::{FileIndex, MAX_FILE_RESULTS, fuzzy, parse_quick_open_query};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
+
+/// The files provider's placeholder (shown while the input is empty).
+pub const FILES_PLACEHOLDER: &str =
+    "Search files by name (append : to go to line or @ to go to symbol)";
+pub const NO_RESULTS: &str = "No matching results";
+pub const NO_COMMANDS: &str = "No matching commands";
+pub const NO_EDITOR_FOR_LINE: &str = "Open a text editor first to go to a line or an offset.";
+pub const NO_EDITOR_FOR_SYMBOL: &str =
+    "To go to a symbol, first open a text editor with symbol information.";
+pub const NO_MATCHING_SYMBOLS: &str = "No matching editor symbols";
+pub const NO_SYMBOLS: &str = "No editor symbols";
+
+/// Which provider the query's prefix selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessMode {
+    Files,
+    Commands,
+    Line,
+    Symbols,
+}
+
+/// The provider for `query` and the text it filters on.
+pub fn mode_of(query: &str) -> (AccessMode, &str) {
+    if let Some(rest) = query.strip_prefix('>') {
+        (AccessMode::Commands, rest)
+    } else if let Some(rest) = query.strip_prefix(':') {
+        (AccessMode::Line, rest)
+    } else if let Some(rest) = query.strip_prefix('@') {
+        (AccessMode::Symbols, rest)
+    } else {
+        (AccessMode::Files, query)
+    }
+}
+
+/// What an accepted row does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccessRow {
+    File {
+        path: PathBuf,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
+    Command(&'static str),
+    /// Put the cursor at this byte offset of the active editor.
+    Offset(usize),
+    /// A message row ("No matching results"): accepting it does nothing.
+    None,
+}
+
+pub struct Access {
+    pub mode: AccessMode,
+    pub rows: Vec<AccessRow>,
+    /// The active editor when quick access opened, with its cursors and scroll.
+    restore: Option<(DocId, Selections, f32)>,
+    /// A line or symbol was revealed in the editor (cancel restores it).
+    previewed: bool,
+}
+
+/// `Cmd+P` with `:line[:column]` opens the file there once it is active.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingGoto {
+    pub path: PathBuf,
+    pub line: u32,
+    pub column: Option<u32>,
+}
+
+/// The folder's file list for Quick Open, built in the background when a folder opens.
+pub struct FileIndexState {
+    pub index: Option<FileIndex>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for FileIndexState {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Workbench {
+    /// Open quick access with `prefix` typed (`""` files, `">"` commands, `":"`, `"@"`).
+    pub fn quick_access(&mut self, prefix: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let restore = self.active_document().map(|d| {
+            let ed = d.view.read(cx).editor();
+            (d.id, ed.selections().clone(), ed.scroll_row())
+        });
+        let access = Access {
+            mode: mode_of(prefix).0,
+            rows: Vec::new(),
+            restore,
+            previewed: false,
+        };
+        self.show_quick(FILES_PLACEHOLDER, QuickKind::Access(access), window, cx);
+        if !prefix.is_empty()
+            && let Some(q) = &self.quick
+        {
+            let picker = q.picker.clone();
+            picker.update(cx, |p, cx| p.set_query(prefix.to_string(), cx));
+            self.refresh_quick(prefix.to_string(), cx);
+        }
+    }
+
+    /// Items, rows and the focused row for `query`; previews a line in the editor.
+    pub(crate) fn access_items(
+        &mut self,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> (Vec<QuickPickItem>, Vec<AccessRow>, Option<usize>) {
+        let (mode, rest) = mode_of(query);
+        if let Some(QuickKind::Access(a)) = self.quick.as_mut().map(|q| &mut q.kind) {
+            a.mode = mode;
+        }
+        let (items, rows, active) = match mode {
+            AccessMode::Files => self.file_items(rest, cx),
+            AccessMode::Commands => {
+                // Key caps as VS Code's `lookupKeybinding` shows them: in this window's context.
+                let ctx = self.context(cx);
+                command_items(rest, &ctx, cx)
+            }
+            AccessMode::Line => self.line_items(rest, cx),
+            AccessMode::Symbols => self.symbol_items(rest, cx),
+        };
+        if items.is_empty() {
+            let label = match mode {
+                AccessMode::Commands => NO_COMMANDS,
+                _ => NO_RESULTS,
+            };
+            return (
+                vec![QuickPickItem::new(label)],
+                vec![AccessRow::None],
+                Some(0),
+            );
+        }
+        (items, rows, active)
+    }
+
+    fn file_items(
+        &self,
+        query: &str,
+        cx: &App,
+    ) -> (Vec<QuickPickItem>, Vec<AccessRow>, Option<usize>) {
+        let q = parse_quick_open_query(query);
+        let folder = self.folder.clone().unwrap_or_default();
+        let history: Vec<PathBuf> = folder::storage(cx)
+            .map(|s| s.editor_history(&folder).to_vec())
+            .unwrap_or_default();
+        let empty;
+        let index = match self.file_index.as_ref().and_then(|s| s.index.as_ref()) {
+            Some(index) => index,
+            None => {
+                empty = FileIndex::from_paths(&folder, Vec::new());
+                &empty
+            }
+        };
+        let results = index.search(&q.filter, &history, MAX_FILE_RESULTS);
+        let mut items = Vec::new();
+        let mut rows = Vec::new();
+        for (section, matches) in [
+            ("recently opened", results.recent),
+            ("file results", results.files),
+        ] {
+            for (i, m) in matches.into_iter().enumerate() {
+                items.push(QuickPickItem {
+                    icon: file_glyph(&m.path, 13., cx),
+                    label: m.label,
+                    label_highlights: m.label_highlights,
+                    description: Some(m.description),
+                    description_highlights: m.description_highlights,
+                    separator: (i == 0).then(|| section.to_string()),
+                    ..QuickPickItem::default()
+                });
+                rows.push(AccessRow::File {
+                    path: m.path,
+                    line: q.line,
+                    column: q.column,
+                });
+            }
+        }
+        (items, rows, Some(0))
+    }
+
+    fn line_items(
+        &mut self,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> (Vec<QuickPickItem>, Vec<AccessRow>, Option<usize>) {
+        let Some(view) = self.active_view() else {
+            return (
+                vec![QuickPickItem::new(NO_EDITOR_FOR_LINE)],
+                vec![AccessRow::None],
+                Some(0),
+            );
+        };
+        let goto = view.read(cx).editor().parse_goto_line(query);
+        if let Some(target) = goto.target {
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.reveal_offset_center(target))
+            });
+            self.mark_previewed();
+        }
+        let row = goto.target.map_or(AccessRow::None, AccessRow::Offset);
+        (vec![QuickPickItem::new(goto.label)], vec![row], Some(0))
+    }
+
+    fn symbol_items(
+        &mut self,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> (Vec<QuickPickItem>, Vec<AccessRow>, Option<usize>) {
+        let Some(view) = self.active_view() else {
+            return (
+                vec![QuickPickItem::new(NO_EDITOR_FOR_SYMBOL)],
+                vec![AccessRow::None],
+                Some(0),
+            );
+        };
+        let (by_kind, filter) = match query.strip_prefix(':') {
+            Some(rest) => (true, rest),
+            None => (false, query),
+        };
+        let symbols = view.update(cx, |v, cx| {
+            v.update_editor(cx, |e| e.document_symbols().to_vec())
+        });
+        let cursor = view.read(cx).editor().selections().primary().head;
+        let theme = cx.theme().clone();
+        // VS Code: the first word filters names, the rest filters container names.
+        let mut words = filter.split_whitespace();
+        let name_query = fuzzy::prepare_query(words.next().unwrap_or(""));
+        let container_query = fuzzy::prepare_query(&words.collect::<Vec<_>>().join(" "));
+        struct Pick {
+            index: usize,
+            kind: nv_syntax::SymbolKind,
+            score: Option<u32>,
+            item: QuickPickItem,
+            offset: usize,
+            range: std::ops::Range<usize>,
+        }
+        let mut picks = Vec::new();
+        for (index, flat) in nv_syntax::flatten(&symbols).into_iter().enumerate() {
+            let s = flat.symbol;
+            let mut score = None;
+            let mut label_highlights = Vec::new();
+            let mut description_highlights = Vec::new();
+            if !filter.trim().is_empty() {
+                let Some((sc, hl)) = fuzzy::score_label(&s.name, &name_query.piece) else {
+                    continue;
+                };
+                score = Some(sc);
+                label_highlights = byte_ranges(&s.name, &hl);
+                if !container_query.is_empty() {
+                    let Some((csc, chl)) = flat
+                        .container
+                        .and_then(|c| fuzzy::score_label(c, &container_query.piece))
+                    else {
+                        continue;
+                    };
+                    score = Some(sc + csc);
+                    description_highlights = byte_ranges(flat.container.unwrap_or(""), &chl);
+                }
+            }
+            let icon = Icon::by_name(s.kind.codicon()).map(|i| Glyph {
+                font_family: nv_icons::FONT_FAMILY.into(),
+                character: i.glyph(),
+                size: 16.,
+                color: Some(color(&theme, s.kind.color_key())),
+            });
+            picks.push(Pick {
+                index,
+                kind: s.kind,
+                score,
+                item: QuickPickItem {
+                    label: s.name.clone(),
+                    label_highlights,
+                    description: flat.container.map(str::to_string),
+                    description_highlights,
+                    icon,
+                    ..QuickPickItem::default()
+                },
+                offset: s.selection_range.start,
+                range: s.range.clone(),
+            });
+        }
+        if picks.is_empty() {
+            let label = if filter.is_empty() {
+                NO_SYMBOLS
+            } else {
+                NO_MATCHING_SYMBOLS
+            };
+            return (
+                vec![QuickPickItem::new(label)],
+                vec![AccessRow::None],
+                Some(0),
+            );
+        }
+        let by_score = |a: &Pick, b: &Pick| {
+            b.score
+                .unwrap_or(0)
+                .cmp(&a.score.unwrap_or(0))
+                .then(a.index.cmp(&b.index))
+        };
+        if by_kind {
+            picks.sort_by(|a, b| {
+                a.kind
+                    .group_label()
+                    .cmp(b.kind.group_label())
+                    .then_with(|| by_score(a, b))
+            });
+            let mut i = 0;
+            while i < picks.len() {
+                let kind = picks[i].kind;
+                let count = picks[i..].iter().take_while(|p| p.kind == kind).count();
+                picks[i].item.separator =
+                    Some(kind.group_label().replace("{0}", &count.to_string()));
+                i += count;
+            }
+        } else {
+            picks.sort_by(by_score);
+            let label = format!("symbols ({})", picks.len());
+            picks[0].item.separator = Some(label);
+        }
+        // With nothing typed, the innermost symbol around the cursor is focused.
+        let active = if filter.is_empty() {
+            picks
+                .iter()
+                .rposition(|p| p.range.start <= cursor && cursor <= p.range.end)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let rows = picks.iter().map(|p| AccessRow::Offset(p.offset)).collect();
+        let items = picks.into_iter().map(|p| p.item).collect();
+        (items, rows, Some(active))
+    }
+
+    fn mark_previewed(&mut self) {
+        if let Some(QuickKind::Access(a)) = self.quick.as_mut().map(|q| &mut q.kind) {
+            a.previewed = true;
+        }
+    }
+
+    /// The focused symbol row changed: reveal it (`revealRangeInCenter`).
+    pub(crate) fn preview_access_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(QuickKind::Access(a)) = self.quick.as_ref().map(|q| &q.kind) else {
+            return;
+        };
+        if a.mode != AccessMode::Symbols {
+            return;
+        }
+        let Some(AccessRow::Offset(offset)) = a.rows.get(row).cloned() else {
+            return;
+        };
+        if let Some(view) = self.active_view() {
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.reveal_offset_center(offset))
+            });
+            self.mark_previewed();
+        }
+    }
+
+    /// The picker was cancelled: undo a line or symbol preview.
+    pub(crate) fn restore_access_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(QuickKind::Access(a)) = self.quick.as_ref().map(|q| &q.kind) else {
+            return;
+        };
+        let Some((id, selections, scroll)) = a.restore.clone().filter(|_| a.previewed) else {
+            return;
+        };
+        if let Some(doc) = self.doc(id) {
+            doc.view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(selections);
+                    e.set_scroll_row(scroll);
+                })
+            });
+        }
+    }
+
+    pub(crate) fn accept_access_row(
+        &mut self,
+        row: AccessRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match row {
+            AccessRow::None => {}
+            AccessRow::Command(id) => {
+                self.close_quick(window, cx);
+                cx.default_global::<CommandHistory>().push(id);
+                folder::update_storage(cx, |s| s.add_recent_command(id));
+                dispatch_command(id, &nv_command::Args::none(), window, cx);
+            }
+            AccessRow::Offset(offset) => {
+                self.close_quick(window, cx);
+                if let Some(view) = self.active_view() {
+                    view.update(cx, |v, cx| v.update_editor(cx, |e| e.go_to_offset(offset)));
+                }
+            }
+            AccessRow::File { path, line, column } => {
+                self.close_quick(window, cx);
+                self.pending_goto = line.map(|line| PendingGoto {
+                    path: path.clone(),
+                    line,
+                    column,
+                });
+                self.open_path(path, window, cx);
+            }
+        }
+    }
+
+    /// Apply a `file:line:column` from Quick Open once that file is the active editor.
+    pub(crate) fn apply_pending_goto(&mut self, cx: &mut Context<Self>) {
+        // A file still loading gets its position when the text arrives.
+        let Some((path, view)) = self
+            .active_document()
+            .filter(|d| !d.loading)
+            .and_then(|d| Some((d.path.clone()?, d.view.clone())))
+        else {
+            return;
+        };
+        if self.pending_goto.as_ref().is_none_or(|g| g.path != path) {
+            return;
+        }
+        let Some(goto) = self.pending_goto.take() else {
+            return;
+        };
+        let input = match goto.column {
+            Some(c) => format!("{}:{c}", goto.line),
+            None => goto.line.to_string(),
+        };
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |e| {
+                if let Some(target) = e.parse_goto_line(&input).target {
+                    e.go_to_offset(target);
+                }
+            })
+        });
+    }
+
+    /// Index the open folder's files for Quick Open on a background thread
+    /// (`files.exclude` ∪ `search.exclude`, `search.useIgnoreFiles`).
+    pub(crate) fn rebuild_file_index(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.folder.clone() else {
+            self.file_index = None;
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.file_index = Some(FileIndexState {
+            index: None,
+            cancel: cancel.clone(),
+        });
+        let settings = self.settings.settings();
+        let exclude =
+            nv_workspace::ExcludeSet::union(&[&settings.files.exclude, &settings.search.exclude]);
+        let use_ignore_files = settings.search.use_ignore_files;
+        let flag = cancel.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { FileIndex::build(&root, exclude, use_ignore_files, &flag) });
+        cx.spawn_in(window, async move |this, cx| {
+            let index = task.await;
+            this.update(cx, |wb, cx| {
+                if let Some(state) = &mut wb.file_index
+                    && Arc::ptr_eq(&state.cancel, &cancel)
+                {
+                    state.index = Some(index);
+                    if let Some(q) = &wb.quick
+                        && matches!(q.kind, QuickKind::Access(_))
+                    {
+                        let query = q.picker.read(cx).query(cx);
+                        wb.refresh_quick(query, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Keep the file index in step with the disk (a watcher batch of changed paths).
+    pub fn update_file_index(&mut self, changed: &[PathBuf]) {
+        if let Some(index) = self.file_index.as_mut().and_then(|s| s.index.as_mut()) {
+            index.apply_changes(changed);
+        }
+    }
+
+    /// The indexed files, root-relative (`None` while indexing or without a folder).
+    pub fn indexed_files(&self) -> Option<Vec<String>> {
+        let index = self.file_index.as_ref()?.index.as_ref()?;
+        Some(index.files().map(str::to_string).collect())
+    }
+}
+
+/// VS Code's `commandPaletteSuggestedCommandIds` (product.json), in its order: the
+/// "commonly used" group.
+pub const SUGGESTED_COMMANDS: [&str; 11] = [
+    "workbench.action.files.openFile",
+    "workbench.action.files.openFileFolder",
+    "workbench.action.files.openFolder",
+    "workbench.action.remote.showMenu",
+    "editor.action.formatDocument",
+    "editor.action.commentLine",
+    "workbench.action.tasks.runTask",
+    "workbench.action.openSettings2",
+    "workbench.action.selectTheme",
+    "workbench.action.openWalkthrough",
+    "workbench.action.openIssueReporter",
+];
+
+/// The recently used commands, most recent first: this session's, then those remembered
+/// from earlier sessions that are still registered (VS Code `CommandsHistory`).
+fn command_history(ids: &[&'static str], cx: &App) -> Vec<&'static str> {
+    let mut history = cx
+        .try_global::<CommandHistory>()
+        .map(|h| h.0.clone())
+        .unwrap_or_default();
+    let stored = folder::storage(cx)
+        .map(|s| s.recent_commands.clone())
+        .unwrap_or_default();
+    for id in stored {
+        if let Some(&id) = ids.iter().find(|i| **i == id)
+            && !history.contains(&id)
+        {
+            history.push(id);
+        }
+    }
+    history.truncate(CommandHistory::LENGTH);
+    history
+}
+
+/// `>`: every palette command ranked like VS Code's (recently used, commonly used, then
+/// the rest), with keybindings.
+fn command_items(
+    query: &str,
+    ctx: &ContextKeys,
+    cx: &App,
+) -> (Vec<QuickPickItem>, Vec<AccessRow>, Option<usize>) {
+    let commands = &cx.global::<Commands>().0;
+    let keymap = &cx.global::<KeymapGlobal>().keymap;
+    let palette_items: Vec<PaletteItem> = commands
+        .iter()
+        .filter(|e| {
+            !HIDDEN_FROM_PALETTE.contains(&e.meta.id.0)
+                && !crate::groups::HIDDEN_GROUP_COMMANDS.contains(&e.meta.id.0)
+        })
+        .map(|e| PaletteItem {
+            id: e.meta.id.0,
+            label: e.meta.display_title(),
+            category: e.meta.category,
+            keybinding: keymap
+                .primary_binding_for(e.meta.id.0, ctx)
+                .map(|k| nv_keymap::mac_label(&k)),
+        })
+        .collect();
+    let ids: Vec<&'static str> = palette_items.iter().map(|i| i.id).collect();
+    let history = command_history(&ids, cx);
+    let matches = filter_suggested(query, &palette_items, &history, &SUGGESTED_COMMANDS);
+    let groups = separators(&matches);
+    let mut items = Vec::with_capacity(matches.len());
+    let mut rows = Vec::with_capacity(matches.len());
+    for (m, group) in matches.into_iter().zip(groups) {
+        let it = &palette_items[m.ix];
+        items.push(QuickPickItem {
+            label: it.label.clone(),
+            label_highlights: m.highlights,
+            description: m.show_id.then(|| it.id.to_string()),
+            keybinding: it.keybinding.clone(),
+            separator: group.map(str::to_string),
+            ..QuickPickItem::default()
+        });
+        rows.push(AccessRow::Command(it.id));
+    }
+    (items, rows, Some(0))
+}

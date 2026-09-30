@@ -66,9 +66,70 @@ icons! {
     Error = "error", 0xEA87;
     Warning = "warning", 0xEA6C;
     Bell = "bell", 0xEAA2;
+    SymbolFile = "symbol-file", 0xEB60;
+    SymbolModule = "symbol-module", 0xEA8B;
+    SymbolClass = "symbol-class", 0xEB5B;
+    SymbolProperty = "symbol-property", 0xEB65;
+    SymbolField = "symbol-field", 0xEB5F;
+    SymbolEnum = "symbol-enum", 0xEA95;
+    SymbolInterface = "symbol-interface", 0xEB61;
+    SymbolFunction = "symbol-function", 0xEA8C;
+    SymbolVariable = "symbol-variable", 0xEA88;
+    SymbolConstant = "symbol-constant", 0xEB5D;
+    SymbolString = "symbol-string", 0xEB8D;
+    SymbolNumber = "symbol-number", 0xEA90;
+    SymbolBoolean = "symbol-boolean", 0xEA8F;
+    SymbolArray = "symbol-array", 0xEA8A;
+    SymbolKey = "symbol-key", 0xEA93;
+    SymbolEnumMember = "symbol-enum-member", 0xEB5E;
+    SymbolStruct = "symbol-struct", 0xEA91;
+    SymbolEvent = "symbol-event", 0xEA86;
+    SymbolOperator = "symbol-operator", 0xEB64;
+    SymbolTypeParameter = "symbol-type-parameter", 0xEA92;
+    NewFile = "new-file", 0xEA7F;
+    NewFolder = "new-folder", 0xEA80;
+    Refresh = "refresh", 0xEB37;
+    CollapseAll = "collapse-all", 0xEAC5;
+    CaseSensitive = "case-sensitive", 0xEAB1;
+    WholeWord = "whole-word", 0xEB7E;
+    Regex = "regex", 0xEB38;
+    PreserveCase = "preserve-case", 0xEB2E;
+    ArrowUp = "arrow-up", 0xEAA1;
+    ArrowDown = "arrow-down", 0xEA9A;
+    Selection = "selection", 0xEB85;
+    Replace = "replace", 0xEB3D;
+    ReplaceAll = "replace-all", 0xEB3C;
+    ChevronUp = "chevron-up", 0xEAB7;
+    ChevronLeft = "chevron-left", 0xEAB5;
+    ClearAll = "clear-all", 0xEABF;
+    Filter = "filter", 0xEAF1;
+    ListTree = "list-tree", 0xEB86;
+    ListFlat = "list-flat", 0xEB84;
+    ExpandAll = "expand-all", 0xEB95;
+    Folder = "folder", 0xEA83;
+    File = "file", 0xEA7B;
+    Trash = "trash", 0xEA81;
+    KebabVertical = "kebab-vertical", 0xEB10;
+    CloseAll = "close-all", 0xEAC1;
+    SymbolMisc = "symbol-misc", 0xEB63;
+    Exclude = "exclude", 0xEAE5;
+    Book = "book", 0xEAA4;
+    GoToFile = "go-to-file", 0xEA94;
 }
 
 impl Icon {
+    /// The icon whose codicon id is `name` (`"symbol-function"`), if it is bundled here.
+    pub fn by_name(name: &str) -> Option<Icon> {
+        // Codicon ids that share a glyph with another id (`codiconsLibrary` aliases).
+        let name = match name {
+            "symbol-namespace" | "symbol-package" | "symbol-object" => "symbol-module",
+            "symbol-method" | "symbol-constructor" => "symbol-function",
+            "symbol-null" => "symbol-boolean",
+            n => n,
+        };
+        Icon::ALL.iter().copied().find(|i| i.name() == name)
+    }
+
     pub fn glyph(self) -> char {
         char::from_u32(self.codepoint()).unwrap_or('\u{FFFD}')
     }

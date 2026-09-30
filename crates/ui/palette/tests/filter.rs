@@ -1,6 +1,8 @@
 // Highlight ranges are compared as lists; a one-range list is not a range.
 #![allow(clippy::single_range_in_vec_init)]
-use nv_palette::{PaletteItem, filter, keycaps, list_max_height, separators, widget_frame};
+use nv_palette::{
+    PaletteItem, filter, filter_suggested, keycaps, list_max_height, separators, widget_frame,
+};
 
 fn item(id: &'static str, label: &str) -> PaletteItem {
     PaletteItem {
@@ -77,6 +79,29 @@ fn recently_used_commands_come_first_in_their_own_group() {
         [Some("recently used"), None, Some("other commands"), None]
     );
     assert_eq!(separators(&filter("", &items, &[])), [None; 4]);
+}
+
+#[test]
+fn commonly_used_commands_follow_the_recent_ones() {
+    // VS Code `commandPaletteSuggestedCommandIds`: a recent command stays in its group.
+    let items = items();
+    let m = filter_suggested("", &items, &["b"], &["d", "b"]);
+    let order: Vec<_> = m.iter().map(|m| items[m.ix].id).collect();
+    assert_eq!(order, ["b", "d", "c", "a"]);
+    assert_eq!(
+        separators(&m),
+        [
+            Some("recently used"),
+            Some("commonly used"),
+            Some("other commands"),
+            None
+        ]
+    );
+    let m = filter_suggested("", &items, &[], &["c"]);
+    assert_eq!(
+        separators(&m),
+        [Some("commonly used"), Some("other commands"), None, None]
+    );
 }
 
 #[test]

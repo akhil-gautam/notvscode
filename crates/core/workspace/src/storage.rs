@@ -12,6 +12,8 @@ use std::{
 pub const MAX_RECENT: usize = 500;
 /// Editor history entries per folder (VS Code `HistoryService` `MAX_HISTORY_ITEMS`).
 pub const MAX_EDITOR_HISTORY: usize = 200;
+/// `workbench.commandPalette.history`: commands remembered as recently used.
+pub const COMMAND_HISTORY: usize = 50;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -19,6 +21,8 @@ pub struct Storage {
     pub recent_folders: Vec<PathBuf>,
     pub recent_files: Vec<PathBuf>,
     editor_history: BTreeMap<PathBuf, Vec<PathBuf>>,
+    /// Command ids run from the command palette, most recent first ("recently used").
+    pub recent_commands: Vec<String>,
 }
 
 fn push_front(list: &mut Vec<PathBuf>, path: PathBuf, cap: usize) {
@@ -72,6 +76,12 @@ impl Storage {
     pub fn remove_recent(&mut self, path: &Path) {
         self.recent_folders.retain(|p| p != path);
         self.recent_files.retain(|p| p != path);
+    }
+
+    pub fn add_recent_command(&mut self, id: &str) {
+        self.recent_commands.retain(|c| c != id);
+        self.recent_commands.insert(0, id.to_string());
+        self.recent_commands.truncate(COMMAND_HISTORY);
     }
 
     /// `workbench.action.clearRecentFiles`.

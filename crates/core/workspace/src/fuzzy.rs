@@ -195,6 +195,18 @@ pub fn score_fuzzy(
     (scores[m * n - 1], positions)
 }
 
+/// Score one query piece against a plain label (Go to Symbol's names and containers): the
+/// score and matched char ranges, `None` when it does not match. An empty piece matches
+/// with score 0.
+pub fn score_label(target: &str, piece: &QueryPiece) -> Option<(u32, Vec<Range<usize>>)> {
+    if piece.normalized.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let chars: Vec<char> = target.chars().collect();
+    let (score, positions) = score_fuzzy(&chars, piece, !piece.expect_contiguous_match);
+    (score > 0).then(|| (score, create_matches(&positions)))
+}
+
 /// Char ranges from sorted positions (VS Code `createMatches`).
 fn create_matches(positions: &[usize]) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();

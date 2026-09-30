@@ -49,7 +49,7 @@ fn palette_keeps_its_text_keys_and_returns_focus_to_the_editor(cx: &mut TestAppC
     let query = h
         .window
         .update(cx, |wb, _, cx| {
-            wb.palette.as_ref().unwrap().read(cx).value(cx)
+            wb.quick.as_ref().unwrap().picker.read(cx).query(cx)
         })
         .unwrap();
     assert_eq!(query, "q");
@@ -72,7 +72,7 @@ fn enter_in_a_crlf_file_inserts_crlf(cx: &mut TestAppContext) {
 fn query(h: &support::Harness, cx: &mut TestAppContext) -> String {
     h.window
         .update(cx, |wb, _, cx| {
-            wb.palette.as_ref().unwrap().read(cx).value(cx)
+            wb.quick.as_ref().unwrap().picker.read(cx).query(cx)
         })
         .unwrap()
 }

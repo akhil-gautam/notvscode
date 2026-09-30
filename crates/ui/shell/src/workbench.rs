@@ -1,20 +1,15 @@
 use crate::documents::{DocId, Document};
 use crate::{
-    globals::{Commands, ContextKeysGlobal, KeymapGlobal, ThemeExt, dispatch_command},
+    globals::{ContextKeysGlobal, ThemeExt},
     layout::ShellColors,
-    theme_ext::color,
 };
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Global, ScrollHandle,
-    Subscription, WeakEntity, Window, WindowVisibility, prelude::*,
+    AnyWindowHandle, App, Context, FocusHandle, Focusable, Global, ScrollHandle, WeakEntity,
+    Window, WindowVisibility, prelude::*,
 };
 use nv_keymap::ContextKeys;
-use nv_palette::{
-    COMMANDS_PREFIX, CommandPalette, KeybindingLabelStyle, PaletteEvent, PaletteItem, PaletteStyle,
-};
 use nv_settings::SettingsStore;
 use nv_syntax::LanguageRegistry;
-use nv_widgets::TextInputStyle;
 use nv_workspace::{EditorGroups, GroupId};
 use std::{collections::HashMap, path::PathBuf};
 
@@ -48,8 +43,6 @@ pub struct Workbench {
     pub panel_visible: bool,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
     pub aux_visible: bool,
-    pub palette: Option<Entity<CommandPalette>>,
-    palette_subscription: Option<Subscription>,
     /// Open documents, each shown in one editor group.
     pub documents: Vec<Document>,
     /// Document ids, least recently active first (VS Code's MRU editor order).
@@ -84,6 +77,10 @@ pub struct Workbench {
     pub(crate) workspace_watcher: Option<nv_fs::watch::Watcher>,
     /// The open quick input (Open Recent, Quick Open, pickers).
     pub quick: Option<crate::quick_input::QuickInput>,
+    /// Quick Open's index of the folder's files.
+    pub(crate) file_index: Option<crate::quick_open::FileIndexState>,
+    /// A `file:line:column` picked in Quick Open, applied once the file is active.
+    pub(crate) pending_goto: Option<crate::quick_open::PendingGoto>,
 }
 
 /// What set a status bar error, so a later success clears only the error it supersedes.
@@ -153,8 +150,6 @@ impl Workbench {
             sidebar_visible: true,
             panel_visible: false,
             aux_visible: true,
-            palette: None,
-            palette_subscription: None,
             documents: Vec::new(),
             mru: Vec::new(),
             next_doc_id: 1,
@@ -174,6 +169,8 @@ impl Workbench {
             folder: None,
             workspace_watcher: None,
             quick: None,
+            file_index: None,
+            pending_goto: None,
         }
     }
 
@@ -261,110 +258,8 @@ impl Workbench {
         ShellColors::resolve(cx.theme(), window.is_window_active())
     }
 
-    /// `workbench.action.showCommands`: Quick Open with the `>` prefix.
-    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_quick_open(COMMANDS_PREFIX, window, cx);
-    }
-
-    /// Quick Open showing `value`: `>` lists commands; no prefix is the files mode (its
-    /// provider comes with the workspace).
-    pub fn open_quick_open(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // Key caps as VS Code's `lookupKeybinding` shows them: in this window's context.
-        let ctx = self.context(cx);
-        let items: Vec<PaletteItem> = {
-            let commands = cx.global::<Commands>();
-            let keymap = &cx.global::<KeymapGlobal>().keymap;
-            commands
-                .0
-                .iter()
-                .filter(|e| {
-                    !HIDDEN_FROM_PALETTE.contains(&e.meta.id.0)
-                        && !crate::groups::HIDDEN_GROUP_COMMANDS.contains(&e.meta.id.0)
-                })
-                .map(|e| PaletteItem {
-                    id: e.meta.id.0,
-                    label: e.meta.display_title(),
-                    category: e.meta.category,
-                    keybinding: keymap
-                        .primary_binding_for(e.meta.id.0, &ctx)
-                        .map(|k| nv_keymap::mac_label(&k)),
-                })
-                .collect()
-        };
-        let recent = cx
-            .try_global::<CommandHistory>()
-            .map(|h| h.0.clone())
-            .unwrap_or_default();
-        let t = cx.theme();
-        let style = PaletteStyle {
-            background: color(t, "quickInput.background"),
-            foreground: color(t, "quickInput.foreground"),
-            border: color(t, "widget.border"),
-            focus_background: color(t, "quickInputList.focusBackground"),
-            focus_foreground: color(t, "quickInputList.focusForeground"),
-            focus_highlight: color(t, "quickInputList.focusHighlightForeground"),
-            hover_background: color(t, "list.hoverBackground"),
-            hover_foreground: color(t, "list.hoverForeground"),
-            highlight: color(t, "list.highlightForeground"),
-            group_foreground: color(t, "pickerGroup.foreground"),
-            group_border: color(t, "pickerGroup.border"),
-            keybinding: KeybindingLabelStyle {
-                background: color(t, "keybindingLabel.background"),
-                foreground: color(t, "keybindingLabel.foreground"),
-                border: color(t, "keybindingLabel.border"),
-                bottom_border: color(t, "keybindingLabel.bottomBorder"),
-            },
-            input: TextInputStyle {
-                background: color(t, "input.background"),
-                foreground: color(t, "input.foreground"),
-                placeholder: color(t, "input.placeholderForeground"),
-                selection: color(t, "editor.selectionBackground"),
-                cursor: color(t, "editorCursor.foreground"),
-            },
-        };
-        self.quick = None;
-        let palette = cx.new(|cx| CommandPalette::new(items, recent, value, style, window, cx));
-        self.palette_subscription = Some(cx.subscribe_in(
-            &palette,
-            window,
-            |wb, emitter, ev: &PaletteEvent, window, cx| {
-                // A late event from a palette that was already replaced or closed is stale.
-                if wb.palette.as_ref() != Some(emitter) {
-                    return;
-                }
-                match ev {
-                    PaletteEvent::Accepted(id) => {
-                        cx.default_global::<CommandHistory>().push(id);
-                        wb.close_palette(window, cx);
-                        dispatch_command(id, &nv_command::Args::none(), window, cx);
-                    }
-                    PaletteEvent::Dismissed => wb.close_palette(window, cx),
-                    PaletteEvent::ModeChanged(_) => {}
-                }
-            },
-        ));
-        self.palette = Some(palette);
-        self.context.set_bool("inQuickOpen", true);
-        cx.notify();
-    }
-
-    /// Closing quick open returns focus to the active editor, like VS Code.
-    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
-        self.palette_subscription = None;
-        self.context.set_bool("inQuickOpen", false);
-        match self.active_view() {
-            Some(view) => window.focus(&view.focus_handle(cx), cx),
-            None => window.focus(&self.focus_handle, cx),
-        }
-        cx.notify();
-    }
-
-    /// `workbench.action.acceptSelectedQuickOpenItem`: the palette emits `Accepted`.
+    /// `workbench.action.acceptSelectedQuickOpenItem`.
     pub fn accept_palette(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = &self.palette {
-            p.update(cx, |p, cx| p.accept(cx));
-        }
         self.accept_quick(cx);
     }
 }

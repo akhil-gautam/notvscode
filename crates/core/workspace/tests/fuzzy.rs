@@ -84,3 +84,17 @@ fn label_prefix_matches_get_the_prefix_threshold_and_a_length_boost() {
     );
     assert_eq!(identity.score, 1 << 18);
 }
+
+#[test]
+fn score_label_matches_symbol_names() {
+    use nv_workspace::fuzzy::{prepare_query, score_label};
+    let q = prepare_query("rdcf");
+    let (score, ranges) = score_label("read_config_file", &q.piece).unwrap();
+    assert!(score > 0);
+    assert_eq!(ranges.first(), Some(&(0..1)));
+    assert!(score_label("write", &q.piece).is_none());
+    assert_eq!(
+        score_label("x", &prepare_query("").piece),
+        Some((0, vec![]))
+    );
+}

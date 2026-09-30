@@ -1,3 +1,6 @@
+//! The command palette: quick access with `>` (VS Code's `CommandsQuickAccessProvider`).
+// Highlight ranges are compared as lists; a one-range list is not a range.
+#![allow(clippy::single_range_in_vec_init)]
 use gpui::{AnyWindowHandle, Focusable, TestAppContext, WindowHandle};
 use nv_shell::Workbench;
 
@@ -7,27 +10,51 @@ fn in_quick_open(cx: &mut TestAppContext, window: WindowHandle<Workbench>) -> bo
         .unwrap()
 }
 
+/// (row labels, active row, keybinding of the active row, list scroll offset in points)
+type PaletteState = (Vec<String>, Option<usize>, Option<String>, usize);
+
+fn palette_state(cx: &mut TestAppContext, window: WindowHandle<Workbench>) -> Option<PaletteState> {
+    window
+        .update(cx, |wb, _, cx| {
+            wb.quick.as_ref().map(|q| {
+                let p = q.picker.read(cx);
+                let active = p.active();
+                (
+                    p.items().iter().map(|i| i.label.clone()).collect(),
+                    active,
+                    active.and_then(|a| p.items()[a].keybinding.clone()),
+                    -f32::from(p.scroll_handle().0.borrow().base_handle.offset().y) as usize,
+                )
+            })
+        })
+        .unwrap()
+}
+
+fn query(cx: &mut TestAppContext, window: WindowHandle<Workbench>) -> String {
+    window
+        .update(cx, |wb, _, cx| {
+            wb.quick.as_ref().unwrap().picker.read(cx).query(cx)
+        })
+        .unwrap()
+}
+
 #[gpui::test]
-fn palette_opens_filters_and_runs_command(cx: &mut TestAppContext) {
+fn palette_opens_with_the_command_prefix_filters_and_runs(cx: &mut TestAppContext) {
     cx.update(nv_shell::init);
     let window = cx.add_window(Workbench::new);
     let any: AnyWindowHandle = window.into();
 
     cx.simulate_keystrokes(any, "cmd-shift-p");
     assert!(in_quick_open(cx, window));
-    assert!(window.update(cx, |wb, _, _| wb.palette.is_some()).unwrap());
+    assert_eq!(query(cx, window), ">");
 
     cx.simulate_input(any, "toggle panel");
-    let count = window
-        .update(cx, |wb, _, cx| {
-            wb.palette.as_ref().unwrap().read(cx).visible_count()
-        })
-        .unwrap();
-    assert_eq!(count, 1);
+    let (labels, ..) = palette_state(cx, window).unwrap();
+    assert_eq!(labels, ["View: Toggle Panel Visibility"]);
 
     cx.simulate_keystrokes(any, "enter");
     assert!(!in_quick_open(cx, window));
-    assert!(window.update(cx, |wb, _, _| wb.palette.is_none()).unwrap());
+    assert!(window.update(cx, |wb, _, _| wb.quick.is_none()).unwrap());
     assert!(window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
 }
 
@@ -43,12 +70,16 @@ fn f1_also_opens_and_escape_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn no_matches_enter_is_noop_and_escape_closes(cx: &mut TestAppContext) {
+fn no_matches_shows_the_message_row_and_enter_is_a_noop(cx: &mut TestAppContext) {
     cx.update(nv_shell::init);
     let window = cx.add_window(Workbench::new);
     let any: AnyWindowHandle = window.into();
     cx.simulate_keystrokes(any, "cmd-shift-p");
     cx.simulate_input(any, "zzzzqqqq");
+    assert_eq!(
+        palette_state(cx, window).unwrap().0,
+        ["No matching commands"]
+    );
     cx.simulate_keystrokes(any, "enter");
     assert!(
         in_quick_open(cx, window),
@@ -75,65 +106,15 @@ fn arrow_keys_move_selection_and_wrap(cx: &mut TestAppContext) {
     let window = cx.add_window(Workbench::new);
     let any: AnyWindowHandle = window.into();
     cx.simulate_keystrokes(any, "cmd-shift-p");
-    let first = window
-        .update(cx, |wb, _, cx| {
-            wb.palette
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .selected_item()
-                .unwrap()
-                .id
-        })
-        .unwrap();
+    let rows = palette_state(cx, window).unwrap().0.len();
+    assert_eq!(palette_state(cx, window).unwrap().1, Some(0));
     cx.simulate_keystrokes(any, "down");
-    let second = window
-        .update(cx, |wb, _, cx| {
-            wb.palette
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .selected_item()
-                .unwrap()
-                .id
-        })
-        .unwrap();
-    assert_ne!(first, second);
-    cx.simulate_keystrokes(any, "up");
-    let back = window
-        .update(cx, |wb, _, cx| {
-            wb.palette
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .selected_item()
-                .unwrap()
-                .id
-        })
-        .unwrap();
-    assert_eq!(first, back);
+    assert_eq!(palette_state(cx, window).unwrap().1, Some(1));
+    cx.simulate_keystrokes(any, "up up");
+    assert_eq!(palette_state(cx, window).unwrap().1, Some(rows - 1));
 }
 
 mod support;
-
-/// (visible rows, selected row's keybinding label, list scroll offset in points)
-fn palette_state(
-    cx: &mut TestAppContext,
-    window: WindowHandle<Workbench>,
-) -> Option<(usize, Option<String>, usize)> {
-    window
-        .update(cx, |wb, _, cx| {
-            wb.palette.as_ref().map(|p| {
-                let p = p.read(cx);
-                (
-                    p.visible_count(),
-                    p.selected_item().and_then(|i| i.keybinding.clone()),
-                    -f32::from(p.scroll_handle().0.borrow().base_handle.offset().y) as usize,
-                )
-            })
-        })
-        .unwrap()
-}
 
 #[gpui::test]
 fn clicking_a_row_runs_its_command(cx: &mut TestAppContext) {
@@ -160,11 +141,7 @@ fn moving_focus_out_of_the_palette_closes_it(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     assert!(!in_quick_open(cx, h.window));
-    assert!(
-        h.window
-            .update(cx, |wb, _, _| wb.palette.is_none())
-            .unwrap()
-    );
+    assert!(h.window.update(cx, |wb, _, _| wb.quick.is_none()).unwrap());
 }
 
 #[gpui::test]
@@ -172,12 +149,15 @@ fn plumbing_commands_are_hidden_and_keybindings_use_glyphs(cx: &mut TestAppConte
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
     cx.simulate_input(h.any, "Select Next in Quick Open");
-    assert_eq!(palette_state(cx, h.window).unwrap().0, 0);
+    assert_eq!(
+        palette_state(cx, h.window).unwrap().0,
+        ["No matching commands"]
+    );
     cx.simulate_keystrokes(h.any, "escape");
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
     cx.simulate_input(h.any, "Show All Commands");
-    let (count, keybinding, _) = palette_state(cx, h.window).unwrap();
-    assert_eq!(count, 1);
+    let (labels, _, keybinding, _) = palette_state(cx, h.window).unwrap();
+    assert_eq!(labels, ["Help: Show All Commands"]);
     assert_eq!(keybinding.as_deref(), Some("⇧⌘P"));
 }
 
@@ -189,7 +169,7 @@ fn key_caps_show_the_binding_whose_when_holds(cx: &mut TestAppContext) {
     let caps = |cx: &mut TestAppContext| {
         cx.simulate_keystrokes(h.any, "cmd-shift-p");
         cx.simulate_input(h.any, "Close Window");
-        let caps = palette_state(cx, h.window).unwrap().1;
+        let caps = palette_state(cx, h.window).unwrap().2;
         cx.simulate_keystrokes(h.any, "escape");
         caps
     };
@@ -203,54 +183,74 @@ fn key_caps_show_the_binding_whose_when_holds(cx: &mut TestAppContext) {
 fn a_new_query_scrolls_back_to_the_top(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
-    for _ in 0..20 {
+    for _ in 0..30 {
         cx.simulate_keystrokes(h.any, "down");
     }
     h.bounds(cx, "title-bar"); // draw a frame so the list applies its scroll
-    assert!(palette_state(cx, h.window).unwrap().2 > 0, "scrolled down");
+    assert!(palette_state(cx, h.window).unwrap().3 > 0, "scrolled down");
     cx.simulate_input(h.any, "e");
     h.bounds(cx, "title-bar");
-    assert_eq!(palette_state(cx, h.window).unwrap().2, 0);
-}
-
-fn palette<R>(
-    cx: &mut TestAppContext,
-    window: WindowHandle<Workbench>,
-    f: impl FnOnce(&nv_palette::CommandPalette, &gpui::App) -> R,
-) -> R {
-    window
-        .update(cx, |wb, _, cx| {
-            f(wb.palette.as_ref().expect("open").read(cx), cx)
-        })
-        .unwrap()
+    assert_eq!(palette_state(cx, h.window).unwrap().3, 0);
 }
 
 #[gpui::test]
-fn show_all_commands_types_the_prefix_and_deleting_it_switches_to_files(cx: &mut TestAppContext) {
-    use nv_palette::PaletteMode;
+fn commonly_used_commands_come_first_then_recently_used(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
-    assert_eq!(palette(cx, h.window, |p, cx| p.value(cx)), ">");
+    let separators = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let p = wb.quick.as_ref().unwrap().picker.read(cx);
+                p.items()
+                    .iter()
+                    .filter_map(|i| Some((i.separator.clone()?, i.label.clone())))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    let first = separators(cx);
+    assert_eq!(first[0].0, "commonly used");
+    assert_eq!(first[0].1, "File: Open File...");
+    assert_eq!(first[1].0, "other commands");
+    cx.simulate_input(h.any, "toggle panel");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    let second = separators(cx);
     assert_eq!(
-        palette(cx, h.window, |p, _| p.mode()),
-        PaletteMode::Commands
+        second[0],
+        (
+            "recently used".to_string(),
+            "View: Toggle Panel Visibility".to_string()
+        )
     );
-    assert!(palette(cx, h.window, |p, _| p.visible_count()) > 10);
+    assert_eq!(second[1].0, "commonly used");
+}
+
+#[gpui::test]
+fn deleting_the_prefix_switches_to_files(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    cx.simulate_keystrokes(h.any, "backspace");
+    assert_eq!(query(cx, h.window), "");
+    assert_eq!(
+        palette_state(cx, h.window).unwrap().0,
+        ["No matching results"]
+    );
+}
+
+#[gpui::test]
+fn typing_the_prefix_again_goes_back_to_the_commands(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
     cx.simulate_input(h.any, " toggle panel ");
     assert_eq!(
-        palette(cx, h.window, |p, cx| p.filter_text(cx)),
-        "toggle panel"
+        palette_state(cx, h.window).unwrap().0,
+        ["View: Toggle Panel Visibility"]
     );
     cx.simulate_keystrokes(h.any, "cmd-a backspace");
-    assert_eq!(palette(cx, h.window, |p, _| p.mode()), PaletteMode::Files);
-    assert_eq!(palette(cx, h.window, |p, _| p.visible_count()), 0);
-    // Typing `>` goes back to the commands.
+    assert_eq!(query(cx, h.window), "");
     cx.simulate_input(h.any, ">");
-    assert_eq!(
-        palette(cx, h.window, |p, _| p.mode()),
-        PaletteMode::Commands
-    );
-    assert!(palette(cx, h.window, |p, _| p.visible_count()) > 10);
+    assert!(palette_state(cx, h.window).unwrap().0.len() > 10);
 }
 
 #[gpui::test]
@@ -258,36 +258,23 @@ fn go_to_file_opens_quick_open_without_a_prefix(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-p");
     assert!(in_quick_open(cx, h.window));
-    assert_eq!(palette(cx, h.window, |p, cx| p.value(cx)), "");
-    assert_eq!(
-        palette(cx, h.window, |p, _| p.mode()),
-        nv_palette::PaletteMode::Files
-    );
+    assert_eq!(query(cx, h.window), "");
 }
 
 #[gpui::test]
-fn a_command_run_from_the_palette_is_recently_used(cx: &mut TestAppContext) {
+fn group_labels_sit_in_the_row_and_rows_touch(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
     cx.simulate_input(h.any, "toggle panel");
     cx.simulate_keystrokes(h.any, "enter");
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
-    let (first, group) = palette(cx, h.window, |p, _| {
-        let (item, _, group) = p.row(0).unwrap();
-        (item.id, group)
-    });
-    assert_eq!(first, "workbench.action.togglePanel");
-    assert_eq!(group, Some("recently used"));
-    assert_eq!(
-        palette(cx, h.window, |p, _| p.row(1).unwrap().2),
-        Some("other commands")
-    );
-    assert!(h.bounds(cx, "palette-row-0-group").is_some());
-    // The first row has no line above its group; later groups do.
+    let group = h.bounds(cx, "palette-row-0-group").unwrap();
     let (row0, row1) = (
         h.bounds(cx, "palette-row-0").unwrap(),
         h.bounds(cx, "palette-row-1").unwrap(),
     );
+    assert!(group.right() <= row0.right() && group.left() > row0.left());
+    // The first row has no line above its group; later groups do, inside the row.
     assert_eq!(row1.top(), row0.bottom());
 }
 
@@ -296,10 +283,17 @@ fn matches_are_highlighted_and_keybindings_drawn_as_caps(cx: &mut TestAppContext
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
     cx.simulate_input(h.any, "show all");
-    let highlights = palette(cx, h.window, |p, _| p.row(0).unwrap().1.highlights.clone());
+    let highlights = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.quick.as_ref().unwrap().picker.read(cx).items()[0]
+                .label_highlights
+                .clone()
+        })
+        .unwrap();
     // "Help: Show All Commands".
     assert_eq!(highlights, vec![6..14; 1]);
-    // ⇧ ⌘ P: three 18pt caps, 4pt apart.
+    // ⇧ ⌘ P: three 18pt caps.
     let keys = h.bounds(cx, "palette-row-0-keys").unwrap();
     assert_eq!(keys.size.height.as_f32(), 18.0);
     let row = h.bounds(cx, "palette-row-0").unwrap();
@@ -342,7 +336,7 @@ fn moving_down_scrolls_only_as_far_as_the_row(cx: &mut TestAppContext) {
     }
     // Row `full_rows` is the first one below the list: it scrolls to the bottom edge.
     let expected = ((full_rows + 1) as f32 * 22.0 - list) as usize;
-    assert_eq!(palette_state(cx, h.window).unwrap().2, expected);
+    assert_eq!(palette_state(cx, h.window).unwrap().3, expected);
 }
 
 #[gpui::test]

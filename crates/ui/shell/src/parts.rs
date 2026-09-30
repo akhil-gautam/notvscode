@@ -1102,15 +1102,7 @@ impl Render for Workbench {
         let panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
         let aux = self.aux_visible.then(|| self.render_aux_card(&c, cx));
         let status = self.render_status_bar(&c, cx);
-        let palette = self
-            .palette
-            .clone()
-            .map(|p| p.into_any_element())
-            .or_else(|| {
-                self.quick
-                    .as_ref()
-                    .map(|q| q.picker.clone().into_any_element())
-            });
+        let palette = self.quick.as_ref().map(|q| q.picker.clone());
         div()
             .id("workbench")
             .track_focus(&self.focus_handle)

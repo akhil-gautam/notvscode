@@ -99,24 +99,43 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
         Rc::new(|_, window, cx| show_about(window, cx)),
     )
     .expect("unique");
-    reg.register(
-        meta("workbench.action.showCommands", "Show All Commands", "Help"),
-        Rc::new(|_, _window, cx| {
-            Workbench::update_active(cx, |wb, window, cx| wb.open_palette(window, cx))
-        }),
-    )
-    .expect("unique");
-    reg.register(
-        CommandMeta {
-            id: CommandId("workbench.action.quickOpen"),
-            title: "Go to File...",
-            category: None,
-        },
-        Rc::new(|_, _window, cx| {
-            Workbench::update_active(cx, |wb, window, cx| wb.open_quick_open("", window, cx))
-        }),
-    )
-    .expect("unique");
+    // Quick access providers, by the prefix they open with (VS Code lists the last three
+    // without a category).
+    for (id, title, category, prefix) in [
+        (
+            "workbench.action.showCommands",
+            "Show All Commands",
+            Some("Help"),
+            ">",
+        ),
+        ("workbench.action.quickOpen", "Go to File...", None, ""),
+        (
+            "workbench.action.gotoLine",
+            "Go to Line/Column...",
+            None,
+            ":",
+        ),
+        (
+            "workbench.action.gotoSymbol",
+            "Go to Symbol in Editor...",
+            None,
+            "@",
+        ),
+    ] {
+        reg.register(
+            CommandMeta {
+                id: CommandId(id),
+                title,
+                category,
+            },
+            Rc::new(move |_, _window, cx| {
+                Workbench::update_active(cx, move |wb, window, cx| {
+                    wb.quick_access(prefix, window, cx)
+                })
+            }),
+        )
+        .expect("unique");
+    }
     reg.register(
         meta(
             "workbench.action.closeQuickOpen",
@@ -124,10 +143,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
             "Quick Open",
         ),
         Rc::new(|_, _window, cx| {
-            Workbench::update_active(cx, |wb, window, cx| {
-                wb.close_palette(window, cx);
-                wb.close_quick(window, cx)
-            })
+            Workbench::update_active(cx, |wb, window, cx| wb.dismiss_quick(window, cx))
         }),
     )
     .expect("unique");
@@ -139,9 +155,6 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
         ),
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |wb, _, cx| {
-                if let Some(p) = &wb.palette {
-                    p.update(cx, |p, cx| p.select_next(cx))
-                }
                 if let Some(q) = &wb.quick {
                     q.picker.update(cx, |p, cx| p.select_next(cx))
                 }
@@ -157,9 +170,6 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
         ),
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |wb, _, cx| {
-                if let Some(p) = &wb.palette {
-                    p.update(cx, |p, cx| p.select_previous(cx))
-                }
                 if let Some(q) = &wb.quick {
                     q.picker.update(cx, |p, cx| p.select_previous(cx))
                 }

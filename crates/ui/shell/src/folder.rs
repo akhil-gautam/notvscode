@@ -235,8 +235,9 @@ impl Workbench {
 }
 
 impl Workbench {
-    /// The folder changed: views that show it refresh.
-    fn on_folder_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// The folder changed: Quick Open re-indexes and the views that show it refresh.
+    fn on_folder_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rebuild_file_index(window, cx);
         cx.notify();
     }
 }

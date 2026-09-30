@@ -21,6 +21,8 @@ pub struct PaletteMatch {
     pub highlights: Vec<Range<usize>>,
     /// In the recently used commands.
     pub recent: bool,
+    /// In the product's suggested commands (and not recent): the "commonly used" group.
+    pub suggested: bool,
     /// Another match has the same label, so the row shows its command id (VS Code sets
     /// `description = commandId` on both).
     pub show_id: bool,
@@ -30,8 +32,20 @@ pub struct PaletteMatch {
 /// query), recently used first (most recent first), then Developer commands last, then by
 /// label. `recent` holds command ids, most recent first. An empty query keeps every item.
 pub fn filter(query: &str, items: &[PaletteItem], recent: &[&str]) -> Vec<PaletteMatch> {
+    filter_suggested(query, items, recent, &[])
+}
+
+/// [`filter`] with the product's `commandPaletteSuggestedCommandIds`: those that are not
+/// recent come right after the recent ones.
+pub fn filter_suggested(
+    query: &str,
+    items: &[PaletteItem],
+    recent: &[&str],
+    suggested: &[&str],
+) -> Vec<PaletteMatch> {
     let q = query.trim();
     let rank = |id: &str| recent.iter().position(|r| *r == id);
+    let common = |id: &str| rank(id).is_none() && suggested.contains(&id);
     let mut out: Vec<PaletteMatch> = items
         .iter()
         .enumerate()
@@ -49,6 +63,7 @@ pub fn filter(query: &str, items: &[PaletteItem], recent: &[&str]) -> Vec<Palett
                 ix,
                 highlights,
                 recent: rank(it.id).is_some(),
+                suggested: common(it.id),
                 show_id: false,
             })
         })
@@ -73,6 +88,10 @@ pub fn filter(query: &str, items: &[PaletteItem], recent: &[&str]) -> Vec<Palett
             (None, Some(_)) => return Ordering::Greater,
             (None, None) => {}
         }
+        let by_common = common(y.id).cmp(&common(x.id));
+        if by_common != Ordering::Equal {
+            return by_common;
+        }
         let dev = |it: &PaletteItem| it.category == Some("Developer");
         dev(x)
             .cmp(&dev(y))
@@ -82,18 +101,24 @@ pub fn filter(query: &str, items: &[PaletteItem], recent: &[&str]) -> Vec<Palett
 }
 
 /// The label rows that start a group, and the group's label: VS Code puts "recently used"
-/// on the first row when it is recent, and "other commands" on the first row after them.
+/// on the first row when it is recent, "commonly used" on the first suggested row, and
+/// "other commands" on the first row after either group.
 pub fn separators(matches: &[PaletteMatch]) -> Vec<Option<&'static str>> {
-    let mut after_recent = false;
+    let mut add_other = false;
+    let mut add_common = true;
     matches
         .iter()
         .enumerate()
         .map(|(i, m)| {
             if i == 0 && m.recent {
-                after_recent = true;
+                add_other = true;
                 Some("recently used")
-            } else if after_recent && !m.recent {
-                after_recent = false;
+            } else if add_common && m.suggested {
+                add_other = true;
+                add_common = false;
+                Some("commonly used")
+            } else if add_other && !m.recent && !m.suggested {
+                add_other = false;
                 Some("other commands")
             } else {
                 None

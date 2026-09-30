@@ -4,7 +4,9 @@
 use crate::{folder, globals::ThemeExt, theme_ext::color, workbench::Workbench};
 use gpui::{App, Context, Entity, Focusable, Subscription, Window, prelude::*};
 use nv_icon_theme::{IconTheme, SETI_FONT_FAMILY};
-use nv_palette::{Glyph, QuickPick, QuickPickEvent, QuickPickItem, QuickPickStyle};
+use nv_palette::{
+    Glyph, KeybindingLabelStyle, QuickPick, QuickPickEvent, QuickPickItem, QuickPickStyle,
+};
 use nv_theme::ThemeKind;
 use nv_widgets::TextInputStyle;
 use nv_workspace::fuzzy::{self, ScoredItem};
@@ -16,8 +18,14 @@ pub const OPEN_RECENT_PLACEHOLDER: &str =
 
 /// What the open quick input picks.
 pub enum QuickKind {
-    /// Recently opened folders, then files (the current folder is left out).
-    OpenRecent { entries: Vec<RecentEntry> },
+    /// Recently opened folders, then files (the current folder is left out). `rows` maps
+    /// each shown item to its entry.
+    OpenRecent {
+        entries: Vec<RecentEntry>,
+        rows: Vec<usize>,
+    },
+    /// Quick access: files, `>` commands, `:` line, `@` symbols.
+    Access(crate::quick_open::Access),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,8 +37,6 @@ pub struct RecentEntry {
 pub struct QuickInput {
     pub picker: Entity<QuickPick>,
     pub kind: QuickKind,
-    /// Item index → what it stands for in `kind` (rows are filtered).
-    pub(crate) rows: Vec<usize>,
     _subscription: Subscription,
 }
 
@@ -44,11 +50,17 @@ pub fn quick_pick_style(cx: &App) -> QuickPickStyle {
         focus_background: color(t, "quickInputList.focusBackground"),
         focus_foreground: color(t, "quickInputList.focusForeground"),
         hover_background: color(t, "list.hoverBackground"),
+        hover_foreground: color(t, "list.hoverForeground"),
         highlight: color(t, "list.highlightForeground"),
         focus_highlight: color(t, "quickInputList.focusHighlightForeground"),
         separator_border: color(t, "pickerGroup.border"),
-        separator_foreground: color(t, "descriptionForeground"),
-        keybinding: color(t, "descriptionForeground"),
+        separator_foreground: color(t, "pickerGroup.foreground"),
+        keybinding: KeybindingLabelStyle {
+            background: color(t, "keybindingLabel.background"),
+            foreground: color(t, "keybindingLabel.foreground"),
+            border: color(t, "keybindingLabel.border"),
+            bottom_border: color(t, "keybindingLabel.bottomBorder"),
+        },
         input_border: color(t, "input.border"),
         input: TextInputStyle {
             background: color(t, "input.background"),
@@ -86,7 +98,7 @@ pub fn file_glyph(path: &std::path::Path, label_size: f32, cx: &App) -> Option<G
 }
 
 impl Workbench {
-    /// Open a quick input for `kind` (replacing any open one and the command palette).
+    /// Open a quick input for `kind` (replacing any open one).
     pub fn show_quick(
         &mut self,
         placeholder: &str,
@@ -94,7 +106,6 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.palette = None;
         let style = quick_pick_style(cx);
         let placeholder = placeholder.to_string();
         let picker = cx.new(|cx| QuickPick::new(placeholder, style, window, cx));
@@ -112,12 +123,17 @@ impl Workbench {
         self.quick = Some(QuickInput {
             picker,
             kind,
-            rows: Vec::new(),
             _subscription: subscription,
         });
         self.context.set_bool("inQuickOpen", true);
         self.refresh_quick(String::new(), cx);
         cx.notify();
+    }
+
+    /// Escape or focus loss: undo any preview, then close.
+    pub fn dismiss_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_access_preview(cx);
+        self.close_quick(window, cx);
     }
 
     /// Close the quick input; focus goes back to the active editor.
@@ -143,29 +159,46 @@ impl Workbench {
         match ev {
             QuickPickEvent::QueryChanged(q) => self.refresh_quick(q, cx),
             QuickPickEvent::Accepted(row) => self.accept_quick_row(row, window, cx),
-            QuickPickEvent::ActiveChanged(_) => {}
-            QuickPickEvent::Dismissed => self.close_quick(window, cx),
+            QuickPickEvent::ActiveChanged(Some(row)) => self.preview_access_row(row, cx),
+            QuickPickEvent::ActiveChanged(None) => {}
+            QuickPickEvent::Dismissed => self.dismiss_quick(window, cx),
         }
     }
 
     /// Re-filter the open quick input for `query`.
-    fn refresh_quick(&mut self, query: String, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_quick(&mut self, query: String, cx: &mut Context<Self>) {
         let Some(q) = &self.quick else { return };
-        let (items, rows) = match &q.kind {
-            QuickKind::OpenRecent { entries } => recent_items(entries, &query, cx),
-        };
         let picker = q.picker.clone();
-        if let Some(q) = &mut self.quick {
-            q.rows = rows;
+        if let QuickKind::OpenRecent { entries, .. } = &q.kind {
+            let (items, new_rows) = recent_items(entries, &query, cx);
+            if let Some(QuickKind::OpenRecent { rows, .. }) =
+                self.quick.as_mut().map(|q| &mut q.kind)
+            {
+                *rows = new_rows;
+            }
+            picker.update(cx, |p, cx| p.set_items(items, Some(0), cx));
+            return;
         }
-        picker.update(cx, |p, cx| p.set_items(items, Some(0), cx));
+        let (items, new_rows, active) = self.access_items(&query, cx);
+        if let Some(QuickKind::Access(a)) = self.quick.as_mut().map(|q| &mut q.kind) {
+            a.rows = new_rows;
+        }
+        picker.update(cx, |p, cx| p.set_items(items, active, cx));
+        if let Some(row) = active {
+            self.preview_access_row(row, cx);
+        }
     }
 
     fn accept_quick_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(q) = &self.quick else { return };
-        let Some(&ix) = q.rows.get(row) else { return };
         match &q.kind {
-            QuickKind::OpenRecent { entries } => {
+            QuickKind::Access(a) => {
+                if let Some(row) = a.rows.get(row).cloned() {
+                    self.accept_access_row(row, window, cx);
+                }
+            }
+            QuickKind::OpenRecent { entries, rows } => {
+                let Some(&ix) = rows.get(row) else { return };
                 let entry = entries[ix].clone();
                 self.close_quick(window, cx);
                 if !entry.path.exists() {
@@ -202,7 +235,10 @@ impl Workbench {
             .collect();
         self.show_quick(
             OPEN_RECENT_PLACEHOLDER,
-            QuickKind::OpenRecent { entries },
+            QuickKind::OpenRecent {
+                entries,
+                rows: Vec::new(),
+            },
             window,
             cx,
         );

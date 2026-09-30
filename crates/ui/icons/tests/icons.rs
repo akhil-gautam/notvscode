@@ -348,3 +348,23 @@ fn the_font_notice_carries_the_warranty_disclaimer() {
     assert!(notice.contains("THE LICENSOR OFFERS THE LICENSED MATERIAL AS-IS"));
     assert!(nv_icons::NOTICE.contains("without warranties"));
 }
+
+#[test]
+fn symbol_kinds_have_their_codicons() {
+    for name in [
+        "symbol-function",
+        "symbol-method",
+        "symbol-constructor",
+        "symbol-namespace",
+        "symbol-null",
+        "symbol-struct",
+        "symbol-type-parameter",
+    ] {
+        assert!(Icon::by_name(name).is_some(), "{name}");
+    }
+    assert_eq!(
+        Icon::by_name("symbol-method"),
+        Icon::by_name("symbol-function")
+    );
+    assert_eq!(Icon::by_name("no-such-icon"), None);
+}
