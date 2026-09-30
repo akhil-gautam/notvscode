@@ -1,0 +1,221 @@
+//! Completion items made suggestions, filtered and ranked as VS Code's `CompletionModel`.
+// Highlights are a `Vec` of ranges, often one.
+#![allow(clippy::single_range_in_vec_init)]
+use nv_lsp::completion::{CompletionModel, Suggestion, vscode_kind};
+use nv_lsp::fuzzy::FuzzyOptions;
+use nv_lsp::lsp::{
+    CompletionItem, CompletionItemKind, CompletionList, CompletionResponse, CompletionTextEdit,
+    InsertReplaceEdit, InsertTextFormat, Position, Range, TextEdit,
+};
+use nv_text::Rope;
+
+fn item(label: &str) -> CompletionItem {
+    CompletionItem {
+        label: label.into(),
+        ..CompletionItem::default()
+    }
+}
+
+fn model(
+    rope: &Rope,
+    cursor: usize,
+    word: std::ops::Range<usize>,
+    items: Vec<CompletionItem>,
+) -> CompletionModel {
+    let items = items
+        .into_iter()
+        .filter_map(|i| Suggestion::from_lsp(i, rope, cursor, word.clone()))
+        .collect();
+    CompletionModel::new(items, false, FuzzyOptions::default())
+}
+
+fn labels(m: &CompletionModel) -> Vec<&str> {
+    m.matches()
+        .iter()
+        .map(|x| m.items()[x.index].item.label.as_str())
+        .collect()
+}
+
+#[test]
+fn items_without_an_edit_insert_to_the_cursor_or_replace_the_word() {
+    let rope = Rope::from_str("let x = conso.log");
+    // The cursor after `con`, in the word `conso`.
+    let s = Suggestion::from_lsp(item("console"), &rope, 11, 8..13).unwrap();
+    assert_eq!(
+        (s.insert, s.replace, s.text.as_str()),
+        (8..11, 8..13, "console")
+    );
+    assert!(!s.is_snippet);
+    let snippet = CompletionItem {
+        insert_text: Some("fn ${1:name}()".into()),
+        insert_text_format: Some(InsertTextFormat::SNIPPET),
+        ..item("fn")
+    };
+    let s = Suggestion::from_lsp(snippet, &rope, 11, 8..13).unwrap();
+    assert_eq!((s.text.as_str(), s.is_snippet), ("fn ${1:name}()", true));
+}
+
+#[test]
+fn text_edits_give_the_ranges_and_bad_ones_drop_the_item() {
+    let rope = Rope::from_str("aé.b\nnext");
+    let r = |a: u32, b: u32| Range::new(Position::new(0, a), Position::new(0, b));
+    let edit = CompletionItem {
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
+            r(3, 4),
+            "bee".into(),
+        ))),
+        ..item("bee")
+    };
+    // UTF-16 column 3 is byte 4 (é is two bytes).
+    let s = Suggestion::from_lsp(edit, &rope, 5, 5..5).unwrap();
+    assert_eq!(
+        (s.insert.clone(), s.replace.clone(), s.text.as_str()),
+        (4..5, 4..5, "bee")
+    );
+    let both = CompletionItem {
+        text_edit: Some(CompletionTextEdit::InsertAndReplace(InsertReplaceEdit {
+            new_text: "x".into(),
+            insert: r(3, 4),
+            replace: r(3, 4),
+        })),
+        ..item("x")
+    };
+    assert!(Suggestion::from_lsp(both, &rope, 5, 5..5).is_some());
+    let apart = CompletionItem {
+        text_edit: Some(CompletionTextEdit::InsertAndReplace(InsertReplaceEdit {
+            new_text: "x".into(),
+            insert: r(3, 4),
+            replace: r(2, 4),
+        })),
+        ..item("x")
+    };
+    assert_eq!(Suggestion::from_lsp(apart, &rope, 5, 5..5), None);
+    let two_lines = CompletionItem {
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
+            Range::new(Position::new(0, 0), Position::new(1, 1)),
+            "x".into(),
+        ))),
+        ..item("x")
+    };
+    assert_eq!(Suggestion::from_lsp(two_lines, &rope, 5, 5..5), None);
+    assert_eq!(Suggestion::from_lsp(item(""), &rope, 5, 5..5), None);
+}
+
+#[test]
+fn filtering_ranks_by_score_then_the_servers_order() {
+    let rope = Rope::from_str("cons");
+    let mut m = model(
+        &rope,
+        4,
+        0..4,
+        vec![
+            item("ArrayBufferConstructor"),
+            item("console"),
+            item("Console"),
+            item("other"),
+        ],
+    );
+    m.filter(&rope, 4);
+    assert_eq!(labels(&m), ["console", "Console", "ArrayBufferConstructor"]);
+    assert_eq!(m.matches()[0].word, "cons");
+    assert_eq!(m.matches()[0].highlights(), vec![0..4]);
+}
+
+#[test]
+fn an_empty_word_matches_everything_in_sort_text_order() {
+    let rope = Rope::from_str("x.");
+    let sorted = |label: &str, sort: &str| CompletionItem {
+        sort_text: Some(sort.into()),
+        ..item(label)
+    };
+    let mut m = model(
+        &rope,
+        2,
+        2..2,
+        vec![
+            sorted("b", "2"),
+            sorted("a", "3"),
+            sorted("c", "1"),
+            item("B"),
+            item("A"),
+        ],
+    );
+    m.filter(&rope, 2);
+    // `sortText` orders where both have one; otherwise the label does.
+    assert_eq!(labels(&m), ["A", "B", "c", "b", "a"]);
+    // That is no total order (here z < m < a < z); it sorts all the same.
+    let mut m = model(
+        &rope,
+        2,
+        2..2,
+        vec![sorted("z", "1"), item("m"), sorted("a", "2")],
+    );
+    assert_eq!(m.filter(&rope, 2).len(), 3);
+}
+
+#[test]
+fn the_filter_text_scores_and_the_label_is_highlighted() {
+    let rope = Rope::from_str("get");
+    let with_filter = CompletionItem {
+        filter_text: Some("getter".into()),
+        ..item("value: getter")
+    };
+    let mut m = model(&rope, 3, 0..3, vec![with_filter, item("unrelated")]);
+    m.filter(&rope, 3);
+    assert_eq!(labels(&m), ["value: getter"]);
+    assert_eq!(m.matches()[0].highlights(), vec![7..10]);
+}
+
+#[test]
+fn typing_refilters_and_whitespace_before_the_word_is_skipped() {
+    let mut rope = Rope::from_str("fo");
+    let mut m = model(&rope, 2, 0..2, vec![item("foo"), item("fab"), item("bar")]);
+    m.filter(&rope, 2);
+    assert_eq!(labels(&m), ["foo"]);
+    rope.insert(2, "x").unwrap();
+    assert!(m.filter(&rope, 3).is_empty());
+    // A range starting at whitespace: the pattern starts after it.
+    let rope = Rope::from_str("  ba");
+    let mut m = model(&rope, 4, 0..4, vec![item("bar"), item("foo")]);
+    m.filter(&rope, 4);
+    assert_eq!(labels(&m), ["bar"]);
+    let rope = Rope::from_str("  ");
+    let mut m = model(&rope, 2, 0..2, vec![item("bar"), item("foo")]);
+    m.filter(&rope, 2);
+    assert_eq!(labels(&m), ["bar", "foo"]);
+}
+
+#[test]
+fn a_preselected_item_among_the_best_is_selected() {
+    let rope = Rope::from_str("");
+    let pre = CompletionItem {
+        preselect: Some(true),
+        ..item("b")
+    };
+    let mut m = model(&rope, 0, 0..0, vec![item("a"), pre]);
+    m.filter(&rope, 0);
+    assert_eq!(m.selection(), 1);
+    let rope = Rope::from_str("a");
+    let pre = CompletionItem {
+        preselect: Some(true),
+        ..item("ab")
+    };
+    let mut m = model(&rope, 1, 0..1, vec![item("a"), pre]);
+    m.filter(&rope, 1);
+    assert_eq!(labels(&m), ["a", "ab"]);
+    assert_eq!(m.selection(), 0, "not among the best scored");
+}
+
+#[test]
+fn a_reply_says_whether_the_list_is_incomplete_and_kinds_map_to_vs_code() {
+    let rope = Rope::from_str("");
+    let list = CompletionResponse::List(CompletionList {
+        is_incomplete: true,
+        items: vec![item("a"), item("")],
+    });
+    let (items, incomplete) = Suggestion::from_response(list, &rope, 0, 0..0);
+    assert_eq!((items.len(), incomplete), (1, true));
+    assert_eq!(vscode_kind(Some(CompletionItemKind::METHOD)), 0);
+    assert_eq!(vscode_kind(Some(CompletionItemKind::SNIPPET)), 28);
+    assert_eq!(vscode_kind(None), 9);
+}
