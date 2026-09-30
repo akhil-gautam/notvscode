@@ -22,16 +22,55 @@ fn ctx(shell: &str) -> LaunchContext {
 }
 
 #[test]
-fn without_a_default_profile_zsh_and_bash_start_as_login_shells() {
+fn without_a_default_profile_the_matching_profile_starts() {
+    // VS Code `_getUnresolvedFallbackDefaultProfile`: the first available profile whose
+    // shell has the system shell's name, so zsh and bash start as the `-l` profiles, found
+    // on PATH.
     let l = default_launch(&settings("{}"), &ctx("/bin/zsh"));
+    assert_eq!(
+        (l.program.as_str(), l.args.as_slice()),
+        ("/bin/zsh", &["-l".to_string()][..])
+    );
+    let l = default_launch(&settings("{}"), &ctx("/usr/local/bin/bash"));
+    assert_eq!(
+        (l.program.as_str(), l.args.as_slice()),
+        ("/bin/bash", &["-l".to_string()][..]),
+        "the bash profile, found on PATH"
+    );
+    // fish too, when it is on PATH (Homebrew's, say).
+    let dir = tempfile::tempdir().unwrap();
+    let fish = dir.path().join("fish");
+    std::fs::write(&fish, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&fish, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut c = ctx("/opt/homebrew/bin/fish");
+    c.path = Some(std::env::join_paths([dir.path(), Path::new("/bin")]).unwrap());
+    let l = default_launch(&settings("{}"), &c);
+    assert_eq!(l.program, fish.to_string_lossy());
+    assert_eq!(l.args, ["-l"]);
+    // A profile the user defines with that name wins, with its own arguments and env.
+    let t = settings(
+        r#"{"terminal.integrated.profiles.osx": {"zsh": {"path": "/bin/zsh", "args": ["-i"], "env": {"Z": "1"}}}}"#,
+    );
+    let l = default_launch(&t, &ctx("/bin/zsh"));
+    assert_eq!(l.args, ["-i"]);
+    assert_eq!(l.env.get("Z").map(String::as_str), Some("1"));
+}
+
+#[test]
+fn without_a_matching_profile_the_system_shell_is_generated() {
+    let l = default_launch(&settings("{}"), &ctx("/bin/sh"));
+    assert_eq!(l.program, "/bin/sh");
+    assert!(l.args.is_empty());
+    // A removed zsh profile: zsh itself, as a login shell.
+    let t = settings(r#"{"terminal.integrated.profiles.osx": {"zsh": null}}"#);
+    let l = default_launch(&t, &ctx("/bin/zsh"));
     assert_eq!(
         (l.program.as_str(), l.args.as_slice()),
         ("/bin/zsh", &["--login".to_string()][..])
     );
-    let l = default_launch(&settings("{}"), &ctx("/usr/local/bin/bash"));
-    assert_eq!(l.args, ["--login"]);
-    let l = default_launch(&settings("{}"), &ctx("/bin/sh"));
-    assert!(l.args.is_empty());
+    // `/bin/false` (no login shell) is bash, like VS Code's pty host.
+    let l = default_launch(&settings("{}"), &ctx("/bin/false"));
+    assert_eq!((l.program.as_str(), l.args.len()), ("/bin/bash", 1));
     // No $SHELL and no login shell: `sh`.
     let mut c = ctx("");
     c.system_shell = None;
@@ -50,7 +89,10 @@ fn the_default_profile_is_found_on_path_with_its_arguments() {
 fn an_unavailable_or_unknown_default_profile_falls_back_to_the_system_shell() {
     let t = settings(r#"{"terminal.integrated.defaultProfile.osx": "fish"}"#);
     let l = default_launch(&t, &ctx("/bin/zsh"));
-    assert_eq!((l.program.as_str(), l.args.len()), ("/bin/zsh", 1));
+    assert_eq!(
+        (l.program.as_str(), l.args.as_slice()),
+        ("/bin/zsh", &["-l".to_string()][..])
+    );
     let t = settings(r#"{"terminal.integrated.defaultProfile.osx": "nope"}"#);
     assert_eq!(default_launch(&t, &ctx("/bin/zsh")).program, "/bin/zsh");
 }
@@ -134,6 +176,11 @@ fn lang_is_set_like_detect_locale() {
         lang(&on, &with_lang(Some("de_DE.UTF-8"))).as_deref(),
         Some("en_US.UTF-8")
     );
+    // A LANG the settings remove is absent: `auto` sets it, and it is not removed after.
+    let removed = settings(r#"{"terminal.integrated.env.osx": {"LANG": null}}"#);
+    let l = default_launch(&removed, &with_lang(Some("de_DE.UTF-8")));
+    assert_eq!(l.env.get("LANG").map(String::as_str), Some("en_US.UTF-8"));
+    assert!(!l.env_remove.contains(&"LANG".to_string()));
     // A LANG from the settings counts as the inherited one.
     let set = settings(r#"{"terminal.integrated.env.osx": {"LANG": "fr_FR.UTF-8"}}"#);
     assert_eq!(lang(&set, &with_lang(None)).as_deref(), Some("fr_FR.UTF-8"));

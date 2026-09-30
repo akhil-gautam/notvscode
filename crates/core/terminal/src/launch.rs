@@ -64,8 +64,7 @@ impl LaunchContext {
 }
 
 /// VS Code's `terminal.integrated.defaultProfile.osx` when it names an available profile,
-/// else the generated fallback: the system shell, as a login shell for zsh and bash
-/// (`_getUnresolvedFallbackDefaultProfile`).
+/// else [`fallback_profile`].
 pub fn default_launch(settings: &TerminalSettings, ctx: &LaunchContext) -> Launch {
     let profile = settings
         .default_profile
@@ -74,23 +73,7 @@ pub fn default_launch(settings: &TerminalSettings, ctx: &LaunchContext) -> Launc
         .and_then(|p| Some((first_available(&p.path, ctx.path.as_deref())?, p)));
     let (program, args, profile_env) = match profile {
         Some((program, p)) => (program, p.args.clone(), p.env.clone()),
-        None => {
-            let shell = ctx
-                .system_shell
-                .clone()
-                .filter(|s| !s.is_empty() && s != "/bin/false")
-                .unwrap_or_else(|| "sh".to_string());
-            let name = Path::new(&shell)
-                .file_stem()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let args = if name.contains("zsh") || name.contains("bash") {
-                vec!["--login".to_string()]
-            } else {
-                Vec::new()
-            };
-            (shell, args, Vec::new())
-        }
+        None => fallback_profile(settings, ctx),
     };
     let mut launch = Launch {
         program,
@@ -114,13 +97,19 @@ pub fn default_launch(settings: &TerminalSettings, ctx: &LaunchContext) -> Launc
             }
         }
     }
-    let lang = launch.env.get("LANG").cloned().or_else(|| ctx.lang.clone());
+    // A LANG the settings remove is not inherited.
+    let lang_removed = launch.env_remove.iter().any(|n| n == "LANG");
+    let lang = launch
+        .env
+        .get("LANG")
+        .cloned()
+        .or_else(|| ctx.lang.clone().filter(|_| !lang_removed));
     let set_lang = match settings.detect_locale {
         DetectLocale::On => true,
         DetectLocale::Off => false,
         DetectLocale::Auto => lang
             .as_deref()
-            .is_none_or(|l| !(l.ends_with(".UTF-8") || l.ends_with(".utf8") || l.contains(".euc"))),
+            .is_none_or(|l| !(l.ends_with(".UTF-8") || l.ends_with(".utf8") || has_euc(l))),
     };
     let env = &mut launch.env;
     env.insert("TERM".into(), "xterm-256color".into());
@@ -129,9 +118,48 @@ pub fn default_launch(settings: &TerminalSettings, ctx: &LaunchContext) -> Launc
     if set_lang {
         // VS Code's `getLangEnvVariable` for its display language, English.
         env.insert("LANG".into(), "en_US.UTF-8".into());
+        launch.env_remove.retain(|n| n != "LANG");
     }
     env.insert("COLORTERM".into(), "truecolor".into());
     launch
+}
+
+/// A profile's program, arguments and environment.
+type ProfileLaunch = (String, Vec<String>, Vec<(String, Option<String>)>);
+
+/// VS Code `_getUnresolvedFallbackDefaultProfile`: the first available profile whose shell
+/// has the system shell's name (so `$SHELL=/bin/zsh` starts the `zsh` profile, `zsh -l` from
+/// PATH), else the system shell itself, as a login shell for zsh and bash.
+fn fallback_profile(settings: &TerminalSettings, ctx: &LaunchContext) -> ProfileLaunch {
+    // `getSystemShell`: `$SHELL`, where `/bin/false` (no login shell) means bash.
+    let shell = match ctx.system_shell.as_deref().filter(|s| !s.is_empty()) {
+        Some("/bin/false") => "/bin/bash".to_string(),
+        Some(s) => s.to_string(),
+        None => "sh".to_string(),
+    };
+    let stem = |p: &str| {
+        Path::new(p)
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let name = stem(&shell);
+    let matching = settings
+        .profiles
+        .iter()
+        .filter_map(|(_, p)| p.as_ref())
+        .find_map(|p| {
+            let found = first_available(&p.path, ctx.path.as_deref())?;
+            (stem(&found) == name).then(|| (found, p.args.clone(), p.env.clone()))
+        });
+    matching.unwrap_or_else(|| {
+        let args = if name.contains("zsh") || name.contains("bash") {
+            vec!["--login".to_string()]
+        } else {
+            Vec::new()
+        };
+        (shell, args, Vec::new())
+    })
 }
 
 /// VS Code `getCwd`: `terminal.integrated.cwd` (absolute, or relative to the folder), else
@@ -158,4 +186,9 @@ fn first_available(paths: &[String], path: Option<&OsStr>) -> Option<String> {
             .ok()
             .map(|found| found.to_string_lossy().into_owned())
     })
+}
+
+/// VS Code's `/\.euc.+/`: `.euc` with something after it.
+fn has_euc(lang: &str) -> bool {
+    lang.find(".euc").is_some_and(|i| lang.len() > i + 4)
 }
