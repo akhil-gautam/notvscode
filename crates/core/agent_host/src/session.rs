@@ -193,6 +193,8 @@ pub struct AgentSession {
     usage: Option<Usage>,
     pending: HashMap<RequestId, Pending>,
     queued: Option<Vec<ContentBlock>>,
+    /// The earlier runs' transcript, sent ahead of this run's first message.
+    handoff: Option<String>,
     awaiting_checkpoint: bool,
     permissions: Vec<PermissionPrompt>,
     terminals: Terminals,
@@ -281,6 +283,7 @@ impl AgentSession {
             usage: None,
             pending: HashMap::new(),
             queued: None,
+            handoff: None,
             awaiting_checkpoint: false,
             permissions: Vec::new(),
             terminals: Terminals::new(),
@@ -292,11 +295,7 @@ impl AgentSession {
         };
         session.open_log();
         if session.resume.is_none() {
-            session.record(ThreadEvent::RunStarted {
-                agent_id: session.agent.id.clone(),
-                agent_name: session.agent.name.clone(),
-                at: now_ms(),
-            });
+            session.start_new_run();
         }
         let id = session.client.initialize();
         session.pending.insert(id, Pending::Initialize);
@@ -371,7 +370,10 @@ impl AgentSession {
             text: text.to_string(),
             at: now_ms(),
         });
-        self.queued = Some(vec![text_block(text)]);
+        let mut blocks: Vec<ContentBlock> =
+            self.handoff.take().map(text_block).into_iter().collect();
+        blocks.push(text_block(text));
+        self.queued = Some(blocks);
         self.turn += 1;
         self.before = None;
         if let Some(repo) = self.repo.clone() {
@@ -748,12 +750,15 @@ impl AgentSession {
         }
     }
 
+    /// This agent takes over the thread; it is told what happened before it (portable
+    /// threads).
     fn start_new_run(&mut self) {
         self.record(ThreadEvent::RunStarted {
             agent_id: self.agent.id.clone(),
             agent_name: self.agent.name.clone(),
             at: now_ms(),
         });
+        self.handoff = nv_threads::handoff::for_current_run(&self.thread);
     }
 
     fn bind(&mut self, session: SessionId) {
@@ -845,11 +850,9 @@ impl AgentSession {
         let Some(store) = &self.store else {
             return;
         };
-        let log = match store.open(&self.thread.id) {
-            Ok(log) => Ok(log),
-            Err(_) => store.create(&self.thread),
-        };
-        match log {
+        // Rewrite rather than append: the caller may have changed the thread (a worktree)
+        // since it was last saved.
+        match store.create(&self.thread) {
             Ok(log) => self.log = Some(log),
             Err(e) => tracing::warn!("thread {} will not be saved: {e}", self.thread.id),
         }

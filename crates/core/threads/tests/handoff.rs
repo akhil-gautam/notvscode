@@ -1,0 +1,99 @@
+use nv_threads::{
+    Stop, Thread, ThreadEvent, ToolCall, ToolContent, ToolKind, ToolStatus,
+    handoff::{self, HANDOFF_MAX_CHARS},
+};
+
+fn run(agent: &str, at: u64) -> ThreadEvent {
+    ThreadEvent::RunStarted {
+        agent_id: agent.to_lowercase(),
+        agent_name: agent.into(),
+        at,
+    }
+}
+
+fn exchange(t: &mut Thread, user: &str, agent: &str) {
+    for e in [
+        ThreadEvent::UserMessage {
+            text: user.into(),
+            at: 1,
+        },
+        ThreadEvent::AgentThought {
+            text: "secret reasoning".into(),
+        },
+        ThreadEvent::AgentText { text: agent.into() },
+        ThreadEvent::TurnEnded {
+            stop: Stop::EndTurn,
+            at: 2,
+        },
+    ] {
+        t.apply(&e);
+    }
+}
+
+#[test]
+fn the_first_run_has_nothing_to_hand_over() {
+    let mut t = Thread::with_id("t".into(), "/w".into(), 0);
+    t.apply(&run("OpenCode", 0));
+    exchange(&mut t, "hi", "hello");
+    assert_eq!(handoff::for_current_run(&t), None);
+}
+
+#[test]
+fn a_new_agent_gets_the_earlier_runs() {
+    let mut t = Thread::with_id("t".into(), "/w".into(), 0);
+    t.apply(&run("OpenCode", 0));
+    exchange(&mut t, "Fix the build", "Looking.");
+    t.apply(&ThreadEvent::ToolCall(ToolCall {
+        id: "c1".into(),
+        title: "edit".into(),
+        kind: ToolKind::Edit,
+        status: ToolStatus::Completed,
+        content: vec![ToolContent::Diff {
+            path: "/w/main.rs".into(),
+            old_text: None,
+            new_text: "x".into(),
+        }],
+        locations: Vec::new(),
+        raw_input: None,
+    }));
+    t.apply(&ThreadEvent::TurnEnded {
+        stop: Stop::EndTurn,
+        at: 3,
+    });
+    t.apply(&run("Claude Code", 4));
+    exchange(&mut t, "Now add a test", "Done.");
+    let text = handoff::for_current_run(&t).expect("transcript");
+    assert_eq!(
+        text,
+        "<conversation-so-far>\nThis conversation was started with another coding agent. \
+         Continue it from where it left off; the transcript so far follows.\n\n\
+         ## User\n\nFix the build\n\n\
+         ## OpenCode\n\nLooking.\n\n\
+         ## OpenCode\n\n- Tool: edit (completed) changed /w/main.rs\n\
+         </conversation-so-far>"
+    );
+    assert!(!text.contains("secret"), "thoughts are not handed over");
+    assert!(
+        !text.contains("Now add a test"),
+        "the new run is not part of it"
+    );
+}
+
+#[test]
+fn long_threads_keep_the_newest_messages() {
+    let mut t = Thread::with_id("t".into(), "/w".into(), 0);
+    t.apply(&run("OpenCode", 0));
+    for i in 0..400 {
+        exchange(
+            &mut t,
+            &format!("question {i} {}", "x".repeat(100)),
+            "answer",
+        );
+    }
+    t.apply(&run("Codex", 1));
+    let text = handoff::for_current_run(&t).expect("transcript");
+    assert!(text.len() <= HANDOFF_MAX_CHARS + 400, "{}", text.len());
+    assert!(text.contains("(Earlier messages omitted.)"));
+    assert!(text.contains("question 399"));
+    assert!(!text.contains("question 0 "));
+}

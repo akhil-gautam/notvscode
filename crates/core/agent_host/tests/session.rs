@@ -79,11 +79,21 @@ impl Harness {
         thread: Option<Thread>,
         store: Option<ThreadStore>,
     ) -> Harness {
+        Harness::start_as(fake(), script, dir, thread, store)
+    }
+
+    fn start_as(
+        agent: AgentRef,
+        script: Script,
+        dir: tempfile::TempDir,
+        thread: Option<Thread>,
+        store: Option<ThreadStore>,
+    ) -> Harness {
         let cwd = dir.path().canonicalize().expect("canonical");
         let thread = thread.unwrap_or_else(|| Thread::with_id("t1".into(), cwd.clone(), 1));
         let (reader, writer) = in_process(script);
         let (peer, peer_rx) = Peer::from_streams(reader, writer);
-        let (session, rx) = AgentSession::connect(fake(), peer, peer_rx, cwd, thread, store);
+        let (session, rx) = AgentSession::connect(agent, peer, peer_rx, cwd, thread, store);
         let mut h = Harness {
             session,
             rx,
@@ -467,7 +477,13 @@ fn the_same_agent_resumes_its_session() {
     let mut fresh = Harness::start(no_load, resumed.dir, Some(thread), None);
     assert_eq!(fresh.session.thread().runs.len(), 2);
     fresh.turn("two");
-    assert_eq!(fresh.said(), "You said: two");
+    // It lost its memory of the thread, so it is handed the transcript like any other agent.
+    let said = fresh.said();
+    assert!(
+        said.starts_with("You said: <conversation-so-far>"),
+        "{said}"
+    );
+    assert!(said.ends_with("</conversation-so-far>\ntwo"), "{said}");
     assert!(matches!(
         fresh.session.thread().entries.last(),
         Some(Entry::Agent { run: 1, .. })
@@ -512,4 +528,40 @@ fn files_the_agent_writes_itself_are_reviewed_through_git() {
     assert_eq!(file.baseline.as_deref(), Some("fn main() {}\n"));
     assert_eq!(file.current.as_deref(), Some("fn main() { run() }\n"));
     assert!(h.events.contains(&HostEvent::FilesChanged(vec![target])));
+}
+
+#[test]
+fn another_agent_continues_the_thread_with_its_transcript() {
+    let mut h = Harness::new(Script::default());
+    h.turn("one");
+    let thread = h.session.thread().clone();
+    let other = AgentRef {
+        id: "other".into(),
+        name: "Other Agent".into(),
+        command: "other".into(),
+    };
+    let mut next = Harness::start_as(other, Script::default(), h.dir, Some(thread), None);
+    assert_eq!(next.session.thread().runs.len(), 2);
+    next.turn("two");
+    let said = next.said();
+    assert!(
+        said.starts_with("You said: <conversation-so-far>"),
+        "{said}"
+    );
+    assert!(
+        said.contains("## User\n\none\n\n## Fake Agent\n\nYou said: one\n"),
+        "{said}"
+    );
+    assert!(said.ends_with("</conversation-so-far>\ntwo"), "{said}");
+    next.turn("three");
+    assert_eq!(
+        next.said(),
+        "You said: three",
+        "only the first message carries it"
+    );
+    let t = next.session.thread();
+    assert_eq!(
+        t.user_messages().collect::<Vec<_>>(),
+        ["one", "two", "three"]
+    );
 }

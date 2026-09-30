@@ -2,6 +2,7 @@
 //! maps into, its on-disk store, and the transcript a thread hands to the next agent. No UI
 //! dependencies.
 pub mod acp;
+pub mod handoff;
 pub mod model;
 pub mod store;
 
