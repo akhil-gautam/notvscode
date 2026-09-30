@@ -1,0 +1,63 @@
+//! Recently opened folders and files, and Quick Open's editor history, persisted in
+//! `storage.json`.
+use nv_workspace::{MAX_EDITOR_HISTORY, MAX_RECENT, Storage};
+use std::path::PathBuf;
+
+#[test]
+fn most_recent_first_without_duplicates() {
+    let mut s = Storage::default();
+    s.add_recent_folder(PathBuf::from("/a"));
+    s.add_recent_folder(PathBuf::from("/b"));
+    s.add_recent_folder(PathBuf::from("/a"));
+    assert_eq!(s.recent_folders, [PathBuf::from("/a"), PathBuf::from("/b")]);
+    s.add_recent_file(PathBuf::from("/a/x.rs"));
+    s.add_recent_file(PathBuf::from("/a/y.rs"));
+    assert_eq!(s.recent_files[0], PathBuf::from("/a/y.rs"));
+    for i in 0..MAX_RECENT + 10 {
+        s.add_recent_file(PathBuf::from(format!("/f{i}")));
+    }
+    assert_eq!(s.recent_files.len(), MAX_RECENT);
+    s.clear_recent();
+    assert!(s.recent_files.is_empty() && s.recent_folders.is_empty());
+}
+
+#[test]
+fn editor_history_is_per_folder_and_capped() {
+    let mut s = Storage::default();
+    let ws = PathBuf::from("/ws");
+    s.add_editor_history(&ws, PathBuf::from("/ws/a"));
+    s.add_editor_history(&ws, PathBuf::from("/ws/b"));
+    s.add_editor_history(&ws, PathBuf::from("/ws/a"));
+    assert_eq!(
+        s.editor_history(&ws),
+        [PathBuf::from("/ws/a"), PathBuf::from("/ws/b")]
+    );
+    assert!(s.editor_history(&PathBuf::from("/other")).is_empty());
+    for i in 0..MAX_EDITOR_HISTORY + 5 {
+        s.add_editor_history(&ws, PathBuf::from(format!("/ws/{i}")));
+    }
+    assert_eq!(s.editor_history(&ws).len(), MAX_EDITOR_HISTORY);
+    s.remove_editor_history(
+        &ws,
+        &PathBuf::from(format!("/ws/{}", MAX_EDITOR_HISTORY + 4)),
+    );
+    assert_eq!(s.editor_history(&ws).len(), MAX_EDITOR_HISTORY - 1);
+}
+
+#[test]
+fn storage_round_trips_through_a_file_and_tolerates_garbage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sub/storage.json");
+    let mut s = Storage::default();
+    s.add_recent_folder(PathBuf::from("/proj"));
+    s.add_editor_history(&PathBuf::from("/proj"), PathBuf::from("/proj/main.rs"));
+    s.save(&path).unwrap();
+    let back = Storage::load(&path);
+    assert_eq!(back, s);
+    std::fs::write(&path, "{ not json").unwrap();
+    assert_eq!(Storage::load(&path), Storage::default());
+    assert_eq!(
+        Storage::load(&dir.path().join("missing.json")),
+        Storage::default()
+    );
+}

@@ -1,0 +1,102 @@
+//! What notvscode remembers between sessions (VS Code's `storage.json` / state database):
+//! recently opened folders and files (File > Open Recent, `workbench.action.openRecent`)
+//! and each folder's editor history (Quick Open's "recently opened").
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+/// Entries kept per recent list (VS Code keeps 500 and shows fewer in menus).
+pub const MAX_RECENT: usize = 500;
+/// Editor history entries per folder (VS Code `HistoryService` `MAX_HISTORY_ITEMS`).
+pub const MAX_EDITOR_HISTORY: usize = 200;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Storage {
+    pub recent_folders: Vec<PathBuf>,
+    pub recent_files: Vec<PathBuf>,
+    editor_history: BTreeMap<PathBuf, Vec<PathBuf>>,
+}
+
+fn push_front(list: &mut Vec<PathBuf>, path: PathBuf, cap: usize) {
+    list.retain(|p| *p != path);
+    list.insert(0, path);
+    list.truncate(cap);
+}
+
+impl Storage {
+    /// `~/Library/Application Support/notvscode/storage.json`. `None` without `$HOME`.
+    pub fn default_path() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        Some(PathBuf::from(home).join("Library/Application Support/notvscode/storage.json"))
+    }
+
+    /// Read `path`; a missing or unreadable file is an empty storage (logged).
+    pub fn load(path: &Path) -> Storage {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Storage::default(),
+            Err(err) => {
+                tracing::warn!(path = %path.display(), %err, "cannot read storage");
+                return Storage::default();
+            }
+        };
+        serde_json::from_str(&text).unwrap_or_else(|err| {
+            tracing::warn!(path = %path.display(), %err, "storage is not valid; starting empty");
+            Storage::default()
+        })
+    }
+
+    /// Write atomically (temp file + rename), creating the directory.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        tmp.write_all(json.as_bytes())?;
+        tmp.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    pub fn add_recent_folder(&mut self, folder: PathBuf) {
+        push_front(&mut self.recent_folders, folder, MAX_RECENT);
+    }
+
+    pub fn add_recent_file(&mut self, file: PathBuf) {
+        push_front(&mut self.recent_files, file, MAX_RECENT);
+    }
+
+    pub fn remove_recent(&mut self, path: &Path) {
+        self.recent_folders.retain(|p| p != path);
+        self.recent_files.retain(|p| p != path);
+    }
+
+    /// `workbench.action.clearRecentFiles`.
+    pub fn clear_recent(&mut self) {
+        self.recent_folders.clear();
+        self.recent_files.clear();
+    }
+
+    /// Files opened in `folder`, most recent first.
+    pub fn editor_history(&self, folder: &Path) -> &[PathBuf] {
+        self.editor_history
+            .get(folder)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn add_editor_history(&mut self, folder: &Path, file: PathBuf) {
+        let list = self.editor_history.entry(folder.to_path_buf()).or_default();
+        push_front(list, file, MAX_EDITOR_HISTORY);
+    }
+
+    /// Quick Open's "Remove from Recently Opened" and deleted files.
+    pub fn remove_editor_history(&mut self, folder: &Path, file: &Path) {
+        if let Some(list) = self.editor_history.get_mut(folder) {
+            list.retain(|p| p != file);
+        }
+    }
+}

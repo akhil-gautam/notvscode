@@ -4,9 +4,16 @@
 mod exclude;
 mod gitignore;
 mod names;
+mod ops;
+mod storage;
 mod tree;
 
 pub use exclude::ExcludeSet;
 pub use gitignore::GitIgnore;
 pub use names::compare_file_names;
+pub use ops::{
+    NameProblem, OpError, Severity, create_file, create_folder, delete_permanently, move_into,
+    move_to_trash, rename, validate_name,
+};
+pub use storage::{MAX_EDITOR_HISTORY, MAX_RECENT, Storage};
 pub use tree::{DirEntryInfo, EntryKind, FileTree, Row, read_dir_entries};
