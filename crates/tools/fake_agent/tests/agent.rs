@@ -330,6 +330,15 @@ fn new_session_can_fail_like_a_logged_out_agent() {
 
 #[test]
 fn the_binary_speaks_acp_over_stdio() {
+    speaks_acp_over_stdio(&["--script"]);
+}
+
+#[test]
+fn the_binary_takes_a_bare_script_path() {
+    speaks_acp_over_stdio(&[]);
+}
+
+fn speaks_acp_over_stdio(flag: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.json");
     std::fs::write(
@@ -343,7 +352,7 @@ fn the_binary_speaks_acp_over_stdio() {
     )
     .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_nv-fake-agent"));
-    cmd.arg("--script").arg(&path);
+    cmd.args(flag).arg(&path);
     let (peer, rx) = Peer::spawn(cmd).unwrap();
     let conn = Conn {
         client: AcpClient::new(peer),
