@@ -146,7 +146,7 @@ impl Workbench {
                     wb.settings.settings().files.auto_save,
                     nv_settings::AutoSave::OnFocusChange | nv_settings::AutoSave::OnWindowChange
                 ) {
-                    wb.save_all(window, cx);
+                    wb.auto_save_all(window, cx);
                 }
             }
             window.refresh();

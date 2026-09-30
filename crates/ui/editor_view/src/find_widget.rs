@@ -99,17 +99,17 @@ impl FindWidget {
                     cx.notify();
                 }
             }),
-            cx.on_focus(&fh, window, |view, _, cx| {
-                view.set_widget_focus(false, true, cx)
+            cx.on_focus(&fh, window, |view, window, cx| {
+                view.set_widget_focus(false, true, window, cx)
             }),
-            cx.on_blur(&fh, window, |view, _, cx| {
-                view.set_widget_focus(false, false, cx)
+            cx.on_blur(&fh, window, |view, window, cx| {
+                view.set_widget_focus(false, false, window, cx)
             }),
-            cx.on_focus(&rh, window, |view, _, cx| {
-                view.set_widget_focus(true, true, cx)
+            cx.on_focus(&rh, window, |view, window, cx| {
+                view.set_widget_focus(true, true, window, cx)
             }),
-            cx.on_blur(&rh, window, |view, _, cx| {
-                view.set_widget_focus(true, false, cx)
+            cx.on_blur(&rh, window, |view, window, cx| {
+                view.set_widget_focus(true, false, window, cx)
             }),
         ];
         Self {
@@ -123,12 +123,19 @@ impl FindWidget {
 }
 
 impl EditorView {
-    fn set_widget_focus(&mut self, replace: bool, focused: bool, cx: &mut Context<Self>) {
+    fn set_widget_focus(
+        &mut self,
+        replace: bool,
+        focused: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if replace {
             self.find_widget.replace_focused = focused;
         } else {
             self.find_widget.find_focused = focused;
         }
+        self.track_widget_focus(window, cx);
         cx.emit(crate::EditorEvent::Changed);
         cx.notify();
     }

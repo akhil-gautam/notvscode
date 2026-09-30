@@ -174,3 +174,61 @@ fn auto_save_on_focus_change(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "xhello\n");
 }
+
+#[gpui::test]
+fn auto_save_on_window_change_skips_untitled_files(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    with_user_settings(cx, &h, r#"{ "files.autoSave": "onFocusChange" }"#);
+    let a = h.file("a.txt", "hello\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-n");
+    cx.simulate_input(h.any, "draft");
+    cx.run_until_parked();
+    gpui::VisualTestContext::from_window(h.any, cx).deactivate_window();
+    cx.run_until_parked();
+    // VS Code never auto saves untitled editors: no Save As panel on every app switch.
+    assert!(
+        !cx.did_prompt_for_new_path(),
+        "an untitled file asked where"
+    );
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "xhello\n");
+}
+
+#[gpui::test]
+fn auto_save_on_window_change_waits_for_the_window(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    with_user_settings(cx, &h, r#"{ "files.autoSave": "onWindowChange" }"#);
+    let a = h.file("a.txt", "hello\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    // Focus leaving the editor is not a window change.
+    cx.simulate_keystrokes(h.any, "shift-cmd-p");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "hello\n");
+    gpui::VisualTestContext::from_window(h.any, cx).deactivate_window();
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "xhello\n");
+}
+
+#[gpui::test]
+fn focus_moving_into_the_find_widget_is_not_a_focus_change(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    with_user_settings(cx, &h, r#"{ "files.autoSave": "onFocusChange" }"#);
+    let a = h.file("a.txt", "hello\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    // The find widget is part of the editor (VS Code's editor widget focus tracker).
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "findInputFocussed"));
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "hello\n");
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "hello\n");
+    // Leaving the editor from the widget saves.
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_keystrokes(h.any, "shift-cmd-p");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "xhello\n");
+}

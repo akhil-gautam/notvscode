@@ -137,6 +137,12 @@ impl Document {
         self.saves.queued.is_some()
     }
 
+    /// `files.autoSave` may save it: VS Code never auto saves an untitled editor, including
+    /// one opened for a path that does not exist yet.
+    fn auto_saves(&self) -> bool {
+        self.path.is_some() && !self.new_file
+    }
+
     pub fn is_dirty(&self, cx: &App) -> bool {
         let ed = self.view.read(cx).editor();
         if self.loading {
@@ -635,6 +641,20 @@ impl Workbench {
         }
     }
 
+    /// `files.autoSave` on a window change: VS Code's `saveAllDirtyAutoSaveables`, every
+    /// dirty editor except untitled ones, which have nowhere to go without asking.
+    pub(crate) fn auto_save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty: Vec<DocId> = self
+            .documents
+            .iter()
+            .filter(|d| d.auto_saves() && d.is_dirty(cx))
+            .map(|d| d.id)
+            .collect();
+        for id in dirty {
+            self.save_document(id, false, window, cx).detach();
+        }
+    }
+
     /// `workbench.action.openSettingsJson`: the user's `settings.json`, created with VS
     /// Code's `{}` content first when it does not exist.
     pub fn open_user_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1035,7 +1055,8 @@ impl Workbench {
     /// An open editor changed, gained or lost focus: its tab label, title and status bar, a
     /// preview tab becoming dirty is pinned (VS Code), then `files.autoSave` (`afterDelay`
     /// saves once edits pause for `files.autoSaveDelay`, `onFocusChange` saves when the
-    /// editor loses focus). Focusing an editor makes its group active.
+    /// editor, its find widget included, loses focus). Focusing an editor makes its group
+    /// active.
     fn on_editor_event(
         &mut self,
         id: DocId,
@@ -1060,8 +1081,7 @@ impl Workbench {
         }
         self.sync_editor_state(window, cx);
         let Some(ix) = self.index_of(id) else { return };
-        // An untitled file has nowhere to go without asking, so auto save skips it.
-        if self.documents[ix].path.is_none() || !self.documents[ix].is_dirty(cx) {
+        if !self.documents[ix].auto_saves() || !self.documents[ix].is_dirty(cx) {
             return;
         }
         let files = &self.settings.settings().files;
@@ -1086,7 +1106,9 @@ impl Workbench {
                 })
                 .detach();
             }
-            (EditorEvent::Blurred, AutoSave::OnFocusChange | AutoSave::OnWindowChange) => {
+            // VS Code `maybeTriggerAutoSave`: focus leaving an editor saves it only for
+            // `onFocusChange`; `onWindowChange` waits for the window to lose focus.
+            (EditorEvent::Blurred, AutoSave::OnFocusChange) => {
                 self.save_document(id, false, window, cx).detach();
             }
             _ => {}

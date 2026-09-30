@@ -174,6 +174,9 @@ pub struct EditorView {
     pub(crate) cache: LineLayoutCache<LayoutKey, ShapedLine>,
     pub(crate) digit_width: Option<Pixels>,
     pub(crate) focused: bool,
+    /// Focus is in the text or the find widget, as last reported by [`EditorEvent::Focused`]
+    /// and [`EditorEvent::Blurred`].
+    widget_focused: bool,
     pub(crate) cursor_visible: bool,
     /// Horizontal scroll offset of the text (whole pixels, like VS Code's scroll state).
     pub(crate) scroll_x: f32,
@@ -216,17 +219,17 @@ impl EditorView {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let subs = vec![
-            cx.on_focus(&focus_handle, window, |this, _, cx| {
+            cx.on_focus(&focus_handle, window, |this, window, cx| {
                 this.focused = true;
                 this.restart_blink(cx);
-                cx.emit(EditorEvent::Focused);
+                this.track_widget_focus(window, cx);
                 cx.notify();
             }),
             // gpui blurs on window deactivation too, so an inactive window paints unfocused.
-            cx.on_blur(&focus_handle, window, |this, _, cx| {
+            cx.on_blur(&focus_handle, window, |this, window, cx| {
                 this.focused = false;
                 this.cursor_visible = false;
-                cx.emit(EditorEvent::Blurred);
+                this.track_widget_focus(window, cx);
                 cx.notify();
             }),
         ];
@@ -243,6 +246,7 @@ impl EditorView {
             cache: LineLayoutCache::new(),
             digit_width: None,
             focused: false,
+            widget_focused: false,
             cursor_visible: true,
             scroll_x: 0.0,
             max_line_width: 0.0,
@@ -310,6 +314,28 @@ impl EditorView {
 
     pub fn is_focused(&self) -> bool {
         self.focused
+    }
+
+    /// Emit [`EditorEvent::Focused`] / [`EditorEvent::Blurred`] when focus enters or leaves
+    /// the editor widget: the text and its find widget together, like VS Code's
+    /// `onDidFocusEditorWidget` / `onDidBlurEditorWidget`, so moving between them is not a
+    /// focus change. Reads the window's focus as it is now, so the order in which the
+    /// handles' own focus and blur listeners run does not matter.
+    pub(crate) fn track_widget_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let handles = [
+            self.focus_handle.clone(),
+            self.find_widget.find.focus_handle(cx),
+            self.find_widget.replace.focus_handle(cx),
+        ];
+        let now = window.is_window_active() && handles.iter().any(|h| h.is_focused(window));
+        if now != self.widget_focused {
+            self.widget_focused = now;
+            cx.emit(if now {
+                EditorEvent::Focused
+            } else {
+                EditorEvent::Blurred
+            });
+        }
     }
 
     pub fn cursor_visible(&self) -> bool {
