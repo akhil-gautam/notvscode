@@ -108,6 +108,22 @@ pub fn load_with_progress(
     progress: &mut dyn FnMut(LoadState),
 ) -> Result<Loaded, FsError> {
     let result = (|| {
+        // A directory is an error, as in VS Code's `validateReadFile` ("Unable to read file
+        // '{0}' that is actually a directory"). So is anything else that is not a file:
+        // opening a FIFO blocks until something writes to it, and the load would never end.
+        let kind = fs::metadata(path)?.file_type();
+        if kind.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "is a directory",
+            ));
+        }
+        if !kind.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
         let file = fs::File::open(path)?;
         let total = file.metadata()?.len();
         let (rope, encoding) = decode_reader(file, total, progress)?;

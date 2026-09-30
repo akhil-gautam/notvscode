@@ -325,3 +325,32 @@ fn loading_a_mixed_file_normalizes_so_enter_makes_a_real_line_break() {
     fs::write(&plain, "a\nb\n").unwrap();
     assert!(!load(&plain).unwrap().meta.eol_normalized);
 }
+
+#[test]
+fn a_file_that_is_not_a_regular_file_is_an_error_not_a_wait() {
+    // Opening a FIFO for reading blocks until a writer comes, so a load of one would never
+    // finish. A directory is an error in VS Code too (`validateReadFile`).
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("pipe");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = fifo.clone();
+    std::thread::spawn(move || tx.send(load(&path).map(|_| ())).unwrap());
+    let result = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the load of a FIFO returns");
+    let Err(FsError::Io { path, source }) = result else {
+        panic!("a FIFO loads: {result:?}")
+    };
+    assert_eq!(path, fifo);
+    assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+
+    let Err(FsError::Io { source, .. }) = load(dir.path()) else {
+        panic!("a directory loads")
+    };
+    assert_eq!(source.kind(), std::io::ErrorKind::IsADirectory);
+}
