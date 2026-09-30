@@ -286,3 +286,34 @@ fn lcut_keeps_the_end_at_a_word_boundary() {
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     );
 }
+
+/// Replace on disk replaces exactly what the search (and the open-buffer edits) show:
+/// empty matches are skipped everywhere.
+#[test]
+fn replace_skips_empty_matches_like_the_search() {
+    let re = compile(&TextQuery {
+        is_regex: true,
+        ..q("\\d*")
+    })
+    .unwrap();
+    assert_eq!(
+        search_text("ab12", &re, 100)
+            .into_iter()
+            .map(|m| m.ranges)
+            .collect::<Vec<_>>(),
+        [vec![2..4]]
+    );
+    assert_eq!(
+        replace_in_text("ab12", &re, "#", true),
+        ("ab#".to_string(), 1)
+    );
+    assert_eq!(
+        nv_workspace::search::replacement_edits("ab12", &re, "#", true),
+        [(2..4, "#".to_string())]
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("f.txt");
+    std::fs::write(&p, "ab12\ncd\n").unwrap();
+    assert_eq!(replace_in_file(&p, &re, "#", true).unwrap(), 1);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "ab#\ncd\n");
+}

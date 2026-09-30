@@ -453,22 +453,24 @@ pub fn lcut(text: &str, n: usize, prefix: &str) -> String {
 }
 
 /// Replace every match in `text`. Returns the new text and the number of replacements.
+/// Empty matches are skipped, as in [`search_text`] and [`replacement_edits`], so the disk
+/// gets exactly the replacements the Search view previews.
 pub fn replace_in_text(
     text: &str,
     re: &Regex,
     replacement: &str,
     is_regex: bool,
 ) -> (String, usize) {
-    let mut count = 0;
-    let out = re.replace_all(text, |caps: &Captures| {
-        count += 1;
-        if is_regex {
-            expand_replacement(replacement, caps)
-        } else {
-            replacement.to_string()
-        }
-    });
-    (out.into_owned(), count)
+    let edits = replacement_edits(text, re, replacement, is_regex);
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (r, with) in &edits {
+        out.push_str(&text[at..r.start]);
+        out.push_str(with);
+        at = r.end;
+    }
+    out.push_str(&text[at..]);
+    (out, edits.len())
 }
 
 /// The replacements for `text` as byte-range edits (for a file open in an editor, whose
