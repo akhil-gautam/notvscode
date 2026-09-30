@@ -9,6 +9,7 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         nv_shell::init(cx);
         nv_shell::settings::enable_file_watching(cx);
+        cx.set_global(nv_shell::chat::AgentHostGlobal::installed());
         nv_shell::keyboard::use_system_layout(cx);
         if let Some(path) = nv_shell::user_keybindings_path() {
             nv_shell::load_user_keybindings(cx, &path);

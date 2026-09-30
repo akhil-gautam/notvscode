@@ -2,9 +2,21 @@
 #![allow(dead_code)] // each test binary uses a different subset
 
 use gpui::{AnyWindowHandle, TestAppContext, WindowHandle};
+use nv_agent_host::{AgentRef, AgentSession, Input};
+use nv_agent_panel::{AgentPanel, Agents, Launcher};
+use nv_agents::{AgentSpec, Detected, Protocol};
+use nv_fake_agent::{Script, Step, Turn, in_process};
+use nv_jsonrpc::Peer;
 use nv_keymap::ContextKeys;
-use nv_shell::Workbench;
-use std::path::{Path, PathBuf};
+use nv_shell::{Workbench, chat::AgentHostGlobal};
+use nv_threads::{Thread, ThreadStore};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 pub struct Harness {
     pub window: WindowHandle<Workbench>,
@@ -13,21 +25,103 @@ pub struct Harness {
     pub dir: PathBuf,
 }
 
+/// A workbench whose chat view has no agents.
 pub fn setup(cx: &mut TestAppContext) -> Harness {
-    cx.update(nv_shell::init);
+    setup_with(cx, None::<fn(&Path) -> Script>)
+}
+
+/// A workbench whose chat view runs the fake agent in the temp directory, on the script
+/// `script` makes for that directory.
+pub fn setup_chat(cx: &mut TestAppContext, script: impl FnOnce(&Path) -> Script) -> Harness {
+    // The fake agent answers from its own threads.
+    cx.executor().allow_parking();
+    setup_with(cx, Some(script))
+}
+
+fn setup_with(cx: &mut TestAppContext, script: Option<impl FnOnce(&Path) -> Script>) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    let script = script.map(|f| f(&path));
+    let agents = match &script {
+        Some(_) => Agents {
+            list: vec![Detected {
+                spec: fake_spec(),
+                binary: Some(PathBuf::from("/usr/bin/true")),
+                version: Some("1.0.0".into()),
+            }],
+            ..Agents::default()
+        },
+        None => Agents::default(),
+    };
+    let host = AgentHostGlobal {
+        launcher: Rc::new(FakeLauncher(script.unwrap_or_default())),
+        agents: Some(agents),
+        store: None,
+        cwd: Some(path.clone()),
+    };
+    cx.update(|cx| {
+        nv_shell::init(cx);
+        cx.set_global(host);
+    });
     let window = cx.add_window(Workbench::new);
     // The test platform does not activate new windows; focus events need an active one.
     window
         .update(cx, |_, window, _| window.activate_window())
         .unwrap();
     cx.run_until_parked();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().canonicalize().unwrap();
     Harness {
         window,
         any: window.into(),
         _dir: dir,
         dir: path,
+    }
+}
+
+fn fake_spec() -> AgentSpec {
+    AgentSpec {
+        id: "fake".into(),
+        name: "Fake Agent".into(),
+        command: "nv-fake".into(),
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        protocol: Protocol::Acp,
+        builtin: true,
+    }
+}
+
+/// One turn of fake agent steps.
+pub fn steps(steps: serde_json::Value) -> Script {
+    Script {
+        turns: vec![Turn {
+            when: None,
+            steps: serde_json::from_value::<Vec<Step>>(steps).expect("steps"),
+        }],
+        ..Script::default()
+    }
+}
+
+/// Starts the fake agent in process.
+struct FakeLauncher(Script);
+
+impl Launcher for FakeLauncher {
+    fn start(
+        &self,
+        agent: &Detected,
+        _: &str,
+        cwd: PathBuf,
+        thread: Thread,
+        store: Option<ThreadStore>,
+    ) -> io::Result<(AgentSession, async_channel::Receiver<Input>)> {
+        let (reader, writer) = in_process(self.0.clone());
+        let (peer, peer_rx) = Peer::from_streams(reader, writer);
+        Ok(AgentSession::connect(
+            AgentRef::of(&agent.spec),
+            peer,
+            peer_rx,
+            cwd,
+            thread,
+            store,
+        ))
     }
 }
 
@@ -78,6 +172,46 @@ impl Harness {
 
     pub fn context_true(&self, cx: &mut TestAppContext, key: &str) -> bool {
         self.context(cx).is_true(key)
+    }
+
+    pub fn panel(&self, cx: &mut TestAppContext) -> gpui::Entity<AgentPanel> {
+        self.window
+            .update(cx, |wb, _, _| wb.agent_panel.clone())
+            .unwrap()
+    }
+
+    /// Run the app until `done` holds for the chat view (the fake agent answers from its own
+    /// thread).
+    pub fn until(
+        &self,
+        cx: &mut TestAppContext,
+        what: &str,
+        done: impl Fn(&AgentPanel, &gpui::App) -> bool,
+    ) {
+        let panel = self.panel(cx);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if panel.read_with(cx, |p, cx| done(p, cx)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting until {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The command `keys` runs in this window now, if any.
+    pub fn resolves(&self, cx: &mut TestAppContext, keys: &str) -> Option<String> {
+        let ctx = self.context(cx);
+        let ks = gpui::Keystroke::parse(keys).unwrap();
+        let chord = nv_shell::keys::to_chord(&ks)?;
+        cx.update(|cx| {
+            let km = &cx.global::<nv_shell::KeymapGlobal>().keymap;
+            match km.resolve_chords(&[], &[chord], &ctx).0 {
+                nv_keymap::Resolution::Match { command, .. } => Some(command),
+                _ => None,
+            }
+        })
     }
 
     pub fn tabs(&self, cx: &mut TestAppContext) -> usize {

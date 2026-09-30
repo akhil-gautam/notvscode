@@ -1027,23 +1027,41 @@ impl Workbench {
             color(t, "icon.foreground"),
             color(t, "toolbar.hoverBackground"),
         );
+        let chat_button = |id, glyph, command: &'static str| {
+            crate::chat::title_button(id, glyph, fg, hover)
+                .on_click(cx.listener(move |wb, _, window, cx| wb.run_command(command, window, cx)))
+        };
         div()
             .debug_selector(|| "aux-card".into())
             .flex_none()
             .w(px(l::AUX_BAR_WIDTH))
             .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
             .bg(color(t, "sideBar.background"))
             .border_1()
             .border_color(hsla_of(c.card_border))
             .rounded(px(l::CARD_RADIUS))
             .child(
                 div()
+                    .flex_none()
                     .h(px(l::PANE_TITLE_HEIGHT))
                     .pr(px(l::PANE_TITLE_ACTIONS_PADDING))
                     .flex()
                     .items_center()
                     .justify_end()
                     .gap(px(l::TOOLBAR_GAP))
+                    .child(chat_button(
+                        "aux-new-chat",
+                        crate::chat::NEW_CHAT_GLYPH,
+                        "workbench.action.chat.newChat",
+                    ))
+                    .child(chat_button(
+                        "aux-chat-history",
+                        crate::chat::HISTORY_GLYPH,
+                        "workbench.action.chat.history",
+                    ))
                     .child(toolbar_button("aux-maximize", Icon::ScreenFull, fg, hover))
                     .child(
                         toolbar_button("aux-close", Icon::Close, fg, hover).on_click(cx.listener(
@@ -1053,6 +1071,7 @@ impl Workbench {
                         )),
                     ),
             )
+            .child(div().flex_1().min_h_0().child(self.agent_panel.clone()))
     }
 
     fn render_status_bar(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {

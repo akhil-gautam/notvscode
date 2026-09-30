@@ -1,0 +1,347 @@
+//! The chat view in the secondary side bar: the workbench's [`AgentPanel`], VS Code's chat
+//! commands (`workbench.action.chat.*`, `chatEditing.*`) and the editors the panel reads and
+//! writes through ([`WorkbenchDocuments`]).
+use crate::{
+    globals::{AppHandler, ThemeExt, ThemeGlobal},
+    layout as l,
+    workbench::Workbench,
+};
+use gpui::{
+    App, AppContext, Context, Div, Entity, Focusable, Global, Hsla, MouseButton, Stateful,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
+};
+use nv_agent_host::{PermissionChoice, ReviewDecision};
+use nv_agent_panel::{
+    AgentPanel, Agents, ChatColors, Documents, Launcher, ProcessLauncher, codicon,
+};
+use nv_command::{CommandId, CommandMeta, Registry};
+use nv_text::{SelRange, Selections, TextEdit};
+use nv_threads::ThreadStore;
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+/// How the workbench's agent panel finds and starts agents. Unset, the panel has no agents
+/// and keeps no history; the app sets [`AgentHostGlobal::installed`], tests a scripted agent.
+pub struct AgentHostGlobal {
+    pub launcher: Rc<dyn Launcher>,
+    /// `None`: detect the installed agents, in the background.
+    pub agents: Option<Agents>,
+    pub store: Option<ThreadStore>,
+    /// The folder agents work in (else the process's current directory).
+    pub cwd: Option<PathBuf>,
+}
+impl Global for AgentHostGlobal {}
+
+impl AgentHostGlobal {
+    /// The user's installed CLIs, run unmodified, with chats kept in
+    /// [`nv_threads::default_dir`].
+    pub fn installed() -> Self {
+        AgentHostGlobal {
+            launcher: Rc::new(ProcessLauncher),
+            agents: None,
+            store: nv_threads::default_dir().map(ThreadStore::new),
+            cwd: None,
+        }
+    }
+}
+
+/// The workbench's chat view, following the theme.
+pub(crate) fn new_panel(window: &mut Window, cx: &mut Context<Workbench>) -> Entity<AgentPanel> {
+    let docs: Rc<dyn Documents> = Rc::new(WorkbenchDocuments(cx.entity().downgrade()));
+    let colors = ChatColors::from_theme(cx.theme());
+    let (launcher, agents, store, cwd) = match cx.try_global::<AgentHostGlobal>() {
+        Some(g) => (
+            g.launcher.clone(),
+            g.agents.clone(),
+            g.store.clone(),
+            g.cwd.clone(),
+        ),
+        None => (
+            Rc::new(ProcessLauncher) as Rc<dyn Launcher>,
+            Some(Agents::default()),
+            None,
+            None,
+        ),
+    };
+    let cwd = cwd
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let panel = cx.new(|cx| {
+        let mut p = AgentPanel::new(colors, cwd, store, launcher, docs, cx);
+        p.watch_focus(window, cx);
+        match agents {
+            Some(agents) => p.set_agents(agents, cx),
+            None => p.detect_agents(cx),
+        }
+        p
+    });
+    cx.observe_global::<ThemeGlobal>(|wb, cx| {
+        let colors = ChatColors::from_theme(cx.theme());
+        wb.agent_panel.update(cx, |p, cx| p.set_colors(colors, cx));
+    })
+    .detach();
+    panel
+}
+
+/// A title bar button with a codicon, like the card's other toolbar buttons.
+pub(crate) fn title_button(id: &'static str, glyph: char, fg: Hsla, hover: Hsla) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .flex_none()
+        .size(px(l::TOOLBAR_BUTTON))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(l::tokens::RADIUS_SMALL))
+        .hover(move |s| s.bg(hover))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(codicon::glyph(glyph, px(l::TOOLBAR_ICON), fg))
+}
+
+pub(crate) const NEW_CHAT_GLYPH: char = codicon::ADD;
+pub(crate) const HISTORY_GLYPH: char = codicon::HISTORY;
+
+// ---- editors ----------------------------------------------------------------------------
+
+/// The workbench's editors as the panel sees them: open documents are read and edited in
+/// their editors (and saved); files changed on disk reload in clean editors.
+pub struct WorkbenchDocuments(pub WeakEntity<Workbench>);
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// `doc` is the loaded editor for `path`.
+fn holds(doc: &crate::documents::Document, path: &Path) -> bool {
+    !doc.loading && doc.path.as_deref().is_some_and(|p| same_file(p, path))
+}
+
+impl WorkbenchDocuments {
+    fn find(&self, path: &Path, cx: &App) -> Option<(Entity<Workbench>, usize)> {
+        let wb = self.0.upgrade()?;
+        let ix = wb.read(cx).documents.iter().position(|d| holds(d, path))?;
+        Some((wb, ix))
+    }
+}
+
+/// Put the cursor at the start of `line` (1-based) and scroll to it.
+fn reveal_line(view: &Entity<nv_editor_view::EditorView>, line: u32, cx: &mut App) {
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            let at = ed.rope().line_to_byte(line.saturating_sub(1) as usize);
+            ed.set_selections(Selections::single(SelRange::cursor(at)));
+            ed.reveal_primary();
+        })
+    });
+}
+
+impl Documents for WorkbenchDocuments {
+    fn open_text(&self, path: &Path, cx: &App) -> Option<String> {
+        let (wb, ix) = self.find(path, cx)?;
+        Some(wb.read(cx).documents[ix].view.read(cx).editor().text())
+    }
+
+    fn edit_open(&self, path: &Path, edits: &[TextEdit], cx: &mut App) -> Result<(), String> {
+        let (wb, ix) = self
+            .find(path, cx)
+            .ok_or_else(|| format!("{} is not open", path.display()))?;
+        wb.update(cx, |wb, cx| {
+            let doc = &wb.documents[ix];
+            if doc.meta.read_only {
+                return Err(format!("{} is read-only", doc.file_name()));
+            }
+            let (view, meta) = (doc.view.clone(), doc.meta.clone());
+            let path = doc.path.clone().unwrap_or_else(|| path.to_path_buf());
+            view.update(cx, |v, cx| v.update_editor(cx, |ed| ed.apply_edits(edits)))
+                .map_err(|e| e.to_string())?;
+            let (rope, version) = {
+                let ed = view.read(cx).editor();
+                (ed.rope().clone(), ed.alternative_version())
+            };
+            nv_fs::save(&path, &rope, &meta).map_err(|e| e.to_string())?;
+            wb.documents[ix].saved_version = version;
+            cx.notify();
+            Ok(())
+        })
+    }
+
+    fn reload(&self, paths: &[PathBuf], cx: &mut App) {
+        for path in paths {
+            let Some((wb, ix)) = self.find(path, cx) else {
+                continue;
+            };
+            let doc = &wb.read(cx).documents[ix];
+            // An editor with unsaved changes keeps them, as VS Code does.
+            if doc.is_dirty(cx) {
+                continue;
+            }
+            let view = doc.view.clone();
+            let loaded = match nv_fs::load(path) {
+                Ok(l) => l,
+                Err(err) => {
+                    tracing::warn!(%err, "reload after an agent change");
+                    continue;
+                }
+            };
+            let text = loaded.rope.to_string();
+            let result = view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    let edits = nv_review::edits_between(&ed.text(), &text);
+                    ed.apply_edits(&edits).map(|()| ed.alternative_version())
+                })
+            });
+            match result {
+                Ok(version) => wb.update(cx, |wb, cx| {
+                    if let Some(d) = wb.documents.get_mut(ix) {
+                        d.saved_version = version;
+                        d.meta = loaded.meta;
+                    }
+                    cx.notify();
+                }),
+                Err(err) => tracing::warn!(%err, "reload after an agent change"),
+            }
+        }
+    }
+
+    fn open(&self, path: &Path, line: Option<u32>, window: &mut Window, cx: &mut App) {
+        let Some(wb) = self.0.upgrade() else {
+            return;
+        };
+        // Activates the editor where it is shown, or opens the file in the active group.
+        let target = path.to_path_buf();
+        wb.update(cx, |wb, cx| wb.open_path(target.clone(), window, cx));
+        if let Some((_, ix)) = self.find(path, cx) {
+            if let Some(line) = line {
+                let view = wb.read(cx).documents[ix].view.clone();
+                reveal_line(&view, line, cx);
+            }
+            return;
+        }
+        let Some(line) = line else {
+            return;
+        };
+        // The file loads in the background: reveal the line once its editor exists (or stop
+        // at the open error).
+        let slot: Rc<RefCell<Option<Subscription>>> = Rc::default();
+        let held = slot.clone();
+        let sub = cx.observe(&wb, move |wb, cx| {
+            let found = wb
+                .read(cx)
+                .documents
+                .iter()
+                .find(|d| holds(d, &target))
+                .map(|d| d.view.clone());
+            let failed = wb.read(cx).message.is_some();
+            if let Some(view) = &found {
+                reveal_line(view, line, cx);
+            }
+            if found.is_some() || failed {
+                held.borrow_mut().take();
+            }
+        });
+        *slot.borrow_mut() = Some(sub);
+    }
+}
+
+// ---- commands ---------------------------------------------------------------------------
+
+fn meta(id: &'static str, title: &'static str) -> CommandMeta {
+    CommandMeta {
+        id: CommandId(id),
+        title,
+        category: Some("Chat"),
+    }
+}
+
+/// Run `f` on the active workbench's chat view, after the workbench update: the panel's
+/// actions reach the editors through the workbench.
+fn with_panel(
+    cx: &mut App,
+    f: impl FnOnce(&mut AgentPanel, &mut Window, &mut Context<AgentPanel>) + 'static,
+) {
+    Workbench::update_active(cx, move |wb, window, cx| {
+        let panel = wb.agent_panel.clone();
+        window.defer(cx, move |window, cx| {
+            panel.update(cx, |p, cx| f(p, window, cx));
+        });
+    });
+}
+
+/// Show the secondary side bar and put the cursor in the chat input.
+fn open_chat(cx: &mut App) {
+    Workbench::update_active(cx, |wb, window, cx| {
+        wb.aux_visible = true;
+        cx.notify();
+        let input = wb.agent_panel.read(cx).input().focus_handle(cx);
+        window.focus(&input, cx);
+    });
+}
+
+type PanelAction = fn(&mut AgentPanel, &mut Window, &mut Context<AgentPanel>);
+
+pub fn register_chat_commands(reg: &mut Registry<AppHandler>) {
+    reg.register(
+        meta("workbench.action.chat.open", "Open Chat"),
+        Rc::new(|_, _window, cx| open_chat(cx)),
+    )
+    .expect("unique");
+    reg.register(
+        meta("workbench.action.chat.focusInput", "Focus Chat Input"),
+        Rc::new(|_, _window, cx| open_chat(cx)),
+    )
+    .expect("unique");
+    let actions: [(&'static str, &'static str, PanelAction); 11] = [
+        ("workbench.action.chat.submit", "Send", |p, _, cx| {
+            p.submit(cx)
+        }),
+        (
+            "workbench.action.chat.queueMessage",
+            "Add to Queue",
+            |p, _, cx| p.queue_message(cx),
+        ),
+        ("workbench.action.chat.cancel", "Cancel", |p, _, cx| {
+            p.cancel(cx)
+        }),
+        ("workbench.action.chat.newChat", "New Chat", |p, w, cx| {
+            p.new_chat(w, cx)
+        }),
+        (
+            "workbench.action.chat.history",
+            "Show Chats...",
+            |p, _, cx| p.show_history(cx),
+        ),
+        ("workbench.action.chat.acceptTool", "Accept", |p, _, cx| {
+            p.answer_permission(PermissionChoice::AllowOnce, cx)
+        }),
+        ("workbench.action.chat.skipTool", "Skip", |p, _, cx| {
+            p.answer_permission(PermissionChoice::Reject, cx)
+        }),
+        ("chatEditing.acceptAllFiles", "Keep", |p, _, cx| {
+            p.review(ReviewDecision::KeepAll, cx)
+        }),
+        ("chatEditing.discardAllFiles", "Undo", |p, w, cx| {
+            p.undo_all(w, cx)
+        }),
+        (
+            "workbench.action.chat.openModelPicker",
+            "Open Model Picker",
+            |p, _, cx| p.open_model_picker(cx),
+        ),
+        (
+            "workbench.action.chat.openModePicker",
+            "Open Mode Picker",
+            |p, _, cx| p.open_mode_picker(cx),
+        ),
+    ];
+    for (id, title, action) in actions {
+        reg.register(
+            meta(id, title),
+            Rc::new(move |_, _window, cx| with_panel(cx, action)),
+        )
+        .expect("unique");
+    }
+}

@@ -1,6 +1,7 @@
 //! App shell: globals, keystroke interception, command dispatch, Workbench layout.
 pub mod breadcrumb_picker;
 pub mod breadcrumbs;
+pub mod chat;
 pub mod commands;
 mod completion;
 pub mod context_menus;
@@ -46,11 +47,12 @@ use nv_keymap::{ContextKeys, Keymap, Layer};
 use nv_theme::Theme;
 use std::sync::Arc;
 
-/// Every context key the app sets: the application's (`init`), the window's (`inQuickOpen`)
-/// and the focused editor's (`EditorView::write_context`). The keymap coverage test checks
+/// Every context key the app sets: the application's (`init`), the window's (`inQuickOpen`),
+/// the chat view's (`AgentPanel::write_context`) and the focused editor's
+/// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 51] = [
+pub const CONTEXT_KEYS: [&str; 62] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -102,6 +104,17 @@ pub const CONTEXT_KEYS: [&str; 51] = [
     "workbench.panel.repl.view.active",
     "terminal.active",
     "panelFocus",
+    "chatIsEnabled",
+    "chatLocation",
+    "inChat",
+    "inChatInput",
+    "chatInputHasText",
+    "chatInputHasSendableContent",
+    "chatSessionOptionsValid",
+    "chatSessionRequestInProgress",
+    "chatSessionHasActiveRequest",
+    "chatHasToolConfirmation",
+    "hasUndecidedChatEditingResource",
 ];
 
 pub fn init(cx: &mut App) {
@@ -140,6 +153,7 @@ pub fn init(cx: &mut App) {
     let mut reg: Registry<AppHandler> = Registry::new();
     commands::register_workbench_commands(&mut reg);
     editor_commands::register_editor_commands(&mut reg);
+    chat::register_chat_commands(&mut reg);
     let mut keymap = Keymap::new();
     let report = keymap.load_layer(Layer::Default, Keymap::default_macos_json(), &|id| {
         reg.contains(id)

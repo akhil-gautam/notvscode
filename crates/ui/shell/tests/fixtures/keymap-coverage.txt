@@ -1,10 +1,12 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 178 implemented, 825 deferred
-# when keys: 48 implemented, 387 deferred
+# commands: 190 implemented, 813 deferred
+# when keys: 59 implemented, 376 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
+implemented chatEditing.acceptAllFiles
+implemented chatEditing.discardAllFiles
 implemented closeFindWidget
 implemented copyFilePath
 implemented copyRelativeFilePath
@@ -111,6 +113,16 @@ implemented toggleSearchPreserveCase
 implemented toggleSearchRegex
 implemented toggleSearchWholeWord
 implemented undo
+implemented workbench.action.chat.acceptTool
+implemented workbench.action.chat.cancel
+implemented workbench.action.chat.focusInput
+implemented workbench.action.chat.newChat
+implemented workbench.action.chat.open
+implemented workbench.action.chat.openModePicker
+implemented workbench.action.chat.openModelPicker
+implemented workbench.action.chat.queueMessage
+implemented workbench.action.chat.skipTool
+implemented workbench.action.chat.submit
 implemented workbench.action.closeActiveEditor
 implemented workbench.action.closeAllEditors
 implemented workbench.action.closeEditorsInGroup
@@ -212,8 +224,6 @@ deferred cancelRenameInput
 deferred chat.action.focus
 deferred chat.inlineResourceAnchor.copyResource
 deferred chat.inlineResourceAnchor.openToSide
-deferred chatEditing.acceptAllFiles
-deferred chatEditing.discardAllFiles
 deferred chatEditor.action.accept
 deferred chatEditor.action.acceptAllEdits
 deferred chatEditor.action.acceptHunk
@@ -762,17 +772,14 @@ deferred workbench.action.browser.toggleFavorite
 deferred workbench.action.browser.zoomIn
 deferred workbench.action.browser.zoomOut
 deferred workbench.action.chat.acceptElicitation
-deferred workbench.action.chat.acceptTool
 deferred workbench.action.chat.applyInEditor
 deferred workbench.action.chat.attachContext
-deferred workbench.action.chat.cancel
 deferred workbench.action.chat.cancelSpeechToText
 deferred workbench.action.chat.editRequests
 deferred workbench.action.chat.find
 deferred workbench.action.chat.findNext
 deferred workbench.action.chat.findPrevious
 deferred workbench.action.chat.focusConfirmation
-deferred workbench.action.chat.focusInput
 deferred workbench.action.chat.focusQuestionCarousel
 deferred workbench.action.chat.focusQuestionCarouselTerminal
 deferred workbench.action.chat.focusTip
@@ -780,14 +787,10 @@ deferred workbench.action.chat.focusTodosView
 deferred workbench.action.chat.hideFind
 deferred workbench.action.chat.holdToVoiceChatInChatView
 deferred workbench.action.chat.insertCodeBlock
-deferred workbench.action.chat.newChat
 deferred workbench.action.chat.nextCodeBlock
 deferred workbench.action.chat.nextFileTree
 deferred workbench.action.chat.nextQuestion
 deferred workbench.action.chat.nextUserPrompt
-deferred workbench.action.chat.open
-deferred workbench.action.chat.openModePicker
-deferred workbench.action.chat.openModelPicker
 deferred workbench.action.chat.openSessionInEditorGroup
 deferred workbench.action.chat.openSessionInNewEditorGroup
 deferred workbench.action.chat.openagent
@@ -795,20 +798,17 @@ deferred workbench.action.chat.previousCodeBlock
 deferred workbench.action.chat.previousFileTree
 deferred workbench.action.chat.previousQuestion
 deferred workbench.action.chat.previousUserPrompt
-deferred workbench.action.chat.queueMessage
 deferred workbench.action.chat.restoreCheckpoint
 deferred workbench.action.chat.run-in-new-chat.prompt.current
 deferred workbench.action.chat.run.prompt
 deferred workbench.action.chat.run.prompt.current
 deferred workbench.action.chat.runInTerminal
 deferred workbench.action.chat.sendToNewChat
-deferred workbench.action.chat.skipTool
 deferred workbench.action.chat.startVoiceChat
 deferred workbench.action.chat.steerWithMessage
 deferred workbench.action.chat.stopListening
 deferred workbench.action.chat.stopListeningAndSubmit
 deferred workbench.action.chat.stopReadChatItemAloud
-deferred workbench.action.chat.submit
 deferred workbench.action.chat.submitWithCodebase
 deferred workbench.action.chat.submitWithoutDispatching
 deferred workbench.action.chat.toggleFindCaseSensitive
@@ -1007,6 +1007,14 @@ deferred workbench.view.extensions
 deferred workbench.view.scm
 when-implemented activeEditorGroupEmpty
 when-implemented activeEditorIsPinned
+when-implemented chatHasToolConfirmation
+when-implemented chatInputHasSendableContent
+when-implemented chatInputHasText
+when-implemented chatIsEnabled
+when-implemented chatLocation
+when-implemented chatSessionHasActiveRequest
+when-implemented chatSessionOptionsValid
+when-implemented chatSessionRequestInProgress
 when-implemented editorFocus
 when-implemented editorHasMultipleSelections
 when-implemented editorHasSelection
@@ -1030,6 +1038,9 @@ when-implemented findInputFocussed
 when-implemented findWidgetVisible
 when-implemented foldersViewVisible
 when-implemented hasSearchResult
+when-implemented hasUndecidedChatEditingResource
+when-implemented inChat
+when-implemented inChatInput
 when-implemented inQuickOpen
 when-implemented isEditableItem
 when-implemented isMacNative
@@ -1118,21 +1129,13 @@ when-deferred chatFindWidgetFocused
 when-deferred chatFindWidgetVisible
 when-deferred chatHasElicitationRequest
 when-deferred chatHasQuestionCarousel
-when-deferred chatHasToolConfirmation
 when-deferred chatInAgentSessionProjection
 when-deferred chatInputHasFocus
-when-deferred chatInputHasSendableContent
-when-deferred chatInputHasText
-when-deferred chatIsEnabled
 when-deferred chatIsReadonly
-when-deferred chatLocation
 when-deferred chatQuestionCarouselHasTerminal
 when-deferred chatRemoteJobCreating
 when-deferred chatSessionCurrentlyEditing
 when-deferred chatSessionCurrentlyEditingInput
-when-deferred chatSessionHasActiveRequest
-when-deferred chatSessionOptionsValid
-when-deferred chatSessionRequestInProgress
 when-deferred chatSessionSupportsRename
 when-deferred chatSessionType
 when-deferred chatSetupDisabledInWorkspace
@@ -1217,7 +1220,6 @@ when-deferred hasPrevTabstop
 when-deferred hasSnippetCompletions
 when-deferred hasSpeechProvider
 when-deferred hasSymbols
-when-deferred hasUndecidedChatEditingResource
 when-deferred hasWordHighlights
 when-deferred historyNavigationBackwardsEnabled
 when-deferred historyNavigationForwardsEnabled
@@ -1226,10 +1228,8 @@ when-deferred iconSelectBoxFocus
 when-deferred iconSelectBoxInputEmpty
 when-deferred iconSelectBoxInputFocus
 when-deferred inBreakpointWidget
-when-deferred inChat
 when-deferred inChatComposer
 when-deferred inChatEditor
-when-deferred inChatInput
 when-deferred inChatQuestionCarousel
 when-deferred inChatTip
 when-deferred inChatTodoList

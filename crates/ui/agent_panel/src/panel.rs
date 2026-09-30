@@ -134,6 +134,9 @@ pub struct AgentPanel {
     pub(crate) menu: Option<OpenMenu>,
     /// The history page's list (`None` until loaded).
     pub(crate) history: Option<Vec<ThreadSummary>>,
+    /// Focus is in the panel, and in its input ([`AgentPanel::watch_focus`]).
+    in_chat: bool,
+    in_input: bool,
     pump: Option<Task<()>>,
     ticker: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -193,6 +196,8 @@ impl AgentPanel {
             hunks_open: HashSet::new(),
             menu: None,
             history: None,
+            in_chat: false,
+            in_input: false,
             pump: None,
             ticker: None,
             _subs: vec![sub],
@@ -591,11 +596,36 @@ impl AgentPanel {
 
     // ---- context keys ---------------------------------------------------------------------
 
-    /// The chat context keys VS Code sets for the chat view (`ChatContextKeys`).
-    pub fn write_context(&self, ctx: &mut ContextKeys, window: &Window, cx: &App) {
-        let in_chat = self.focus_handle.contains_focused(window, cx)
-            || self.input.focus_handle(cx).is_focused(window);
+    /// Follow focus in `window` for [`AgentPanel::write_context`], which the shell calls
+    /// without a window.
+    pub fn watch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.focus_handle(cx);
+        let panel = self.focus_handle.clone();
+        self._subs.extend([
+            cx.on_focus_in(&panel, window, Self::sync_focus),
+            cx.on_focus_out(&panel, window, |this, _, window, cx| {
+                this.sync_focus(window, cx)
+            }),
+            cx.on_focus(&input, window, Self::sync_focus),
+            cx.on_blur(&input, window, Self::sync_focus),
+        ]);
+        self.sync_focus(window, cx);
+    }
+
+    fn sync_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let in_input = self.input.focus_handle(cx).is_focused(window);
+        let in_chat = in_input || self.focus_handle.contains_focused(window, cx);
+        if (in_chat, in_input) != (self.in_chat, self.in_input) {
+            (self.in_chat, self.in_input) = (in_chat, in_input);
+            cx.emit(AgentPanelEvent::ContextChanged);
+        }
+    }
+
+    /// The chat context keys VS Code sets for the chat view (`ChatContextKeys`). Focus keys
+    /// follow [`AgentPanel::watch_focus`]. The chat input is a text input, so it also sets
+    /// `textInputFocus` (never the editor's `editorTextFocus`).
+    pub fn write_context(&self, ctx: &mut ContextKeys, cx: &App) {
+        let (in_chat, in_input) = (self.in_chat, self.in_input);
         let input = self.input.read(cx);
         let has_text = !input.text().is_empty();
         let session = self.session();
@@ -604,6 +634,9 @@ impl AgentPanel {
         ctx.set("chatLocation", "panel");
         ctx.set_bool("inChat", in_chat);
         ctx.set_bool("inChatInput", in_input);
+        if in_input {
+            ctx.set_bool("textInputFocus", true);
+        }
         ctx.set_bool("chatInputHasText", has_text);
         ctx.set_bool("chatInputHasSendableContent", !input.is_empty());
         ctx.set_bool("chatSessionOptionsValid", self.agent().is_some());

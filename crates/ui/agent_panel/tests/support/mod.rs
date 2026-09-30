@@ -149,6 +149,7 @@ pub fn setup_with(
     let window = cx.add_window(move |window, cx| {
         let panel = cx.new(|cx| {
             let mut p = AgentPanel::new(colors(), cwd, store, l, Rc::new(NoEditors), cx);
+            p.watch_focus(window, cx);
             if let Some(agents) = agents {
                 p.set_agents(agents, cx);
             }
@@ -216,9 +217,10 @@ impl Harness {
 
     pub fn context(&mut self) -> ContextKeys {
         let panel = self.panel.clone();
-        self.cx.update(|window, cx| {
+        self.cx.run_until_parked();
+        self.cx.update(|_, cx| {
             let mut ctx = ContextKeys::new();
-            panel.read(cx).write_context(&mut ctx, window, cx);
+            panel.read(cx).write_context(&mut ctx, cx);
             ctx
         })
     }

@@ -4,9 +4,10 @@ use crate::{
     layout::ShellColors,
 };
 use gpui::{
-    AnyWindowHandle, App, Context, FocusHandle, Focusable, Global, ScrollHandle, WeakEntity,
-    Window, WindowVisibility, prelude::*,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Global, ScrollHandle,
+    WeakEntity, Window, WindowVisibility, prelude::*,
 };
+use nv_agent_panel::AgentPanel;
 use nv_keymap::ContextKeys;
 use nv_settings::SettingsStore;
 use nv_syntax::LanguageRegistry;
@@ -146,6 +147,8 @@ pub struct Workbench {
     pub(crate) context_menu: Option<crate::context_menus::OpenMenu>,
     /// The crumb whose press just closed its own picker: its click does not open it again.
     pub(crate) picker_ignore_once: Option<(usize, usize)>,
+    /// The chat view, in the secondary side bar.
+    pub agent_panel: Entity<AgentPanel>,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -264,6 +267,7 @@ impl Workbench {
                 text,
                 source: MessageSource::UserSettings,
             });
+        let agent_panel = crate::chat::new_panel(window, cx);
         Self {
             message,
             focus_handle: cx.focus_handle(),
@@ -323,6 +327,7 @@ impl Workbench {
             context_menu: None,
             picker_ignore_once: None,
             _focus_subscriptions: focus_subscriptions,
+            agent_panel,
         }
     }
 
@@ -402,8 +407,11 @@ impl Workbench {
 
 impl Workbench {
     /// The context keys a keystroke in this window is resolved against: the application's
-    /// keys, then this window's, then the focused editor's (VS Code's context hierarchy).
+    /// keys, then this window's, then the chat view's, then the focused editor's (VS Code's
+    /// context hierarchy).
     pub fn context(&self, cx: &App) -> ContextKeys {
+        let mut chat = ContextKeys::new();
+        self.agent_panel.read(cx).write_context(&mut chat, cx);
         let mut view = ContextKeys::new();
         crate::groups::write_group_context(self, &mut view);
         self.write_explorer_context(&mut view);
@@ -416,7 +424,12 @@ impl Workbench {
         {
             doc.view.read(cx).write_context(&mut view);
         }
-        ContextKeys::layered(&[&cx.global::<ContextKeysGlobal>().0, &self.context, &view])
+        ContextKeys::layered(&[
+            &cx.global::<ContextKeysGlobal>().0,
+            &self.context,
+            &chat,
+            &view,
+        ])
     }
 
     /// Chrome colours for this window's activation state.
