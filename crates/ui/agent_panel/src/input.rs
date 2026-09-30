@@ -397,6 +397,13 @@ impl ChatInput {
                 cx.stop_propagation();
                 return;
             }
+            ("z", true, false, false) => {
+                if shift {
+                    self.buffer.redo()
+                } else {
+                    self.buffer.undo()
+                }
+            }
             ("a", true, false, false) if !shift => {
                 self.buffer.select_all();
                 false

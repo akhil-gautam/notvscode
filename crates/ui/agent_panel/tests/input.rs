@@ -68,6 +68,18 @@ fn word_and_line_deletion(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cmd_z_undoes_and_shift_cmd_z_redoes(cx: &mut TestAppContext) {
+    let mut h = setup(cx, steps(json!([])));
+    h.type_text("fix");
+    h.keys("space alt-backspace");
+    assert_eq!(h.input_text(), "");
+    h.keys("cmd-z");
+    assert_eq!(h.input_text(), "fix ");
+    h.keys("shift-cmd-z");
+    assert_eq!(h.input_text(), "");
+}
+
+#[gpui::test]
 fn ime_composition_marks_then_commits(cx: &mut TestAppContext) {
     let mut h = setup(cx, steps(json!([])));
     h.type_text("a");

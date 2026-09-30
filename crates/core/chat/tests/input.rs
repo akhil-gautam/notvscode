@@ -103,3 +103,42 @@ fn ranges_from_the_platform_are_clamped() {
     b.set_selection(0..50);
     assert_eq!(b.selection(), 0..1);
 }
+
+#[test]
+fn undo_takes_back_runs_of_typing_and_deleting() {
+    let mut b = InputBuffer::new();
+    for c in ["h", "i", " ", "y", "o", "u"] {
+        b.insert(c);
+    }
+    b.backspace();
+    b.backspace();
+    assert_eq!(b.text(), "hi y");
+    assert!(b.undo());
+    assert_eq!(b.text(), "hi you", "both backspaces are one step");
+    assert!(b.undo());
+    assert_eq!(b.text(), "", "the typing run is one step");
+    assert!(!b.undo());
+    assert!(b.redo() && b.redo());
+    assert_eq!(b.text(), "hi y");
+    assert_eq!(b.cursor(), 4);
+    assert!(!b.redo());
+}
+
+#[test]
+fn moving_or_pasting_starts_a_new_step_and_sending_forgets_them() {
+    let mut b = InputBuffer::new();
+    b.insert("a");
+    b.insert("b");
+    b.left(false);
+    b.insert("c");
+    b.insert("pasted");
+    assert_eq!(b.text(), "acpastedb");
+    assert!(b.undo());
+    assert_eq!(b.text(), "acb");
+    assert!(b.undo());
+    assert_eq!(b.text(), "ab");
+    b.insert("x");
+    assert!(!b.redo(), "an edit drops the redo steps");
+    b.take();
+    assert!(!b.undo(), "a sent message is not undone");
+}

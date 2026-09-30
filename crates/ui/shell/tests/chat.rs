@@ -67,6 +67,26 @@ fn ctrl_cmd_i_opens_the_chat_and_enter_sends(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn undo_in_the_chat_input_is_the_inputs_not_the_editors(cx: &mut TestAppContext) {
+    let h = support::setup_chat(cx, |_| support::steps(json!([])));
+    let file = h.file("a.txt", "text\n");
+    h.open(cx, &file);
+    cx.simulate_input(h.any, "x");
+    assert_eq!(h.text(cx), "xtext\n");
+    cx.simulate_keystrokes(h.any, "ctrl-cmd-i");
+    cx.simulate_input(h.any, "hello");
+    let input = |cx: &mut TestAppContext| {
+        h.panel(cx)
+            .read_with(cx, |p, cx| p.input().read(cx).text().to_string())
+    };
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    assert_eq!(input(cx), "");
+    assert_eq!(h.text(cx), "xtext\n");
+    cx.simulate_keystrokes(h.any, "shift-cmd-z");
+    assert_eq!(input(cx), "hello");
+}
+
 const BEFORE: &str = "one\ntwo\nthree\n";
 const AFTER: &str = "ONE\ntwo\nthree\n";
 

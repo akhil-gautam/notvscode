@@ -1,6 +1,7 @@
 //! The chat input's text and selection, edited like VS Code's chat input (a small code editor):
 //! grapheme-wise left/right, alt for words, cmd for line ends, up/down through the wrapped
-//! lines the view laid out, and the request history on up/down at the first/last line.
+//! lines the view laid out, the request history on up/down at the first/last line, and
+//! undo/redo with typing (and deleting) runs grouped as one step.
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -43,6 +44,24 @@ impl Layout for Unwrapped<'_> {
     }
 }
 
+/// What the last edit was: runs of typing, or of deleting, undo as one step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum EditKind {
+    /// A move (or nothing) since the last edit: the next edit starts a new step.
+    #[default]
+    None,
+    Typing,
+    Deleting,
+    Other,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Snapshot {
+    text: String,
+    anchor: usize,
+    head: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InputBuffer {
     text: String,
@@ -54,6 +73,9 @@ pub struct InputBuffer {
     history: Vec<String>,
     history_at: Option<usize>,
     draft: String,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    last_edit: EditKind,
 }
 
 fn is_word(c: char) -> bool {
@@ -98,6 +120,8 @@ impl InputBuffer {
         self.history_at = None;
         self.draft.clear();
         self.set_text("");
+        self.undo.clear();
+        self.redo.clear();
         text
     }
 
@@ -110,6 +134,7 @@ impl InputBuffer {
         self.anchor = anchor;
         self.head = head;
         self.goal_x = None;
+        self.last_edit = EditKind::None;
     }
 
     fn snap(&self, mut o: usize) -> usize {
@@ -125,22 +150,77 @@ impl InputBuffer {
             self.anchor = offset;
         }
         self.goal_x = None;
+        self.last_edit = EditKind::None;
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            text: self.text.clone(),
+            anchor: self.anchor,
+            head: self.head,
+        }
+    }
+
+    fn restore(&mut self, s: Snapshot) {
+        self.text = s.text;
+        self.anchor = s.anchor;
+        self.head = s.head;
+        self.goal_x = None;
+        self.last_edit = EditKind::None;
+    }
+
+    /// Replace `range` with `text`, as undo step `kind` (joining the previous step when it
+    /// was the same run of typing or deleting).
+    fn edit(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
+        if range.is_empty() && text.is_empty() {
+            return;
+        }
+        if kind == EditKind::Other || kind != self.last_edit {
+            self.undo.push(self.snapshot());
+        }
+        self.redo.clear();
+        self.text.replace_range(range.clone(), text);
+        self.place(range.start + text.len(), false);
+        self.last_edit = kind;
     }
 
     /// Replace the selection with `text` (typing, paste).
     pub fn insert(&mut self, text: &str) {
         let r = self.selection();
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.text.replace_range(r.clone(), &text);
-        self.place(r.start + text.len(), false);
+        let kind = match text.chars().count() {
+            0 => EditKind::Deleting,
+            1 if text != "\n" => EditKind::Typing,
+            _ => EditKind::Other,
+        };
+        self.edit(r, &text, kind);
     }
 
     /// Replace `range` (IME, UTF-8 offsets) with `text` and put the cursor after it.
     pub fn replace(&mut self, range: Range<usize>, text: &str) {
         let start = self.snap(range.start.min(self.text.len()));
         let end = self.snap(range.end.min(self.text.len())).max(start);
-        self.text.replace_range(start..end, text);
-        self.place(start + text.len(), false);
+        self.edit(start..end, text, EditKind::Typing);
+    }
+
+    /// cmd+z: back to before the last step. False when there is nothing to undo.
+    pub fn undo(&mut self) -> bool {
+        let Some(s) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(self.snapshot());
+        self.restore(s);
+        true
+    }
+
+    /// shift+cmd+z: the step undone last, again.
+    pub fn redo(&mut self) -> bool {
+        let Some(s) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(self.snapshot());
+        self.restore(s);
+        true
     }
 
     fn prev_grapheme(&self, o: usize) -> usize {
