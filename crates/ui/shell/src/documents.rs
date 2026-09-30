@@ -906,12 +906,26 @@ impl Workbench {
             .unwrap_or_else(|| PathBuf::from("/"))
     }
 
-    /// Write document `id` on a background thread; the task yields whether it was written.
-    /// With `save_as`, or for an untitled document, the save panel picks the path first.
+    /// An explicit save of document `id`; see [`Workbench::save_document_for`].
     pub(crate) fn save_document(
         &mut self,
         id: DocId,
         save_as: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        self.save_document_for(id, save_as, SaveReason::Explicit, window, cx)
+    }
+
+    /// Write document `id` on a background thread; the task yields whether it was written.
+    /// With `save_as`, or for an untitled document, the save panel picks the path first.
+    /// Unless `reason` is an auto save after a delay, the formatter runs first when
+    /// `editor.formatOnSave` is on.
+    fn save_document_for(
+        &mut self,
+        id: DocId,
+        save_as: bool,
+        reason: SaveReason,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
@@ -952,6 +966,15 @@ impl Workbench {
                 },
                 (None, None) => return false,
             };
+            if reason == SaveReason::Explicit {
+                let format =
+                    |wb: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
+                        wb.format_on_save(id, window, cx)
+                    };
+                if let Some(format) = update_workbench(&this, cx, format).await.flatten() {
+                    format.await;
+                }
+            }
             let write = |wb: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
                 wb.write(id, path, window, cx)
             };
@@ -1751,7 +1774,8 @@ impl Workbench {
                         let Some(ix) = wb.index_of(id) else { return };
                         let doc = &wb.documents[ix];
                         if doc.autosave_epoch == epoch && doc.auto_saves() && doc.is_dirty(cx) {
-                            wb.save_document(id, false, window, cx).detach();
+                            wb.save_document_for(id, false, SaveReason::Auto, window, cx)
+                                .detach();
                         }
                     })
                     .await;
@@ -1935,6 +1959,14 @@ pub(crate) fn entry_key(path: &Path) -> PathBuf {
             _ => path.to_path_buf(),
         },
     }
+}
+
+/// Why a document is saved (VS Code `SaveReason`): an auto save after a delay does not
+/// format; the others, focus and window changes included, do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveReason {
+    Explicit,
+    Auto,
 }
 
 /// `this.update_in` for work that finishes later (a load, a write, a prompt's answer) and

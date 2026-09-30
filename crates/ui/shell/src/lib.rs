@@ -15,6 +15,7 @@ pub mod explorer_clipboard;
 pub mod explorer_ops;
 pub mod file_icons;
 pub mod folder;
+pub mod format;
 pub mod globals;
 pub mod groups;
 pub mod keyboard;

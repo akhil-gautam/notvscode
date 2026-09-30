@@ -17,7 +17,9 @@
 //!
 //! Options (command-line arguments): `--full-sync`, `--bare` (text sync only),
 //! `--no-diagnostics`, `--crash-on WORD` (exit with [`CRASH_EXIT_CODE`] once a document
-//! contains WORD), `--init-delay MS`, `--stderr TEXT` (printed at start).
+//! contains WORD), `--init-delay MS`, `--stderr TEXT` (printed at start), `--format-whole`
+//! (formatting replaces the whole document), `--no-document-formatting` (range formatting
+//! only), `--format-delay MS` (formatting answers late).
 
 // lsp-types keys `WorkspaceEdit::changes` by `Uri`, whose hash and equality are its string
 // (fluent-uri's interior cell is a parse cache).
@@ -54,6 +56,9 @@ pub struct Options {
     pub crash_on: Option<String>,
     pub init_delay_ms: u64,
     pub stderr: Option<String>,
+    pub format_whole: bool,
+    pub no_document_formatting: bool,
+    pub format_delay_ms: u64,
 }
 
 impl Options {
@@ -71,6 +76,11 @@ impl Options {
                     o.init_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
                 }
                 "--stderr" => o.stderr = it.next().map(str::to_string),
+                "--format-whole" => o.format_whole = true,
+                "--no-document-formatting" => o.no_document_formatting = true,
+                "--format-delay" => {
+                    o.format_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
+                }
                 _ => {}
             }
         }
@@ -451,7 +461,7 @@ impl<W: Write> Server<W> {
             "implementationProvider": true,
             "referencesProvider": true,
             "documentHighlightProvider": true,
-            "documentFormattingProvider": true,
+            "documentFormattingProvider": !self.options.no_document_formatting,
             "documentRangeFormattingProvider": true,
             "renameProvider": {"prepareProvider": true},
             "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "source"]},
@@ -477,6 +487,17 @@ impl<W: Write> Server<W> {
             .map(|d| d.text.clone())
             .unwrap_or_default();
         let word = position.and_then(|p| word_at(&text, p));
+        if matches!(
+            method,
+            "textDocument/formatting" | "textDocument/rangeFormatting"
+        ) {
+            // Tests check the options and range the client sent.
+            let _ = self.log(format!(
+                "{method} {} {}",
+                params["options"], params["range"]
+            ));
+            std::thread::sleep(Duration::from_millis(self.options.format_delay_ms));
+        }
         match method {
             "textDocument/definition" | "textDocument/declaration" => {
                 let Some((w, _)) = word else {
@@ -607,6 +628,19 @@ impl<W: Write> Server<W> {
                     changes: Some(changes),
                     ..Default::default()
                 })
+            }
+            "textDocument/formatting" if self.options.format_whole => {
+                let mut formatted = text.clone();
+                for e in format_edits(&text, None).iter().rev() {
+                    formatted.replace_range(
+                        offset(&text, e.range.start)..offset(&text, e.range.end),
+                        "",
+                    );
+                }
+                js(&[TextEdit {
+                    range: range_of(&text, 0..text.len()),
+                    new_text: formatted,
+                }])
             }
             "textDocument/formatting" => js(&format_edits(&text, None)),
             "textDocument/rangeFormatting" => {

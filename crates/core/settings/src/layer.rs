@@ -85,6 +85,7 @@ impl Layer {
             "editor.minimap.showSlider": "mouseover",
             "editor.renderWhitespace": "selection",
             "editor.cursorBlinking": "blink",
+            "editor.formatOnSave": false,
             "workbench.colorTheme": "Dark 2026",
             "workbench.iconTheme": "vs-seti",
             "workbench.editor.preventPinnedEditorClose": "keyboardAndMouse",

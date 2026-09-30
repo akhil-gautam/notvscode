@@ -103,6 +103,8 @@ pub struct EditorSettings {
     pub minimap: MinimapSettings,
     pub render_whitespace: RenderWhitespace,
     pub cursor_blinking: CursorBlinking,
+    /// `editor.formatOnSave`.
+    pub format_on_save: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -329,6 +331,7 @@ impl Settings {
                     ("solid", CursorBlinking::Solid),
                 ],
             ),
+            format_on_save: r.bool("editor.formatOnSave"),
         };
         let workbench = WorkbenchSettings {
             color_theme: r.string("workbench.colorTheme"),

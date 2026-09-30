@@ -4,6 +4,7 @@
 pub mod client;
 pub mod diagnostics;
 pub mod edit;
+pub mod format;
 pub mod hub;
 pub mod launch;
 pub mod locations;

@@ -32,6 +32,7 @@ fn defaults_are_vs_code_macos_defaults() {
     assert_eq!(s.editor.minimap.scale, 1);
     assert_eq!(s.editor.render_whitespace, RenderWhitespace::Selection);
     assert_eq!(s.editor.cursor_blinking, CursorBlinking::Blink);
+    assert!(!s.editor.format_on_save);
     assert_eq!(s.workbench.color_theme, "Dark 2026");
     assert_eq!(s.workbench.icon_theme.as_deref(), Some("vs-seti"));
     assert_eq!(s.files.auto_save, AutoSave::Off);
