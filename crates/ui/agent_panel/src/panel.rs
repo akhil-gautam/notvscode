@@ -434,8 +434,16 @@ impl AgentPanel {
     }
 
     /// Make `thread` the conversation, stopping the agent on the current one.
-    pub(crate) fn show_thread(&mut self, thread: Thread, cx: &mut Context<Self>) {
+    pub(crate) fn show_thread(&mut self, mut thread: Thread, cx: &mut Context<Self>) {
         self.stop_session();
+        // A chat saved mid-turn (the app quit, an older build) cannot continue that turn:
+        // it ended, as a stop would have ended it. The next session saves this.
+        if thread.in_turn() {
+            thread.apply(&nv_threads::ThreadEvent::TurnEnded {
+                stop: nv_threads::Stop::Cancelled,
+                at: now_ms(),
+            });
+        }
         self.conversation = Conversation::Idle(thread);
         self.expanded.clear();
         self.markdown_cache.borrow_mut().clear();

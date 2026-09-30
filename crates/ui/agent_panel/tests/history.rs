@@ -129,3 +129,82 @@ fn another_agent_continues_the_thread(cx: &mut TestAppContext) {
     // Both answers stay in the one transcript.
     assert_eq!(t.user_messages().count(), 2);
 }
+
+#[gpui::test]
+fn a_chat_left_mid_turn_reopens_ready_to_continue(cx: &mut TestAppContext) {
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = ThreadStore::new(store_dir.path());
+    let script = nv_fake_agent::Script {
+        turns: vec![
+            nv_fake_agent::Turn {
+                when: Some("Again".into()),
+                steps: serde_json::from_value(json!([{"do": "text", "text": "again"}])).unwrap(),
+            },
+            nv_fake_agent::Turn {
+                when: None,
+                steps: serde_json::from_value(json!([
+                    {"do": "permission", "tool": "t1", "title": "Edit main.rs"}
+                ]))
+                .unwrap(),
+            },
+        ],
+        ..nv_fake_agent::Script::default()
+    };
+    let mut h = setup_with(cx, script, Some(agents()), Some(store));
+    send(&mut h, "Start");
+    h.until("the agent asks", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    let first = h.read(|p, _| p.thread().id.clone());
+    new_chat(&mut h);
+    h.panel.update(&mut h.cx, |p, cx| p.open_thread(&first, cx));
+    h.cx.run_until_parked();
+    assert!(
+        !h.read(|p, _| p.is_busy()),
+        "a reopened chat is not stuck busy"
+    );
+    send(&mut h, "Again");
+    h.until("the second message is answered", |p, _| {
+        !p.is_busy() && said(p) == "again"
+    });
+    assert_eq!(h.input_text(), "");
+}
+
+#[gpui::test]
+fn a_chat_saved_mid_turn_reopens_with_that_turn_ended(cx: &mut TestAppContext) {
+    // The app quit (or crashed) mid-turn: the log has no end for it.
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = ThreadStore::new(store_dir.path());
+    let mut thread = nv_threads::Thread::with_id("t1".into(), "/w".into(), 1);
+    for e in [
+        nv_threads::ThreadEvent::RunStarted {
+            agent_id: "fake".into(),
+            agent_name: "Fake Agent".into(),
+            at: 1,
+        },
+        nv_threads::ThreadEvent::UserMessage {
+            text: "Start".into(),
+            at: 2,
+        },
+        nv_threads::ThreadEvent::AgentText {
+            text: "Working".into(),
+        },
+    ] {
+        thread.apply(&e);
+    }
+    store.rewrite(&thread).unwrap();
+    let mut h = setup_with(
+        cx,
+        steps(json!([{"do": "text", "text": "again"}])),
+        Some(agents()),
+        Some(store),
+    );
+    h.panel.update(&mut h.cx, |p, cx| p.open_thread("t1", cx));
+    h.cx.run_until_parked();
+    assert!(!h.read(|p, _| p.is_busy()), "not stuck busy");
+    assert!(!h.read(|p, _| p.thread().in_turn()));
+    send(&mut h, "Again");
+    h.until("the message is answered", |p, _| {
+        !p.is_busy() && said(p) == "again"
+    });
+}
