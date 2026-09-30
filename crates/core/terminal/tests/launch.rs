@@ -2,7 +2,11 @@
 //! profile resolution, `getCwd` and `createTerminalEnvironment` on macOS.
 use nv_settings::{SettingsStore, TerminalSettings};
 use nv_terminal::{Launch, LaunchContext, default_launch, launch_cwd};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 fn settings(user: &str) -> TerminalSettings {
     let mut store = SettingsStore::new();
@@ -18,6 +22,7 @@ fn ctx(shell: &str) -> LaunchContext {
         path: Some("/nonexistent:/bin:/usr/bin".into()),
         lang: None,
         version: "0.1.0".into(),
+        env: None,
     }
 }
 
@@ -211,4 +216,80 @@ fn the_current_context_reads_this_process() {
     assert_eq!(c.version, "9.9");
     // Every macOS account has a login shell, whether or not $SHELL is set.
     assert!(c.system_shell.is_some_and(|s| s.starts_with('/')));
+}
+
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn the_login_shells_environment_is_read_with_a_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    // A "login shell" whose rc file prints noise and sets variables, then runs `-c`.
+    let shell = script(
+        dir.path(),
+        "rcsh",
+        "echo 'welcome to rcsh'\nexport FROM_RC=yes\nexport PATH=\"/opt/fake/bin:$PATH\"\nexec /bin/sh -c \"$2\"",
+    );
+    let env = nv_terminal::shell_env::resolve(&shell, Duration::from_secs(10)).unwrap();
+    assert_eq!(env.get("FROM_RC").map(String::as_str), Some("yes"));
+    assert!(env["PATH"].starts_with("/opt/fake/bin:"), "{}", env["PATH"]);
+    assert!(!env.contains_key("SHLVL") && !env.contains_key("PWD"));
+    // One that hangs is given up on, and killed.
+    let hang = script(dir.path(), "hangsh", "sleep 30");
+    let started = Instant::now();
+    assert_eq!(
+        nv_terminal::shell_env::resolve(&hang, Duration::from_millis(300)),
+        None
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // One that is not there, or prints nothing.
+    assert_eq!(
+        nv_terminal::shell_env::resolve(Path::new("/nope/sh"), Duration::from_secs(1)),
+        None
+    );
+    let quiet = script(dir.path(), "quietsh", "exit 0");
+    assert_eq!(
+        nv_terminal::shell_env::resolve(&quiet, Duration::from_secs(5)),
+        None
+    );
+}
+
+#[test]
+fn terminals_start_from_the_login_shells_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let fish = script(dir.path(), "fish", "exit 0");
+    let env: BTreeMap<String, String> = [
+        ("PATH", format!("{}:/bin:/usr/bin", dir.path().display())),
+        ("FROM_RC", "yes".to_string()),
+        ("SHELL", "/opt/homebrew/bin/fish".to_string()),
+        ("LANG", "de_DE.UTF-8".to_string()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let c = LaunchContext::with_env(Some(PathBuf::from("/w")), "0.1.0", Some(env));
+    assert_eq!(c.system_shell.as_deref(), Some("/opt/homebrew/bin/fish"));
+    assert_eq!(c.lang.as_deref(), Some("de_DE.UTF-8"));
+    // fish is found on the shell's PATH, and the terminal gets the shell's variables.
+    let t = settings(r#"{"terminal.integrated.env.osx": {"FROM_RC": "settings win"}}"#);
+    let l = default_launch(&t, &c);
+    assert_eq!(l.program, fish.to_string_lossy());
+    assert_eq!(l.args, ["-l"]);
+    assert_eq!(
+        l.env.get("FROM_RC").map(String::as_str),
+        Some("settings win")
+    );
+    assert!(l.env["PATH"].starts_with(&dir.path().display().to_string()));
+    assert_eq!(
+        l.env.get("TERM").map(String::as_str),
+        Some("xterm-256color")
+    );
+    // Without one, this process's environment is inherited as before.
+    let plain = LaunchContext::with_env(None, "0.1.0", None);
+    assert_eq!(plain.path, std::env::var_os("PATH"));
+    assert!(!default_launch(&t, &plain).env.contains_key("PATH"));
 }

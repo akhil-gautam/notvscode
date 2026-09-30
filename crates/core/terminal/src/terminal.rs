@@ -196,7 +196,12 @@ impl Terminal {
                 Ok(_) => {}
             }
         }
-        let program = find_executable(&launch.program, std::env::var_os("PATH").as_deref())?;
+        // The launch's own PATH (the settings', or the login shell's) when it has one.
+        let path = match launch.env.get("PATH") {
+            Some(p) => Some(std::ffi::OsString::from(p)),
+            None => std::env::var_os("PATH"),
+        };
+        let program = find_executable(&launch.program, path.as_deref())?;
         // `env` removes variables and then execs the shell (same process).
         let mut args = Vec::new();
         for name in ALACRITTY_VARIABLES

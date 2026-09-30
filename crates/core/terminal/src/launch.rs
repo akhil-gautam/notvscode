@@ -44,23 +44,50 @@ pub struct LaunchContext {
     pub lang: Option<String>,
     /// `TERM_PROGRAM_VERSION`.
     pub version: String,
+    /// The login shell's environment when it was read (an app started from the Dock, see
+    /// [`crate::shell_env`]): terminals start from it rather than from this process's.
+    pub env: Option<BTreeMap<String, String>>,
 }
 
 impl LaunchContext {
-    /// The context of this process for a window showing `workspace`.
+    /// The context of this process for a window showing `workspace`, with the login shell's
+    /// environment once it has been read.
     pub fn current(workspace: Option<PathBuf>, version: &str) -> LaunchContext {
-        let non_empty = |v: Option<std::ffi::OsString>| v.filter(|v| !v.is_empty());
+        LaunchContext::with_env(workspace, version, crate::shell_env::resolved().cloned())
+    }
+
+    /// [`LaunchContext::current`] with `env` as the login shell's environment (`None`: this
+    /// process's is inherited).
+    pub fn with_env(
+        workspace: Option<PathBuf>,
+        version: &str,
+        env: Option<BTreeMap<String, String>>,
+    ) -> LaunchContext {
+        let var = |name: &str| match &env {
+            Some(e) => e.get(name).map(OsString::from),
+            None => std::env::var_os(name),
+        };
+        let non_empty = |v: Option<OsString>| v.filter(|v| !v.is_empty());
         LaunchContext {
             workspace,
-            home: non_empty(std::env::var_os("HOME")).map(PathBuf::from),
-            system_shell: non_empty(std::env::var_os("SHELL"))
+            home: non_empty(var("HOME").or_else(|| std::env::var_os("HOME"))).map(PathBuf::from),
+            system_shell: non_empty(var("SHELL"))
                 .map(|s| s.to_string_lossy().into_owned())
-                .or_else(crate::process::login_shell),
-            path: std::env::var_os("PATH"),
-            lang: std::env::var("LANG").ok(),
+                .or_else(system_shell),
+            path: var("PATH"),
+            lang: var("LANG").map(|l| l.to_string_lossy().into_owned()),
             version: version.to_string(),
+            env,
         }
     }
+}
+
+/// `$SHELL`, else the user's login shell.
+pub(crate) fn system_shell() -> Option<String> {
+    std::env::var_os("SHELL")
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string_lossy().into_owned())
+        .or_else(crate::process::login_shell)
 }
 
 /// VS Code's `terminal.integrated.defaultProfile.osx` when it names an available profile,
@@ -79,6 +106,7 @@ pub fn default_launch(settings: &TerminalSettings, ctx: &LaunchContext) -> Launc
         program,
         args,
         cwd: launch_cwd(settings, ctx),
+        env: ctx.env.clone().unwrap_or_default(),
         ..Launch::default()
     };
     // `createTerminalEnvironment`: the settings' variables, then the profile's, then the

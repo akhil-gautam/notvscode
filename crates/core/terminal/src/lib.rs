@@ -10,6 +10,7 @@ mod launch;
 pub mod links;
 pub mod metrics;
 mod process;
+pub mod shell_env;
 mod skip_shell;
 mod terminal;
 

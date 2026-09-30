@@ -261,3 +261,24 @@ fn a_test_terminal_can_exit() {
     killed.simulate_exit(None);
     assert_eq!(killed.poll_events(), vec![TerminalEvent::Exited(None)]);
 }
+
+#[test]
+fn the_shell_is_found_on_the_launchs_own_path() {
+    // A PATH from the settings or the login shell finds the program, not only the app's.
+    let dir = tempfile::tempdir().unwrap();
+    let shell = dir.path().join("myshell");
+    std::fs::write(&shell, "#!/bin/sh\necho found\n").unwrap();
+    std::fs::set_permissions(&shell, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut launch = Launch {
+        program: "myshell".into(),
+        cwd: Some(dir.path().to_path_buf()),
+        ..Launch::default()
+    };
+    launch.env.insert(
+        "PATH".into(),
+        format!("{}:/usr/bin:/bin", dir.path().display()),
+    );
+    let mut t =
+        Terminal::spawn(&launch, size(40, 5), TerminalOptions::default()).expect("found on PATH");
+    wait(&mut t, |_, text| text.contains("found"));
+}

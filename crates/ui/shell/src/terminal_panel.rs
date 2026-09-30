@@ -34,9 +34,11 @@ pub enum TerminalBackend {
 }
 impl Global for TerminalBackend {}
 
-/// Start real shells from now on.
+/// Start real shells from now on, and read the login shell's environment for them in the
+/// background (an app started from the Dock lacks it).
 pub fn enable_pty(cx: &mut App) {
     cx.set_global(TerminalBackend::Pty);
+    nv_terminal::shell_env::resolve_in_background();
 }
 
 /// The context keys the terminal sets (see `CONTEXT_KEYS`).
