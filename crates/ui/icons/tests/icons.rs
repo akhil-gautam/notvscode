@@ -9,15 +9,49 @@ fn u32_at(font: &[u8], o: usize) -> u32 {
     u32::from_be_bytes([font[o], font[o + 1], font[o + 2], font[o + 3]])
 }
 
+/// Offset of the table tagged `tag`.
+fn table(font: &[u8], tag: &[u8; 4]) -> usize {
+    let tables = u16_at(font, 4) as usize;
+    (0..tables)
+        .map(|i| 12 + 16 * i)
+        .find(|&rec| &font[rec..rec + 4] == tag)
+        .map(|rec| u32_at(font, rec + 8) as usize)
+        .unwrap_or_else(|| panic!("font has no {} table", String::from_utf8_lossy(tag)))
+}
+
+/// Each glyph's horizontal metrics (`hmtx`: advance, left side bearing) and its `glyf` bytes
+/// (the header's bounding box, then the outline).
+fn glyphs(font: &[u8]) -> Vec<((u16, u16), &[u8])> {
+    let count = u16_at(font, table(font, b"maxp") + 4) as usize;
+    let long_metrics = u16_at(font, table(font, b"hhea") + 34) as usize;
+    let long_loca = u16_at(font, table(font, b"head") + 50) == 1;
+    let (hmtx, loca, glyf) = (
+        table(font, b"hmtx"),
+        table(font, b"loca"),
+        table(font, b"glyf"),
+    );
+    let offset = |g: usize| match long_loca {
+        true => u32_at(font, loca + 4 * g) as usize,
+        false => 2 * u16_at(font, loca + 2 * g) as usize,
+    };
+    (0..count)
+        .map(|g| {
+            let metrics = match g < long_metrics {
+                true => (u16_at(font, hmtx + 4 * g), u16_at(font, hmtx + 4 * g + 2)),
+                false => (
+                    u16_at(font, hmtx + 4 * (long_metrics - 1)),
+                    u16_at(font, hmtx + 4 * long_metrics + 2 * (g - long_metrics)),
+                ),
+            };
+            (metrics, &font[glyf + offset(g)..glyf + offset(g + 1)])
+        })
+        .collect()
+}
+
 /// Offsets of the font's Unicode `cmap` subtables with their formats: (0,3)/(3,1) format 4
 /// and (0,4)/(3,10) format 12. CoreText may read either, so both must map every glyph.
 fn unicode_subtables(font: &[u8]) -> Vec<(usize, u16)> {
-    let tables = u16_at(font, 4) as usize;
-    let cmap = (0..tables)
-        .map(|i| 12 + 16 * i)
-        .find(|&rec| &font[rec..rec + 4] == b"cmap")
-        .map(|rec| u32_at(font, rec + 8) as usize)
-        .expect("font has a cmap table");
+    let cmap = table(font, b"cmap");
     let subtables = u16_at(font, cmap + 2) as usize;
     (0..subtables)
         .map(|i| cmap + 4 + 8 * i)
@@ -127,6 +161,19 @@ fn the_bundled_font_maps_m_so_gpui_loads_it() {
         !icons.contains(&ids[0]),
         "'m' must not reuse an icon's glyph"
     );
+}
+
+/// The derived font changes nothing about the icons. A TrueType rasterizer places an outline
+/// by its left side bearing relative to the glyph header's `xMin`, so recomputing the headers'
+/// bounding boxes (Codicons' say x 0) without the bearings shifts every icon left.
+#[test]
+fn the_icons_glyphs_and_metrics_are_the_upstream_fonts() {
+    let upstream: &[u8] = include_bytes!("../../../../assets/fonts/codicon.upstream.ttf");
+    let (ours, theirs) = (glyphs(FONT), glyphs(upstream));
+    assert_eq!(ours.len(), theirs.len() + 1, "one glyph added, 'm'");
+    for (g, (a, b)) in ours.iter().zip(&theirs).enumerate() {
+        assert_eq!(a, b, "glyph {g} differs from the upstream font");
+    }
 }
 
 #[test]

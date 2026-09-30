@@ -4,7 +4,8 @@
 gpui_macos refuses to load a font without an 'm' glyph ("font 'codicon' has no 'm' character
 and was not loaded", gpui_macos text_system.rs `load_family`), and Codicons maps no letters.
 This adds one empty glyph named "m" (no outline, the icons' 300-unit advance) and maps U+006D
-to it in every Unicode cmap subtable. Nothing else changes.
+to it in every Unicode cmap subtable. Nothing else changes: the icons' glyphs and metrics
+stay byte-for-byte the upstream's.
 
 Usage: python3 tools/patch-codicon.py [upstream.ttf] [out.ttf]
 Defaults: assets/fonts/codicon.upstream.ttf -> assets/fonts/codicon.ttf. Needs fontTools
@@ -23,7 +24,10 @@ CODEPOINT = 0x6D
 
 def patch(src: Path, dst: Path) -> None:
     # recalcTimestamp=False keeps head.modified, so the output is reproducible.
-    font = TTFont(src, recalcTimestamp=False)
+    # recalcBBoxes=False keeps the glyph headers' bounding boxes: Codicons' say x 0 with a
+    # left side bearing of 0, and a rasterizer places the outline at bearing - xMin, so
+    # tight boxes would shift every icon left by its real xMin.
+    font = TTFont(src, recalcTimestamp=False, recalcBBoxes=False)
     if GLYPH in font.getGlyphOrder():
         raise SystemExit(f"{src} already has a glyph named {GLYPH!r}")
     # Every icon advances one em (300 units); 'm' does too.
