@@ -13,7 +13,7 @@ pub enum UndoGroup {
     Auto,
     Break,
     /// Join the newest group whatever the edit kind or elapsed time (IME composition updates
-    /// and their commit), unless a break was requested or that group inserted a line break.
+    /// and their commit), unless a break was requested or this edit inserts a line break.
     Merge,
     /// Caller-declared typing: groups like `Auto` but counts as an insert whatever its ops,
     /// so typing over a selection (delete + insert) joins the typing that follows.
@@ -55,8 +55,6 @@ struct Group {
     selections_after: Selections,
     kind: EditKind,
     last_edit: Instant,
-    /// A group that inserted a line break accepts no further edits (VS Code undo stop).
-    closed: bool,
 }
 
 #[derive(Debug)]
@@ -106,18 +104,19 @@ impl History {
             _ => kind_of(&tx.changes),
         };
         let inverse = tx.changes.invert(original);
-        let closed = inserts_newline(&tx.changes);
+        // VS Code's Enter pushes an undo stop before the line break but not after it
+        // (`shouldPushStackElementBefore: true, shouldPushStackElementAfter: false`), so an
+        // edit inserting a line break starts a group and the typing after it may join.
+        let line_break = inserts_newline(&tx.changes);
         let can_group = match group {
             UndoGroup::Break => false,
-            UndoGroup::Merge => !self.force_break && self.undo.last().is_some_and(|g| !g.closed),
+            UndoGroup::Merge => !self.force_break && !line_break && !self.undo.is_empty(),
             UndoGroup::Auto | UndoGroup::Typing | UndoGroup::Deleting => {
                 !self.force_break
                     && kind != EditKind::Mixed
-                    && !closed
+                    && !line_break
                     && self.undo.last().is_some_and(|g| {
-                        !g.closed
-                            && g.kind == kind
-                            && now.duration_since(g.last_edit) <= self.interval
+                        g.kind == kind && now.duration_since(g.last_edit) <= self.interval
                     })
             }
         };
@@ -131,7 +130,6 @@ impl History {
             if g.kind != kind {
                 g.kind = EditKind::Mixed;
             }
-            g.closed |= closed;
         } else {
             self.undo.push(Group {
                 changes: tx.changes,
@@ -140,7 +138,6 @@ impl History {
                 selections_after: tx.selections_after,
                 kind,
                 last_edit: now,
-                closed,
             });
         }
     }

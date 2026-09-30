@@ -210,3 +210,13 @@ fn undo_and_redo_restore_selections() {
     assert_eq!(exec(&mut ed, "redo"), "x|c");
     assert_eq!(exec(&mut ed, "redo"), "x|c");
 }
+
+#[test]
+fn enter_is_an_undo_stop_before_the_line_break_only() {
+    let mut ed = editor("|");
+    for s in ["a", "b", "c", "\n", "d", "e", "f"] {
+        type_into(&mut ed, s);
+    }
+    assert_eq!(exec(&mut ed, "undo"), "abc|");
+    assert_eq!(exec(&mut ed, "undo"), "|");
+}

@@ -157,9 +157,11 @@ fn newline_and_kind_change_are_undo_stops() {
     b.undo();
     assert_eq!(b.text(), "a\nb", "two backspaces are one group");
     b.undo();
-    assert_eq!(b.text(), "a\n", "typing after newline is its own group");
-    b.undo();
-    assert_eq!(b.text(), "a", "newline is its own group");
+    assert_eq!(
+        b.text(),
+        "a",
+        "a newline starts a group that the typing after it joins"
+    );
     b.undo();
     assert_eq!(b.text(), "");
 }

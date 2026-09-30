@@ -189,7 +189,7 @@ fn merge_ignores_the_grouping_interval() {
 }
 
 #[test]
-fn merge_does_not_join_a_group_closed_by_a_line_break() {
+fn merge_joins_a_group_that_inserted_a_line_break() {
     let mut b = Buffer::new("");
     let t0 = std::time::Instant::now();
     b.edit_at(t0, &[(0..0, "\n")], &cursor(0), UndoGroup::Auto)
@@ -197,11 +197,11 @@ fn merge_does_not_join_a_group_closed_by_a_line_break() {
     b.edit_at(t0, &[(1..1, "x")], &cursor(1), UndoGroup::Merge)
         .unwrap();
     b.undo().unwrap();
-    assert_eq!(b.text(), "\n");
+    assert_eq!(b.text(), "");
 }
 
 #[test]
-fn merge_that_inserts_a_line_break_closes_the_group() {
+fn a_merge_that_inserts_a_line_break_starts_a_group() {
     let mut b = Buffer::new("");
     let t0 = std::time::Instant::now();
     b.edit_at(t0, &[(0..0, "a")], &cursor(0), UndoGroup::Auto)
@@ -211,7 +211,11 @@ fn merge_that_inserts_a_line_break_closes_the_group() {
     b.edit_at(t0, &[(2..2, "b")], &cursor(2), UndoGroup::Merge)
         .unwrap();
     b.undo().unwrap();
-    assert_eq!(b.text(), "a\n", "the merged line break closed the group");
+    assert_eq!(
+        b.text(),
+        "a",
+        "the line break and what follows are one step"
+    );
     b.undo().unwrap();
     assert_eq!(b.text(), "");
 }
@@ -245,4 +249,24 @@ fn a_grouped_run_logs_one_change_per_edit() {
     assert_eq!(log.len(), 3);
     assert_eq!(log[1].text_after.to_string(), "ab");
     assert_eq!(b.history().undo_len(), 1);
+}
+
+#[test]
+fn a_line_break_starts_a_group_that_the_typing_after_it_joins() {
+    // VS Code's Enter: shouldPushStackElementBefore: true, shouldPushStackElementAfter: false.
+    let mut b = Buffer::new("");
+    let t0 = std::time::Instant::now();
+    for (i, s) in ["a", "b", "c", "\n", "d", "e", "f"].iter().enumerate() {
+        b.edit_at(t0, &[(i..i, s)], &cursor(i), UndoGroup::Typing)
+            .unwrap();
+    }
+    b.undo().unwrap();
+    assert_eq!(
+        b.text(),
+        "abc",
+        "Enter and the typing after it are one step"
+    );
+    b.undo().unwrap();
+    assert_eq!(b.text(), "");
+    assert!(b.undo().is_none());
 }
