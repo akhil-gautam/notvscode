@@ -1,5 +1,5 @@
 //! EditorView in a test window. The test platform's text system advances every char by
-//! 0.6 × 12px = 7.2px, so the gutter is 18 + 5 × 7.2 + 26 = 80px wide and rows are 18px.
+//! 0.6 × 12px = 7.2px, so the gutter is 18 + round(3 × 7.2) + 26 = 66px wide and rows are 18px.
 use gpui::{
     Entity, EntityInputHandler, Focusable, Pixels, Point, TestAppContext, VisualTestContext, point,
     px,
@@ -10,7 +10,7 @@ use nv_keymap::ContextKeys;
 use nv_theme::Theme;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-const TEXT_X: f32 = 80.0;
+const TEXT_X: f32 = 66.0;
 const CHAR: f32 = 7.2;
 const ROW: f32 = 18.0;
 

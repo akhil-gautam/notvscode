@@ -5,12 +5,17 @@ use nv_editor::Editor;
 use nv_syntax::HighlightId;
 use std::{borrow::Borrow, fmt::Write as _, ops::Range};
 
-/// VS Code's glyph margin, left of the line numbers.
-pub const GLYPH_MARGIN: f32 = 18.0;
-/// Space between the line numbers and the text (VS Code line decorations + folding).
-pub const LINE_DECORATIONS: f32 = 26.0;
-/// VS Code `editor.lineNumbersMinChars`.
-pub const MIN_NUMBER_CHARS: usize = 5;
+/// VS Code `glyphMarginDecorationLaneCount` with no glyph decorations (`Loe`:
+/// `this._glyphMarginDecorationLaneCount=1`); the glyph margin is one line height per lane.
+pub const GLYPH_MARGIN_LANES: f32 = 1.0;
+/// VS Code `editor.lineDecorationsWidth` (default 10) plus 16 for the folding controls
+/// (`editor.folding` true, `editor.showFoldingControls` "mouseover"):
+/// `ce=o.get(74);$&&re&&(ce+=16)`.
+pub const LINE_DECORATIONS: f32 = 10.0 + 16.0;
+/// `editor.lineNumbersMinChars` in a workbench text editor: the option defaults to 5, but
+/// `AbstractTextEditor.getConfigurationOverrides` returns
+/// `{overviewRulerLanes:3,lineNumbersMinChars:3,fixedOverflowWidgets:!0,…}`.
+pub const MIN_NUMBER_CHARS: usize = 3;
 /// VS Code `editor.scrollbar.verticalScrollbarSize`.
 pub const SCROLLBAR_WIDTH: f32 = 14.0;
 /// VS Code `editor.scrollbar.horizontalScrollbarSize` (the slider is as tall).
@@ -36,17 +41,56 @@ pub struct Metrics {
     pub cursor_width: f32,
 }
 
+/// The left of VS Code's editor layout (`EditorLayoutInfoComputer.computeLayout`), pixels
+/// from the editor's left edge:
+///
+/// ```text
+/// let J=0;if(y){let vn=Math.max(r,w);J=Math.round(vn*c)}let oe=0;
+/// S&&(oe=n*e.glyphMarginDecorationLaneCount);
+/// let he=0,ge=he+oe,Ae=ge+J,Le=Ae+ce
+/// ```
+///
+/// with `n` the line height (`|0`), `r` the digit count, `w` `lineNumbersMinChars`, `c`
+/// `maxDigitWidth` and `ce` the decorations width. No minimap, so nothing shifts right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GutterLayout {
+    pub glyph_margin_left: f32,
+    pub glyph_margin_width: f32,
+    pub line_numbers_left: f32,
+    pub line_numbers_width: f32,
+    pub decorations_left: f32,
+    pub decorations_width: f32,
+    pub content_left: f32,
+}
+
 impl Metrics {
-    /// Right edge of the line numbers. VS Code rounds the digit column:
-    /// `Math.round(Math.max(digitCount, lineNumbersMinChars) * maxDigitWidth)`.
-    pub fn number_right(&self, total_rows: u32) -> f32 {
+    /// The gutter for a document of `total_rows` lines (`editor.glyphMargin` and
+    /// `editor.lineNumbers` on, their defaults).
+    pub fn gutter(&self, total_rows: u32) -> GutterLayout {
         let digits = (total_rows.max(1).ilog10() as usize + 1).max(MIN_NUMBER_CHARS);
-        GLYPH_MARGIN + (digits as f32 * self.digit_width).round()
+        let line_numbers_width = (digits as f32 * self.digit_width).round();
+        let glyph_margin_width = self.line_height.trunc() * GLYPH_MARGIN_LANES;
+        let line_numbers_left = glyph_margin_width;
+        let decorations_left = line_numbers_left + line_numbers_width;
+        GutterLayout {
+            glyph_margin_left: 0.0,
+            glyph_margin_width,
+            line_numbers_left,
+            line_numbers_width,
+            decorations_left,
+            decorations_width: LINE_DECORATIONS,
+            content_left: decorations_left + LINE_DECORATIONS,
+        }
     }
 
-    /// Where text starts: the gutter width.
+    /// Right edge of the line numbers (they are right-aligned in their column).
+    pub fn number_right(&self, total_rows: u32) -> f32 {
+        self.gutter(total_rows).decorations_left
+    }
+
+    /// Where text starts: VS Code `contentLeft`.
     pub fn text_x(&self, total_rows: u32) -> f32 {
-        self.number_right(total_rows) + LINE_DECORATIONS
+        self.gutter(total_rows).content_left
     }
 
     /// Rows that fit entirely (page moves, reveal).

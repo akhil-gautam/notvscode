@@ -31,12 +31,39 @@ fn plan(ed: &mut Editor, state: &ViewState) -> RenderPlan {
 }
 
 #[test]
-fn gutter_uses_five_digit_minimum_and_text_starts_after_decorations() {
-    assert_eq!(M.number_right(3), 18.0 + 36.0);
+fn gutter_uses_the_workbench_three_digit_minimum_and_text_starts_after_decorations() {
+    assert_eq!(M.number_right(3), 18.0 + 22.0);
     // VS Code rounds the digit column: `Math.round(max(digits, minChars) * maxDigitWidth)`.
+    assert_eq!(M.number_right(1_000), 18.0 + 29.0);
     assert_eq!(M.number_right(123_456), 18.0 + 43.0);
-    assert_eq!(M.text_x(3), 18.0 + 36.0 + 26.0);
+    assert_eq!(M.text_x(3), 18.0 + 22.0 + 26.0);
     assert_eq!(M.full_rows(), 3);
+}
+
+#[test]
+fn a_four_line_document_at_12pt_menlo_lays_out_like_vs_code() {
+    // Menlo 12: 18px lines, maxDigitWidth 7.224609375 (1479/2048 em).
+    let menlo = Metrics {
+        line_height: 18.0,
+        digit_width: 7.224_609_4,
+        width: 786.0,
+        height: 800.0,
+        cursor_width: 2.0,
+    };
+    // glyph margin 18 (lineHeight x 1 lane), numbers round(3 x 7.22) = 22, decorations
+    // 10 + 16 (folding): contentLeft 66.
+    assert_eq!(menlo.number_right(4), 40.0);
+    assert_eq!(menlo.text_x(4), 66.0);
+    assert_eq!(menlo.content_width(4), 786.0 - 66.0);
+    let g = menlo.gutter(4);
+    assert_eq!(
+        (g.glyph_margin_left, g.glyph_margin_width),
+        (0.0, 18.0),
+        "glyph margin"
+    );
+    assert_eq!((g.line_numbers_left, g.line_numbers_width), (18.0, 22.0));
+    assert_eq!((g.decorations_left, g.decorations_width), (40.0, 26.0));
+    assert_eq!(g.content_left, 66.0);
 }
 
 #[test]
@@ -69,12 +96,12 @@ fn snapshot_of_a_highlighted_rust_file_with_a_cursor() {
     );
     let snap = plan(&mut ed, &focused()).snapshot();
     let expected = "\
-text_x=80.0 numbers_right=54.0
+text_x=66.0 numbers_right=40.0
 row 0 y=0.0 n=1 \"fn main() {\" [2:keyword 1:- 4:function 2:punctuation.bracket 1:- 1:punctuation.bracket]
 row 1 y=18.0 n=2* \"    let x = 1;\" [4:- 3:keyword.storage.type 5:- 1:number 1:punctuation.delimiter]
 row 2 y=36.0 n=3 \"}\" [1:punctuation.bracket]
-CurrentLine x=80.0 y=18.0 w=320.0 h=18.0
-Cursor x=109.0 y=18.0 w=2.0 h=18.0
+CurrentLine x=66.0 y=18.0 w=334.0 h=18.0
+Cursor x=95.0 y=18.0 w=2.0 h=18.0
 ScrollbarThumb x=386.0 y=0.0 w=14.0 h=32.0
 ";
     assert_eq!(snap, expected);
@@ -88,16 +115,16 @@ fn selection_across_lines_adds_an_eol_sliver_and_hides_the_line_highlight() {
     let mut ed = editor("a«b\ncd|»e");
     let snap = plan(&mut ed, &focused()).snapshot();
     let expected = "\
-text_x=80.0 numbers_right=54.0
+text_x=66.0 numbers_right=40.0
 row 0 y=0.0 n=1 \"ab\" [2:-]
 row 1 y=18.0 n=2* \"cde\" [3:-]
-Selection x=77.0 y=0.0 w=10.0 h=18.0
-SelectionCutout x=77.0 y=0.0 w=10.0 h=18.0 r=0/0/3/0
-Selection x=94.0 y=18.0 w=10.0 h=18.0
-SelectionCutout x=94.0 y=18.0 w=10.0 h=18.0 r=3/0/0/0
-Selection x=87.0 y=0.0 w=14.0 h=18.0 r=3/3/3/0
-Selection x=80.0 y=18.0 w=14.0 h=18.0 r=3/0/3/3
-Cursor x=94.0 y=18.0 w=2.0 h=18.0
+Selection x=63.0 y=0.0 w=10.0 h=18.0
+SelectionCutout x=63.0 y=0.0 w=10.0 h=18.0 r=0/0/3/0
+Selection x=80.0 y=18.0 w=10.0 h=18.0
+SelectionCutout x=80.0 y=18.0 w=10.0 h=18.0 r=3/0/0/0
+Selection x=73.0 y=0.0 w=14.0 h=18.0 r=3/3/3/0
+Selection x=66.0 y=18.0 w=14.0 h=18.0 r=3/0/3/3
+Cursor x=80.0 y=18.0 w=2.0 h=18.0
 ScrollbarThumb x=386.0 y=0.0 w=14.0 h=40.0
 ";
     assert_eq!(snap, expected);
@@ -113,12 +140,12 @@ fn aligned_edges_stay_square_and_a_selection_ending_at_a_line_start_squares_the_
     assert_eq!(
         rects,
         [
-            "text_x=80.0 numbers_right=54.0",
-            "Selection x=87.0 y=18.0 w=10.0 h=18.0",
-            "SelectionCutout x=87.0 y=18.0 w=10.0 h=18.0 r=3/0/0/0",
-            "Selection x=80.0 y=0.0 w=22.0 h=18.0 r=3/3/3/0",
-            "Selection x=80.0 y=18.0 w=7.0 h=18.0 r=0/0/3/0",
-            "Cursor x=80.0 y=36.0 w=2.0 h=18.0",
+            "text_x=66.0 numbers_right=40.0",
+            "Selection x=73.0 y=18.0 w=10.0 h=18.0",
+            "SelectionCutout x=73.0 y=18.0 w=10.0 h=18.0 r=3/0/0/0",
+            "Selection x=66.0 y=0.0 w=22.0 h=18.0 r=3/3/3/0",
+            "Selection x=66.0 y=18.0 w=7.0 h=18.0 r=0/0/3/0",
+            "Cursor x=66.0 y=36.0 w=2.0 h=18.0",
             "ScrollbarThumb x=386.0 y=0.0 w=14.0 h=32.0",
         ]
     );
@@ -130,21 +157,21 @@ fn with_several_selections_each_is_inset_a_pixel_top_and_bottom() {
     let mut ed = editor("«ab\nc|»d|");
     let snap = plan(&mut ed, &focused()).snapshot();
     assert!(
-        snap.contains("Selection x=80.0 y=1.0 w=22.0 h=17.0 r=3/3/3/0"),
+        snap.contains("Selection x=66.0 y=1.0 w=22.0 h=17.0 r=3/3/3/0"),
         "{snap}"
     );
     assert!(
-        snap.contains("Selection x=80.0 y=18.0 w=7.0 h=17.0 r=0/0/3/3"),
+        snap.contains("Selection x=66.0 y=18.0 w=7.0 h=17.0 r=0/0/3/3"),
         "{snap}"
     );
     let mut ed = editor("«a|» «b|»");
     let snap = plan(&mut ed, &focused()).snapshot();
     assert!(
-        snap.contains("Selection x=80.0 y=1.0 w=7.0 h=17.0 r=3/3/3/3"),
+        snap.contains("Selection x=66.0 y=1.0 w=7.0 h=17.0 r=3/3/3/3"),
         "{snap}"
     );
     assert!(
-        snap.contains("Selection x=94.0 y=1.0 w=7.0 h=17.0 r=3/3/3/3"),
+        snap.contains("Selection x=80.0 y=1.0 w=7.0 h=17.0 r=3/3/3/3"),
         "{snap}"
     );
 }
@@ -165,7 +192,7 @@ fn neighbour_rows_outside_the_viewport_shape_the_corners() {
     let snap = p.snapshot();
     // Row 2 continues the row above: its top corners are flush.
     assert!(
-        snap.contains("Selection x=80.0 y=0.0 w=22.0 h=18.0\n"),
+        snap.contains("Selection x=66.0 y=0.0 w=22.0 h=18.0\n"),
         "{snap}"
     );
     assert!(!snap.contains("y=-18.0"), "{snap}");
@@ -176,7 +203,7 @@ fn tabs_expand_and_cursors_sit_at_visual_columns() {
     let mut ed = editor("\t|x");
     let snap = plan(&mut ed, &focused()).snapshot();
     assert!(snap.contains("row 0 y=0.0 n=1* \"    x\""), "{snap}");
-    assert!(snap.contains("Cursor x=109.0"), "{snap}");
+    assert!(snap.contains("Cursor x=95.0"), "{snap}");
 }
 
 #[test]
@@ -281,17 +308,17 @@ fn horizontal_scroll_shifts_the_text_and_sizes_a_12px_scrollbar() {
         ..focused()
     };
     let snap = plan(&mut ed, &state).snapshot();
-    // Text area 320 wide; scroll width 432 + 4 x 7.2 + 14 = 474.8. VS Code ScrollbarState:
-    // available 320 - 14 = 306, slider round(max(20, floor(320 x 306 / 474.8))) = 206 at
-    // round(20 x (306 - 206) / (474.8 - 320)) = 13.
+    // Text area 334 wide; scroll width 432 + 4 x 7.2 + 14 = 474.8. VS Code ScrollbarState:
+    // available 334 - 14 = 320, slider round(max(20, floor(334 x 320 / 474.8))) = 225 at
+    // round(20 x (320 - 225) / (474.8 - 334)) = 13.
     assert!(
-        snap.starts_with("text_x=80.0 numbers_right=54.0 scroll_x=20.0\n"),
+        snap.starts_with("text_x=66.0 numbers_right=40.0 scroll_x=20.0\n"),
         "{snap}"
     );
-    assert!(snap.contains("Cursor x=96.0 y=0.0"), "{snap}");
-    assert!(snap.contains("CurrentLine x=80.0 y=0.0 w=320.0"), "{snap}");
+    assert!(snap.contains("Cursor x=82.0 y=0.0"), "{snap}");
+    assert!(snap.contains("CurrentLine x=66.0 y=0.0 w=334.0"), "{snap}");
     assert!(
-        snap.contains("HorizontalScrollbarThumb x=93.0 y=42.0 w=206.0 h=12.0"),
+        snap.contains("HorizontalScrollbarThumb x=79.0 y=42.0 w=225.0 h=12.0"),
         "{snap}"
     );
 }
