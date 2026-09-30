@@ -232,7 +232,11 @@ impl Bridge {
             .launch(&all, cwd)
             .map_err(|e| RpcError::internal(format!("cannot start Claude Code: {e}")))?;
         let session = Session::new(id, self.peer.clone(), transport);
-        self.sessions().insert(id.to_string(), session.clone());
+        // Loading a session that is already open replaces it: the old process is closed, not
+        // orphaned.
+        if let Some(old) = self.sessions().insert(id.to_string(), session.clone()) {
+            old.close();
+        }
         let init = session
             .control_with_timeout(json!({"subtype": "initialize"}), START_TIMEOUT)
             .map_err(|e| {
@@ -373,8 +377,15 @@ impl Session {
             // It has exited, or is about to: the reader reports how once stdout closes.
             return rx.recv_timeout(Duration::from_secs(2)).unwrap_or(Err(e));
         }
-        rx.recv_timeout(timeout)
-            .map_err(|_| "Claude Code did not answer".to_string())?
+        let answer = rx.recv_timeout(timeout);
+        if answer.is_err() {
+            // Nothing will read a late answer.
+            self.controls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&id);
+        }
+        answer.map_err(|_| "Claude Code did not answer".to_string())?
     }
 
     /// Why the process failed, with the end of its stderr.
