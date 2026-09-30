@@ -145,6 +145,11 @@ impl FakeClaude {
                             );
                             send(&mut out, &result("success", false, "ok"));
                         }
+                        "latin1" => {
+                            let line = b"{\"type\": \"stream_event\", \"parent_tool_use_id\": null, \"event\": {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"caf\xe9\"}}}\n";
+                            let _ = out.write_all(line);
+                            send(&mut out, &result("success", false, ""));
+                        }
                         "limit" => send(&mut out, &result("error_max_turns", true, "")),
                         "fail" => send(
                             &mut out,
@@ -408,6 +413,16 @@ fn turn_limits_errors_and_crashes_end_the_turn() {
     );
     let err = client.prompt(&session, "again").unwrap_err();
     assert!(err.message.contains("exited"), "{}", err.message);
+}
+
+#[test]
+fn a_line_that_is_not_utf8_is_read_lossily_not_taken_for_an_exit() {
+    let fake = FakeClaude::default();
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
+    let session = client.start();
+    assert_eq!(client.prompt(&session, "latin1"), Ok(StopReason::EndTurn));
+    assert_eq!(client.text(), "caf\u{FFFD}");
+    assert_eq!(client.prompt(&session, "again"), Ok(StopReason::EndTurn));
 }
 
 #[test]

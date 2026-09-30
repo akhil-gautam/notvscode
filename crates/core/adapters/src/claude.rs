@@ -21,11 +21,11 @@ use agent_client_protocol_schema::{
         ToolCallUpdateFields, ToolKind, UsageUpdate,
     },
 };
-use nv_jsonrpc::{Incoming, Peer, Responder, RpcError};
+use nv_jsonrpc::{Incoming, LineRead, Peer, Responder, RpcError};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, PipeReader, PipeWriter, Write},
+    io::{BufReader, PipeReader, PipeWriter, Write},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -488,10 +488,23 @@ impl Session {
     }
 
     fn read(self: Arc<Self>, stdout: Box<dyn std::io::Read + Send>) {
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else {
-                break;
+        // Read as nv_jsonrpc reads an agent: a line that is not UTF-8 is decoded lossily and
+        // one over the cap is skipped, neither taken for Claude exiting.
+        let mut reader = BufReader::new(stdout);
+        let mut buf = Vec::new();
+        loop {
+            let too_long = || {
+                tracing::warn!(
+                    "claude: skipping a line longer than {} bytes",
+                    nv_jsonrpc::MAX_LINE_BYTES
+                )
             };
+            match nv_jsonrpc::read_line(&mut reader, &mut buf, too_long) {
+                Ok(LineRead::Line) => {}
+                Ok(LineRead::TooLong) => continue,
+                Ok(LineRead::Eof) | Err(_) => break,
+            }
+            let line = String::from_utf8_lossy(&buf);
             match serde_json::from_str::<Value>(&line) {
                 Ok(message) => self.message(&message),
                 Err(_) => tracing::debug!("claude: not JSON: {line}"),

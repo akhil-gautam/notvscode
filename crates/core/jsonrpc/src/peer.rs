@@ -457,7 +457,8 @@ fn shutdown(inner: &Arc<Inner>) {
 }
 
 /// What [`read_line`] found.
-enum LineRead {
+#[derive(Debug, PartialEq, Eq)]
+pub enum LineRead {
     Eof,
     Line,
     /// A line longer than [`MAX_LINE_BYTES`], skipped to its end.
@@ -465,8 +466,9 @@ enum LineRead {
 }
 
 /// Read one line into `buf`. A line longer than [`MAX_LINE_BYTES`] calls `too_long` as soon as
-/// it passes the cap, then is read to its end without being kept.
-fn read_line(
+/// it passes the cap, then is read to its end without being kept. Bytes are kept as they came:
+/// a line that is not UTF-8 is the caller's to decode, never the end of the stream.
+pub fn read_line(
     reader: &mut impl BufRead,
     buf: &mut Vec<u8>,
     too_long: impl FnOnce(),
