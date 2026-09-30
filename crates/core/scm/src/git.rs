@@ -64,7 +64,10 @@ pub(crate) fn git(cwd: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec
         .stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Err(ScmError::GitMissing),
+        // A missing working folder is also `NotFound`; only a missing program is `GitMissing`.
+        Err(e) if e.kind() == ErrorKind::NotFound && cwd.is_dir() => {
+            return Err(ScmError::GitMissing);
+        }
         Err(e) => return Err(e.into()),
     };
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
@@ -126,6 +129,13 @@ impl Repository {
             Err(ScmError::Git { .. }) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// `git.init`: `git init` in `dir`, then the new repository (`None` if git made one that
+    /// is not a working tree there, such as with `init.bare` set).
+    pub fn init(dir: &Path) -> Result<Option<Repository>, ScmError> {
+        git(dir, &["init"], None)?;
+        Repository::discover(dir)
     }
 
     /// The working tree's top folder, as git prints it (symlinks resolved).

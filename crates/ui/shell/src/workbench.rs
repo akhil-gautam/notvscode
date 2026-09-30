@@ -59,6 +59,8 @@ pub struct Workbench {
     pub(crate) panel_focused: bool,
     /// The Terminal view's terminals.
     pub terminals: crate::terminal_panel::Terminals,
+    /// The open folder's Git repository.
+    pub scm: crate::scm::Scm,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
     pub aux_visible: bool,
     /// Open documents, each shown in one editor group.
@@ -203,6 +205,8 @@ impl Workbench {
             } else {
                 // Files outside the watched folder are looked at when the user comes back.
                 wb.check_documents_on_disk(None, window, cx);
+                // VS Code's Git extension reads the status again when the window gets focus.
+                wb.refresh_scm(window, cx);
             }
             window.refresh();
             cx.notify();
@@ -283,6 +287,7 @@ impl Workbench {
             panel_focus,
             panel_focused: false,
             terminals: Default::default(),
+            scm: Default::default(),
             aux_visible: true,
             documents: Vec::new(),
             mru: Vec::new(),
@@ -421,6 +426,7 @@ impl Workbench {
         self.write_search_context(&mut view);
         self.write_panel_context(&mut view);
         self.write_terminal_context(&mut view, cx);
+        self.write_scm_context(&mut view);
         if let Some(doc) = self
             .documents
             .iter()

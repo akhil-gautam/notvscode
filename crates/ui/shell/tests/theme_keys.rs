@@ -8,8 +8,12 @@ use std::{
 };
 
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
-/// context keys: file names and setting ids.
-const NOT_COLOR_KEYS: &[&str] = &["keybindings.json", "workbench.colorTheme"];
+/// context keys: file names, setting ids, and VS Code command ids mapped to ours.
+const NOT_COLOR_KEYS: &[&str] = &[
+    "keybindings.json",
+    "workbench.colorTheme",
+    "vscode.openFolder",
+];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {

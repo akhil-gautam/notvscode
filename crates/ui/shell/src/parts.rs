@@ -10,7 +10,7 @@ use crate::{
     workbench::{ActiveWorkbench, Workbench},
 };
 use gpui::{
-    AnyElement, Context, Div, DragMoveEvent, Hsla, MouseButton, MouseDownEvent, Render,
+    AnyElement, Context, Div, DragMoveEvent, FontWeight, Hsla, MouseButton, MouseDownEvent, Render,
     SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 use nv_icons::{Icon, icon};
@@ -379,6 +379,7 @@ impl Workbench {
         let t = cx.theme();
         let radius = px(l::CARD_RADIUS);
         let shown = self.sidebar_visible.then_some(self.sidebar_view);
+        let badge = crate::scm::badge_text(self.scm_badge());
         let item = move |i: Icon, active: bool| {
             let fg = if active {
                 color(t, "modernActivityBarItem.activeForeground")
@@ -416,46 +417,75 @@ impl Workbench {
                         .child(icon(i, px(l::ACTIVITY_ICON), fg)),
                 )
         };
-        let activity_bar =
-            div()
-                .debug_selector(|| "activity-bar".into())
-                .flex_none()
-                .w(px(l::ACTIVITY_BAR_WIDTH))
-                .h_full()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .bg(hsla_of(c.activity_bar_background))
-                .border_1()
-                .border_color(hsla_of(c.activity_bar_border))
-                .rounded_l(radius)
-                .when(!self.sidebar_visible, |d| d.rounded_r(radius))
-                // The item rows start at the card's top edge and end at its bottom edge, over
-                // the 1pt border (measured: first icon centered at y 57 = 35 + 22).
-                .child(div().flex().flex_col().mt(px(-l::tokens::STROKE)).children(
-                    ACTIVITY_ITEMS.iter().map(|(i, _)| {
-                        let view = match i {
-                            Icon::Files => Some(SidebarView::Explorer),
-                            Icon::SearchLarge => Some(SidebarView::Search),
-                            _ => None,
-                        };
+        // The number badge on an item (Source Control's change count).
+        let with_badge = move |d: Stateful<Div>, count: &str| {
+            d.relative().child(
+                div()
+                    .debug_selector(|| "activity-badge".into())
+                    .absolute()
+                    .top(px(l::ACTIVITY_BADGE_TOP))
+                    .right(px(l::ACTIVITY_BADGE_RIGHT))
+                    .h(px(l::ACTIVITY_BADGE_HEIGHT))
+                    .min_w(px(l::ACTIVITY_BADGE_MIN_WIDTH))
+                    .px(px(l::ACTIVITY_BADGE_PADDING_X))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(l::ACTIVITY_BADGE_RADIUS))
+                    .bg(color(t, "activityBarBadge.background"))
+                    .text_color(color(t, "activityBarBadge.foreground"))
+                    .text_size(px(l::ACTIVITY_BADGE_FONT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(count.to_string()),
+            )
+        };
+        let activity_bar = div()
+            .debug_selector(|| "activity-bar".into())
+            .flex_none()
+            .w(px(l::ACTIVITY_BAR_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .bg(hsla_of(c.activity_bar_background))
+            .border_1()
+            .border_color(hsla_of(c.activity_bar_border))
+            .rounded_l(radius)
+            .when(!self.sidebar_visible, |d| d.rounded_r(radius))
+            // The item rows start at the card's top edge and end at its bottom edge, over
+            // the 1pt border (measured: first icon centered at y 57 = 35 + 22).
+            .child(div().flex().flex_col().mt(px(-l::tokens::STROKE)).children(
+                ACTIVITY_ITEMS.iter().map(|(i, _)| {
+                    let view = match i {
+                        Icon::Files => Some(SidebarView::Explorer),
+                        Icon::SearchLarge => Some(SidebarView::Search),
+                        Icon::SourceControl => Some(SidebarView::Scm),
+                        _ => None,
+                    };
+                    let el =
                         item(*i, view.is_some() && view == shown).when_some(view, |d, view| {
                             d.on_click(cx.listener(move |wb, _, window, cx| {
                                 wb.click_activity(view, window, cx)
                             }))
-                        })
-                    }),
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .mb(px(-l::tokens::STROKE))
-                        .children(ACTIVITY_BOTTOM_ITEMS.iter().map(|(i, _)| item(*i, false))),
-                );
+                        });
+                    if *i == Icon::SourceControl && badge != "0" {
+                        with_badge(el, &badge)
+                    } else {
+                        el
+                    }
+                }),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .mb(px(-l::tokens::STROKE))
+                    .children(ACTIVITY_BOTTOM_ITEMS.iter().map(|(i, _)| item(*i, false))),
+            );
         let (title, body) = match self.sidebar_view {
             SidebarView::Explorer => ("Explorer", self.render_explorer(c, cx)),
             SidebarView::Search => ("Search", self.render_search(window, cx)),
+            SidebarView::Scm => ("Source Control", self.render_scm(cx)),
         };
         let sidebar = div()
             .debug_selector(|| "sidebar".into())
@@ -1147,10 +1177,20 @@ impl Workbench {
             .child(" 0 ")
             .child(ic(Icon::Warning, "status-warnings-icon"))
             .child(" 0");
-        let mut left = vec![
-            ic(Icon::Remote, "status-remote-icon"),
-            problems.into_any_element(),
-        ];
+        let mut left = vec![ic(Icon::Remote, "status-remote-icon")];
+        // The checkout item (`$(git-branch) main*`) comes before the problems.
+        if let Some((i, label)) = self.scm_branch() {
+            left.push(
+                div()
+                    .debug_selector(|| "status-branch".into())
+                    .flex()
+                    .items_center()
+                    .child(ic(i, "status-branch-icon"))
+                    .child(format!(" {label}"))
+                    .into_any_element(),
+            );
+        }
+        left.push(problems.into_any_element());
         left.extend(message.map(|m| m.into_any_element()));
         let mut right: Vec<AnyElement> = self
             .status_items(cx)

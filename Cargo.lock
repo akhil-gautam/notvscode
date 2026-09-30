@@ -3984,6 +3984,7 @@ dependencies = [
  "nv_keymap",
  "nv_palette",
  "nv_review",
+ "nv_scm",
  "nv_settings",
  "nv_syntax",
  "nv_terminal",

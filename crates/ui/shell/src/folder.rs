@@ -389,6 +389,7 @@ impl Workbench {
         self.reset_explorer(window, cx);
         self.search_again_in_new_folder(cx);
         crate::chat::folder_changed(self, cx);
+        self.discover_repository(window, cx);
         cx.notify();
     }
 }

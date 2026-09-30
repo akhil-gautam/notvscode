@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 209 implemented, 794 deferred
-# when keys: 68 implemented, 367 deferred
+# commands: 210 implemented, 793 deferred
+# when keys: 69 implemented, 366 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -210,6 +210,7 @@ implemented workbench.action.unpinEditor
 implemented workbench.actions.view.problems
 implemented workbench.debug.action.toggleRepl
 implemented workbench.view.explorer
+implemented workbench.view.scm
 implemented workbench.view.search
 deferred acceptAlternativeSelectedSuggestion
 deferred acceptRenameInput
@@ -1004,7 +1005,6 @@ deferred workbench.statusBar.focusNext
 deferred workbench.statusBar.focusPrevious
 deferred workbench.view.debug
 deferred workbench.view.extensions
-deferred workbench.view.scm
 when-implemented activeEditorGroupEmpty
 when-implemented activeEditorIsPinned
 when-implemented chatHasToolConfirmation
@@ -1072,6 +1072,7 @@ when-implemented viewContainer.workbench.view.explorer.enabled
 when-implemented workbench.panel.markers.view.active
 when-implemented workbench.panel.output.active
 when-implemented workbench.panel.repl.view.active
+when-implemented workbench.scm.active
 when-implemented workbenchState
 when-deferred LinkedEditingInputVisible
 when-deferred acceptSuggestionOnEnter
@@ -1438,5 +1439,4 @@ when-deferred whenFocus
 when-deferred withinEditSessionDiff
 when-deferred workbench.explorer.openEditorsView.active
 when-deferred workbench.panel.chat.view.copilot.active
-when-deferred workbench.scm.active
 when-deferred workbench.view.search.active

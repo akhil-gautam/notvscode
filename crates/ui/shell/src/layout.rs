@@ -165,6 +165,16 @@ pub const FIND_INPUT_RADIUS: f32 = tokens::RADIUS_SMALL;
 pub const FIND_TOGGLE_SIZE: f32 = 20.;
 pub const FIND_TOGGLE_GAP: f32 = 2.;
 pub const FIND_TOGGLE_RADIUS: f32 = 3.;
+/// The activity bar's number badge (modern-ui `.badge .badge-content`): 18px from the item's
+/// top, 3px from its right, 16px high with 4px padding, 9px semibold text.
+pub const ACTIVITY_BADGE_TOP: f32 = 18.;
+pub const ACTIVITY_BADGE_RIGHT: f32 = 3.;
+pub const ACTIVITY_BADGE_HEIGHT: f32 = 16.;
+pub const ACTIVITY_BADGE_MIN_WIDTH: f32 = 8.;
+pub const ACTIVITY_BADGE_PADDING_X: f32 = tokens::SPACING_4;
+pub const ACTIVITY_BADGE_FONT: f32 = 9.;
+pub const ACTIVITY_BADGE_RADIUS: f32 = 20.;
+
 /// `.monaco-count-badge`: 18px high, at least 18px wide, 11px text.
 pub const BADGE_HEIGHT: f32 = 18.;
 pub const BADGE_MIN_WIDTH: f32 = 18.;

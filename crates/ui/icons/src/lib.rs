@@ -122,6 +122,12 @@ icons! {
     GoToFile = "go-to-file", 0xEA94;
     Add = "add", 0xEA60;
     Terminal = "terminal", 0xEA85;
+    GitBranch = "git-branch", 0xEC6F;
+    GitBranchChanges = "git-branch-changes", 0xEC6C;
+    GitBranchStagedChanges = "git-branch-staged-changes", 0xEC6D;
+    GitBranchConflicts = "git-branch-conflicts", 0xEC6E;
+    GitCommit = "git-commit", 0xEAFC;
+    Tag = "tag", 0xEA66;
 }
 
 impl Icon {

@@ -53,6 +53,7 @@ pub enum SidebarView {
     #[default]
     Explorer,
     Search,
+    Scm,
 }
 
 pub struct SearchView {
@@ -1064,6 +1065,7 @@ impl Workbench {
         match view {
             SidebarView::Explorer => self.focus_explorer(window, cx),
             SidebarView::Search => self.show_search(window, cx),
+            SidebarView::Scm => self.show_scm(window, cx),
         }
     }
 

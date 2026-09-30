@@ -139,6 +139,20 @@ fn discovers_the_repository_from_a_subfolder() {
 }
 
 #[test]
+fn init_makes_a_repository_in_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    assert_eq!(Repository::discover(&root).unwrap(), None);
+    let repo = Repository::init(&root).unwrap().expect("a repository");
+    assert_eq!(repo.root(), root);
+    assert!(!repo.is_parent_of(&root));
+    assert_eq!(repo.state().unwrap().head.commit, None);
+    // A folder that is gone is git's error, not a panic.
+    let err = Repository::init(&root.join("missing")).unwrap_err();
+    assert!(matches!(err, nv_scm::ScmError::Io(_)), "{err:?}");
+}
+
+#[test]
 fn status_of_a_real_repository() {
     let repo = TestRepo::new();
     let r = Repository::discover(&repo.root).unwrap().unwrap();
