@@ -1,0 +1,223 @@
+//! Keep and Undo in the working set, against files the scripted agent changed.
+use nv_agent_host::{
+    AgentRef, AgentSession, HostDelegate, Input, ReviewDecision, Status, apply_text_edits,
+};
+use nv_fake_agent::{Script, Step, Turn, in_process};
+use nv_jsonrpc::Peer;
+use nv_text::TextEdit;
+use nv_threads::Thread;
+use serde_json::json;
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+struct Docs {
+    open: HashMap<PathBuf, String>,
+}
+
+impl HostDelegate for Docs {
+    fn open_text(&mut self, path: &Path) -> Option<String> {
+        self.open.get(path).cloned()
+    }
+    fn edit_open(&mut self, path: &Path, edits: &[TextEdit]) -> Result<(), String> {
+        let text = self.open.get_mut(path).ok_or("not open")?;
+        *text = apply_text_edits(text, edits)?;
+        fs::write(path, text.as_bytes()).map_err(|e| e.to_string())
+    }
+}
+
+struct Harness {
+    session: AgentSession,
+    rx: async_channel::Receiver<Input>,
+    docs: Docs,
+    cwd: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Harness {
+    /// A session whose one turn runs `steps` in a directory holding `files`.
+    fn new(files: &[(&str, &str)], steps: impl Fn(&Path) -> serde_json::Value) -> Harness {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path().canonicalize().expect("canonical");
+        for (name, text) in files {
+            fs::write(cwd.join(name), text).expect("write");
+        }
+        let script = Script {
+            turns: vec![Turn {
+                when: None,
+                steps: serde_json::from_value::<Vec<Step>>(steps(&cwd)).expect("steps"),
+            }],
+            ..Script::default()
+        };
+        let (reader, writer) = in_process(script);
+        let (peer, peer_rx) = Peer::from_streams(reader, writer);
+        let agent = AgentRef {
+            id: "fake".into(),
+            name: "Fake Agent".into(),
+            command: "nv-fake-agent".into(),
+        };
+        let thread = Thread::with_id("t1".into(), cwd.clone(), 1);
+        let (session, rx) = AgentSession::connect(agent, peer, peer_rx, cwd.clone(), thread, None);
+        let mut h = Harness {
+            session,
+            rx,
+            docs: Docs::default(),
+            cwd,
+            _dir: dir,
+        };
+        h.until(|s| s.status() != Status::Starting);
+        h
+    }
+
+    fn until(&mut self, done: impl Fn(&AgentSession) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(&self.session) {
+            assert!(Instant::now() < deadline, "timed out");
+            match self.rx.try_recv() {
+                Ok(input) => {
+                    self.session.handle(input, &mut self.docs);
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+    }
+
+    fn turn(&mut self) {
+        self.session.prompt("go").expect("prompt");
+        self.until(|s| !s.is_busy());
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.cwd.join(name)
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap_or_else(|_| "<missing>".into())
+    }
+}
+
+const BEFORE: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+const AFTER: &str = "ONE\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n";
+
+#[test]
+fn undoing_one_hunk_puts_back_only_that_part_of_the_file() {
+    let mut h = Harness::new(
+        &[("a.txt", BEFORE)],
+        |cwd| json!([{"do": "write", "path": cwd.join("a.txt"), "content": AFTER}]),
+    );
+    h.turn();
+    let a = h.path("a.txt");
+    assert_eq!(
+        h.session.review().file(&a).map(|f| f.hunks().len()),
+        Some(2)
+    );
+    let changed = h
+        .session
+        .review_decision(ReviewDecision::UndoHunk(a.clone(), 1), &mut h.docs)
+        .expect("undo");
+    assert_eq!(changed, std::slice::from_ref(&a));
+    assert_eq!(h.read("a.txt"), "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+    // The other hunk is still pending; keeping it settles the file.
+    h.session
+        .review_decision(ReviewDecision::KeepHunk(a.clone(), 0), &mut h.docs)
+        .expect("keep");
+    assert!(h.session.review().is_empty());
+    assert_eq!(h.read("a.txt"), "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+}
+
+#[test]
+fn undo_in_an_open_editor_is_an_edit_of_the_document() {
+    let mut h = Harness::new(
+        &[("a.txt", BEFORE)],
+        |cwd| json!([{"do": "write", "path": cwd.join("a.txt"), "content": AFTER}]),
+    );
+    let a = h.path("a.txt");
+    h.docs.open.insert(a.clone(), BEFORE.into());
+    h.turn();
+    assert_eq!(h.docs.open[&a], AFTER);
+    let changed = h
+        .session
+        .review_decision(ReviewDecision::UndoFile(a.clone()), &mut h.docs)
+        .expect("undo");
+    assert!(changed.is_empty(), "the editor did it: nothing to reload");
+    assert_eq!(h.docs.open[&a], BEFORE);
+    assert_eq!(h.read("a.txt"), BEFORE);
+}
+
+#[test]
+fn undo_all_deletes_created_files_and_keep_all_settles_everything() {
+    let mut h = Harness::new(&[("a.txt", BEFORE)], |cwd| {
+        json!([
+            {"do": "write", "path": cwd.join("a.txt"), "content": AFTER},
+            {"do": "write", "path": cwd.join("new.txt"), "content": "new\n"}
+        ])
+    });
+    h.turn();
+    assert_eq!(h.session.review().pending().count(), 2);
+    let mut changed = h
+        .session
+        .review_decision(ReviewDecision::UndoAll, &mut h.docs)
+        .expect("undo all");
+    changed.sort();
+    assert_eq!(changed, [h.path("a.txt"), h.path("new.txt")]);
+    assert_eq!(h.read("a.txt"), BEFORE);
+    assert_eq!(h.read("new.txt"), "<missing>");
+    assert!(h.session.review().is_empty());
+
+    let mut h = Harness::new(
+        &[("a.txt", BEFORE)],
+        |cwd| json!([{"do": "write", "path": cwd.join("a.txt"), "content": AFTER}]),
+    );
+    h.turn();
+    h.session
+        .review_decision(ReviewDecision::KeepAll, &mut h.docs)
+        .expect("keep all");
+    assert!(h.session.review().is_empty());
+    assert_eq!(h.read("a.txt"), AFTER);
+}
+
+#[test]
+fn a_decision_applies_to_what_the_user_sees_now() {
+    let mut h = Harness::new(
+        &[("a.txt", BEFORE)],
+        |cwd| json!([{"do": "write", "path": cwd.join("a.txt"), "content": AFTER}]),
+    );
+    h.turn();
+    // The user fixed the last line themselves: one hunk is left, and undoing it keeps theirs.
+    fs::write(h.path("a.txt"), "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n").expect("write");
+    let a = h.path("a.txt");
+    h.session
+        .review_decision(ReviewDecision::UndoHunk(a, 0), &mut h.docs)
+        .expect("undo");
+    assert_eq!(h.read("a.txt"), BEFORE);
+    assert!(h.session.review().is_empty());
+}
+
+#[test]
+fn text_edits_apply_in_order_and_bad_ranges_are_errors() {
+    let edits = [
+        TextEdit {
+            range: 4..7,
+            new_text: "TWO".into(),
+        },
+        TextEdit {
+            range: 0..3,
+            new_text: "1".into(),
+        },
+    ];
+    assert_eq!(apply_text_edits("one two", &edits).as_deref(), Ok("1 TWO"));
+    let bad = [TextEdit {
+        range: 5..99,
+        new_text: String::new(),
+    }];
+    assert!(apply_text_edits("one", &bad).is_err());
+    let split = [TextEdit {
+        range: 1..2,
+        new_text: String::new(),
+    }];
+    assert!(apply_text_edits("é", &split).is_err());
+}

@@ -1,0 +1,133 @@
+//! The user's decisions on the working set: keeping a change settles it; undoing one puts the
+//! file back, in its open editor (one undo step, saved) or on disk.
+use crate::{AgentSession, HostDelegate};
+use nv_review::ReviewAction;
+use nv_text::TextEdit;
+use std::path::{Path, PathBuf};
+
+/// One Keep or Undo in the working set (VS Code's `chatEditing.*` actions).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReviewDecision {
+    KeepHunk(PathBuf, usize),
+    UndoHunk(PathBuf, usize),
+    KeepFile(PathBuf),
+    UndoFile(PathBuf),
+    /// `chatEditing.acceptAllFiles`.
+    KeepAll,
+    /// `chatEditing.discardAllFiles`.
+    UndoAll,
+}
+
+/// `text` with `edits` (non-overlapping byte ranges into it) applied.
+pub fn apply_text_edits(text: &str, edits: &[TextEdit]) -> Result<String, String> {
+    let mut sorted: Vec<&TextEdit> = edits.iter().collect();
+    sorted.sort_by_key(|e| (e.range.start, e.range.end));
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for e in sorted {
+        let r = &e.range;
+        if r.start < at || r.end > text.len() || r.start > r.end {
+            return Err("the change no longer matches the file".to_string());
+        }
+        let (Some(keep), true) = (text.get(at..r.start), text.is_char_boundary(r.end)) else {
+            return Err("the change no longer matches the file".to_string());
+        };
+        out.push_str(keep);
+        out.push_str(&e.new_text);
+        at = r.end;
+    }
+    out.push_str(&text[at..]);
+    Ok(out)
+}
+
+/// The text the user sees for `path`: its open editor, else the disk (`None`: no file).
+fn visible_text(path: &Path, docs: &mut dyn HostDelegate) -> Option<String> {
+    docs.open_text(path)
+        .or_else(|| std::fs::read_to_string(path).ok())
+}
+
+/// Carry out `action`. Returns the path when the file changed on disk (not through an editor).
+fn apply(action: ReviewAction, docs: &mut dyn HostDelegate) -> Result<Option<PathBuf>, String> {
+    let fail = |path: &Path, e: String| format!("{}: {e}", path.display());
+    match action {
+        ReviewAction::Edit { path, edits } => {
+            if docs.open_text(&path).is_some() {
+                docs.edit_open(&path, &edits).map_err(|e| fail(&path, e))?;
+                return Ok(None);
+            }
+            let text = std::fs::read_to_string(&path).map_err(|e| fail(&path, e.to_string()))?;
+            let text = apply_text_edits(&text, &edits).map_err(|e| fail(&path, e))?;
+            std::fs::write(&path, text).map_err(|e| fail(&path, e.to_string()))?;
+            Ok(Some(path))
+        }
+        ReviewAction::Delete { path } => match std::fs::remove_file(&path) {
+            Ok(()) => Ok(Some(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
+            Err(e) => Err(fail(&path, e.to_string())),
+        },
+        ReviewAction::Restore { path, text } => {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| fail(&path, e.to_string()))?;
+            }
+            std::fs::write(&path, text).map_err(|e| fail(&path, e.to_string()))?;
+            Ok(Some(path))
+        }
+    }
+}
+
+impl AgentSession {
+    /// Carry out a Keep or Undo. The files involved are first re-read (editor or disk), so the
+    /// decision applies to what the user sees. Returns the files changed on disk, for open
+    /// editors to reload; an error names the file that could not be put back.
+    pub fn review_decision(
+        &mut self,
+        decision: ReviewDecision,
+        docs: &mut dyn HostDelegate,
+    ) -> Result<Vec<PathBuf>, String> {
+        let paths: Vec<PathBuf> = match &decision {
+            ReviewDecision::KeepHunk(p, _)
+            | ReviewDecision::UndoHunk(p, _)
+            | ReviewDecision::KeepFile(p)
+            | ReviewDecision::UndoFile(p) => vec![p.clone()],
+            ReviewDecision::KeepAll | ReviewDecision::UndoAll => {
+                self.review().files.iter().map(|f| f.path.clone()).collect()
+            }
+        };
+        for path in &paths {
+            let text = visible_text(path, docs);
+            self.review_mut().sync_current(path, text);
+        }
+        let review = self.review_mut();
+        let actions: Vec<ReviewAction> = match decision {
+            ReviewDecision::KeepHunk(p, i) => {
+                review.keep_hunk(&p, i);
+                Vec::new()
+            }
+            ReviewDecision::KeepFile(p) => {
+                review.keep_file(&p);
+                Vec::new()
+            }
+            ReviewDecision::KeepAll => {
+                review.keep_all();
+                Vec::new()
+            }
+            ReviewDecision::UndoHunk(p, i) => review.undo_hunk(&p, i).into_iter().collect(),
+            ReviewDecision::UndoFile(p) => review.undo_file(&p).into_iter().collect(),
+            ReviewDecision::UndoAll => review.undo_all(),
+        };
+        let mut changed = Vec::new();
+        let mut errors = Vec::new();
+        for action in actions {
+            match apply(action, docs) {
+                Ok(Some(path)) => changed.push(path),
+                Ok(None) => {}
+                Err(e) => errors.push(e),
+            }
+        }
+        if errors.is_empty() {
+            Ok(changed)
+        } else {
+            Err(errors.join("\n"))
+        }
+    }
+}

@@ -5,10 +5,12 @@
 //! thread. Documents open in editors are reached through a [`HostDelegate`]. No UI
 //! dependencies.
 mod delegate;
+mod review;
 mod session;
 mod worktree;
 
 pub use delegate::{HostDelegate, NoDocuments, match_line_endings, read_lines};
+pub use review::{ReviewDecision, apply_text_edits};
 pub use session::{
     AgentRef, AgentSession, HostEvent, Input, PermissionChoice, PermissionOptionInfo,
     PermissionPrompt, PromptError, Status, Usage, exit_message,
