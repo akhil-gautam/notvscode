@@ -518,7 +518,9 @@ impl Session {
             let line = String::from_utf8_lossy(&buf);
             match serde_json::from_str::<Value>(&line) {
                 Ok(message) => self.message(&message),
-                Err(_) => tracing::debug!("claude: not JSON: {line}"),
+                Err(_) => {
+                    tracing::debug!("claude: skipping {} bytes that are not JSON", line.len())
+                }
             }
         }
         self.alive.store(false, Ordering::SeqCst);
