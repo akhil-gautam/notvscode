@@ -1,8 +1,11 @@
 //! File IO for the editor: streaming UTF-8 load into a `Rope` with BOM and line-ending
-//! detection, and atomic save that preserves both. No UI dependencies.
+//! detection, atomic save that preserves both, and directory watching ([`watch`]). No UI
+//! dependencies.
 //!
 //! v1 loads synchronously (callers run it on a background executor). `LoadState` and the
 //! progress callback are the shape the streaming large-file UX builds on in a later plan.
+pub mod watch;
+
 use nv_text::{LineEnding, Rope, RopeBuilder};
 use std::{
     fs,
