@@ -17,15 +17,25 @@ const GOLDEN: &str = concat!(
     "/tests/fixtures/keymap-coverage.txt"
 );
 
+/// `(command, when)` of every default entry. An entry without a string `command` would
+/// escape classification, so it fails the test instead of being skipped.
 fn default_entries() -> Vec<(String, Option<String>)> {
     let json = nv_jsonc::strip_comments(Keymap::default_macos_json());
     let entries: Vec<serde_json::Value> = serde_json::from_str(&json).expect("keymap is JSON");
-    entries
+    let (named, unnamed): (Vec<_>, Vec<_>) = entries
         .iter()
-        .filter_map(|e| {
-            let command = e.get("command")?.as_str()?;
+        .partition(|e| e.get("command").and_then(|c| c.as_str()).is_some());
+    assert!(
+        unnamed.is_empty(),
+        "{} default keymap entries have no string command: {unnamed:#?}",
+        unnamed.len()
+    );
+    named
+        .iter()
+        .map(|e| {
+            let command = e["command"].as_str().unwrap_or_default();
             let when = e.get("when").and_then(|w| w.as_str()).map(str::to_string);
-            Some((command.trim_start_matches('-').to_string(), when))
+            (command.trim_start_matches('-').to_string(), when)
         })
         .collect()
 }
@@ -83,6 +93,7 @@ fn every_default_command_and_when_key_is_classified(cx: &mut TestAppContext) {
         let reg = &cx.global::<Commands>().0;
         classify(&|id| reg.contains(id))
     });
+    assert!(!actual.contains("when-unparsable"), "every `when` parses");
     if std::env::var_os("NV_BLESS").is_some() {
         std::fs::write(GOLDEN, &actual).unwrap();
         return;
@@ -98,7 +109,6 @@ fn every_default_command_and_when_key_is_classified(cx: &mut TestAppContext) {
              stale lines: {gone:#?}\nnew lines: {new:#?}"
         );
     }
-    assert!(!actual.contains("when-unparsable"), "every `when` parses");
 }
 
 #[gpui::test]
