@@ -4,9 +4,11 @@ use nv_editor::{
     testing::{editor, editor_with},
 };
 use nv_editor_view::plan::{
-    LineMeasure, Metrics, MonoMeasure, RenderPlan, ViewState, build_plan, marked_in_line,
-    rows_to_shape, runs_for, visible_rows,
+    Decorations, LineKind, LineMeasure, Metrics, MonoMeasure, QuickDiffKind, QuickDiffMark,
+    RectKind, RenderPlan, TextKind, ViewState, build_plan, marked_in_line, rows_to_shape, runs_for,
+    visible_rows,
 };
+use std::rc::Rc;
 
 const M: Metrics = Metrics {
     line_height: 18.0,
@@ -373,4 +375,88 @@ fn a_range_highlight_paints_its_whole_lines_under_the_find_decorations() {
         .filter(|l| l.starts_with("RangeHighlight"))
         .collect();
     assert!(rows[1].contains("y=18"), "the second line: {snap}");
+}
+
+fn decorated(decorations: Decorations) -> ViewState {
+    ViewState {
+        decorations: Rc::new(decorations),
+        ..ViewState::default()
+    }
+}
+
+#[test]
+fn quick_diff_marks_sit_in_the_line_decorations_lane() {
+    let mut ed = editor("|one\ntwo\nthree\nfour\nfive");
+    let mark = |kind, rows, secondary| QuickDiffMark {
+        kind,
+        rows,
+        secondary,
+    };
+    let state = decorated(Decorations {
+        marks: vec![
+            mark(QuickDiffKind::Added, 0..1, false),
+            mark(QuickDiffKind::Deleted, 0..1, false),
+            mark(QuickDiffKind::Modified, 1..3, true),
+            // Below the viewport, and past the end of the buffer (marks from before an edit).
+            mark(QuickDiffKind::Modified, 3..4, false),
+            mark(QuickDiffKind::Added, 40..50, false),
+        ],
+        ..Decorations::default()
+    });
+    let p = plan(&mut ed, &state);
+    let marks: Vec<(RectKind, f32, f32, f32, f32)> = p
+        .rects
+        .iter()
+        .filter(|r| matches!(r.kind, RectKind::QuickDiff { .. }))
+        .map(|r| (r.kind, r.x, r.y, r.w, r.h))
+        .collect();
+    let kind = |kind, secondary| RectKind::QuickDiff { kind, secondary };
+    // The lane starts at 40 (glyph margin 18, numbers 22); marks are 5px in and 3px wide, a
+    // deletion a 4 x 8 triangle on the row's bottom edge.
+    assert_eq!(
+        marks,
+        [
+            (kind(QuickDiffKind::Added, false), 45.0, 0.0, 3.0, 18.0),
+            (kind(QuickDiffKind::Deleted, false), 45.0, 14.0, 4.0, 8.0),
+            (kind(QuickDiffKind::Modified, true), 45.0, 18.0, 3.0, 18.0),
+            (kind(QuickDiffKind::Modified, true), 45.0, 36.0, 3.0, 18.0),
+        ]
+    );
+}
+
+#[test]
+fn a_diff_pane_paints_line_and_char_backgrounds_and_its_own_numbers() {
+    let mut ed = editor("|same\nnew line\n\nend");
+    let state = decorated(Decorations {
+        lines: vec![(1..2, LineKind::Inserted), (2..3, LineKind::Padding)],
+        text: vec![(5..8, TextKind::Inserted)],
+        // Shorter than the buffer: the rest have no number.
+        numbers: Some(vec![Some(1), Some(2), None]),
+        ..Decorations::default()
+    });
+    let p = plan(&mut ed, &state);
+    assert_eq!(
+        p.rows.iter().map(|r| r.number).collect::<Vec<_>>(),
+        [Some(1), Some(2), None]
+    );
+    let rects: Vec<(RectKind, f32, f32, f32)> = p
+        .rects
+        .iter()
+        .filter(|r| matches!(r.kind, RectKind::Line(_) | RectKind::Text(_)))
+        .map(|r| (r.kind, r.x, r.y, r.w))
+        .collect();
+    // An inserted line spans the gutter and the text; padding only the text area.
+    assert_eq!(
+        rects,
+        [
+            (RectKind::Line(LineKind::Inserted), 0.0, 18.0, 400.0),
+            (RectKind::Line(LineKind::Padding), 66.0, 36.0, 334.0),
+            (RectKind::Text(TextKind::Inserted), 66.0, 18.0, 3.0 * 7.2),
+        ]
+    );
+    assert_eq!(
+        p.rects[0].kind,
+        RectKind::Line(LineKind::Inserted),
+        "line backgrounds paint first"
+    );
 }

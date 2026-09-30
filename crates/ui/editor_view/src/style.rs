@@ -40,6 +40,7 @@ pub struct EditorStyle {
     /// Indexed by `HighlightId.0`.
     pub tokens: Vec<TokenPaint>,
     pub find: FindStyle,
+    pub diff: DiffStyle,
     /// `None` with `editor.minimap.enabled: false`.
     pub minimap: Option<MinimapStyle>,
 }
@@ -70,6 +71,71 @@ impl MinimapStyle {
             slider: color("minimapSlider.background"),
             slider_hover: color("minimapSlider.hoverBackground"),
             slider_active: color("minimapSlider.activeBackground"),
+        }
+    }
+}
+
+/// Quick diff marks (`editorGutter.*`) and the diff editor's backgrounds (`diffEditor.*`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiffStyle {
+    pub added: Hsla,
+    pub added_secondary: Hsla,
+    pub modified: Hsla,
+    pub modified_secondary: Hsla,
+    pub deleted: Hsla,
+    pub deleted_secondary: Hsla,
+    /// `diffEditor.insertedLineBackground`, else `insertedTextBackground` (the
+    /// `diffEditorGutter.*` colours default to these).
+    pub inserted_line: Hsla,
+    pub removed_line: Hsla,
+    pub inserted_text: Hsla,
+    pub removed_text: Hsla,
+    /// `diffEditor.diagonalFill`.
+    pub diagonal_fill: Hsla,
+}
+
+impl DiffStyle {
+    pub fn from_theme(theme: &Theme) -> Self {
+        let clear = nv_theme::Rgba {
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a: 0.,
+        };
+        let color = |key: &str| hsla(theme.color_or(key, clear));
+        let line =
+            |line: &str, text: &str| theme.color(line).map(hsla).unwrap_or_else(|| color(text));
+        Self {
+            added: color("editorGutter.addedBackground"),
+            added_secondary: color("editorGutter.addedSecondaryBackground"),
+            modified: color("editorGutter.modifiedBackground"),
+            modified_secondary: color("editorGutter.modifiedSecondaryBackground"),
+            deleted: color("editorGutter.deletedBackground"),
+            deleted_secondary: color("editorGutter.deletedSecondaryBackground"),
+            inserted_line: line(
+                "diffEditor.insertedLineBackground",
+                "diffEditor.insertedTextBackground",
+            ),
+            removed_line: line(
+                "diffEditor.removedLineBackground",
+                "diffEditor.removedTextBackground",
+            ),
+            inserted_text: color("diffEditor.insertedTextBackground"),
+            removed_text: color("diffEditor.removedTextBackground"),
+            diagonal_fill: color("diffEditor.diagonalFill"),
+        }
+    }
+
+    /// A quick diff mark's colour.
+    pub fn mark(&self, kind: crate::plan::QuickDiffKind, secondary: bool) -> Hsla {
+        use crate::plan::QuickDiffKind::*;
+        match (kind, secondary) {
+            (Added, false) => self.added,
+            (Added, true) => self.added_secondary,
+            (Modified, false) => self.modified,
+            (Modified, true) => self.modified_secondary,
+            (Deleted, false) => self.deleted,
+            (Deleted, true) => self.deleted_secondary,
         }
     }
 }
@@ -205,6 +271,7 @@ impl EditorStyle {
                 })
                 .collect(),
             find: FindStyle::from_theme(theme),
+            diff: DiffStyle::from_theme(theme),
             minimap: Some(MinimapStyle::from_theme(theme)),
         }
     }
@@ -224,6 +291,12 @@ impl EditorStyle {
             CurrentFindMatch => Some(self.find.match_background),
             Cursor => Some(self.cursor),
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),
+            Line(crate::plan::LineKind::Inserted) => Some(self.diff.inserted_line),
+            Line(crate::plan::LineKind::Removed) => Some(self.diff.removed_line),
+            Line(crate::plan::LineKind::Padding) => Some(self.diff.diagonal_fill),
+            Text(crate::plan::TextKind::Inserted) => Some(self.diff.inserted_text),
+            Text(crate::plan::TextKind::Removed) => Some(self.diff.removed_text),
+            QuickDiff { kind, secondary } => Some(self.diff.mark(kind, secondary)),
         }
     }
 

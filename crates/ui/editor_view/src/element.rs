@@ -5,19 +5,26 @@ use crate::{
     EditorStyle, EditorView,
     cache::LayoutKey,
     cache::MinimapRowsKey,
-    plan::{self, LineMeasure, Metrics, RectKind, RenderPlan, ViewState},
+    plan::{self, LineKind, LineMeasure, Metrics, QuickDiffKind, RectKind, RenderPlan, ViewState},
     scrollbars::SliderState,
     view::{self, LayoutSnapshot, MinimapFrame, MinimapKey, RowsKey, ScrollState},
 };
 use gpui::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, Font, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    IntoElement, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, ShapedLine,
-    SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px,
-    relative, size,
+    IntoElement, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
+    ShapedLine, SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font,
+    pattern_slash, point, px, relative, size,
 };
 use nv_display::DisplayLine;
 use std::rc::Rc;
+
+/// `.dirty-diff-modified.pattern`: a -45deg gradient, half colour, on a 3px tile: `/` stripes
+/// whose period along a side is 3px, half of it coloured.
+const MODIFIED_PATTERN: (f32, f32) = (1.5, 1.5);
+/// `.diagonal-fill`: -45deg, colour for 12.5% of each half of an 8px tile: a 2px stripe in
+/// every 8px along a side.
+const DIAGONAL_FILL: (f32, f32) = (2.0, 6.0);
 
 /// How much of a minimap char cell VS Code's 1 × 2px glyphs cover, on average.
 const MINIMAP_CHAR_OPACITY: f32 = 0.5;
@@ -258,6 +265,7 @@ impl Element for EditorElement {
                 find_scope,
                 range_highlight: view.range_highlight.clone(),
                 minimap_max_column,
+                decorations: view.decorations.clone(),
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
             let plan = Rc::new(plan::build_plan(
@@ -424,6 +432,14 @@ impl Element for EditorElement {
         };
         let plan = &prepaint.plan;
         window.paint_quad(fill(bounds, style.background));
+        for r in &plan.rects {
+            if matches!(
+                r.kind,
+                RectKind::Line(LineKind::Inserted | LineKind::Removed)
+            ) {
+                paint(window, r);
+            }
+        }
         // Text-area layers are clipped at the gutter and the minimap, like VS Code's
         // scrollable content.
         let content_right = plan.minimap.map_or(bounds.size.width, |mm| px(mm.x));
@@ -437,6 +453,14 @@ impl Element for EditorElement {
         .intersect(&bounds);
         window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
             for r in &plan.rects {
+                if r.kind == RectKind::Line(LineKind::Padding) {
+                    let mut q = quad(r);
+                    let (on, off) = DIAGONAL_FILL;
+                    q.background = pattern_slash(style.diff.diagonal_fill, on, off);
+                    window.paint_quad(q);
+                }
+            }
+            for r in &plan.rects {
                 if matches!(
                     r.kind,
                     RectKind::CurrentLine
@@ -444,6 +468,7 @@ impl Element for EditorElement {
                         | RectKind::SelectionCutout
                         | RectKind::RangeHighlight
                         | RectKind::FindScope
+                        | RectKind::Text(_)
                         | RectKind::FindMatch
                         | RectKind::CurrentFindMatch
                 ) {
@@ -464,6 +489,33 @@ impl Element for EditorElement {
             }
         });
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for r in &plan.rects {
+                let RectKind::QuickDiff { kind, secondary } = r.kind else {
+                    continue;
+                };
+                let color = style.diff.mark(kind, secondary);
+                match kind {
+                    QuickDiffKind::Added => paint(window, r),
+                    QuickDiffKind::Modified => {
+                        let mut q = quad(r);
+                        let (on, off) = MODIFIED_PATTERN;
+                        q.background = pattern_slash(color, on, off);
+                        window.paint_quad(q);
+                    }
+                    QuickDiffKind::Deleted => {
+                        let (x, y) = (origin.x + px(r.x), origin.y + px(r.y));
+                        let mut b = PathBuilder::fill();
+                        b.move_to(point(x, y));
+                        b.line_to(point(x + px(r.w), y + px(r.h / 2.0)));
+                        b.line_to(point(x, y + px(r.h)));
+                        b.close();
+                        match b.build() {
+                            Ok(path) => window.paint_path(path, color),
+                            Err(err) => tracing::warn!(?err, "failed to build a deleted mark"),
+                        }
+                    }
+                }
+            }
             for (number, y) in &prepaint.numbers {
                 let x = origin.x + px(plan.number_right) - number.width();
                 let at = point(x, origin.y + px(*y));

@@ -1,6 +1,9 @@
 //! Editor colours from the theme: focused and unfocused selection and current line.
 use gpui::{Hsla, Rgba};
-use nv_editor_view::{EditorStyle, plan::RectKind};
+use nv_editor_view::{
+    EditorStyle,
+    plan::{LineKind, QuickDiffKind, RectKind, TextKind},
+};
 use nv_theme::Theme;
 
 fn hex(rgba: u32) -> Hsla {
@@ -41,4 +44,25 @@ fn unfocused_editors_use_the_inactive_selection_and_line_highlight() {
         Some(style.background)
     );
     assert_eq!(style.background, hex(0x121314ff));
+}
+
+#[test]
+fn quick_diff_and_diff_editor_colours_come_from_the_theme() {
+    let style = EditorStyle::from_theme(&Theme::dark_2026());
+    let mark = |kind, secondary| style.rect_color(RectKind::QuickDiff { kind, secondary }, true);
+    assert_eq!(mark(QuickDiffKind::Added, false), Some(hex(0x72c892ff)));
+    assert_eq!(mark(QuickDiffKind::Modified, true), Some(hex(0x003c6aff)));
+    assert_eq!(mark(QuickDiffKind::Deleted, false), Some(hex(0xf28772ff)));
+    assert_eq!(
+        style.rect_color(RectKind::Line(LineKind::Inserted), false),
+        Some(hex(0x347d3926))
+    );
+    assert_eq!(
+        style.rect_color(RectKind::Line(LineKind::Padding), false),
+        Some(hex(0xcccccc33))
+    );
+    assert_eq!(
+        style.rect_color(RectKind::Text(TextKind::Removed), false),
+        Some(hex(0xf470674d))
+    );
 }

@@ -7,7 +7,7 @@ use gpui::{
 use nv_editor::testing::{editor, marked};
 use nv_editor_view::{
     EditorEvent, EditorStyle, EditorView,
-    plan::{MINIMAP_GUTTER, RectKind},
+    plan::{Decorations, MINIMAP_GUTTER, QuickDiffKind, QuickDiffMark, RectKind},
 };
 use nv_keymap::ContextKeys;
 use nv_theme::Theme;
@@ -500,4 +500,37 @@ fn focusing_the_find_widget_does_not_say_the_editor_changed(cx: &mut TestAppCont
         events.borrow()
     );
     assert!(events.borrow().contains(&EditorEvent::WidgetFocusMoved));
+}
+
+#[gpui::test]
+fn decorations_reach_the_painted_plan(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "a|\nb");
+    let marks = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            v.last_plan()
+                .expect("painted")
+                .rects
+                .iter()
+                .filter(|r| matches!(r.kind, RectKind::QuickDiff { .. }))
+                .map(|r| (r.x, r.y))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert!(marks(&view, cx).is_empty());
+    view.update(cx, |v, cx| {
+        v.set_decorations(
+            Decorations {
+                marks: vec![QuickDiffMark {
+                    kind: QuickDiffKind::Modified,
+                    rows: 1..2,
+                    secondary: false,
+                }],
+                ..Decorations::default()
+            },
+            cx,
+        )
+    });
+    assert_eq!(marks(&view, cx), [(45.0, ROW)]);
 }

@@ -3,7 +3,7 @@
 use nv_display::{ColumnRun, DisplayLine};
 use nv_editor::Editor;
 use nv_syntax::HighlightId;
-use std::{borrow::Borrow, fmt::Write as _, ops::Range};
+use std::{borrow::Borrow, fmt::Write as _, ops::Range, rc::Rc};
 
 /// VS Code `glyphMarginDecorationLaneCount` with no glyph decorations (`Loe`:
 /// `this._glyphMarginDecorationLaneCount=1`); the glyph margin is one line height per lane.
@@ -33,6 +33,16 @@ pub const SELECTION_RADIUS: f32 = 3.0;
 pub const SLIDER_RADIUS: f32 = 4.0;
 /// `SelectionsOverlay.ROUNDED_PIECE_WIDTH`: the pieces that join a selection's inner corners.
 pub const ROUNDED_PIECE_WIDTH: f32 = 10.0;
+
+/// A quick diff mark's place in the line decorations lane (`.dirty-diff-glyph{margin-left:5px}`)
+/// and width (`scm.diffDecorationsGutterWidth`, 3).
+pub const QUICK_DIFF_LEFT: f32 = 5.0;
+pub const QUICK_DIFF_WIDTH: f32 = 3.0;
+/// The deleted mark (`.dirty-diff-deleted:after`): a 4px border-left between 4px transparent
+/// top and bottom borders, `bottom:-4px`, so a triangle 4 wide and 8 tall on the line's
+/// bottom edge.
+pub const QUICK_DIFF_DELETED_WIDTH: f32 = 4.0;
+pub const QUICK_DIFF_DELETED_HEIGHT: f32 = 8.0;
 
 /// Minimap rows and chars in CSS pixels (`renderCharacters`: 2px lines, 1px chars at
 /// `editor.minimap.scale` 1 on any pixel ratio).
@@ -305,6 +315,55 @@ pub struct ViewState {
     pub range_highlight: Option<Range<usize>>,
     /// `editor.minimap.maxColumn` with the minimap on.
     pub minimap_max_column: Option<u32>,
+    pub decorations: Rc<Decorations>,
+}
+
+/// A quick diff mark's shape (`dirty-diff-added`, `-modified`, `-deleted`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickDiffKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// A quick diff mark on buffer rows `rows` (a deletion marks one row, at its bottom edge).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickDiffMark {
+    pub kind: QuickDiffKind,
+    pub rows: Range<u32>,
+    /// `editorGutter.*SecondaryBackground` (staged changes).
+    pub secondary: bool,
+}
+
+/// A diff pane's whole-line background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    /// `line-insert` and `gutter-insert`.
+    Inserted,
+    /// `line-delete` and `gutter-delete`.
+    Removed,
+    /// A row that keeps the two sides aligned (`diagonal-fill`, text area only).
+    Padding,
+}
+
+/// A diff pane's changed characters (`char-insert`, `char-delete`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextKind {
+    Inserted,
+    Removed,
+}
+
+/// What other parts paint on an editor: quick diff marks in the gutter, and a diff pane's
+/// line and character backgrounds and line numbers. Every list is sorted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Decorations {
+    pub marks: Vec<QuickDiffMark>,
+    /// Buffer rows.
+    pub lines: Vec<(Range<u32>, LineKind)>,
+    /// Buffer bytes.
+    pub text: Vec<(Range<usize>, TextKind)>,
+    /// The number each buffer row shows (`None`: no number), instead of `row + 1`.
+    pub numbers: Option<Vec<Option<u32>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,6 +384,17 @@ pub enum RectKind {
     Cursor,
     ScrollbarThumb,
     HorizontalScrollbarThumb,
+    /// A diff pane's line: gutter and text for inserted and removed lines, the text area for
+    /// padding.
+    Line(LineKind),
+    /// A diff pane's changed characters.
+    Text(TextKind),
+    /// A quick diff mark: a bar in the line decorations lane, or a deletion's triangle (its
+    /// bounding box).
+    QuickDiff {
+        kind: QuickDiffKind,
+        secondary: bool,
+    },
 }
 
 /// Corner radii, clockwise from the top left.
@@ -403,8 +473,9 @@ pub struct PlannedRow {
 pub struct RenderPlan {
     pub minimap: Option<MinimapLayout>,
     pub rows: Vec<PlannedRow>,
-    /// Paint order: current-line highlights, selection joins (selection and cutout pieces,
-    /// in order), selections, cursors, scrollbar thumb.
+    /// Paint order: diff line backgrounds, current-line highlights, selection joins
+    /// (selection and cutout pieces, in order), selections, find scope, changed characters,
+    /// find matches, quick diff marks, cursors, scrollbar thumbs.
     pub rects: Vec<Rect>,
     pub number_right: f32,
     pub text_x: f32,
@@ -545,7 +616,12 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         .map(|l| PlannedRow {
             row: l.row,
             y: y_of(l.row),
-            number: l.buffer_row.map(|r| r + 1),
+            number: match &state.decorations.numbers {
+                Some(numbers) => l
+                    .buffer_row
+                    .and_then(|r| numbers.get(r as usize).copied().flatten()),
+                None => l.buffer_row.map(|r| r + 1),
+            },
             active: primary_row == Some(l.row),
             text: l.text.clone(),
             runs: runs_for(l, marked_in_line(l, state.marked.as_ref())),
@@ -553,6 +629,27 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         .collect();
 
     let mut rects = Vec::new();
+    let decorations = &state.decorations;
+    // A diff pane's line backgrounds, under everything (the margin's `gutter-insert` and the
+    // content's `line-insert` make one band).
+    for (range, kind) in &decorations.lines {
+        for l in lines.iter().filter(|l| in_view(l.row)) {
+            if l.buffer_row.is_some_and(|r| range.contains(&r)) {
+                let x = if *kind == LineKind::Padding {
+                    text_x
+                } else {
+                    0.0
+                };
+                rects.push(Rect::new(
+                    RectKind::Line(*kind),
+                    x,
+                    y_of(l.row),
+                    (content_right - x).max(0.0),
+                    m.line_height,
+                ));
+            }
+        }
+    }
     // Current line: every cursor's row, hidden while any selection is non-empty (VS Code
     // `_selectionIsEmpty = selections.every(isEmpty)`).
     if sels.iter().all(|s| s.is_empty()) {
@@ -682,16 +779,8 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             }
         }
     }
-    let begin = state.find_matches.partition_point(|r| r.end < first_byte);
-    for r in state.find_matches[begin..]
-        .iter()
-        .take_while(|r| !lines.is_empty() && r.start <= last_byte)
-    {
-        let kind = if state.current_match.as_ref() == Some(r) {
-            RectKind::CurrentFindMatch
-        } else {
-            RectKind::FindMatch
-        };
+    // A buffer range's piece on each row (a covered line break adds a half-width sliver).
+    let range_rects = |r: &Range<usize>, kind: RectKind, rects: &mut Vec<Rect>| {
         for (ix, l) in lines.iter().enumerate() {
             let (start, end) = (l.buffer_start, ends[ix]);
             if !in_view(l.row)
@@ -715,6 +804,56 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                     m.line_height,
                 ));
             }
+        }
+    };
+    let begin = decorations
+        .text
+        .partition_point(|(r, _)| r.end < first_byte);
+    for (r, kind) in decorations.text[begin..]
+        .iter()
+        .take_while(|(r, _)| !lines.is_empty() && r.start <= last_byte)
+    {
+        range_rects(r, RectKind::Text(*kind), &mut rects);
+    }
+    let begin = state.find_matches.partition_point(|r| r.end < first_byte);
+    for r in state.find_matches[begin..]
+        .iter()
+        .take_while(|r| !lines.is_empty() && r.start <= last_byte)
+    {
+        let kind = if state.current_match.as_ref() == Some(r) {
+            RectKind::CurrentFindMatch
+        } else {
+            RectKind::FindMatch
+        };
+        range_rects(r, kind, &mut rects);
+    }
+    // Quick diff marks, a row at a time like VS Code's line decorations.
+    let mark_x = m.gutter(total).decorations_left + QUICK_DIFF_LEFT;
+    let first_row = lines.iter().find_map(|l| l.buffer_row).unwrap_or(0);
+    let begin = decorations
+        .marks
+        .partition_point(|mark| mark.rows.end <= first_row);
+    for mark in &decorations.marks[begin..] {
+        let kind = RectKind::QuickDiff {
+            kind: mark.kind,
+            secondary: mark.secondary,
+        };
+        for l in lines.iter().filter(|l| in_view(l.row)) {
+            if !l.buffer_row.is_some_and(|r| mark.rows.contains(&r)) {
+                continue;
+            }
+            let y = y_of(l.row);
+            rects.push(if mark.kind == QuickDiffKind::Deleted {
+                Rect::new(
+                    kind,
+                    mark_x,
+                    y + m.line_height - QUICK_DIFF_DELETED_HEIGHT / 2.0,
+                    QUICK_DIFF_DELETED_WIDTH,
+                    QUICK_DIFF_DELETED_HEIGHT,
+                )
+            } else {
+                Rect::new(kind, mark_x, y, QUICK_DIFF_WIDTH, m.line_height)
+            });
         }
     }
     if state.focused && state.cursor_visible {

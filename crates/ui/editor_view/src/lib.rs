@@ -11,5 +11,5 @@ pub mod style;
 mod view;
 
 pub use element::EditorElement;
-pub use style::{EditorStyle, FindStyle, MinimapStyle, TokenPaint};
+pub use style::{DiffStyle, EditorStyle, FindStyle, MinimapStyle, TokenPaint};
 pub use view::{CONTEXT_KEYS, EditorEvent, EditorView};

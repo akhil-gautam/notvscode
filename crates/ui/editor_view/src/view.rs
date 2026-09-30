@@ -1,7 +1,7 @@
 use crate::{
     EditorElement, EditorStyle,
     cache::{LayoutKey, LineLayoutCache},
-    plan::{self, Metrics, RectKind},
+    plan::{self, Decorations, Metrics, RectKind},
     scrollbars::{ScrollbarVisibility, SliderState},
 };
 use gpui::{
@@ -18,6 +18,7 @@ use nv_text::Bias;
 use nv_widgets::busy::{self, Unavailable};
 use std::{
     ops::Range,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -215,6 +216,7 @@ pub struct EditorView {
     pub(crate) minimap_hover: bool,
     /// Dragging the minimap slider: where in the slider it was grabbed.
     pub(crate) minimap_drag: Option<f32>,
+    pub(crate) decorations: Rc<Decorations>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -250,6 +252,7 @@ impl EditorView {
             find_widget,
             minimap_hover: false,
             minimap_drag: None,
+            decorations: Rc::default(),
             style,
             marked: None,
             range_highlight: None,
@@ -313,6 +316,18 @@ impl EditorView {
         self.autoscroll = None;
         cx.emit(EditorEvent::Changed);
         cx.notify();
+    }
+
+    /// Quick diff marks, or a diff pane's backgrounds and numbers.
+    pub fn set_decorations(&mut self, decorations: Decorations, cx: &mut Context<Self>) {
+        if *self.decorations != decorations {
+            self.decorations = Rc::new(decorations);
+            cx.notify();
+        }
+    }
+
+    pub fn decorations(&self) -> &Decorations {
+        &self.decorations
     }
 
     /// `editor.cursorBlinking`: `false` (`solid`) keeps the cursor on; every other mode
