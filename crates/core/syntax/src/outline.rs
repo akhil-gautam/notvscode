@@ -171,11 +171,11 @@ pub fn document_symbols(state: &mut SyntaxState) -> Vec<Symbol> {
     let mut out = Vec::new();
     let root = tree.root_node();
     match id {
-        "json" => json_children(&cx, root, &mut out),
+        "json" => json_children(&cx, root, 0, &mut out),
         "toml" => toml_symbols(&cx, root, &mut out),
         "markdown" => markdown_symbols(&cx, root, &mut out),
         "rust" | "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "python" => {
-            walk(&cx, root, None, &mut out)
+            walk(&cx, root, None, 0, &mut out)
         }
         _ => {}
     }
@@ -218,6 +218,11 @@ pub fn flatten(symbols: &[Symbol]) -> Vec<FlatSymbol<'_>> {
     out
 }
 
+/// How deep the walks descend into the tree. Deeper nodes (a minified `1+1+…` chain,
+/// generated JSON) are left out of the outline rather than overflowing the stack; VS Code's
+/// providers bound their walks too.
+const MAX_DEPTH: usize = 256;
+
 struct Cx<'a> {
     rope: &'a Rope,
     id: &'static str,
@@ -247,21 +252,24 @@ fn named(cx: &Cx, kind: SymbolKind, node: Node, field: &str) -> Option<Symbol> {
 
 /// Recursive walk for code languages: a declaration becomes a symbol whose children are
 /// the declarations inside it; other nodes are transparent.
-fn walk(cx: &Cx, node: Node, parent: Option<SymbolKind>, out: &mut Vec<Symbol>) {
+fn walk(cx: &Cx, node: Node, parent: Option<SymbolKind>, depth: usize, out: &mut Vec<Symbol>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         let found = match cx.id {
             "rust" => rust_symbol(cx, child, parent),
             "python" => python_symbol(cx, child, parent),
-            _ => js_symbol(cx, child, parent),
+            _ => js_symbol(cx, child, parent, depth),
         };
         match found {
             Some(Found::Symbol(mut s)) => {
-                walk(cx, child, Some(s.kind), &mut s.children);
+                walk(cx, child, Some(s.kind), depth + 1, &mut s.children);
                 out.push(s);
             }
             Some(Found::Many(many)) => out.extend(many),
-            None => walk(cx, child, parent, out),
+            None => walk(cx, child, parent, depth + 1, out),
         }
     }
 }
@@ -330,7 +338,7 @@ fn python_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Foun
     s.map(Found::Symbol)
 }
 
-fn js_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found> {
+fn js_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>, depth: usize) -> Option<Found> {
     use SymbolKind::*;
     let s = match node.kind() {
         "function_declaration" | "generator_function_declaration" | "function_signature" => {
@@ -380,7 +388,7 @@ fn js_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found> {
                 };
                 let mut s = symbol(kind, cx.text(name), decl, name);
                 if let Some(v) = value {
-                    walk_value(cx, v, kind, &mut s.children);
+                    walk_value(cx, v, kind, depth + 1, &mut s.children);
                 }
                 many.push(s);
             }
@@ -392,9 +400,9 @@ fn js_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found> {
 }
 
 /// A variable's initializer: the declarations inside a function or class value.
-fn walk_value(cx: &Cx, value: Node, kind: SymbolKind, out: &mut Vec<Symbol>) {
+fn walk_value(cx: &Cx, value: Node, kind: SymbolKind, depth: usize, out: &mut Vec<Symbol>) {
     if matches!(kind, SymbolKind::Function | SymbolKind::Class) {
-        walk(cx, value, Some(kind), out);
+        walk(cx, value, Some(kind), depth, out);
     }
 }
 
@@ -441,11 +449,14 @@ fn json_detail(cx: &Cx, value: Node) -> Option<String> {
 }
 
 /// Symbols for the members of an object or the items of an array (named by index).
-fn json_children(cx: &Cx, node: Node, out: &mut Vec<Symbol>) {
+fn json_children(cx: &Cx, node: Node, depth: usize, out: &mut Vec<Symbol>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         match (node.kind(), child.kind()) {
-            ("document", "object" | "array") => json_children(cx, child, out),
+            ("document", "object" | "array") => json_children(cx, child, depth + 1, out),
             ("object", "pair") => {
                 let (Some(key), Some(value)) = (
                     child.child_by_field_name("key"),
@@ -460,13 +471,13 @@ fn json_children(cx: &Cx, node: Node, out: &mut Vec<Symbol>) {
                     key,
                 );
                 s.detail = json_detail(cx, value);
-                json_children(cx, value, &mut s.children);
+                json_children(cx, value, depth + 1, &mut s.children);
                 out.push(s);
             }
             ("array", _) if !child.is_extra() => {
                 let mut s = symbol(json_kind(child), out.len().to_string(), child, child);
                 s.detail = json_detail(cx, child);
-                json_children(cx, child, &mut s.children);
+                json_children(cx, child, depth + 1, &mut s.children);
                 out.push(s);
             }
             _ => {}
@@ -487,7 +498,10 @@ fn toml_kind(value: Node) -> SymbolKind {
     }
 }
 
-fn toml_pairs(cx: &Cx, node: Node, out: &mut Vec<Symbol>) {
+fn toml_pairs(cx: &Cx, node: Node, depth: usize, out: &mut Vec<Symbol>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         if child.kind() != "pair" {
@@ -498,14 +512,14 @@ fn toml_pairs(cx: &Cx, node: Node, out: &mut Vec<Symbol>) {
         };
         let mut s = symbol(toml_kind(value), cx.text(key), child, key);
         if value.kind() == "inline_table" {
-            toml_pairs(cx, value, &mut s.children);
+            toml_pairs(cx, value, depth + 1, &mut s.children);
         }
         out.push(s);
     }
 }
 
 fn toml_symbols(cx: &Cx, root: Node, out: &mut Vec<Symbol>) {
-    toml_pairs(cx, root, out);
+    toml_pairs(cx, root, 0, out);
     let mut cursor = root.walk();
     for child in root.named_children(&mut cursor) {
         let kind = match child.kind() {
@@ -517,7 +531,7 @@ fn toml_symbols(cx: &Cx, root: Node, out: &mut Vec<Symbol>) {
             continue;
         };
         let mut s = symbol(kind, cx.text(key), child, key);
-        toml_pairs(cx, child, &mut s.children);
+        toml_pairs(cx, child, 1, &mut s.children);
         out.push(s);
     }
 }
@@ -528,7 +542,7 @@ fn toml_symbols(cx: &Cx, root: Node, out: &mut Vec<Symbol>) {
 /// section runs to the line before the next heading of the same or a higher level.
 fn markdown_symbols(cx: &Cx, root: Node, out: &mut Vec<Symbol>) {
     let mut headings = Vec::new();
-    collect_headings(cx, root, &mut headings);
+    collect_headings(cx, root, 0, &mut headings);
     let len = cx.rope.len_bytes();
     // (level, symbol) stack of open sections.
     let mut stack: Vec<(usize, Symbol)> = Vec::new();
@@ -564,11 +578,19 @@ fn close_section(stack: &mut Vec<(usize, Symbol)>, out: &mut Vec<Symbol>) {
 }
 
 /// ATX and setext headings of the document body (not inside quotes or lists), in order.
-fn collect_headings<'t>(cx: &Cx, node: Node<'t>, out: &mut Vec<(usize, String, Node<'t>)>) {
+fn collect_headings<'t>(
+    cx: &Cx,
+    node: Node<'t>,
+    depth: usize,
+    out: &mut Vec<(usize, String, Node<'t>)>,
+) {
+    if depth > MAX_DEPTH {
+        return;
+    }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         match child.kind() {
-            "section" => collect_headings(cx, child, out),
+            "section" => collect_headings(cx, child, depth + 1, out),
             "atx_heading" | "setext_heading" => {
                 let (level, text) = heading_parts(cx, child);
                 out.push((level, text, child));

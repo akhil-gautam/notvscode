@@ -191,3 +191,38 @@ fn plain_or_broken_input_never_panics() {
     assert!(symbols("json", "{\"a\": ").len() <= 1);
     assert!(symbols("markdown", "").is_empty());
 }
+
+/// Deeply nested input (minified expression chains, generated JSON) must not overflow the
+/// stack: the walks stop at a depth cap. Runs on a small stack like a worker thread.
+#[test]
+fn deeply_nested_input_does_not_overflow_the_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let deep_json = "[".repeat(5_000);
+            symbols("json", &deep_json);
+            let deep_json = format!("{}1{}", "{\"a\":".repeat(5_000), "}".repeat(5_000));
+            symbols("json", &deep_json);
+            let chain = format!(
+                "x = {};\nfunction after() {{}}\n",
+                vec!["1"; 20_000].join("+")
+            );
+            let js = symbols("javascript", &chain);
+            assert!(js.iter().any(|s| s.name == "after"));
+            let parens = format!("x = {}1{};", "(".repeat(30_000), ")".repeat(30_000));
+            symbols("typescript", &parens);
+            let nested_fns = "fn f() {".repeat(3_000) + &"}".repeat(3_000);
+            symbols("rust", &nested_fns);
+            let toml = format!("a = {}1{}", "{b = ".repeat(3_000), "}".repeat(3_000));
+            symbols("toml", &toml);
+            let python = (0..3_000)
+                .map(|i| format!("{}def f{i}():\n", " ".repeat(i)))
+                .collect::<String>()
+                + &" ".repeat(3_000)
+                + "pass\n";
+            symbols("python", &python);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
