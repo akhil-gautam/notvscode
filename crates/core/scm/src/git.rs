@@ -1,6 +1,6 @@
 //! Running `git`: each call is `git <args>` in the repository with VS Code's environment
-//! (`LC_ALL=en_US.UTF-8` so messages parse, `GIT_PAGER=cat`), and a failure keeps git's
-//! output for the "Git: …" message VS Code shows.
+//! (`LC_ALL=en_US.UTF-8` so messages parse, `GIT_PAGER=cat`) plus literal pathspecs, and a
+//! failure keeps git's output for the "Git: …" message VS Code shows.
 use crate::status::{self, Head, RepoState};
 use std::{
     io::{ErrorKind, Write},
@@ -55,6 +55,8 @@ pub(crate) fn git(cwd: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec
         .env("LANG", "en_US.UTF-8")
         .env("GIT_PAGER", "cat")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        // Paths are file names, never patterns: `[id].txt` must not also match `i.txt`.
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {

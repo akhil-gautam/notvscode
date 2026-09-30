@@ -173,3 +173,72 @@ fn remote_branches_check_out_as_tracking_branches() {
     r.checkout_detached(&commit).unwrap();
     assert_eq!(r.head().unwrap().name, None);
 }
+
+#[test]
+fn glob_characters_in_file_names_are_literal() {
+    // `[id].txt` as a pathspec also matches `i.txt` and `d.txt`: every path is literal
+    // (GIT_LITERAL_PATHSPECS), so discard, stage and unstage touch only the named file.
+    let repo = TestRepo::new();
+    let r = open(&repo);
+    let glob = repo.write("[id].txt", "glob\n");
+    let i = repo.write("i.txt", "i\n");
+    let star = repo.write("*.md", "star\n");
+    let md = repo.write("notes.md", "notes\n");
+    repo.commit_all("first");
+    for p in [&glob, &i, &star, &md] {
+        std::fs::write(p, "edited\n").unwrap();
+    }
+    let s = r.state().unwrap();
+    let resource = |p: &std::path::Path| {
+        s.working_tree
+            .iter()
+            .find(|x| x.path == p)
+            .cloned()
+            .unwrap()
+    };
+    r.clean(&[resource(&glob), resource(&star)]).unwrap();
+    assert_eq!(std::fs::read_to_string(&glob).unwrap(), "glob\n");
+    assert_eq!(std::fs::read_to_string(&star).unwrap(), "star\n");
+    assert_eq!(
+        std::fs::read_to_string(&i).unwrap(),
+        "edited\n",
+        "i.txt keeps its edit"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&md).unwrap(),
+        "edited\n",
+        "notes.md keeps its edit"
+    );
+    // Stage and unstage.
+    std::fs::write(&glob, "edited\n").unwrap();
+    r.stage(std::slice::from_ref(&glob)).unwrap();
+    let names = |v: &[nv_scm::Resource]| {
+        let mut n: Vec<String> = v
+            .iter()
+            .map(|x| x.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        n.sort();
+        n
+    };
+    let s = r.state().unwrap();
+    assert_eq!(names(&s.index), ["[id].txt"]);
+    assert_eq!(names(&s.working_tree), ["i.txt", "notes.md"]);
+    r.stage(&[i.clone(), md.clone()]).unwrap();
+    r.unstage(std::slice::from_ref(&glob)).unwrap();
+    let s = r.state().unwrap();
+    assert_eq!(names(&s.index), ["i.txt", "notes.md"]);
+    assert_eq!(names(&s.working_tree), ["[id].txt"]);
+    // An untracked glob-named file is the only one `git clean` deletes.
+    let untracked_glob = repo.write("[ab].log", "u\n");
+    let a_log = repo.write("a.log", "keep\n");
+    let s = r.state().unwrap();
+    let u = s
+        .working_tree
+        .iter()
+        .find(|x| x.path == untracked_glob)
+        .cloned()
+        .unwrap();
+    r.clean(&[u]).unwrap();
+    assert!(!untracked_glob.exists());
+    assert!(a_log.exists(), "a.log is not deleted");
+}
