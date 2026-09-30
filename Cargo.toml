@@ -53,6 +53,11 @@ tree-sitter-md = "0.5"
 tree-sitter-python = "0.25"
 tree-sitter-toml-ng = "0.7"
 lsp-types = "0.97"
+# Its default features are the server side and a typed API over lsp-types 0.95; nv_lsp
+# bridges lsp-types 0.97 into its untyped main loop.
+async-lsp = { version = "0.2", default-features = false }
+async-channel = "2"
+blocking = "1"
 
 nv_acp = { path = "crates/core/acp" }
 nv_adapters = { path = "crates/core/adapters" }

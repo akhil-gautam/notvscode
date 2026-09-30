@@ -1,0 +1,253 @@
+mod common;
+
+use common::{DocumentText, fake_command, fake_launcher, wait_for};
+use futures::executor::block_on;
+use nv_lsp::lsp::{self, notification, request};
+use nv_lsp::{
+    LanguageServer, RequestError, ServerEvent, ServerId, ServerRequest, StartOptions, Transport,
+};
+use serde_json::json;
+use std::path::PathBuf;
+
+fn start(args: &[&str]) -> (LanguageServer, common::Events) {
+    let (tx, rx) = async_channel::unbounded();
+    let options = StartOptions {
+        name: "fake".into(),
+        root: PathBuf::from("/ws"),
+        initialization_options: Some(json!({"fast": true})),
+    };
+    let server = LanguageServer::start(
+        ServerId(1),
+        &fake_command(args),
+        options,
+        &fake_launcher,
+        tx,
+    )
+    .expect("started");
+    (server, rx)
+}
+
+fn initialized(rx: &common::Events) -> lsp::InitializeResult {
+    match wait_for(rx, "initialized", |e| {
+        matches!(
+            e,
+            ServerEvent::Initialized(_) | ServerEvent::InitializeFailed(_)
+        )
+    }) {
+        ServerEvent::Initialized(r) => *r,
+        other => panic!("initialize failed: {other:?}"),
+    }
+}
+
+fn uri() -> lsp::Uri {
+    nv_lsp::path_to_uri(std::path::Path::new("/ws/a.fake"))
+}
+
+fn open(server: &LanguageServer, text: &str) {
+    server.notify::<notification::DidOpenTextDocument>(lsp::DidOpenTextDocumentParams {
+        text_document: lsp::TextDocumentItem::new(uri(), "fake".into(), 1, text.into()),
+    });
+}
+
+#[test]
+fn the_handshake_reports_the_servers_capabilities() {
+    let (_server, rx) = start(&[]);
+    let result = initialized(&rx);
+    assert!(result.capabilities.hover_provider.is_some());
+    assert_eq!(result.server_info.map(|i| i.name).as_deref(), Some("fake"));
+    let (_bare, rx) = start(&["--bare"]);
+    assert!(initialized(&rx).capabilities.hover_provider.is_none());
+}
+
+#[test]
+fn requests_notifications_and_diagnostics_round_trip() {
+    let (server, rx) = start(&[]);
+    initialized(&rx);
+    open(&server, "fn add() {}\nadd();\nerror\n");
+    let ServerEvent::Diagnostics(d) = wait_for(&rx, "diagnostics", |e| {
+        matches!(e, ServerEvent::Diagnostics(_))
+    }) else {
+        unreachable!()
+    };
+    assert_eq!(d.uri, uri());
+    assert_eq!(d.diagnostics[0].message, "found error");
+    let params = lsp::GotoDefinitionParams {
+        text_document_position_params: lsp::TextDocumentPositionParams::new(
+            lsp::TextDocumentIdentifier::new(uri()),
+            lsp::Position::new(1, 1),
+        ),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    };
+    let def = block_on(server.request::<request::GotoDefinition>(params)).expect("reply");
+    let Some(lsp::GotoDefinitionResponse::Array(locations)) = def else {
+        panic!("{def:?}")
+    };
+    assert_eq!(locations[0].range.start, lsp::Position::new(0, 3));
+    let text = block_on(server.request::<DocumentText>(json!({"uri": uri()}))).unwrap();
+    assert_eq!(text.as_deref(), Some("fn add() {}\nadd();\nerror\n"));
+}
+
+#[test]
+fn server_requests_are_answered_by_the_owner() {
+    let (server, rx) = start(&[]);
+    initialized(&rx);
+    let ServerEvent::Request(ServerRequest::Configuration(params, reply)) =
+        wait_for(&rx, "configuration", |e| {
+            matches!(e, ServerEvent::Request(ServerRequest::Configuration(..)))
+        })
+    else {
+        unreachable!()
+    };
+    assert_eq!(params.items[0].section.as_deref(), Some("fake"));
+    reply.send(vec![json!({"answer": 42})]);
+    let ServerEvent::Log(log) = wait_for(&rx, "log", |e| matches!(e, ServerEvent::Log(_))) else {
+        unreachable!()
+    };
+    assert_eq!(log.message, "configuration: [{\"answer\":42}]");
+    assert!(server.log().contains(&log.message));
+
+    open(&server, "x\n");
+    let exec = server.request::<request::ExecuteCommand>(lsp::ExecuteCommandParams {
+        command: "fake.applyEdit".into(),
+        arguments: vec![json!(uri())],
+        work_done_progress_params: Default::default(),
+    });
+    let waiter = std::thread::spawn(move || block_on(exec));
+    let ServerEvent::Request(ServerRequest::ApplyEdit(params, reply)) =
+        wait_for(&rx, "applyEdit", |e| {
+            matches!(e, ServerEvent::Request(ServerRequest::ApplyEdit(..)))
+        })
+    else {
+        unreachable!()
+    };
+    assert_eq!(params.label.as_deref(), Some("Fake Edit"));
+    reply.send(lsp::ApplyWorkspaceEditResponse {
+        applied: true,
+        failure_reason: None,
+        failed_change: None,
+    });
+    assert_eq!(
+        waiter.join().unwrap().unwrap(),
+        Some(json!({"applied": true}))
+    );
+}
+
+#[test]
+fn unanswered_server_requests_get_defaults() {
+    let (_server, rx) = start(&[]);
+    initialized(&rx);
+    let ServerEvent::Request(ServerRequest::Configuration(_, reply)) =
+        wait_for(&rx, "configuration", |e| {
+            matches!(e, ServerEvent::Request(_))
+        })
+    else {
+        unreachable!()
+    };
+    drop(reply);
+    let ServerEvent::Log(log) = wait_for(&rx, "log", |e| matches!(e, ServerEvent::Log(_))) else {
+        unreachable!()
+    };
+    assert_eq!(log.message, "configuration: [null]");
+}
+
+#[test]
+fn a_crash_ends_the_connection_with_its_stderr() {
+    let (server, rx) = start(&["--crash-on", "boom", "--stderr", "fake: about to start"]);
+    initialized(&rx);
+    open(&server, "boom\n");
+    let ServerEvent::Exited(info) = wait_for(&rx, "exit", |e| matches!(e, ServerEvent::Exited(_)))
+    else {
+        unreachable!()
+    };
+    assert!(!info.requested);
+    assert_eq!(info.code, None, "an in-process server has no exit code");
+    assert!(
+        info.stderr_tail.contains("fake: about to start"),
+        "{info:?}"
+    );
+    let params = lsp::HoverParams {
+        text_document_position_params: lsp::TextDocumentPositionParams::new(
+            lsp::TextDocumentIdentifier::new(uri()),
+            lsp::Position::new(0, 0),
+        ),
+        work_done_progress_params: Default::default(),
+    };
+    assert_eq!(
+        block_on(server.request::<request::HoverRequest>(params)),
+        Err(RequestError::Stopped)
+    );
+}
+
+#[test]
+fn stop_shuts_the_server_down() {
+    let (server, rx) = start(&[]);
+    initialized(&rx);
+    server.stop();
+    let ServerEvent::Exited(info) = wait_for(&rx, "exit", |e| matches!(e, ServerEvent::Exited(_)))
+    else {
+        unreachable!()
+    };
+    assert!(info.requested);
+    assert_eq!(info.error, None);
+}
+
+#[test]
+fn junk_from_the_server_does_not_end_the_connection() {
+    use nv_fake_lsp::{read_message, write_message};
+    let (stdin_r, stdin_w) = std::io::pipe().unwrap();
+    let (stdout_r, mut stdout_w) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let mut input = std::io::BufReader::new(stdin_r);
+        while let Ok(Some(msg)) = read_message(&mut input) {
+            let id = msg.get("id").cloned();
+            match msg["method"].as_str() {
+                Some("initialize") => {
+                    let send = |out: &mut std::io::PipeWriter, v| write_message(out, &v).unwrap();
+                    send(
+                        &mut stdout_w,
+                        json!({"jsonrpc": "2.0", "method": "custom/unknown", "params": {}}),
+                    );
+                    send(
+                        &mut stdout_w,
+                        json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": 5}}),
+                    );
+                    send(
+                        &mut stdout_w,
+                        json!({"jsonrpc": "2.0", "id": "s1", "method": "custom/serverRequest"}),
+                    );
+                    send(
+                        &mut stdout_w,
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"capabilities": {}}}),
+                    );
+                }
+                Some("fake/documentText") => {
+                    write_message(
+                        &mut stdout_w,
+                        &json!({"jsonrpc": "2.0", "id": id, "result": "alive"}),
+                    )
+                    .unwrap();
+                }
+                _ => {}
+            }
+        }
+    });
+    let launcher = move |_: &nv_lsp::ServerCommand, _: &std::path::Path| {
+        Ok(Transport::Streams {
+            reader: Box::new(stdout_r.try_clone()?),
+            writer: Box::new(stdin_w.try_clone()?),
+            stderr: None,
+        })
+    };
+    let (tx, rx) = async_channel::unbounded();
+    let options = StartOptions {
+        name: "junk".into(),
+        root: PathBuf::from("/ws"),
+        initialization_options: None,
+    };
+    let server =
+        LanguageServer::start(ServerId(7), &fake_command(&[]), options, &launcher, tx).unwrap();
+    initialized(&rx);
+    let text = block_on(server.request::<DocumentText>(json!({"uri": "file:///x"}))).unwrap();
+    assert_eq!(text.as_deref(), Some("alive"));
+}

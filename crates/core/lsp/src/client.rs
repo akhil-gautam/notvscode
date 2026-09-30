@@ -1,0 +1,748 @@
+//! One running language server: an `async-lsp` main loop on its own thread over the
+//! server's stdio, the `initialize` handshake, typed requests and notifications (lsp-types
+//! 0.97 bridged into async-lsp's untyped loop), and every message the server sends turned
+//! into a [`ServerEvent`] on the owner's channel.
+//!
+//! Nothing a server sends can stop the connection except closing it: notifications and
+//! requests are routed by method name and parsed here, so a malformed or unknown message is
+//! logged and skipped. When the connection ends (the server exited or crashed) the owner gets
+//! [`ServerEvent::Exited`] with the exit status and the end of stderr.
+use crate::launch::{Launcher, ServerCommand, Transport};
+use async_lsp::{AnyNotification, AnyRequest, ErrorCode, MainLoop, ResponseError, ServerSocket};
+use futures::{FutureExt, channel::oneshot};
+use lsp_types::{
+    ApplyWorkspaceEditParams, ApplyWorkspaceEditResponse, ClientCapabilities, ClientInfo,
+    ConfigurationParams, InitializeParams, InitializeResult, LogMessageParams, MessageActionItem,
+    ProgressParams, PublishDiagnosticsParams, ShowMessageParams, ShowMessageRequestParams,
+    WorkspaceFolder,
+    notification::{Exit, Initialized, Notification},
+    request::{Initialize, Request, Shutdown},
+};
+use serde_json::Value;
+use std::{
+    collections::VecDeque,
+    future::Future,
+    io::{BufRead, BufReader, Read},
+    marker::PhantomData,
+    ops::ControlFlow,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+/// How long `shutdown` may take, and how long an exited server's process may take to go,
+/// before it is killed (vscode-languageclient's stop timeout).
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+/// How much of stderr [`ExitInfo::stderr_tail`] keeps.
+pub const STDERR_TAIL_BYTES: usize = 8 * 1024;
+/// Lines of log (`window/logMessage` and stderr) a server keeps for [`LanguageServer::log`].
+pub const LOG_LINES: usize = 1000;
+
+/// Identifies a server instance to its owner; a restarted server gets a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ServerId(pub u64);
+
+/// A reply the owner gives to a server's request. Dropping it answers with the request's
+/// default (`null`s for configuration, `applied: false` for an edit).
+#[derive(Debug)]
+pub struct Reply<T>(oneshot::Sender<T>);
+
+impl<T> Reply<T> {
+    pub fn send(self, value: T) {
+        let _ = self.0.send(value);
+    }
+}
+
+/// A request from the server the owner must answer.
+#[derive(Debug)]
+pub enum ServerRequest {
+    Configuration(ConfigurationParams, Reply<Vec<Value>>),
+    ApplyEdit(ApplyWorkspaceEditParams, Reply<ApplyWorkspaceEditResponse>),
+    ShowMessage(ShowMessageRequestParams, Reply<Option<MessageActionItem>>),
+}
+
+/// Why the connection ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExitInfo {
+    /// The process's exit code; `None` when it was killed by a signal, or for an in-process
+    /// server.
+    pub code: Option<i32>,
+    /// The owner asked the server to stop (`shutdown` then `exit`).
+    pub requested: bool,
+    /// A protocol or I/O error that ended the connection (not a plain end of output).
+    pub error: Option<String>,
+    /// The last [`STDERR_TAIL_BYTES`] of stderr.
+    pub stderr_tail: String,
+}
+
+#[derive(Debug)]
+pub enum ServerEvent {
+    Initialized(Box<InitializeResult>),
+    InitializeFailed(String),
+    Diagnostics(PublishDiagnosticsParams),
+    Log(LogMessageParams),
+    ShowMessage(ShowMessageParams),
+    Progress(ProgressParams),
+    /// `workspace/semanticTokens/refresh` and its siblings: the method name.
+    Refresh(String),
+    Request(ServerRequest),
+    Exited(ExitInfo),
+}
+
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum RequestError {
+    #[error("the language server is not running")]
+    Stopped,
+    #[error("{message}")]
+    Response { code: i32, message: String },
+    #[error("bad reply from the language server: {0}")]
+    Protocol(String),
+}
+
+impl RequestError {
+    /// `ContentModified` or `ServerCancelled`: the result is stale, ask again later (VS Code
+    /// shows nothing for these).
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, RequestError::Response { code, .. } if *code == -32801 || *code == -32802 || *code == -32800)
+    }
+}
+
+impl From<async_lsp::Error> for RequestError {
+    fn from(e: async_lsp::Error) -> Self {
+        match e {
+            async_lsp::Error::ServiceStopped | async_lsp::Error::Eof => RequestError::Stopped,
+            async_lsp::Error::Response(r) => RequestError::Response {
+                code: r.code.0,
+                message: r.message,
+            },
+            other => RequestError::Protocol(other.to_string()),
+        }
+    }
+}
+
+/// A request type of lsp-types 0.97 as async-lsp's (lsp-types 0.95) request trait.
+struct Req<R>(PhantomData<R>);
+impl<R: Request> async_lsp::lsp_types::request::Request for Req<R> {
+    type Params = R::Params;
+    type Result = R::Result;
+    const METHOD: &'static str = R::METHOD;
+}
+
+struct Note<N>(PhantomData<N>);
+impl<N: Notification> async_lsp::lsp_types::notification::Notification for Note<N> {
+    type Params = N::Params;
+    const METHOD: &'static str = N::METHOD;
+}
+
+/// Ends the main loop (after `exit`, when the server keeps its output open).
+struct Stop;
+
+type Events = async_channel::Sender<(ServerId, ServerEvent)>;
+
+struct RouterState {
+    id: ServerId,
+    events: Events,
+    log: Log,
+    folders: Vec<WorkspaceFolder>,
+    /// Keeps the loop's event channel open for as long as the loop runs.
+    _socket: ServerSocket,
+}
+
+impl RouterState {
+    fn send(&self, event: ServerEvent) {
+        let _ = self.events.try_send((self.id, event));
+    }
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<VecDeque<String>>>);
+
+impl Log {
+    fn push(&self, line: String) {
+        let mut log = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if log.len() == LOG_LINES {
+            log.pop_front();
+        }
+        log.push_back(line);
+    }
+}
+
+pub struct LanguageServer {
+    id: ServerId,
+    name: String,
+    socket: ServerSocket,
+    log: Log,
+    child: Option<Arc<Mutex<std::process::Child>>>,
+    stopping: Arc<Mutex<bool>>,
+}
+
+impl std::fmt::Debug for LanguageServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LanguageServer")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
+/// What `start` needs besides the command.
+#[derive(Clone, Debug)]
+pub struct StartOptions {
+    /// Shown in logs and notices (`rust-analyzer`).
+    pub name: String,
+    /// The workspace folder: the server's working directory and only workspace folder.
+    pub root: PathBuf,
+    pub initialization_options: Option<Value>,
+}
+
+impl LanguageServer {
+    /// Launch the server and start the `initialize` handshake. Returns once the process
+    /// runs; [`ServerEvent::Initialized`] (or `InitializeFailed`) follows on `events`.
+    pub fn start(
+        id: ServerId,
+        command: &ServerCommand,
+        options: StartOptions,
+        launcher: &dyn Launcher,
+        events: Events,
+    ) -> std::io::Result<LanguageServer> {
+        let transport = launcher.launch(command, &options.root)?;
+        let (reader, writer, stderr, child) = match transport {
+            Transport::Process(mut child) => {
+                let stdout = child.stdout.take().ok_or_else(missing_pipe)?;
+                let stdin = child.stdin.take().ok_or_else(missing_pipe)?;
+                let stderr = child
+                    .stderr
+                    .take()
+                    .map(|s| Box::new(s) as Box<dyn Read + Send>);
+                (
+                    Box::new(stdout) as Box<dyn Read + Send>,
+                    Box::new(stdin) as Box<dyn std::io::Write + Send>,
+                    stderr,
+                    Some(Arc::new(Mutex::new(child))),
+                )
+            }
+            Transport::Streams {
+                reader,
+                writer,
+                stderr,
+            } => (reader, writer, stderr, None),
+        };
+        let log = Log::default();
+        let tail = Arc::new(Mutex::new(String::new()));
+        if let Some(stderr) = stderr {
+            spawn_stderr_reader(&options.name, stderr, log.clone(), tail.clone())?;
+        }
+        let folder = WorkspaceFolder {
+            uri: crate::uri::path_to_uri(&options.root),
+            name: folder_name(&options.root),
+        };
+        let router_events = events.clone();
+        let router_log = log.clone();
+        let folders = vec![folder.clone()];
+        let (main_loop, socket) = MainLoop::new_client(move |socket| {
+            router(RouterState {
+                id,
+                events: router_events,
+                log: router_log,
+                folders,
+                _socket: socket,
+            })
+        });
+        let stopping = Arc::new(Mutex::new(false));
+        let init = initialize_params(&options, folder);
+        let handshake_socket = socket.clone();
+        let handshake_events = events.clone();
+        let thread_child = child.clone();
+        let thread_stopping = stopping.clone();
+        let name = options.name.clone();
+        std::thread::Builder::new()
+            .name(format!("lsp {name}"))
+            .spawn(move || {
+                let handshake = async move {
+                    let result = handshake_socket
+                        .request::<Req<Initialize>>(init)
+                        .await
+                        .map_err(RequestError::from);
+                    let event = match result {
+                        Ok(result) => {
+                            let _ = handshake_socket
+                                .notify::<Note<Initialized>>(lsp_types::InitializedParams {});
+                            ServerEvent::Initialized(Box::new(result))
+                        }
+                        Err(err) => ServerEvent::InitializeFailed(err.to_string()),
+                    };
+                    let _ = handshake_events.try_send((id, event));
+                };
+                let reader = blocking::Unblock::new(reader);
+                let writer = blocking::Unblock::new(writer);
+                let (ended, ()) = futures::executor::block_on(futures::future::join(
+                    main_loop.run_buffered(reader, writer),
+                    handshake,
+                ));
+                let error = match ended {
+                    Ok(()) | Err(async_lsp::Error::Eof) => None,
+                    // The server closed its input as it exited (after `exit`, or a crash
+                    // the exit code reports): the end of the connection, not a failure.
+                    Err(async_lsp::Error::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                        None
+                    }
+                    Err(err) => Some(err.to_string()),
+                };
+                if let Some(err) = &error {
+                    tracing::warn!(server = %name, %err, "language server connection failed");
+                }
+                let code = thread_child.and_then(|c| reap(&c));
+                let requested = *thread_stopping.lock().unwrap_or_else(|e| e.into_inner());
+                // Give the stderr reader a moment to take the last lines.
+                std::thread::sleep(Duration::from_millis(20));
+                let stderr_tail = tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let info = ExitInfo {
+                    code,
+                    requested,
+                    error,
+                    stderr_tail,
+                };
+                let _ = events.try_send((id, ServerEvent::Exited(info)));
+            })?;
+        Ok(LanguageServer {
+            id,
+            name: options.name,
+            socket,
+            log,
+            child,
+            stopping,
+        })
+    }
+
+    pub fn id(&self) -> ServerId {
+        self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Send a request; the future resolves with the server's reply (it may be awaited on any
+    /// executor).
+    pub fn request<R: Request>(
+        &self,
+        params: R::Params,
+    ) -> impl Future<Output = Result<R::Result, RequestError>> + Send + 'static {
+        let socket = self.socket.clone();
+        async move {
+            socket
+                .request::<Req<R>>(params)
+                .await
+                .map_err(RequestError::from)
+        }
+    }
+
+    /// Send a notification (dropped, with a debug log, if the server is gone).
+    pub fn notify<N: Notification>(&self, params: N::Params) {
+        if self.socket.notify::<Note<N>>(params).is_err() {
+            tracing::debug!(server = %self.name, method = N::METHOD, "notification to a stopped server");
+        }
+    }
+
+    /// The recent log: `window/logMessage` and stderr lines, oldest first.
+    pub fn log(&self) -> Vec<String> {
+        self.log
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Stop the server in the background: `shutdown`, then `exit`, then kill it if it is
+    /// still running after [`STOP_TIMEOUT`]. [`ServerEvent::Exited`] follows with
+    /// `requested` set.
+    pub fn stop(&self) {
+        *self.stopping.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let socket = self.socket.clone();
+        let child = self.child.clone();
+        let name = self.name.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("lsp stop {name}"))
+            .spawn(move || {
+                let shutdown = socket.request::<Req<Shutdown>>(());
+                let answered = futures::executor::block_on(timeout(STOP_TIMEOUT, shutdown));
+                if answered.is_none() {
+                    tracing::warn!(server = %name, "language server did not answer shutdown");
+                }
+                let _ = socket.notify::<Note<Exit>>(());
+                let deadline = Instant::now() + STOP_TIMEOUT;
+                if let Some(child) = &child {
+                    while Instant::now() < deadline {
+                        if matches!(lock(child).try_wait(), Ok(Some(_)) | Err(_)) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    let _ = lock(child).kill();
+                } else {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                // An in-process server, or a process that closed nothing: end the loop.
+                let _ = socket.emit(Stop);
+            });
+        if let Err(err) = spawned {
+            tracing::warn!(%err, "cannot stop the language server");
+            self.kill();
+        }
+    }
+
+    /// Kill the process now (no `shutdown`).
+    pub fn kill(&self) {
+        *self.stopping.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        if let Some(child) = &self.child {
+            let _ = lock(child).kill();
+        }
+        let _ = self.socket.emit(Stop);
+    }
+}
+
+fn lock(child: &Mutex<std::process::Child>) -> std::sync::MutexGuard<'_, std::process::Child> {
+    child.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn missing_pipe() -> std::io::Error {
+    std::io::Error::other("the language server's stdio is not piped")
+}
+
+/// The exit code of a process whose output closed, killing it if it does not exit within
+/// [`STOP_TIMEOUT`].
+fn reap(child: &Mutex<std::process::Child>) -> Option<i32> {
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    loop {
+        match lock(child).try_wait() {
+            Ok(Some(status)) => return status.code(),
+            Ok(None) if Instant::now() < deadline => {}
+            Ok(None) => {
+                let _ = lock(child).kill();
+                return lock(child).wait().ok().and_then(|s| s.code());
+            }
+            Err(_) => return None,
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// `fut`'s output, or `None` after `limit`.
+async fn timeout<F: Future>(limit: Duration, fut: F) -> Option<F::Output> {
+    let (tx, rx) = oneshot::channel::<()>();
+    let _ = std::thread::Builder::new().spawn(move || {
+        std::thread::sleep(limit);
+        let _ = tx.send(());
+    });
+    futures::select_biased! {
+        out = fut.fuse() => Some(out),
+        _ = rx.fuse() => None,
+    }
+}
+
+fn spawn_stderr_reader(
+    name: &str,
+    stderr: Box<dyn Read + Send>,
+    log: Log,
+    tail: Arc<Mutex<String>>,
+) -> std::io::Result<()> {
+    let name = name.to_string();
+    std::thread::Builder::new()
+        .name(format!("lsp stderr {name}"))
+        .spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let text = String::from_utf8_lossy(&line).into_owned();
+                tracing::debug!(server = %name, line = %text.trim_end(), "language server stderr");
+                log.push(text.trim_end().to_string());
+                let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
+                tail.push_str(&text);
+                if tail.len() > STDERR_TAIL_BYTES {
+                    let mut cut = tail.len() - STDERR_TAIL_BYTES;
+                    while !tail.is_char_boundary(cut) {
+                        cut += 1;
+                    }
+                    tail.drain(..cut);
+                }
+            }
+        })?;
+    Ok(())
+}
+
+fn folder_name(root: &Path) -> String {
+    root.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.display().to_string())
+}
+
+fn router(state: RouterState) -> async_lsp::router::Router<RouterState> {
+    let mut router = async_lsp::router::Router::new(state);
+    router
+        .unhandled_notification(|state, n| {
+            on_notification(state, n);
+            ControlFlow::Continue(())
+        })
+        .unhandled_request(|state, r| on_request(state, r))
+        .unhandled_event(|_, _| ControlFlow::Continue(()))
+        .event(|_, _: Stop| ControlFlow::Break(Ok(())));
+    router
+}
+
+fn parse<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Option<T> {
+    match serde_json::from_value(params) {
+        Ok(p) => Some(p),
+        Err(err) => {
+            tracing::warn!(method, %err, "malformed message from the language server");
+            None
+        }
+    }
+}
+
+fn on_notification(state: &mut RouterState, n: AnyNotification) {
+    let method = n.method.as_str();
+    let event = match method {
+        "textDocument/publishDiagnostics" => parse(method, n.params).map(ServerEvent::Diagnostics),
+        "window/logMessage" => parse::<LogMessageParams>(method, n.params).map(|p| {
+            state.log.push(p.message.clone());
+            ServerEvent::Log(p)
+        }),
+        "window/showMessage" => parse(method, n.params).map(ServerEvent::ShowMessage),
+        "$/progress" => parse(method, n.params).map(ServerEvent::Progress),
+        _ => {
+            tracing::trace!(method, "notification ignored");
+            None
+        }
+    };
+    if let Some(event) = event {
+        state.send(event);
+    }
+}
+
+type ReplyFuture = futures::future::BoxFuture<'static, Result<Value, ResponseError>>;
+
+fn on_request(state: &mut RouterState, r: AnyRequest) -> ReplyFuture {
+    let method = r.method.clone();
+    let invalid = |method: &str| {
+        let e = ResponseError::new(
+            ErrorCode::INVALID_PARAMS,
+            format!("invalid params for {method}"),
+        );
+        futures::future::ready(Err(e)).boxed()
+    };
+    match method.as_str() {
+        "workspace/configuration" => {
+            let Some(params) = parse::<ConfigurationParams>(&method, r.params) else {
+                return invalid(&method);
+            };
+            let items = params.items.len();
+            forward(
+                state,
+                move |reply| ServerRequest::Configuration(params, reply),
+                move || vec![Value::Null; items],
+            )
+        }
+        "workspace/applyEdit" => {
+            let Some(params) = parse::<ApplyWorkspaceEditParams>(&method, r.params) else {
+                return invalid(&method);
+            };
+            forward(
+                state,
+                |reply| ServerRequest::ApplyEdit(params, reply),
+                || ApplyWorkspaceEditResponse {
+                    applied: false,
+                    failure_reason: None,
+                    failed_change: None,
+                },
+            )
+        }
+        "window/showMessageRequest" => {
+            let Some(params) = parse::<ShowMessageRequestParams>(&method, r.params) else {
+                return invalid(&method);
+            };
+            forward(
+                state,
+                |reply| ServerRequest::ShowMessage(params, reply),
+                || None,
+            )
+        }
+        "workspace/workspaceFolders" => {
+            let folders = serde_json::to_value(&state.folders).unwrap_or(Value::Null);
+            futures::future::ready(Ok(folders)).boxed()
+        }
+        "window/workDoneProgress/create"
+        | "client/registerCapability"
+        | "client/unregisterCapability" => futures::future::ready(Ok(Value::Null)).boxed(),
+        m if m.starts_with("workspace/") && m.ends_with("/refresh") => {
+            state.send(ServerEvent::Refresh(method.clone()));
+            futures::future::ready(Ok(Value::Null)).boxed()
+        }
+        _ => {
+            let e = ResponseError::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                format!("Unhandled method {method}"),
+            );
+            futures::future::ready(Err(e)).boxed()
+        }
+    }
+}
+
+/// Send a request event with a reply channel; an unanswered reply gets `default()`.
+fn forward<T: serde::Serialize + Send + 'static>(
+    state: &RouterState,
+    request: impl FnOnce(Reply<T>) -> ServerRequest,
+    default: impl FnOnce() -> T + Send + 'static,
+) -> ReplyFuture {
+    let (tx, rx) = oneshot::channel();
+    state.send(ServerEvent::Request(request(Reply(tx))));
+    async move {
+        let value = rx.await.unwrap_or_else(|_| default());
+        Ok(serde_json::to_value(value).unwrap_or(Value::Null))
+    }
+    .boxed()
+}
+
+#[allow(deprecated)]
+fn initialize_params(options: &StartOptions, folder: WorkspaceFolder) -> InitializeParams {
+    InitializeParams {
+        process_id: Some(std::process::id()),
+        root_path: Some(options.root.display().to_string()),
+        root_uri: Some(folder.uri.clone()),
+        initialization_options: options.initialization_options.clone(),
+        capabilities: client_capabilities(),
+        trace: Some(lsp_types::TraceValue::Off),
+        workspace_folders: Some(vec![folder]),
+        client_info: Some(ClientInfo {
+            name: "notvscode".into(),
+            version: Some(env!("CARGO_PKG_VERSION").into()),
+        }),
+        locale: Some("en".into()),
+        work_done_progress_params: Default::default(),
+    }
+}
+
+/// What notvscode supports, in VS Code's shape (vscode-languageclient's
+/// `fillClientCapabilities` for the features that exist here).
+pub fn client_capabilities() -> ClientCapabilities {
+    serde_json::from_value(serde_json::json!({
+        "general": {
+            "positionEncodings": ["utf-16"],
+            "markdown": {"parser": "marked", "version": "1.1.0"}
+        },
+        "window": {
+            "workDoneProgress": true,
+            "showMessage": {"messageActionItem": {"additionalPropertiesSupport": true}},
+            "showDocument": {"support": false}
+        },
+        "workspace": {
+            "applyEdit": true,
+            "workspaceEdit": {
+                "documentChanges": true,
+                "resourceOperations": ["create", "rename", "delete"],
+                "failureHandling": "textOnlyTransactional",
+                "normalizesLineEndings": true,
+                "changeAnnotationSupport": {"groupsOnLabel": true}
+            },
+            "configuration": true,
+            "workspaceFolders": true,
+            "didChangeConfiguration": {"dynamicRegistration": true},
+            "symbol": {
+                "dynamicRegistration": false,
+                "symbolKind": {"valueSet": (1..=26).collect::<Vec<u32>>()},
+                "tagSupport": {"valueSet": [1]},
+                "resolveSupport": {"properties": ["location.range"]}
+            },
+            "executeCommand": {"dynamicRegistration": false},
+            "semanticTokens": {"refreshSupport": true}
+        },
+        "textDocument": {
+            "synchronization": {"dynamicRegistration": false, "willSave": false,
+                "willSaveWaitUntil": false, "didSave": true},
+            "completion": {
+                "dynamicRegistration": false,
+                "contextSupport": true,
+                "insertTextMode": 2,
+                "completionItem": {
+                    "snippetSupport": true,
+                    "commitCharactersSupport": true,
+                    "documentationFormat": ["markdown", "plaintext"],
+                    "deprecatedSupport": true,
+                    "preselectSupport": true,
+                    "tagSupport": {"valueSet": [1]},
+                    "insertReplaceSupport": true,
+                    "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]},
+                    "insertTextModeSupport": {"valueSet": [1, 2]},
+                    "labelDetailsSupport": true
+                },
+                "completionItemKind": {"valueSet": (1..=25).collect::<Vec<u32>>()},
+                "completionList": {"itemDefaults": ["commitCharacters", "editRange", "insertTextFormat", "insertTextMode", "data"]}
+            },
+            "hover": {"dynamicRegistration": false, "contentFormat": ["markdown", "plaintext"]},
+            "signatureHelp": {
+                "dynamicRegistration": false,
+                "contextSupport": true,
+                "signatureInformation": {
+                    "documentationFormat": ["markdown", "plaintext"],
+                    "parameterInformation": {"labelOffsetSupport": true},
+                    "activeParameterSupport": true
+                }
+            },
+            "definition": {"dynamicRegistration": false, "linkSupport": true},
+            "declaration": {"dynamicRegistration": false, "linkSupport": true},
+            "typeDefinition": {"dynamicRegistration": false, "linkSupport": true},
+            "implementation": {"dynamicRegistration": false, "linkSupport": true},
+            "references": {"dynamicRegistration": false},
+            "documentHighlight": {"dynamicRegistration": false},
+            "formatting": {"dynamicRegistration": false},
+            "rangeFormatting": {"dynamicRegistration": false},
+            "rename": {"dynamicRegistration": false, "prepareSupport": true,
+                "prepareSupportDefaultBehavior": 1, "honorsChangeAnnotations": true},
+            "codeAction": {
+                "dynamicRegistration": false,
+                "isPreferredSupport": true,
+                "disabledSupport": true,
+                "dataSupport": true,
+                "resolveSupport": {"properties": ["edit"]},
+                "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
+                    "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                    "refactor.rewrite", "source", "source.organizeImports"
+                ]}},
+                "honorsChangeAnnotations": true
+            },
+            "publishDiagnostics": {
+                "relatedInformation": true,
+                "versionSupport": true,
+                "tagSupport": {"valueSet": [1, 2]},
+                "codeDescriptionSupport": true,
+                "dataSupport": true
+            },
+            "semanticTokens": {
+                "dynamicRegistration": false,
+                "requests": {"range": true, "full": {"delta": true}},
+                "tokenTypes": [
+                    "namespace", "type", "class", "enum", "interface", "struct",
+                    "typeParameter", "parameter", "variable", "property", "enumMember",
+                    "event", "function", "method", "macro", "keyword", "modifier", "comment",
+                    "string", "number", "regexp", "operator", "decorator"
+                ],
+                "tokenModifiers": [
+                    "declaration", "definition", "readonly", "static", "deprecated",
+                    "abstract", "async", "modification", "documentation", "defaultLibrary"
+                ],
+                "formats": ["relative"],
+                "overlappingTokenSupport": false,
+                "multilineTokenSupport": false,
+                "serverCancelSupport": true,
+                "augmentsSyntaxTokens": true
+            }
+        }
+    }))
+    .expect("client capabilities are valid")
+}

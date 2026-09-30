@@ -14,5 +14,10 @@ lsp-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+async-channel.workspace = true
+futures.workspace = true
+nv_lsp.workspace = true
+
 [lints]
 workspace = true
