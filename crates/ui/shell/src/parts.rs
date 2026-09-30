@@ -848,6 +848,7 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
         let c = self.shell_colors(window, cx);
         let title_bar = self.render_title_bar(&c, window, cx);
         let left = self.render_left_card(&c, cx);

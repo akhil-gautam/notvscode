@@ -6,7 +6,7 @@ use crate::{
 };
 use gpui::{
     AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Global, Subscription,
-    WeakEntity, Window, prelude::*,
+    WeakEntity, Window, WindowVisibility, prelude::*,
 };
 use nv_keymap::ContextKeys;
 use nv_palette::{
@@ -69,6 +69,8 @@ pub struct Workbench {
     /// This window's context keys (`inQuickOpen`), between the application's keys and the
     /// focused editor's; see [`Workbench::context`].
     pub context: ContextKeys,
+    /// Frames this workbench has rendered (tests check that a reveal redraws).
+    pub(crate) renders: u64,
 }
 
 /// What set a status bar error, so a later success clears only the error it supersedes.
@@ -94,13 +96,25 @@ impl Workbench {
         });
         // VS Code leaves chord mode when the window loses focus.
         // The shell's colours follow window activation; VS Code also leaves chord mode.
+        // Both also redraw everything (`refresh`, past any cached view): macOS presents no
+        // frames for a window it is not showing (covered, or in Stage Manager's strip), and
+        // one revealed or activated later must not keep a stale frame, such as the loading
+        // placeholder of a file that loaded meanwhile.
         cx.observe_window_activation(window, |_, window, cx| {
             if !window.is_window_active() {
                 crate::keys::clear_pending_chord(cx);
             }
+            window.refresh();
             cx.notify();
         })
         .detach();
+        window
+            .observe_window_visibility(|visibility, window, _| {
+                if visibility == WindowVisibility::Visible {
+                    window.refresh();
+                }
+            })
+            .detach();
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |wb, cx| wb.should_close(window, cx))
@@ -126,7 +140,13 @@ impl Workbench {
                 .try_global::<crate::user::UserKeybindingsMessage>()
                 .and_then(|m| m.0.clone()),
             context: ContextKeys::new(),
+            renders: 0,
         }
+    }
+
+    /// How many frames this workbench has rendered.
+    pub fn render_count(&self) -> u64 {
+        self.renders
     }
 
     /// The status bar's message: the last open/save error, else the keybindings notice.

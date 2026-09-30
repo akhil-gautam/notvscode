@@ -1,7 +1,7 @@
 //! The floating-cards layout at VS Code's reference size, and the window-activation colours.
 mod support;
 
-use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, WindowVisibility, px, size};
 use nv_shell::layout::{self, ShellColors};
 use nv_theme::Theme;
 use support::setup;
@@ -152,6 +152,24 @@ fn toggling_parts_reflows_the_cards(cx: &mut TestAppContext) {
     assert_eq!(panel[3], 868.);
     assert_eq!(panel[1], 868. - layout::PANEL_HEIGHT);
     assert_eq!(rect(h.bounds(cx, "editor-card").unwrap())[3], panel[1] - 4.);
+}
+
+#[gpui::test]
+fn a_window_that_becomes_visible_again_redraws(cx: &mut TestAppContext) {
+    // macOS presents no frames for a window it is not showing (covered, or in Stage
+    // Manager's strip), so one revealed later shows its last frame: the loading placeholder
+    // of a file that loaded meanwhile. The reveal redraws it.
+    let h = setup(cx);
+    let renders =
+        |cx: &mut TestAppContext| h.window.update(cx, |wb, _, _| wb.render_count()).unwrap();
+    let vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_visibility_change(WindowVisibility::Hidden);
+    vcx.run_until_parked();
+    let hidden = renders(cx);
+    let vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_visibility_change(WindowVisibility::Visible);
+    vcx.run_until_parked();
+    assert!(renders(cx) > hidden, "no frame after the reveal");
 }
 
 #[gpui::test]
