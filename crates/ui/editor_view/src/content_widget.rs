@@ -1,9 +1,14 @@
-//! Content widgets (VS Code `IContentWidget`): a view shown at a text position, below its
-//! line or above it, such as the suggest widget. Whoever shows one sizes it and picks the
-//! side from [`EditorView::line_box`]; the editor keeps it at the position's x (clamped
-//! into the editor) as the text scrolls.
+//! Content widgets (VS Code `IContentWidget`): views shown at a text position, below its
+//! line or above it, such as the suggest widget and the hover. Each has an id; showing one
+//! replaces the one with its id. A widget of fixed size is placed where its owner says (who
+//! sizes it and picks the side from [`EditorView::line_box`]); a measured one sizes itself,
+//! is drawn hidden for a frame to measure it, and is then placed on its preferred side if
+//! it fits there, else the other if it fits, else the roomier one (VS Code
+//! `_layoutBoxInViewport`). Either way the editor keeps it at the position's x (clamped into
+//! the editor) as the text scrolls.
 use crate::EditorView;
 use gpui::{AnyElement, AnyView, Context, div, prelude::*, px};
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone)]
 pub struct ContentWidget {
@@ -12,9 +17,18 @@ pub struct ContentWidget {
     pub offset: usize,
     /// Above the line (`ContentWidgetPositionPreference.ABOVE`), else below it.
     pub above: bool,
-    /// Its outer size, borders included.
+    /// Its outer size, borders included; with `measure`, the most it may take.
     pub width: f32,
     pub height: f32,
+    /// The view sizes itself (within `width` × `height`) and the editor measures it.
+    pub measure: bool,
+}
+
+pub(crate) struct Slot {
+    id: &'static str,
+    widget: ContentWidget,
+    /// A measured widget's size in the last frame (`None` before its first).
+    measured: Rc<Cell<Option<(f32, f32)>>>,
 }
 
 /// Where a line is in the editor, from the last frame, in pixels from the editor's
@@ -29,15 +43,58 @@ pub struct LineBox {
     pub editor_height: f32,
 }
 
+/// Where a content widget is drawn, in pixels from the editor's top-left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WidgetPlacement {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub above: bool,
+}
+
 impl EditorView {
-    /// Show `widget` (or none); one at a time.
-    pub fn set_content_widget(&mut self, widget: Option<ContentWidget>, cx: &mut Context<Self>) {
-        self.content_widget = widget;
+    /// Show `widget` as `id` (or hide `id`'s).
+    pub fn set_content_widget(
+        &mut self,
+        id: &'static str,
+        widget: Option<ContentWidget>,
+        cx: &mut Context<Self>,
+    ) {
+        let ix = self.content_widgets.iter().position(|s| s.id == id);
+        match (ix, widget) {
+            (Some(ix), Some(widget)) => {
+                let slot = &mut self.content_widgets[ix];
+                // Another view is measured again.
+                if slot.widget.view.entity_id() != widget.view.entity_id() {
+                    slot.measured.set(None);
+                }
+                slot.widget = widget;
+            }
+            (None, Some(widget)) => self.content_widgets.push(Slot {
+                id,
+                widget,
+                measured: Rc::default(),
+            }),
+            (Some(ix), None) => {
+                self.content_widgets.remove(ix);
+            }
+            (None, None) => return,
+        }
         cx.notify();
     }
 
-    pub fn content_widget(&self) -> Option<&ContentWidget> {
-        self.content_widget.as_ref()
+    pub fn content_widget(&self, id: &str) -> Option<&ContentWidget> {
+        self.content_widgets
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| &s.widget)
+    }
+
+    /// Where `id` was placed in the last frame; `None` when hidden, out of view, or not yet
+    /// measured.
+    pub fn content_widget_placement(&self, id: &str) -> Option<WidgetPlacement> {
+        self.placement(self.content_widgets.iter().find(|s| s.id == id)?)
     }
 
     /// `offset`'s line and x in the last frame; `None` before one, or when the line is out
@@ -62,23 +119,92 @@ impl EditorView {
         })
     }
 
-    /// `_layoutBoxInViewport`: at the position's x, moved left to fit the editor's width.
-    pub(crate) fn render_content_widget(&self) -> Option<AnyElement> {
-        let w = self.content_widget.as_ref()?;
+    fn placement(&self, slot: &Slot) -> Option<WidgetPlacement> {
+        let w = &slot.widget;
         let b = self.line_box(w.offset)?;
-        let left = b.x.min(b.editor_width - w.width).max(0.0);
-        let top = if w.above { b.top - w.height } else { b.bottom };
-        Some(
-            div()
-                .id("content-widget")
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(w.width))
-                .h(px(w.height))
-                .occlude()
-                .child(w.view.clone())
-                .into_any_element(),
-        )
+        let (width, height, above) = if w.measure {
+            let (width, height) = slot.measured.get()?;
+            let space_above = b.top;
+            let space_below = b.editor_height - b.bottom;
+            let fits_above = height <= space_above;
+            let fits_below = height <= space_below;
+            let above = if w.above {
+                fits_above || (!fits_below && space_above > space_below)
+            } else {
+                !fits_below && (fits_above || space_above > space_below)
+            };
+            let space = if above { space_above } else { space_below };
+            (width, height.min(space.max(0.0)), above)
+        } else {
+            (w.width, w.height, w.above)
+        };
+        let left = b.x.min(b.editor_width - width).max(0.0);
+        let top = if above { b.top - height } else { b.bottom };
+        Some(WidgetPlacement {
+            left,
+            top,
+            width,
+            height,
+            above,
+        })
+    }
+
+    /// The content widgets, in the order they were first shown.
+    pub(crate) fn render_content_widgets(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let editor = cx.entity_id();
+        self.content_widgets
+            .iter()
+            .filter_map(|slot| {
+                let w = &slot.widget;
+                if !w.measure {
+                    let p = self.placement(slot)?;
+                    return Some(
+                        div()
+                            .id(slot.id)
+                            .absolute()
+                            .left(px(p.left))
+                            .top(px(p.top))
+                            .w(px(p.width))
+                            .h(px(p.height))
+                            .occlude()
+                            .child(w.view.clone())
+                            .into_any_element(),
+                    );
+                }
+                self.line_box(w.offset)?;
+                let measured = slot.measured.clone();
+                let frame = div()
+                    .on_children_prepainted(move |bounds, _, cx| {
+                        let size = bounds
+                            .first()
+                            .map(|b| (b.size.width.as_f32(), b.size.height.as_f32()));
+                        if size.is_some() && measured.get() != size {
+                            measured.set(size);
+                            cx.notify(editor);
+                        }
+                    })
+                    .id(slot.id)
+                    .absolute()
+                    .max_w(px(w.width))
+                    .max_h(px(w.height))
+                    .items_start()
+                    .overflow_hidden()
+                    .child(w.view.clone());
+                Some(match self.placement(slot) {
+                    Some(p) => frame
+                        .left(px(p.left))
+                        .top(px(p.top))
+                        .max_h(px(p.height))
+                        .occlude()
+                        .into_any_element(),
+                    // Not measured yet: drawn out of sight at the top-left.
+                    None => frame
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .invisible()
+                        .into_any_element(),
+                })
+            })
+            .collect()
     }
 }

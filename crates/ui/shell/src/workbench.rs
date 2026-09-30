@@ -177,6 +177,8 @@ pub struct Workbench {
     pub(crate) suggest: Option<crate::suggest::SuggestSession>,
     /// Numbers completion requests: a reply for an older one is dropped.
     pub(crate) suggest_epoch: u64,
+    /// The hover shown, or being worked out.
+    pub(crate) hover: crate::hover::HoverState,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -372,6 +374,7 @@ impl Workbench {
             references: None,
             suggest: None,
             suggest_epoch: 0,
+            hover: Default::default(),
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }

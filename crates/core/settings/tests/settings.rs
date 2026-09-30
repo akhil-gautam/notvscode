@@ -43,6 +43,11 @@ fn defaults_are_vs_code_macos_defaults() {
         ),
         (true, false, false, 10)
     );
+    let hv = &s.editor.hover;
+    assert_eq!(
+        (hv.enabled, hv.delay, hv.sticky, hv.hiding_delay, hv.above),
+        (true, 300, true, 300, true)
+    );
     assert!(q.on_trigger_characters && q.accept_on_enter && !q.replace);
     assert!(q.accept_on_commit_character);
     assert!(q.filter_graceful && q.match_on_word_start_only);
@@ -279,6 +284,23 @@ fn quick_suggestions_take_a_bool_or_an_object_merged_with_the_defaults() {
     assert_eq!(quick(json!({"strings": "on"})), (true, false, true));
     assert_eq!(quick(json!({"other": "inline"})), (false, false, false));
     assert_eq!(quick(json!("sometimes")), (true, false, false));
+}
+
+#[test]
+fn hover_enabled_takes_on_off_or_a_bool() {
+    let enabled = |v: serde_json::Value| {
+        let layer = Layer::from_value(json!({ "editor.hover.enabled": v })).unwrap();
+        Settings::from_layers(&[&Layer::defaults(), &layer], None)
+            .editor
+            .hover
+            .enabled
+    };
+    assert!(enabled(json!("on")));
+    assert!(!enabled(json!("off")));
+    assert!(!enabled(json!("onKeyboardModifier")));
+    assert!(!enabled(json!(false)));
+    assert!(enabled(json!(true)));
+    assert!(enabled(json!(7)));
 }
 
 #[test]

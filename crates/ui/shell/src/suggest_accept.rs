@@ -8,7 +8,7 @@
 use crate::{
     documents::{DocId, update_workbench},
     globals::Commands,
-    suggest::{Trigger, WidgetState},
+    suggest::{SUGGEST_WIDGET, Trigger, WidgetState},
     workbench::Workbench,
 };
 use gpui::{Context, Window};
@@ -148,7 +148,7 @@ impl Workbench {
         };
         session
             .view
-            .update(cx, |v, cx| v.set_content_widget(None, cx));
+            .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));
         let suggestion = {
             let w = session.widget.read(cx);
             let Some(m) = w.matches().get(ix) else { return };

@@ -10,6 +10,7 @@ pub mod fuzzy;
 pub mod hub;
 pub mod launch;
 pub mod locations;
+pub mod markdown;
 pub mod position;
 pub mod registry;
 pub mod sync;

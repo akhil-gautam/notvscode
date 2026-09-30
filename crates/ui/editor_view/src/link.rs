@@ -77,8 +77,16 @@ impl EditorView {
         }
     }
 
+    /// Report where the pointer rests when that changes.
+    pub(crate) fn report_mouse_hover(&mut self, offset: Option<usize>, cx: &mut Context<Self>) {
+        if self.mouse_hover != offset {
+            self.mouse_hover = offset;
+            cx.emit(EditorEvent::MouseHover(offset));
+        }
+    }
+
     /// The buffer offset of the text under `position`, if it is over the text area's rows.
-    fn text_offset_at(&self, position: Point<Pixels>) -> Option<usize> {
+    pub(crate) fn text_offset_at(&self, position: Point<Pixels>) -> Option<usize> {
         let l = self.layout.as_ref()?;
         let x = (position.x - l.bounds.origin.x).as_f32();
         let y = (position.y - l.bounds.origin.y).as_f32();

@@ -499,6 +499,12 @@ impl<W: Write> Server<W> {
             ));
             std::thread::sleep(Duration::from_millis(self.options.format_delay_ms));
         }
+        if method == "textDocument/hover" {
+            let _ = self.log(format!(
+                "{method} {}:{}",
+                params["position"]["line"], params["position"]["character"]
+            ));
+        }
         if matches!(method, "textDocument/completion" | "completionItem/resolve") {
             let _ = self.log(format!(
                 "{method} {}",

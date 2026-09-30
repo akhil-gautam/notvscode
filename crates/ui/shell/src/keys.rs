@@ -148,6 +148,8 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
             if composing {
                 return;
             }
+            // A key hides the hover (`ContentHoverController._onKeyDown`).
+            root.update(cx, |wb, cx| wb.hover_hide(cx));
             // An open context menu uses the keys of its own (the arrows, Enter, Escape, ...);
             // the others are shortcuts as ever (VS Code's menu leaves them to the
             // keybinding service), with the menu, not the editor, holding the focus.

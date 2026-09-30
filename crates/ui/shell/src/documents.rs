@@ -1729,11 +1729,19 @@ impl Workbench {
         match ev {
             EditorEvent::LinkHover(offset) => return self.link_hover(id, offset, window, cx),
             EditorEvent::LinkClick(offset) => return self.link_click(id, offset, window, cx),
-            EditorEvent::Typed => return self.suggest_typed(id, window, cx),
-            EditorEvent::Blurred => self.suggest_cancel(cx),
+            EditorEvent::Typed => {
+                self.hover_hide(cx);
+                return self.suggest_typed(id, window, cx);
+            }
+            EditorEvent::MouseHover(offset) => return self.hover_mouse(id, offset, window, cx),
+            EditorEvent::Blurred => {
+                self.suggest_cancel(cx);
+                self.hover_hide(cx);
+            }
             _ => {}
         }
         if ev == EditorEvent::Changed {
+            self.hover_hide(cx);
             self.lsp_changed(id, cx);
             self.suggest_changed(id, window, cx);
             self.marker_cursor_moved(id, cx);

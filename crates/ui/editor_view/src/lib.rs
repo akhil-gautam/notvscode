@@ -14,7 +14,7 @@ pub mod style;
 mod view;
 mod zones;
 
-pub use content_widget::{ContentWidget, LineBox};
+pub use content_widget::{ContentWidget, LineBox, WidgetPlacement};
 pub use element::EditorElement;
 pub use style::{DiffStyle, EditorStyle, FindStyle, MessageStyle, MinimapStyle, TokenPaint};
 pub use view::{CONTEXT_KEYS, EditorEvent, EditorView};

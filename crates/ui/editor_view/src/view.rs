@@ -70,6 +70,9 @@ pub enum EditorEvent {
     /// comes before that edit's [`EditorEvent::Changed`]; the text is already in, so the
     /// shell's suggest and signature help look at the character before the cursor.
     Typed,
+    /// The pointer rests over this buffer offset with no button down (`None`: it left the
+    /// text or a button went down), for the hover.
+    MouseHover(Option<usize>),
 }
 
 /// What the rows of a frame depend on: a frame with the same key reuses the last one's rows
@@ -239,7 +242,9 @@ pub struct EditorView {
     pub(crate) link_down: Option<usize>,
     pub(crate) message: Option<crate::message::OverlayMessage>,
     /// [`EditorView::set_content_widget`].
-    pub(crate) content_widget: Option<crate::ContentWidget>,
+    pub(crate) content_widgets: Vec<crate::content_widget::Slot>,
+    /// The offset reported by the last [`EditorEvent::MouseHover`].
+    pub(crate) mouse_hover: Option<usize>,
     /// [`EditorView::set_highlights`].
     pub(crate) highlights: Vec<Range<usize>>,
     /// The colour of each zone's arrow.
@@ -287,7 +292,8 @@ impl EditorView {
             link_hover: None,
             link_down: None,
             message: None,
-            content_widget: None,
+            content_widgets: Vec::new(),
+            mouse_hover: None,
             highlights: Vec::new(),
             style,
             marked: None,
@@ -921,6 +927,7 @@ impl EditorView {
             self.scrollbars.mouse_leave(now);
             self.pointer = None;
             self.minimap_hover = false;
+            self.report_mouse_hover(None, cx);
         }
         self.sync_hide_timer(cx);
         cx.notify();
@@ -930,6 +937,12 @@ impl EditorView {
         let before = self.slider_states();
         self.pointer = Some(ev.position);
         self.link_mouse_move(ev, cx);
+        let hover = if ev.pressed_button.is_some() {
+            None
+        } else {
+            self.text_offset_at(ev.position)
+        };
+        self.report_mouse_hover(hover, cx);
         if self.message.is_some() {
             let row = self
                 .editor
@@ -1450,7 +1463,7 @@ impl Render for EditorView {
         let find_widget = self.render_find_widget(cx);
         let zones = self.render_zones();
         let message = self.render_message(window);
-        let content_widget = self.render_content_widget();
+        let content_widgets = self.render_content_widgets(cx);
         let cursor = if self.link.is_some() {
             CursorStyle::PointingHand
         } else {
@@ -1484,7 +1497,7 @@ impl Render for EditorView {
             )
             .children(zones)
             .children(message)
-            .children(content_widget)
+            .children(content_widgets)
             .children(find_widget)
     }
 }

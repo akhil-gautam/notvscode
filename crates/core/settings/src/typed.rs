@@ -106,6 +106,22 @@ pub struct EditorSettings {
     /// `editor.formatOnSave`.
     pub format_on_save: bool,
     pub suggest: SuggestSettings,
+    pub hover: HoverSettings,
+}
+
+/// `editor.hover.*`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoverSettings {
+    /// `editor.hover.enabled` is `on` (or `true`); `onKeyboardModifier` counts as off.
+    pub enabled: bool,
+    /// `editor.hover.delay`, in milliseconds.
+    pub delay: u64,
+    /// `editor.hover.sticky`: the pointer can move onto the hover.
+    pub sticky: bool,
+    /// `editor.hover.hidingDelay`, in milliseconds (with `sticky`).
+    pub hiding_delay: u64,
+    /// `editor.hover.above`: above the line when it fits.
+    pub above: bool,
 }
 
 /// IntelliSense: `editor.quickSuggestions` and the settings around the suggest widget.
@@ -331,6 +347,25 @@ fn suggest_settings(r: &mut Reader) -> SuggestSettings {
     }
 }
 
+fn hover_settings(r: &mut Reader) -> HoverSettings {
+    let millis = |r: &mut Reader, key: &str| r.num(key).clamp(0.0, 1_073_741_824.0) as u64;
+    HoverSettings {
+        enabled: r.get("editor.hover.enabled", |v| match v {
+            Value::Bool(b) => Some(*b),
+            Value::String(s) => match s.as_str() {
+                "on" => Some(true),
+                "off" | "onKeyboardModifier" => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }),
+        delay: millis(r, "editor.hover.delay"),
+        sticky: r.bool("editor.hover.sticky"),
+        hiding_delay: millis(r, "editor.hover.hidingDelay"),
+        above: r.bool("editor.hover.above"),
+    }
+}
+
 impl Settings {
     /// Typed settings from `layers` (lowest precedence first), with every layer's
     /// `[language]` overrides on top when `language` is given.
@@ -406,6 +441,7 @@ impl Settings {
             ),
             format_on_save: r.bool("editor.formatOnSave"),
             suggest: suggest_settings(&mut r),
+            hover: hover_settings(&mut r),
         };
         let workbench = WorkbenchSettings {
             color_theme: r.string("workbench.colorTheme"),

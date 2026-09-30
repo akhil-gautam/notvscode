@@ -13,6 +13,10 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "keybindings.json",
     "workbench.colorTheme",
     "vscode.openFolder",
+    // Content widget ids.
+    "editor.widget.suggestWidget",
+    "editor.contrib.resizableContentHoverWidget",
+    "editor.widget.parameterHintsWidget",
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

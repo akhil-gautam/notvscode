@@ -30,6 +30,8 @@ use nv_lsp::lsp::{
 use nv_lsp::{CompletionModel, FuzzyOptions, Suggestion};
 use std::{ops::Range, time::Duration};
 
+/// The suggest widget's content widget id.
+pub(crate) const SUGGEST_WIDGET: &str = "editor.widget.suggestWidget";
 /// `maxVisibleSuggestions`.
 const MAX_VISIBLE: usize = 12;
 /// `defaultSize.width`; the loading and empty messages take half.
@@ -596,7 +598,8 @@ impl Workbench {
             });
         } else {
             if let Some(old) = self.suggest.take() {
-                old.view.update(cx, |v, cx| v.set_content_widget(None, cx));
+                old.view
+                    .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));
             }
             self.suggest = Some(session);
         }
@@ -716,12 +719,14 @@ impl Workbench {
         }
         view.update(cx, |v, cx| {
             v.set_content_widget(
+                SUGGEST_WIDGET,
                 Some(ContentWidget {
                     view: widget.into(),
                     offset: head,
                     above,
                     width,
                     height,
+                    measure: false,
                 }),
                 cx,
             )
@@ -731,7 +736,8 @@ impl Workbench {
     /// `hideSuggestWidget` and every other way the session ends.
     pub fn suggest_cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(s) = self.suggest.take() {
-            s.view.update(cx, |v, cx| v.set_content_widget(None, cx));
+            s.view
+                .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));
             cx.notify();
         }
     }
