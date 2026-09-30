@@ -63,7 +63,6 @@ fn delete_lines_removes_the_line_break_and_keeps_the_column() {
     assert_eq!(run("ab|c\ndefg\nh", DELETE), "de|fg\nh");
     assert_eq!(run("abc\nde|f", DELETE), "ab|c");
     assert_eq!(run("on|ly", DELETE), "|");
-    assert_eq!(run("a|\nb\nc|\nd", DELETE), "b|\nd|");
 }
 
 #[test]
@@ -108,4 +107,79 @@ fn moving_a_column_zero_selection_onto_the_last_row_clamps_to_the_document_end()
     let mut ed = editor("«a\n|»b");
     assert_eq!(exec(&mut ed, MOVE_DOWN), "b\n«a|»");
     assert_eq!(exec(&mut ed, "cursorRight"), "b\na|");
+}
+
+#[test]
+fn indent_skips_empty_lines_only_inside_multi_line_selections() {
+    // VS Code ShiftCommand: `!c && !isUnshift && m.length === 0` skips, c = single-line.
+    assert_eq!(run("|", INDENT), "    |");
+    assert_eq!(run("a\n|\nb", INDENT), "a\n    |\nb");
+    assert_eq!(run("|\n|", INDENT), "    |\n    |");
+    assert_eq!(run("«a\n\nb|»", INDENT), "«    a\n\n    b|»");
+}
+
+#[test]
+fn copy_lines_copies_adjacent_cursor_rows_separately() {
+    assert_eq!(run("a|\nb|\nc", COPY_DOWN), "a\na|\nb\nb|\nc");
+    assert_eq!(run("a|\nb|\nc", COPY_UP), "a|\na\nb|\nb\nc");
+    // Two cursors on one row copy it once.
+    assert_eq!(run("a|b|\nc", COPY_DOWN), "ab\na|b|\nc");
+    assert_eq!(run("x\r\na|b", COPY_DOWN), "x\r\nab\r\na|b");
+}
+
+#[test]
+fn multi_cursor_move_indent_and_comment() {
+    assert_eq!(run("a|\nx\nb|\ny", MOVE_DOWN), "x\na|\ny\nb|");
+    assert_eq!(run("x\na|\nb|\nc", MOVE_UP), "a|\nb|\nx\nc");
+    assert_eq!(run("a|\nb\nc|", INDENT), "    a|\nb\n    c|");
+    assert_eq!(run("    a|\nb\n    c|", OUTDENT), "a|\nb\nc|");
+    let rust = |m: &str| editor_with(m, Some("rust"), EditorOptions::default());
+    let mut ed = rust("a|\n// b|");
+    // Each cursor's line toggles on its own (VS Code runs one LineCommentCommand per
+    // selection).
+    assert_eq!(exec(&mut ed, COMMENT), "// a|\nb|");
+}
+
+#[test]
+fn delete_lines_keeps_the_character_column() {
+    assert_eq!(run("日本語|\nabcdef", DELETE), "abc|def");
+    assert_eq!(run("abc|\n日本語", DELETE), "日本語|");
+    // Columns are UTF-16 units, as in VS Code: "a😀b" ends at column 4.
+    assert_eq!(run("a😀b|\nxyzw", DELETE), "xyzw|");
+}
+
+#[test]
+fn delete_lines_makes_the_first_block_primary() {
+    // VS Code sets the cursors in block order, and the first state is the primary.
+    assert_eq!(run("a|\nb\nc|\nd", DELETE), "b‖\nd|");
+}
+
+#[test]
+fn insert_line_keeps_the_primary_cursor() {
+    assert_eq!(run("a‖b|\nc|", INSERT_AFTER), "ab\n‖\nc\n|");
+    // Two cursors on one row come before the primary.
+    assert_eq!(run("a|b|\nc‖\nd|", INSERT_AFTER), "ab\n|\nc\n‖\nd\n|");
+    assert_eq!(run("a‖\nb|", INSERT_BEFORE), "‖\na\n|\nb");
+}
+
+#[test]
+fn every_line_command_is_one_undo_step_and_redo_restores_its_selection() {
+    let rust = |m: &str| editor_with(m, Some("rust"), EditorOptions::default());
+    for (before, command) in [
+        ("a|b\nc", COPY_DOWN),
+        ("a|b\nc", COPY_UP),
+        ("a\nb|c\nd", MOVE_UP),
+        ("a|b\nc", DELETE),
+        ("a|b\nc", INSERT_AFTER),
+        ("a|b\nc", INSERT_BEFORE),
+        ("«a\nb|»", INDENT),
+        ("    a|\n    b|", OUTDENT),
+        ("«a\nb|»", COMMENT),
+    ] {
+        let mut ed = rust(before);
+        let after = exec(&mut ed, command);
+        assert_ne!(after, before, "{command} changed nothing");
+        assert_eq!(exec(&mut ed, "undo"), before, "undo {command}");
+        assert_eq!(exec(&mut ed, "redo"), after, "redo {command}");
+    }
 }
