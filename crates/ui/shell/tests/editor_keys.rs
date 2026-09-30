@@ -101,11 +101,12 @@ fn the_palette_input_copies_cuts_and_pastes(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_chord_of_editor_commands_waits_only_in_the_editor(cx: &mut TestAppContext) {
     let h = setup(cx);
-    // No default chord runs an implemented command, so bind one without a `when`.
+    // Bind an editor chord without a `when` on a prefix no workbench chord uses (`cmd+k`
+    // starts the editor group chords, which wait anywhere like VS Code).
     cx.update(|cx| {
         cx.global_mut::<nv_shell::KeymapGlobal>().keymap.load_layer(
             nv_keymap::Layer::User,
-            r#"[{ "key": "cmd+k cmd+c", "command": "editor.action.commentLine" }]"#,
+            r#"[{ "key": "ctrl+alt+k ctrl+alt+c", "command": "editor.action.commentLine" }]"#,
             &|_| true,
         )
     });
@@ -115,13 +116,13 @@ fn a_chord_of_editor_commands_waits_only_in_the_editor(cx: &mut TestAppContext) 
     cx.simulate_input(h.any, "hi");
     // Like a completed editor chord, the prefix is not claimed outside the editor: cmd+c
     // after it copies the palette's query instead of being swallowed as the second key.
-    cx.simulate_keystrokes(h.any, "cmd-a cmd-k");
+    cx.simulate_keystrokes(h.any, "cmd-a ctrl-alt-k");
     let pending = cx.update(|cx| cx.global::<nv_shell::KeymapGlobal>().pending.len());
     assert_eq!(pending, 0);
     cx.simulate_keystrokes(h.any, "cmd-c");
     assert_eq!(clipboard(cx).as_deref(), Some(">hi"));
     cx.simulate_keystrokes(h.any, "escape");
-    cx.simulate_keystrokes(h.any, "cmd-k cmd-c");
+    cx.simulate_keystrokes(h.any, "ctrl-alt-k ctrl-alt-c");
     assert_eq!(h.text(cx), "// abc", "in the editor the chord runs");
 }
 

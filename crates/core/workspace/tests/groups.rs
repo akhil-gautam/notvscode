@@ -153,3 +153,19 @@ fn resizing_keeps_a_minimum_and_can_even_out() {
     g.even_sizes();
     assert_eq!(g.sizes(), &[0.5, 0.5]);
 }
+
+#[test]
+fn split_moving_keeps_each_document_in_one_group() {
+    let mut g = EditorGroups::new();
+    g.open('a', Pinned, None);
+    g.open('b', Pinned, None);
+    assert_eq!(g.split_right_moving(), 1);
+    assert_eq!(show(&g), "[*a] >[*b]");
+    assert_eq!(g.sizes(), &[0.5, 0.5]);
+    // The only tab of a group stays; the new group starts empty.
+    assert_eq!(g.split_right_moving(), 2);
+    assert_eq!(show(&g), "[*a] [*b] >[]");
+    let mut empty: EditorGroups<char> = EditorGroups::new();
+    empty.split_right_moving();
+    assert_eq!(show(&empty), "[] >[]");
+}

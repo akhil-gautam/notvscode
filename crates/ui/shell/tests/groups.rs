@@ -1,0 +1,226 @@
+//! Editor groups in the shell: preview tabs, split, focus and move by keyboard, close groups,
+//! tab clicks and drags, the sash.
+mod support;
+
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use nv_workspace::OpenMode;
+use support::{Harness, setup};
+
+/// Every group's tabs: `>[a.txt *~b.txt]` = active group `>`, active tab `*`, preview `~`.
+fn show(h: &Harness, cx: &mut TestAppContext) -> String {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.groups
+                .groups()
+                .iter()
+                .enumerate()
+                .map(|(gi, g)| {
+                    let tabs: Vec<String> = g
+                        .tabs()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            let active = if g.active_index() == Some(i) { "*" } else { "" };
+                            let preview = if t.preview { "~" } else { "" };
+                            let name = wb.doc(t.doc).map(|d| d.file_name()).unwrap_or_default();
+                            format!("{active}{preview}{name}")
+                        })
+                        .collect();
+                    let mark = if gi == wb.groups.active_index() {
+                        ">"
+                    } else {
+                        ""
+                    };
+                    format!("{mark}[{}]", tabs.join(" "))
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap()
+}
+
+fn open_with(h: &Harness, cx: &mut TestAppContext, name: &str, mode: OpenMode) {
+    let path = h.file(name, name);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_path_with(path, mode, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn open_all(h: &Harness, cx: &mut TestAppContext, names: &[&str]) {
+    for n in names {
+        open_with(h, cx, n, OpenMode::Pinned);
+    }
+}
+
+fn keys(h: &Harness, cx: &mut TestAppContext, keys: &str) {
+    cx.simulate_keystrokes(h.any, keys);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn preview_tabs_are_replaced_until_edited_or_kept(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_with(&h, cx, "a.txt", OpenMode::Preview);
+    open_with(&h, cx, "b.txt", OpenMode::Preview);
+    assert_eq!(show(&h, cx), ">[*~b.txt]");
+    assert_eq!(h.tabs(cx), 1, "the replaced preview document is gone");
+    // Editing pins the preview; the next preview opens beside it.
+    cx.simulate_input(h.any, "x");
+    open_with(&h, cx, "c.txt", OpenMode::Preview);
+    assert_eq!(show(&h, cx), ">[b.txt *~c.txt]");
+    // cmd+k enter: Keep Editor.
+    keys(&h, cx, "cmd-k enter");
+    assert_eq!(show(&h, cx), ">[b.txt *c.txt]");
+    // A pinned open of the preview document pins it too.
+    open_with(&h, cx, "d.txt", OpenMode::Preview);
+    open_with(&h, cx, "d.txt", OpenMode::Pinned);
+    assert_eq!(show(&h, cx), ">[b.txt c.txt *d.txt]");
+}
+
+#[gpui::test]
+fn split_focus_and_move_between_groups(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    keys(&h, cx, "cmd-\\");
+    assert_eq!(show(&h, cx), "[*a.txt] >[*b.txt]");
+    assert_eq!(h.title(cx), "b.txt");
+    assert!(h.context_true(cx, "editorTextFocus"));
+    keys(&h, cx, "cmd-1");
+    assert_eq!(show(&h, cx), ">[*a.txt] [*b.txt]");
+    assert_eq!(h.title(cx), "a.txt");
+    // Typing goes to the focused group's editor.
+    cx.simulate_input(h.any, "1");
+    assert_eq!(h.text(cx), "1a.txt");
+    keys(&h, cx, "cmd-2");
+    assert_eq!(h.text(cx), "b.txt");
+    // ctrl+cmd+left moves the editor into the previous group; the emptied group closes.
+    keys(&h, cx, "ctrl-cmd-left");
+    assert_eq!(show(&h, cx), ">[a.txt *b.txt]");
+    // ctrl+cmd+right into the next group, creating it.
+    keys(&h, cx, "ctrl-cmd-right");
+    assert_eq!(show(&h, cx), "[*a.txt] >[*b.txt]");
+    // cmd+3 opens a third, empty group; cmd+w closes it (activeEditorGroupEmpty).
+    keys(&h, cx, "cmd-3");
+    assert_eq!(show(&h, cx), "[*a.txt] [*b.txt] >[]");
+    assert!(h.context_true(cx, "activeEditorGroupEmpty"));
+    assert!(h.context_true(cx, "multipleEditorGroups"));
+    keys(&h, cx, "cmd-w");
+    assert_eq!(show(&h, cx), "[*a.txt] >[*b.txt]");
+    // cmd+4 with two groups does nothing (only one past the last is created).
+    keys(&h, cx, "cmd-4");
+    assert_eq!(show(&h, cx), "[*a.txt] >[*b.txt]");
+}
+
+#[gpui::test]
+fn splitting_a_single_editor_opens_an_empty_group(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    keys(&h, cx, "cmd-\\");
+    assert_eq!(show(&h, cx), "[*a.txt] >[]");
+    assert_eq!(h.title(cx), "notvscode");
+    // A file opened now lands in the focused (new) group.
+    open_all(&h, cx, &["b.txt"]);
+    assert_eq!(show(&h, cx), "[*a.txt] >[*b.txt]");
+    // Opening a file shown in another group switches to it there.
+    open_all(&h, cx, &["a.txt"]);
+    assert_eq!(show(&h, cx), ">[*a.txt] [*b.txt]");
+}
+
+#[gpui::test]
+fn tab_index_and_move_in_group_keys(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    keys(&h, cx, "ctrl-1");
+    assert_eq!(show(&h, cx), ">[*a.txt b.txt c.txt]");
+    keys(&h, cx, "cmd-9");
+    assert_eq!(show(&h, cx), ">[a.txt b.txt *c.txt]");
+    keys(&h, cx, "cmd-k shift-cmd-left");
+    assert_eq!(show(&h, cx), ">[a.txt *c.txt b.txt]");
+    keys(&h, cx, "alt-cmd-t");
+    assert_eq!(show(&h, cx), ">[*c.txt]");
+    assert_eq!(h.tabs(cx), 1);
+}
+
+#[gpui::test]
+fn close_all_asks_for_each_dirty_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    keys(&h, cx, "ctrl-1");
+    cx.simulate_input(h.any, "x");
+    keys(&h, cx, "ctrl-3");
+    cx.simulate_input(h.any, "y");
+    keys(&h, cx, "cmd-k cmd-w");
+    // b.txt was clean and is gone; a.txt asks first.
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "then c.txt");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(show(&h, cx), ">[*c.txt]");
+}
+
+#[gpui::test]
+fn clicking_and_dragging_tabs(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    h.click(cx, "tab-0");
+    assert_eq!(show(&h, cx), ">[*a.txt b.txt c.txt]");
+    // Drag c.txt onto a.txt: it goes before it.
+    let from = h.bounds(cx, "tab-2").unwrap().center();
+    let to = h.bounds(cx, "tab-0").unwrap().center();
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(show(&h, cx), ">[*c.txt a.txt b.txt]");
+
+    // Drag a tab onto the other group's editor to move it there.
+    keys(&h, cx, "cmd-\\");
+    // The source group activates its most recently used remaining tab.
+    assert_eq!(show(&h, cx), "[*a.txt b.txt] >[*c.txt]");
+    let from = h.bounds(cx, "tab-0").unwrap().center();
+    let to = h.bounds(cx, "group-1").unwrap().center();
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(show(&h, cx), "[*b.txt] >[c.txt *a.txt]");
+}
+
+#[gpui::test]
+fn groups_share_the_editor_card_and_the_sash_resizes_them(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    keys(&h, cx, "cmd-\\");
+    let card = h.bounds(cx, "editor-card").unwrap();
+    let g0 = h.bounds(cx, "group-0").unwrap();
+    let g1 = h.bounds(cx, "group-1").unwrap();
+    let inner = f32::from(card.size.width) - 2.;
+    assert!(
+        (f32::from(g0.size.width) - inner / 2.).abs() < 1.5,
+        "{g0:?}"
+    );
+    assert!((f32::from(g1.origin.x) - f32::from(g0.origin.x + g0.size.width)).abs() < 0.5);
+    // Drag the sash to a quarter of the card.
+    let sash = h.bounds(cx, "sash-0").unwrap().center();
+    let target = gpui::point(card.origin.x + card.size.width / 4., sash.y);
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(sash, gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(target, Some(gpui::MouseButton::Left), Modifiers::none());
+    vcx.simulate_mouse_move(target, Some(gpui::MouseButton::Left), Modifiers::none());
+    vcx.simulate_mouse_up(target, gpui::MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    let sizes = h
+        .window
+        .update(cx, |wb, _, _| wb.groups.sizes().to_vec())
+        .unwrap();
+    assert!((sizes[0] - 0.25).abs() < 0.02, "{sizes:?}");
+}

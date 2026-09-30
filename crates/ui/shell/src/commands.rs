@@ -3,7 +3,7 @@ use gpui::App;
 use nv_command::{CommandId, CommandMeta, Registry};
 use std::rc::Rc;
 
-fn meta(id: &'static str, title: &'static str, category: &'static str) -> CommandMeta {
+pub(crate) fn meta(id: &'static str, title: &'static str, category: &'static str) -> CommandMeta {
     CommandMeta {
         id: CommandId(id),
         title,
@@ -13,6 +13,7 @@ fn meta(id: &'static str, title: &'static str, category: &'static str) -> Comman
 
 pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     register_file_commands(reg);
+    crate::groups::register_group_commands(reg);
     reg.register(
         meta(
             "workbench.action.toggleSidebarVisibility",

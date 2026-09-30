@@ -1,0 +1,401 @@
+//! Editor group commands: split, focus a group by index or direction, move editors within
+//! and between groups, close groups and their editors, keep (pin) a preview editor, and
+//! open an editor by its tab index. VS Code ids and titles.
+use crate::{commands::meta, documents::DocId, globals::AppHandler, workbench::Workbench};
+use gpui::{Context, Window};
+use nv_command::Registry;
+use nv_keymap::ContextKeys;
+use std::rc::Rc;
+
+/// Ordinals of `workbench.action.focus{…}EditorGroup` (Cmd+1…Cmd+8).
+pub const GROUP_ORDINALS: [&str; 8] = [
+    "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth",
+];
+
+/// Commands VS Code registers without a Command Palette entry (keybinding-only).
+pub const HIDDEN_GROUP_COMMANDS: [&str; 17] = [
+    "workbench.action.focusSecondEditorGroup",
+    "workbench.action.focusThirdEditorGroup",
+    "workbench.action.focusFourthEditorGroup",
+    "workbench.action.focusFifthEditorGroup",
+    "workbench.action.focusSixthEditorGroup",
+    "workbench.action.focusSeventhEditorGroup",
+    "workbench.action.focusEighthEditorGroup",
+    "workbench.action.closeGroup",
+    "workbench.action.openEditorAtIndex1",
+    "workbench.action.openEditorAtIndex2",
+    "workbench.action.openEditorAtIndex3",
+    "workbench.action.openEditorAtIndex4",
+    "workbench.action.openEditorAtIndex5",
+    "workbench.action.openEditorAtIndex6",
+    "workbench.action.openEditorAtIndex7",
+    "workbench.action.openEditorAtIndex8",
+    "workbench.action.openEditorAtIndex9",
+];
+
+/// Group context keys the keymap reads (`cmd+w` closes an empty group).
+pub fn write_group_context(wb: &Workbench, ctx: &mut ContextKeys) {
+    // VS Code `editorIsOpen`: some group shows an editor.
+    ctx.set_bool(
+        "editorIsOpen",
+        wb.groups.groups().iter().any(|g| !g.is_empty()),
+    );
+    ctx.set_bool(
+        "activeEditorGroupEmpty",
+        wb.groups.active_group().is_empty(),
+    );
+    ctx.set_bool("multipleEditorGroups", wb.groups.len() > 1);
+}
+
+fn register(
+    reg: &mut Registry<AppHandler>,
+    id: &'static str,
+    title: &'static str,
+    f: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + Copy + 'static,
+) {
+    reg.register(
+        meta(id, title, "View"),
+        Rc::new(move |_, _window, cx| Workbench::update_active(cx, f)),
+    )
+    .expect("unique");
+}
+
+pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
+    register(
+        reg,
+        "workbench.action.splitEditor",
+        "Split Editor",
+        |wb, w, cx| wb.split_editor(w, cx),
+    );
+    const FOCUS_IDS: [&str; 8] = [
+        "workbench.action.focusFirstEditorGroup",
+        "workbench.action.focusSecondEditorGroup",
+        "workbench.action.focusThirdEditorGroup",
+        "workbench.action.focusFourthEditorGroup",
+        "workbench.action.focusFifthEditorGroup",
+        "workbench.action.focusSixthEditorGroup",
+        "workbench.action.focusSeventhEditorGroup",
+        "workbench.action.focusEighthEditorGroup",
+    ];
+    const FOCUS_TITLES: [&str; 8] = [
+        "Focus First Editor Group",
+        "Focus Second Editor Group",
+        "Focus Third Editor Group",
+        "Focus Fourth Editor Group",
+        "Focus Fifth Editor Group",
+        "Focus Sixth Editor Group",
+        "Focus Seventh Editor Group",
+        "Focus Eighth Editor Group",
+    ];
+    for (ix, (id, title)) in FOCUS_IDS.into_iter().zip(FOCUS_TITLES).enumerate() {
+        reg.register(
+            meta(id, title, "View"),
+            Rc::new(move |_, _window, cx| {
+                Workbench::update_active(cx, move |wb, w, cx| wb.focus_group(ix, w, cx))
+            }),
+        )
+        .expect("unique");
+    }
+    register(
+        reg,
+        "workbench.action.focusLastEditorGroup",
+        "Focus Last Editor Group",
+        |wb, w, cx| wb.focus_group(wb.groups.len() - 1, w, cx),
+    );
+    for (id, title, delta) in [
+        (
+            "workbench.action.focusNextGroup",
+            "Focus Next Editor Group",
+            1,
+        ),
+        (
+            "workbench.action.focusPreviousGroup",
+            "Focus Previous Editor Group",
+            -1,
+        ),
+        (
+            "workbench.action.focusRightGroup",
+            "Focus Right Editor Group",
+            2,
+        ),
+        (
+            "workbench.action.focusLeftGroup",
+            "Focus Left Editor Group",
+            -2,
+        ),
+    ] {
+        reg.register(
+            meta(id, title, "View"),
+            Rc::new(move |_, _window, cx| {
+                Workbench::update_active(cx, move |wb, w, cx| {
+                    let n = wb.groups.len() as isize;
+                    let at = wb.groups.active_index() as isize;
+                    // Next/previous wrap around; left/right stop at the ends.
+                    let target = match delta {
+                        1 | -1 => (at + delta).rem_euclid(n),
+                        _ => (at + delta.signum()).clamp(0, n - 1),
+                    };
+                    wb.focus_group(target as usize, w, cx)
+                })
+            }),
+        )
+        .expect("unique");
+    }
+    register(
+        reg,
+        "workbench.action.moveEditorToNextGroup",
+        "Move Editor into Next Group",
+        |wb, w, cx| {
+            wb.groups.move_active_to_next_group();
+            wb.focus_active_editor(w, cx)
+        },
+    );
+    register(
+        reg,
+        "workbench.action.moveEditorToPreviousGroup",
+        "Move Editor into Previous Group",
+        |wb, w, cx| {
+            let at = wb.groups.active_index();
+            if at > 0 {
+                wb.move_active_to_group(at - 1, w, cx)
+            }
+        },
+    );
+    register(
+        reg,
+        "workbench.action.moveEditorToFirstGroup",
+        "Move Editor into First Group",
+        |wb, w, cx| wb.move_active_to_group(0, w, cx),
+    );
+    register(
+        reg,
+        "workbench.action.moveEditorToLastGroup",
+        "Move Editor into Last Group",
+        |wb, w, cx| wb.move_active_to_group(wb.groups.len() - 1, w, cx),
+    );
+    for (id, title, delta) in [
+        (
+            "workbench.action.moveEditorLeftInGroup",
+            "Move Editor Left",
+            -1isize,
+        ),
+        (
+            "workbench.action.moveEditorRightInGroup",
+            "Move Editor Right",
+            1,
+        ),
+    ] {
+        reg.register(
+            meta(id, title, "View"),
+            Rc::new(move |_, _window, cx| {
+                Workbench::update_active(cx, move |wb, w, cx| {
+                    let g = wb.groups.active_index();
+                    let group = wb.groups.active_group();
+                    let (Some(at), n) = (group.active_index(), group.tabs().len()) else {
+                        return;
+                    };
+                    let to = (at as isize + delta).clamp(0, n as isize - 1) as usize;
+                    wb.groups.move_tab(g, at, to);
+                    wb.focus_active_editor(w, cx)
+                })
+            }),
+        )
+        .expect("unique");
+    }
+    register(
+        reg,
+        "workbench.action.closeGroup",
+        "Close Group",
+        |wb, w, cx| wb.close_group(wb.groups.active_index(), w, cx),
+    );
+    register(
+        reg,
+        "workbench.action.closeEditorsAndGroup",
+        "Close Editor Group",
+        |wb, w, cx| wb.close_group(wb.groups.active_index(), w, cx),
+    );
+    register(
+        reg,
+        "workbench.action.closeEditorsInGroup",
+        "Close All Editors in Group",
+        |wb, w, cx| {
+            let g = wb.groups.active_index();
+            let docs = wb.group_docs(g);
+            wb.close_docs(g, docs, w, cx)
+        },
+    );
+    register(
+        reg,
+        "workbench.action.closeOtherEditors",
+        "Close Other Editors in Group",
+        |wb, w, cx| {
+            let g = wb.groups.active_index();
+            let active = wb.groups.active_doc();
+            let docs = wb
+                .group_docs(g)
+                .into_iter()
+                .filter(|d| Some(*d) != active)
+                .collect();
+            wb.close_docs(g, docs, w, cx)
+        },
+    );
+    register(
+        reg,
+        "workbench.action.closeAllEditors",
+        "Close All Editors",
+        |wb, w, cx| wb.close_all_editors(w, cx),
+    );
+    register(
+        reg,
+        "workbench.action.keepEditor",
+        "Keep Editor",
+        |wb, _, cx| {
+            if let Some(doc) = wb.groups.active_doc() {
+                wb.groups.pin(doc);
+                cx.notify();
+            }
+        },
+    );
+    register(
+        reg,
+        "workbench.action.firstEditorInGroup",
+        "Open First Editor in Group",
+        |wb, w, cx| wb.open_editor_at_index(0, w, cx),
+    );
+    register(
+        reg,
+        "workbench.action.lastEditorInGroup",
+        "Open Last Editor in Group",
+        |wb, w, cx| {
+            let n = wb.groups.active_group().tabs().len();
+            if n > 0 {
+                wb.open_editor_at_index(n - 1, w, cx)
+            }
+        },
+    );
+    const AT_INDEX: [&str; 9] = [
+        "workbench.action.openEditorAtIndex1",
+        "workbench.action.openEditorAtIndex2",
+        "workbench.action.openEditorAtIndex3",
+        "workbench.action.openEditorAtIndex4",
+        "workbench.action.openEditorAtIndex5",
+        "workbench.action.openEditorAtIndex6",
+        "workbench.action.openEditorAtIndex7",
+        "workbench.action.openEditorAtIndex8",
+        "workbench.action.openEditorAtIndex9",
+    ];
+    for (ix, id) in AT_INDEX.into_iter().enumerate() {
+        reg.register(
+            meta(id, "Open Editor at Index", "View"),
+            Rc::new(move |_, _window, cx| {
+                Workbench::update_active(cx, move |wb, w, cx| wb.open_editor_at_index(ix, w, cx))
+            }),
+        )
+        .expect("unique");
+    }
+    register(
+        reg,
+        "workbench.action.evenEditorWidths",
+        "Reset Editor Group Sizes",
+        |wb, _, cx| {
+            wb.groups.even_sizes();
+            cx.notify();
+        },
+    );
+}
+
+impl Workbench {
+    /// Documents of group `group`, in tab order.
+    pub fn group_docs(&self, group: usize) -> Vec<DocId> {
+        self.groups
+            .groups()
+            .get(group)
+            .map(|g| g.tabs().iter().map(|t| t.doc).collect())
+            .unwrap_or_default()
+    }
+
+    /// `workbench.action.splitEditor`. A document shows in one group at a time here, so the
+    /// active editor moves into the new group to the right when its group has other editors;
+    /// otherwise the new group starts empty (VS Code shows the same file in both).
+    pub fn split_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.groups.split_right_moving();
+        self.focus_active_editor(window, cx);
+    }
+
+    /// Cmd+1…: focus the group at `index`; one past the last opens a new empty group.
+    pub fn focus_group(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.groups.focus_group(index) {
+            self.focus_active_editor(window, cx);
+        }
+    }
+
+    pub fn move_active_to_group(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.groups.active_index();
+        if let Some(doc) = self.groups.active_doc() {
+            self.groups.move_to_group(doc, from, to, None);
+            self.focus_active_editor(window, cx);
+        }
+    }
+
+    /// Close every editor of `group` (asking for dirty ones) and the group with them.
+    pub fn close_group(&mut self, group: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let docs = self.group_docs(group);
+        if docs.is_empty() {
+            if self.groups.len() > 1 {
+                self.groups.close_group(group);
+            }
+            self.focus_active_editor(window, cx);
+            return;
+        }
+        self.close_docs(group, docs, window, cx);
+    }
+
+    /// `workbench.action.closeAllEditors`: every group's editors, last group first.
+    pub fn close_all_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for group in (0..self.groups.len()).rev() {
+            let docs = self.group_docs(group);
+            self.close_docs(group, docs, window, cx);
+        }
+    }
+
+    pub fn open_editor_at_index(
+        &mut self,
+        tab: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let g = self.groups.active_index();
+        if tab < self.groups.active_group().tabs().len() {
+            self.activate(g, tab, window, cx);
+        }
+    }
+
+    /// Drop a dragged tab: before tab `index` of group `to` (`None`: at the end).
+    pub fn drop_tab(
+        &mut self,
+        doc: DocId,
+        to: usize,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.groups.groups().iter().position(|g| g.contains(doc)) else {
+            return;
+        };
+        if from == to {
+            let Some(at) = self.groups.groups()[from].index_of(doc) else {
+                return;
+            };
+            let n = self.groups.groups()[from].tabs().len();
+            let target = index.unwrap_or(n);
+            let target = if at < target { target - 1 } else { target };
+            self.groups.move_tab(from, at, target.min(n - 1));
+            if let Some(t) = self.groups.groups()[from].index_of(doc) {
+                self.groups.activate(from, t);
+            }
+        } else {
+            self.groups.move_to_group(doc, from, to, index);
+        }
+        self.focus_active_editor(window, cx);
+    }
+}

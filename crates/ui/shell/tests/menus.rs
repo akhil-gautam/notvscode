@@ -299,7 +299,11 @@ fn next_and_previous_editor_cycle_through_tabs(cx: &mut TestAppContext) {
         let path = h.file(name, name);
         h.open(cx, &path);
     }
-    let active = |cx: &mut TestAppContext| h.window.update(cx, |wb, _, _| wb.active).unwrap();
+    let active = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.groups.active_group().active_index())
+            .unwrap()
+    };
     assert_eq!(active(cx), Some(2));
     cx.simulate_keystrokes(h.any, "cmd-}");
     assert_eq!(active(cx), Some(0), "shift+cmd+] wraps to the first tab");

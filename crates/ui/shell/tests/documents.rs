@@ -373,14 +373,18 @@ fn undo_back_to_the_saved_text_is_clean(cx: &mut TestAppContext) {
 fn tab_names(h: &support::Harness, cx: &mut TestAppContext) -> Vec<String> {
     h.window
         .update(cx, |wb, _, _| {
-            wb.documents.iter().map(|d| d.file_name()).collect()
+            wb.group_docs(0)
+                .into_iter()
+                .filter_map(|id| wb.doc(id))
+                .map(|d| d.file_name())
+                .collect()
         })
         .unwrap()
 }
 
 fn activate(h: &support::Harness, cx: &mut TestAppContext, ix: usize) {
     h.window
-        .update(cx, |wb, window, cx| wb.activate(ix, window, cx))
+        .update(cx, |wb, window, cx| wb.activate(0, ix, window, cx))
         .unwrap();
     cx.run_until_parked();
 }
@@ -669,7 +673,7 @@ fn same_name_tabs_show_their_folders(cx: &mut TestAppContext) {
     h.open(cx, &lib);
     let descriptions = h
         .window
-        .update(cx, |wb, _, _| wb.tab_descriptions())
+        .update(cx, |wb, _, _| wb.tab_descriptions(0))
         .unwrap();
     // VS Code's `shorten` keeps the first segment of an absolute path.
     let root = h

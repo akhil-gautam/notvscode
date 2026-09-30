@@ -1,6 +1,7 @@
 //! The workbench's parts drawn as VS Code 1.139's floating cards: title bar, activity bar and
 //! side bar card, editor card (tabs, breadcrumbs, editor), panel card, secondary side bar card
 //! and status bar. Geometry and window-activation colours come from [`crate::layout`].
+use crate::{documents::DocId, file_icons::file_icon};
 use crate::{
     globals::{KeymapGlobal, ThemeExt, dispatch_command},
     layout::{self as l, ShellColors},
@@ -8,10 +9,11 @@ use crate::{
     workbench::{ActiveWorkbench, Workbench},
 };
 use gpui::{
-    AnyElement, Context, Div, Hsla, MouseButton, Render, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Div, DragMoveEvent, Hsla, MouseButton, Render, SharedString, Stateful,
+    Window, div, prelude::*, px, relative,
 };
 use nv_icons::{Icon, icon};
+use nv_workspace::OpenMode;
 
 /// The activity bar's view containers, top to bottom: VS Code's five in VS Code's order,
 /// then Agents after Extensions; then the pinned Accounts and Manage items at the bottom.
@@ -41,8 +43,8 @@ pub fn panel_tab_label(label: impl Into<SharedString>, fg: Hsla) -> Div {
 /// VS Code's command center label with no folder open (`workspaceName || "Search"`).
 pub const COMMAND_CENTER_LABEL: &str = "Search";
 
-fn tab_group(ix: usize) -> SharedString {
-    format!("tab-{ix}").into()
+fn tab_key(doc: DocId) -> SharedString {
+    format!("tab-{doc}").into()
 }
 
 /// How a tab is drawn, from VS Code 1.139's connected modern tabs
@@ -172,6 +174,38 @@ pub fn corner_masks(
         ]
     })
 }
+
+/// VS Code's sash: 4px wide, centred on the border between two groups.
+pub const SASH_WIDTH: f32 = 4.;
+
+/// A tab being dragged; it also draws the drag image (the tab's label).
+#[derive(Clone)]
+pub struct DraggedTab {
+    pub doc: DocId,
+    pub label: SharedString,
+    pub path: std::path::PathBuf,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let fg = color(t, "tab.activeForeground");
+        div()
+            .h(px(l::TAB_HEIGHT))
+            .px(px(l::TAB_PADDING_LEFT))
+            .flex()
+            .items_center()
+            .bg(color(t, "tab.activeBackground"))
+            .text_color(fg)
+            .text_size(px(l::TAB_FONT))
+            .font_family(".SystemUIFont")
+            .child(file_icon(&self.path, l::TAB_FONT, fg, cx))
+            .child(self.label.clone())
+    }
+}
+
+/// The sash after group `.0` being dragged.
+pub struct DraggedSash(pub usize);
 
 /// A 22pt toolbar button with a 16pt codicon. It swallows mouse-down so clicking it does not
 /// start a window drag from the title bar.
@@ -389,12 +423,19 @@ impl Workbench {
                     .mb(px(-l::tokens::STROKE))
                     .children(ACTIVITY_BOTTOM_ITEMS.iter().map(|(i, _)| item(*i, false))),
             );
+        let active_doc = self.groups.active_doc();
         let rows: Vec<_> = self
             .documents
             .iter()
             .enumerate()
             .map(|(ix, doc)| {
-                let selected = self.active == Some(ix);
+                let selected = active_doc == Some(doc.id);
+                let id = doc.id;
+                let fg = if selected {
+                    hsla_of(c.list_selection_foreground)
+                } else {
+                    color(t, "sideBar.foreground")
+                };
                 div()
                     .id(("explorer-row", ix))
                     .debug_selector(move || format!("explorer-row-{ix}"))
@@ -404,13 +445,13 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .rounded(px(l::LIST_ROW_RADIUS))
-                    .text_color(color(t, "sideBar.foreground"))
-                    .when(selected, |d| {
-                        d.bg(hsla_of(c.list_selection_background))
-                            .text_color(hsla_of(c.list_selection_foreground))
-                    })
+                    .text_color(fg)
+                    .when(selected, |d| d.bg(hsla_of(c.list_selection_background)))
+                    .child(file_icon(doc.icon_path(), 13., fg, cx))
                     .child(doc.file_name())
-                    .on_click(cx.listener(move |wb, _, window, cx| wb.activate(ix, window, cx)))
+                    .on_click(cx.listener(move |wb, _, window, cx| {
+                        wb.show_document(id, OpenMode::Pinned, window, cx)
+                    }))
             })
             .collect();
         let sidebar = div()
@@ -468,7 +509,8 @@ impl Workbench {
     /// [`tab_close_glyphs`]). Clicking it closes that tab, asking first when dirty.
     fn render_tab_close(
         &self,
-        ix: usize,
+        (group, ix): (usize, usize),
+        doc: DocId,
         active: bool,
         dirty: bool,
         fg: Hsla,
@@ -478,6 +520,11 @@ impl Workbench {
         let hover_bg = color(t, "toolbar.hoverBackground");
         let (dot, close) = tab_close_glyphs(active, dirty, false);
         let (hover_dot, hover_close) = tab_close_glyphs(active, dirty, true);
+        let key = tab_key(doc);
+        let selector = move |name: &str| match group {
+            0 => format!("{name}-{ix}"),
+            g => format!("{name}-{g}-{ix}"),
+        };
         let glyph = |i: Icon, selector: String, opacity: f32, hover: f32| {
             div()
                 .debug_selector(move || selector)
@@ -489,7 +536,7 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .opacity(opacity)
-                .group_hover(tab_group(ix), move |s| s.opacity(hover))
+                .group_hover(key.clone(), move |s| s.opacity(hover))
                 .child(icon(i, px(l::TOOLBAR_ICON), fg))
         };
         div()
@@ -502,53 +549,61 @@ impl Workbench {
             .justify_end()
             .child(
                 div()
-                    .id(("tab-close", ix))
-                    .debug_selector(move || format!("tab-close-{ix}"))
+                    .id(("tab-close", doc))
+                    .debug_selector(move || selector("tab-close"))
                     .relative()
                     .size(px(l::TAB_CLOSE_BUTTON))
                     .rounded(px(l::tokens::RADIUS_SMALL))
                     .hover(move |s| s.bg(hover_bg))
                     .child(glyph(
                         Icon::CircleFilled,
-                        format!("tab-dirty-glyph-{ix}"),
+                        selector("tab-dirty-glyph"),
                         dot,
                         hover_dot,
                     ))
                     .child(glyph(
                         Icon::Close,
-                        format!("tab-close-glyph-{ix}"),
+                        selector("tab-close-glyph"),
                         close,
                         hover_close,
                     ))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |wb, _, window, cx| {
                         cx.stop_propagation();
-                        wb.close(ix, window, cx);
+                        wb.close(group, doc, window, cx);
                     })),
             )
     }
 
-    /// The style of tab `ix` (see [`TabStyle::resolve`]). This window has one editor group,
-    /// which is always the active group.
+    /// The style of tab `ix` of the active group (see [`TabStyle::resolve`]).
     pub fn tab_style(&self, ix: usize, cx: &gpui::App) -> TabStyle {
-        TabStyle::resolve(cx.theme(), self.active == Some(ix), true)
+        let group = self.groups.active_group();
+        TabStyle::resolve(cx.theme(), group.active_index() == Some(ix), true)
     }
 
-    /// One tab per document as VS Code's connected tabs: the active tab has the editor's
+    /// Group `gi`'s tabs as VS Code's connected tabs: the active tab has the editor's
     /// surface, rounded top corners and shoulders curving into the strip; the others are
     /// strip-coloured with no separators (`--modern-ui-editor-tab-border: transparent`).
-    /// Then the editor actions.
-    fn render_tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// Each has the file icon, the label (italic for a preview tab, with its folder when
+    /// two tabs share a name) and a close button (● when dirty); click to activate,
+    /// double-click to keep, drag to reorder or move to another group. The strip scrolls
+    /// horizontally when the tabs overflow. Then the editor actions.
+    fn render_tabs(&self, gi: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let strip = color(t, "editorGroupHeader.tabsBackground");
-        let descriptions = self.tab_descriptions();
-        let tabs: Vec<_> = self
-            .documents
+        let group = &self.groups.groups()[gi];
+        let group_active = gi == self.groups.active_index();
+        let descriptions = self.tab_descriptions(gi);
+        let tabs: Vec<_> = group
+            .tabs()
             .iter()
             .zip(descriptions)
             .enumerate()
-            .map(|(ix, (doc, description))| {
-                let active = self.active == Some(ix);
-                let st = self.tab_style(ix, cx);
+            .filter_map(|(ix, (tab, description))| {
+                let doc = self.doc(tab.doc)?;
+                let id = doc.id;
+                let active = group.active_index() == Some(ix);
+                let st = TabStyle::resolve(t, active, group_active);
                 let shoulder = |left: bool| {
                     let r = px(l::TAB_SHOULDER_RADIUS);
                     div()
@@ -566,104 +621,217 @@ impl Workbench {
                                 .when(!left, |d| d.rounded_bl(r)),
                         )
                 };
-                div()
-                    .id(("tab", ix))
-                    .debug_selector(move || format!("tab-{ix}"))
-                    .group(tab_group(ix))
-                    .relative()
-                    .h_full()
-                    .pl(px(l::TAB_PADDING_LEFT))
-                    .flex()
-                    .items_center()
-                    .when_some(st.background, |d, bg| d.bg(bg))
-                    .text_color(st.foreground)
-                    .when(active, |d| {
-                        d.rounded_t(px(l::TAB_RADIUS))
-                            .when(ix > 0, |d| d.child(shoulder(true)))
-                            .child(shoulder(false))
-                    })
-                    // The first tab meets the card's rounded corner.
-                    .when(ix == 0, |d| {
-                        d.rounded_tl(px(l::CARD_RADIUS - l::tokens::STROKE))
-                    })
-                    .when_some(st.border_top, |d, top| {
-                        d.child(
+                let name = doc.file_name();
+                let dragged = DraggedTab {
+                    doc: id,
+                    label: name.clone().into(),
+                    path: doc.icon_path().to_path_buf(),
+                };
+                let drop_bg = color(t, "editorGroup.dropBackground");
+                Some(
+                    div()
+                        .id(("tab", id))
+                        .debug_selector(move || match gi {
+                            0 => format!("tab-{ix}"),
+                            g => format!("tab-{g}-{ix}"),
+                        })
+                        .group(tab_key(id))
+                        .relative()
+                        .flex_none()
+                        .h_full()
+                        .pl(px(l::TAB_PADDING_LEFT))
+                        .flex()
+                        .items_center()
+                        .when_some(st.background, |d, bg| d.bg(bg))
+                        .text_color(st.foreground)
+                        .when(active, |d| {
+                            d.rounded_t(px(l::TAB_RADIUS))
+                                .when(ix > 0, |d| d.child(shoulder(true)))
+                                .child(shoulder(false))
+                        })
+                        // The first tab meets the card's rounded corner.
+                        .when(gi == 0 && ix == 0, |d| {
+                            d.rounded_tl(px(l::CARD_RADIUS - l::tokens::STROKE))
+                        })
+                        .when_some(st.border_top, |d, top| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(l::tokens::STROKE))
+                                    .bg(top),
+                            )
+                        })
+                        .child(file_icon(doc.icon_path(), l::TAB_FONT, st.foreground, cx))
+                        .child(
                             div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .h(px(l::tokens::STROKE))
-                                .bg(top),
+                                .flex_none()
+                                .when(tab.preview, |d| d.italic())
+                                .child(name),
                         )
-                    })
-                    .child(doc.file_name())
-                    .when(!description.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .debug_selector(move || format!("tab-description-{ix}"))
-                                .ml(px(l::TAB_DESCRIPTION_GAP))
-                                .text_size(px(l::TAB_DESCRIPTION_FONT))
-                                .opacity(l::TAB_DESCRIPTION_OPACITY)
-                                .child(description),
-                        )
-                    })
-                    .child(self.render_tab_close(ix, active, doc.is_dirty(cx), st.foreground, cx))
-                    .on_click(cx.listener(move |wb, _, window, cx| wb.activate(ix, window, cx)))
+                        .when(!description.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(move || match gi {
+                                        0 => format!("tab-description-{ix}"),
+                                        g => format!("tab-description-{g}-{ix}"),
+                                    })
+                                    .flex_none()
+                                    .ml(px(l::TAB_DESCRIPTION_GAP))
+                                    .text_size(px(l::TAB_DESCRIPTION_FONT))
+                                    .opacity(l::TAB_DESCRIPTION_OPACITY)
+                                    .when(tab.preview, |d| d.italic())
+                                    .child(description),
+                            )
+                        })
+                        .child(self.render_tab_close(
+                            (gi, ix),
+                            id,
+                            active,
+                            doc.is_dirty(cx),
+                            st.foreground,
+                            cx,
+                        ))
+                        .on_click(cx.listener(move |wb, ev: &gpui::ClickEvent, window, cx| {
+                            wb.activate(gi, ix, window, cx);
+                            if ev.click_count() >= 2 {
+                                wb.groups.pin(id);
+                            }
+                        }))
+                        .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
+                        .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop_bg))
+                        .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
+                            wb.drop_tab(tab.doc, gi, Some(ix), window, cx)
+                        })),
+                )
             })
             .collect();
-        let (fg, hover) = (
+        let (icon_fg, hover) = (
             color(t, "icon.foreground"),
             color(t, "toolbar.hoverBackground"),
         );
+        let scroll = self.tab_scroll.get(&group.id).cloned().unwrap_or_default();
+        let n = self.groups.len();
+        let radius = px(l::CARD_RADIUS - l::tokens::STROKE);
+        let drop_bg = color(t, "editorGroup.dropBackground");
         div()
-            .id("tab-strip")
-            .debug_selector(|| "tab-strip".into())
+            .id(("tab-strip", group.id.0 as usize))
+            .debug_selector(move || match gi {
+                0 => "tab-strip".into(),
+                g => format!("tab-strip-{g}"),
+            })
             .flex_none()
             .h(px(l::TAB_HEIGHT))
             .w_full()
             .flex()
             .flex_row()
-            .justify_between()
             .bg(strip)
-            .rounded_t(px(l::CARD_RADIUS - l::tokens::STROKE))
+            .when(gi == 0, |d| d.rounded_tl(radius))
+            .when(gi + 1 == n, |d| d.rounded_tr(radius))
             .text_size(px(l::TAB_FONT))
-            .child(div().h_full().flex().children(tabs))
             .child(
                 div()
+                    .id(("tabs", group.id.0 as usize))
+                    .flex_1()
+                    .min_w_0()
                     .h_full()
+                    .flex()
+                    .overflow_x_scroll()
+                    .track_scroll(&scroll)
+                    .children(tabs)
+                    .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop_bg))
+                    .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
+                        wb.drop_tab(tab.doc, gi, None, window, cx)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .h_full()
+                    .pl(px(l::TOOLBAR_GAP))
                     .pr(px(l::TOOLBAR_GAP))
                     .flex()
                     .items_center()
                     .gap(px(l::TOOLBAR_GAP))
+                    .child(
+                        toolbar_button(
+                            if gi == 0 {
+                                "editor-split"
+                            } else {
+                                "editor-split-n"
+                            },
+                            Icon::SplitHorizontal,
+                            icon_fg,
+                            hover,
+                        )
+                        .on_click(cx.listener(move |wb, _, window, cx| {
+                            wb.groups.focus_group(gi);
+                            wb.run_command("workbench.action.splitEditor", window, cx)
+                        })),
+                    )
                     .child(toolbar_button(
-                        "editor-split",
-                        Icon::SplitHorizontal,
-                        fg,
+                        if gi == 0 {
+                            "editor-more"
+                        } else {
+                            "editor-more-n"
+                        },
+                        Icon::Ellipsis,
+                        icon_fg,
                         hover,
-                    ))
-                    .child(toolbar_button("editor-more", Icon::Ellipsis, fg, hover)),
+                    )),
             )
     }
 
-    fn render_editor_card(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// One editor group: tabs, breadcrumbs and the active editor, or nothing when empty.
+    /// Dropping a tab on the editor moves it into this group.
+    fn render_group(&self, gi: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
-        let card = div()
-            .debug_selector(|| "editor-card".into())
+        let group = &self.groups.groups()[gi];
+        let doc = group.active_doc().and_then(|id| self.doc(id));
+        let drop_bg = color(t, "editorGroup.dropBackground");
+        let body = div()
+            .id(("group-body", group.id.0 as usize))
+            .debug_selector(move || match gi {
+                0 => "editor-text".into(),
+                g => format!("editor-text-{g}"),
+            })
             .flex_1()
             .min_h_0()
+            .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop_bg))
+            .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
+                wb.drop_tab(tab.doc, gi, None, window, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |wb, _, window, cx| {
+                    if wb.groups.active_index() != gi {
+                        wb.groups.focus_group(gi);
+                        wb.focus_active_editor(window, cx);
+                    }
+                }),
+            );
+        let column = div()
+            .debug_selector(move || format!("group-{gi}"))
+            .h_full()
             .flex()
             .flex_col()
-            .bg(color(t, "editor.background"))
-            .border_1()
-            .border_color(hsla_of(c.card_border))
-            .rounded(px(l::CARD_RADIUS));
-        match (self.active_view(), self.active_document()) {
-            (Some(view), Some(doc)) => card
-                .child(self.render_tabs(cx))
+            .when(gi > 0, |d| {
+                d.border_l_1().border_color(color(t, "editorGroup.border"))
+            });
+        match doc {
+            Some(doc) => column
+                .child(self.render_tabs(gi, cx))
                 .child(
                     div()
-                        .debug_selector(|| "breadcrumbs".into())
+                        .debug_selector(move || {
+                            if gi == 0 {
+                                "breadcrumbs".into()
+                            } else {
+                                format!("breadcrumbs-{gi}")
+                            }
+                        })
                         .flex_none()
                         .h(px(l::BREADCRUMBS_HEIGHT))
                         .px(px(l::BREADCRUMBS_PADDING))
@@ -674,26 +842,86 @@ impl Workbench {
                         .text_color(color(t, "breadcrumb.foreground"))
                         .child(doc.file_name()),
                 )
-                .child(
-                    div()
-                        .debug_selector(|| "editor-text".into())
-                        .flex_1()
-                        .min_h_0()
-                        .child(view),
-                ),
-            // `.editor-group-watermark .shortcuts dl{color:var(--vscode-descriptionForeground)}`.
-            _ => card
+                .child(body.child(doc.view.clone())),
+            None => column.child(body),
+        }
+    }
+
+    fn render_editor_card(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let card = div()
+            .debug_selector(|| "editor-card".into())
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .bg(color(t, "editor.background"))
+            .border_1()
+            .border_color(hsla_of(c.card_border))
+            .rounded(px(l::CARD_RADIUS));
+        if self.documents.is_empty() && self.groups.len() == 1 {
+            return card
+                .flex_col()
                 .items_center()
                 .justify_center()
+                // `.editor-group-watermark .shortcuts dl{color:var(--vscode-descriptionForeground)}`.
                 .text_color(color(t, "descriptionForeground"))
-                .child("Show All Commands ⇧⌘P"),
+                .child("Show All Commands ⇧⌘P")
+                .relative()
+                .child(card_corners(
+                    hsla_of(c.shell),
+                    hsla_of(c.card_border),
+                    "editor-card-corners",
+                ))
+                .into_any_element();
         }
-        .relative()
-        .child(card_corners(
-            hsla_of(c.shell),
-            hsla_of(c.card_border),
-            "editor-card-corners",
-        ))
+        let sizes = self.groups.sizes().to_vec();
+        let last = sizes.len() - 1;
+        card.id("editor-groups")
+            .flex_row()
+            .on_drag_move(cx.listener(|wb, ev: &DragMoveEvent<DraggedSash>, _, cx| {
+                let sash = ev.drag(cx).0;
+                let width = f32::from(ev.bounds.size.width).max(1.);
+                let x = f32::from(ev.event.position.x - ev.bounds.origin.x) / width;
+                let before: f32 = wb.groups.sizes()[..=sash].iter().sum();
+                wb.groups.resize(sash, x - before);
+                cx.notify();
+            }))
+            .children(sizes.into_iter().enumerate().map(|(gi, size)| {
+                let group = div()
+                    .relative()
+                    .h_full()
+                    .min_w_0()
+                    .when(gi < last, |d| d.w(relative(size)).flex_none())
+                    .when(gi == last, |d| d.flex_1())
+                    .child(self.render_group(gi, cx));
+                group.when(gi < last, |d| {
+                    d.child(
+                        div()
+                            .id(("sash", gi))
+                            .debug_selector(move || format!("sash-{gi}"))
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(px(-SASH_WIDTH / 2.))
+                            .w(px(SASH_WIDTH))
+                            .cursor_col_resize()
+                            .on_drag(DraggedSash(gi), |_, _, _, cx| cx.new(|_| gpui::Empty))
+                            .on_click(cx.listener(|wb, ev: &gpui::ClickEvent, _, cx| {
+                                if ev.click_count() >= 2 {
+                                    wb.groups.even_sizes();
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                })
+            }))
+            .relative()
+            .child(card_corners(
+                hsla_of(c.shell),
+                hsla_of(c.card_border),
+                "editor-card-corners",
+            ))
+            .into_any_element()
     }
 
     fn render_panel_card(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {

@@ -296,6 +296,22 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         at
     }
 
+    /// Split for a shell that shows each document in one group only: a new group right of
+    /// the active one, focused. The active document moves into it when its group has other
+    /// tabs; otherwise the new group starts empty.
+    pub fn split_right_moving(&mut self) -> usize {
+        let from = self.active;
+        let doc = self.active_doc();
+        let at = self.insert_group(from + 1);
+        self.active = at;
+        if let Some(doc) = doc
+            && self.groups[from].tabs.len() > 1
+        {
+            self.move_to_group(doc, from, at, None);
+        }
+        at
+    }
+
     /// `workbench.action.focus{First,Second,…}EditorGroup` (Cmd+1…): the group at `index`,
     /// or a new empty group right of the last when `index` is one past the end.
     pub fn focus_group(&mut self, index: usize) -> bool {

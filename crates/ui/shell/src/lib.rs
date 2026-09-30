@@ -3,7 +3,9 @@ pub mod commands;
 mod completion;
 pub mod documents;
 pub mod editor_commands;
+pub mod file_icons;
 pub mod globals;
+pub mod groups;
 pub mod keyboard;
 pub mod keys;
 pub mod labels;
@@ -33,12 +35,14 @@ use std::sync::Arc;
 /// and the focused editor's (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 12] = [
+pub const CONTEXT_KEYS: [&str; 14] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
     "inQuickOpen",
     "editorIsOpen",
+    "activeEditorGroupEmpty",
+    "multipleEditorGroups",
     "editorTextFocus",
     "editorFocus",
     "textInputFocus",
@@ -52,6 +56,12 @@ pub fn init(cx: &mut App) {
     cx.set_global(ThemeGlobal(Arc::new(Theme::dark_2026())));
     if let Err(err) = nv_icons::register(cx) {
         tracing::warn!(%err, "codicon font not registered");
+    }
+    if let Err(err) = cx
+        .text_system()
+        .add_fonts(vec![std::borrow::Cow::Borrowed(nv_icon_theme::SETI_FONT)])
+    {
+        tracing::warn!(%err, "seti file icon font not registered");
     }
 
     let mut ctx = ContextKeys::new();

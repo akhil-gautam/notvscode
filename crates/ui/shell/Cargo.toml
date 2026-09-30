@@ -20,6 +20,8 @@ nv_syntax.workspace = true
 nv_text.workspace = true
 nv_theme.workspace = true
 nv_widgets.workspace = true
+nv_workspace.workspace = true
+nv_icon_theme.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

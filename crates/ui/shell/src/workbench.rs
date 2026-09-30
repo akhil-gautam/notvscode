@@ -1,12 +1,12 @@
-use crate::documents::Document;
+use crate::documents::{DocId, Document};
 use crate::{
     globals::{Commands, ContextKeysGlobal, KeymapGlobal, ThemeExt, dispatch_command},
     layout::ShellColors,
     theme_ext::color,
 };
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Global, Subscription,
-    WeakEntity, Window, WindowVisibility, prelude::*,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Global, ScrollHandle,
+    Subscription, WeakEntity, Window, WindowVisibility, prelude::*,
 };
 use nv_keymap::ContextKeys;
 use nv_palette::{
@@ -15,6 +15,8 @@ use nv_palette::{
 use nv_settings::SettingsStore;
 use nv_syntax::LanguageRegistry;
 use nv_widgets::TextInputStyle;
+use nv_workspace::{EditorGroups, GroupId};
+use std::collections::HashMap;
 
 /// The workbench (and its window) that commands act on. Set when a workbench is created and
 /// re-pointed at the window that received each keystroke, so it follows the user's focus.
@@ -48,12 +50,15 @@ pub struct Workbench {
     pub aux_visible: bool,
     pub palette: Option<Entity<CommandPalette>>,
     palette_subscription: Option<Subscription>,
-    /// Tabs of the single editor group, in tab order.
+    /// Open documents, each shown in one editor group.
     pub documents: Vec<Document>,
-    pub active: Option<usize>,
     /// Document ids, least recently active first (VS Code's MRU editor order).
-    pub mru: Vec<crate::documents::DocId>,
-    pub(crate) next_doc_id: crate::documents::DocId,
+    pub mru: Vec<DocId>,
+    pub(crate) next_doc_id: DocId,
+    /// The editor groups side by side and their tabs.
+    pub groups: EditorGroups<DocId>,
+    /// Each group's tab strip scroll position (tabs overflow and scroll horizontally).
+    pub(crate) tab_scroll: HashMap<GroupId, ScrollHandle>,
     pub languages: LanguageRegistry,
     /// Last window title set, e.g. `main.rs`.
     pub title: String,
@@ -144,9 +149,10 @@ impl Workbench {
             palette: None,
             palette_subscription: None,
             documents: Vec::new(),
-            active: None,
             mru: Vec::new(),
             next_doc_id: 1,
+            groups: EditorGroups::new(),
+            tab_scroll: HashMap::new(),
             languages: LanguageRegistry::builtin(),
             title: "notvscode".to_string(),
             edited: false,
@@ -233,8 +239,7 @@ impl Workbench {
     /// keys, then this window's, then the focused editor's (VS Code's context hierarchy).
     pub fn context(&self, cx: &App) -> ContextKeys {
         let mut view = ContextKeys::new();
-        // VS Code `editorIsOpen`: the (single) editor group has an editor.
-        view.set_bool("editorIsOpen", !self.documents.is_empty());
+        crate::groups::write_group_context(self, &mut view);
         if let Some(doc) = self.documents.iter().find(|d| d.view.read(cx).is_focused()) {
             doc.view.read(cx).write_context(&mut view);
         }
@@ -262,7 +267,10 @@ impl Workbench {
             commands
                 .0
                 .iter()
-                .filter(|e| !HIDDEN_FROM_PALETTE.contains(&e.meta.id.0))
+                .filter(|e| {
+                    !HIDDEN_FROM_PALETTE.contains(&e.meta.id.0)
+                        && !crate::groups::HIDDEN_GROUP_COMMANDS.contains(&e.meta.id.0)
+                })
                 .map(|e| PaletteItem {
                     id: e.meta.id.0,
                     label: e.meta.display_title(),
@@ -357,6 +365,19 @@ pub const HIDDEN_FROM_PALETTE: [&str; 4] = [
     "workbench.action.quickOpenSelectPrevious",
     "workbench.action.acceptSelectedQuickOpenItem",
 ];
+
+impl Workbench {
+    /// Scroll the active group's tab strip so its active tab is visible.
+    pub(crate) fn reveal_active_tab(&mut self) {
+        let group = self.groups.active_group();
+        if let Some(tab) = group.active_index() {
+            self.tab_scroll
+                .entry(group.id)
+                .or_default()
+                .scroll_to_item(tab);
+        }
+    }
+}
 
 impl Focusable for Workbench {
     fn focus_handle(&self, _: &App) -> FocusHandle {

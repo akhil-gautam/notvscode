@@ -43,10 +43,10 @@ fn keymap_reports_loaded_bindings_only_for_registered_commands(cx: &mut TestAppC
     cx.update(nv_shell::init);
     cx.update(|cx| {
         let km = cx.global::<nv_shell::KeymapGlobal>();
-        // Workbench, file, clipboard and editor commands are registered: ~80 bindings, far
-        // fewer than the default keymap's 2000+.
+        // Only the registered commands' bindings load: a few hundred, far fewer than the
+        // default keymap's 2000+.
         assert!(
-            km.keymap.len() >= 60 && km.keymap.len() < 120,
+            km.keymap.len() >= 60 && km.keymap.len() < 400,
             "len = {}",
             km.keymap.len()
         );

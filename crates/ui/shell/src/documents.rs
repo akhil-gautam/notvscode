@@ -1,6 +1,8 @@
-//! Open files: one editor group of tabs. Open (dialog, CLI, or path), untitled files, save
-//! and save as, close with the VS Code dirty prompt, the dirty prompt on window close and
-//! quit, the window title and the status bar items.
+//! Open files and the editor groups showing them. Open (dialog, CLI, or path; pinned or
+//! preview), untitled files, save and save as, close with the VS Code dirty prompt, the
+//! dirty prompt on window close and quit, the window title and the status bar items. The
+//! group and tab bookkeeping is `nv_workspace::EditorGroups`; this module owns the documents
+//! (one editor view each) and keeps focus on the active group's editor.
 use crate::{
     completion::{Completer, Completion, completion},
     labels::{tab_descriptions, tildify, untitled_name},
@@ -16,6 +18,7 @@ use nv_fs::{FileMeta, FsError, Loaded};
 use nv_settings::AutoSave;
 use nv_text::{Buffer, LineEnding};
 use nv_widgets::busy::BUSY_RETRY;
+use nv_workspace::{GroupId, OpenMode};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -78,6 +81,11 @@ impl Document {
     /// The tab label: the file name, or an untitled editor's first line or `Untitled-N`.
     pub fn file_name(&self) -> String {
         self.name.clone()
+    }
+
+    /// The path the tab's file icon is chosen by (none for an untitled document).
+    pub fn icon_path(&self) -> &Path {
+        self.path.as_deref().unwrap_or(Path::new(""))
     }
 
     fn untitled_label(&self) -> Option<String> {
@@ -185,8 +193,24 @@ fn quit_windows(mut windows: Vec<WindowHandle<Workbench>>, cx: &mut App) {
 }
 
 impl Workbench {
+    pub fn doc(&self, id: DocId) -> Option<&Document> {
+        self.documents.iter().find(|d| d.id == id)
+    }
+
+    fn doc_mut(&mut self, id: DocId) -> Option<&mut Document> {
+        self.documents.iter_mut().find(|d| d.id == id)
+    }
+
+    fn doc_for_path(&self, path: &Path) -> Option<DocId> {
+        self.documents
+            .iter()
+            .find(|d| d.path.as_deref() == Some(path))
+            .map(|d| d.id)
+    }
+
+    /// The active group's active document.
     pub fn active_document(&self) -> Option<&Document> {
-        self.active.and_then(|ix| self.documents.get(ix))
+        self.groups.active_doc().and_then(|id| self.doc(id))
     }
 
     pub fn active_view(&self) -> Option<Entity<EditorView>> {
@@ -221,16 +245,25 @@ impl Workbench {
         .detach();
     }
 
-    /// Open `path` (or switch to its tab). The file is read on a background thread.
+    /// Open `path` pinned in the active group (or switch to its tab).
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_paths(vec![path], false, window, cx);
+        self.open_path_with(path, OpenMode::Pinned, window, cx);
     }
 
-    /// Open several files like VS Code's `openEditors`: each gets a tab right away, to the
-    /// right of the active one and in order, and the first is activated. The text arrives
-    /// when its load finishes; until then the tab's editor is empty and read-only. With
-    /// `create_missing` (the command line), a path that does not exist opens as a new file
-    /// that the first save creates.
+    /// Open `path` in the active group as a preview (replacing the group's preview tab) or
+    /// pinned. A file already open is activated in the group that shows it.
+    pub fn open_path_with(
+        &mut self,
+        path: PathBuf,
+        mode: OpenMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_paths_with(vec![path], false, mode, window, cx);
+    }
+
+    /// Open several files pinned, like VS Code's `openEditors`; see
+    /// [`Workbench::open_paths_with`].
     pub fn open_paths(
         &mut self,
         paths: Vec<PathBuf>,
@@ -238,16 +271,27 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_paths_with(paths, create_missing, OpenMode::Pinned, window, cx);
+    }
+
+    /// Each file gets a tab in the active group right away, to the right of the active one
+    /// and in order, and the first is activated; a file already open is activated where it
+    /// is shown. The text arrives when its load finishes; until then the tab's editor is
+    /// empty and read-only. With `create_missing` (the command line), a path that does not
+    /// exist opens as a new file that the first save creates.
+    pub fn open_paths_with(
+        &mut self,
+        paths: Vec<PathBuf>,
+        create_missing: bool,
+        mode: OpenMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut first = None;
-        let mut insert_at = self.active.map_or(self.documents.len(), |ix| ix + 1);
         for path in paths {
             let path = std::path::absolute(&path).unwrap_or(path);
-            if let Some(ix) = self
-                .documents
-                .iter()
-                .position(|d| d.path.as_ref() == Some(&path))
-            {
-                first.get_or_insert(self.documents[ix].id);
+            if let Some(id) = self.doc_for_path(&path) {
+                first.get_or_insert(id);
                 continue;
             }
             let options = EditorOptions {
@@ -256,7 +300,6 @@ impl Workbench {
             };
             let editor = Editor::new(Buffer::new(""), None, options);
             let id = self.insert_document(
-                insert_at,
                 Some(path.clone()),
                 None,
                 editor,
@@ -264,8 +307,11 @@ impl Workbench {
                 window,
                 cx,
             );
-            self.documents[insert_at].loading = true;
-            insert_at += 1;
+            if let Some(doc) = self.doc_mut(id) {
+                doc.loading = true;
+            }
+            let replaced = self.groups.open(id, mode, None);
+            self.drop_unshown(replaced);
             first.get_or_insert(id);
             let task = cx.background_executor().spawn(async move {
                 let loaded = nv_fs::load(&path);
@@ -280,15 +326,33 @@ impl Workbench {
             })
             .detach();
         }
-        if let Some(ix) = first.and_then(|id| self.index_of(id)) {
-            self.activate(ix, window, cx);
+        if let Some(id) = first {
+            self.show_document(id, mode, window, cx);
         }
+    }
+
+    /// Activate the open document `id` where it is shown (pinning it for a pinned open).
+    pub(crate) fn show_document(
+        &mut self,
+        id: DocId,
+        mode: OpenMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let group = self
+            .groups
+            .groups()
+            .iter()
+            .position(|g| g.contains(id))
+            .unwrap_or(self.groups.active_index());
+        let replaced = self.groups.open(id, mode, Some(group));
+        self.drop_unshown(replaced);
+        self.focus_active_editor(window, cx);
     }
 
     #[allow(clippy::too_many_arguments)]
     fn insert_document(
         &mut self,
-        ix: usize,
         path: Option<PathBuf>,
         untitled: Option<u32>,
         editor: Editor,
@@ -326,10 +390,7 @@ impl Workbench {
             _subscription: subscription,
         };
         doc.name = doc_name(&doc, cx);
-        self.documents.insert(ix, doc);
-        if let Some(active) = self.active.filter(|&a| a >= ix) {
-            self.active = Some(active + 1);
-        }
+        self.documents.push(doc);
         id
     }
 
@@ -359,10 +420,22 @@ impl Workbench {
             .find(|d| d.id != id && d.key.as_ref() == Some(&key))
             .map(|d| d.id)
         {
-            let was_active = self.active == Some(ix);
-            self.remove_document(ix, window, cx);
-            if was_active && let Some(ix) = self.index_of(existing) {
-                self.activate(ix, window, cx);
+            let was_active = self.groups.active_doc() == Some(id);
+            let preview = self
+                .groups
+                .groups()
+                .iter()
+                .any(|g| g.tabs().iter().any(|t| t.doc == id && t.preview));
+            self.forget_document(id);
+            if was_active {
+                let mode = if preview {
+                    OpenMode::Preview
+                } else {
+                    OpenMode::Pinned
+                };
+                self.show_document(existing, mode, window, cx);
+            } else {
+                self.sync_editor_state(window, cx);
             }
             return;
         }
@@ -379,12 +452,21 @@ impl Workbench {
             }
             Err(err) => {
                 tracing::warn!(%err, "open failed");
-                let path = self.documents[ix].path.clone().unwrap_or_default();
+                let path = self
+                    .doc(id)
+                    .and_then(|d| d.path.clone())
+                    .unwrap_or_default();
                 self.message = Some(StatusMessage {
                     text: err.to_string(),
                     source: MessageSource::Open(path),
                 });
-                self.remove_document(ix, window, cx);
+                let was_active = self.groups.active_doc() == Some(id);
+                self.forget_document(id);
+                if was_active {
+                    self.focus_active_editor(window, cx);
+                } else {
+                    self.sync_editor_state(window, cx);
+                }
                 return;
             }
         };
@@ -430,9 +512,7 @@ impl Workbench {
         let n = (1..)
             .find(|n| !self.documents.iter().any(|d| d.untitled == Some(*n)))
             .expect("a free number");
-        let ix = self.active.map_or(self.documents.len(), |ix| ix + 1);
-        self.insert_document(
-            ix,
+        let id = self.insert_document(
             None,
             Some(n),
             Editor::new(Buffer::new(""), None, EditorOptions::default()),
@@ -440,42 +520,72 @@ impl Workbench {
             window,
             cx,
         );
-        self.activate(ix, window, cx);
+        self.groups.open(id, OpenMode::Pinned, None);
+        self.focus_active_editor(window, cx);
     }
 
-    pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.documents.get(ix) else {
-            return;
-        };
-        self.active = Some(ix);
-        let id = doc.id;
-        self.mru.retain(|&d| d != id);
-        self.mru.push(id);
-        let handle = doc.view.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
+    /// Forget a document no group shows any more (a replaced preview, a closed tab).
+    fn drop_unshown(&mut self, id: Option<DocId>) {
+        if let Some(id) = id
+            && !self.groups.is_open(id)
+        {
+            self.documents.retain(|d| d.id != id);
+            self.mru.retain(|&d| d != id);
+        }
+    }
+
+    /// Close `id` in every group that shows it, without asking.
+    fn forget_document(&mut self, id: DocId) {
+        while let Some(group) = self.groups.groups().iter().position(|g| g.contains(id)) {
+            self.groups.close(group, id);
+        }
+        self.drop_unshown(Some(id));
+    }
+
+    /// Focus the active group's editor (the workbench itself when the group is empty),
+    /// reveal its tab, and refresh the title and status bar.
+    pub fn focus_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_view() {
+            Some(view) => window.focus(&view.focus_handle(cx), cx),
+            None => window.focus(&self.focus_handle, cx),
+        }
+        if let Some(id) = self.groups.active_doc() {
+            self.mru.retain(|&d| d != id);
+            self.mru.push(id);
+        }
+        self.reveal_active_tab();
         self.sync_editor_state(window, cx);
     }
 
-    /// `workbench.action.nextEditor` (`delta` 1) / `previousEditor` (-1): the neighbouring
-    /// tab, wrapping around like VS Code.
+    /// Click on tab `tab` of group `group`.
+    pub fn activate(
+        &mut self,
+        group: usize,
+        tab: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.groups.activate(group, tab);
+        self.focus_active_editor(window, cx);
+    }
+
+    /// `workbench.action.nextEditor` / `previousEditor`: the neighbouring tab, then the next
+    /// group's, wrapping around like VS Code.
     pub fn activate_relative(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(ix), n) = (self.active, self.documents.len()) else {
-            return;
-        };
-        let next = (ix as isize + delta).rem_euclid(n as isize) as usize;
-        self.activate(next, window, cx);
+        self.groups.cycle_editor(delta > 0);
+        self.focus_active_editor(window, cx);
     }
 
     /// `workbench.action.files.save`. An untitled editor asks where, like Save As.
     pub fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.active_document().map(|d| d.id) {
+        if let Some(id) = self.groups.active_doc() {
             self.save_document(id, false, window, cx).detach();
         }
     }
 
     /// `workbench.action.files.saveAs`.
     pub fn save_active_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.active_document().map(|d| d.id) {
+        if let Some(id) = self.groups.active_doc() {
             self.save_document(id, true, window, cx).detach();
         }
     }
@@ -701,23 +811,42 @@ impl Workbench {
 
     /// `workbench.action.closeActiveEditor`.
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.active {
-            self.close(ix, window, cx);
+        let group = self.groups.active_index();
+        if let Some(id) = self.groups.active_doc() {
+            self.close(group, id, window, cx);
         }
     }
 
-    /// Close tab `ix` (the active one, or one whose close button was clicked). A dirty file
-    /// asks first, like VS Code: Save closes after a successful save, Don't Save closes,
-    /// Cancel keeps the tab. Text typed while the save is writing keeps the tab open.
-    pub fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.documents.get(ix) else {
+    /// Close `id`'s tab in `group` (the active one, or one whose close button was clicked).
+    pub fn close(&mut self, group: usize, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_docs(group, vec![id], window, cx);
+    }
+
+    /// Close tabs of `group`. Clean ones close at once; each dirty one asks first, like VS
+    /// Code: Save closes after a successful save, Don't Save closes, Cancel keeps it and
+    /// stops closing the rest. Text typed while the save is writing keeps the tab open.
+    pub fn close_docs(
+        &mut self,
+        group: usize,
+        ids: Vec<DocId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(gid) = self.groups.groups().get(group).map(|g| g.id) else {
             return;
         };
-        if !doc.is_dirty(cx) {
-            self.remove_document(ix, window, cx);
-            return;
+        let (dirty, clean): (Vec<DocId>, Vec<DocId>) = ids
+            .into_iter()
+            .partition(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)));
+        for id in clean {
+            self.remove_from_group(gid, id);
         }
-        let id = doc.id;
+        let Some((&first, rest)) = dirty.split_first() else {
+            self.focus_active_editor(window, cx);
+            return;
+        };
+        let rest = rest.to_vec();
+        let Some(doc) = self.doc(first) else { return };
         let message = format!(
             "Do you want to save the changes you made to {}?",
             doc.file_name()
@@ -729,56 +858,55 @@ impl Workbench {
             &["Save", "Don't Save", "Cancel"],
             cx,
         );
+        self.focus_active_editor(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else { return };
             let saved = update_workbench(&this, cx, |wb, window, cx| match choice {
-                0 => Some(wb.save_document(id, false, window, cx)),
+                0 => Some(wb.save_document(first, false, window, cx)),
                 1 => {
-                    if let Some(ix) = wb.index_of(id) {
-                        wb.remove_document(ix, window, cx);
-                    }
+                    wb.remove_from_group(gid, first);
+                    wb.close_rest(gid, rest.clone(), window, cx);
                     None
                 }
-                _ => None,
+                _ => {
+                    wb.focus_active_editor(window, cx);
+                    None
+                }
             })
             .await;
             let Some(Some(saved)) = saved else { return };
-            if saved.await {
-                update_workbench(&this, cx, |wb, window, cx| {
-                    if let Some(ix) = wb.index_of(id)
-                        && !wb.documents[ix].is_dirty(cx)
-                    {
-                        wb.remove_document(ix, window, cx);
-                    }
-                })
-                .await;
-            }
+            let saved = saved.await;
+            update_workbench(&this, cx, |wb, window, cx| {
+                if saved && wb.doc(first).is_some_and(|d| !d.is_dirty(cx)) {
+                    wb.remove_from_group(gid, first);
+                    wb.close_rest(gid, rest, window, cx);
+                } else {
+                    wb.focus_active_editor(window, cx);
+                }
+            })
+            .await;
         })
         .detach();
     }
 
-    fn remove_document(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let doc = self.documents.remove(ix);
-        self.mru.retain(|&d| d != doc.id);
-        match self.active {
-            // Closing a tab other than the active one keeps the active tab.
-            Some(active) if active != ix => {
-                let active = if active > ix { active - 1 } else { active };
-                self.active = Some(active);
-                self.sync_editor_state(window, cx);
-                return;
-            }
-            _ => {}
+    /// Go on closing `rest` in group `gid` after a dirty prompt (the group may have closed).
+    fn close_rest(
+        &mut self,
+        gid: GroupId,
+        rest: Vec<DocId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.groups.index_of_group(gid) {
+            Some(group) => self.close_docs(group, rest, window, cx),
+            None => self.focus_active_editor(window, cx),
         }
-        // VS Code `workbench.editor.focusRecentEditorAfterClose`: the most recently used
-        // editor becomes active.
-        match self.mru.last().and_then(|&id| self.index_of(id)) {
-            Some(next) => self.activate(next, window, cx),
-            None => {
-                self.active = None;
-                window.focus(&self.focus_handle, cx);
-                self.sync_editor_state(window, cx);
-            }
+    }
+
+    fn remove_from_group(&mut self, gid: GroupId, id: DocId) {
+        if let Some(group) = self.groups.index_of_group(gid) {
+            self.groups.close(group, id);
+            self.drop_unshown(Some(id));
         }
     }
 
@@ -864,9 +992,10 @@ impl Workbench {
         }
     }
 
-    /// An open editor changed, gained or lost focus: its tab label, title and status bar,
-    /// then `files.autoSave` (`afterDelay` saves once edits pause for `files.autoSaveDelay`,
-    /// `onFocusChange` saves when the editor loses focus).
+    /// An open editor changed, gained or lost focus: its tab label, title and status bar, a
+    /// preview tab becoming dirty is pinned (VS Code), then `files.autoSave` (`afterDelay`
+    /// saves once edits pause for `files.autoSaveDelay`, `onFocusChange` saves when the
+    /// editor loses focus). Focusing an editor makes its group active.
     fn on_editor_event(
         &mut self,
         id: DocId,
@@ -876,6 +1005,18 @@ impl Workbench {
     ) {
         if ev == EditorEvent::Changed {
             self.refresh_name(id, cx);
+            if self.doc(id).is_some_and(|d| d.is_dirty(cx)) {
+                self.groups.pin(id);
+            }
+        }
+        if ev == EditorEvent::Focused
+            && let Some(group) = self
+                .groups
+                .groups()
+                .iter()
+                .position(|g| g.active_doc() == Some(id))
+        {
+            self.groups.focus_group(group);
         }
         self.sync_editor_state(window, cx);
         let Some(ix) = self.index_of(id) else { return };
@@ -949,11 +1090,13 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Each tab's description (empty unless another tab has the same name).
-    pub fn tab_descriptions(&self) -> Vec<String> {
+    /// Each tab's description in group `group` (empty unless another tab of the group has
+    /// the same name).
+    pub fn tab_descriptions(&self, group: usize) -> Vec<String> {
         let tabs: Vec<(String, Option<String>)> = self
-            .documents
-            .iter()
+            .group_docs(group)
+            .into_iter()
+            .filter_map(|id| self.doc(id))
             .map(|d| (d.file_name(), d.description()))
             .collect();
         tab_descriptions(&tabs)
