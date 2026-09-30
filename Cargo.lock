@@ -3617,6 +3617,7 @@ dependencies = [
  "async-channel",
  "nv_fake_agent",
  "nv_jsonrpc",
+ "nv_process",
  "serde",
  "serde_json",
  "tempfile",

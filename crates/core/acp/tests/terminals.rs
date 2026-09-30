@@ -167,3 +167,89 @@ fn the_fake_agent_runs_a_command_through_the_client() {
         .expect("kept after release");
     assert_eq!(last.output, "from-terminal\n");
 }
+
+/// Whether process `pid` exists (a zombie counts).
+fn alive(pid: u32) -> bool {
+    std::process::Command::new("/bin/ps")
+        .args(["-o", "pid=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+}
+
+/// The pid a command wrote to `file`, once it is there.
+fn pid_in(file: &Path) -> u32 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(pid) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            return pid;
+        }
+        assert!(std::time::Instant::now() < deadline, "no pid");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn gone(pid: u32) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while alive(pid) {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+#[test]
+fn kill_and_release_stop_what_the_command_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Terminals::new();
+    for release in [false, true] {
+        let file = dir.path().join(format!("pid-{release}"));
+        let id = create(
+            &t,
+            CreateTerminalRequest::new(
+                "s",
+                format!("sleep 30 & echo $! > '{}'; sleep 30; :", file.display()),
+            ),
+        );
+        let background = pid_in(&file);
+        let started = std::time::Instant::now();
+        if release {
+            t.release(&id).unwrap();
+        } else {
+            t.kill(&id).unwrap();
+            t.wait(&id).unwrap();
+        }
+        assert!(gone(background), "release: {release}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+}
+
+#[test]
+fn commands_find_programs_on_the_login_shell_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("nv-test-tool");
+    std::fs::write(&tool, "#!/bin/sh\necho found\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let t = Terminals::with_path(format!("{}:/usr/bin:/bin", dir.path().display()));
+    for req in [
+        CreateTerminalRequest::new("s", "nv-test-tool"),
+        CreateTerminalRequest::new("s", "/bin/sh").args(vec!["-c".into(), "nv-test-tool".into()]),
+    ] {
+        let id = create(&t, req);
+        t.wait(&id).unwrap();
+        assert_eq!(t.output(&id).unwrap().output, "found\n");
+    }
+    // The agent's own env still wins.
+    let id = create(
+        &t,
+        CreateTerminalRequest::new("s", "echo $PATH")
+            .env(vec![EnvVariable::new("PATH", "/usr/bin:/bin")]),
+    );
+    t.wait(&id).unwrap();
+    assert_eq!(t.output(&id).unwrap().output, "/usr/bin:/bin\n");
+}

@@ -1,5 +1,7 @@
 //! ACP `terminal/*`: commands an agent asks the client to run. Each runs as a plain child
 //! process (no PTY) with stdout and stderr merged into one buffer, like a terminal shows them.
+//! A command leads its own process group: killing or releasing it, or its exit, ends what it
+//! started too.
 use crate::{
     AgentRequest, Reply,
     schema::v1::{
@@ -13,7 +15,7 @@ use std::{
     collections::HashMap,
     io::Read,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -61,7 +63,7 @@ impl Output {
 struct Proc {
     command: String,
     output: Mutex<Output>,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<nv_process::GroupChild>>,
     exit: Mutex<Option<TerminalExitStatus>>,
     exited: Condvar,
 }
@@ -84,7 +86,7 @@ impl Proc {
             .unwrap_or_else(|p| p.into_inner())
             .as_mut()
         {
-            let _ = child.kill();
+            child.kill();
         }
     }
 }
@@ -96,6 +98,9 @@ pub struct Terminals {
     /// What released terminals last showed: their tool cards keep it.
     released: Arc<Mutex<HashMap<String, TerminalSnapshot>>>,
     next: Arc<AtomicU64>,
+    /// `PATH` for commands: the user's login-shell one, so a Dock-launched app finds what a
+    /// terminal would (VS Code resolves the shell environment for the same reason).
+    path_var: Option<String>,
 }
 
 fn not_found(id: &TerminalId) -> RpcError {
@@ -125,6 +130,15 @@ fn exit_status(status: std::process::ExitStatus) -> TerminalExitStatus {
 impl Terminals {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Terminals whose commands run with `path_var` as `PATH` (the agent's `env` can still
+    /// override it).
+    pub fn with_path(path_var: impl Into<String>) -> Self {
+        Terminals {
+            path_var: Some(path_var.into()),
+            ..Self::default()
+        }
     }
 
     fn get(&self, id: &TerminalId) -> Result<Arc<Proc>, RpcError> {
@@ -162,11 +176,13 @@ impl Terminals {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(path) = &self.path_var {
+            cmd.env("PATH", path);
+        }
         for var in &req.env {
             cmd.env(&var.name, &var.value);
         }
-        let mut child = cmd
-            .spawn()
+        let mut child = nv_process::spawn(&mut cmd)
             .map_err(|e| RpcError::internal(format!("cannot run {}: {e}", req.command)))?;
         let limit = req
             .output_byte_limit
@@ -178,12 +194,10 @@ impl Terminals {
             .join(" ");
         let readers: Vec<Box<dyn Read + Send>> = [
             child
-                .stdout
-                .take()
+                .take_stdout()
                 .map(|s| Box::new(s) as Box<dyn Read + Send>),
             child
-                .stderr
-                .take()
+                .take_stderr()
                 .map(|s| Box::new(s) as Box<dyn Read + Send>),
         ]
         .into_iter()

@@ -239,14 +239,11 @@ impl AgentSession {
                 Peer::from_streams(reader, writer)
             }
         };
-        Ok(AgentSession::connect(
-            AgentRef::of(spec),
-            peer,
-            rx,
-            cwd,
-            thread,
-            store,
-        ))
+        let (mut session, inputs) =
+            AgentSession::connect(AgentRef::of(spec), peer, rx, cwd, thread, store);
+        // The agent's terminal commands see the PATH the agent itself was started with.
+        session.terminals = Terminals::with_path(path_var);
+        Ok((session, inputs))
     }
 
     /// Drive an agent already connected as `peer`. Starts `initialize` right away. If the
@@ -260,7 +257,8 @@ impl AgentSession {
         thread: Thread,
         store: Option<ThreadStore>,
     ) -> (AgentSession, async_channel::Receiver<Input>) {
-        let (tx, rx) = async_channel::unbounded();
+        // Bounded like the peer's own channel, so a flood waits in the agent's pipe.
+        let (tx, rx) = async_channel::bounded(nv_jsonrpc::EVENTS_CAPACITY);
         let forward = tx.clone();
         let _ = thread::Builder::new()
             .name("agent-input".into())
@@ -343,9 +341,9 @@ impl AgentSession {
     pub fn thread(&self) -> &Thread {
         &self.thread
     }
-    /// The thread, to continue it with another agent.
+    /// The thread, to continue it with another agent. The agent is stopped.
     pub fn into_thread(self) -> Thread {
-        self.thread
+        self.thread.clone()
     }
     pub fn cwd(&self) -> &Path {
         &self.cwd
@@ -506,6 +504,12 @@ impl AgentSession {
     pub fn shutdown(&mut self) {
         self.terminals.kill_all();
         self.client.peer().shutdown();
+    }
+
+    /// The agent's process id (`None` for an agent bridged in process or connected over
+    /// streams).
+    pub fn pid(&self) -> Option<u32> {
+        self.client.peer().pid()
     }
 
     // ---- input ----------------------------------------------------------------------------
@@ -926,6 +930,14 @@ impl AgentSession {
             tracing::warn!("cannot append to thread log: {e}");
             self.log = None;
         }
+    }
+}
+
+/// However a session ends (closed, replaced, unwound by a panic), its agent and the commands
+/// it started stop with it.
+impl Drop for AgentSession {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
