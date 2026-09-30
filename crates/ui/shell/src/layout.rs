@@ -87,6 +87,11 @@ pub const TAB_HEIGHT: f32 = 32.;
 pub const TAB_PADDING_LEFT: f32 = 10.;
 pub const TAB_CLOSE_SLOT: f32 = 28.;
 pub const TAB_FONT: f32 = 13.;
+/// A same-name tab's folder description, CSS `.monaco-icon-label-container
+/// .label-description{opacity:.7;margin-left:.5em;font-size:.9em}` on the 13px tab label.
+pub const TAB_DESCRIPTION_GAP: f32 = TAB_FONT * 0.5;
+pub const TAB_DESCRIPTION_FONT: f32 = TAB_FONT * 0.9;
+pub const TAB_DESCRIPTION_OPACITY: f32 = 0.7;
 /// Breadcrumbs row under the tabs (measured y 68..90, 13pt).
 pub const BREADCRUMBS_HEIGHT: f32 = 22.;
 pub const BREADCRUMBS_PADDING: f32 = 12.;

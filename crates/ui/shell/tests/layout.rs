@@ -147,7 +147,7 @@ fn the_explorer_lists_open_editors_and_selects_the_active_one(cx: &mut TestAppCo
     h.open(cx, &b);
     assert!(h.bounds(cx, "explorer-row-0").is_some());
     h.click(cx, "explorer-row-0");
-    assert_eq!(h.title(cx), "a.txt — notvscode");
+    assert_eq!(h.title(cx), "a.txt");
 }
 
 #[gpui::test]

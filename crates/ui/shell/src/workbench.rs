@@ -32,9 +32,16 @@ pub struct Workbench {
     /// Tabs of the single editor group, in tab order.
     pub documents: Vec<Document>,
     pub active: Option<usize>,
+    /// Document ids, least recently active first (VS Code's MRU editor order).
+    pub mru: Vec<crate::documents::DocId>,
+    pub(crate) next_doc_id: crate::documents::DocId,
     pub languages: LanguageRegistry,
-    /// Last window title set, e.g. `● main.rs — notvscode`.
+    /// Last window title set, e.g. `main.rs`.
     pub title: String,
+    /// Last macOS edited dot set on the window's close button (any dirty document).
+    pub edited: bool,
+    /// The dirty prompt allowed this window to close.
+    pub(crate) close_confirmed: bool,
     /// Last open/save error, shown in the status bar until the next success.
     pub message: Option<String>,
     /// This window's context keys (`inQuickOpen`), between the application's keys and the
@@ -57,6 +64,11 @@ impl Workbench {
             cx.notify();
         })
         .detach();
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |wb, cx| wb.should_close(window, cx))
+                .unwrap_or(true)
+        });
         Self {
             focus_handle: cx.focus_handle(),
             sidebar_visible: true,
@@ -66,8 +78,12 @@ impl Workbench {
             palette_subscription: None,
             documents: Vec::new(),
             active: None,
+            mru: Vec::new(),
+            next_doc_id: 1,
             languages: LanguageRegistry::builtin(),
             title: "notvscode".to_string(),
+            edited: false,
+            close_confirmed: false,
             message: None,
             context: ContextKeys::new(),
         }

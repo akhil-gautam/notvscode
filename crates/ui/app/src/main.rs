@@ -34,10 +34,12 @@ fn main() {
                 |window, cx| cx.new(|cx| Workbench::new(window, cx)),
             )
             .expect("open window");
-        // `notvscode path/to/file` opens it, like `code path/to/file`.
-        if let Some(path) = std::env::args_os().nth(1).map(std::path::PathBuf::from) {
+        // `notvscode a b` opens every path like `code a b`; a missing one opens as a new file
+        // that the first save creates.
+        let paths: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
+        if !paths.is_empty() {
             window
-                .update(cx, |wb, window, cx| wb.open_path(path, window, cx))
+                .update(cx, |wb, window, cx| wb.open_paths(paths, true, window, cx))
                 .expect("window is open");
         }
         cx.activate(true);

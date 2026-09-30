@@ -5,6 +5,7 @@ pub mod editor_commands;
 pub mod globals;
 pub mod keyboard;
 pub mod keys;
+pub mod labels;
 pub mod layout;
 pub mod menus;
 pub mod parts;

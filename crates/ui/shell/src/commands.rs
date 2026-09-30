@@ -75,7 +75,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     }
     reg.register(
         meta("workbench.action.quit", "Quit", "Application"),
-        Rc::new(|_, _window, cx: &mut App| cx.quit()),
+        Rc::new(|_, _window, cx: &mut App| cx.defer(crate::documents::quit)),
     )
     .expect("unique");
     reg.register(
@@ -158,6 +158,24 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
         meta("workbench.action.files.save", "Save", "File"),
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |wb, window, cx| wb.save_active(window, cx))
+        }),
+    )
+    .expect("unique");
+    reg.register(
+        meta("workbench.action.files.saveAs", "Save As...", "File"),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.save_active_as(window, cx))
+        }),
+    )
+    .expect("unique");
+    reg.register(
+        meta(
+            "workbench.action.files.newUntitledFile",
+            "New Untitled Text File",
+            "File",
+        ),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.new_untitled(window, cx))
         }),
     )
     .expect("unique");

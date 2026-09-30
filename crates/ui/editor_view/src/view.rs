@@ -42,7 +42,8 @@ pub const CONTEXT_KEYS: [&str; 7] = [
 pub enum EditorEvent {
     Focused,
     Blurred,
-    /// Text, selections or scroll changed (status bar, dirty dot, context keys).
+    /// Text or selections changed (status bar, dirty dot, context keys). Scrolling alone
+    /// only repaints.
     Changed,
 }
 
@@ -151,6 +152,19 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Replace the whole editor (a file finished loading into its placeholder): the view's
+    /// scroll and IME state start over.
+    pub fn set_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
+        self.editor = editor;
+        self.marked = None;
+        self.scroll_x = 0.0;
+        self.max_line_width = 0.0;
+        self.reveal_x = false;
+        self.autoscroll = None;
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
     pub fn is_focused(&self) -> bool {
         self.focused
     }
@@ -210,9 +224,9 @@ impl EditorView {
             }
             if before.0 != after.0 || before.1 != after.1 {
                 self.reveal_x = true;
+                cx.emit(EditorEvent::Changed);
             }
             self.restart_blink(cx);
-            cx.emit(EditorEvent::Changed);
             cx.notify();
         }
         result

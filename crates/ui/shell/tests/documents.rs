@@ -11,7 +11,7 @@ fn opening_a_file_shows_it_with_title_and_context(cx: &mut TestAppContext) {
     let path = h.file("main.rs", "fn main() {}\n");
     h.open(cx, &path);
     assert_eq!(h.text(cx), "fn main() {}\n");
-    assert_eq!(h.title(cx), "main.rs — notvscode");
+    assert_eq!(h.title(cx), "main.rs");
     assert!(h.context_true(cx, "editorTextFocus"));
     let lang = h.context(cx).get("editorLangId").cloned();
     assert_eq!(lang, Some(nv_keymap::Value::Str("rust".into())));
@@ -24,11 +24,13 @@ fn typing_saving_and_the_dirty_marker(cx: &mut TestAppContext) {
     h.open(cx, &path);
     cx.simulate_input(h.any, "well ");
     assert_eq!(h.text(cx), "well hello\n");
-    assert_eq!(h.title(cx), "● a.txt — notvscode");
+    assert_eq!(h.title(cx), "a.txt");
+    assert!(h.edited(cx));
     cx.simulate_keystrokes(h.any, "cmd-s");
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "well hello\n");
-    assert_eq!(h.title(cx), "a.txt — notvscode");
+    assert_eq!(h.title(cx), "a.txt");
+    assert!(!h.edited(cx));
 }
 
 #[gpui::test]
@@ -44,11 +46,12 @@ fn cmd_o_opens_the_file_panel(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(h.tabs(cx), 2);
-    assert_eq!(h.title(cx), "b.json — notvscode");
+    // VS Code's `openEditors` activates the first of several files.
+    assert_eq!(h.title(cx), "a.md");
     // Opening an open file switches to its tab.
-    h.open(cx, &a);
+    h.open(cx, &b);
     assert_eq!(h.tabs(cx), 2);
-    assert_eq!(h.title(cx), "a.md — notvscode");
+    assert_eq!(h.title(cx), "b.json");
 }
 
 #[gpui::test]
@@ -71,7 +74,7 @@ fn closing_clean_and_dirty_editors(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(h.any, "cmd-w");
     cx.run_until_parked();
     assert_eq!(h.tabs(cx), 1);
-    assert_eq!(h.title(cx), "a.txt — notvscode");
+    assert_eq!(h.title(cx), "a.txt");
 
     cx.simulate_input(h.any, "x");
     cx.simulate_keystrokes(h.any, "cmd-w");
@@ -135,28 +138,28 @@ fn undo_back_to_the_saved_text_is_clean(cx: &mut TestAppContext) {
     let a = h.file("a.txt", "a");
     h.open(cx, &a);
     cx.simulate_input(h.any, "x");
-    assert_eq!(h.title(cx), "● a.txt — notvscode");
+    assert!(h.edited(cx));
     cx.simulate_keystrokes(h.any, "cmd-z");
     assert_eq!(h.text(cx), "a");
-    assert_eq!(h.title(cx), "a.txt — notvscode", "undo to the opened text");
+    assert!(!h.edited(cx), "undo to the opened text");
     cx.simulate_keystrokes(h.any, "cmd-shift-z");
-    assert_eq!(h.title(cx), "● a.txt — notvscode");
+    assert!(h.edited(cx));
 
     // Saved at "xa": typing more then undoing returns to the saved state, clean again;
     // undoing past it is dirty.
     cx.simulate_keystrokes(h.any, "cmd-s");
     cx.run_until_parked();
-    assert_eq!(h.title(cx), "a.txt — notvscode");
+    assert!(!h.edited(cx));
     cx.simulate_input(h.any, "y");
-    assert_eq!(h.title(cx), "● a.txt — notvscode");
+    assert!(h.edited(cx));
     cx.simulate_keystrokes(h.any, "cmd-z");
     assert_eq!(h.text(cx), "xa");
-    assert_eq!(h.title(cx), "a.txt — notvscode", "undo to the saved text");
+    assert!(!h.edited(cx), "undo to the saved text");
     cx.simulate_keystrokes(h.any, "cmd-z");
     assert_eq!(h.text(cx), "a");
-    assert_eq!(h.title(cx), "● a.txt — notvscode", "undo past the save");
+    assert!(h.edited(cx), "undo past the save");
     cx.simulate_keystrokes(h.any, "cmd-shift-z");
-    assert_eq!(h.title(cx), "a.txt — notvscode", "redo to the saved text");
+    assert!(!h.edited(cx), "redo to the saved text");
 
     // The close prompt follows: clean after undo closes without asking.
     cx.simulate_input(h.any, "z");
@@ -165,4 +168,335 @@ fn undo_back_to_the_saved_text_is_clean(cx: &mut TestAppContext) {
     assert!(!cx.has_pending_prompt());
     cx.run_until_parked();
     assert_eq!(h.tabs(cx), 0);
+}
+
+fn tab_names(h: &support::Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.documents.iter().map(|d| d.file_name()).collect()
+        })
+        .unwrap()
+}
+
+fn activate(h: &support::Harness, cx: &mut TestAppContext, ix: usize) {
+    h.window
+        .update(cx, |wb, window, cx| wb.activate(ix, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn cmd_n_opens_untitled_documents(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "cmd-n");
+    assert_eq!(h.title(cx), "Untitled-1");
+    assert!(!h.edited(cx), "an empty untitled editor is clean");
+    assert!(h.context_true(cx, "editorTextFocus"));
+    cx.simulate_keystrokes(h.any, "cmd-n");
+    assert_eq!(tab_names(&h, cx), ["Untitled-1", "Untitled-2"]);
+    // Named after its first line (VS Code `untitled.labelFormat: content`), and dirty.
+    cx.simulate_input(h.any, "  hello   world ");
+    assert_eq!(tab_names(&h, cx), ["Untitled-1", "hello world"]);
+    assert_eq!(h.title(cx), "hello world \u{2022} Untitled-2");
+    assert!(h.edited(cx));
+    // Emptied again: clean, and the number is free once the tab closes.
+    activate(&h, cx, 0);
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    assert!(!cx.has_pending_prompt());
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "cmd-n");
+    assert_eq!(h.title(cx), "Untitled-1", "the lowest free number");
+}
+
+#[gpui::test]
+fn saving_an_untitled_document_asks_where(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "cmd-n");
+    cx.simulate_input(h.any, "notes");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    assert!(cx.did_prompt_for_new_path());
+    let target = h.dir.join("notes.txt");
+    let chosen = target.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "notes");
+    assert_eq!(h.title(cx), "notes.txt");
+    assert!(!h.edited(cx));
+    // Now a file: typing is dirty, undo is clean again.
+    cx.simulate_input(h.any, "!");
+    assert!(h.edited(cx));
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    assert!(!h.edited(cx));
+}
+
+#[gpui::test]
+fn cancelling_the_save_panel_keeps_the_document(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "cmd-n");
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(h.tabs(cx), 1);
+    assert!(h.edited(cx));
+}
+
+#[gpui::test]
+fn save_as_writes_a_copy_under_the_new_name(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-shift-s");
+    let b = h.dir.join("b.txt");
+    let chosen = b.clone();
+    cx.simulate_new_path_selection(move |dir| {
+        assert_eq!(dir, chosen.parent().unwrap(), "starts in the file's folder");
+        Some(chosen)
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "xa");
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
+    assert_eq!(h.title(cx), "b.txt");
+    assert!(!h.edited(cx));
+}
+
+#[gpui::test]
+fn quitting_with_dirty_documents_asks_like_vs_code(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    let b = h.file("b.txt", "b");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-q");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "Do you want to save the changes you made to a.txt?".to_string(),
+            "Your changes will be lost if you don't save them.".to_string()
+        ))
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1, "cancel keeps the window");
+
+    h.open(cx, &b);
+    cx.simulate_input(h.any, "y");
+    cx.simulate_keystrokes(h.any, "cmd-q");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "Do you want to save the changes to the following 2 files?".to_string(),
+            "a.txt\nb.txt\n\nYour changes will be lost if you don't save them.".to_string()
+        ))
+    );
+    cx.simulate_prompt_answer("Save All");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "xa");
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "yb");
+    assert!(cx.windows().is_empty(), "saved, then quit");
+}
+
+#[gpui::test]
+fn quitting_without_saving_discards(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-q");
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
+}
+
+#[gpui::test]
+fn closing_the_window_with_dirty_documents_asks_first(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    assert!(vcx.simulate_close(), "a clean window closes at once");
+    cx.simulate_input(h.any, "x");
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    assert!(!vcx.simulate_close(), "a dirty window asks first");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    assert!(!vcx.simulate_close());
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn a_file_is_read_only_until_it_loads(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "loaded");
+    let path = a.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_path(path, window, cx))
+        .unwrap();
+    // The tab is there at once; typing into the placeholder is ignored.
+    assert_eq!(h.tabs(cx), 1);
+    assert_eq!(h.title(cx), "a.txt");
+    assert!(h.context_true(cx, "editorReadonly"));
+    cx.dispatch_keystroke(h.any, gpui::Keystroke::parse("x").unwrap());
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "loaded");
+    assert!(!h.context_true(cx, "editorReadonly"));
+    assert!(!h.edited(cx));
+}
+
+#[gpui::test]
+fn the_file_asked_for_last_is_active_whatever_loads_first(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    let b = h.file("b.txt", "b");
+    for path in [a, b] {
+        h.window
+            .update(cx, |wb, window, cx| wb.open_path(path, window, cx))
+            .unwrap();
+    }
+    cx.run_until_parked();
+    assert_eq!(tab_names(&h, cx), ["a.txt", "b.txt"]);
+    assert_eq!(h.title(cx), "b.txt");
+    assert_eq!(h.text(cx), "b");
+}
+
+#[gpui::test]
+fn one_file_under_two_names_opens_once(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    std::fs::create_dir(h.dir.join("sub")).unwrap();
+    h.open(cx, &a);
+    h.open(cx, &h.dir.join("sub/../a.txt"));
+    h.open(cx, &h.dir.join("A.TXT"));
+    let link = h.dir.join("link.txt");
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    h.open(cx, &link);
+    assert_eq!(h.tabs(cx), 1);
+    assert_eq!(h.title(cx), "a.txt");
+}
+
+#[gpui::test]
+fn closing_activates_the_most_recently_used_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        let p = h.file(name, name);
+        h.open(cx, &p);
+    }
+    activate(&h, cx, 0);
+    activate(&h, cx, 2);
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    cx.run_until_parked();
+    // VS Code `focusRecentEditorAfterClose`: a.txt, not the left neighbour b.txt.
+    assert_eq!(h.title(cx), "a.txt");
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    cx.run_until_parked();
+    assert_eq!(h.title(cx), "b.txt");
+}
+
+#[gpui::test]
+fn new_tabs_open_right_of_the_active_one(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    let b = h.file("b.txt", "b");
+    let c = h.file("c.txt", "c");
+    h.open(cx, &a);
+    h.open(cx, &b);
+    activate(&h, cx, 0);
+    h.open(cx, &c);
+    assert_eq!(tab_names(&h, cx), ["a.txt", "c.txt", "b.txt"]);
+}
+
+#[gpui::test]
+fn typing_while_the_close_save_writes_keeps_the_tab(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    cx.simulate_prompt_answer("Save");
+    // Run until the file is written, then type before the save's completion runs.
+    while std::fs::read_to_string(&a).unwrap() != "xa" {
+        assert!(cx.executor().tick(), "the save never ran");
+    }
+    cx.dispatch_keystroke(h.any, gpui::Keystroke::parse("y").unwrap());
+    cx.run_until_parked();
+    assert_eq!(h.tabs(cx), 1, "the tab stays with the new text");
+    assert_eq!(h.text(cx), "xya");
+    assert!(h.edited(cx));
+}
+
+#[gpui::test]
+fn same_name_tabs_show_their_folders(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    for dir in ["one", "two"] {
+        std::fs::create_dir(h.dir.join(dir)).unwrap();
+        let p = h.dir.join(dir).join("main.rs");
+        std::fs::write(&p, "").unwrap();
+        h.open(cx, &p);
+    }
+    let lib = h.file("lib.rs", "");
+    h.open(cx, &lib);
+    let descriptions = h
+        .window
+        .update(cx, |wb, _, _| wb.tab_descriptions())
+        .unwrap();
+    // VS Code's `shorten` keeps the first segment of an absolute path (the temp dir is
+    // under /private).
+    assert_eq!(descriptions, ["/private/…/one", "/private/…/two", ""]);
+    assert!(h.bounds(cx, "tab-description-0").is_some());
+    assert!(h.bounds(cx, "tab-description-1").is_some());
+    assert!(h.bounds(cx, "tab-description-2").is_none());
+}
+
+/// What `notvscode a b missing` does (crates/ui/app/src/main.rs).
+fn open_cli(h: &support::Harness, cx: &mut TestAppContext, paths: Vec<std::path::PathBuf>) {
+    h.window
+        .update(cx, |wb, window, cx| wb.open_paths(paths, true, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn every_command_line_path_opens(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    let b = h.file("b.txt", "b");
+    open_cli(&h, cx, vec![a, b]);
+    assert_eq!(tab_names(&h, cx), ["a.txt", "b.txt"]);
+    assert_eq!(h.title(cx), "a.txt");
+}
+
+#[gpui::test]
+fn a_missing_command_line_path_is_created_on_save(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let missing = h.dir.join("new.rs");
+    open_cli(&h, cx, vec![missing.clone()]);
+    assert_eq!(h.tabs(cx), 1);
+    assert_eq!(h.title(cx), "new.rs");
+    assert_eq!(h.text(cx), "");
+    // VS Code's untitled editor with an associated path is dirty from the start.
+    assert!(h.edited(cx));
+    let lang = h.context(cx).get("editorLangId").cloned();
+    assert_eq!(lang, Some(nv_keymap::Value::Str("rust".into())));
+    assert!(!missing.exists());
+    cx.simulate_input(h.any, "fn");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert!(
+        !cx.did_prompt_for_new_path(),
+        "saves to its path without asking"
+    );
+    assert_eq!(std::fs::read_to_string(&missing).unwrap(), "fn");
+    assert!(!h.edited(cx));
+    // Only the command line creates: opening a missing path otherwise is an error.
+    h.open(cx, &h.dir.join("nope.txt"));
+    assert_eq!(h.tabs(cx), 1);
 }

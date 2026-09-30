@@ -214,3 +214,42 @@ fn pasting_without_text_on_the_clipboard_does_nothing(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| v.paste(cx));
     assert_eq!(text(&view, cx), "a«bc|»d");
 }
+
+#[gpui::test]
+fn scrolling_alone_does_not_announce_a_change(cx: &mut TestAppContext) {
+    let text: String = (0..200).map(|i| format!("{i}\n")).collect();
+    let (view, cx) = open(cx, &format!("|{text}"));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
+            sink.borrow_mut().push(*ev)
+        })
+        .detach()
+    });
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: at(1, 1),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-90.))),
+        ..Default::default()
+    });
+    assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), 5.0);
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    cx.simulate_input("x");
+    assert_eq!(events.borrow().as_slice(), &[EditorEvent::Changed]);
+}
+
+#[gpui::test]
+fn set_editor_replaces_the_text_and_announces_it(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|");
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
+            sink.borrow_mut().push(*ev)
+        })
+        .detach()
+    });
+    view.update(cx, |v, cx| v.set_editor(editor("|loaded"), cx));
+    assert_eq!(text(&view, cx), "|loaded");
+    assert_eq!(events.borrow().as_slice(), &[EditorEvent::Changed]);
+}

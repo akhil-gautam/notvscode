@@ -1,43 +1,132 @@
-//! Open files: one editor group of tabs. Open (dialog, CLI, or path), save, close with the
-//! VS Code dirty prompt, the window title and the status bar items.
-use crate::{globals::ThemeExt, workbench::Workbench};
+//! Open files: one editor group of tabs. Open (dialog, CLI, or path), untitled files, save
+//! and save as, close with the VS Code dirty prompt, the dirty prompt on window close and
+//! quit, the window title and the status bar items.
+use crate::{
+    globals::ThemeExt,
+    labels::{tab_descriptions, tildify, untitled_name},
+    workbench::Workbench,
+};
 use gpui::{
-    AppContext, Context, Entity, Focusable, PathPromptOptions, PromptLevel, Subscription, Window,
+    App, AppContext, Context, Entity, Focusable, PathPromptOptions, PromptLevel, Subscription,
+    Task, Window, WindowHandle,
 };
 use nv_editor::{Editor, EditorOptions};
 use nv_editor_view::{EditorEvent, EditorStyle, EditorView};
 use nv_fs::{FileMeta, FsError, Loaded};
 use nv_text::{Buffer, LineEnding};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// A document's identity for work that finishes later (a load, a save, a prompt): tabs move
+/// and close meanwhile.
+pub type DocId = u64;
 
 pub struct Document {
-    pub path: PathBuf,
+    pub id: DocId,
+    /// The file on disk (or to be created). `None` for an untitled document never saved.
+    pub path: Option<PathBuf>,
+    /// N of an `Untitled-N` document, until it is saved.
+    pub untitled: Option<u32>,
+    /// Opened from a path that does not exist (`code missing.txt`). VS Code's untitled
+    /// editor with an associated path: dirty until the first save creates the file.
+    pub new_file: bool,
+    /// The file is still being read; the editor is an empty read-only placeholder.
+    pub loading: bool,
     pub view: Entity<EditorView>,
     pub meta: FileMeta,
     /// [`Editor::alternative_version`] of the text last written to (or read from) disk, so
     /// undoing back to it reads clean like VS Code.
     pub saved_version: u64,
+    /// The tab label, kept current by [`Workbench::refresh_name`].
+    name: String,
     _subscription: Subscription,
 }
 
 impl Document {
+    /// The tab label: the file name, or an untitled editor's first line or `Untitled-N`.
     pub fn file_name(&self) -> String {
-        self.path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.path.display().to_string())
+        self.name.clone()
     }
 
-    pub fn is_dirty(&self, cx: &gpui::App) -> bool {
-        self.view.read(cx).editor().alternative_version() != self.saved_version
+    fn untitled_label(&self) -> Option<String> {
+        self.untitled.map(|n| format!("Untitled-{n}"))
+    }
+
+    /// VS Code `getTitle(SHORT)`: the name, and for an untitled editor named after its first
+    /// line, `name • Untitled-N`.
+    pub fn short_title(&self) -> String {
+        match self.untitled_label() {
+            Some(label) if label != self.name && self.path.is_none() => {
+                format!("{} \u{2022} {label}", self.name)
+            }
+            _ => self.name.clone(),
+        }
+    }
+
+    /// VS Code's medium description, which tells same-name tabs apart: the file's folder
+    /// (home as `~`), or an untitled editor's `Untitled-N` when its name differs.
+    pub fn description(&self) -> Option<String> {
+        match (&self.path, self.untitled_label()) {
+            (None, Some(label)) => (label != self.name).then_some(label),
+            (Some(path), _) => {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                path.parent().map(|dir| tildify(dir, home.as_deref()))
+            }
+            (None, None) => None,
+        }
+    }
+
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        let ed = self.view.read(cx).editor();
+        if self.loading {
+            false
+        } else if self.new_file {
+            true
+        } else if self.path.is_none() {
+            // An untitled editor is dirty unless it is empty.
+            ed.rope().len_bytes() > 0
+        } else {
+            ed.alternative_version() != self.saved_version
+        }
     }
 }
 
-/// VS Code's default `window.title` with no folder open: `${dirty}${activeEditorShort} — notvscode`.
-pub fn window_title(active: Option<(&str, bool)>) -> String {
-    match active {
-        Some((name, dirty)) => format!("{}{name} — notvscode", if dirty { "● " } else { "" }),
-        None => "notvscode".to_string(),
+/// VS Code's default `window.title` on macOS (`${activeEditorShort}${separator}${rootName}
+/// ${separator}${profileName}`) with no folder and the default profile: the active editor's
+/// short title alone, or the product name when there is none. The dirty state is the
+/// window's edited dot ([`Workbench::edited`]), not a title glyph.
+pub fn window_title(active_editor_short: Option<&str>) -> String {
+    match active_editor_short {
+        Some(title) if !title.trim().is_empty() => title.to_string(),
+        _ => "notvscode".to_string(),
+    }
+}
+
+/// `workbench.action.quit`: asks about each window's dirty files like closing it would, then
+/// closes the windows and quits. (VS Code quits without asking and restores dirty files at
+/// the next start, `files.hotExit: onExit`; with no backups here, the prompt keeps the
+/// changes safe.)
+pub fn quit(cx: &mut App) {
+    let windows: Vec<WindowHandle<Workbench>> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| w.downcast::<Workbench>())
+        .collect();
+    quit_windows(windows, cx);
+}
+
+fn quit_windows(mut windows: Vec<WindowHandle<Workbench>>, cx: &mut App) {
+    let Some(handle) = windows.pop() else {
+        cx.quit();
+        return;
+    };
+    let result = handle.update(cx, |wb, window, cx| {
+        wb.confirm_dirty(window, cx, move |_, window, cx| {
+            window.remove_window();
+            cx.defer(move |cx| quit_windows(windows, cx));
+        })
+    });
+    if result.is_err() {
+        cx.quit();
     }
 }
 
@@ -48,6 +137,14 @@ impl Workbench {
 
     pub fn active_view(&self) -> Option<Entity<EditorView>> {
         self.active_document().map(|d| d.view.clone())
+    }
+
+    fn index_of(&self, id: DocId) -> Option<usize> {
+        self.documents.iter().position(|d| d.id == id)
+    }
+
+    pub fn has_dirty(&self, cx: &App) -> bool {
+        self.documents.iter().any(|d| d.is_dirty(cx))
     }
 
     /// `workbench.action.files.openFile`: the macOS open panel, files only, several at once.
@@ -62,57 +159,171 @@ impl Workbench {
             let Ok(Ok(Some(paths))) = rx.await else {
                 return;
             };
-            this.update_in(cx, |wb, window, cx| {
-                for path in paths {
-                    wb.open_path(path, window, cx);
-                }
-            })
-            .ok();
+            this.update_in(cx, |wb, window, cx| wb.open_paths(paths, false, window, cx))
+                .ok();
         })
         .detach();
     }
 
     /// Open `path` (or switch to its tab). The file is read on a background thread.
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let path = std::path::absolute(&path).unwrap_or(path);
-        if let Some(ix) = self.documents.iter().position(|d| d.path == path) {
-            self.activate(ix, window, cx);
-            return;
-        }
-        let load_path = path.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { nv_fs::load(&load_path) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            this.update_in(cx, |wb, window, cx| {
-                wb.finish_open(path, result, window, cx)
+        self.open_paths(vec![path], false, window, cx);
+    }
+
+    /// Open several files like VS Code's `openEditors`: each gets a tab right away, to the
+    /// right of the active one and in order, and the first is activated. The text arrives
+    /// when its load finishes; until then the tab's editor is empty and read-only. With
+    /// `create_missing` (the command line), a path that does not exist opens as a new file
+    /// that the first save creates.
+    pub fn open_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        create_missing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut first = None;
+        let mut insert_at = self.active.map_or(self.documents.len(), |ix| ix + 1);
+        for path in paths {
+            let path = std::path::absolute(&path).unwrap_or(path);
+            if let Some(ix) = self
+                .documents
+                .iter()
+                .position(|d| d.path.as_ref() == Some(&path))
+            {
+                first.get_or_insert(self.documents[ix].id);
+                continue;
+            }
+            let options = EditorOptions {
+                read_only: true,
+                ..EditorOptions::default()
+            };
+            let editor = Editor::new(Buffer::new(""), None, options);
+            let id = self.insert_document(
+                insert_at,
+                Some(path.clone()),
+                None,
+                editor,
+                FileMeta::new_utf8(LineEnding::Lf),
+                window,
+                cx,
+            );
+            self.documents[insert_at].loading = true;
+            insert_at += 1;
+            first.get_or_insert(id);
+            let task = cx.background_executor().spawn(async move {
+                // The dedupe key resolves symlinks, `..` and letter case.
+                let canonical = std::fs::canonicalize(&path).unwrap_or(path);
+                let loaded = nv_fs::load(&canonical);
+                (canonical, loaded)
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let (path, result) = task.await;
+                this.update_in(cx, |wb, window, cx| {
+                    wb.finish_open(id, path, result, create_missing, window, cx)
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
+        if let Some(ix) = first.and_then(|id| self.index_of(id)) {
+            self.activate(ix, window, cx);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_document(
+        &mut self,
+        ix: usize,
+        path: Option<PathBuf>,
+        untitled: Option<u32>,
+        editor: Editor,
+        meta: FileMeta,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
+        let id = self.next_doc_id;
+        self.next_doc_id += 1;
+        let saved_version = editor.alternative_version();
+        let style = EditorStyle::from_theme(cx.theme());
+        let view = cx.new(|cx| EditorView::new(editor, style, window, cx));
+        let subscription = cx.subscribe_in(&view, window, move |wb, _, ev, window, cx| {
+            if *ev == EditorEvent::Changed {
+                wb.refresh_name(id, cx);
+            }
+            wb.sync_editor_state(window, cx);
+        });
+        let mut doc = Document {
+            id,
+            path,
+            untitled,
+            new_file: false,
+            loading: false,
+            view,
+            meta,
+            saved_version,
+            name: String::new(),
+            _subscription: subscription,
+        };
+        doc.name = doc_name(&doc, cx);
+        self.documents.insert(ix, doc);
+        if let Some(active) = self.active.filter(|&a| a >= ix) {
+            self.active = Some(active + 1);
+        }
+        id
+    }
+
+    /// Re-derive a document's tab label (an untitled editor follows its first line).
+    fn refresh_name(&mut self, id: DocId, cx: &App) {
+        if let Some(ix) = self.index_of(id) {
+            let name = doc_name(&self.documents[ix], cx);
+            self.documents[ix].name = name;
+        }
     }
 
     fn finish_open(
         &mut self,
+        id: DocId,
         path: PathBuf,
         result: Result<Loaded, FsError>,
+        create_missing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let loaded = match result {
-            Ok(l) => l,
+        // Closed while loading.
+        let Some(ix) = self.index_of(id) else { return };
+        // The same file under another name was already open: keep that tab.
+        if let Some(existing) = self
+            .documents
+            .iter()
+            .find(|d| d.id != id && d.path.as_ref() == Some(&path))
+            .map(|d| d.id)
+        {
+            let was_active = self.active == Some(ix);
+            self.remove_document(ix, window, cx);
+            if was_active && let Some(ix) = self.index_of(existing) {
+                self.activate(ix, window, cx);
+            }
+            return;
+        }
+        let (loaded, new_file) = match result {
+            Ok(l) => (l, false),
+            Err(FsError::Io { source, .. })
+                if create_missing && source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                let loaded = Loaded {
+                    rope: nv_text::Rope::from_str(""),
+                    meta: FileMeta::new_utf8(LineEnding::Lf),
+                };
+                (loaded, true)
+            }
             Err(err) => {
                 tracing::warn!(%err, "open failed");
                 self.message = Some(err.to_string());
-                cx.notify();
+                self.remove_document(ix, window, cx);
                 return;
             }
         };
-        if let Some(ix) = self.documents.iter().position(|d| d.path == path) {
-            self.activate(ix, window, cx);
-            return;
-        }
         let language = if loaded.meta.syntax_disabled {
             None
         } else {
@@ -123,29 +334,48 @@ impl Workbench {
             ..EditorOptions::default()
         };
         let editor = Editor::new(Buffer::from_rope(loaded.rope), language, options);
-        let saved_version = editor.alternative_version();
-        let style = EditorStyle::from_theme(cx.theme());
-        let view = cx.new(|cx| EditorView::new(editor, style, window, cx));
-        let subscription = cx.subscribe_in(&view, window, |wb, _, _: &EditorEvent, window, cx| {
-            wb.sync_editor_state(window, cx);
-        });
-        self.documents.push(Document {
-            path,
-            view,
-            meta: loaded.meta,
-            saved_version,
-            _subscription: subscription,
-        });
+        let doc = &mut self.documents[ix];
+        doc.saved_version = editor.alternative_version();
+        doc.path = Some(path);
+        doc.meta = loaded.meta;
+        doc.loading = false;
+        doc.new_file = new_file;
+        let view = doc.view.clone();
+        view.update(cx, |v, cx| v.set_editor(editor, cx));
+        self.refresh_name(id, cx);
         self.message = None;
-        self.activate(self.documents.len() - 1, window, cx);
+        self.sync_editor_state(window, cx);
+    }
+
+    /// `workbench.action.files.newUntitledFile`: an empty plain-text `Untitled-N` editor,
+    /// N the lowest number not in use (VS Code `UntitledTextEditorService`), right of the
+    /// active tab.
+    pub fn new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let n = (1..)
+            .find(|n| !self.documents.iter().any(|d| d.untitled == Some(*n)))
+            .expect("a free number");
+        let ix = self.active.map_or(self.documents.len(), |ix| ix + 1);
+        self.insert_document(
+            ix,
+            None,
+            Some(n),
+            Editor::new(Buffer::new(""), None, EditorOptions::default()),
+            FileMeta::new_utf8(LineEnding::Lf),
+            window,
+            cx,
+        );
+        self.activate(ix, window, cx);
     }
 
     pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix >= self.documents.len() {
+        let Some(doc) = self.documents.get(ix) else {
             return;
-        }
+        };
         self.active = Some(ix);
-        let handle = self.documents[ix].view.read(cx).focus_handle(cx);
+        let id = doc.id;
+        self.mru.retain(|&d| d != id);
+        self.mru.push(id);
+        let handle = doc.view.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         self.sync_editor_state(window, cx);
     }
@@ -160,22 +390,64 @@ impl Workbench {
         self.activate(next, window, cx);
     }
 
-    /// `workbench.action.files.save`.
+    /// `workbench.action.files.save`. An untitled editor asks where, like Save As.
     pub fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.active else { return };
-        self.save_document(ix, window, cx, |_, _, _| {});
+        if let Some(id) = self.active_document().map(|d| d.id) {
+            self.save_document(id, false, window, cx).detach();
+        }
     }
 
-    /// Write document `ix` on a background thread, then run `after(saved)`.
+    /// `workbench.action.files.saveAs`.
+    pub fn save_active_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_document().map(|d| d.id) {
+            self.save_document(id, true, window, cx).detach();
+        }
+    }
+
+    /// Where Save As starts: VS Code `defaultFilePath`, the folder of the most recently
+    /// active file, else the home folder.
+    fn default_save_dir(&self) -> PathBuf {
+        self.mru
+            .iter()
+            .rev()
+            .filter_map(|&id| self.documents.iter().find(|d| d.id == id))
+            .find_map(|d| {
+                d.path
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map(Path::to_path_buf)
+            })
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/"))
+    }
+
+    /// Write document `id` on a background thread; the task yields whether it was written.
+    /// With `save_as`, or for an untitled document, the save panel picks the path first.
     fn save_document(
         &mut self,
-        ix: usize,
+        id: DocId,
+        save_as: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-        after: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) {
+    ) -> Task<bool> {
+        let Some(ix) = self.index_of(id) else {
+            return Task::ready(false);
+        };
+        let dir = self.default_save_dir();
         let doc = &self.documents[ix];
-        let path = doc.path.clone();
+        if doc.loading {
+            return Task::ready(false);
+        }
+        let target = doc.path.clone().filter(|_| !save_as);
+        let suggested = match &doc.path {
+            Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()),
+            None => Some(doc.file_name()),
+        };
+        let dir = doc
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map_or(dir, Path::to_path_buf);
         let meta = doc.meta.clone();
         // VS Code pushes an undo stop on save, so later typing is a new step and undoing it
         // returns to exactly the saved text.
@@ -185,29 +457,45 @@ impl Workbench {
                 (ed.rope().clone(), ed.alternative_version())
             })
         });
-        let task = cx
-            .background_executor()
-            .spawn(async move { nv_fs::save(&path, &rope, &meta).map(|_| path) });
+        let prompt = target
+            .is_none()
+            .then(|| cx.prompt_for_new_path(&dir, suggested.as_deref()));
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let path = match (target, prompt) {
+                (Some(path), _) => path,
+                (None, Some(rx)) => match rx.await {
+                    Ok(Ok(Some(path))) => path,
+                    _ => return false,
+                },
+                (None, None) => return false,
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { nv_fs::save(&path, &rope, &meta).map(|_| path) })
+                .await;
             this.update_in(cx, |wb, window, cx| match result {
                 Ok(path) => {
-                    if let Some(d) = wb.documents.iter_mut().find(|d| d.path == path) {
+                    if let Some(ix) = wb.index_of(id) {
+                        let d = &mut wb.documents[ix];
                         d.saved_version = version;
+                        d.path = Some(path);
+                        d.untitled = None;
+                        d.new_file = false;
+                        wb.refresh_name(id, cx);
                     }
                     wb.message = None;
                     wb.sync_editor_state(window, cx);
-                    after(wb, window, cx);
+                    true
                 }
                 Err(err) => {
                     tracing::warn!(%err, "save failed");
                     wb.message = Some(err.to_string());
                     cx.notify();
+                    false
                 }
             })
-            .ok();
+            .unwrap_or(false)
         })
-        .detach();
     }
 
     /// `workbench.action.closeActiveEditor`.
@@ -219,7 +507,7 @@ impl Workbench {
 
     /// Close tab `ix` (the active one, or one whose close button was clicked). A dirty file
     /// asks first, like VS Code: Save closes after a successful save, Don't Save closes,
-    /// Cancel keeps the tab.
+    /// Cancel keeps the tab. Text typed while the save is writing keeps the tab open.
     pub fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.documents.get(ix) else {
             return;
@@ -228,7 +516,7 @@ impl Workbench {
             self.remove_document(ix, window, cx);
             return;
         }
-        let path = doc.path.clone();
+        let id = doc.id;
         let message = format!(
             "Do you want to save the changes you made to {}?",
             doc.file_name()
@@ -242,27 +530,34 @@ impl Workbench {
         );
         cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else { return };
-            this.update_in(cx, |wb, window, cx| {
-                let Some(ix) = wb.documents.iter().position(|d| d.path == path) else {
-                    return;
-                };
-                match choice {
-                    0 => wb.save_document(ix, window, cx, move |wb, window, cx| {
-                        if let Some(ix) = wb.documents.iter().position(|d| d.path == path) {
-                            wb.remove_document(ix, window, cx);
-                        }
-                    }),
-                    1 => wb.remove_document(ix, window, cx),
-                    _ => {}
+            let saved = this.update_in(cx, |wb, window, cx| match choice {
+                0 => Some(wb.save_document(id, false, window, cx)),
+                1 => {
+                    if let Some(ix) = wb.index_of(id) {
+                        wb.remove_document(ix, window, cx);
+                    }
+                    None
                 }
-            })
-            .ok();
+                _ => None,
+            });
+            let Ok(Some(saved)) = saved else { return };
+            if saved.await {
+                this.update_in(cx, |wb, window, cx| {
+                    if let Some(ix) = wb.index_of(id)
+                        && !wb.documents[ix].is_dirty(cx)
+                    {
+                        wb.remove_document(ix, window, cx);
+                    }
+                })
+                .ok();
+            }
         })
         .detach();
     }
 
     fn remove_document(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.documents.remove(ix);
+        let doc = self.documents.remove(ix);
+        self.mru.retain(|&d| d != doc.id);
         match self.active {
             // Closing a tab other than the active one keeps the active tab.
             Some(active) if active != ix => {
@@ -273,31 +568,115 @@ impl Workbench {
             }
             _ => {}
         }
-        if self.documents.is_empty() {
-            self.active = None;
-            window.focus(&self.focus_handle, cx);
-            self.sync_editor_state(window, cx);
-        } else {
-            // VS Code activates the tab to the left of the closed one (or the new first).
-            let next = ix.saturating_sub(1).min(self.documents.len() - 1);
-            self.activate(next, window, cx);
+        // VS Code `workbench.editor.focusRecentEditorAfterClose`: the most recently used
+        // editor becomes active.
+        match self.mru.last().and_then(|&id| self.index_of(id)) {
+            Some(next) => self.activate(next, window, cx),
+            None => {
+                self.active = None;
+                window.focus(&self.focus_handle, cx);
+                self.sync_editor_state(window, cx);
+            }
         }
     }
 
-    /// Window title and status bar after any editor change. (Context keys are read from the
-    /// focused editor on each keystroke, see [`Workbench::context`].)
-    pub fn sync_editor_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = window_title(
-            self.active_document()
-                .map(|d| (d.file_name(), d.is_dirty(cx)))
-                .as_ref()
-                .map(|(n, dirty)| (n.as_str(), *dirty)),
+    /// Before the window closes or the app quits: VS Code's `showSaveConfirm` over every
+    /// dirty document. Save saves them all (an untitled one asks where) and goes on if they
+    /// all saved; Don't Save goes on; Cancel stops. `proceed` runs when it may go on.
+    pub fn confirm_dirty(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        proceed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let dirty: Vec<(DocId, String)> = self
+            .documents
+            .iter()
+            .filter(|d| d.is_dirty(cx))
+            .map(|d| (d.id, d.file_name()))
+            .collect();
+        if dirty.is_empty() {
+            proceed(self, window, cx);
+            return;
+        }
+        let (message, detail, save) = save_confirm_text(&dirty);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some(&detail),
+            &[save, "Don't Save", "Cancel"],
+            cx,
         );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(choice) = answer.await else { return };
+            match choice {
+                0 => {
+                    for (id, _) in &dirty {
+                        let Ok(task) = this.update_in(cx, |wb, window, cx| {
+                            wb.save_document(*id, false, window, cx)
+                        }) else {
+                            return;
+                        };
+                        if !task.await {
+                            return;
+                        }
+                    }
+                    this.update_in(cx, |wb, window, cx| {
+                        if !wb.has_dirty(cx) {
+                            proceed(wb, window, cx);
+                        }
+                    })
+                    .ok();
+                }
+                1 => {
+                    this.update_in(cx, |wb, window, cx| proceed(wb, window, cx))
+                        .ok();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+    }
+
+    /// The window's close button: a window with dirty documents asks first
+    /// ([`Workbench::confirm_dirty`]) and closes when the answer allows it.
+    pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.close_confirmed || !self.has_dirty(cx) {
+            return true;
+        }
+        self.confirm_dirty(window, cx, |wb, window, _| {
+            wb.close_confirmed = true;
+            window.remove_window();
+        });
+        false
+    }
+
+    /// Window title, edited dot and status bar after any editor change. (Context keys are
+    /// read from the focused editor on each keystroke, see [`Workbench::context`].)
+    pub fn sync_editor_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let short = self.active_document().map(|d| d.short_title());
+        let title = window_title(short.as_deref());
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
         }
+        // VS Code `updateDocumentEdited`: any dirty working copy, not only the active one.
+        let edited = self.has_dirty(cx);
+        if edited != self.edited {
+            window.set_window_edited(edited);
+            self.edited = edited;
+        }
         cx.notify();
+    }
+
+    /// Each tab's description (empty unless another tab has the same name).
+    pub fn tab_descriptions(&self) -> Vec<String> {
+        let tabs: Vec<(String, Option<String>)> = self
+            .documents
+            .iter()
+            .map(|d| (d.file_name(), d.description()))
+            .collect();
+        tab_descriptions(&tabs)
     }
 
     /// VS Code's editor status bar items, left to right.
@@ -336,4 +715,55 @@ impl Workbench {
             ed.language().name.to_string(),
         ]
     }
+}
+
+/// A document's tab label: the file name; for an untitled editor, its first line's words
+/// (VS Code `workbench.editor.untitled.labelFormat: content`) or `Untitled-N`.
+fn doc_name(doc: &Document, cx: &App) -> String {
+    if let Some(path) = &doc.path {
+        return path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+    }
+    let rope = doc.view.read(cx).editor().rope();
+    // 400 UTF-16 units are at most 1600 bytes.
+    let line = rope.line_range(0);
+    let first_line = rope.slice(line.start..line.end.min(line.start + 1600));
+    untitled_name(&first_line)
+        .or_else(|| doc.untitled_label())
+        .unwrap_or_default()
+}
+
+/// VS Code `doShowSaveConfirm`: the message, the detail (up to 10 names for several files)
+/// and the Save button's label.
+fn save_confirm_text(dirty: &[(DocId, String)]) -> (String, String, &'static str) {
+    const LOST: &str = "Your changes will be lost if you don't save them.";
+    const MAX_NAMES: usize = 10;
+    if let [(_, name)] = dirty {
+        return (
+            format!("Do you want to save the changes you made to {name}?"),
+            LOST.to_string(),
+            "Save",
+        );
+    }
+    let mut lines: Vec<String> = dirty
+        .iter()
+        .take(MAX_NAMES)
+        .map(|(_, n)| n.clone())
+        .collect();
+    match dirty.len().saturating_sub(MAX_NAMES) {
+        0 => {}
+        1 => lines.push("...1 additional file not shown".to_string()),
+        more => lines.push(format!("...{more} additional files not shown")),
+    }
+    lines.push(String::new());
+    (
+        format!(
+            "Do you want to save the changes to the following {} files?",
+            dirty.len()
+        ),
+        format!("{}\n{LOST}", lines.join("\n")),
+        "Save All",
+    )
 }

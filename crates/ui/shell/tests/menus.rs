@@ -108,5 +108,5 @@ fn next_and_previous_editor_cycle_through_tabs(cx: &mut TestAppContext) {
     cx.update(|cx| cx.dispatch_action(&RunCommand("workbench.action.previousEditor")));
     cx.run_until_parked();
     assert_eq!(active(cx), Some(1));
-    assert_eq!(h.title(cx), "b.txt — notvscode");
+    assert_eq!(h.title(cx), "b.txt");
 }

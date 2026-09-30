@@ -35,12 +35,12 @@ fn a_tab_close_button_closes_that_tab(cx: &mut TestAppContext) {
     // An inactive tab: it closes and the active tab stays.
     h.click(cx, "tab-close-0");
     assert_eq!(h.tabs(cx), 2);
-    assert_eq!(h.title(cx), "c.txt — notvscode");
+    assert_eq!(h.title(cx), "c.txt");
     assert_eq!(h.text(cx), "c.txt");
     // The active tab: its left neighbour becomes active.
     h.click(cx, "tab-close-1");
     assert_eq!(h.tabs(cx), 1);
-    assert_eq!(h.title(cx), "b.txt — notvscode");
+    assert_eq!(h.title(cx), "b.txt");
 }
 
 #[gpui::test]
@@ -60,6 +60,6 @@ fn a_dirty_tab_close_button_asks_first(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Don't Save");
     cx.run_until_parked();
     assert_eq!(h.tabs(cx), 1);
-    assert_eq!(h.title(cx), "b.txt — notvscode");
+    assert_eq!(h.title(cx), "b.txt");
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
 }

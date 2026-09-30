@@ -60,6 +60,11 @@ impl Harness {
         self.window.update(cx, |wb, _, _| wb.title.clone()).unwrap()
     }
 
+    /// The window's edited dot (some document is dirty).
+    pub fn edited(&self, cx: &mut TestAppContext) -> bool {
+        self.window.update(cx, |wb, _, _| wb.edited).unwrap()
+    }
+
     pub fn status(&self, cx: &mut TestAppContext) -> Vec<String> {
         self.window
             .update(cx, |wb, _, cx| wb.status_items(cx))

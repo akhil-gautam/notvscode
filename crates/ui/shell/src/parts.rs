@@ -342,11 +342,13 @@ impl Workbench {
         let t = cx.theme();
         let focused = window.is_window_active()
             && self.active_view().is_some_and(|v| v.read(cx).is_focused());
+        let descriptions = self.tab_descriptions();
         let tabs: Vec<_> = self
             .documents
             .iter()
+            .zip(descriptions)
             .enumerate()
-            .map(|(ix, doc)| {
+            .map(|(ix, (doc, description))| {
                 let active = self.active == Some(ix);
                 let (bg, fg) = if active {
                     ("tab.activeBackground", "tab.activeForeground")
@@ -382,6 +384,16 @@ impl Workbench {
                         )
                     })
                     .child(doc.file_name())
+                    .when(!description.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("tab-description-{ix}"))
+                                .ml(px(l::TAB_DESCRIPTION_GAP))
+                                .text_size(px(l::TAB_DESCRIPTION_FONT))
+                                .opacity(l::TAB_DESCRIPTION_OPACITY)
+                                .child(description),
+                        )
+                    })
                     .child(self.render_tab_close(ix, active, doc.is_dirty(cx), cx))
                     .on_click(cx.listener(move |wb, _, window, cx| wb.activate(ix, window, cx)))
             })
