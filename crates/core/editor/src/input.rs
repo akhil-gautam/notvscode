@@ -26,30 +26,41 @@ impl Editor {
         range: Option<Range<usize>>,
         text: &str,
     ) -> Result<(), EditorError> {
+        // A commit ends the composition and joins its undo step.
+        let group = self.composition_group();
+        self.composing = false;
         let Some(range) = range.map(|r| self.clip_range(r)) else {
             let result = editing::type_text(self, text);
             self.reveal_primary();
             return result;
         };
         let end = range.start + text.len();
-        self.replace_primary(range, text, SelRange::cursor(end), UndoGroup::Merge)
+        self.replace_primary(range, text, SelRange::cursor(end), group)
+    }
+
+    /// Updates of an active composition join its undo step; anything else starts normally.
+    fn composition_group(&self) -> UndoGroup {
+        if self.composing {
+            UndoGroup::Merge
+        } else {
+            UndoGroup::Typing
+        }
     }
 
     /// Composition text: replace `range` (default: the primary selection) with `text` and
     /// return the new marked range, or `None` when `text` is empty. `selected` is the IME's
-    /// selection inside `text` (bytes); by default the cursor goes after `text`.
+    /// selection inside `text` (bytes); by default the cursor goes after `text`. Read-only
+    /// editors mark nothing.
     pub fn input_marked(
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
         selected: Option<Range<usize>>,
     ) -> Result<Option<Range<usize>>, EditorError> {
-        // Updating an existing composition joins its undo step; a new one starts normally.
-        let group = if range.is_some() {
-            UndoGroup::Merge
-        } else {
-            UndoGroup::Typing
-        };
+        if self.options.read_only {
+            return Ok(None);
+        }
+        let group = self.composition_group();
         let range = self.clip_range(range.unwrap_or_else(|| self.selections.primary().range()));
         let sel = selected
             .map(|s| {
@@ -64,7 +75,9 @@ impl Editor {
             SelRange::new(start + sel.start, start + sel.end),
             group,
         )?;
-        Ok((!text.is_empty()).then(|| start..start + text.len()))
+        // Empty marked text ends the composition.
+        self.composing = !text.is_empty();
+        Ok(self.composing.then(|| start..start + text.len()))
     }
 
     fn clip_range(&self, r: Range<usize>) -> Range<usize> {

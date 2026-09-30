@@ -48,6 +48,8 @@ const EXPECTED: &[&str] = &[
     "tab",
     "editor.action.selectAll",
     "editor.action.addSelectionToNextFindMatch",
+    "editor.action.selectHighlights",
+    "editor.action.changeAll",
     "editor.action.insertCursorAbove",
     "editor.action.insertCursorBelow",
     "cancelSelection",

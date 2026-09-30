@@ -272,6 +272,18 @@ pub const COMMANDS: &[EditorCommand] = &[
         multi::add_selection_to_next_find_match,
     ),
     cmd(
+        "editor.action.selectHighlights",
+        "Select All Occurrences of Find Match",
+        FindMatch,
+        multi::select_highlights,
+    ),
+    cmd(
+        "editor.action.changeAll",
+        "Change All Occurrences",
+        FindMatch,
+        multi::change_all,
+    ),
+    cmd(
         "editor.action.insertCursorAbove",
         "Add Cursor Above",
         Movement,

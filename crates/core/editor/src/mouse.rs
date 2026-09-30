@@ -42,6 +42,8 @@ impl Editor {
     /// Code's `selectionStart`); alt adds a cursor, or with several cursors removes the one
     /// whose selection contains the click (`createCursor`). The primary never changes on alt.
     pub fn mouse_down(&mut self, offset: usize, kind: ClickKind, shift: bool, alt: bool) {
+        self.find_session = None;
+        self.composing = false;
         let offset = self.rope().clip(offset, Bias::Left);
         let unit = self.click_unit(offset, kind);
         if shift {

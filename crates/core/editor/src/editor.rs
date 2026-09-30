@@ -71,11 +71,17 @@ pub enum EditorError {
     },
 }
 
-/// Cmd+D session: how the next match is searched (VS Code `MultiCursorSession`).
+/// Cmd+D session (VS Code `MultiCursorSession`): what is searched and how. It ends when the
+/// selections change any other way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FindSession {
+    pub search: String,
     pub whole_word: bool,
     pub match_case: bool,
+    /// The word under a lone cursor, which the first Cmd+D selects.
+    pub current_match: Option<Range<usize>>,
+    /// The match added last; the next search starts at its end.
+    pub last: Range<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -112,6 +118,8 @@ pub struct Editor {
     /// The unit of the last plain click and the selections it (and its drag) produced; a
     /// shift-click extends from that unit while the selections are unchanged.
     pub(crate) selection_start: Option<(Range<usize>, Selections)>,
+    /// An IME composition is in progress: its updates and its commit join one undo step.
+    pub(crate) composing: bool,
 }
 
 impl Editor {
@@ -144,6 +152,7 @@ impl Editor {
             cursor_redo: Vec::new(),
             autoclosed: Vec::new(),
             find_session: None,
+            composing: false,
             drag: None,
             selection_start: None,
         }
@@ -195,6 +204,8 @@ impl Editor {
         self.selections = selections;
         self.buffer.break_undo_group();
         self.autoclosed.clear();
+        self.find_session = None;
+        self.composing = false;
     }
 
     pub(crate) fn push_cursor_history(&mut self) {
@@ -417,6 +428,8 @@ impl Editor {
     /// `onDidChangeModelContent`.
     pub(crate) fn sync_changes(&mut self) {
         for change in self.buffer.take_changes() {
+            // An edit is a selection change the Cmd+D session did not make.
+            self.find_session = None;
             self.cursor_history.clear();
             self.cursor_redo.clear();
             if let Some(s) = &mut self.syntax {
@@ -449,6 +462,7 @@ impl Editor {
             return Ok(false);
         };
         let before = self.selections.clone();
+        self.composing = false;
         let moves = matches!(cmd.kind, CommandKind::Movement | CommandKind::FindMatch);
         if moves || cmd.kind == CommandKind::CursorHistory {
             self.buffer.break_undo_group();

@@ -1,6 +1,6 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 67 implemented, 936 deferred
+# commands: 69 implemented, 934 deferred
 # when keys: 10 implemented, 425 deferred
 implemented cancelSelection
 implemented cursorBottom
@@ -34,6 +34,7 @@ implemented deleteRight
 implemented deleteWordLeft
 implemented deleteWordRight
 implemented editor.action.addSelectionToNextFindMatch
+implemented editor.action.changeAll
 implemented editor.action.clipboardCopyAction
 implemented editor.action.clipboardCutAction
 implemented editor.action.clipboardPasteAction
@@ -50,6 +51,7 @@ implemented editor.action.moveLinesDownAction
 implemented editor.action.moveLinesUpAction
 implemented editor.action.outdentLines
 implemented editor.action.selectAll
+implemented editor.action.selectHighlights
 implemented outdent
 implemented redo
 implemented removeSecondaryCursors
@@ -179,7 +181,6 @@ deferred editor.action.announceCursorPosition
 deferred editor.action.autoFix
 deferred editor.action.blockComment
 deferred editor.action.cancelSelectionAnchor
-deferred editor.action.changeAll
 deferred editor.action.defineKeybinding
 deferred editor.action.dirtydiff.next
 deferred editor.action.dirtydiff.previous
@@ -246,7 +247,6 @@ deferred editor.action.scrollUpHover
 deferred editor.action.selectAllMatches
 deferred editor.action.selectEditor
 deferred editor.action.selectFromAnchorToCursor
-deferred editor.action.selectHighlights
 deferred editor.action.selectNextStickyScrollLine
 deferred editor.action.selectPreviousStickyScrollLine
 deferred editor.action.setSelectionAnchor

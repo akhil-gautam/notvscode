@@ -1,150 +1,232 @@
 //! Copy, cut and paste. The system clipboard carries plain text plus this payload as JSON
 //! metadata, so multi-cursor and whole-line copies paste back the VS Code way.
-use crate::{Editor, EditorError, lines};
-use nv_command::Args;
+use crate::{Editor, EditorError};
 use nv_text::UndoGroup;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipboardPayload {
-    /// What other apps see: segments joined with the buffer's line ending.
+    /// What other apps see: the segments joined with the buffer's line ending.
     pub text: String,
-    /// One entry per selection, in document order.
+    /// VS Code's copied entries in document order (its `multicursorText` when more than one).
     pub segments: Vec<String>,
-    /// Copied from empty selections: each segment is a full line including its line break.
-    pub whole_line: bool,
+    /// VS Code `isFromEmptySelection`: copied from a single empty selection, so `text` is a
+    /// whole line and pastes above the cursor's line.
+    pub from_empty_selection: bool,
 }
 
 impl Editor {
-    /// Cmd+C. All selections empty: copy each cursor's line with its line break
-    /// (`editor.emptySelectionClipboard`). Otherwise copy each selection's text.
+    /// Cmd+C (VS Code `getPlainTextToCopy`, `emptySelectionClipboard` on). Selections in
+    /// document order; an empty one copies its line and a line break, once per line; a
+    /// non-empty one copies its text.
     pub fn copy(&self) -> ClipboardPayload {
         let eol = self.eol();
         let ranges = self.selections.ranges();
-        if ranges.iter().all(|r| r.is_empty()) {
-            let mut rows: Vec<usize> = ranges.iter().map(|r| self.row_of(r.head)).collect();
-            rows.dedup();
-            let segments: Vec<String> = rows
-                .iter()
-                .map(|&row| format!("{}{eol}", self.line_text(row)))
-                .collect();
-            return ClipboardPayload {
-                text: segments.concat(),
-                segments,
-                whole_line: true,
-            };
+        let mut segments = Vec::new();
+        let mut prev_row = None;
+        for r in ranges {
+            let row = self.row_of(r.start());
+            if !r.is_empty() {
+                segments.push(self.rope().slice(r.range()).into_owned());
+            } else if prev_row != Some(row) {
+                segments.push(format!("{}{eol}", self.line_text(row)));
+            }
+            prev_row = Some(row);
         }
-        let segments: Vec<String> = ranges
-            .iter()
-            .map(|r| self.rope().slice(r.range()).into_owned())
-            .collect();
         ClipboardPayload {
             text: segments.join(eol),
             segments,
-            whole_line: false,
+            from_empty_selection: ranges.len() == 1 && ranges[0].is_empty(),
         }
     }
 
-    /// Cmd+X: copy, then delete the selections (whole lines when all are empty).
+    /// Cmd+X: copy, then delete each selection (VS Code `cut`). An empty selection deletes
+    /// its line and line break, the last line from the end of the line above unless an
+    /// earlier range already ends on it. Each cursor lands at the start of its range.
     pub fn cut(&mut self) -> Result<ClipboardPayload, EditorError> {
+        self.composing = false;
         let payload = self.copy();
-        if payload.whole_line {
-            lines::delete_lines(self, &Args::none())?;
-        } else {
-            let edits: Vec<(Range<usize>, String)> = self
-                .selections
-                .ranges()
-                .iter()
-                .map(|r| (r.range(), String::new()))
-                .collect();
-            self.edit(&edits, UndoGroup::Break)?;
+        if self.options.read_only {
+            return Ok(payload);
         }
+        let last_row = self.row_of(self.rope().len_bytes());
+        let mut cuts: Vec<Range<usize>> = Vec::new();
+        for r in self.selections.ranges() {
+            if !r.is_empty() {
+                cuts.push(r.range());
+                continue;
+            }
+            let row = self.row_of(r.head);
+            let prev_end_row = cuts.last().map(|c| self.row_of(c.end));
+            let range = if row < last_row {
+                self.line_start(row)..self.line_start(row + 1)
+            } else if row > 0 && prev_end_row != Some(row) {
+                self.line_range(row - 1).end..self.line_range(row).end
+            } else {
+                self.line_range(row)
+            };
+            cuts.push(range);
+        }
+        // Cursors on one line cut it once (VS Code drops the overlapping commands).
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for c in cuts {
+            match merged.last_mut() {
+                Some(last) if c.start < last.end || c == *last => last.end = last.end.max(c.end),
+                _ => merged.push(c),
+            }
+        }
+        let edits: Vec<(Range<usize>, String)> =
+            merged.into_iter().map(|r| (r, String::new())).collect();
+        self.buffer.break_undo_group();
+        let offsets = vec![0; edits.len()];
+        let primary = self
+            .selections
+            .primary_index()
+            .min(edits.len().saturating_sub(1));
+        self.edit_placing(&edits, &offsets, primary, UndoGroup::Break)?;
         self.buffer.break_undo_group();
         self.reveal_primary();
         Ok(payload)
     }
 
-    /// Cmd+V with our own payload. One segment per selection pastes them in order; a
-    /// whole-line copy into empty selections inserts above each cursor's line; anything else
-    /// replaces every selection with the full text.
+    /// Cmd+V with our own payload (VS Code `paste`). With several selections, entries that
+    /// match their count are pasted one per selection in document order; otherwise a line
+    /// copied from an empty selection goes above each empty selection's line (until the first
+    /// non-empty selection), and anything else replaces every selection with the whole text.
     pub fn paste(&mut self, payload: &ClipboardPayload) -> Result<(), EditorError> {
-        self.buffer.break_undo_group();
+        let pieces = (payload.segments.len() > 1).then_some(payload.segments.as_slice());
+        self.paste_with(&payload.text, pieces, payload.from_empty_selection)
+    }
+
+    /// Cmd+V with text from another app. With several selections and one line per selection
+    /// (after dropping one trailing line break), the lines are spread across them
+    /// (`editor.multiCursorPaste: spread`).
+    pub fn paste_text(&mut self, text: &str) -> Result<(), EditorError> {
+        self.paste_with(text, None, false)
+    }
+
+    fn paste_with(
+        &mut self,
+        text: &str,
+        pieces: Option<&[String]>,
+        on_new_line: bool,
+    ) -> Result<(), EditorError> {
+        self.composing = false;
         let n = self.selections.len();
         let eol = self.eol();
-        if payload.segments.len() == n && n > 1 && !payload.whole_line {
-            let edits: Vec<(Range<usize>, String)> = self
-                .selections
-                .ranges()
-                .iter()
-                .zip(&payload.segments)
-                .map(|(r, s)| (r.range(), normalize_eol(s, eol)))
-                .collect();
-            self.paste_edits(edits)?;
-        } else if payload.whole_line && self.selections.ranges().iter().all(|r| r.is_empty()) {
-            let spread = payload.segments.len() == n;
-            let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-            for (i, r) in self.selections.ranges().iter().enumerate() {
-                let at = self.line_start(self.row_of(r.head));
-                let text = if spread {
-                    payload.segments[i].clone()
-                } else {
-                    payload.text.clone()
-                };
-                match edits.last_mut() {
-                    Some((last, t)) if last.start == at => t.push_str(&text),
-                    _ => edits.push((at..at, text)),
-                }
-            }
-            let edits = edits
-                .into_iter()
-                .map(|(r, t)| (r, normalize_eol(&t, eol)))
-                .collect::<Vec<_>>();
-            self.edit(&edits, UndoGroup::Break)?;
+        let distributed: Option<Vec<String>> = if n == 1 {
+            None
+        } else if let Some(p) = pieces.filter(|p| p.len() == n) {
+            Some(p.to_vec())
+        } else if on_new_line {
+            None
         } else {
-            let text = normalize_eol(&payload.text, eol);
-            crate::editing::replace_selections(self, &text, UndoGroup::Break)?;
+            let trimmed = text.strip_suffix('\n').unwrap_or(text);
+            let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+            let lines = split_lines(trimmed);
+            (lines.len() == n).then_some(lines)
+        };
+        self.buffer.break_undo_group();
+        match distributed {
+            Some(pieces) => {
+                let edits: Vec<(Range<usize>, String)> = self
+                    .selections
+                    .ranges()
+                    .iter()
+                    .zip(&pieces)
+                    .map(|(r, s)| (r.range(), normalize_eol(s, eol)))
+                    .collect();
+                self.paste_edits(edits)?;
+            }
+            None => self.simple_paste(&normalize_eol(text, eol), on_new_line)?,
         }
         self.buffer.break_undo_group();
         self.reveal_primary();
         Ok(())
     }
 
-    /// Cmd+V with text from another app. If it has exactly one line per selection (and more
-    /// than one selection), the lines are spread across them (`editor.multiCursorPaste`).
-    pub fn paste_text(&mut self, text: &str) -> Result<(), EditorError> {
-        let lines: Vec<String> = text.lines().map(str::to_string).collect();
-        let n = self.selections.len();
-        let segments = if n > 1 && lines.len() == n {
-            lines
-        } else {
-            vec![text.to_string()]
-        };
-        self.paste(&ClipboardPayload {
-            text: text.to_string(),
-            segments,
-            whole_line: false,
-        })
-    }
-
-    fn paste_edits(&mut self, edits: Vec<(Range<usize>, String)>) -> Result<(), EditorError> {
+    /// VS Code `_simplePaste`: the text replaces each selection, except that a whole line
+    /// (its only line break at its end) copied from an empty selection is inserted at the
+    /// start of each empty selection's line, that cursor staying where it is.
+    fn simple_paste(&mut self, text: &str, mut on_new_line: bool) -> Result<(), EditorError> {
+        let whole_line = text.find('\n').is_some_and(|i| i == text.len() - 1);
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        let mut places: Vec<Option<usize>> = Vec::new();
+        for r in self.selections.ranges() {
+            if !r.is_empty() {
+                on_new_line = false;
+            }
+            if on_new_line && whole_line {
+                let at = self.line_start(self.row_of(r.head));
+                match edits.last_mut() {
+                    Some((last, t)) if *last == (at..at) => t.push_str(text),
+                    _ => edits.push((at..at, text.to_string())),
+                }
+                places.push(None);
+            } else {
+                edits.push((r.range(), text.to_string()));
+                places.push(Some(edits.len() - 1));
+            }
+        }
+        let heads: Vec<(usize, Option<usize>)> = self
+            .selections
+            .ranges()
+            .iter()
+            .zip(places)
+            .map(|(r, p)| (r.head, p))
+            .collect();
         let spans: Vec<(usize, usize, usize)> = edits
             .iter()
             .map(|(r, t)| (r.start, r.len(), t.len()))
             .collect();
         self.edit_then_select(&edits, UndoGroup::Break, |_, mapped| {
+            // Where each edit's text ends in the new document.
             let mut delta: isize = 0;
-            let ranges = spans
+            let ends: Vec<usize> = spans
                 .iter()
-                .map(|(start, removed, added)| {
-                    let at = (*start as isize + delta) as usize + added;
-                    delta += *added as isize - *removed as isize;
-                    nv_text::SelRange::cursor(at)
+                .map(|&(start, removed, added)| {
+                    let end = (start as isize + delta) as usize + added;
+                    delta += added as isize - removed as isize;
+                    end
+                })
+                .collect();
+            let ranges = heads
+                .iter()
+                .zip(mapped.ranges())
+                .map(|(&(_, place), m)| match place {
+                    Some(i) => nv_text::SelRange::cursor(ends[i]),
+                    None => nv_text::SelRange::cursor(m.head),
                 })
                 .collect();
             nv_text::Selections::from_ranges(ranges, mapped.primary_index())
         })
     }
+
+    fn paste_edits(&mut self, edits: Vec<(Range<usize>, String)>) -> Result<(), EditorError> {
+        let offsets: Vec<usize> = edits.iter().map(|(_, t)| t.len()).collect();
+        let primary = self.selections.primary_index();
+        self.edit_placing(&edits, &offsets, primary, UndoGroup::Break)
+    }
+}
+
+/// VS Code `splitLines`: split on `\r\n`, `\r` or `\n`.
+fn split_lines(text: &str) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                lines.push(String::new());
+            }
+            '\n' => lines.push(String::new()),
+            c => lines.last_mut().expect("never empty").push(c),
+        }
+    }
+    lines
 }
 
 /// Convert any `\r\n`, `\r` or `\n` to the buffer's line ending (VS Code normalizes pastes).

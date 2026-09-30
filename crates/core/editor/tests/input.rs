@@ -58,8 +58,27 @@ fn read_only_ignores_input() {
     };
     let mut ed = editor_with("a|", None, options);
     ed.input_text(None, "b").unwrap();
-    ed.input_marked(None, "c", None).unwrap();
+    assert_eq!(ed.input_marked(None, "c", None).unwrap(), None);
     assert_eq!(marked(&ed), "a|");
+}
+
+#[test]
+fn only_an_active_composition_joins_the_previous_undo_step() {
+    // A marked range without an active composition (e.g. reconversion) is a new step.
+    let mut ed = editor("ab|");
+    ed.run("deleteLeft", &nv_command::Args::none()).unwrap();
+    ed.input_marked(Some(1..1), "k", None).unwrap();
+    assert_eq!(marked(&ed), "ak|");
+    ed.run("undo", &nv_command::Args::none()).unwrap();
+    assert_eq!(marked(&ed), "a|");
+    // A command ends the composition: the next marked text does not join what came before.
+    let mut ed = editor("|");
+    let m = ed.input_marked(None, "k", None).unwrap();
+    ed.run("cursorLeft", &nv_command::Args::none()).unwrap();
+    ed.run("cursorRight", &nv_command::Args::none()).unwrap();
+    ed.input_marked(m, "x", None).unwrap();
+    ed.run("undo", &nv_command::Args::none()).unwrap();
+    assert_eq!(marked(&ed), "k|");
 }
 
 #[test]

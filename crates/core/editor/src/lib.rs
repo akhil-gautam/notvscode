@@ -11,6 +11,7 @@ mod lines;
 mod mouse;
 mod movement;
 mod multi;
+mod search;
 pub mod testing;
 pub mod words;
 
