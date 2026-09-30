@@ -70,3 +70,30 @@ fn display_lines_carry_highlights() {
     assert!(lines[0].chunks.iter().any(|c| c.highlight.is_some()));
     assert_eq!(ed.display_row_count(), 1);
 }
+
+#[test]
+fn an_ime_selection_inside_a_multi_byte_char_is_clipped_to_its_start() {
+    let mut ed = editor("x|");
+    let m = ed.input_marked(None, "日本", Some(1..1)).unwrap();
+    assert_eq!(m, Some(1..7));
+    assert_eq!(marked(&ed), "x|日本");
+    let m = ed.input_marked(m, "日本", Some(4..5)).unwrap();
+    assert_eq!(m, Some(1..7));
+    assert_eq!(marked(&ed), "x日|本");
+}
+
+#[test]
+fn an_input_range_inside_a_multi_byte_char_is_clipped_outward() {
+    let mut ed = editor("a日|b");
+    ed.input_text(Some(2..3), "x").unwrap();
+    assert_eq!(marked(&ed), "ax|b");
+}
+
+#[test]
+fn caller_selections_outside_the_text_are_clipped() {
+    let mut ed = editor("a日|b");
+    ed.set_selections(nv_text::Selections::single(nv_text::SelRange::new(2, 99)));
+    assert_eq!(marked(&ed), "a«日b|»");
+    ed.run("cursorLeft", &nv_command::Args::none()).unwrap();
+    assert_eq!(marked(&ed), "a|日b");
+}

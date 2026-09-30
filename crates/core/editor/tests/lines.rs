@@ -102,3 +102,10 @@ fn comment_line_without_a_comment_token_is_a_no_op() {
     exec(&mut ed, COMMENT);
     assert_eq!(marked(&ed), "x|");
 }
+
+#[test]
+fn moving_a_column_zero_selection_onto_the_last_row_clamps_to_the_document_end() {
+    let mut ed = editor("«a\n|»b");
+    assert_eq!(exec(&mut ed, MOVE_DOWN), "b\n«a|»");
+    assert_eq!(exec(&mut ed, "cursorRight"), "b\na|");
+}

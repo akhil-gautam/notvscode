@@ -52,13 +52,16 @@ impl Editor {
         };
         let range = self.clip_range(range.unwrap_or_else(|| self.selections.primary().range()));
         let sel = selected
-            .map(|s| s.start.min(text.len())..s.end.min(text.len()))
+            .map(|s| {
+                let start = floor_char_boundary(text, s.start);
+                start..floor_char_boundary(text, s.end).max(start)
+            })
             .unwrap_or(text.len()..text.len());
         let start = range.start;
         self.replace_primary(
             range,
             text,
-            SelRange::new(start + sel.start, start + sel.end.max(sel.start)),
+            SelRange::new(start + sel.start, start + sel.end),
             group,
         )?;
         Ok((!text.is_empty()).then(|| start..start + text.len()))
@@ -96,6 +99,15 @@ impl Editor {
         self.reveal_primary();
         Ok(())
     }
+}
+
+/// The largest char boundary of `text` at or before `i` (clamped to its length).
+fn floor_char_boundary(text: &str, i: usize) -> usize {
+    let mut i = i.min(text.len());
+    while !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
 }
 
 fn replace_primary_range(selections: &Selections, primary: SelRange) -> Selections {

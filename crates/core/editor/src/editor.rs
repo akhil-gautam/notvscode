@@ -148,8 +148,9 @@ impl Editor {
     }
 
     /// Replace the selections as a cursor change: recorded for `cursorUndo`, ends the current
-    /// undo group, and forgets auto-closed pairs.
+    /// undo group, and forgets auto-closed pairs. Offsets are clipped to the text.
     pub fn set_selections(&mut self, selections: Selections) {
+        let selections = clip_selections(self.rope(), &selections);
         if selections == self.selections {
             return;
         }
@@ -298,7 +299,7 @@ impl Editor {
             edits.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
         let before = self.buffer.version();
         let (_, mapped) = self.buffer.edit(&refs, &self.selections, group)?;
-        let finals = select(self.buffer.rope(), &mapped);
+        let finals = clip_selections(self.buffer.rope(), &select(self.buffer.rope(), &mapped));
         if self.buffer.version() != before && finals != mapped {
             self.buffer.amend_selections_after(finals.clone());
         }
@@ -307,9 +308,12 @@ impl Editor {
         Ok(())
     }
 
-    /// Feed buffer changes to the syntax tree and remap auto-closed positions.
+    /// Feed buffer changes to the syntax tree and remap auto-closed positions. Any change
+    /// empties the cursor history, as VS Code's `CursorUndoRedoController` does on
+    /// `onDidChangeModelContent`.
     pub(crate) fn sync_changes(&mut self) {
         for change in self.buffer.take_changes() {
+            self.cursor_history.clear();
             if let Some(s) = &mut self.syntax {
                 s.edit(&change.changes, &change.text_after);
             }
@@ -349,7 +353,30 @@ impl Editor {
             self.selections = now;
             self.autoclosed.clear();
         }
+        // Backstop: no command may leave an offset outside the text or inside a char.
+        self.selections = clip_selections(self.rope(), &self.selections);
         self.reveal_primary();
         Ok(true)
     }
+}
+
+/// Every anchor and head clipped left to a boundary of `rope` (never past the end, never
+/// inside a char or a `\r\n` pair). Unchanged ranges keep their goal column.
+pub(crate) fn clip_selections(rope: &Rope, selections: &Selections) -> Selections {
+    let clip = |r: &SelRange| {
+        let (anchor, head) = (
+            rope.clip(r.anchor, Bias::Left),
+            rope.clip(r.head, Bias::Left),
+        );
+        if (anchor, head) == (r.anchor, r.head) {
+            *r
+        } else {
+            SelRange { anchor, head, ..*r }.with_goal_x(None)
+        }
+    };
+    if selections.ranges().iter().all(|r| clip(r) == *r) {
+        return selections.clone();
+    }
+    let ranges = selections.ranges().iter().map(clip).collect();
+    Selections::from_ranges(ranges, selections.primary_index())
 }

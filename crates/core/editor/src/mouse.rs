@@ -1,7 +1,7 @@
 //! Mouse selection model. The view hit-tests to a buffer offset; this decides what gets
 //! selected. Alt is VS Code's default `editor.multiCursorModifier` on macOS.
 use crate::{Editor, editor::Drag, words};
-use nv_text::{SelRange, Selections};
+use nv_text::{Bias, SelRange, Selections};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +41,7 @@ impl Editor {
     /// Press. Shift extends the primary selection; alt adds a cursor (or removes the one
     /// already at `offset`).
     pub fn mouse_down(&mut self, offset: usize, kind: ClickKind, shift: bool, alt: bool) {
+        let offset = self.rope().clip(offset, Bias::Left);
         let unit = self.click_unit(offset, kind);
         if shift {
             let anchor = self.selections.primary().anchor;
@@ -89,6 +90,7 @@ impl Editor {
         let Some(drag) = self.drag.clone() else {
             return;
         };
+        let offset = self.rope().clip(offset, Bias::Left);
         let unit = self.click_unit(offset, drag.kind);
         let range = if offset < drag.origin.start {
             SelRange::new(drag.origin.end, unit.start)
