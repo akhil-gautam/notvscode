@@ -2,6 +2,7 @@
 mod support;
 
 use gpui::TestAppContext;
+use nv_agent_panel::pickers::PickerId;
 use serde_json::json;
 use support::*;
 
@@ -158,4 +159,75 @@ fn the_placeholder_names_the_agent(cx: &mut TestAppContext) {
         h.read(|p, _| p.agent().map(|a| a.spec.id.clone())),
         Some("other".into())
     );
+}
+
+#[gpui::test]
+fn the_isolation_picker_starts_a_new_chat_in_a_worktree(cx: &mut TestAppContext) {
+    let mut h = setup_in(
+        cx,
+        steps(json!([{"do": "text", "text": "hi"}])),
+        Some(agents()),
+        None,
+        |dir| {
+            let repo = dir.join("repo");
+            std::fs::create_dir(&repo).expect("mkdir");
+            git_repo(&repo);
+            repo
+        },
+    );
+    assert!(
+        h.bounds("chat-isolation-picker").is_none(),
+        "hidden until the repository is found"
+    );
+    let panel = h.panel.clone();
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
+    h.until("the repository is found", |p, _| {
+        p.pickers().iter().any(|x| x.id == PickerId::Isolation)
+    });
+    h.click("chat-isolation-picker");
+    h.click("chat-picker-option-worktree");
+    h.focus_input();
+    h.type_text("hello");
+    h.keys("enter");
+    h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
+    let worktree = h
+        .read(|p, _| p.thread().worktree.clone())
+        .expect("the chat has a worktree");
+    assert!(worktree.path.join("main.rs").is_file(), "{worktree:?}");
+    assert!(worktree.branch.starts_with("notvscode/"));
+    let picker = h.read(|p, _| {
+        p.pickers()
+            .into_iter()
+            .find(|x| x.id == PickerId::Isolation)
+            .expect("isolation picker")
+    });
+    assert_eq!(picker.label(), worktree.branch);
+    assert!(picker.disabled, "a chat keeps where it started");
+
+    // A new chat is set to a worktree too, but has none until it starts.
+    let panel = h.panel.clone();
+    h.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_chat(window, cx)));
+    let picker = h.read(|p, _| {
+        p.pickers()
+            .into_iter()
+            .find(|x| x.id == PickerId::Isolation)
+            .expect("isolation picker")
+    });
+    assert_eq!(picker.label(), "Worktree");
+    assert!(!picker.disabled);
+    assert!(h.read(|p, _| p.thread().worktree.is_none()));
+}
+
+#[gpui::test]
+fn outside_a_repository_there_is_no_isolation_picker(cx: &mut TestAppContext) {
+    let mut h = setup(cx, steps(json!([{"do": "text", "text": "hi"}])));
+    let panel = h.panel.clone();
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
+    // The check runs on the test's executor: parked means done.
+    h.until("the check is done", |_, _| true);
+    assert!(h.bounds("chat-isolation-picker").is_none());
+    h.type_text("hello");
+    h.keys("enter");
+    h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
+    assert!(h.read(|p, _| p.thread().worktree.is_none()));
 }

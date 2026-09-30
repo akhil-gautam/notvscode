@@ -1,6 +1,7 @@
 //! The input toolbar's pickers, as VS Code's chat input has them: the agent (session type),
-//! the agent's mode, and each of its select options (the model first). A picker is a label
-//! with a chevron; it opens a menu above the input.
+//! whether a new chat works in the workspace or a worktree of its own, the agent's mode, and
+//! each of its select options (the model first). A picker is a label with a chevron; it opens
+//! a menu above the input.
 use crate::{codicon, metrics as m, panel::AgentPanel};
 use gpui::{
     AnyElement, Context, ElementId, IntoElement, KeyDownEvent, ParentElement, SharedString, Styled,
@@ -14,11 +15,17 @@ use nv_acp::schema::v1::{
 pub enum PickerId {
     /// `workbench.action.chat.openAgentPicker`-ish: which CLI runs the chat.
     Agent,
+    /// Where a new chat works: the workspace, or a git worktree of its own.
+    Isolation,
     /// `workbench.action.chat.openModePicker`.
     Mode,
     /// A session config option (`workbench.action.chat.openModelPicker` opens the model's).
     Config(String),
 }
+
+/// The isolation picker's options.
+const WORKSPACE: &str = "workspace";
+const WORKTREE: &str = "worktree";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickerOption {
@@ -75,6 +82,36 @@ impl AgentPanel {
                     })
                     .collect(),
                 disabled: busy,
+            });
+        }
+        let thread = self.thread();
+        if self.worktrees || thread.worktree.is_some() {
+            let worktree = thread.worktree.as_ref();
+            out.push(Picker {
+                id: PickerId::Isolation,
+                title: "Isolation".into(),
+                current: if worktree.is_some() || self.isolate {
+                    WORKTREE.into()
+                } else {
+                    WORKSPACE.into()
+                },
+                options: vec![
+                    PickerOption {
+                        id: WORKSPACE.into(),
+                        name: "Workspace".into(),
+                        enabled: true,
+                    },
+                    PickerOption {
+                        id: WORKTREE.into(),
+                        // Once made, the worktree's branch.
+                        name: worktree.map_or_else(|| "Worktree".into(), |w| w.branch.clone()),
+                        enabled: true,
+                    },
+                ],
+                // A chat keeps where it started.
+                disabled: worktree.is_some()
+                    || !thread.entries.is_empty()
+                    || self.session().is_some(),
             });
         }
         let Some(session) = self.session() else {
@@ -193,6 +230,7 @@ impl AgentPanel {
         self.menu = None;
         match picker {
             PickerId::Agent => self.set_agent(option, cx),
+            PickerId::Isolation => self.isolate = option == WORKTREE,
             PickerId::Mode => {
                 if let Some(s) = self.session_mut() {
                     s.set_mode(option);
@@ -258,6 +296,7 @@ impl AgentPanel {
             let id = picker.id.clone();
             let selector = match &picker.id {
                 PickerId::Agent => "chat-agent-picker".to_string(),
+                PickerId::Isolation => "chat-isolation-picker".to_string(),
                 PickerId::Mode => "chat-mode-picker".to_string(),
                 PickerId::Config(c) => format!("chat-config-picker-{c}"),
             };

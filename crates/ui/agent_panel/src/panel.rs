@@ -120,6 +120,10 @@ pub struct AgentPanel {
     /// `workbench.action.chat.queueMessage`: sent when the running turn ends.
     pub(crate) queued: Option<String>,
     pub(crate) notices: Vec<PanelNotice>,
+    /// The cwd is a git repository a worktree can branch from ([`AgentPanel::detect_worktrees`]).
+    pub(crate) worktrees: bool,
+    /// New chats start in a worktree of their own (the isolation picker).
+    pub(crate) isolate: bool,
     pub(crate) page: Page,
     pub(crate) scroll: ScrollHandle,
     /// Working sections the user folded or unfolded, by (entry, block).
@@ -187,6 +191,8 @@ impl AgentPanel {
             conversation: Conversation::Idle(thread),
             queued: None,
             notices: Vec::new(),
+            worktrees: false,
+            isolate: false,
             page: Page::Chat,
             scroll: ScrollHandle::new(),
             expanded: HashMap::new(),
@@ -204,12 +210,29 @@ impl AgentPanel {
         }
     }
 
-    /// Find the installed agents in the background ([`Agents::detect`]).
+    /// Find the installed agents in the background ([`Agents::detect`]), and whether chats
+    /// can have worktrees.
     pub fn detect_agents(&mut self, cx: &mut Context<Self>) {
         let task = cx.background_spawn(async { Agents::detect() });
         cx.spawn(async move |this, cx| {
             let agents = task.await;
             let _ = this.update(cx, |this, cx| this.set_agents(agents, cx));
+        })
+        .detach();
+        self.detect_worktrees(cx);
+    }
+
+    /// Find out in the background whether the cwd is a repository a chat's worktree can
+    /// branch from; the isolation picker shows once it is.
+    pub fn detect_worktrees(&mut self, cx: &mut Context<Self>) {
+        let cwd = self.cwd.clone();
+        let task = cx.background_spawn(async move { nv_agent_host::worktree_available(&cwd) });
+        cx.spawn(async move |this, cx| {
+            let available = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.worktrees = available;
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -510,6 +533,23 @@ impl AgentPanel {
             .as_ref()
             .map(|a| a.path_var.clone())
             .unwrap_or_default();
+        // A new chat set to a worktree gets it before the agent starts, so it works there.
+        let mut warning = None;
+        if let Conversation::Idle(thread) = &mut self.conversation
+            && self.isolate
+            && self.worktrees
+            && thread.worktree.is_none()
+            && thread.entries.is_empty()
+            && let Err(e) = nv_agent_host::create_worktree(thread)
+        {
+            warning = Some(PanelNotice {
+                level: NoticeLevel::Warning,
+                text: format!(
+                    "Could not create a worktree ({e}); working in {}.",
+                    self.cwd.display()
+                ),
+            });
+        }
         let thread = self.thread().clone();
         match self.launcher.start(
             &agent,
@@ -520,6 +560,7 @@ impl AgentPanel {
         ) {
             Ok((session, rx)) => {
                 self.notices.clear();
+                self.notices.extend(warning);
                 self.conversation = Conversation::Live(session);
                 self.pump = Some(self.pump(rx, cx));
                 self.ticker = Some(self.ticker(cx));
@@ -530,6 +571,7 @@ impl AgentPanel {
                     level: NoticeLevel::Error,
                     text: format!("Could not start {}: {e}", agent.spec.name),
                 });
+                self.notices.extend(warning);
                 cx.notify();
                 false
             }

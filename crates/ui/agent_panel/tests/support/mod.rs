@@ -17,7 +17,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -138,11 +138,43 @@ pub fn setup_with(
     agents: Option<Agents>,
     store: Option<ThreadStore>,
 ) -> Harness {
+    setup_in(cx, script, agents, store, |dir| dir.to_path_buf())
+}
+
+/// A git repository with one commit, in `dir`.
+pub fn git_repo(dir: &Path) {
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .expect("git")
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(dir.join("main.rs"), "fn main() {}\n").expect("write");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "init"]);
+}
+
+/// Like [`setup_with`], with the panel working in the folder `cwd` makes in the test's
+/// directory.
+pub fn setup_in(
+    cx: &mut TestAppContext,
+    script: Script,
+    agents: Option<Agents>,
+    store: Option<ThreadStore>,
+    cwd: impl FnOnce(&Path) -> PathBuf,
+) -> Harness {
     // The fake agent answers from its own threads.
     cx.executor().allow_parking();
     cx.update(|cx| nv_icons::register(cx).expect("codicons"));
     let dir = tempfile::tempdir().expect("tempdir");
-    let cwd = dir.path().canonicalize().expect("canonical");
+    let cwd = cwd(&dir.path().canonicalize().expect("canonical"));
     let launcher = Rc::new(FakeLauncher::default());
     launcher.scripts.borrow_mut().insert("fake".into(), script);
     let l = launcher.clone();

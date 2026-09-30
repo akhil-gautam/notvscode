@@ -2,6 +2,7 @@
 //! `HEAD`, so an agent's changes stay out of the user's working tree until merged.
 use nv_git::{GitError, Repo};
 use nv_threads::{Thread, ThreadEvent, WorktreeInfo};
+use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorktreeError {
@@ -17,6 +18,12 @@ pub enum WorktreeError {
 pub fn branch_name(thread: &Thread) -> String {
     let short: String = thread.id.chars().filter(|c| *c != '-').take(8).collect();
     format!("notvscode/{short}")
+}
+
+/// Whether a thread working in `cwd` could have its own worktree: `cwd` is in a git
+/// repository with a commit to branch from. Runs git; call it off the UI thread.
+pub fn worktree_available(cwd: &Path) -> bool {
+    Repo::discover(cwd).is_some_and(|r| r.head().is_some())
 }
 
 /// Give `thread` its own worktree and record it in the thread; sessions started on the
