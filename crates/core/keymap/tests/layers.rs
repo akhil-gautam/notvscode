@@ -24,31 +24,46 @@ const DEFAULTS: &str = r#"[
 ]"#;
 
 #[test]
-fn a_removal_with_when_removes_only_the_equivalent_binding() {
+fn a_removal_with_when_removes_bindings_whose_when_implies_it() {
     let mut km = Keymap::new();
     km.load_layer(Layer::Default, DEFAULTS, &all);
-    // Same clause with its operands swapped and different spacing: still equivalent.
+    // VS Code `whenIsEntirelyIncluded`: the default's when implies the removal's. The same
+    // clause with its operands swapped and different spacing is included, and so is one
+    // term of the default's `&&`.
     let user = r#"[
       { "key": "escape", "command": "-cancelSelection", "when": "textInputFocus&&editorHasSelection" },
       { "key": "escape", "command": "-removeSecondaryCursors", "when": "editorHasMultipleSelections" }
     ]"#;
     let report = km.load_layer(Layer::User, user, &all);
-    assert_eq!(report.removed, 1);
+    assert_eq!(report.removed, 2);
     let mut ctx = ContextKeys::new();
     ctx.set_bool("textInputFocus", true);
     ctx.set_bool("editorHasSelection", true);
-    assert_eq!(
-        matched(&km, "escape", &ctx),
-        None,
-        "cancelSelection is gone"
-    );
-    ctx.set_bool("editorHasSelection", false);
     ctx.set_bool("editorHasMultipleSelections", true);
-    assert_eq!(
-        matched(&km, "escape", &ctx).as_deref(),
-        Some("removeSecondaryCursors"),
-        "a non-equivalent when removes nothing"
-    );
+    assert_eq!(matched(&km, "escape", &ctx), None);
+}
+
+#[test]
+fn a_removal_when_matches_if_the_default_when_entirely_includes_it() {
+    let removed = |default_when: &str, removal_when: &str| {
+        let mut km = Keymap::new();
+        let defaults =
+            format!(r#"[{{ "key": "cmd+1", "command": "a.one", "when": "{default_when}" }}]"#);
+        km.load_layer(Layer::Default, &defaults, &all);
+        let user =
+            format!(r#"[{{ "key": "cmd+1", "command": "-a.one", "when": "{removal_when}" }}]"#);
+        km.load_layer(Layer::User, &user, &all).removed
+    };
+    assert_eq!(removed("a && b", "a"), 1);
+    assert_eq!(removed("a && b", "a && c"), 0);
+    assert_eq!(removed("a && b && c", "c && a"), 1);
+    assert_eq!(removed("a", "a && b"), 0);
+    // An `||` removal is implied by any of its terms; an `||` default only by a superset.
+    assert_eq!(removed("a && b", "b || x"), 1);
+    assert_eq!(removed("a || b", "a || b || c"), 1);
+    assert_eq!(removed("a || b", "a"), 0);
+    assert_eq!(removed("!a && b", "!a"), 1);
+    assert_eq!(removed("a == 'x' && b", "a == 'y'"), 0);
 }
 
 #[test]

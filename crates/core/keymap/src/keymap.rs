@@ -42,23 +42,24 @@ struct RawBinding {
 }
 
 /// A `-command` entry: removes default bindings of `command` whose keys start with `keys`
-/// (any keys when `None`) and whose canonical `when` equals `when` (any when `None`).
+/// (any keys when `None`) and whose `when` entirely includes `when` (any when `None`).
 #[derive(Debug)]
 struct Removal {
     command: String,
     keys: Option<Vec<KeyChord>>,
-    when: Option<String>,
+    when: Option<WhenExpr>,
 }
 
 impl Removal {
-    /// VS Code `_isTargetedForRemoval`, with `when` compared by canonical form.
+    /// VS Code `_isTargetedForRemoval` with `whenIsEntirelyIncluded(binding.when, when)`: a
+    /// removal's when is matched by any binding whose when implies it; a binding without a
+    /// when is never matched by a removal with one.
     fn targets(&self, b: &Binding) -> bool {
         b.command == self.command
             && self.keys.as_ref().is_none_or(|k| b.keys.starts_with(k))
-            && self
-                .when
-                .as_ref()
-                .is_none_or(|w| b.when.as_ref().is_some_and(|bw| bw.canonical() == *w))
+            && self.when.as_ref().is_none_or(|w| {
+                w.canonical() == "true" || b.when.as_ref().is_some_and(|bw| bw.implies(w))
+            })
     }
 }
 
@@ -129,7 +130,7 @@ impl Keymap {
                 let when = match raw.when.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
                     None => None,
                     Some(w) => match WhenExpr::parse(w) {
-                        Ok(e) => Some(e.canonical()),
+                        Ok(e) => Some(e),
                         Err(err) => {
                             tracing::debug!(%command, when = w, %err, "dropping removal with unparsable when");
                             report.dropped_invalid += 1;

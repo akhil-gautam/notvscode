@@ -390,6 +390,45 @@ impl WhenExpr {
 }
 
 impl WhenExpr {
+    /// VS Code `implies` (`OFt`): does `self` being true make `other` true, judged
+    /// structurally? `a && b` implies `a`; `a` implies `a || x`; `a || b` implies an `||`
+    /// holding both; anything else only an equivalent clause. Operands are compared by
+    /// canonical form.
+    pub fn implies(&self, other: &WhenExpr) -> bool {
+        fn operands(e: &WhenExpr, and: bool) -> Vec<String> {
+            let mut out = Vec::new();
+            flatten(e, and, &mut out);
+            out
+        }
+        fn flatten(e: &WhenExpr, and: bool, out: &mut Vec<String>) {
+            match (e, and) {
+                (WhenExpr::And(v), true) | (WhenExpr::Or(v), false) => {
+                    v.iter().for_each(|e| flatten(e, and, out))
+                }
+                _ => out.push(e.canonical()),
+            }
+        }
+        fn subset(small: &[String], big: &[String]) -> bool {
+            small.iter().all(|s| big.contains(s))
+        }
+        let constant = |e: &WhenExpr, value: bool| e.canonical() == value.to_string();
+        if constant(self, false) || constant(other, true) {
+            return true;
+        }
+        match (self, other) {
+            (WhenExpr::Or(_), WhenExpr::Or(_)) => {
+                subset(&operands(self, false), &operands(other, false))
+            }
+            (WhenExpr::Or(_), _) => false,
+            (_, WhenExpr::Or(v)) => v.iter().any(|q| self.implies(q)),
+            (WhenExpr::And(_), WhenExpr::And(_)) => {
+                subset(&operands(other, true), &operands(self, true))
+            }
+            (WhenExpr::And(v), _) => v.iter().any(|p| p.implies(other)),
+            _ => self.canonical() == other.canonical(),
+        }
+    }
+
     /// A normal form for comparing clauses: nested `&&` / `||` groups of the same operator
     /// flattened, operands de-duplicated and sorted, `k == true` / `k != false` written as `k`
     /// and `k == false` / `k != true` as `!k` (VS Code's `ContextKeyEqualsExpr.create`),
