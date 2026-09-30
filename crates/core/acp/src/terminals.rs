@@ -1,0 +1,341 @@
+//! ACP `terminal/*`: commands an agent asks the client to run. Each runs as a plain child
+//! process (no PTY) with stdout and stderr merged into one buffer, like a terminal shows them.
+use crate::{
+    AgentRequest, Reply,
+    schema::v1::{
+        CreateTerminalRequest, CreateTerminalResponse, KillTerminalResponse,
+        ReleaseTerminalResponse, TerminalExitStatus, TerminalId, TerminalOutputResponse,
+        WaitForTerminalExitResponse,
+    },
+};
+use nv_jsonrpc::RpcError;
+use std::{
+    collections::HashMap,
+    io::Read,
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+/// Output kept when the agent sets no `outputByteLimit`.
+pub const DEFAULT_OUTPUT_LIMIT: usize = 1024 * 1024;
+
+/// What a tool call card shows for an embedded terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalSnapshot {
+    pub command: String,
+    pub output: String,
+    pub truncated: bool,
+    pub exit: Option<TerminalExitStatus>,
+}
+
+struct Output {
+    bytes: Vec<u8>,
+    limit: usize,
+    truncated: bool,
+}
+
+impl Output {
+    fn push(&mut self, data: &[u8]) {
+        self.bytes.extend_from_slice(data);
+        if self.bytes.len() > self.limit {
+            let mut cut = self.bytes.len() - self.limit;
+            // Truncate from the beginning at a character boundary (ACP `outputByteLimit`).
+            while cut < self.bytes.len() && (self.bytes[cut] & 0xC0) == 0x80 {
+                cut += 1;
+            }
+            self.bytes.drain(..cut);
+            self.truncated = true;
+        }
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+}
+
+struct Proc {
+    command: String,
+    output: Mutex<Output>,
+    child: Mutex<Option<Child>>,
+    exit: Mutex<Option<TerminalExitStatus>>,
+    exited: Condvar,
+}
+
+impl Proc {
+    fn exit_status(&self) -> Option<TerminalExitStatus> {
+        self.exit.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn wait(&self) -> TerminalExitStatus {
+        let mut exit = self.exit.lock().unwrap_or_else(|p| p.into_inner());
+        while exit.is_none() {
+            exit = self.exited.wait(exit).unwrap_or_else(|p| p.into_inner());
+        }
+        exit.clone().unwrap_or_default()
+    }
+    fn kill(&self) {
+        if let Some(child) = self
+            .child
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+        {
+            let _ = child.kill();
+        }
+    }
+}
+
+/// The terminals of one agent connection.
+#[derive(Clone, Default)]
+pub struct Terminals {
+    procs: Arc<Mutex<HashMap<String, Arc<Proc>>>>,
+    next: Arc<AtomicU64>,
+}
+
+fn not_found(id: &TerminalId) -> RpcError {
+    RpcError::new(-32002, format!("unknown terminal {}", id.0))
+}
+
+fn signal_name(signal: i32) -> String {
+    match signal {
+        1 => "SIGHUP".into(),
+        2 => "SIGINT".into(),
+        9 => "SIGKILL".into(),
+        15 => "SIGTERM".into(),
+        n => format!("SIG{n}"),
+    }
+}
+
+fn exit_status(status: std::process::ExitStatus) -> TerminalExitStatus {
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status).map(signal_name);
+    #[cfg(not(unix))]
+    let signal: Option<String> = None;
+    TerminalExitStatus::new()
+        .exit_code(status.code().map(|c| c as u32))
+        .signal(signal)
+}
+
+impl Terminals {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn get(&self, id: &TerminalId) -> Result<Arc<Proc>, RpcError> {
+        self.procs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id.0.as_ref())
+            .cloned()
+            .ok_or_else(|| not_found(id))
+    }
+
+    /// `terminal/create`. A command with arguments runs directly; a bare command line (no
+    /// `args`) runs through `/bin/sh -c`, since agents send whole command lines that way.
+    /// Relative or missing `cwd` resolves against `default_cwd` (the session's directory).
+    pub fn create(
+        &self,
+        req: &CreateTerminalRequest,
+        default_cwd: &Path,
+    ) -> Result<TerminalId, RpcError> {
+        let mut cmd = if req.args.is_empty() {
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c").arg(&req.command);
+            c
+        } else {
+            let mut c = Command::new(&req.command);
+            c.args(&req.args);
+            c
+        };
+        let cwd = match &req.cwd {
+            Some(p) if p.is_absolute() => p.clone(),
+            Some(p) => default_cwd.join(p),
+            None => default_cwd.to_path_buf(),
+        };
+        cmd.current_dir(&cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for var in &req.env {
+            cmd.env(&var.name, &var.value);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| RpcError::internal(format!("cannot run {}: {e}", req.command)))?;
+        let limit = req
+            .output_byte_limit
+            .map(|l| l.min(usize::MAX as u64) as usize)
+            .unwrap_or(DEFAULT_OUTPUT_LIMIT);
+        let command = std::iter::once(req.command.as_str())
+            .chain(req.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let readers: Vec<Box<dyn Read + Send>> = [
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn Read + Send>),
+            child
+                .stderr
+                .take()
+                .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let proc = Arc::new(Proc {
+            command,
+            output: Mutex::new(Output {
+                bytes: Vec::new(),
+                limit,
+                truncated: false,
+            }),
+            child: Mutex::new(Some(child)),
+            exit: Mutex::new(None),
+            exited: Condvar::new(),
+        });
+        let mut handles = Vec::new();
+        for mut r in readers {
+            let p = proc.clone();
+            handles.push(thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match r.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => p
+                            .output
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(&buf[..n]),
+                    }
+                }
+            }));
+        }
+        let p = proc.clone();
+        thread::spawn(move || {
+            let status = loop {
+                let polled = p
+                    .child
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_mut()
+                    .map(|c| c.try_wait());
+                match polled {
+                    Some(Ok(Some(status))) => break exit_status(status),
+                    Some(Ok(None)) => thread::sleep(Duration::from_millis(10)),
+                    Some(Err(_)) | None => break TerminalExitStatus::new(),
+                }
+            };
+            // Let the readers drain what the command wrote before exiting (bounded: a
+            // grandchild may keep the pipes open).
+            let deadline = Instant::now() + Duration::from_millis(300);
+            while handles.iter().any(|h| !h.is_finished()) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            *p.exit.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+            p.exited.notify_all();
+        });
+        let id = format!("term-{}", self.next.fetch_add(1, Ordering::SeqCst) + 1);
+        self.procs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id.clone(), proc);
+        Ok(TerminalId::new(id))
+    }
+
+    /// `terminal/output`: everything kept so far, and the exit status once it has exited.
+    pub fn output(&self, id: &TerminalId) -> Result<TerminalOutputResponse, RpcError> {
+        let p = self.get(id)?;
+        let out = p.output.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(TerminalOutputResponse::new(out.text(), out.truncated).exit_status(p.exit_status()))
+    }
+
+    /// `terminal/wait_for_exit`, answered from a waiter thread when the command exits.
+    pub fn wait_for_exit(&self, id: &TerminalId, reply: Reply<WaitForTerminalExitResponse>) {
+        match self.get(id) {
+            Ok(p) => {
+                thread::spawn(move || {
+                    let status = p.wait();
+                    reply.ok(WaitForTerminalExitResponse::new(status));
+                });
+            }
+            Err(e) => reply.err(e),
+        }
+    }
+
+    /// Block until terminal `id` exits (tests, shutdown).
+    pub fn wait(&self, id: &TerminalId) -> Result<TerminalExitStatus, RpcError> {
+        Ok(self.get(id)?.wait())
+    }
+
+    /// `terminal/kill`: stop the command; its output stays readable until released.
+    pub fn kill(&self, id: &TerminalId) -> Result<(), RpcError> {
+        self.get(id)?.kill();
+        Ok(())
+    }
+
+    /// `terminal/release`: kill the command if still running and forget the terminal.
+    pub fn release(&self, id: &TerminalId) -> Result<(), RpcError> {
+        let p = self
+            .procs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(id.0.as_ref())
+            .ok_or_else(|| not_found(id))?;
+        p.kill();
+        Ok(())
+    }
+
+    /// Kill every running command (the session ended).
+    pub fn kill_all(&self) {
+        for p in self
+            .procs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+        {
+            p.kill();
+        }
+    }
+
+    pub fn snapshot(&self, id: &TerminalId) -> Option<TerminalSnapshot> {
+        let p = self.get(id).ok()?;
+        let out = p.output.lock().unwrap_or_else(|e| e.into_inner());
+        Some(TerminalSnapshot {
+            command: p.command.clone(),
+            output: out.text(),
+            truncated: out.truncated,
+            exit: p.exit_status(),
+        })
+    }
+
+    /// Answer `request` if it is a `terminal/*` request; any other request is handed back.
+    pub fn handle(&self, request: AgentRequest, default_cwd: &Path) -> Option<AgentRequest> {
+        match request {
+            AgentRequest::CreateTerminal(req, reply) => reply.respond(
+                self.create(&req, default_cwd)
+                    .map(CreateTerminalResponse::new),
+            ),
+            AgentRequest::TerminalOutput(req, reply) => {
+                reply.respond(self.output(&req.terminal_id))
+            }
+            AgentRequest::WaitForTerminalExit(req, reply) => {
+                self.wait_for_exit(&req.terminal_id, reply)
+            }
+            AgentRequest::KillTerminal(req, reply) => reply.respond(
+                self.kill(&req.terminal_id)
+                    .map(|_| KillTerminalResponse::new()),
+            ),
+            AgentRequest::ReleaseTerminal(req, reply) => reply.respond(
+                self.release(&req.terminal_id)
+                    .map(|_| ReleaseTerminalResponse::new()),
+            ),
+            other => return Some(other),
+        }
+        None
+    }
+}
