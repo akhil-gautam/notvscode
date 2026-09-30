@@ -129,3 +129,142 @@ fn a_missing_binary_is_an_error() {
         .expect("spawn fails");
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
 }
+
+/// Whether process `pid` exists (a zombie counts).
+fn alive(pid: u32) -> bool {
+    Command::new("/bin/ps")
+        .args(["-o", "pid=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+}
+
+/// Wait (bounded) for `pid` to be gone.
+fn gone(pid: u32, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while alive(pid) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// The pid a script wrote to `file`, once it is there.
+fn pid_in(file: &std::path::Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(pid) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "no pid in {}", file.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn dropping_the_peer_stops_the_child() {
+    let _serial = serial();
+    let (peer, rx) = Peer::spawn(Command::new("cat")).unwrap();
+    let pid = peer.pid().expect("pid");
+    drop(peer);
+    drop(rx);
+    assert!(
+        gone(pid, Duration::from_secs(5)),
+        "cat got EOF on stdin and was reaped"
+    );
+}
+
+#[test]
+fn dropping_the_peer_kills_a_child_that_ignores_eof() {
+    let _serial = serial();
+    let (peer, rx) = Peer::spawn(sh("sleep 30; true")).unwrap();
+    let pid = peer.pid().expect("pid");
+    drop(peer);
+    drop(rx);
+    assert!(gone(pid, Duration::from_secs(10)), "killed after the grace");
+}
+
+#[test]
+fn kill_stops_what_the_child_started() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pid");
+    let (peer, rx) = Peer::spawn(sh(&format!(
+        "sleep 30 & echo $! > '{}'; sleep 30; true",
+        file.display()
+    )))
+    .unwrap();
+    let grandchild = pid_in(&file);
+    let start = Instant::now();
+    peer.kill();
+    let info = closed(&rx);
+    assert_eq!(info.exit.unwrap().signal, Some(9));
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(gone(grandchild, Duration::from_secs(5)));
+}
+
+#[test]
+fn shutdown_kills_what_a_child_that_ignores_eof_started() {
+    let _serial = serial();
+    let (peer, rx) = Peer::spawn(sh("sleep 30; true")).unwrap();
+    let start = Instant::now();
+    peer.shutdown();
+    let info = closed(&rx);
+    assert_eq!(info.exit.expect("exit").signal, Some(9));
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn a_line_over_the_cap_is_dropped_and_the_next_one_read() {
+    let _serial = serial();
+    // 65 MiB without a newline, then a real message.
+    let (peer, rx) = Peer::spawn(sh(
+        r#"head -c 68157440 /dev/zero | tr '\0' x; echo; printf '%s\n' '{"jsonrpc":"2.0","method":"after","params":{}}'"#,
+    ))
+    .unwrap();
+    let mut methods = Vec::new();
+    let info = loop {
+        match rx.recv_blocking().expect("events until Closed") {
+            Incoming::Notification { method, .. } => methods.push(method),
+            Incoming::Closed(info) => break info,
+            _ => {}
+        }
+    };
+    assert_eq!(methods, ["after"]);
+    assert_eq!(info.malformed_lines, 1);
+    drop(peer);
+}
+
+#[test]
+fn an_endless_line_is_counted_without_being_kept() {
+    let _serial = serial();
+    let (peer, rx) = Peer::spawn(sh("yes x | tr -d '\\n'")).unwrap();
+    assert_eq!(
+        rx.capacity(),
+        Some(nv_jsonrpc::EVENTS_CAPACITY),
+        "events are bounded"
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while peer.malformed_lines() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the line passed the cap without being dropped"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    peer.kill();
+    let info = closed(&rx);
+    assert_eq!(info.malformed_lines, 1);
+}

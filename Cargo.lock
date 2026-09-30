@@ -3823,8 +3823,10 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "futures",
+ "nv_process",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -3857,6 +3859,14 @@ dependencies = [
  "anyhow",
  "nv_shell",
  "png 0.18.1",
+ "tempfile",
+]
+
+[[package]]
+name = "nv_process"
+version = "0.1.0"
+dependencies = [
+ "libc",
  "tempfile",
 ]
 

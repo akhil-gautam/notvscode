@@ -3,7 +3,13 @@
 //!
 //! Three threads per peer: the reader parses stdout line by line and routes each message, the
 //! writer owns stdin behind an unbounded channel (callers never block on a full pipe), and for
-//! a child process a third keeps the tail of stderr.
+//! a child process a third keeps the tail of stderr. A child leads its own process group
+//! ([`nv_process`]); killing it kills what it started. Dropping the last [`Peer`] shuts the
+//! child down as [`Peer::shutdown`] does.
+//!
+//! What the other side sends is bounded: a line longer than [`MAX_LINE_BYTES`] is dropped
+//! (and counted as malformed), and the events channel holds at most [`EVENTS_CAPACITY`]
+//! messages, so a flood waits in the pipe until the consumer catches up.
 use crate::message::{Message, RequestId, RpcError};
 use futures::channel::oneshot;
 use serde_json::Value;
@@ -12,7 +18,7 @@ use std::{
     future::Future,
     io::{self, BufRead, BufReader, Read, Write},
     pin::Pin,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
@@ -27,6 +33,11 @@ use std::{
 pub const STDERR_TAIL_BYTES: usize = 64 * 1024;
 /// How long [`Peer::shutdown`] waits for the child to exit after closing its stdin.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// The longest line read from the other side (an `fs/write_text_file` of a large file is one
+/// line); longer ones are dropped.
+pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
+/// How many received messages wait for the consumer before the reader stops reading.
+pub const EVENTS_CAPACITY: usize = 1024;
 
 /// Code of the error a request sent with [`Peer::send_request`] completes with when the
 /// connection closes before its response. Never sent on the wire.
@@ -181,7 +192,7 @@ struct Inner {
     out: mpsc::Sender<Outgoing>,
     pending: Mutex<HashMap<RequestId, Pending>>,
     next_id: AtomicI64,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<nv_process::GroupChild>>,
     pid: Option<u32>,
     stderr: Arc<Mutex<Tail>>,
     stderr_done: Arc<AtomicBool>,
@@ -191,10 +202,22 @@ struct Inner {
     events: async_channel::Sender<Incoming>,
 }
 
-/// One JSON-RPC connection. Cheap to clone; every clone talks to the same peer.
+/// One JSON-RPC connection. Cheap to clone; every clone talks to the same peer. When the
+/// last clone is dropped the connection shuts down ([`Peer::shutdown`]).
 #[derive(Clone)]
 pub struct Peer {
     inner: Arc<Inner>,
+    _owner: Arc<Owner>,
+}
+
+/// Held by every [`Peer`] clone and by nothing else (the reader thread holds only `Inner`), so
+/// its drop means no one can talk to the other side any more.
+struct Owner(Arc<Inner>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        shutdown(&self.0);
+    }
 }
 
 impl Peer {
@@ -206,33 +229,32 @@ impl Peer {
         Self::start(reader, writer, None, None)
     }
 
-    /// Spawn `command` with piped stdio and speak JSON-RPC over it.
+    /// Spawn `command` with piped stdio, leading its own process group, and speak JSON-RPC
+    /// over it.
     pub fn spawn(mut command: Command) -> io::Result<(Peer, async_channel::Receiver<Incoming>)> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn()?;
+        let mut child = nv_process::spawn(&mut command)?;
         let stdin = child
-            .stdin
-            .take()
+            .take_stdin()
             .ok_or_else(|| io::Error::other("no stdin"))?;
         let stdout = child
-            .stdout
-            .take()
+            .take_stdout()
             .ok_or_else(|| io::Error::other("no stdout"))?;
-        let stderr = child.stderr.take();
+        let stderr = child.take_stderr();
         Ok(Self::start(stdout, stdin, Some(child), stderr))
     }
 
     fn start(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
-        child: Option<Child>,
+        child: Option<nv_process::GroupChild>,
         stderr: Option<std::process::ChildStderr>,
     ) -> (Peer, async_channel::Receiver<Incoming>) {
         let (out_tx, out_rx) = mpsc::channel::<Outgoing>();
-        let (events_tx, events_rx) = async_channel::unbounded();
+        let (events_tx, events_rx) = async_channel::bounded(EVENTS_CAPACITY);
         let tail = Arc::new(Mutex::new(Tail::default()));
         let stderr_done = Arc::new(AtomicBool::new(stderr.is_none()));
         let inner = Arc::new(Inner {
@@ -279,7 +301,14 @@ impl Peer {
             .name("jsonrpc-reader".into())
             .spawn(move || read_loop(reader, reader_inner, events_tx))
             .expect("spawn jsonrpc reader thread");
-        (Peer { inner }, events_rx)
+        let owner = Arc::new(Owner(inner.clone()));
+        (
+            Peer {
+                inner,
+                _owner: owner,
+            },
+            events_rx,
+        )
     }
 
     fn next_id(&self) -> RequestId {
@@ -361,6 +390,11 @@ impl Peer {
         self.inner.pid
     }
 
+    /// Lines received so far that were not JSON-RPC messages or were too long.
+    pub fn malformed_lines(&self) -> usize {
+        self.inner.malformed.load(Ordering::SeqCst)
+    }
+
     /// The end of the child's stderr so far.
     pub fn stderr_tail(&self) -> String {
         self.inner
@@ -370,33 +404,13 @@ impl Peer {
             .text()
     }
 
-    /// Close the child's stdin (most agents exit on EOF), then kill it if it is still running
-    /// after [`SHUTDOWN_GRACE`]. Returns immediately.
+    /// Close the child's stdin (most agents exit on EOF), then kill its process group if it
+    /// is still running after [`SHUTDOWN_GRACE`]. Returns immediately.
     pub fn shutdown(&self) {
-        let _ = self.inner.out.send(Outgoing::CloseInput);
-        let inner = self.inner.clone();
-        let _ = thread::Builder::new()
-            .name("jsonrpc-shutdown".into())
-            .spawn(move || {
-                let deadline = Instant::now() + SHUTDOWN_GRACE;
-                loop {
-                    let mut guard = inner.child.lock().unwrap_or_else(|p| p.into_inner());
-                    let Some(child) = guard.as_mut() else { return };
-                    match child.try_wait() {
-                        Ok(Some(_)) | Err(_) => return,
-                        Ok(None) if Instant::now() >= deadline => {
-                            let _ = child.kill();
-                            return;
-                        }
-                        Ok(None) => {}
-                    }
-                    drop(guard);
-                    thread::sleep(Duration::from_millis(20));
-                }
-            });
+        shutdown(&self.inner);
     }
 
-    /// Kill the child now (no-op for stream peers).
+    /// Kill the child and its process group now (no-op for stream peers).
     pub fn kill(&self) {
         let _ = self.inner.out.send(Outgoing::CloseInput);
         if let Some(child) = self
@@ -406,13 +420,87 @@ impl Peer {
             .unwrap_or_else(|p| p.into_inner())
             .as_mut()
         {
-            let _ = child.kill();
+            child.kill();
         }
     }
 
     fn lock_pending(&self) -> std::sync::MutexGuard<'_, HashMap<RequestId, Pending>> {
         self.inner.pending.lock().unwrap_or_else(|p| p.into_inner())
     }
+}
+
+fn shutdown(inner: &Arc<Inner>) {
+    let _ = inner.out.send(Outgoing::CloseInput);
+    if inner.pid.is_none() {
+        return;
+    }
+    let inner = inner.clone();
+    let _ = thread::Builder::new()
+        .name("jsonrpc-shutdown".into())
+        .spawn(move || {
+            let deadline = Instant::now() + SHUTDOWN_GRACE;
+            loop {
+                let mut guard = inner.child.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(child) = guard.as_mut() else { return };
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => return,
+                    Ok(None) if Instant::now() >= deadline => {
+                        child.kill();
+                        return;
+                    }
+                    Ok(None) => {}
+                }
+                drop(guard);
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+}
+
+/// What [`read_line`] found.
+enum LineRead {
+    Eof,
+    Line,
+    /// A line longer than [`MAX_LINE_BYTES`], skipped to its end.
+    TooLong,
+}
+
+/// Read one line into `buf`. A line longer than [`MAX_LINE_BYTES`] calls `too_long` as soon as
+/// it passes the cap, then is read to its end without being kept.
+fn read_line(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    too_long: impl FnOnce(),
+) -> io::Result<LineRead> {
+    buf.clear();
+    let n = reader
+        .by_ref()
+        .take(MAX_LINE_BYTES as u64 + 1)
+        .read_until(b'\n', buf)?;
+    if n == 0 {
+        return Ok(LineRead::Eof);
+    }
+    if buf.len() <= MAX_LINE_BYTES || buf.last() == Some(&b'\n') {
+        return Ok(LineRead::Line);
+    }
+    buf.clear();
+    too_long();
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        match chunk.iter().position(|&b| b == b'\n') {
+            Some(i) => {
+                reader.consume(i + 1);
+                break;
+            }
+            None => {
+                let len = chunk.len();
+                reader.consume(len);
+            }
+        }
+    }
+    Ok(LineRead::TooLong)
 }
 
 fn write_loop(mut writer: impl Write, rx: mpsc::Receiver<Outgoing>) {
@@ -440,10 +528,14 @@ fn read_loop(reader: impl Read, inner: Arc<Inner>, events: async_channel::Sender
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
     loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) => break,
-            Ok(_) => {}
+        let too_long = || {
+            inner.malformed.fetch_add(1, Ordering::SeqCst);
+            tracing::warn!("skipping a line longer than {MAX_LINE_BYTES} bytes");
+        };
+        match read_line(&mut reader, &mut buf, too_long) {
+            Ok(LineRead::Eof) => break,
+            Ok(LineRead::Line) => {}
+            Ok(LineRead::TooLong) => continue,
             Err(err) => {
                 tracing::debug!(%err, "jsonrpc read failed");
                 break;
