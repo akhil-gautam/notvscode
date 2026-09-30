@@ -144,6 +144,8 @@ pub struct EditorGroups<D> {
     /// Share of the row each group takes (sums to 1).
     sizes: Vec<f32>,
     active: usize,
+    /// Most recently active group first (VS Code `GroupsOrder.MOST_RECENTLY_ACTIVE`).
+    group_mru: Vec<GroupId>,
     next_id: u32,
 }
 
@@ -160,6 +162,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
             groups: vec![Group::new(GroupId(1))],
             sizes: vec![1.0],
             active: 0,
+            group_mru: vec![GroupId(1)],
             next_id: 2,
         }
     }
@@ -198,13 +201,21 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         self.groups.get_mut(index)
     }
 
+    /// Make group `index` the active one, first in the group MRU.
+    fn set_active_group(&mut self, index: usize) {
+        self.active = index;
+        let id = self.groups[index].id;
+        self.group_mru.retain(|g| *g != id);
+        self.group_mru.insert(0, id);
+    }
+
     /// Open `doc` in group `group` (the active group when `None`) and focus that group.
     /// Returns a doc that a preview open replaced.
     pub fn open(&mut self, doc: D, mode: OpenMode, group: Option<usize>) -> Option<D> {
         let index = group
             .filter(|g| *g < self.groups.len())
             .unwrap_or(self.active);
-        self.active = index;
+        self.set_active_group(index);
         self.groups[index].open(doc, mode)
     }
 
@@ -221,7 +232,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
     pub fn activate(&mut self, group: usize, tab: usize) {
         if let Some(g) = self.group_mut(group) {
             g.set_active(tab);
-            self.active = group;
+            self.set_active_group(group);
         }
     }
 
@@ -278,10 +289,12 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
 
     /// `workbench.editor.splitSizing: "auto"`: equal groups are distributed evenly again;
     /// otherwise the removed group's share goes to its left neighbour (the right one for
-    /// the first group).
+    /// the first group). Removing the active group activates the most recently active
+    /// remaining one (VS Code `doRemoveEmptyGroup`).
     fn remove_group(&mut self, index: usize) {
         let distributed = self.are_distributed();
-        self.groups.remove(index);
+        let id = self.groups.remove(index).id;
+        self.group_mru.retain(|g| *g != id);
         let size = self.sizes.remove(index);
         if distributed {
             self.even_sizes();
@@ -289,8 +302,15 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
             let neighbour = index.saturating_sub(1).min(self.sizes.len() - 1);
             self.sizes[neighbour] += size;
         }
-        if self.active > index || self.active == self.groups.len() {
-            self.active = self.active.saturating_sub(1);
+        if self.active == index {
+            let next = self
+                .group_mru
+                .first()
+                .and_then(|id| self.index_of_group(*id))
+                .unwrap_or(index.min(self.groups.len() - 1));
+            self.set_active_group(next);
+        } else if self.active > index {
+            self.active -= 1;
         }
     }
 
@@ -307,6 +327,10 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         self.sizes[from] = half;
         self.sizes.insert(at, half);
         self.groups.insert(at, Group::new(id));
+        if self.active >= at && self.groups.len() > 1 {
+            self.active += 1;
+        }
+        self.group_mru.push(id);
         // Halving a group already at its minimum would leave two groups too narrow to
         // resize: VS Code's grid takes the space from the other groups instead.
         if distributed || half < MIN_GROUP_FRACTION {
@@ -320,7 +344,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
     pub fn split_right(&mut self) -> usize {
         let doc = self.active_doc();
         let at = self.insert_group(self.active + 1);
-        self.active = at;
+        self.set_active_group(at);
         if let Some(doc) = doc {
             self.groups[at].open(doc, OpenMode::Pinned);
         }
@@ -334,7 +358,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         let from = self.active;
         let doc = self.active_doc();
         let at = self.insert_group(from + 1);
-        self.active = at;
+        self.set_active_group(at);
         if let Some(doc) = doc
             && self.groups[from].tabs.len() > 1
         {
@@ -347,11 +371,12 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
     /// or a new empty group right of the last when `index` is one past the end.
     pub fn focus_group(&mut self, index: usize) -> bool {
         if index < self.groups.len() {
-            self.active = index;
+            self.set_active_group(index);
             return true;
         }
         if index == self.groups.len() {
-            self.active = self.insert_group(index);
+            let at = self.insert_group(index);
+            self.set_active_group(at);
             return true;
         }
         false
@@ -394,7 +419,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
             target.tabs.insert(at, Tab { doc, preview });
             target.set_active(at);
         }
-        self.active = to;
+        self.set_active_group(to);
         if self.groups[from].is_empty() && self.groups.len() > 1 {
             self.remove_group(from);
         }
@@ -438,7 +463,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
             let len = self.groups[gi].tabs.len();
             if len > 0 {
                 self.groups[gi].set_active(if forward { 0 } else { len - 1 });
-                self.active = gi;
+                self.set_active_group(gi);
                 return;
             }
         }

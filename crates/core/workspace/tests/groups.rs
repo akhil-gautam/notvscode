@@ -300,3 +300,36 @@ fn equal_groups_stay_equal_when_splitting_and_closing() {
     g.close_group(0);
     assert_sizes(&g, &[0.65, 0.35]);
 }
+
+/// VS Code `doRemoveEmptyGroup`: closing the active group focuses the most recently active
+/// other group, not its neighbour (the probe gave group 1).
+#[test]
+fn closing_the_active_group_focuses_the_most_recently_active_group() {
+    let mut g = EditorGroups::new();
+    g.open('a', Pinned, None);
+    g.split_right();
+    g.open('b', Pinned, None);
+    g.split_right();
+    g.open('c', Pinned, None);
+    g.close(1, 'a');
+    g.close(2, 'b');
+    assert_eq!(show(&g), "[*a] [*b] >[*c]");
+    g.focus_group(0);
+    g.focus_group(2);
+    g.close(2, 'c');
+    assert_eq!(show(&g), ">[*a] [*b]");
+    // Tab clicks, opens and moves count as activation too.
+    g.split_right();
+    assert_eq!(show(&g), "[*a] >[*a] [*b]");
+    g.activate(2, 0);
+    g.open('d', Pinned, Some(0));
+    g.move_active_to_next_group();
+    assert_eq!(show(&g), "[*a] >[a *d] [*b]");
+    assert_eq!(g.close_group(1), vec!['a', 'd']);
+    assert_eq!(show(&g), ">[*a] [*b]");
+    // Closing a group that is not active keeps the active one.
+    g.focus_group(0);
+    g.focus_group(1);
+    g.close_group(0);
+    assert_eq!(show(&g), ">[*b]");
+}
