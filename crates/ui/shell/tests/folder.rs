@@ -170,11 +170,18 @@ fn open_recent_lists_folders_then_files(cx: &mut TestAppContext) {
     run(&h, cx, "workbench.action.clearRecentFiles");
     cx.simulate_prompt_answer("Clear");
     cx.run_until_parked();
-    assert!(
-        nv_workspace::Storage::load(&storage)
-            .recent_folders
-            .is_empty()
-    );
+    let cleared = nv_workspace::Storage::load(&storage);
+    assert!(cleared.recent_folders.is_empty() && cleared.recent_files.is_empty());
+    // Quick Open's "recently opened" editor history goes too (VS Code
+    // `historyService.clearRecentlyOpened`).
+    assert!(cleared.editor_history(&b).is_empty(), "{cleared:?}");
+    let history = h
+        .window
+        .update(cx, |_, _, cx| {
+            nv_shell::folder::storage(cx).map(|s| s.editor_history(&b).to_vec())
+        })
+        .unwrap();
+    assert_eq!(history, Some(Vec::new()));
 }
 
 #[gpui::test]

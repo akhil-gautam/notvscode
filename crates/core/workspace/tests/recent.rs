@@ -17,8 +17,10 @@ fn most_recent_first_without_duplicates() {
         s.add_recent_file(PathBuf::from(format!("/f{i}")));
     }
     assert_eq!(s.recent_files.len(), MAX_RECENT);
+    s.add_editor_history(&PathBuf::from("/a"), PathBuf::from("/a/x.rs"));
     s.clear_recent();
     assert!(s.recent_files.is_empty() && s.recent_folders.is_empty());
+    assert!(s.editor_history(&PathBuf::from("/a")).is_empty());
 }
 
 #[test]

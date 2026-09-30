@@ -84,10 +84,13 @@ impl Storage {
         self.recent_commands.truncate(COMMAND_HISTORY);
     }
 
-    /// `workbench.action.clearRecentFiles`.
+    /// `workbench.action.clearRecentFiles`: the recent folders and files, and every folder's
+    /// editor history (VS Code also calls `historyService.clearRecentlyOpened`, which empties
+    /// Quick Open's "recently opened").
     pub fn clear_recent(&mut self) {
         self.recent_folders.clear();
         self.recent_files.clear();
+        self.editor_history.clear();
     }
 
     /// Files opened in `folder`, most recent first.
