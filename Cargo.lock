@@ -4011,6 +4011,7 @@ dependencies = [
  "alacritty_terminal",
  "futures",
  "libc",
+ "nv_settings",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",

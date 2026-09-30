@@ -49,3 +49,28 @@ pub(crate) fn foreground_cwd(master: &File) -> Option<PathBuf> {
     let path = std::str::from_utf8(&bytes[..end]).ok()?;
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
+
+/// The user's login shell from the password database.
+pub(crate) fn login_shell() -> Option<String> {
+    // SAFETY: `passwd` is plain old data; zeroed is a valid value.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 4096];
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: every pointer is valid for the sizes given; `getpwuid_r` fills `pwd` from `buf`.
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &mut pwd,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() || pwd.pw_shell.is_null() {
+        return None;
+    }
+    // SAFETY: on success `pw_shell` points at a NUL-terminated string inside `buf`.
+    let shell = unsafe { std::ffi::CStr::from_ptr(pwd.pw_shell) };
+    let shell = shell.to_str().ok()?.to_string();
+    (!shell.is_empty()).then_some(shell)
+}

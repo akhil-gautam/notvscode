@@ -443,7 +443,10 @@ impl Drop for Terminal {
 
 /// `program` if it is a path to a file, else its first match on `path` (VS Code
 /// `findExecutable`).
-fn find_executable(program: &str, path: Option<&std::ffi::OsStr>) -> Result<PathBuf, SpawnError> {
+pub(crate) fn find_executable(
+    program: &str,
+    path: Option<&std::ffi::OsStr>,
+) -> Result<PathBuf, SpawnError> {
     let check = |p: &Path| match std::fs::metadata(p) {
         Ok(m) if m.is_file() => Ok(p.to_path_buf()),
         Ok(_) => Err(SpawnError::ExecutableIsNotFile(program.to_string())),

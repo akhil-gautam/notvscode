@@ -2,9 +2,14 @@
 //! configuration model, `[language]` overrides, and a typed view of the settings notvscode
 //! reads. No UI dependencies; the shell loads the files and watches them.
 mod layer;
+mod terminal;
 mod typed;
 
 pub use layer::{Layer, SettingsError};
+pub use terminal::{
+    DetectLocale, InactiveCursorStyle, SplitCwd, TabsHideCondition, TerminalCursorStyle,
+    TerminalProfileSetting, TerminalSettings,
+};
 pub use typed::{
     AutoReveal, AutoSave, CursorBlinking, EditorSettings, Eol, ExcludeValue, ExplorerSettings,
     FilesSettings, MinimapSettings, RenderWhitespace, SearchSettings, Settings, WordWrap,

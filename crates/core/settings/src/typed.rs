@@ -147,6 +147,7 @@ pub struct Settings {
     pub files: FilesSettings,
     pub search: SearchSettings,
     pub explorer: ExplorerSettings,
+    pub terminal: crate::terminal::TerminalSettings,
     /// Values that had the wrong type or an unknown enum member and were replaced by the
     /// default.
     pub problems: usize,
@@ -158,14 +159,14 @@ impl Default for Settings {
     }
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     layers: &'a [&'a Layer],
     language: Option<&'a str>,
     problems: usize,
 }
 
 impl Reader<'_> {
-    fn raw(&self, key: &str) -> Option<Value> {
+    pub(crate) fn raw(&self, key: &str) -> Option<Value> {
         merged_value_for(self.layers, key, self.language)
     }
 
@@ -182,7 +183,7 @@ impl Reader<'_> {
     }
 
     /// The merged value converted by `f`; on failure the default's, counted as a problem.
-    fn get<T>(&mut self, key: &str, f: impl Fn(&Value) -> Option<T>) -> T {
+    pub(crate) fn get<T>(&mut self, key: &str, f: impl Fn(&Value) -> Option<T>) -> T {
         if let Some(v) = self.raw(key)
             && let Some(t) = f(&v)
         {
@@ -198,16 +199,16 @@ impl Reader<'_> {
             .expect("every typed setting has a valid default")
     }
 
-    fn bool(&mut self, key: &str) -> bool {
+    pub(crate) fn bool(&mut self, key: &str) -> bool {
         self.get(key, Value::as_bool)
     }
-    fn num(&mut self, key: &str) -> f64 {
+    pub(crate) fn num(&mut self, key: &str) -> f64 {
         self.get(key, Value::as_f64)
     }
-    fn string(&mut self, key: &str) -> String {
+    pub(crate) fn string(&mut self, key: &str) -> String {
         self.get(key, |v| v.as_str().map(str::to_string))
     }
-    fn one_of<T: Copy>(&mut self, key: &str, table: &[(&str, T)]) -> T {
+    pub(crate) fn one_of<T: Copy>(&mut self, key: &str, table: &[(&str, T)]) -> T {
         self.get(key, |v| {
             let s = v.as_str()?;
             table.iter().find(|(n, _)| *n == s).map(|(_, t)| *t)
@@ -350,12 +351,14 @@ impl Settings {
                 _ => None,
             }),
         };
+        let terminal = crate::terminal::read(&mut r);
         Settings {
             editor,
             workbench,
             files,
             search,
             explorer,
+            terminal,
             problems: r.problems,
         }
     }

@@ -9,6 +9,7 @@ publish.workspace = true
 alacritty_terminal.workspace = true
 futures.workspace = true
 libc.workspace = true
+nv_settings.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

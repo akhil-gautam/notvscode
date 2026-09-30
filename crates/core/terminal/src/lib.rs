@@ -7,7 +7,7 @@ mod process;
 mod terminal;
 
 pub use alacritty_terminal;
-pub use launch::Launch;
+pub use launch::{Launch, LaunchContext, default_launch, launch_cwd};
 pub use terminal::{
     DEFAULT_WORD_SEPARATORS, RawEvent, SpawnError, Terminal, TerminalEvent, TerminalOptions,
     TerminalSize,

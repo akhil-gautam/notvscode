@@ -183,6 +183,11 @@ impl Layer {
         if let (Value::Object(d), Value::Object(l)) = (&mut defaults, languages) {
             d.extend(l);
         }
+        if let (Value::Object(all), Value::Object(terminal)) =
+            (&mut defaults, crate::terminal::defaults())
+        {
+            all.extend(terminal);
+        }
         Self::from_value(defaults).expect("defaults are an object")
     }
 
