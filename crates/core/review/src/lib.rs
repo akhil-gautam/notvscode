@@ -70,6 +70,18 @@ pub fn hunks(old: &str, new: &str) -> Vec<Hunk> {
         .collect()
 }
 
+/// The smallest line edits that turn `old` into `new` (so an open editor keeps its cursors
+/// and folds where the text did not change).
+pub fn edits_between(old: &str, new: &str) -> Vec<TextEdit> {
+    hunks(old, new)
+        .into_iter()
+        .map(|h| TextEdit {
+            new_text: h.added(new).to_string(),
+            range: h.old_bytes,
+        })
+        .collect()
+}
+
 /// What the host must do to a file after a review decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewAction {

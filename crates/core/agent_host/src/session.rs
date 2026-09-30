@@ -1,0 +1,894 @@
+use crate::delegate::{HostDelegate, match_line_endings, read_lines};
+use nv_acp::{
+    AcpClient, AgentInfo, AgentRequest, ClientEvent, Reply, Terminals, classify, decode,
+    schema::v1::{
+        ContentBlock, InitializeResponse, LoadSessionResponse, NewSessionResponse,
+        PermissionOptionKind, PromptResponse, ReadTextFileResponse, RequestPermissionOutcome,
+        RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+        SessionConfigId, SessionConfigOption, SessionConfigValueId, SessionId, SessionModeId,
+        SessionModeState, SessionUpdate, SetSessionConfigOptionResponse, WriteTextFileResponse,
+    },
+    text_block,
+};
+use nv_agents::{AgentSpec, Protocol};
+use nv_git::{Checkpoint, Repo};
+use nv_jsonrpc::{CONNECTION_CLOSED, CloseInfo, Incoming, Peer, RequestId, RpcError};
+use nv_review::{ReviewSet, edits_between};
+use nv_threads::{NoticeLevel, Stop, Thread, ThreadEvent, ThreadLog, ThreadStore, now_ms};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    thread,
+};
+
+/// ACP's `auth_required` error: the agent's CLI is not signed in.
+const AUTH_REQUIRED: i64 = -32000;
+/// Stderr lines quoted when an agent dies.
+const STDERR_LINES: usize = 5;
+
+/// Which agent a session runs, as the thread records it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentRef {
+    pub id: String,
+    pub name: String,
+    /// The command a user runs to sign in (named in the sign-in notice).
+    pub command: String,
+}
+
+impl AgentRef {
+    pub fn of(spec: &AgentSpec) -> AgentRef {
+        AgentRef {
+            id: spec.id.clone(),
+            name: spec.name.clone(),
+            command: spec.command.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Starting the agent and its session.
+    Starting,
+    Ready,
+    /// A turn is running.
+    Prompting,
+    /// Cancel was sent; waiting for the agent to end the turn.
+    Cancelling,
+    /// The agent is gone; start a new session to continue the thread.
+    Closed,
+}
+
+/// The context window, from `usage_update`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Usage {
+    pub used: u64,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionOptionInfo {
+    pub id: String,
+    pub name: String,
+    pub kind: PermissionOptionKind,
+}
+
+/// A tool call waiting for the user's decision.
+#[derive(Debug)]
+pub struct PermissionPrompt {
+    pub tool_call_id: String,
+    pub title: String,
+    pub options: Vec<PermissionOptionInfo>,
+    reply: Reply<RequestPermissionResponse>,
+}
+
+/// The buttons VS Code shows on a tool confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionChoice {
+    AllowOnce,
+    AllowAlways,
+    Reject,
+}
+
+impl PermissionPrompt {
+    /// The agent's option for `choice`, falling back to the nearest kind it offers.
+    pub fn option_for(&self, choice: PermissionChoice) -> Option<&PermissionOptionInfo> {
+        use PermissionOptionKind as K;
+        let order: &[K] = match choice {
+            PermissionChoice::AllowOnce => &[K::AllowOnce, K::AllowAlways],
+            PermissionChoice::AllowAlways => &[K::AllowAlways, K::AllowOnce],
+            PermissionChoice::Reject => &[K::RejectOnce, K::RejectAlways],
+        };
+        order
+            .iter()
+            .find_map(|k| self.options.iter().find(|o| o.kind == *k))
+    }
+}
+
+/// What the owner may want to react to after [`AgentSession::handle`] (it re-renders anyway).
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostEvent {
+    PermissionRequested {
+        tool_call_id: String,
+    },
+    /// Files the agent changed on disk itself: reload them in open editors.
+    FilesChanged(Vec<PathBuf>),
+    TurnEnded(Stop),
+    Closed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptError {
+    /// A turn is already running.
+    Busy,
+    /// The agent is gone.
+    Closed,
+    Empty,
+}
+
+/// One item on a session's input channel.
+#[derive(Debug)]
+pub struct Input(InputKind);
+
+#[derive(Debug)]
+enum InputKind {
+    Agent(Incoming),
+    Checkpoint {
+        turn: u64,
+        result: Result<Checkpoint, String>,
+    },
+    TurnDiff {
+        files: Vec<(PathBuf, Option<String>, Option<String>)>,
+    },
+}
+
+#[derive(Debug)]
+enum Pending {
+    Initialize,
+    NewSession,
+    LoadSession,
+    Prompt,
+    SetMode(SessionModeId),
+    SetConfig,
+}
+
+/// A user-facing sentence for an agent that went away.
+pub fn exit_message(name: &str, info: &CloseInfo) -> String {
+    let how = match &info.exit {
+        Some(e) if e.success() => "exited".to_string(),
+        Some(e) => match (e.code, e.signal) {
+            (Some(code), _) => format!("exited with code {code}"),
+            (None, Some(signal)) => format!("was stopped by signal {signal}"),
+            (None, None) => "exited".to_string(),
+        },
+        None => "closed the connection".to_string(),
+    };
+    let lines: Vec<&str> = info
+        .stderr_tail
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let tail = lines[lines.len().saturating_sub(STDERR_LINES)..].join("\n");
+    if tail.is_empty() {
+        format!("{name} {how}.")
+    } else {
+        format!("{name} {how}.\n\n{tail}")
+    }
+}
+
+pub struct AgentSession {
+    agent: AgentRef,
+    client: AcpClient,
+    cwd: PathBuf,
+    thread: Thread,
+    store: Option<ThreadStore>,
+    log: Option<ThreadLog>,
+    status: Status,
+    info: Option<AgentInfo>,
+    session_id: Option<SessionId>,
+    resume: Option<SessionId>,
+    /// `session/load` is replaying history the thread already has.
+    replaying: bool,
+    modes: Option<SessionModeState>,
+    config_options: Vec<SessionConfigOption>,
+    usage: Option<Usage>,
+    pending: HashMap<RequestId, Pending>,
+    queued: Option<Vec<ContentBlock>>,
+    awaiting_checkpoint: bool,
+    permissions: Vec<PermissionPrompt>,
+    terminals: Terminals,
+    review: ReviewSet,
+    repo: Option<Repo>,
+    turn: u64,
+    before: Option<Checkpoint>,
+    inputs: async_channel::Sender<Input>,
+}
+
+impl AgentSession {
+    /// Start `spec`'s binary in `cwd` and open a session for `thread`. Only ACP agents run
+    /// here; Claude Code and Codex go through their adapters.
+    pub fn spawn(
+        spec: &AgentSpec,
+        binary: &Path,
+        path_var: &str,
+        cwd: PathBuf,
+        thread: Thread,
+        store: Option<ThreadStore>,
+    ) -> std::io::Result<(AgentSession, async_channel::Receiver<Input>)> {
+        if spec.protocol != Protocol::Acp {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                format!("{} does not speak ACP", spec.name),
+            ));
+        }
+        let (peer, rx) = Peer::spawn(spec.command(binary, &cwd, path_var))?;
+        Ok(AgentSession::connect(
+            AgentRef::of(spec),
+            peer,
+            rx,
+            cwd,
+            thread,
+            store,
+        ))
+    }
+
+    /// Drive an agent already connected as `peer`. Starts `initialize` right away. If the
+    /// thread's current run is this agent's and has a session, that session is resumed
+    /// (`session/load`) when the agent supports it; otherwise this agent's run starts.
+    pub fn connect(
+        agent: AgentRef,
+        peer: Peer,
+        peer_rx: async_channel::Receiver<Incoming>,
+        cwd: PathBuf,
+        thread: Thread,
+        store: Option<ThreadStore>,
+    ) -> (AgentSession, async_channel::Receiver<Input>) {
+        let (tx, rx) = async_channel::unbounded();
+        let forward = tx.clone();
+        let _ = thread::Builder::new()
+            .name("agent-input".into())
+            .spawn(move || {
+                while let Ok(incoming) = peer_rx.recv_blocking() {
+                    if forward
+                        .send_blocking(Input(InputKind::Agent(incoming)))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        // Canonical, so the agent's paths and git's agree (macOS: /var is /private/var).
+        let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+        let resume = thread
+            .current_agent()
+            .filter(|run| run.agent_id == agent.id)
+            .and_then(|run| run.session_id.clone())
+            .map(SessionId::new);
+        let repo = Repo::discover(&cwd);
+        let mut session = AgentSession {
+            client: AcpClient::new(peer),
+            agent,
+            cwd,
+            thread,
+            store,
+            log: None,
+            status: Status::Starting,
+            info: None,
+            session_id: None,
+            resume,
+            replaying: false,
+            modes: None,
+            config_options: Vec::new(),
+            usage: None,
+            pending: HashMap::new(),
+            queued: None,
+            awaiting_checkpoint: false,
+            permissions: Vec::new(),
+            terminals: Terminals::new(),
+            review: ReviewSet::default(),
+            repo,
+            turn: 0,
+            before: None,
+            inputs: tx,
+        };
+        session.open_log();
+        if session.resume.is_none() {
+            session.record(ThreadEvent::RunStarted {
+                agent_id: session.agent.id.clone(),
+                agent_name: session.agent.name.clone(),
+                at: now_ms(),
+            });
+        }
+        let id = session.client.initialize();
+        session.pending.insert(id, Pending::Initialize);
+        (session, rx)
+    }
+
+    // ---- state ----------------------------------------------------------------------------
+
+    pub fn agent(&self) -> &AgentRef {
+        &self.agent
+    }
+    pub fn status(&self) -> Status {
+        self.status
+    }
+    pub fn thread(&self) -> &Thread {
+        &self.thread
+    }
+    /// The thread, to continue it with another agent.
+    pub fn into_thread(self) -> Thread {
+        self.thread
+    }
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+    pub fn agent_info(&self) -> Option<&AgentInfo> {
+        self.info.as_ref()
+    }
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_ref().map(|s| s.0.as_ref())
+    }
+    pub fn modes(&self) -> Option<&SessionModeState> {
+        self.modes.as_ref()
+    }
+    pub fn config_options(&self) -> &[SessionConfigOption] {
+        &self.config_options
+    }
+    pub fn usage(&self) -> Option<Usage> {
+        self.usage
+    }
+    pub fn permissions(&self) -> &[PermissionPrompt] {
+        &self.permissions
+    }
+    pub fn terminals(&self) -> &Terminals {
+        &self.terminals
+    }
+    pub fn review(&self) -> &ReviewSet {
+        &self.review
+    }
+    pub fn review_mut(&mut self) -> &mut ReviewSet {
+        &mut self.review
+    }
+    /// True from the user's message until the agent ends the turn.
+    pub fn is_busy(&self) -> bool {
+        self.thread.in_turn()
+    }
+
+    // ---- user actions ---------------------------------------------------------------------
+
+    /// Send the user's message. It is recorded at once; it reaches the agent when its session
+    /// is ready and, in a git repository, after the working tree is checkpointed.
+    pub fn prompt(&mut self, text: &str) -> Result<(), PromptError> {
+        if text.trim().is_empty() {
+            return Err(PromptError::Empty);
+        }
+        if self.status == Status::Closed {
+            return Err(PromptError::Closed);
+        }
+        if self.is_busy() {
+            return Err(PromptError::Busy);
+        }
+        self.record(ThreadEvent::UserMessage {
+            text: text.to_string(),
+            at: now_ms(),
+        });
+        self.queued = Some(vec![text_block(text)]);
+        self.turn += 1;
+        self.before = None;
+        if let Some(repo) = self.repo.clone() {
+            self.awaiting_checkpoint = true;
+            let (tx, turn) = (self.inputs.clone(), self.turn);
+            let _ = thread::Builder::new()
+                .name("checkpoint".into())
+                .spawn(move || {
+                    let result = repo.checkpoint().map_err(|e| e.to_string());
+                    let _ = tx.send_blocking(Input(InputKind::Checkpoint { turn, result }));
+                });
+        }
+        self.send_queued();
+        Ok(())
+    }
+
+    /// `workbench.action.chat.cancel`: stop the turn. Pending permission prompts are answered
+    /// `cancelled`, as ACP requires.
+    pub fn cancel(&mut self) {
+        for p in self.permissions.drain(..) {
+            p.reply.ok(RequestPermissionResponse::new(
+                RequestPermissionOutcome::Cancelled,
+            ));
+        }
+        if self.queued.take().is_some() {
+            self.awaiting_checkpoint = false;
+            self.end_turn(Stop::Cancelled);
+            return;
+        }
+        if self.status == Status::Prompting
+            && let Some(id) = &self.session_id
+        {
+            self.client.cancel(id);
+            self.status = Status::Cancelling;
+        }
+    }
+
+    /// Answer the permission prompt for `tool_call_id`. False if there is none.
+    pub fn answer_permission(&mut self, tool_call_id: &str, choice: PermissionChoice) -> bool {
+        let Some(i) = self
+            .permissions
+            .iter()
+            .position(|p| p.tool_call_id == tool_call_id)
+        else {
+            return false;
+        };
+        let p = self.permissions.remove(i);
+        let outcome = match p.option_for(choice) {
+            Some(o) => {
+                RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(o.id.clone()))
+            }
+            None => RequestPermissionOutcome::Cancelled,
+        };
+        p.reply.ok(RequestPermissionResponse::new(outcome));
+        true
+    }
+
+    pub fn set_mode(&mut self, mode: &str) {
+        if let Some(session) = &self.session_id {
+            let mode = SessionModeId::new(mode);
+            let id = self.client.set_mode(session, &mode);
+            self.pending.insert(id, Pending::SetMode(mode));
+        }
+    }
+
+    pub fn set_config_option(&mut self, config: &str, value: &str) {
+        if let Some(session) = &self.session_id {
+            let id = self.client.set_config_option(
+                session,
+                &SessionConfigId::new(config),
+                &SessionConfigValueId::new(value),
+            );
+            self.pending.insert(id, Pending::SetConfig);
+        }
+    }
+
+    /// Stop the agent (closing the panel, switching agents). Its exit arrives as input.
+    pub fn shutdown(&mut self) {
+        self.terminals.kill_all();
+        self.client.peer().shutdown();
+    }
+
+    // ---- input ----------------------------------------------------------------------------
+
+    pub fn handle(&mut self, input: Input, docs: &mut dyn HostDelegate) -> Vec<HostEvent> {
+        let mut out = Vec::new();
+        match input.0 {
+            InputKind::Agent(incoming) => {
+                if let Some(event) = classify(incoming) {
+                    self.agent_event(event, docs, &mut out);
+                }
+            }
+            InputKind::Checkpoint { turn, result } => {
+                if turn == self.turn && self.awaiting_checkpoint {
+                    self.awaiting_checkpoint = false;
+                    match result {
+                        Ok(cp) => self.before = Some(cp),
+                        Err(e) => tracing::warn!("checkpoint failed: {e}"),
+                    }
+                    self.send_queued();
+                }
+            }
+            InputKind::TurnDiff { files } => {
+                let mut changed = Vec::new();
+                for (path, before, after) in files {
+                    self.review.record(path.clone(), before, after);
+                    changed.push(path);
+                }
+                if !changed.is_empty() {
+                    out.push(HostEvent::FilesChanged(changed));
+                }
+            }
+        }
+        out
+    }
+
+    fn agent_event(
+        &mut self,
+        event: ClientEvent,
+        docs: &mut dyn HostDelegate,
+        out: &mut Vec<HostEvent>,
+    ) {
+        match event {
+            ClientEvent::Update(n) => self.update(n.update),
+            ClientEvent::Request(req) => self.request(req, docs, out),
+            ClientEvent::Response { id, result } => self.response(id, result, out),
+            ClientEvent::Closed(info) => {
+                self.status = Status::Closed;
+                self.terminals.kill_all();
+                self.permissions.clear();
+                self.queued = None;
+                let message = exit_message(&self.agent.name, &info);
+                if self.is_busy() {
+                    let stop = Stop::Error { message };
+                    self.end_turn(stop.clone());
+                    out.push(HostEvent::TurnEnded(stop));
+                } else if info.exit.as_ref().is_none_or(|e| !e.success()) {
+                    self.notice(NoticeLevel::Error, message);
+                }
+                out.push(HostEvent::Closed);
+            }
+        }
+    }
+
+    fn update(&mut self, update: SessionUpdate) {
+        if self.replaying {
+            return;
+        }
+        match &update {
+            SessionUpdate::CurrentModeUpdate(u) => {
+                if let Some(m) = &mut self.modes {
+                    m.current_mode_id = u.current_mode_id.clone();
+                }
+            }
+            SessionUpdate::ConfigOptionUpdate(u) => self.config_options = u.config_options.clone(),
+            SessionUpdate::UsageUpdate(u) => {
+                self.usage = Some(Usage {
+                    used: u.used,
+                    size: u.size,
+                })
+            }
+            _ => {
+                if let Some(event) = nv_threads::acp::event(&update) {
+                    self.record(event);
+                }
+            }
+        }
+    }
+
+    fn request(
+        &mut self,
+        req: AgentRequest,
+        docs: &mut dyn HostDelegate,
+        out: &mut Vec<HostEvent>,
+    ) {
+        let Some(req) = self.terminals.handle(req, &self.cwd) else {
+            return;
+        };
+        match req {
+            AgentRequest::ReadTextFile(r, reply) => {
+                let text = match docs.open_text(&r.path) {
+                    Some(t) => Ok(t),
+                    None => std::fs::read_to_string(&r.path).map_err(|e| {
+                        RpcError::new(
+                            RpcError::INTERNAL_ERROR,
+                            format!("{}: {e}", r.path.display()),
+                        )
+                    }),
+                };
+                reply.respond(
+                    text.map(|t| ReadTextFileResponse::new(read_lines(&t, r.line, r.limit))),
+                );
+            }
+            AgentRequest::WriteTextFile(r, reply) => {
+                reply.respond(
+                    self.write_file(&r.path, &r.content, docs)
+                        .map(|()| WriteTextFileResponse::new()),
+                );
+            }
+            AgentRequest::RequestPermission(r, reply) => self.permission(*r, reply, out),
+            // Terminal requests were handled above.
+            other => tracing::warn!("unhandled agent request {other:?}"),
+        }
+    }
+
+    /// `fs/write_text_file`: an open document takes the change as one undo step and is saved;
+    /// any other file is written on disk. Either way the change joins the review.
+    fn write_file(
+        &mut self,
+        path: &Path,
+        content: &str,
+        docs: &mut dyn HostDelegate,
+    ) -> Result<(), RpcError> {
+        let fail = |e: String| RpcError::internal(format!("{}: {e}", path.display()));
+        let (before, after) = match docs.open_text(path) {
+            Some(open) => {
+                let after = match_line_endings(&open, content);
+                docs.edit_open(path, &edits_between(&open, &after))
+                    .map_err(fail)?;
+                (Some(open), after)
+            }
+            None => {
+                let before = std::fs::read_to_string(path).ok();
+                let after = match &before {
+                    Some(b) => match_line_endings(b, content),
+                    None => content.to_string(),
+                };
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).map_err(|e| fail(e.to_string()))?;
+                }
+                std::fs::write(path, &after).map_err(|e| fail(e.to_string()))?;
+                (before, after)
+            }
+        };
+        self.review.record(canonical(path), before, Some(after));
+        Ok(())
+    }
+
+    fn permission(
+        &mut self,
+        r: RequestPermissionRequest,
+        reply: Reply<RequestPermissionResponse>,
+        out: &mut Vec<HostEvent>,
+    ) {
+        let id = r.tool_call.tool_call_id.0.to_string();
+        // Show the call being asked about, even if the agent never announced it.
+        self.record(ThreadEvent::ToolCallUpdate(nv_threads::acp::tool_patch(
+            &r.tool_call,
+        )));
+        let title = r
+            .tool_call
+            .fields
+            .title
+            .clone()
+            .or_else(|| self.thread.tool_call(&id).map(|t| t.title.clone()))
+            .unwrap_or_default();
+        self.permissions.push(PermissionPrompt {
+            tool_call_id: id.clone(),
+            title,
+            options: r
+                .options
+                .iter()
+                .map(|o| PermissionOptionInfo {
+                    id: o.option_id.0.to_string(),
+                    name: o.name.clone(),
+                    kind: o.kind,
+                })
+                .collect(),
+            reply,
+        });
+        out.push(HostEvent::PermissionRequested { tool_call_id: id });
+    }
+
+    fn response(
+        &mut self,
+        id: RequestId,
+        result: Result<serde_json::Value, RpcError>,
+        out: &mut Vec<HostEvent>,
+    ) {
+        let Some(pending) = self.pending.remove(&id) else {
+            tracing::debug!(%id, "response to no request");
+            return;
+        };
+        match pending {
+            Pending::Initialize => match result.and_then(decode::<InitializeResponse>) {
+                Ok(r) => {
+                    let info = AgentInfo::from_response(&r);
+                    let can_load = info.load_session;
+                    self.info = Some(info);
+                    match self.resume.clone() {
+                        Some(session) if can_load => {
+                            self.replaying = true;
+                            let id = self.client.load_session(&session, &self.cwd);
+                            self.pending.insert(id, Pending::LoadSession);
+                        }
+                        other => {
+                            // An agent that cannot resume starts a new run of the thread.
+                            if other.is_some() {
+                                self.resume = None;
+                                self.start_new_run();
+                            }
+                            let id = self.client.new_session(&self.cwd);
+                            self.pending.insert(id, Pending::NewSession);
+                        }
+                    }
+                }
+                Err(e) => self.fail_start(&e, out),
+            },
+            Pending::NewSession => match result.and_then(decode::<NewSessionResponse>) {
+                Ok(r) => {
+                    self.modes = r.modes;
+                    self.config_options = r.config_options.unwrap_or_default();
+                    self.bind(r.session_id);
+                }
+                Err(e) => self.fail_start(&e, out),
+            },
+            Pending::LoadSession => {
+                self.replaying = false;
+                match result.and_then(decode::<LoadSessionResponse>) {
+                    Ok(r) => {
+                        self.modes = r.modes;
+                        self.config_options = r.config_options.unwrap_or_default();
+                        if let Some(s) = self.resume.take() {
+                            self.session_id = Some(s);
+                        }
+                        self.status = Status::Ready;
+                        self.send_queued();
+                    }
+                    Err(e) => {
+                        tracing::info!("session/load failed: {e}");
+                        self.resume = None;
+                        self.start_new_run();
+                        self.notice(
+                            NoticeLevel::Info,
+                            format!(
+                                "{} could not resume the session; started a new one.",
+                                self.agent.name
+                            ),
+                        );
+                        let id = self.client.new_session(&self.cwd);
+                        self.pending.insert(id, Pending::NewSession);
+                    }
+                }
+            }
+            // The agent died mid-turn: its exit, which follows, ends the turn with the reason.
+            Pending::Prompt if matches!(&result, Err(e) if e.code == CONNECTION_CLOSED) => {}
+            Pending::Prompt => {
+                let stop = match result.and_then(decode::<PromptResponse>) {
+                    Ok(r) => nv_threads::acp::stop(r.stop_reason),
+                    Err(e) => Stop::Error { message: e.message },
+                };
+                self.status = Status::Ready;
+                for p in self.permissions.drain(..) {
+                    p.reply.ok(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Cancelled,
+                    ));
+                }
+                self.end_turn(stop.clone());
+                self.collect_turn_diff();
+                out.push(HostEvent::TurnEnded(stop));
+            }
+            Pending::SetMode(mode) => match result {
+                Ok(_) => {
+                    if let Some(m) = &mut self.modes {
+                        m.current_mode_id = mode;
+                    }
+                }
+                Err(e) => self.notice(NoticeLevel::Warning, e.message),
+            },
+            Pending::SetConfig => match result.and_then(decode::<SetSessionConfigOptionResponse>) {
+                Ok(r) => self.config_options = r.config_options,
+                Err(e) => self.notice(NoticeLevel::Warning, e.message),
+            },
+        }
+    }
+
+    fn start_new_run(&mut self) {
+        self.record(ThreadEvent::RunStarted {
+            agent_id: self.agent.id.clone(),
+            agent_name: self.agent.name.clone(),
+            at: now_ms(),
+        });
+    }
+
+    fn bind(&mut self, session: SessionId) {
+        self.record(ThreadEvent::SessionBound {
+            session_id: session.0.to_string(),
+        });
+        self.session_id = Some(session);
+        self.status = Status::Ready;
+        self.send_queued();
+    }
+
+    /// The agent could not start a session: say why (sign-in problems in the words of the
+    /// agent's CLI) and stop it.
+    fn fail_start(&mut self, e: &RpcError, out: &mut Vec<HostEvent>) {
+        let message = if e.code == AUTH_REQUIRED {
+            format!(
+                "{} is not signed in. Run `{}` in a terminal to sign in, then try again.",
+                self.agent.name, self.agent.command
+            )
+        } else {
+            format!(
+                "{} could not start a session: {}",
+                self.agent.name, e.message
+            )
+        };
+        self.status = Status::Closed;
+        if self.queued.take().is_some() {
+            self.end_turn(Stop::Error { message });
+        } else {
+            self.notice(NoticeLevel::Error, message);
+        }
+        self.client.peer().shutdown();
+        out.push(HostEvent::Closed);
+    }
+
+    fn send_queued(&mut self) {
+        if self.status != Status::Ready || self.awaiting_checkpoint {
+            return;
+        }
+        let (Some(session), Some(blocks)) = (self.session_id.clone(), self.queued.take()) else {
+            return;
+        };
+        let id = self.client.prompt(&session, blocks);
+        self.pending.insert(id, Pending::Prompt);
+        self.status = Status::Prompting;
+    }
+
+    /// After a turn in a git repository: what the agent changed on disk since the turn's
+    /// checkpoint, computed off this thread and delivered as input.
+    fn collect_turn_diff(&mut self) {
+        let (Some(repo), Some(before)) = (self.repo.clone(), self.before.take()) else {
+            return;
+        };
+        let tx = self.inputs.clone();
+        let _ = thread::Builder::new()
+            .name("turn-diff".into())
+            .spawn(move || {
+                let files = match turn_diff(&repo, &before) {
+                    Ok(files) => files,
+                    Err(e) => {
+                        tracing::warn!("turn diff failed: {e}");
+                        return;
+                    }
+                };
+                let _ = tx.send_blocking(Input(InputKind::TurnDiff { files }));
+            });
+    }
+
+    fn end_turn(&mut self, stop: Stop) {
+        self.record(ThreadEvent::TurnEnded { stop, at: now_ms() });
+        // Compact the log at turn boundaries: streamed chunks become one line per part.
+        if let Some(store) = &self.store {
+            match store.rewrite(&self.thread) {
+                Ok(()) => self.log = store.open(&self.thread.id).ok(),
+                Err(e) => tracing::warn!("cannot compact thread log: {e}"),
+            }
+        }
+    }
+
+    fn notice(&mut self, level: NoticeLevel, text: String) {
+        self.record(ThreadEvent::Notice {
+            level,
+            text,
+            at: now_ms(),
+        });
+    }
+
+    fn open_log(&mut self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let log = match store.open(&self.thread.id) {
+            Ok(log) => Ok(log),
+            Err(_) => store.create(&self.thread),
+        };
+        match log {
+            Ok(log) => self.log = Some(log),
+            Err(e) => tracing::warn!("thread {} will not be saved: {e}", self.thread.id),
+        }
+    }
+
+    fn record(&mut self, event: ThreadEvent) {
+        self.thread.apply(&event);
+        if let Some(log) = &mut self.log
+            && let Err(e) = log.append(&event)
+        {
+            tracing::warn!("cannot append to thread log: {e}");
+            self.log = None;
+        }
+    }
+}
+
+/// `path` with its directory resolved, so review entries from `fs/write_text_file` and from
+/// git (which reports the canonical root) meet.
+fn canonical(path: &Path) -> PathBuf {
+    match (
+        path.parent().and_then(|d| std::fs::canonicalize(d).ok()),
+        path.file_name(),
+    ) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+type FileChange = (PathBuf, Option<String>, Option<String>);
+
+fn turn_diff(repo: &Repo, before: &Checkpoint) -> Result<Vec<FileChange>, nv_git::GitError> {
+    let after = repo.checkpoint()?;
+    Ok(repo
+        .changes(&before.0, &after.0)?
+        .into_iter()
+        .map(|c| {
+            let old = repo.read(&before.0, &c.path);
+            let new = repo.read(&after.0, &c.path);
+            (repo.root().join(&c.path), old, new)
+        })
+        .collect())
+}

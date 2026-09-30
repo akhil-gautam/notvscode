@@ -1,0 +1,25 @@
+[package]
+name = "nv_agent_host"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+nv_acp.workspace = true
+nv_agents.workspace = true
+nv_git.workspace = true
+nv_jsonrpc.workspace = true
+nv_review.workspace = true
+nv_text.workspace = true
+nv_threads.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+nv_fake_agent.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

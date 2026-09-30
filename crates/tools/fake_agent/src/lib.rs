@@ -122,6 +122,11 @@ pub enum Step {
         path: PathBuf,
         content: String,
     },
+    /// Write a file straight to disk, as agents with their own file tools (OpenCode) do.
+    Disk {
+        path: PathBuf,
+        content: String,
+    },
     /// `session/request_permission` for tool call `tool` with Allow / Always Allow / Reject.
     /// Rejected: the tool call fails, "Permission denied." is sent and the turn ends.
     /// Cancelled: the turn ends `cancelled`.
@@ -330,6 +335,13 @@ impl Agent {
                     responder.respond(Err(RpcError::invalid_params("session/prompt")));
                     return;
                 };
+                // Clear a stale cancel here, in wire order: a cancel sent right behind the
+                // prompt must still stop the turn.
+                self.sessions()
+                    .entry(req.session_id.0.to_string())
+                    .or_default()
+                    .cancelled
+                    .store(false, Ordering::SeqCst);
                 // Turns run on their own thread so cancel notifications and responses to the
                 // agent's own requests keep flowing.
                 thread::spawn(move || self.turn(req, responder));
@@ -353,12 +365,12 @@ impl Agent {
     fn turn(&self, req: PromptRequest, responder: Responder) {
         let session = req.session_id.0.to_string();
         let text = prompt_text(&req.prompt);
-        let cancelled = {
-            let mut sessions = self.sessions();
-            let state = sessions.entry(session.clone()).or_default();
-            state.cancelled.store(false, Ordering::SeqCst);
-            state.cancelled.clone()
-        };
+        let cancelled = self
+            .sessions()
+            .entry(session.clone())
+            .or_default()
+            .cancelled
+            .clone();
         let default_turn = Turn {
             when: None,
             steps: vec![Step::Text {
@@ -506,6 +518,11 @@ impl Agent {
                 let req = WriteTextFileRequest::new(session.to_string(), path, content);
                 let got: Result<Value, String> = self.call("fs/write_text_file", to_value(&req));
                 if let Err(e) = got {
+                    self.text(session, &format!("write failed: {e}"), said);
+                }
+            }
+            Step::Disk { path, content } => {
+                if let Err(e) = std::fs::write(&path, content) {
                     self.text(session, &format!("write failed: {e}"), said);
                 }
             }

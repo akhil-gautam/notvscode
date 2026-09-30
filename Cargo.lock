@@ -3625,6 +3625,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_agent_host"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "nv_acp",
+ "nv_agents",
+ "nv_fake_agent",
+ "nv_git",
+ "nv_jsonrpc",
+ "nv_review",
+ "nv_text",
+ "nv_threads",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "nv_agents"
 version = "0.1.0"
 dependencies = [

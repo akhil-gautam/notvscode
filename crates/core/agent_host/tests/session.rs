@@ -1,0 +1,515 @@
+//! The agent host against the scripted fake agent, in process.
+use nv_agent_host::{
+    AgentRef, AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, PromptError, Status,
+    exit_message,
+};
+use nv_fake_agent::{Script, Step, Turn, in_process};
+use nv_jsonrpc::{CloseInfo, ExitInfo, Peer};
+use nv_text::TextEdit;
+use nv_threads::{
+    Entry, NoticeLevel, Part, PlanStatus, Stop, Thread, ThreadStore, ToolContent, ToolStatus,
+};
+use serde_json::json;
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// Documents "open in the editor": edits land here and are saved to disk.
+#[derive(Default)]
+struct Docs {
+    open: HashMap<PathBuf, String>,
+    edits: Vec<(PathBuf, Vec<TextEdit>)>,
+}
+
+impl HostDelegate for Docs {
+    fn open_text(&mut self, path: &Path) -> Option<String> {
+        self.open.get(path).cloned()
+    }
+    fn edit_open(&mut self, path: &Path, edits: &[TextEdit]) -> Result<(), String> {
+        let text = self.open.get_mut(path).ok_or("not open")?;
+        let mut sorted = edits.to_vec();
+        sorted.sort_by_key(|e| std::cmp::Reverse(e.range.start));
+        for e in sorted {
+            text.replace_range(e.range.clone(), &e.new_text);
+        }
+        fs::write(path, text.as_bytes()).map_err(|e| e.to_string())?;
+        self.edits.push((path.to_path_buf(), edits.to_vec()));
+        Ok(())
+    }
+}
+
+fn fake() -> AgentRef {
+    AgentRef {
+        id: "fake".into(),
+        name: "Fake Agent".into(),
+        command: "nv-fake-agent".into(),
+    }
+}
+
+struct Harness {
+    session: AgentSession,
+    rx: async_channel::Receiver<Input>,
+    docs: Docs,
+    events: Vec<HostEvent>,
+    dir: tempfile::TempDir,
+}
+
+fn steps(steps: serde_json::Value) -> Script {
+    Script {
+        turns: vec![Turn {
+            when: None,
+            steps: serde_json::from_value::<Vec<Step>>(steps).expect("steps"),
+        }],
+        ..Script::default()
+    }
+}
+
+impl Harness {
+    fn new(script: Script) -> Harness {
+        let dir = tempfile::tempdir().expect("tempdir");
+        Harness::start(script, dir, None, None)
+    }
+
+    fn start(
+        script: Script,
+        dir: tempfile::TempDir,
+        thread: Option<Thread>,
+        store: Option<ThreadStore>,
+    ) -> Harness {
+        let cwd = dir.path().canonicalize().expect("canonical");
+        let thread = thread.unwrap_or_else(|| Thread::with_id("t1".into(), cwd.clone(), 1));
+        let (reader, writer) = in_process(script);
+        let (peer, peer_rx) = Peer::from_streams(reader, writer);
+        let (session, rx) = AgentSession::connect(fake(), peer, peer_rx, cwd, thread, store);
+        let mut h = Harness {
+            session,
+            rx,
+            docs: Docs::default(),
+            events: Vec::new(),
+            dir,
+        };
+        h.until("the session is ready", |s| s.status() != Status::Starting);
+        h
+    }
+
+    fn cwd(&self) -> PathBuf {
+        self.dir.path().canonicalize().expect("canonical")
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&AgentSession) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(&self.session) {
+            assert!(Instant::now() < deadline, "timed out waiting until {what}");
+            match self.rx.try_recv() {
+                Ok(input) => {
+                    let events = self.session.handle(input, &mut self.docs);
+                    self.events.extend(events);
+                }
+                Err(async_channel::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(1))
+                }
+                Err(async_channel::TryRecvError::Closed) => panic!("inputs closed before {what}"),
+            }
+        }
+    }
+
+    fn turn(&mut self, text: &str) {
+        self.session.prompt(text).expect("prompt");
+        self.until("the turn ends", |s| !s.is_busy());
+    }
+
+    /// The last agent entry's parts.
+    fn parts(&self) -> Vec<Part> {
+        self.session
+            .thread()
+            .entries
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Entry::Agent { parts, .. } => Some(parts.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    fn said(&self) -> String {
+        self.parts()
+            .iter()
+            .filter_map(|p| match p {
+                Part::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn last_stop(&self) -> Option<Stop> {
+        self.session
+            .thread()
+            .entries
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Entry::Agent { stop, .. } => stop.clone(),
+                _ => None,
+            })
+    }
+}
+
+#[test]
+fn a_turn_streams_into_the_thread() {
+    let mut h = Harness::new(steps(json!([
+        {"do": "commands", "names": ["init", "review"]},
+        {"do": "thought", "text": "Reading"},
+        {"do": "thought", "text": " first"},
+        {"do": "plan", "entries": [["Read main.rs", "in_progress"], ["Fix it", "pending"]]},
+        {"do": "tool", "id": "c1", "title": "Read main.rs", "kind": "read"},
+        {"do": "tool_update", "id": "c1", "status": "completed", "text": "fn main() {}"},
+        {"do": "text", "text": "All "},
+        {"do": "text", "text": "good."}
+    ])));
+    assert_eq!(h.session.status(), Status::Ready);
+    assert_eq!(h.session.session_id(), Some("fake-1"));
+    assert_eq!(
+        h.session.agent_info().and_then(|i| i.name.as_deref()),
+        Some("Fake Agent")
+    );
+    h.turn("Check main.rs");
+    let t = h.session.thread();
+    assert_eq!(t.title, "Check main.rs");
+    assert_eq!(t.runs.len(), 1);
+    assert_eq!(t.runs[0].session_id.as_deref(), Some("fake-1"));
+    assert_eq!(t.commands, ["init", "review"]);
+    assert_eq!(t.plan[0].status, PlanStatus::InProgress);
+    let parts = h.parts();
+    assert_eq!(
+        parts[0],
+        Part::Thought {
+            text: "Reading first".into()
+        }
+    );
+    let Part::Tool(call) = &parts[1] else {
+        panic!("{parts:?}")
+    };
+    assert_eq!(call.status, ToolStatus::Completed);
+    assert_eq!(
+        call.content,
+        [ToolContent::Text {
+            text: "fn main() {}".into()
+        }]
+    );
+    assert_eq!(h.said(), "All good.");
+    assert_eq!(h.last_stop(), Some(Stop::EndTurn));
+    assert!(h.events.contains(&HostEvent::TurnEnded(Stop::EndTurn)));
+    assert_eq!(h.session.status(), Status::Ready);
+}
+
+#[test]
+fn prompts_are_refused_while_busy_or_empty() {
+    let script: Script = serde_json::from_value(json!({"turns": [
+        {"when": "wait", "steps": [{"do": "sleep", "ms": 5000}]}
+    ]}))
+    .expect("script");
+    let mut h = Harness::new(script);
+    assert_eq!(h.session.prompt("  "), Err(PromptError::Empty));
+    h.session.prompt("wait").expect("prompt");
+    assert_eq!(h.session.prompt("again"), Err(PromptError::Busy));
+    h.until("the prompt is sent", |s| s.status() == Status::Prompting);
+    h.session.cancel();
+    assert_eq!(h.session.status(), Status::Cancelling);
+    h.until("the turn ends", |s| !s.is_busy());
+    assert_eq!(h.last_stop(), Some(Stop::Cancelled));
+    h.turn("next");
+    assert_eq!(h.session.thread().user_messages().count(), 2);
+}
+
+#[test]
+fn reads_see_unsaved_editor_text_and_disk_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    let (open, closed) = (cwd.join("open.rs"), cwd.join("closed.rs"));
+    fs::write(&open, "on disk\n").expect("write");
+    fs::write(&closed, "one\ntwo\nthree\n").expect("write");
+    let script = steps(json!([
+        {"do": "read", "path": open, "echo": true},
+        {"do": "read", "path": closed, "line": 2, "limit": 1, "echo": true},
+        {"do": "read", "path": cwd.join("missing.rs"), "echo": true}
+    ]));
+    let mut h = Harness::start(script, dir, None, None);
+    h.docs.open.insert(open, "unsaved\n".into());
+    h.turn("read");
+    let said = h.said();
+    assert!(said.starts_with("unsaved\ntwo\nread failed:"), "{said:?}");
+}
+
+#[test]
+fn writes_go_through_open_documents_and_join_the_review() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    let open = cwd.join("open.rs");
+    let crlf = cwd.join("crlf.txt");
+    let new = cwd.join("src/new.rs");
+    fs::write(&open, "fn a() {}\nfn b() {}\n").expect("write");
+    fs::write(&crlf, "x\r\ny\r\n").expect("write");
+    let script = steps(json!([
+        {"do": "write", "path": open, "content": "fn a() {}\nfn b() { todo() }\n"},
+        {"do": "write", "path": crlf, "content": "x\nz\n"},
+        {"do": "write", "path": new, "content": "pub fn n() {}\n"}
+    ]));
+    let mut h = Harness::start(script, dir, None, None);
+    h.docs
+        .open
+        .insert(open.clone(), "fn a() {}\nfn b() {}\n".into());
+    h.turn("write");
+    assert_eq!(h.said(), "");
+    // One minimal edit to the open document, which was then saved.
+    assert_eq!(
+        h.docs.edits,
+        [(
+            open.clone(),
+            vec![TextEdit {
+                range: 10..20,
+                new_text: "fn b() { todo() }\n".into()
+            }]
+        )]
+    );
+    assert_eq!(
+        fs::read_to_string(&open).expect("read"),
+        "fn a() {}\nfn b() { todo() }\n"
+    );
+    assert_eq!(fs::read_to_string(&crlf).expect("read"), "x\r\nz\r\n");
+    assert_eq!(fs::read_to_string(&new).expect("read"), "pub fn n() {}\n");
+    let review = h.session.review();
+    assert_eq!(review.pending().count(), 3);
+    assert_eq!(
+        review.file(&open).and_then(|f| f.baseline.as_deref()),
+        Some("fn a() {}\nfn b() {}\n")
+    );
+    assert!(review.file(&new).is_some_and(|f| f.created()));
+    assert_eq!(review.file(&crlf).map(|f| f.stats()), Some((1, 1)));
+}
+
+#[test]
+fn permission_prompts_wait_for_the_user() {
+    let script = steps(json!([
+        {"do": "tool", "id": "rm", "title": "rm -rf build", "kind": "delete"},
+        {"do": "permission", "tool": "rm", "title": "rm -rf build"},
+        {"do": "tool_update", "id": "rm", "status": "completed"},
+        {"do": "text", "text": "Deleted."}
+    ]));
+    let mut h = Harness::new(script.clone());
+    h.session.prompt("clean").expect("prompt");
+    h.until("the permission prompt", |s| !s.permissions().is_empty());
+    let p = &h.session.permissions()[0];
+    assert_eq!(
+        (p.tool_call_id.as_str(), p.title.as_str()),
+        ("rm", "rm -rf build")
+    );
+    assert_eq!(p.options.len(), 3);
+    assert_eq!(
+        p.option_for(PermissionChoice::AllowAlways)
+            .map(|o| o.name.as_str()),
+        Some("Always Allow")
+    );
+    assert!(h.events.contains(&HostEvent::PermissionRequested {
+        tool_call_id: "rm".into()
+    }));
+    assert!(
+        !h.session
+            .answer_permission("other", PermissionChoice::AllowOnce)
+    );
+    assert!(
+        h.session
+            .answer_permission("rm", PermissionChoice::AllowOnce)
+    );
+    h.until("the turn ends", |s| !s.is_busy());
+    assert_eq!(h.said(), "Deleted.");
+
+    let mut h = Harness::new(script.clone());
+    h.session.prompt("clean").expect("prompt");
+    h.until("the permission prompt", |s| !s.permissions().is_empty());
+    h.session.answer_permission("rm", PermissionChoice::Reject);
+    h.until("the turn ends", |s| !s.is_busy());
+    assert_eq!(h.said(), "Permission denied.");
+    assert_eq!(
+        h.session.thread().tool_call("rm").map(|c| c.status),
+        Some(ToolStatus::Failed)
+    );
+
+    let mut h = Harness::new(script);
+    h.session.prompt("clean").expect("prompt");
+    h.until("the permission prompt", |s| !s.permissions().is_empty());
+    h.session.cancel();
+    assert!(h.session.permissions().is_empty());
+    h.until("the turn ends", |s| !s.is_busy());
+    assert_eq!(h.last_stop(), Some(Stop::Cancelled));
+}
+
+#[test]
+fn terminals_run_in_the_session_directory() {
+    let mut h = Harness::new(steps(json!([
+        {"do": "terminal", "id": "t", "command": "pwd", "echo": true}
+    ])));
+    h.turn("where");
+    let cwd = h.cwd();
+    assert_eq!(h.said().trim_end(), cwd.to_string_lossy());
+    let call = h
+        .session
+        .thread()
+        .tool_call("t")
+        .cloned()
+        .expect("tool call");
+    assert!(matches!(
+        call.content.as_slice(),
+        [ToolContent::Terminal { .. }]
+    ));
+}
+
+#[test]
+fn an_agent_that_dies_mid_turn_ends_it_with_an_error() {
+    let mut h = Harness::new(steps(json!([
+        {"do": "text", "text": "Working"},
+        {"do": "crash", "code": 3}
+    ])));
+    h.turn("go");
+    assert_eq!(h.session.status(), Status::Closed);
+    let Some(Stop::Error { message }) = h.last_stop() else {
+        panic!("{:?}", h.last_stop())
+    };
+    assert_eq!(message, "Fake Agent closed the connection.");
+    assert!(h.events.contains(&HostEvent::Closed));
+    assert_eq!(h.session.prompt("again"), Err(PromptError::Closed));
+}
+
+#[test]
+fn exit_messages_quote_the_end_of_stderr() {
+    let info = CloseInfo {
+        exit: Some(ExitInfo {
+            code: Some(1),
+            signal: None,
+        }),
+        stderr_tail: (1..=8).map(|i| format!("line {i}\n")).collect::<String>() + "\n",
+        malformed_lines: 0,
+    };
+    assert_eq!(
+        exit_message("Gemini CLI", &info),
+        "Gemini CLI exited with code 1.\n\nline 4\nline 5\nline 6\nline 7\nline 8"
+    );
+    let killed = CloseInfo {
+        exit: Some(ExitInfo {
+            code: None,
+            signal: Some(9),
+        }),
+        stderr_tail: String::new(),
+        malformed_lines: 0,
+    };
+    assert_eq!(exit_message("X", &killed), "X was stopped by signal 9.");
+}
+
+#[test]
+fn a_signed_out_agent_says_how_to_sign_in() {
+    let script: Script = serde_json::from_value(json!({
+        "new_session_error": {"code": -32000, "message": "Authentication required"}
+    }))
+    .expect("script");
+    let h = Harness::new(script);
+    assert_eq!(h.session.status(), Status::Closed);
+    let notice = h.session.thread().entries.iter().find_map(|e| match e {
+        Entry::Notice { level, text, .. } => Some((*level, text.clone())),
+        _ => None,
+    });
+    assert_eq!(
+        notice,
+        Some((
+            NoticeLevel::Error,
+            "Fake Agent is not signed in. Run `nv-fake-agent` in a terminal to sign in, then \
+             try again."
+                .into()
+        ))
+    );
+}
+
+#[test]
+fn threads_are_saved_as_they_happen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ThreadStore::new(dir.path().join("threads"));
+    let work = tempfile::tempdir().expect("work");
+    let mut h = Harness::start(
+        steps(json!([{"do": "text", "text": "Saved"}])),
+        work,
+        None,
+        Some(store.clone()),
+    );
+    h.turn("remember this");
+    let loaded = store.load("t1").expect("load");
+    assert_eq!(&loaded, h.session.thread());
+    assert_eq!(store.list()[0].title, "remember this");
+}
+
+#[test]
+fn the_same_agent_resumes_its_session() {
+    let mut h = Harness::new(Script::default());
+    h.turn("one");
+    let thread = h.session.thread().clone();
+    let resumed = Harness::start(Script::default(), h.dir, Some(thread.clone()), None);
+    assert_eq!(resumed.session.status(), Status::Ready);
+    assert_eq!(resumed.session.session_id(), Some("fake-1"));
+    assert_eq!(
+        resumed.session.thread(),
+        &thread,
+        "a resumed session adds no run"
+    );
+
+    // An agent that cannot load sessions starts a new run of the thread instead.
+    let no_load: Script = serde_json::from_value(json!({"load_session": false})).expect("script");
+    let mut fresh = Harness::start(no_load, resumed.dir, Some(thread), None);
+    assert_eq!(fresh.session.thread().runs.len(), 2);
+    fresh.turn("two");
+    assert_eq!(fresh.said(), "You said: two");
+    assert!(matches!(
+        fresh.session.thread().entries.last(),
+        Some(Entry::Agent { run: 1, .. })
+    ));
+}
+
+#[test]
+fn files_the_agent_writes_itself_are_reviewed_through_git() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&cwd)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .expect("git")
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    fs::write(cwd.join("main.rs"), "fn main() {}\n").expect("write");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "init"]);
+    let target = cwd.join("main.rs");
+    let mut h = Harness::start(
+        steps(json!([
+            {"do": "disk", "path": target, "content": "fn main() { run() }\n"},
+            {"do": "text", "text": "Edited."}
+        ])),
+        dir,
+        None,
+        None,
+    );
+    h.turn("edit");
+    h.until("the turn's changes are collected", |s| {
+        !s.review().is_empty()
+    });
+    let file = h.session.review().file(&target).expect("reviewed");
+    assert_eq!(file.baseline.as_deref(), Some("fn main() {}\n"));
+    assert_eq!(file.current.as_deref(), Some("fn main() { run() }\n"));
+    assert!(h.events.contains(&HostEvent::FilesChanged(vec![target])));
+}

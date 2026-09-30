@@ -1,4 +1,4 @@
-use nv_review::{FileReview, ReviewAction, ReviewSet, hunks};
+use nv_review::{FileReview, ReviewAction, ReviewSet, edits_between, hunks};
 use nv_text::TextEdit;
 use proptest::prelude::*;
 use std::path::{Path, PathBuf};
@@ -172,6 +172,11 @@ fn lines() -> impl Strategy<Value = String> {
 }
 
 proptest! {
+    #[test]
+    fn minimal_edits_turn_old_into_new(old in lines(), new in lines()) {
+        prop_assert_eq!(apply(&old, &edits_between(&old, &new)), new);
+    }
+
     /// Whatever is kept or undone, in whatever order, the emitted edits track the file and
     /// every decision shrinks what is left to review (the hunks are re-diffed, so their count
     /// may not drop, but the changed lines do).

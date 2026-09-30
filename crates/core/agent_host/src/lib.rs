@@ -1,0 +1,14 @@
+//! One agent working on one thread: [`AgentSession`] drives an agent over ACP, keeps the
+//! canonical thread (and its log on disk) up to date, answers the agent's file, permission and
+//! terminal requests, and collects what the agent changed for review. It is a plain state
+//! machine: the owner feeds it the [`Input`]s from its channel and the user's actions, on one
+//! thread. Documents open in editors are reached through a [`HostDelegate`]. No UI
+//! dependencies.
+mod delegate;
+mod session;
+
+pub use delegate::{HostDelegate, NoDocuments, match_line_endings, read_lines};
+pub use session::{
+    AgentRef, AgentSession, HostEvent, Input, PermissionChoice, PermissionOptionInfo,
+    PermissionPrompt, PromptError, Status, Usage, exit_message,
+};
