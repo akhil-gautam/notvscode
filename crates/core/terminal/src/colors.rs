@@ -181,6 +181,25 @@ const XTERM_ANSI: [Rgb8; 16] = [
     Rgb8(0xee, 0xee, 0xec),
 ];
 
+impl Default for TerminalPalette {
+    /// xterm.js's default theme.
+    fn default() -> Self {
+        let white = Rgb8(0xff, 0xff, 0xff);
+        let black = Rgb8(0, 0, 0);
+        let selection = blend(black, white, 0.3);
+        Self {
+            foreground: white,
+            background: black,
+            cursor: white,
+            cursor_accent: black,
+            selection,
+            selection_inactive: blend(black, white, 0.15),
+            selection_foreground: None,
+            ansi: XTERM_ANSI,
+        }
+    }
+}
+
 impl TerminalPalette {
     pub fn from_theme(theme: &Theme, location: TerminalLocation) -> Self {
         let background_rgba = theme.color("terminal.background").or_else(|| {

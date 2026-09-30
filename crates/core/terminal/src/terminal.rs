@@ -1,6 +1,6 @@
 //! [`Terminal`]: one shell in a pseudoterminal, or (for UI tests) an in-process terminal
 //! whose output is fed by hand.
-use crate::{Launch, process};
+use crate::{Launch, colors::TerminalPalette, frame::resolve_index, process};
 use alacritty_terminal::{
     event::{Event as AlacEvent, EventListener, WindowSize},
     event_loop::{EventLoop, EventLoopSender, Msg},
@@ -9,9 +9,10 @@ use alacritty_terminal::{
     sync::FairMutex,
     term::{Config, Term, cell::Flags},
     tty,
-    vte::ansi::Processor,
+    vte::ansi::{CursorShape, CursorStyle, Processor, Rgb},
 };
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use nv_settings::{TerminalCursorStyle, TerminalSettings};
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -59,6 +60,10 @@ pub struct TerminalOptions {
     pub scrollback: usize,
     /// `terminal.integrated.wordSeparators`: where a double-click word selection stops.
     pub word_separators: String,
+    /// `terminal.integrated.cursorStyle` / `cursorBlinking`, until the program changes them
+    /// (DECSCUSR).
+    pub cursor_style: TerminalCursorStyle,
+    pub cursor_blinking: bool,
 }
 
 /// VS Code's default `terminal.integrated.wordSeparators`.
@@ -69,15 +74,34 @@ impl Default for TerminalOptions {
         Self {
             scrollback: 1000,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
+            cursor_style: TerminalCursorStyle::Block,
+            cursor_blinking: false,
         }
     }
 }
 
 impl TerminalOptions {
+    pub fn from_settings(t: &TerminalSettings) -> Self {
+        Self {
+            scrollback: t.scrollback,
+            word_separators: t.word_separators.clone(),
+            cursor_style: t.cursor_style,
+            cursor_blinking: t.cursor_blinking,
+        }
+    }
+
     fn config(&self) -> Config {
         Config {
             scrolling_history: self.scrollback,
             semantic_escape_chars: self.word_separators.clone(),
+            default_cursor_style: CursorStyle {
+                shape: match self.cursor_style {
+                    TerminalCursorStyle::Block => CursorShape::Block,
+                    TerminalCursorStyle::Line => CursorShape::Beam,
+                    TerminalCursorStyle::Underline => CursorShape::Underline,
+                },
+                blinking: self.cursor_blinking,
+            },
             ..Config::default()
         }
     }
@@ -148,6 +172,7 @@ pub struct Terminal {
     backend: Backend,
     events: Option<UnboundedReceiver<RawEvent>>,
     size: TerminalSize,
+    palette: TerminalPalette,
     title: Option<String>,
     exit_code: Option<i32>,
     exited: bool,
@@ -211,6 +236,7 @@ impl Terminal {
             backend: Backend::Pty { sender, master },
             events: Some(rx),
             size,
+            palette: TerminalPalette::default(),
             title: None,
             exit_code: None,
             exited: false,
@@ -236,6 +262,7 @@ impl Terminal {
             },
             events: Some(rx),
             size,
+            palette: TerminalPalette::default(),
             title: None,
             exit_code: None,
             exited: false,
@@ -291,6 +318,20 @@ impl Terminal {
         self.size
     }
 
+    /// Apply changed settings (scrollback, word separators, default cursor).
+    pub fn set_options(&mut self, options: &TerminalOptions) {
+        self.term.lock().set_options(options.config());
+    }
+
+    /// The colours the screen is drawn in and colour queries are answered with.
+    pub fn set_palette(&mut self, palette: TerminalPalette) {
+        self.palette = palette;
+    }
+
+    pub fn palette(&self) -> &TerminalPalette {
+        &self.palette
+    }
+
     /// The events stream, for a view that awaits it (taken once; afterwards
     /// [`Terminal::poll_events`] sees nothing). Pass each event to [`Terminal::handle`].
     pub fn take_events(&mut self) -> Option<UnboundedReceiver<RawEvent>> {
@@ -341,11 +382,20 @@ impl Terminal {
                 self.exited = true;
                 Some(TerminalEvent::Exited(self.exit_code))
             }
-            // Clipboard reads (OSC 52 paste) are off, like xterm.js's default; colour
-            // queries and the mouse cursor are not tracked.
-            AlacEvent::ClipboardLoad(..)
-            | AlacEvent::ColorRequest(..)
-            | AlacEvent::MouseCursorDirty => None,
+            // OSC 4/10/11/12 queries: answer with the colour on screen.
+            AlacEvent::ColorRequest(index, format) => {
+                let c = self.with_term(|term| resolve_index(&self.palette, term.colors(), index));
+                let reply = format(Rgb {
+                    r: c.0,
+                    g: c.1,
+                    b: c.2,
+                });
+                self.write(reply.into_bytes());
+                None
+            }
+            // Clipboard reads (OSC 52 paste) are off, like xterm.js's default; the mouse
+            // cursor is not tracked.
+            AlacEvent::ClipboardLoad(..) | AlacEvent::MouseCursorDirty => None,
         }
     }
 
