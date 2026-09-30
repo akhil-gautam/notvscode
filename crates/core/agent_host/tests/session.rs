@@ -840,3 +840,34 @@ fn dropping_a_session_stops_its_terminals() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn a_nested_repository_does_not_cost_the_turns_other_changes_their_review() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    git_repo(&cwd);
+    let target = cwd.join("main.rs");
+    let nested = "mkdir nested && cd nested && git init -q && echo x > a && git add a \
+                  && git -c user.name=T -c user.email=t@example.com commit -qm n";
+    let mut h = Harness::start(
+        steps(json!([
+            {"do": "disk", "path": target, "content": "fn main() { agent() }\n"},
+            {"do": "terminal", "id": "t", "command": nested}
+        ])),
+        dir,
+        None,
+        None,
+    );
+    h.turn("go");
+    h.until("the turn's changes are collected", |s| {
+        s.review().file(&target).is_some()
+    });
+    assert!(h.session.review().file(&cwd.join("nested")).is_none());
+    assert!(
+        h.session.thread().entries.iter().any(|e| matches!(
+            e,
+            Entry::Notice { text, .. } if text.contains("nested") && text.contains("cannot be reviewed")
+        )),
+        "the user is told what was left out"
+    );
+}

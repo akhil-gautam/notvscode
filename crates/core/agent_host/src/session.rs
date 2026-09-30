@@ -142,6 +142,8 @@ enum InputKind {
     },
     TurnDiff {
         files: Vec<FileChange>,
+        /// Changed paths git cannot give the contents of (a nested repository).
+        skipped: Vec<PathBuf>,
     },
 }
 
@@ -532,7 +534,17 @@ impl AgentSession {
                     self.send_queued();
                 }
             }
-            InputKind::TurnDiff { files } => {
+            InputKind::TurnDiff { files, skipped } => {
+                if !skipped.is_empty() {
+                    let paths: Vec<_> = skipped.iter().map(|p| p.display().to_string()).collect();
+                    self.notice(
+                        NoticeLevel::Warning,
+                        format!(
+                            "Changes to {} cannot be reviewed or undone here.",
+                            paths.join(", ")
+                        ),
+                    );
+                }
                 let mut changed = Vec::new();
                 for (path, before, after) in files {
                     self.review.record_bytes(path.clone(), before, after);
@@ -880,14 +892,14 @@ impl AgentSession {
         let _ = thread::Builder::new()
             .name("turn-diff".into())
             .spawn(move || {
-                let files = match turn_diff(&repo, &before) {
-                    Ok(files) => files,
+                let (files, skipped) = match turn_diff(&repo, &before) {
+                    Ok(diff) => diff,
                     Err(e) => {
                         tracing::warn!("turn diff failed: {e}");
                         return;
                     }
                 };
-                let _ = tx.send_blocking(Input(InputKind::TurnDiff { files }));
+                let _ = tx.send_blocking(Input(InputKind::TurnDiff { files, skipped }));
             });
     }
 
@@ -956,20 +968,31 @@ fn canonical(path: &Path) -> PathBuf {
 /// A file's exact bytes before and after a turn (`None`: no file on that side).
 type FileChange = (PathBuf, Option<Vec<u8>>, Option<Vec<u8>>);
 
-fn turn_diff(repo: &Repo, before: &Checkpoint) -> Result<Vec<FileChange>, nv_git::GitError> {
+/// The turn's changed files, and the changed paths whose contents git cannot give (a nested
+/// repository is a gitlink, not a blob): one of those never costs the rest their review.
+fn turn_diff(
+    repo: &Repo,
+    before: &Checkpoint,
+) -> Result<(Vec<FileChange>, Vec<PathBuf>), nv_git::GitError> {
     let after = repo.checkpoint()?;
-    repo.changes(&before.0, &after.0)?
-        .into_iter()
-        .map(|c| {
-            let old = match c.kind {
-                ChangeKind::Added => None,
-                _ => repo.read(&before.0, &c.path)?,
-            };
-            let new = match c.kind {
-                ChangeKind::Deleted => None,
-                _ => repo.read(&after.0, &c.path)?,
-            };
-            Ok((repo.root().join(&c.path), old, new))
-        })
-        .collect()
+    let mut files = Vec::new();
+    let mut skipped = Vec::new();
+    for c in repo.changes(&before.0, &after.0)? {
+        let side = |tree: &str, absent: bool| match absent {
+            true => Ok(None),
+            false => repo.read(tree, &c.path),
+        };
+        let path = repo.root().join(&c.path);
+        match (
+            side(&before.0, c.kind == ChangeKind::Added),
+            side(&after.0, c.kind == ChangeKind::Deleted),
+        ) {
+            (Ok(old), Ok(new)) => files.push((path, old, new)),
+            (Err(e), _) | (_, Err(e)) => {
+                tracing::warn!("{}: not reviewable: {e}", path.display());
+                skipped.push(path);
+            }
+        }
+    }
+    Ok((files, skipped))
 }
