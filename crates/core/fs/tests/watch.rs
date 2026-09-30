@@ -90,7 +90,14 @@ fn non_recursive_watch_ignores_subdirectories() {
     std::fs::write(dir.join("sub/inner.txt"), "x").unwrap();
     let top = dir.join("top.txt");
     std::fs::write(&top, "x").unwrap();
-    let seen = wait_for(&rx, &top);
+    let mut seen = wait_for(&rx, &top);
+    // A nested event could arrive in a later batch: keep listening for a while.
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        if let Ok(batch) = rx.recv_timeout(left) {
+            seen.extend(batch.paths);
+        }
+    }
     assert!(
         !seen.iter().any(|p| p.ends_with("sub/inner.txt")),
         "nested change leaked: {seen:?}"

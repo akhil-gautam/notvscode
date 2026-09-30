@@ -165,8 +165,152 @@ fn debounce_loop(
         if disconnected {
             return;
         }
-        if let Some(batch) = pending.take() {
-            on_batch(batch);
+        // A panicking callback loses its batch, not the watch.
+        if let Some(batch) = pending.take()
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_batch(batch))).is_err()
+        {
+            tracing::error!(root = %root.given.display(), "watch callback panicked; batch dropped");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notify::event::{AccessKind, CreateKind, Flag};
+
+    fn root() -> Root {
+        Root {
+            given: PathBuf::from("/ws"),
+            canonical: PathBuf::from("/private/ws"),
+            recursive: true,
+        }
+    }
+
+    fn ev(path: &str) -> notify::Result<notify::Event> {
+        Ok(notify::Event::new(EventKind::Create(CreateKind::File)).add_path(path.into()))
+    }
+
+    /// Run the debounce loop over `events` (sent before it starts), then wait out
+    /// `quiet` and close the stream; the batches it delivered.
+    fn run(events: Vec<notify::Result<notify::Event>>, quiet: Duration) -> Vec<WatchBatch> {
+        let (tx, rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        for e in events {
+            tx.send(e).unwrap();
+        }
+        let r = root();
+        let t = std::thread::spawn(move || {
+            debounce_loop(rx, &r, Duration::from_millis(20), move |b| {
+                let _ = out_tx.send(b);
+            })
+        });
+        std::thread::sleep(quiet);
+        drop(tx);
+        t.join().unwrap();
+        out_rx.try_iter().collect()
+    }
+
+    #[test]
+    fn pending_deduplicates_in_first_seen_order_and_maps_to_the_given_root() {
+        let mut p = Pending::default();
+        for path in ["/private/ws/b", "/private/ws/a", "/private/ws/b", "/ws/c"] {
+            p.add(ev(path), &root());
+        }
+        p.add(
+            Ok(notify::Event::new(EventKind::Access(AccessKind::Any)).add_path("/ws/d".into())),
+            &root(),
+        );
+        assert_eq!(
+            p.take(),
+            Some(WatchBatch {
+                paths: vec!["/ws/b".into(), "/ws/a".into(), "/ws/c".into()],
+                rescan: false,
+            })
+        );
+        assert_eq!(p.take(), None, "taking empties the batch");
+    }
+
+    #[test]
+    fn dropped_events_and_errors_ask_for_a_rescan() {
+        let mut p = Pending::default();
+        p.add(
+            Ok(notify::Event::new(EventKind::Any).set_flag(Flag::Rescan)),
+            &root(),
+        );
+        assert_eq!(p.take().map(|b| b.rescan), Some(true));
+        p.add(Err(notify::Error::generic("overflow")), &root());
+        assert_eq!(p.take().map(|b| b.rescan), Some(true));
+    }
+
+    #[test]
+    fn a_non_recursive_root_keeps_only_direct_children() {
+        let r = Root {
+            recursive: false,
+            ..root()
+        };
+        assert_eq!(r.map("/private/ws".into()), Some("/ws".into()));
+        assert_eq!(r.map("/private/ws/a".into()), Some("/ws/a".into()));
+        assert_eq!(r.map("/private/ws/a/b".into()), None);
+        assert_eq!(r.map("/elsewhere/a".into()), None);
+    }
+
+    #[test]
+    fn a_burst_is_coalesced_into_one_batch() {
+        let events = (0..50).map(|i| ev(&format!("/ws/f{}", i % 5))).collect();
+        let batches = run(events, Duration::from_millis(300));
+        assert_eq!(batches.len(), 1, "{batches:?}");
+        assert_eq!(batches[0].paths.len(), 5);
+    }
+
+    #[test]
+    fn a_long_burst_is_flushed_at_the_max_latency() {
+        let debounce = Duration::from_millis(20);
+        let (tx, rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let r = root();
+        let t = std::thread::spawn(move || {
+            debounce_loop(rx, &r, debounce, move |b| {
+                let _ = out_tx.send(b);
+            })
+        });
+        // Events every 5 ms (never a quiet `debounce`) for well over the 200 ms latency.
+        let start = Instant::now();
+        let mut i = 0;
+        while start.elapsed() < Duration::from_millis(800) {
+            tx.send(ev(&format!("/ws/f{i}"))).unwrap();
+            i += 1;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let during_burst = out_rx.try_iter().count();
+        drop(tx);
+        t.join().unwrap();
+        assert!(during_burst >= 1, "no batch while the burst lasted");
+    }
+
+    #[test]
+    fn a_panicking_callback_does_not_stop_later_batches() {
+        let (tx, rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let r = root();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let t = std::thread::spawn(move || {
+            debounce_loop(rx, &r, Duration::from_millis(20), move |b| {
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    panic!("callback bug");
+                }
+                let _ = out_tx.send(b);
+            })
+        });
+        tx.send(ev("/ws/first")).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        tx.send(ev("/ws/second")).unwrap();
+        let batch = out_rx.recv_timeout(Duration::from_secs(5));
+        drop(tx);
+        let _ = t.join();
+        assert_eq!(
+            batch.map(|b| b.paths),
+            Ok(vec![PathBuf::from("/ws/second")])
+        );
     }
 }
