@@ -152,11 +152,36 @@ fn moving_tabs_within_and_between_groups() {
     // Moving the only tab out closes the source group.
     g.move_to_group('b', 0, 1, None);
     assert_eq!(show(&g), ">[a *b c]");
-    // A lone tab in the last group has nowhere to go.
+    // A lone tab in the last group moves into a new group and its old group closes, as
+    // in VS Code (`findGroup(NEXT)` is none, so `addGroup`).
     let mut single = EditorGroups::new();
     single.open('x', Pinned, None);
+    let before = single.groups()[0].id;
     single.move_active_to_next_group();
     assert_eq!(show(&single), ">[*x]");
+    assert_ne!(single.groups()[0].id, before);
+    assert_eq!(single.sizes(), &[1.0]);
+}
+
+/// Close Other Editors for a doc the group does not show changes nothing (it closed
+/// every tab and left an empty group behind); a click on a tab that does not exist does
+/// not focus its group.
+#[test]
+fn close_others_and_activate_ignore_what_is_not_there() {
+    let mut g = EditorGroups::new();
+    g.open('a', Pinned, None);
+    g.open('b', Pinned, None);
+    g.split_right();
+    g.open('c', Pinned, None);
+    assert_eq!(show(&g), "[a *b] >[b *c]");
+    assert_eq!(g.close_others(0, 'z'), Vec::<char>::new());
+    assert_eq!(show(&g), "[a *b] >[b *c]");
+    g.activate(0, 5);
+    assert_eq!(show(&g), "[a *b] >[b *c]");
+    g.activate(7, 0);
+    assert_eq!(show(&g), "[a *b] >[b *c]");
+    assert_eq!(g.close_others(0, 'a'), vec!['b']);
+    assert_eq!(show(&g), "[*a] >[b *c]");
 }
 
 #[test]

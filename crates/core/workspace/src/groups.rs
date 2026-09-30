@@ -230,7 +230,9 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
 
     /// Click a tab.
     pub fn activate(&mut self, group: usize, tab: usize) {
-        if let Some(g) = self.group_mut(group) {
+        if let Some(g) = self.group_mut(group)
+            && tab < g.tabs.len()
+        {
             g.set_active(tab);
             self.set_active_group(group);
         }
@@ -266,9 +268,10 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         docs
     }
 
-    /// `workbench.action.closeOtherEditors`: keep only `doc` in `group`.
+    /// `workbench.action.closeOtherEditors`: keep only `doc` in `group` (nothing happens
+    /// when the group does not show `doc`).
     pub fn close_others(&mut self, group: usize, doc: D) -> Vec<D> {
-        let Some(g) = self.group_mut(group) else {
+        let Some(g) = self.group_mut(group).filter(|g| g.contains(doc)) else {
             return Vec::new();
         };
         let others: Vec<D> = g.tabs.iter().map(|t| t.doc).filter(|d| *d != doc).collect();
@@ -426,13 +429,12 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
     }
 
     /// Ctrl+Cmd+Right: move the active document to the next group, creating one if needed.
+    /// A lone tab in the last group moves into a new group and its own group closes, as in
+    /// VS Code (the result differs only in the group's id).
     pub fn move_active_to_next_group(&mut self) {
         let Some(doc) = self.active_doc() else {
             return;
         };
-        if self.active_group().tabs.len() == 1 && self.active + 1 == self.groups.len() {
-            return;
-        }
         let from = self.active;
         let to = if from + 1 < self.groups.len() {
             from + 1
