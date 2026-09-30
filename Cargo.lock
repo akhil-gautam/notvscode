@@ -3677,6 +3677,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_fake_agent"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol-schema",
+ "async-channel",
+ "futures",
+ "nv_acp",
+ "nv_jsonrpc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "nv_fs"
 version = "0.1.0"
 dependencies = [
