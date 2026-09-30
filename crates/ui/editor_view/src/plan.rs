@@ -189,7 +189,7 @@ pub struct Metrics {
     pub minimap_width: f32,
     /// `editor.folding`: the line decorations lane has room for the folding controls.
     pub folding: bool,
-    /// `editor.glyphMargin` (off in the inline diff editor).
+    /// `editor.glyphMargin` (off only in a diff's original pane while it is hidden).
     pub glyph_margin: bool,
 }
 

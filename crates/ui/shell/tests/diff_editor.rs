@@ -206,7 +206,11 @@ fn toggle_inline_view_shows_one_pane(cx: &mut TestAppContext) {
             wb.active_view().unwrap().read(cx).style().glyph_margin
         })
         .unwrap();
-    assert!(!glyph_margin, "the inline diff editor has no glyph margin");
+    // Only the (hidden) original turns it off (`_adjustOptionsForLeftHandSide`).
+    assert!(
+        glyph_margin,
+        "the inline view is the modified editor, with its glyph margin"
+    );
     // A diff opened meanwhile is inline too; toggling again puts both back side by side.
     h.click(cx, "scm-row-4");
     assert!(h.bounds(cx, "diff-original").is_none());

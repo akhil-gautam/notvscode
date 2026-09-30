@@ -274,12 +274,12 @@ pub fn pane_decorations(pane: &DiffPane) -> Decorations {
 
 impl Workbench {
     /// A read-only editor for a pane of `file`'s diff, and its style: no minimap, no
-    /// folding (`_adjustOptionsForSubEditor`), and inline no glyph margin.
+    /// folding (`_adjustOptionsForSubEditor`). Both panes keep the glyph margin: only the
+    /// original's is off, and only while the inline view hides it.
     fn pane_editor(
         &self,
         pane: &DiffPane,
         file: &Path,
-        inline: bool,
         cx: &mut Context<Self>,
     ) -> (Editor, EditorStyle) {
         let language = self.languages.for_path(file);
@@ -295,7 +295,6 @@ impl Workbench {
         let mut style = crate::settings::editor_style(&settings, cx);
         style.minimap = None;
         style.folding = false;
-        style.glyph_margin = !inline;
         (
             Editor::new(Buffer::new(&pane.text), language, options),
             style,
@@ -322,7 +321,7 @@ impl Workbench {
             ]
         };
         for (view, pane) in panes {
-            let (editor, style) = self.pane_editor(&pane, file, inline, cx);
+            let (editor, style) = self.pane_editor(&pane, file, cx);
             view.update(cx, |v, cx| {
                 v.set_editor(editor, cx);
                 v.set_style(style, cx);
@@ -418,8 +417,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let empty = DiffPane::default();
-        let (left, style) = self.pane_editor(&empty, &change.file, false, cx);
-        let (right, _) = self.pane_editor(&empty, &change.file, false, cx);
+        let (left, style) = self.pane_editor(&empty, &change.file, cx);
+        let (right, _) = self.pane_editor(&empty, &change.file, cx);
         let id = self.insert_document(
             None,
             None,

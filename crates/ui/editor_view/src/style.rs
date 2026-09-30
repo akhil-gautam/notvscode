@@ -43,7 +43,7 @@ pub struct EditorStyle {
     pub diff: DiffStyle,
     /// `None` with `editor.minimap.enabled: false`.
     pub minimap: Option<MinimapStyle>,
-    /// `editor.folding` and `editor.glyphMargin` (a diff editor turns them off).
+    /// `editor.folding` (a diff pane turns it off) and `editor.glyphMargin`.
     pub folding: bool,
     pub glyph_margin: bool,
 }
