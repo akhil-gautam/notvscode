@@ -2,6 +2,7 @@
 //! and save as, close with the VS Code dirty prompt, the dirty prompt on window close and
 //! quit, the window title and the status bar items.
 use crate::{
+    completion::{Completer, Completion, completion},
     globals::ThemeExt,
     labels::{tab_descriptions, tildify, untitled_name},
     workbench::{MessageSource, StatusMessage, Workbench},
@@ -42,7 +43,29 @@ pub struct Document {
     pub saved_version: u64,
     /// The tab label, kept current by [`Workbench::refresh_name`].
     name: String,
+    saves: Saves,
     _subscription: Subscription,
+}
+
+/// VS Code's `SaveSequentializer` (a `TaskSequentializer`) for one document: the write in
+/// flight, and the save queued to run after it.
+#[derive(Default)]
+struct Saves {
+    running: Option<RunningSave>,
+    queued: Option<QueuedSave>,
+}
+
+struct RunningSave {
+    version: u64,
+    path: PathBuf,
+    waiters: Vec<Completer<bool>>,
+}
+
+/// `TaskSequentializer.queue`: a later save replaces the queued one, and every caller gets
+/// the result of the one that runs.
+struct QueuedSave {
+    path: PathBuf,
+    waiters: Vec<Completer<bool>>,
 }
 
 impl Document {
@@ -277,6 +300,7 @@ impl Workbench {
             meta,
             saved_version,
             name: String::new(),
+            saves: Saves::default(),
             _subscription: subscription,
         };
         doc.name = doc_name(&doc, cx);
@@ -467,14 +491,10 @@ impl Workbench {
             .as_ref()
             .and_then(|p| p.parent())
             .map_or(dir, Path::to_path_buf);
-        let meta = doc.meta.clone();
         // VS Code pushes an undo stop on save, so later typing is a new step and undoing it
         // returns to exactly the saved text.
-        let (rope, version) = doc.view.update(cx, |view, cx| {
-            view.update_editor(cx, |ed| {
-                ed.push_undo_stop();
-                (ed.rope().clone(), ed.alternative_version())
-            })
+        doc.view.update(cx, |view, cx| {
+            view.update_editor(cx, |ed| ed.push_undo_stop())
         });
         let prompt = target
             .is_none()
@@ -488,6 +508,68 @@ impl Workbench {
                 },
                 (None, None) => return false,
             };
+            let Ok(done) = this.update_in(cx, |wb, window, cx| wb.write(id, path, window, cx))
+            else {
+                return false;
+            };
+            done.await.unwrap_or(false)
+        })
+    }
+
+    /// VS Code `doSave` through the document's `SaveSequentializer`: a save of the text
+    /// already being written to the same path joins that write; while another is being
+    /// written, this one queues after it and snapshots the text when it runs. Resolves to
+    /// whether the write that covers this save succeeded.
+    fn write(
+        &mut self,
+        id: DocId,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Completion<bool> {
+        let (done, completion) = completion();
+        let Some(ix) = self.index_of(id) else {
+            return completion;
+        };
+        let doc = &mut self.documents[ix];
+        let version = doc.view.read(cx).editor().alternative_version();
+        match (&mut doc.saves.running, &mut doc.saves.queued) {
+            (Some(r), _) if r.version == version && r.path == path => r.waiters.push(done),
+            (Some(_), Some(q)) => {
+                q.path = path;
+                q.waiters.push(done);
+            }
+            (Some(_), None) => {
+                doc.saves.queued = Some(QueuedSave {
+                    path,
+                    waiters: vec![done],
+                })
+            }
+            (None, _) => self.start_write(id, path, vec![done], window, cx),
+        }
+        completion
+    }
+
+    /// Write the document's current text in the background; the only write in flight for it.
+    fn start_write(
+        &mut self,
+        id: DocId,
+        path: PathBuf,
+        waiters: Vec<Completer<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.index_of(id) else { return };
+        let doc = &mut self.documents[ix];
+        let meta = doc.meta.clone();
+        let ed = doc.view.read(cx).editor();
+        let (rope, version) = (ed.rope().clone(), ed.alternative_version());
+        doc.saves.running = Some(RunningSave {
+            version,
+            path: path.clone(),
+            waiters,
+        });
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -497,33 +579,56 @@ impl Workbench {
                     })
                 })
                 .await;
-            this.update_in(cx, |wb, window, cx| match result {
-                Ok((path, key)) => {
-                    if let Some(ix) = wb.index_of(id) {
-                        let d = &mut wb.documents[ix];
-                        d.saved_version = version;
-                        d.path = Some(path);
-                        d.key = Some(key);
-                        d.untitled = None;
-                        d.new_file = false;
-                        wb.refresh_name(id, cx);
-                    }
-                    wb.clear_message(&MessageSource::Save(id));
-                    wb.sync_editor_state(window, cx);
-                    true
-                }
-                Err(err) => {
-                    tracing::warn!(%err, "save failed");
-                    wb.message = Some(StatusMessage {
-                        text: err.to_string(),
-                        source: MessageSource::Save(id),
-                    });
-                    cx.notify();
-                    false
-                }
+            this.update_in(cx, |wb, window, cx| {
+                wb.finish_write(id, version, result, window, cx)
             })
-            .unwrap_or(false)
+            .ok();
         })
+        .detach();
+    }
+
+    fn finish_write(
+        &mut self,
+        id: DocId,
+        version: u64,
+        result: Result<(PathBuf, PathBuf), FsError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ok = result.is_ok();
+        match result {
+            Ok((path, key)) => {
+                if let Some(ix) = self.index_of(id) {
+                    let d = &mut self.documents[ix];
+                    d.saved_version = version;
+                    d.path = Some(path);
+                    d.key = Some(key);
+                    d.untitled = None;
+                    d.new_file = false;
+                    self.refresh_name(id, cx);
+                }
+                self.clear_message(&MessageSource::Save(id));
+                self.sync_editor_state(window, cx);
+            }
+            Err(err) => {
+                tracing::warn!(%err, "save failed");
+                self.message = Some(StatusMessage {
+                    text: err.to_string(),
+                    source: MessageSource::Save(id),
+                });
+                cx.notify();
+            }
+        }
+        let Some(ix) = self.index_of(id) else { return };
+        let saves = &mut self.documents[ix].saves;
+        let running = saves.running.take();
+        let queued = saves.queued.take();
+        for done in running.into_iter().flat_map(|r| r.waiters) {
+            done.send(ok);
+        }
+        if let Some(q) = queued {
+            self.start_write(id, q.path, q.waiters, window, cx);
+        }
     }
 
     /// `workbench.action.closeActiveEditor`.

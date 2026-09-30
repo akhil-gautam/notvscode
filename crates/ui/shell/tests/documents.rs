@@ -152,6 +152,30 @@ fn one_files_open_does_not_clear_anothers_error(cx: &mut TestAppContext) {
     assert!(message.is_some_and(|m| m.contains("a.txt")));
 }
 
+#[gpui::test(iterations = 50)]
+fn saves_of_one_document_run_one_at_a_time(cx: &mut TestAppContext) {
+    // VS Code `SaveSequentializer`: a save while another is running queues after it, and
+    // runs with the text as it is then.
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    h.window
+        .update(cx, |wb, window, cx| {
+            let view = wb.active_view().unwrap();
+            for text in ["1", "2"] {
+                view.update(cx, |v, cx| {
+                    v.update_editor(cx, |ed| ed.input_text(None, text))
+                })
+                .unwrap();
+                wb.save_active(window, cx);
+            }
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "12a");
+    assert!(!h.edited(cx), "the last save wrote the current text");
+}
+
 #[gpui::test]
 fn non_utf8_files_open_read_only(cx: &mut TestAppContext) {
     let h = setup(cx);
