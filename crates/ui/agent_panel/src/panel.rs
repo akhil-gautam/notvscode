@@ -124,6 +124,8 @@ pub struct AgentPanel {
     pub(crate) worktrees: bool,
     /// New chats start in a worktree of their own (the isolation picker).
     pub(crate) isolate: bool,
+    /// [`AgentPanel::detect_worktrees`] was asked for: a new cwd is checked again.
+    detects_worktrees: bool,
     pub(crate) page: Page,
     pub(crate) scroll: ScrollHandle,
     /// Working sections the user folded or unfolded, by (entry, block).
@@ -193,6 +195,7 @@ impl AgentPanel {
             notices: Vec::new(),
             worktrees: false,
             isolate: false,
+            detects_worktrees: false,
             page: Page::Chat,
             scroll: ScrollHandle::new(),
             expanded: HashMap::new(),
@@ -225,16 +228,36 @@ impl AgentPanel {
     /// Find out in the background whether the cwd is a repository a chat's worktree can
     /// branch from; the isolation picker shows once it is.
     pub fn detect_worktrees(&mut self, cx: &mut Context<Self>) {
+        self.detects_worktrees = true;
         let cwd = self.cwd.clone();
-        let task = cx.background_spawn(async move { nv_agent_host::worktree_available(&cwd) });
+        let checked = cwd.clone();
+        let task = cx.background_spawn(async move { nv_agent_host::worktree_available(&checked) });
         cx.spawn(async move |this, cx| {
             let available = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.worktrees = available;
-                cx.notify();
+                // The folder may have changed meanwhile; its own check decides then.
+                if this.cwd == cwd {
+                    this.worktrees = available;
+                    cx.notify();
+                }
             });
         })
         .detach();
+    }
+
+    /// The folder agents work in changed (the window opened or closed a folder): start
+    /// over with an empty chat there, as VS Code's window reload does. Earlier chats stay in
+    /// the history.
+    pub fn set_cwd(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
+        if cwd == self.cwd {
+            return;
+        }
+        self.cwd = cwd;
+        self.worktrees = false;
+        if self.detects_worktrees {
+            self.detect_worktrees(cx);
+        }
+        self.clear_thread(cx);
     }
 
     pub fn set_agents(&mut self, agents: Agents, cx: &mut Context<Self>) {

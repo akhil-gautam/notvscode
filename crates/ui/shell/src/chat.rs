@@ -30,7 +30,8 @@ pub struct AgentHostGlobal {
     /// `None`: detect the installed agents, in the background.
     pub agents: Option<Agents>,
     pub store: Option<ThreadStore>,
-    /// The folder agents work in (else the process's current directory).
+    /// Where agents work with no folder open (else `$HOME`); tests point it at a temporary
+    /// directory.
     pub cwd: Option<PathBuf>,
 }
 impl Global for AgentHostGlobal {}
@@ -52,23 +53,16 @@ impl AgentHostGlobal {
 pub(crate) fn new_panel(window: &mut Window, cx: &mut Context<Workbench>) -> Entity<AgentPanel> {
     let docs: Rc<dyn Documents> = Rc::new(WorkbenchDocuments(cx.entity().downgrade()));
     let colors = ChatColors::from_theme(cx.theme());
-    let (launcher, agents, store, cwd) = match cx.try_global::<AgentHostGlobal>() {
-        Some(g) => (
-            g.launcher.clone(),
-            g.agents.clone(),
-            g.store.clone(),
-            g.cwd.clone(),
-        ),
+    let (launcher, agents, store) = match cx.try_global::<AgentHostGlobal>() {
+        Some(g) => (g.launcher.clone(), g.agents.clone(), g.store.clone()),
         None => (
             Rc::new(ProcessLauncher) as Rc<dyn Launcher>,
             Some(Agents::default()),
             None,
-            None,
         ),
     };
-    let cwd = cwd
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_default();
+    // A new window has no folder open yet.
+    let cwd = agent_cwd(None, cx);
     let panel = cx.new(|cx| {
         let mut p = AgentPanel::new(colors, cwd, store, launcher, docs, cx);
         p.watch_focus(window, cx);
@@ -84,6 +78,23 @@ pub(crate) fn new_panel(window: &mut Window, cx: &mut Context<Workbench>) -> Ent
     })
     .detach();
     panel
+}
+
+/// The folder agents work in: the open folder (VS Code's workspace root), else
+/// [`AgentHostGlobal::cwd`], else `$HOME`, else the process's current directory.
+pub fn agent_cwd(folder: Option<&Path>, cx: &App) -> PathBuf {
+    folder
+        .map(Path::to_path_buf)
+        .or_else(|| cx.try_global::<AgentHostGlobal>()?.cwd.clone())
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default()
+}
+
+/// The window opened or closed a folder: the chat starts over there.
+pub(crate) fn folder_changed(wb: &mut Workbench, cx: &mut Context<Workbench>) {
+    let cwd = agent_cwd(wb.folder.as_deref(), cx);
+    wb.agent_panel.update(cx, |p, cx| p.set_cwd(cwd, cx));
 }
 
 /// A title bar button with a codicon, like the card's other toolbar buttons.

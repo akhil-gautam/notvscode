@@ -161,3 +161,67 @@ fn cmd_enter_allows_the_tool(cx: &mut TestAppContext) {
     let panel = h.panel(cx);
     assert_eq!(panel.read_with(cx, |p, _| said(p)), "done");
 }
+
+#[gpui::test]
+fn the_chat_works_in_the_open_folder(cx: &mut TestAppContext) {
+    let h = support::setup_chat(cx, |_| {
+        support::steps(json!([{"do": "text", "text": "Hi there"}]))
+    });
+    let panel = h.panel(cx);
+    let cwd = |cx: &mut TestAppContext| panel.read_with(cx, |p, _| p.cwd().to_path_buf());
+    assert_eq!(cwd(cx), h.dir, "no folder: the host's fallback");
+    let folder = h.dir.join("project");
+    fs::create_dir(&folder).unwrap();
+    let open = folder.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(open, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cwd(cx), folder);
+    assert_eq!(panel.read_with(cx, |p, _| p.thread().cwd.clone()), folder);
+    send(&h, cx, "hello");
+    h.until(cx, "the agent answers", |p, _| {
+        !p.is_busy() && said(p) == "Hi there"
+    });
+    assert_eq!(
+        panel.read_with(cx, |p, _| p.session().map(|s| s.cwd().to_path_buf())),
+        Some(folder.clone())
+    );
+    // Closing the folder starts over outside it, as VS Code's window reload does.
+    h.window
+        .update(cx, |wb, window, cx| wb.close_folder(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cwd(cx), h.dir);
+    panel.read_with(cx, |p, _| {
+        assert!(p.session().is_none());
+        assert!(p.thread().entries.is_empty());
+    });
+}
+
+#[gpui::test]
+fn without_a_folder_agents_work_in_home(cx: &mut TestAppContext) {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let folder = std::path::PathBuf::from("/work/project");
+    cx.update(|cx| {
+        assert_eq!(Some(nv_shell::chat::agent_cwd(None, cx)), home);
+        assert_eq!(nv_shell::chat::agent_cwd(Some(&folder), cx), folder);
+    });
+}
+
+#[gpui::test]
+fn the_secondary_side_bar_title_is_a_chat_tab_like_the_panels(cx: &mut TestAppContext) {
+    let h = support::setup_chat(cx, |_| support::steps(json!([])));
+    let title = h.bounds(cx, "aux-title").expect("drawn");
+    assert_eq!(title.size.height, gpui::px(32.));
+    let label = h.bounds(cx, "aux-tab-label-chat").expect("the Chat tab");
+    let indicator = h.bounds(cx, "aux-active-indicator").expect("underlined");
+    assert_eq!(indicator.size.height, gpui::px(1.));
+    assert_eq!(indicator.origin.x, label.origin.x);
+    assert_eq!(indicator.size.width, label.size.width);
+    let new_chat = h.bounds(cx, "aux-new-chat").unwrap();
+    assert!(label.right() < new_chat.left(), "the tab, then the actions");
+    // Clicking the tab puts the cursor in the chat input.
+    h.click(cx, "aux-tab-label-chat");
+    assert!(h.context_true(cx, "inChatInput"));
+}

@@ -1021,6 +1021,41 @@ impl Workbench {
             .into_any_element()
     }
 
+    /// The secondary side bar's composite bar, drawn like the panel's tabs: its one view
+    /// container, Chat, active and underlined.
+    fn render_aux_tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let active_fg = color(t, "panelTitle.activeForeground");
+        div().h_full().flex().child(
+            div()
+                .id("aux-tab-chat")
+                .relative()
+                .flex_none()
+                .h_full()
+                .px(px(l::PANEL_TAB_PADDING_X))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .child(
+                    panel_tab_label("Chat", active_fg)
+                        .debug_selector(|| "aux-tab-label-chat".into()),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "aux-active-indicator".into())
+                        .absolute()
+                        .left(px(l::PANEL_TAB_PADDING_X))
+                        .right(px(l::PANEL_TAB_PADDING_X))
+                        .bottom(px(l::PANEL_TAB_INDICATOR_BOTTOM))
+                        .h(px(1.))
+                        .bg(color(t, "panelTitle.activeBorder")),
+                )
+                .on_click(cx.listener(|wb, _, window, cx| {
+                    wb.run_command("workbench.action.chat.focusInput", window, cx)
+                })),
+        )
+    }
+
     fn render_aux_card(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let (fg, hover) = (
@@ -1045,13 +1080,16 @@ impl Workbench {
             .rounded(px(l::CARD_RADIUS))
             .child(
                 div()
+                    .debug_selector(|| "aux-title".into())
                     .flex_none()
                     .h(px(l::PANE_TITLE_HEIGHT))
+                    .pl(px(l::PANEL_TITLE_PADDING_X))
                     .pr(px(l::PANE_TITLE_ACTIONS_PADDING))
                     .flex()
                     .items_center()
-                    .justify_end()
                     .gap(px(l::TOOLBAR_GAP))
+                    .child(self.render_aux_tabs(cx))
+                    .child(div().flex_1())
                     .child(chat_button(
                         "aux-new-chat",
                         crate::chat::NEW_CHAT_GLYPH,
