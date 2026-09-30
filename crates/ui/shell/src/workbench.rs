@@ -144,7 +144,9 @@ impl Workbench {
         }
     }
 
-    /// How many frames this workbench has rendered.
+    /// How many frames this workbench has rendered. For tests only (nv_shell has no
+    /// test-support feature to gate it behind).
+    #[doc(hidden)]
     pub fn render_count(&self) -> u64 {
         self.renders
     }
