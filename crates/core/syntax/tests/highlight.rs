@@ -1,5 +1,12 @@
-use nv_syntax::{DisabledReason, LanguageRegistry, MAX_PARSE_BYTES, SyntaxState};
+mod common;
+
+use common::shape;
+use nv_syntax::{
+    DisabledReason, Language, LanguageConfig, LanguageRegistry, MAX_PARSE_BYTES, PARSE_TIMEOUT,
+    SyntaxState,
+};
 use nv_text::{Buffer, Rope, SelRange, Selections, UndoGroup};
+use std::{sync::Arc, time::Duration};
 
 fn names(src: &str, lang: &str) -> Vec<(String, &'static str)> {
     let reg = LanguageRegistry::builtin();
@@ -107,12 +114,90 @@ fn incremental_edits_match_a_fresh_parse() {
     edit(&mut b, 0..0, "// c\r\n");
     edit(&mut b, 10..14, "é");
     b.undo();
+    // Two ranges in one change set, on different rows, one of them adding a row.
+    let sel = Selections::single(SelRange::cursor(0));
+    b.edit(
+        &[(0..2, "fn z()\r\n{}"), (20..20, "\n// x")],
+        &sel,
+        UndoGroup::Break,
+    )
+    .unwrap();
     for c in b.take_changes() {
         s.edit(&c.changes, &c.text_after);
     }
-    let incremental = s.tree().unwrap().root_node().to_sexp();
+    let incremental = shape(s.tree().unwrap());
     let mut fresh = SyntaxState::new(lang, b.rope());
-    assert_eq!(incremental, fresh.tree().unwrap().root_node().to_sexp());
+    assert_eq!(incremental, shape(fresh.tree().unwrap()), "{:?}", b.text());
+}
+
+fn big_rust() -> String {
+    "fn f() { let x = [1, 2, 3]; if x.len() > 2 { return; } }\n".repeat(2000)
+}
+
+#[test]
+fn a_timeout_disables_syntax_until_the_next_edit() {
+    let reg = LanguageRegistry::builtin();
+    let lang = reg.by_id("rust").unwrap();
+    let mut b = Buffer::new(&big_rust());
+    let mut s = SyntaxState::with_parse_timeout(lang, b.rope(), Duration::ZERO);
+    assert_eq!(s.disabled(), Some(&DisabledReason::Timeout));
+    assert!(s.tree().is_none());
+    assert!(s.highlights(0..100).is_empty());
+    s.set_parse_timeout(PARSE_TIMEOUT);
+    assert!(s.tree().is_none(), "no retry without an edit");
+    edit(&mut b, 0..0, " ");
+    for c in b.take_changes() {
+        s.edit(&c.changes, &c.text_after);
+    }
+    assert!(s.tree().is_some(), "the next edit retries");
+    assert_eq!(s.disabled(), None);
+}
+
+#[test]
+fn repeated_timeouts_back_off_before_retrying() {
+    let reg = LanguageRegistry::builtin();
+    let lang = reg.by_id("rust").unwrap();
+    let mut b = Buffer::new(&big_rust());
+    let mut s = SyntaxState::with_parse_timeout(lang, b.rope(), Duration::ZERO);
+    let type_one = |b: &mut Buffer, s: &mut SyntaxState| {
+        edit(b, 0..0, " ");
+        for c in b.take_changes() {
+            s.edit(&c.changes, &c.text_after);
+        }
+        s.tree().is_some()
+    };
+    assert!(!type_one(&mut b, &mut s), "first retry times out again");
+    s.set_parse_timeout(PARSE_TIMEOUT);
+    assert!(
+        !type_one(&mut b, &mut s),
+        "after two timeouts, wait two edits"
+    );
+    assert!(type_one(&mut b, &mut s));
+    assert_eq!(s.disabled(), None);
+}
+
+#[test]
+fn a_query_that_does_not_compile_disables_syntax_for_good() {
+    let lang = Arc::new(Language::new(LanguageConfig {
+        id: "broken",
+        name: "Broken",
+        extensions: &[],
+        filenames: &[],
+        line_comment: None,
+        grammar: || tree_sitter_rust::LANGUAGE.into(),
+        highlights: || "(no_such_node) @keyword".to_string(),
+    }));
+    let mut b = Buffer::new("fn a() {}");
+    let mut s = SyntaxState::new(lang, b.rope());
+    assert!(matches!(s.disabled(), Some(DisabledReason::Query(_))));
+    assert!(s.tree().is_none());
+    assert!(s.highlights(0..9).is_empty());
+    edit(&mut b, 0..0, " ");
+    for c in b.take_changes() {
+        s.edit(&c.changes, &c.text_after);
+    }
+    assert!(s.tree().is_none(), "a broken query stays broken");
+    assert!(matches!(s.disabled(), Some(DisabledReason::Query(_))));
 }
 
 #[test]

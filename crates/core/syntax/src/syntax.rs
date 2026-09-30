@@ -10,8 +10,13 @@ use tree_sitter::{Node, ParseOptions, ParseState, Parser, QueryCursor, Streaming
 /// Parsing is synchronous in v1 (a later plan moves it to a background executor), so files
 /// above this size get no syntax tree.
 pub const MAX_PARSE_BYTES: usize = 8 * 1024 * 1024;
-/// A parse that runs longer than this is abandoned and highlighting is disabled.
+/// A parse that runs longer than this is abandoned and highlighting is disabled until an
+/// edit retries it: the next edit after the first timeout, then after 2, 4, … 64 edits while
+/// parses keep timing out, so a file that is simply too slow does not stall every keystroke.
 pub const PARSE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Cap on the exponent of the timeout retry back-off (64 edits).
+const MAX_RETRY_SHIFT: u32 = 6;
 /// `highlights` only looks at this many bytes of the requested range.
 pub const MAX_HIGHLIGHT_RANGE: usize = 1024 * 1024;
 
@@ -32,10 +37,20 @@ pub struct SyntaxState {
     rope: Rope,
     dirty: bool,
     disabled: Option<DisabledReason>,
+    parse_timeout: Duration,
+    /// Consecutive parses that timed out (reset by a parse that finishes).
+    timeouts: u32,
+    /// Edits since the last timeout.
+    edits_since_timeout: u32,
 }
 
 impl SyntaxState {
     pub fn new(language: Arc<Language>, rope: &Rope) -> Self {
+        Self::with_parse_timeout(language, rope, PARSE_TIMEOUT)
+    }
+
+    /// Like [`SyntaxState::new`] with a parse time limit other than [`PARSE_TIMEOUT`].
+    pub fn with_parse_timeout(language: Arc<Language>, rope: &Rope, timeout: Duration) -> Self {
         let mut parser = Parser::new();
         let disabled = match parser.set_language(&language.ts_language()) {
             Ok(()) => None,
@@ -48,6 +63,9 @@ impl SyntaxState {
             rope: rope.clone(),
             dirty: true,
             disabled,
+            parse_timeout: timeout,
+            timeouts: 0,
+            edits_since_timeout: 0,
         };
         if s.disabled.is_none()
             && let Err(e) = s.language.highlight_query()
@@ -56,6 +74,11 @@ impl SyntaxState {
         }
         s.reparse();
         s
+    }
+
+    /// Time limit for later parses.
+    pub fn set_parse_timeout(&mut self, timeout: Duration) {
+        self.parse_timeout = timeout;
     }
 
     pub fn language(&self) -> &Arc<Language> {
@@ -79,6 +102,13 @@ impl SyntaxState {
         }
         self.rope = text_after.clone();
         self.dirty = true;
+        if self.disabled == Some(DisabledReason::Timeout) {
+            self.edits_since_timeout += 1;
+            let wait = 1 << self.timeouts.saturating_sub(1).min(MAX_RETRY_SHIFT);
+            if self.edits_since_timeout >= wait {
+                self.disabled = None;
+            }
+        }
     }
 
     /// The current tree, reparsing first if edits are pending. `None` when disabled.
@@ -103,7 +133,7 @@ impl SyntaxState {
             return;
         }
         self.disabled = None;
-        let deadline = Instant::now() + PARSE_TIMEOUT;
+        let deadline = Instant::now() + self.parse_timeout;
         let mut on_progress = |_: &ParseState| {
             if Instant::now() > deadline {
                 ControlFlow::Break(())
@@ -120,7 +150,10 @@ impl SyntaxState {
             Some(ParseOptions::new().progress_callback(&mut on_progress)),
         );
         match tree {
-            Some(t) => self.tree = Some(t),
+            Some(t) => {
+                self.tree = Some(t);
+                self.timeouts = 0;
+            }
             None => {
                 tracing::warn!(
                     lang = self.language.config.id,
@@ -129,6 +162,8 @@ impl SyntaxState {
                 self.parser.reset();
                 self.tree = None;
                 self.disabled = Some(DisabledReason::Timeout);
+                self.timeouts = self.timeouts.saturating_add(1);
+                self.edits_since_timeout = 0;
             }
         }
     }
