@@ -85,6 +85,8 @@ pub struct TerminalView {
     pub(crate) home: Option<std::path::PathBuf>,
     process_name: Option<String>,
     process_polled: Option<Instant>,
+    /// A poll is scheduled for the end of the throttle window.
+    process_poll_pending: bool,
     window: AnyWindowHandle,
     /// Frames painted (tests check that output repaints).
     pub(crate) frames: usize,
@@ -145,6 +147,7 @@ impl TerminalView {
             home: None,
             process_name: None,
             process_polled: None,
+            process_poll_pending: false,
             window: window.window_handle(),
             frames: 0,
             _subscriptions: subs,
@@ -224,13 +227,30 @@ impl TerminalView {
         }
     }
 
-    /// Look up the foreground process (at most every [`PROCESS_POLL`]).
+    /// Look up the foreground process (at most every [`PROCESS_POLL`]). Output inside the
+    /// window gets one more look at its end, so the title follows the last batch (quitting
+    /// vim) rather than waiting for the next output.
     fn poll_process(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        if self
+        if let Some(since) = self
             .process_polled
-            .is_some_and(|t| now.duration_since(t) < PROCESS_POLL)
+            .map(|t| now.duration_since(t))
+            .filter(|&d| d < PROCESS_POLL)
         {
+            if !self.process_poll_pending {
+                self.process_poll_pending = true;
+                let window = self.window;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(PROCESS_POLL - since).await;
+                    busy::update_when_free(window, &this, cx, |this, cx| {
+                        this.process_poll_pending = false;
+                        this.process_polled = None;
+                        this.poll_process(cx);
+                    })
+                    .await;
+                })
+                .detach();
+            }
             return;
         }
         self.process_polled = Some(now);

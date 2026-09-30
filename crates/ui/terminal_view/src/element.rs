@@ -204,13 +204,9 @@ impl Element for TerminalElement {
                 let run = TextRun {
                     len: text.len(),
                     font: cell_font(&style, false, false),
-                    color: hsla(
-                        frame
-                            .cells
-                            .first()
-                            .map_or(style.palette.foreground, |c| c.fg),
-                    ),
-                    background_color: Some(style.background()),
+                    // xterm.css `.composition-view` (VS Code keeps it): white on black.
+                    color: gpui::white(),
+                    background_color: Some(gpui::black()),
                     underline: Some(UnderlineStyle {
                         color: None,
                         thickness: px(1.0),
@@ -385,7 +381,11 @@ impl Element for TerminalElement {
                     }
                     if cell.strikeout {
                         window.paint_strikethrough(
-                            point(x, top + px(g.char_top as f32 / g.scale + ch / 2.0)),
+                            // Through the glyph's middle, not the (taller) cell's.
+                            point(
+                                x,
+                                top + px((g.char_top as f32 + g.char_height as f32 / 2.0) / g.scale),
+                            ),
                             width,
                             &StrikethroughStyle {
                                 color: Some(hsla(cell.fg).opacity(cell.fg_alpha)),
