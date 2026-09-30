@@ -699,6 +699,11 @@ impl Workbench {
             .px(px(l::PANE_TITLE_PADDING))
             .h(px(l::PANEL_HEIGHT))
             .text_color(color(t, "panelTitle.activeForeground"))
+            // Not the `.title-label h2` semibold rule: the panel's title is its composite
+            // bar, whose tab labels are `.modern-ui-tabs .pane-composite-part>:is(.title,
+            // .header-or-footer)>.composite-bar-container>.composite-bar>.monaco-action-bar
+            // .action-item:not(.icon) .action-label{font-weight:var(--vscode-fontWeight-
+            // regular)}` (floating panels add `modern-ui-tabs`).
             .text_size(px(l::PANE_TITLE_FONT))
             .child(
                 div()
@@ -727,7 +732,7 @@ impl Workbench {
             .child(
                 div()
                     .h(px(l::PANE_TITLE_HEIGHT))
-                    .pr(px(l::LIST_ROW_INSET))
+                    .pr(px(l::PANE_TITLE_ACTIONS_PADDING))
                     .flex()
                     .items_center()
                     .justify_end()

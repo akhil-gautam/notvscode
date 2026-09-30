@@ -127,6 +127,11 @@ fn the_cards_sit_where_vs_code_puts_them(cx: &mut TestAppContext) {
     // The label: the card's transparent 1px left seam border, 4px title padding and the
     // label's 8px (measured: "Explorer" ink starts at x 62).
     assert_eq!(r(cx, "sidebar-title-label")[0], 61.);
+    // The secondary side bar's title follows the same `.part>.title` rule: its actions end
+    // 4px inside the card's right border (measured: the close "x" ink at x 1414..1426, a
+    // 16px codicon with 2px side bearings in a 22pt action).
+    assert_eq!(r(cx, "aux-close"), [1409., 41., 1431., 63.]);
+    assert_eq!(r(cx, "aux-maximize")[2], 1409. - layout::TOOLBAR_GAP);
 }
 
 #[gpui::test]
