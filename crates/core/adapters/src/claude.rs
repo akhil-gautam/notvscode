@@ -311,6 +311,8 @@ struct Session {
     turn: Mutex<Option<Responder>>,
     interrupted: AtomicBool,
     alive: AtomicBool,
+    /// Replaced by a reload of the same session: what it still says goes nowhere.
+    closed: AtomicBool,
     controls: Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>,
     next_control: AtomicU64,
     /// Tool calls announced to the client, by tool use id: (tool name, input).
@@ -334,6 +336,7 @@ impl Session {
             turn: Mutex::new(None),
             interrupted: AtomicBool::new(false),
             alive: AtomicBool::new(true),
+            closed: AtomicBool::new(false),
             controls: Mutex::new(HashMap::new()),
             next_control: AtomicU64::new(0),
             tools: Mutex::new(HashMap::new()),
@@ -469,6 +472,10 @@ impl Session {
     /// running soon after. The kill is scheduled first: a write blocked on a wedged Claude holds
     /// the stdin lock.
     fn close(self: &Arc<Self>) {
+        // Its session id is the replacement's now: it sends nothing more under it, and a turn
+        // it was running ends here.
+        self.closed.store(true, Ordering::SeqCst);
+        self.end_turn(Ok(StopReason::Cancelled));
         let s = self.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(2));
@@ -547,6 +554,9 @@ impl Session {
     }
 
     fn message(self: &Arc<Self>, m: &Value) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
         // Subagents' messages carry the tool use that started them; only the main thread of
         // the conversation is shown.
         let nested = !m["parent_tool_use_id"].is_null();
