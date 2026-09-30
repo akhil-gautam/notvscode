@@ -194,9 +194,10 @@ impl Repository {
         Ok(refs)
     }
 
-    /// `git checkout -q <treeish>`.
+    /// `git checkout -q <treeish> --`: the name is only ever a revision, so a stale branch
+    /// name cannot fall back to a pathspec and revert a file of that name.
     pub fn checkout(&self, treeish: &str) -> Result<(), ScmError> {
-        self.git(&["checkout", "-q", treeish]).map(|_| ())
+        self.git(&["checkout", "-q", treeish, "--"]).map(|_| ())
     }
 
     /// A detached checkout (`git checkout -q --detach <treeish>`).

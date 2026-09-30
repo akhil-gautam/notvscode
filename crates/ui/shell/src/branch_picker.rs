@@ -1,6 +1,7 @@
 //! `git.checkout` (the status bar's branch item) and `git.branch`: VS Code's checkout picker
 //! (create a branch, create one from a ref, check out detached, then the branches, remote
-//! branches and tags) and its branch name box.
+//! branches and tags) and its branch name box. A name typed in the checkout picker is the new
+//! branch's name (`_branch(repository, quickPick.value)`).
 use crate::{
     documents::update_workbench,
     quick_input::{InputPurpose, QuickKind, byte_ranges},
@@ -23,6 +24,8 @@ pub enum CheckoutItem {
     CreateBranch,
     CreateBranchFrom,
     CheckoutDetached,
+    /// `git.branchFrom`'s first row: HEAD, at its short commit.
+    Head(String),
     Ref(Ref),
 }
 
@@ -42,6 +45,10 @@ pub struct BranchPick {
     pub items: Vec<CheckoutItem>,
     /// Each shown row's item.
     pub rows: Vec<usize>,
+    /// The filter text.
+    pub query: String,
+    /// For `BranchFrom`: the name typed in the checkout picker, used once a ref is picked.
+    pub name: Option<String>,
 }
 
 fn glyph(i: Icon) -> Glyph {
@@ -55,33 +62,51 @@ fn glyph(i: Icon) -> Glyph {
 
 impl CheckoutItem {
     /// The label without its icon, the description, and the icon.
-    fn parts(&self) -> (String, String, Icon) {
+    fn parts(&self) -> (String, String, Option<Icon>) {
         match self {
-            CheckoutItem::CreateBranch => ("Create new branch...".into(), String::new(), Icon::Add),
-            CheckoutItem::CreateBranchFrom => {
-                ("Create new branch from...".into(), String::new(), Icon::Add)
-            }
+            CheckoutItem::CreateBranch => (
+                "Create new branch...".into(),
+                String::new(),
+                Some(Icon::Add),
+            ),
+            CheckoutItem::CreateBranchFrom => (
+                "Create new branch from...".into(),
+                String::new(),
+                Some(Icon::Add),
+            ),
             CheckoutItem::CheckoutDetached => (
                 "Checkout detached...".into(),
                 String::new(),
-                Icon::DebugDisconnect,
+                Some(Icon::DebugDisconnect),
             ),
+            CheckoutItem::Head(short) => ("HEAD".into(), short.clone(), None),
             CheckoutItem::Ref(r) => {
                 let short = r.short_commit().to_string();
                 match r.kind {
-                    RefKind::Head => (r.name.clone(), short, Icon::GitBranch),
+                    RefKind::Head => (r.name.clone(), short, Some(Icon::GitBranch)),
                     RefKind::RemoteHead => (
                         r.name.clone(),
                         format!("Remote branch at {short}"),
-                        Icon::Cloud,
+                        Some(Icon::Cloud),
                     ),
-                    RefKind::Tag => (r.name.clone(), format!("Tag at {short}"), Icon::Tag),
+                    RefKind::Tag => (r.name.clone(), format!("Tag at {short}"), Some(Icon::Tag)),
                 }
             }
         }
     }
 
+    /// The checkout picker's actions, which a filtered list puts after the refs.
     fn is_action(&self) -> bool {
+        matches!(
+            self,
+            CheckoutItem::CreateBranch
+                | CheckoutItem::CreateBranchFrom
+                | CheckoutItem::CheckoutDetached
+        )
+    }
+
+    /// Shown whatever the filter (VS Code's `alwaysShow`): the actions and HEAD.
+    fn always_shown(&self) -> bool {
         !matches!(self, CheckoutItem::Ref(_))
     }
 }
@@ -95,16 +120,19 @@ fn group_label(kind: RefKind) -> &'static str {
     }
 }
 
-/// The picker's items: the actions (for a checkout), then the branches, remote branches and
-/// tags (most recently committed first within each).
-pub fn checkout_items(purpose: PickPurpose, refs: &[Ref]) -> Vec<CheckoutItem> {
+/// The picker's items: the actions (for a checkout) or HEAD at `head` (for a branch's start),
+/// then the branches, remote branches and tags (most recently committed first within each).
+pub fn checkout_items(purpose: PickPurpose, refs: &[Ref], head: &str) -> Vec<CheckoutItem> {
     let mut items = Vec::new();
-    if purpose == PickPurpose::Checkout {
-        items.extend([
+    match purpose {
+        PickPurpose::Checkout => items.extend([
             CheckoutItem::CreateBranch,
             CheckoutItem::CreateBranchFrom,
             CheckoutItem::CheckoutDetached,
-        ]);
+        ]),
+        // `git.commitShortHashLength`: 7.
+        PickPurpose::BranchFrom => items.push(CheckoutItem::Head(head.chars().take(7).collect())),
+        PickPurpose::Detached => {}
     }
     for kind in [RefKind::Head, RefKind::RemoteHead, RefKind::Tag] {
         if purpose == PickPurpose::Detached && kind == RefKind::Tag {
@@ -121,7 +149,8 @@ pub fn checkout_items(purpose: PickPurpose, refs: &[Ref]) -> Vec<CheckoutItem> {
 }
 
 /// The rows for `query`: every item with an empty query; else the matching refs, then a
-/// blank separator, then the matching actions (VS Code's `_checkout` ordering).
+/// blank separator, then every action (VS Code's `_checkout` ordering; the actions and HEAD
+/// are `alwaysShow`).
 pub fn checkout_rows(items: &[CheckoutItem], query: &str) -> (Vec<QuickPickItem>, Vec<usize>) {
     let prepared = fuzzy::prepare_query(query);
     let scored: Vec<(usize, Vec<std::ops::Range<usize>>)> = items
@@ -132,6 +161,7 @@ pub fn checkout_rows(items: &[CheckoutItem], query: &str) -> (Vec<QuickPickItem>
             if prepared.is_empty() {
                 return Some((ix, Vec::new()));
             }
+            let shown = item.always_shown().then(|| (ix, Vec::new()));
             let score = fuzzy::score_item(
                 ScoredItem {
                     label: &label,
@@ -141,7 +171,9 @@ pub fn checkout_rows(items: &[CheckoutItem], query: &str) -> (Vec<QuickPickItem>
                 &prepared,
                 true,
             );
-            (score.score > 0).then(|| (ix, byte_ranges(&label, &score.label_match)))
+            (score.score > 0)
+                .then(|| (ix, byte_ranges(&label, &score.label_match)))
+                .or(shown)
         })
         .collect();
     let order: Vec<&(usize, Vec<std::ops::Range<usize>>)> = if prepared.is_empty() {
@@ -161,6 +193,7 @@ pub fn checkout_rows(items: &[CheckoutItem], query: &str) -> (Vec<QuickPickItem>
             CheckoutItem::Ref(r) => Some(r.kind),
             _ => None,
         };
+        // HEAD, like the actions, has no group; only actions after refs get the blank line.
         let separator = match (last, group) {
             (Some(prev), g) if prev == g => None,
             (_, Some(kind)) => Some(group_label(kind).to_string()),
@@ -173,7 +206,7 @@ pub fn checkout_rows(items: &[CheckoutItem], query: &str) -> (Vec<QuickPickItem>
             label,
             label_highlights: highlights.clone(),
             description: (!description.is_empty()).then_some(description),
-            icon: Some(glyph(i)),
+            icon: i.map(glyph),
             separator,
             ..QuickPickItem::default()
         });
@@ -185,14 +218,29 @@ pub fn checkout_rows(items: &[CheckoutItem], query: &str) -> (Vec<QuickPickItem>
 impl Workbench {
     /// `git.checkout`, `git.checkoutDetached` and `git.branchFrom`: read the refs, then pick.
     pub fn pick_ref(&mut self, purpose: PickPurpose, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_ref_named(purpose, None, window, cx);
+    }
+
+    /// [`Self::pick_ref`]; for `BranchFrom`, `name` is the new branch's name when one was
+    /// typed in the checkout picker.
+    fn pick_ref_named(
+        &mut self,
+        purpose: PickPurpose,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repo) = self.scm.repository().cloned() else {
             return;
         };
-        let task = cx.background_executor().spawn(async move { repo.refs() });
+        let task = cx.background_executor().spawn(async move {
+            let head = repo.head().ok().and_then(|h| h.commit).unwrap_or_default();
+            repo.refs().map(|refs| (refs, head))
+        });
         cx.spawn_in(window, async move |this, cx| {
             let refs = task.await;
             update_workbench(&this, cx, |wb, window, cx| match refs {
-                Ok(refs) => {
+                Ok((refs, head)) => {
                     let placeholder = match purpose {
                         PickPurpose::Checkout => CHECKOUT_PLACEHOLDER,
                         PickPurpose::Detached => DETACHED_PLACEHOLDER,
@@ -200,8 +248,10 @@ impl Workbench {
                     };
                     let pick = BranchPick {
                         purpose,
-                        items: checkout_items(purpose, &refs),
+                        items: checkout_items(purpose, &refs, &head),
                         rows: Vec::new(),
+                        query: String::new(),
+                        name,
                     };
                     wb.show_quick(placeholder, QuickKind::Branch(pick), window, cx);
                 }
@@ -220,6 +270,7 @@ impl Workbench {
         let picker = self.quick.as_ref().map(|q| q.picker.clone());
         if let Some(QuickKind::Branch(pick)) = self.quick.as_mut().map(|q| &mut q.kind) {
             pick.rows = rows;
+            pick.query = query.to_string();
         }
         if let Some(picker) = picker {
             picker.update(cx, |p, cx| p.set_items(items, Some(0), cx));
@@ -236,6 +287,8 @@ impl Workbench {
             return;
         };
         let purpose = pick.purpose;
+        let typed = Some(pick.query.clone()).filter(|q| !q.is_empty());
+        let name = pick.name.clone();
         let Some(item) = pick
             .rows
             .get(row)
@@ -246,13 +299,14 @@ impl Workbench {
         };
         self.close_quick(window, cx);
         match (purpose, item) {
-            (_, CheckoutItem::CreateBranch) => self.prompt_branch_name(None, window, cx),
+            (_, CheckoutItem::CreateBranch) => self.name_branch(typed, None, window, cx),
             (_, CheckoutItem::CreateBranchFrom) => {
-                self.pick_ref(PickPurpose::BranchFrom, window, cx)
+                self.pick_ref_named(PickPurpose::BranchFrom, typed, window, cx)
             }
             (_, CheckoutItem::CheckoutDetached) => self.pick_ref(PickPurpose::Detached, window, cx),
+            (_, CheckoutItem::Head(_)) => self.name_branch(name, Some("HEAD".into()), window, cx),
             (PickPurpose::BranchFrom, CheckoutItem::Ref(r)) => {
-                self.prompt_branch_name(Some(r.name), window, cx)
+                self.name_branch(name, Some(r.name), window, cx)
             }
             (PickPurpose::Detached, CheckoutItem::Ref(r)) => self.run_git(
                 move |repo| repo.checkout_detached(&r.commit),
@@ -273,6 +327,21 @@ impl Workbench {
                 window,
                 cx,
             ),
+        }
+    }
+
+    /// A branch named `name` from `from`, or with no name the branch name box
+    /// (`promptForBranchName` returns a given name, sanitized, without asking).
+    fn name_branch(
+        &mut self,
+        name: Option<String>,
+        from: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match name {
+            Some(name) => self.create_branch(name, from, window, cx),
+            None => self.prompt_branch_name(from, window, cx),
         }
     }
 

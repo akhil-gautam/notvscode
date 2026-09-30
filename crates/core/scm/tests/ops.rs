@@ -127,10 +127,14 @@ fn branches_checkout_and_errors() {
     r.checkout("main").unwrap();
     assert_eq!(r.head().unwrap().name.as_deref(), Some("main"));
     let err = r.checkout("nope").unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "Git: pathspec 'nope' did not match any file(s) known to git"
-    );
+    assert_eq!(err.to_string(), "Git: fatal: invalid reference: nope");
+    // A branch deleted while the picker was open: its name is never read as a path, so a
+    // file of that name keeps its changes.
+    let topic = repo.write("topic", "one\n");
+    repo.commit_all("topic file");
+    std::fs::write(&topic, "edited\n").unwrap();
+    assert!(r.checkout("topic").is_err());
+    assert_eq!(std::fs::read_to_string(&topic).unwrap(), "edited\n");
     let err = r.create_branch("feature", None).unwrap_err();
     assert_eq!(
         err.to_string(),

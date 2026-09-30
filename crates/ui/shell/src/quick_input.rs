@@ -249,6 +249,12 @@ impl Workbench {
             QuickPickEvent::ActiveChanged(None) => {}
             // The input's own menu has the focus for a moment.
             QuickPickEvent::Dismissed if self.input_menu_open() => {}
+            // The commit message and branch name boxes pass `ignoreFocusOut: true`.
+            QuickPickEvent::Dismissed
+                if matches!(
+                    self.quick.as_ref().map(|q| &q.kind),
+                    Some(QuickKind::Input(_))
+                ) => {}
             QuickPickEvent::Dismissed => {
                 self.restore_access_preview(cx);
                 self.restore_theme(cx);

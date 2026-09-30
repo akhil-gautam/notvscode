@@ -144,7 +144,7 @@ fn a_branch_from_a_tag_and_a_detached_checkout(cx: &mut TestAppContext) {
     let (placeholder, _) = picker(&h, cx);
     assert_eq!(placeholder, "Select a ref to create the branch from");
     cx.simulate_input(h.any, "v1");
-    cx.simulate_keystrokes(h.any, "enter");
+    cx.simulate_keystrokes(h.any, "down enter");
     cx.run_until_parked();
     cx.simulate_input(h.any, "from-tag");
     cx.simulate_keystrokes(h.any, "enter");
@@ -168,6 +168,86 @@ fn a_branch_from_a_tag_and_a_detached_checkout(cx: &mut TestAppContext) {
         std::fs::read_to_string(h.dir.join("a.txt")).unwrap(),
         "two\n"
     );
+}
+
+#[gpui::test]
+fn a_typed_name_creates_a_branch_from_the_checkout_picker(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let short = repo(&h, cx);
+    h.file("a.txt", "two\n");
+    commit_all(&h.dir, "second");
+    let actions = [
+        "Create new branch...",
+        "Create new branch from...",
+        "Checkout detached...",
+    ];
+    // The actions always show, after the matching refs (VS Code's `alwaysShow`).
+    run(&h, cx, "git.checkout");
+    cx.simulate_input(h.any, "feat");
+    let (_, rows) = picker(&h, cx);
+    let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(labels, ["feature", actions[0], actions[1], actions[2]]);
+    assert_eq!(
+        rows.iter().map(|r| r.2.as_deref()).collect::<Vec<_>>(),
+        [Some("branches"), Some(""), None, None]
+    );
+    cx.simulate_keystrokes(h.any, "escape");
+    // A name no ref matches: Enter on "Create new branch..." creates it, with no name box.
+    run(&h, cx, "git.checkout");
+    cx.simulate_input(h.any, "my topic");
+    let (_, rows) = picker(&h, cx);
+    assert_eq!(
+        rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+        actions
+    );
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(head(&h), "my-topic");
+    assert!(h.window.update(cx, |wb, _, _| wb.quick.is_none()).unwrap());
+    // "Create new branch from..." keeps the name for after the ref; HEAD comes first.
+    run(&h, cx, "git.checkout");
+    cx.simulate_input(h.any, "from-v1");
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    let (placeholder, rows) = picker(&h, cx);
+    assert_eq!(placeholder, "Select a ref to create the branch from");
+    let now = git(&h.dir, &["rev-parse", "HEAD"]).trim()[..7].to_string();
+    assert_eq!(rows[0], ("HEAD".to_string(), now, None));
+    assert_eq!(rows[1].2.as_deref(), Some("branches"));
+    cx.simulate_input(h.any, "v1");
+    let (_, rows) = picker(&h, cx);
+    assert_eq!(
+        rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+        ["HEAD", "v1"]
+    );
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    assert_eq!(head(&h), "from-v1");
+    assert!(h.window.update(cx, |wb, _, _| wb.quick.is_none()).unwrap());
+    assert_eq!(
+        git(&h.dir, &["rev-parse", "HEAD"]).trim()[..7],
+        short,
+        "the branch starts at the tag"
+    );
+}
+
+#[gpui::test]
+fn the_branch_name_box_stays_open_when_focus_leaves(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    run(&h, cx, "git.branch");
+    cx.simulate_input(h.any, "keep");
+    h.window
+        .update(cx, |wb, window, cx| window.focus(&wb.focus_handle, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let text = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.quick.as_ref().map(|q| q.picker.read(cx).query(cx))
+        })
+        .unwrap();
+    assert_eq!(text.as_deref(), Some("keep"), "ignoreFocusOut");
 }
 
 #[gpui::test]
