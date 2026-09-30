@@ -6,7 +6,7 @@ use nv_command::Args;
 use nv_display::{DisplayMap, DisplayPoint, MAX_TAB_SIZE};
 use nv_syntax::{HighlightId, Language, SyntaxState};
 use nv_text::{
-    Assoc, Bias, Buffer, ChangeSet, Op, Rope, SelRange, Selections, TextError, UndoGroup,
+    Assoc, Bias, Buffer, ChangeSet, Op, Rope, SelRange, Selections, TextEdit, TextError, UndoGroup,
 };
 use std::{ops::Range, sync::Arc};
 
@@ -510,6 +510,19 @@ impl Editor {
                 .collect();
             Selections::from_ranges(ranges, primary)
         })
+    }
+
+    /// Edits from outside the editing loop (an agent writing the file, a review decision):
+    /// byte ranges into the current text, in any order, not overlapping. They are one undo
+    /// step of their own, and selections follow the text. Read-only editors ignore them.
+    pub fn apply_edits(&mut self, edits: &[TextEdit]) -> Result<(), EditorError> {
+        if self.options.read_only || edits.is_empty() {
+            return Ok(());
+        }
+        let (_, mapped) = self.buffer.apply_edits(edits, &self.selections)?;
+        self.selections = clip_selections(self.buffer.rope(), &mapped);
+        self.sync_changes();
+        Ok(())
     }
 
     /// Feed buffer changes to the syntax tree and remap auto-closed positions. Any change
