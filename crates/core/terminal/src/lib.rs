@@ -7,6 +7,7 @@ pub mod frame;
 pub mod input;
 pub mod interact;
 mod launch;
+pub mod links;
 pub mod metrics;
 mod process;
 mod skip_shell;

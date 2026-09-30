@@ -11,6 +11,7 @@ futures.workspace = true
 libc.workspace = true
 nv_settings.workspace = true
 nv_theme.workspace = true
+regex.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

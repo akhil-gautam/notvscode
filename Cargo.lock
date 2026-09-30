@@ -4013,6 +4013,7 @@ dependencies = [
  "libc",
  "nv_settings",
  "nv_theme",
+ "regex",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
