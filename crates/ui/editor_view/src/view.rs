@@ -49,6 +49,17 @@ pub enum EditorEvent {
     Changed,
 }
 
+/// What the rows of a frame depend on: a frame with the same key reuses the last one's rows
+/// (text, highlights and shaped lines) instead of building them again. Style changes and a
+/// new editor clear it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RowsKey {
+    pub version: u64,
+    pub rows: Range<u32>,
+    pub tab_size: u32,
+    pub marked: Option<Range<usize>>,
+}
+
 /// What the last paint drew, for hit-testing and IME bounds.
 pub(crate) struct LayoutSnapshot {
     pub bounds: Bounds<Pixels>,
@@ -57,7 +68,8 @@ pub(crate) struct LayoutSnapshot {
     pub scroll_row: f32,
     pub scroll_x: f32,
     pub rows: Vec<(DisplayLine, ShapedLine)>,
-    pub plan: crate::plan::RenderPlan,
+    pub rows_key: Option<RowsKey>,
+    pub plan: std::rc::Rc<crate::plan::RenderPlan>,
 }
 
 /// Where a drag left the text area (VS Code `outsidePosition`).
@@ -123,6 +135,8 @@ pub struct EditorView {
     pub(crate) style: EditorStyle,
     pub(crate) marked: Option<Range<usize>>,
     pub(crate) layout: Option<LayoutSnapshot>,
+    /// How many frames built their rows (the others reused the last frame's).
+    pub(crate) row_builds: usize,
     pub(crate) cache: LineLayoutCache<LayoutKey, ShapedLine>,
     pub(crate) digit_width: Option<Pixels>,
     pub(crate) focused: bool,
@@ -180,6 +194,7 @@ impl EditorView {
             reveal_x: false,
             autoscroll: None,
             slider_drag: None,
+            row_builds: 0,
             autoscroll_epoch: 0,
             blink_epoch: 0,
             _subscriptions: subs,
@@ -199,6 +214,7 @@ impl EditorView {
     pub fn set_style(&mut self, style: EditorStyle, cx: &mut Context<Self>) {
         self.style = style;
         self.cache.clear();
+        self.forget_rows();
         self.digit_width = None;
         self.max_line_width = 0.0;
         cx.notify();
@@ -210,6 +226,7 @@ impl EditorView {
     pub fn set_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
         self.editor = editor;
         self.cache.clear();
+        self.forget_rows();
         self.marked = None;
         self.scroll_x = 0.0;
         self.max_line_width = 0.0;
@@ -247,7 +264,20 @@ impl EditorView {
 
     /// What the last frame painted.
     pub fn last_plan(&self) -> Option<&crate::plan::RenderPlan> {
-        self.layout.as_ref().map(|l| &l.plan)
+        self.layout.as_ref().map(|l| &*l.plan)
+    }
+
+    /// How many frames built their rows; frames that change nothing the rows depend on (a
+    /// cursor blink, a repaint) reuse the last frame's.
+    pub fn row_builds(&self) -> usize {
+        self.row_builds
+    }
+
+    /// The next frame builds its rows again.
+    fn forget_rows(&mut self) {
+        if let Some(l) = &mut self.layout {
+            l.rows_key = None;
+        }
     }
 
     pub fn marked_range(&self) -> Option<Range<usize>> {

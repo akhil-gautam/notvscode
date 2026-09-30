@@ -1,6 +1,7 @@
 use crate::{HighlightId, Language, input_edits};
 use nv_text::{ChangeSet, Rope};
 use std::{
+    collections::BTreeSet,
     ops::{ControlFlow, Range},
     sync::Arc,
     time::{Duration, Instant},
@@ -203,29 +204,88 @@ impl SyntaxState {
                 found.push((s, e, m.pattern_index, *id));
             }
         }
-        paint(start..end, found)
+        paint(found)
     }
 }
 
 /// Resolve overlapping captures by painting: widest first, and for equal spans the highest
-/// pattern index first, so narrower and earlier patterns overwrite.
-fn paint(
-    range: Range<usize>,
-    mut found: Vec<(usize, usize, usize, HighlightId)>,
-) -> Vec<(Range<usize>, HighlightId)> {
+/// pattern index first, so narrower and earlier patterns overwrite. Swept over the span
+/// boundaries (between two, the capture painted last wins), not byte by byte.
+fn paint(mut found: Vec<(usize, usize, usize, HighlightId)>) -> Vec<(Range<usize>, HighlightId)> {
     found.sort_by(|a, b| (b.1 - b.0).cmp(&(a.1 - a.0)).then(b.2.cmp(&a.2)));
-    let mut cells: Vec<Option<HighlightId>> = vec![None; range.len()];
-    for (s, e, _, id) in found {
-        cells[s - range.start..e - range.start].fill(Some(id));
+    // (offset, starts, paint order)
+    let mut bounds: Vec<(usize, bool, usize)> = Vec::with_capacity(found.len() * 2);
+    for (order, &(s, e, _, _)) in found.iter().enumerate() {
+        bounds.push((s, true, order));
+        bounds.push((e, false, order));
     }
+    bounds.sort_unstable_by_key(|&(at, _, _)| at);
+    let mut active = BTreeSet::new();
     let mut out: Vec<(Range<usize>, HighlightId)> = Vec::new();
-    for (i, cell) in cells.into_iter().enumerate() {
-        let at = range.start + i;
-        match (cell, out.last_mut()) {
-            (Some(id), Some((r, last))) if *last == id && r.end == at => r.end = at + 1,
-            (Some(id), _) => out.push((at..at + 1, id)),
-            (None, _) => {}
+    let mut i = 0;
+    while i < bounds.len() {
+        let at = bounds[i].0;
+        while let Some(&(_, starts, order)) = bounds.get(i).filter(|b| b.0 == at) {
+            if starts {
+                active.insert(order);
+            } else {
+                active.remove(&order);
+            }
+            i += 1;
+        }
+        let (Some(&(next, _, _)), Some(&top)) = (bounds.get(i), active.last()) else {
+            continue;
+        };
+        let id = found[top].3;
+        match out.last_mut() {
+            Some((r, last)) if *last == id && r.end == at => r.end = next,
+            _ => out.push((at..next, id)),
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// The per-byte painter `paint` replaced: the oracle.
+    fn paint_cells(
+        range: Range<usize>,
+        mut found: Vec<(usize, usize, usize, HighlightId)>,
+    ) -> Vec<(Range<usize>, HighlightId)> {
+        found.sort_by(|a, b| (b.1 - b.0).cmp(&(a.1 - a.0)).then(b.2.cmp(&a.2)));
+        let mut cells: Vec<Option<HighlightId>> = vec![None; range.len()];
+        for (s, e, _, id) in found {
+            cells[s - range.start..e - range.start].fill(Some(id));
+        }
+        let mut out: Vec<(Range<usize>, HighlightId)> = Vec::new();
+        for (i, cell) in cells.into_iter().enumerate() {
+            let at = range.start + i;
+            match (cell, out.last_mut()) {
+                (Some(id), Some((r, last))) if *last == id && r.end == at => r.end = at + 1,
+                (Some(id), _) => out.push((at..at + 1, id)),
+                (None, _) => {}
+            }
+        }
+        out
+    }
+
+    proptest! {
+        #[test]
+        fn the_sweep_paints_like_the_cells(
+            spans in prop::collection::vec((0usize..40, 1usize..20, 0usize..4, 0u16..3), 0..30)
+        ) {
+            let range = 10..70;
+            let found: Vec<_> = spans
+                .into_iter()
+                .map(|(s, len, pattern, id)| {
+                    let s = s + range.start;
+                    (s, (s + len).min(range.end), pattern, HighlightId(id))
+                })
+                .collect();
+            prop_assert_eq!(paint(found.clone()), paint_cells(range, found));
+        }
+    }
 }

@@ -5,7 +5,7 @@ use crate::{
     EditorStyle, EditorView,
     cache::LayoutKey,
     plan::{self, LineMeasure, Metrics, RectKind, RenderPlan, ViewState},
-    view::{self, LayoutSnapshot},
+    view::{self, LayoutSnapshot, RowsKey},
 };
 use gpui::{
     App, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, Font,
@@ -14,6 +14,7 @@ use gpui::{
     UnderlineStyle, Window, fill, font, point, px, relative, size,
 };
 use nv_display::DisplayLine;
+use std::rc::Rc;
 
 pub struct EditorElement {
     view: Entity<EditorView>,
@@ -26,7 +27,7 @@ impl EditorElement {
 }
 
 pub struct Prepaint {
-    plan: RenderPlan,
+    plan: Rc<RenderPlan>,
     lines: Vec<ShapedLine>,
     numbers: Vec<(ShapedLine, f32)>,
     style: EditorStyle,
@@ -151,29 +152,45 @@ impl Element for EditorElement {
             view.editor.set_viewport_rows(metrics.full_rows());
             let total = view.editor.display_row_count();
             let rows = plan::rows_to_shape(view.editor.scroll_row(), &metrics, total);
-            let lines = view.editor.display_lines(rows);
-
-            view.cache.begin_frame();
-            let version = view.editor.version();
-            let tab_size = view.editor.options.tab_size;
             let marked = view.marked.clone();
-            let shaped: Vec<(DisplayLine, ShapedLine)> = lines
-                .into_iter()
-                .map(|line| {
-                    let m = plan::marked_in_line(&line, marked.as_ref());
-                    let key = LayoutKey {
-                        version,
-                        row: line.row,
-                        tab_size,
-                        marked: m.as_ref().map(|r| (r.start, r.end)),
-                    };
-                    let s = view.cache.get_or_insert_with(key, || {
-                        let runs = text_runs(&style, &plan::runs_for(&line, m));
-                        shape(window, &style, line.text.clone(), &runs)
-                    });
-                    (line, s)
-                })
-                .collect();
+            let key = RowsKey {
+                version: view.editor.version(),
+                rows: rows.clone(),
+                tab_size: view.editor.options.tab_size,
+                marked: marked.clone(),
+            };
+            // A blink or a repaint reuses the last frame's rows: no row text, highlight query
+            // or shaping (and the line cache keeps its generations).
+            let reused = view
+                .layout
+                .as_mut()
+                .filter(|l| l.rows_key.as_ref() == Some(&key))
+                .map(|l| std::mem::take(&mut l.rows));
+            let shaped: Vec<(DisplayLine, ShapedLine)> = match reused {
+                Some(shaped) => shaped,
+                None => {
+                    view.row_builds += 1;
+                    let lines = view.editor.display_lines(rows);
+                    view.cache.begin_frame();
+                    lines
+                        .into_iter()
+                        .map(|line| {
+                            let m = plan::marked_in_line(&line, marked.as_ref());
+                            let cache_key = LayoutKey {
+                                version: key.version,
+                                row: line.row,
+                                tab_size: key.tab_size,
+                                marked: m.as_ref().map(|r| (r.start, r.end)),
+                            };
+                            let s = view.cache.get_or_insert_with(cache_key, || {
+                                let runs = text_runs(&style, &plan::runs_for(&line, m));
+                                shape(window, &style, line.text.clone(), &runs)
+                            });
+                            (line, s)
+                        })
+                        .collect()
+                }
+            };
 
             // VS Code `_maxLineWidth`: the widest visible line (ceiled), kept while scrolling
             // and recomputed when every line is visible.
@@ -204,14 +221,14 @@ impl Element for EditorElement {
                 scroll_x: view.scroll_x,
                 max_line_width: view.max_line_width,
             };
-            let display_lines: Vec<DisplayLine> = shaped.iter().map(|(l, _)| l.clone()).collect();
-            let plan = plan::build_plan(
+            let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
+            let plan = Rc::new(plan::build_plan(
                 &view.editor,
                 &display_lines,
                 &metrics,
                 &Shaped(&shaped),
                 &state,
-            );
+            ));
 
             let numbers = plan
                 .rows
@@ -241,6 +258,7 @@ impl Element for EditorElement {
                 scroll_row: view.editor.scroll_row(),
                 scroll_x: view.scroll_x,
                 rows: shaped,
+                rows_key: Some(key),
                 plan: plan.clone(),
             });
             Prepaint {

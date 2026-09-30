@@ -285,3 +285,29 @@ fn a_replaced_editor_paints_its_own_first_line(cx: &mut TestAppContext) {
         assert_eq!(v.character_index_for_point(at(0, 3), window, cx), Some(3));
     });
 }
+
+#[gpui::test]
+fn blink_and_unchanged_frames_reuse_the_rows(cx: &mut TestAppContext) {
+    // Spec §4: no per-frame String allocation. The rows (text, highlights, shaped lines) are
+    // built again only when the text, the rows shown, the tab size or the style change.
+    let (view, cx) = open(cx, &format!("|{}", "line\n".repeat(200)));
+    let frame = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| v.row_builds())
+    };
+    let built = frame(cx);
+    assert_eq!(frame(cx), built, "an unchanged frame");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.cursor_visible()));
+    assert_eq!(frame(cx), built, "a blink frame");
+    cx.simulate_input("x");
+    assert_eq!(frame(cx), built + 1, "an edit");
+    view.update(cx, |v, cx| v.update_editor(cx, |ed| ed.set_scroll_row(3.0)));
+    assert_eq!(frame(cx), built + 2, "a scroll to other rows");
+    view.update(cx, |v, cx| {
+        v.set_style(EditorStyle::from_theme(&Theme::dark_2026()), cx)
+    });
+    assert_eq!(frame(cx), built + 3, "a style change");
+}

@@ -3,7 +3,7 @@
 use nv_display::DisplayLine;
 use nv_editor::Editor;
 use nv_syntax::HighlightId;
-use std::{fmt::Write as _, ops::Range};
+use std::{borrow::Borrow, fmt::Write as _, ops::Range};
 
 /// VS Code's glyph margin, left of the line numbers.
 pub const GLYPH_MARGIN: f32 = 18.0;
@@ -283,13 +283,15 @@ struct SelRow {
 /// Lay out one frame. `lines` are consecutive display rows (as `Editor::display_lines`
 /// returns them): the viewport's, optionally with a row on each side ([`rows_to_shape`]) so
 /// selection corners know their neighbours. Only rows in the viewport are planned.
-pub fn build_plan(
+pub fn build_plan<L: Borrow<DisplayLine>>(
     editor: &Editor,
-    lines: &[DisplayLine],
+    lines: &[L],
     m: &Metrics,
     measure: &dyn LineMeasure,
     state: &ViewState,
 ) -> RenderPlan {
+    let lines: Vec<&DisplayLine> = lines.iter().map(Borrow::borrow).collect();
+    let lines = lines.as_slice();
     let total = editor.display_row_count();
     let number_right = m.number_right(total);
     let text_x = m.text_x(total);
