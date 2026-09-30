@@ -440,3 +440,126 @@ fn alt_wheel_scrolls_five_times_as_far(cx: &mut TestAppContext) {
     wheel(cx, ScrollDelta::Pixels(point(px(-20.), px(0.))));
     assert_eq!(scroll_x(&view, cx), 100.0);
 }
+
+/// The painted slider of `kind` (element-relative, which is window-relative here).
+fn thumb(view: &Entity<EditorView>, cx: &mut VisualTestContext, kind: RectKind) -> (f32, f32) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        let r = v
+            .last_plan()
+            .unwrap()
+            .rects
+            .iter()
+            .find(|r| r.kind == kind)
+            .copied()
+            .unwrap();
+        if kind == RectKind::ScrollbarThumb {
+            (r.y, r.h)
+        } else {
+            (r.x, r.w)
+        }
+    })
+}
+
+fn state(view: &Entity<EditorView>, cx: &mut VisualTestContext) -> (String, f32, f32, bool) {
+    view.read_with(cx, |v, _| {
+        (
+            marked(v.editor()),
+            v.editor().scroll_row(),
+            v.scroll_x(),
+            v.editor().is_dragging(),
+        )
+    })
+}
+
+#[gpui::test]
+fn the_vertical_scrollbar_scrolls_and_never_selects(cx: &mut TestAppContext) {
+    // VS Code `editor.scrollbar.scrollByPage` is false: a track click centres the slider on
+    // the pointer (`getDesiredScrollPositionFromOffset`), then the slider drags from there.
+    let long = "x".repeat(400);
+    let (view, cx) = open(cx, &format!("|{long}\n{}", "line\n".repeat(300)));
+    let (w, h) = cx.update(|window, _| {
+        let s = window.viewport_size();
+        (s.width.as_f32(), s.height.as_f32())
+    });
+    let (top, size) = thumb(&view, cx, RectKind::ScrollbarThumb);
+    assert_eq!(top, 0.0);
+    let before = text(&view, cx);
+    let y = h * 0.75;
+    let down = point(px(w - 5.0), px(y));
+    cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::default());
+    let (top, _) = thumb(&view, cx, RectKind::ScrollbarThumb);
+    assert!(
+        (top + size / 2.0 - y).abs() <= 1.0,
+        "{top} + {size}/2 vs {y}"
+    );
+    let (sel, row, _, dragging) = state(&view, cx);
+    assert_eq!(sel, before);
+    assert!(row > 0.0);
+    assert!(!dragging, "no text drag");
+    // Dragging moves the slider by the pointer's movement, and never scrolls sideways.
+    let moved = point(px(w - 5.0), px(y - 40.0));
+    cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::default());
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let (after, _) = thumb(&view, cx, RectKind::ScrollbarThumb);
+    assert!((after - (top - 40.0)).abs() <= 1.0, "{after} vs {top} - 40");
+    let (sel, moved_row, x, _) = state(&view, cx);
+    assert_eq!((sel.as_str(), x), (before.as_str(), 0.0));
+    assert!(moved_row < row);
+    cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+    // A press on the slider itself does not jump: it only drags.
+    let on = point(px(w - 5.0), px(after + 2.0));
+    cx.simulate_mouse_down(on, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(on, MouseButton::Left, Modifiers::default());
+    assert_eq!(thumb(&view, cx, RectKind::ScrollbarThumb).0, after);
+    assert_eq!(text(&view, cx), before);
+}
+
+#[gpui::test]
+fn the_horizontal_scrollbar_scrolls_and_never_selects(cx: &mut TestAppContext) {
+    let long = "x".repeat(400);
+    let (view, cx) = open(cx, &format!("|{long}\nshort"));
+    let (w, h) = cx.update(|window, _| {
+        let s = window.viewport_size();
+        (s.width.as_f32(), s.height.as_f32())
+    });
+    let (left, size) = thumb(&view, cx, RectKind::HorizontalScrollbarThumb);
+    assert_eq!(left, TEXT_X);
+    // Just right of the slider, on the track.
+    let x = TEXT_X + size + 50.0;
+    assert!(x < w - 14.0);
+    let down = point(px(x), px(h - 4.0));
+    cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::default());
+    let (left, _) = thumb(&view, cx, RectKind::HorizontalScrollbarThumb);
+    assert!(
+        (left + size / 2.0 - x).abs() <= 1.0,
+        "{left} + {size}/2 vs {x}"
+    );
+    let (sel, row, scrolled, dragging) = state(&view, cx);
+    assert_eq!(
+        (sel, row, dragging),
+        (format!("|{long}\nshort"), 0.0, false)
+    );
+    assert!(scrolled > 0.0);
+    let moved = point(px(x - 30.0), px(h - 4.0));
+    cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::default());
+    let (after, _) = thumb(&view, cx, RectKind::HorizontalScrollbarThumb);
+    assert!(
+        (after - (left - 30.0)).abs() <= 1.0,
+        "{after} vs {left} - 30"
+    );
+    cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+    assert_eq!(state(&view, cx).0, format!("|{long}\nshort"));
+}
+
+#[gpui::test]
+fn without_a_scrollbar_the_strip_is_text(cx: &mut TestAppContext) {
+    // `.monaco-scrollable-element>.invisible{opacity:0;pointer-events:none}`: a scrollbar
+    // that is not needed lets the click through.
+    let (view, cx) = open(cx, "|ab");
+    let w = cx.update(|window, _| window.viewport_size().width.as_f32());
+    click(cx, point(px(w - 5.0), px(5.0)), 1, Modifiers::default());
+    assert_eq!(text(&view, cx), "ab|");
+}

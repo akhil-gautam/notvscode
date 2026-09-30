@@ -81,6 +81,42 @@ struct Autoscroll {
     last_tick: Instant,
 }
 
+/// One of the editor's scrollbars along its axis (VS Code `ScrollbarState`), in pixels.
+#[derive(Clone, Copy, Debug)]
+struct Bar {
+    vertical: bool,
+    /// Where the track starts, from the element's top (vertical) or left (horizontal).
+    origin: f32,
+    visible: f32,
+    opposite: f32,
+    scroll_size: f32,
+    position: f32,
+}
+
+impl Bar {
+    /// The slider's `(size, position)` on the track; `None` when the content fits.
+    fn slider(&self) -> Option<(f32, f32)> {
+        plan::slider(self.visible, self.opposite, self.scroll_size, self.position)
+    }
+
+    fn scroll_for_slider(&self, slider_position: f32) -> f32 {
+        plan::scroll_for_slider(
+            self.visible,
+            self.opposite,
+            self.scroll_size,
+            slider_position,
+        )
+    }
+}
+
+/// A scrollbar slider being dragged (VS Code `_sliderPointerDown`): the scrollbar's state
+/// when the drag started, and where the pointer and the slider were along the track.
+struct SliderDrag {
+    bar: Bar,
+    pointer: f32,
+    slider: f32,
+}
+
 pub struct EditorView {
     pub(crate) editor: Editor,
     pub(crate) focus_handle: FocusHandle,
@@ -98,6 +134,7 @@ pub struct EditorView {
     /// The selections changed: scroll the primary into view horizontally at the next frame.
     pub(crate) reveal_x: bool,
     autoscroll: Option<Autoscroll>,
+    slider_drag: Option<SliderDrag>,
     autoscroll_epoch: usize,
     blink_epoch: usize,
     _subscriptions: Vec<Subscription>,
@@ -142,6 +179,7 @@ impl EditorView {
             max_line_width: 0.0,
             reveal_x: false,
             autoscroll: None,
+            slider_drag: None,
             autoscroll_epoch: 0,
             blink_epoch: 0,
             _subscriptions: subs,
@@ -372,6 +410,95 @@ impl EditorView {
         }
     }
 
+    // ---- scrollbars -----------------------------------------------------------------------
+
+    /// The scrollbar under a window position, if it is needed (a scrollbar that is not has
+    /// `pointer-events:none` in VS Code, so the text gets the click), and the pointer's
+    /// position along its track. The vertical bar is full height and owns the corner; the
+    /// horizontal one spans the text area less the vertical bar (`getRectangleLargeSize`).
+    fn scrollbar_at(&self, position: Point<Pixels>) -> Option<(Bar, f32)> {
+        let l = self.layout.as_ref()?;
+        let m = &l.metrics;
+        let x = (position.x - l.bounds.left()).as_f32();
+        let y = (position.y - l.bounds.top()).as_f32();
+        if !(0.0..m.width).contains(&x) || !(0.0..m.height).contains(&y) {
+            return None;
+        }
+        let total = self.editor.display_row_count();
+        if x >= m.width - plan::SCROLLBAR_WIDTH {
+            // Every row plus a viewport below the last (scrollBeyondLastLine), as painted.
+            let bar = Bar {
+                vertical: true,
+                origin: 0.0,
+                visible: m.height,
+                opposite: 0.0,
+                scroll_size: total.saturating_sub(1) as f32 * m.line_height + m.height,
+                position: self.editor.scroll_row() * m.line_height,
+            };
+            return bar.slider().map(|_| (bar, y));
+        }
+        let bar = Bar {
+            vertical: false,
+            origin: l.text_x,
+            visible: m.content_width(total),
+            opposite: plan::SCROLLBAR_WIDTH,
+            scroll_size: m.scroll_width(total, self.max_line_width),
+            position: self.scroll_x,
+        };
+        let along = x - bar.origin;
+        let on_track = y >= m.height - plan::HORIZONTAL_SCROLLBAR_HEIGHT
+            && (0.0..bar.visible - bar.opposite).contains(&along);
+        (on_track && bar.slider().is_some()).then_some((bar, along))
+    }
+
+    /// VS Code `AbstractScrollbar._onPointerDown` with `editor.scrollbar.scrollByPage` false
+    /// (its default): a press on the track first centres the slider on the pointer
+    /// (`getDesiredScrollPositionFromOffset`); either way the slider then drags.
+    fn start_slider_drag(&mut self, bar: Bar, pointer: f32, cx: &mut Context<Self>) {
+        let Some((size, at)) = bar.slider() else {
+            return;
+        };
+        let bar = if (at..=at + size).contains(&pointer) {
+            bar
+        } else {
+            let position = self.scroll_to(bar, bar.scroll_for_slider(pointer - size / 2.0), cx);
+            Bar { position, ..bar }
+        };
+        let slider = bar.slider().map_or(0.0, |(_, at)| at);
+        self.slider_drag = Some(SliderDrag {
+            bar,
+            pointer,
+            slider,
+        });
+    }
+
+    /// Scroll along `bar`'s axis to `position` (clamped); returns the position reached.
+    fn scroll_to(&mut self, bar: Bar, position: f32, cx: &mut Context<Self>) -> f32 {
+        if bar.vertical {
+            let lh = self.layout.as_ref().map_or(1.0, |l| l.metrics.line_height);
+            self.update_editor(cx, |ed| ed.set_scroll_row(position / lh));
+            self.editor.scroll_row() * lh
+        } else {
+            self.set_scroll_x(position, cx);
+            self.scroll_x
+        }
+    }
+
+    /// VS Code `getDesiredScrollPositionFromDelta` over the state cloned at the press.
+    fn drag_slider(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let (Some(drag), Some(l)) = (&self.slider_drag, &self.layout) else {
+            return;
+        };
+        let along = if drag.bar.vertical {
+            (position.y - l.bounds.top()).as_f32()
+        } else {
+            (position.x - l.bounds.left()).as_f32() - drag.bar.origin
+        };
+        let bar = drag.bar;
+        let target = bar.scroll_for_slider(drag.slider + along - drag.pointer);
+        self.scroll_to(bar, target, cx);
+    }
+
     // ---- drag -----------------------------------------------------------------------------
 
     /// A left-button move anywhere in the window (the element listens at window level, so a
@@ -379,6 +506,10 @@ impl EditorView {
     /// or the vertical scrollbar, autoscroll takes over the selection until the pointer comes
     /// back or the button is released.
     pub(crate) fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.slider_drag.is_some() {
+            self.drag_slider(position, cx);
+            return;
+        }
         if !self.editor.is_dragging() {
             return;
         }
@@ -428,6 +559,7 @@ impl EditorView {
     /// The left button went up anywhere in the window.
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
         self.autoscroll = None;
+        self.slider_drag = None;
         if self.editor.is_dragging() {
             self.update_editor(cx, |ed| ed.mouse_up());
         }
@@ -555,6 +687,12 @@ impl EditorView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        // The scrollbars scroll; they never move the cursor or start a text drag.
+        if let Some((bar, pointer)) = self.scrollbar_at(ev.position) {
+            self.autoscroll = None;
+            self.start_slider_drag(bar, pointer, cx);
+            return;
+        }
         // A click commits a composition: gpui_macos hands the mouse-down to the input context
         // first, so the IME has finished; the text stays and is no longer marked.
         self.marked = None;

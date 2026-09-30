@@ -553,6 +553,30 @@ fn selection_edges(rows: &[SelRow], tolerance: f32) -> Vec<[Edge; 4]> {
 /// scrollbar `visible` long, `opposite` of it taken by the other scrollbar, over content
 /// `scroll_size` long scrolled by `position`; `None` when the content fits.
 pub fn slider(visible: f32, opposite: f32, scroll_size: f32, position: f32) -> Option<(f32, f32)> {
+    let (available, size, ratio) = slider_size_and_ratio(visible, opposite, scroll_size)?;
+    let at = (position * ratio)
+        .round()
+        .clamp(0.0, (available - size).max(0.0));
+    Some((size, at))
+}
+
+/// VS Code `getDesiredScrollPositionFromDelta` (and `FromOffset`, given the pointer less half
+/// the slider): the scroll position that puts the slider of [`slider`] at `slider_position`.
+/// Not clamped; 0 when the content fits.
+pub fn scroll_for_slider(
+    visible: f32,
+    opposite: f32,
+    scroll_size: f32,
+    slider_position: f32,
+) -> f32 {
+    match slider_size_and_ratio(visible, opposite, scroll_size) {
+        Some((_, _, ratio)) if ratio > 0.0 => (slider_position / ratio).round(),
+        _ => 0.0,
+    }
+}
+
+/// `(available, slider size, slider ratio)`, or `None` when the content fits.
+fn slider_size_and_ratio(visible: f32, opposite: f32, scroll_size: f32) -> Option<(f32, f32, f32)> {
     let available = (visible - opposite).max(0.0);
     if !(scroll_size > 0.0 && scroll_size > visible) {
         return None;
@@ -561,10 +585,7 @@ pub fn slider(visible: f32, opposite: f32, scroll_size: f32, position: f32) -> O
         .max((visible * available / scroll_size).floor())
         .round();
     let ratio = (available - size) / (scroll_size - visible);
-    let at = (position * ratio)
-        .round()
-        .clamp(0.0, (available - size).max(0.0));
-    Some((size, at))
+    Some((available, size, ratio))
 }
 
 /// Byte length of the whole buffer line behind `l` (not just its rendered part).
