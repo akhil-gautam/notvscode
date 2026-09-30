@@ -660,6 +660,10 @@ impl EditorView {
         ctx.set("editorLangId", self.editor.language().id);
         ctx.set_bool("editorReadonly", self.editor.options.read_only);
         ctx.set_bool("messageVisible", self.message.is_some());
+        let snippet = self.editor.in_snippet_mode();
+        ctx.set_bool("inSnippetMode", snippet);
+        ctx.set_bool("hasNextTabstop", snippet);
+        ctx.set_bool("hasPrevTabstop", self.editor.has_prev_tabstop());
     }
 
     // ---- clipboard ------------------------------------------------------------------------

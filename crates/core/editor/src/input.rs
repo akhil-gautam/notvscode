@@ -100,7 +100,7 @@ impl Editor {
         Ok(self.composing.then(|| start..start + text.len()))
     }
 
-    fn clip_range(&self, r: Range<usize>) -> Range<usize> {
+    pub(crate) fn clip_range(&self, r: Range<usize>) -> Range<usize> {
         let len = self.rope().len_bytes();
         let start = self.rope().clip(r.start.min(len), nv_text::Bias::Left);
         let end = self

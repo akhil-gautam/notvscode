@@ -1,5 +1,5 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
-use crate::{Editor, EditorError, editing, find, history, lines, movement, multi};
+use crate::{Editor, EditorError, editing, find, history, lines, movement, multi, snippet_session};
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
 pub type CommandFn = fn(&mut Editor, &Args) -> Result<(), EditorError>;
@@ -258,6 +258,25 @@ pub const COMMANDS: &[EditorCommand] = &[
         editing::delete_all_left,
     ),
     cmd("tab", "Tab", Edit, editing::tab),
+    // snippet mode
+    cmd(
+        "jumpToNextSnippetPlaceholder",
+        "Go to Next Snippet Placeholder",
+        Movement,
+        snippet_session::next_placeholder,
+    ),
+    cmd(
+        "jumpToPrevSnippetPlaceholder",
+        "Go to Previous Snippet Placeholder",
+        Movement,
+        snippet_session::prev_placeholder,
+    ),
+    cmd(
+        "leaveSnippet",
+        "Leave Snippet",
+        Movement,
+        snippet_session::leave,
+    ),
     // selections and multi-cursor
     cmd(
         "editor.action.selectAll",

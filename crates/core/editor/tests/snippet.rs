@@ -1,0 +1,252 @@
+// `insert_snippet` takes one range per cursor: `&[0..0]` is one cursor.
+#![allow(clippy::single_range_in_vec_init)]
+use nv_editor::snippet::{Marker, Snippet, escape};
+use nv_editor::{
+    EditorOptions, SnippetPlaceholder,
+    testing::{editor, editor_with, exec, marked, type_into},
+};
+
+fn text(template: &str) -> String {
+    Snippet::parse(template, true).text()
+}
+
+/// Each placeholder's index and the text it covers.
+fn spans(template: &str) -> Vec<(u32, String)> {
+    let s = Snippet::parse(template, true);
+    let t = s.text();
+    s.spans()
+        .into_iter()
+        .map(|p| (p.index, t[p.range].to_string()))
+        .collect()
+}
+
+#[test]
+fn tabstops_placeholders_choices_and_a_final_tabstop() {
+    assert_eq!(text("fn ${1:name}($2) {\n\t$0\n}"), "fn name() {\n\t\n}");
+    assert_eq!(
+        spans("fn ${1:name}($2) {$0}"),
+        vec![(1, "name".into()), (2, String::new()), (0, String::new())]
+    );
+    // No `$0`: one is added at the end, when there are placeholders.
+    assert_eq!(spans("a${1:b}c"), vec![(1, "b".into()), (0, String::new())]);
+    assert!(spans("plain").is_empty());
+    assert_eq!(text("${1|one,two,three|}"), "one");
+    // Nested placeholders, outer first.
+    assert_eq!(
+        spans("${1:outer ${2:inner}}"),
+        vec![
+            (1, "outer inner".into()),
+            (2, "inner".into()),
+            (0, String::new())
+        ]
+    );
+}
+
+#[test]
+fn escapes_and_malformed_syntax_are_text() {
+    assert_eq!(text(r"\$1 \} \\ $"), r"$1 } \ $");
+    assert_eq!(text("${1:unclosed"), "${1:unclosed");
+    assert_eq!(text("${|x|}"), "${|x|}");
+    assert_eq!(text("price: $ 5"), "price: $ 5");
+    assert_eq!(escape("a$b}c\\"), r"a\$b\}c\\");
+    assert_eq!(text(&escape("${1:x}")), "${1:x}");
+}
+
+#[test]
+fn the_first_placeholder_with_text_gives_it_to_its_mirrors() {
+    assert_eq!(text("${1:foo} = $1; ${1:bar}"), "foo = foo; foo");
+    assert_eq!(text("$1 ${1:x}"), "x x");
+    // An index is expanded once inside itself (VS Code's recursion guard).
+    assert_eq!(text("${1:a$1}"), "aa");
+}
+
+#[test]
+fn variables_resolve_or_keep_their_default_and_transforms_apply() {
+    let mut s = Snippet::parse(
+        "$TM_FILENAME ${TM_FILENAME_BASE:x} ${UNKNOWN:dflt} ${NOPE} ${TM_FILENAME/(.*)\\.rs/${1:/upcase}/}",
+        true,
+    );
+    s.resolve_variables(&|name| match name {
+        "TM_FILENAME" => Some("main.rs".into()),
+        _ => None,
+    });
+    assert_eq!(s.text(), "main.rs x dflt  MAIN");
+    assert!(matches!(s.children[0], Marker::Variable(_)));
+    let mut s = Snippet::parse("${V/(a)|(b)/${1:+A}${2:?B:-}/g}", true);
+    s.resolve_variables(&|_| Some("abc".into()));
+    assert_eq!(s.text(), "A-Bc");
+    let mut s = Snippet::parse("${V/(\\w+)/${1:/pascalcase}/}", true);
+    s.resolve_variables(&|_| Some("foo_bar".into()));
+    assert_eq!(s.text(), "FooBar");
+}
+
+#[test]
+fn tab_walks_the_placeholders_and_the_final_tabstop_ends_snippet_mode() {
+    let mut ed = editor("x|");
+    ed.insert_snippet("(${1:a}, ${2:b})$0", &[1..1], &|_| None)
+        .unwrap();
+    assert_eq!(marked(&ed), "x(«a|», b)");
+    assert!(ed.in_snippet_mode());
+    assert!(!ed.has_prev_tabstop());
+    assert_eq!(
+        ed.snippet_placeholders(),
+        vec![
+            SnippetPlaceholder {
+                range: 2..3,
+                is_final: false
+            },
+            SnippetPlaceholder {
+                range: 5..6,
+                is_final: false
+            },
+            SnippetPlaceholder {
+                range: 7..7,
+                is_final: true
+            },
+        ]
+    );
+    // Typing replaces the placeholder, which grows with it.
+    assert_eq!(type_into(&mut ed, "first"), "x(first|, b)");
+    assert!(ed.in_snippet_mode());
+    assert_eq!(
+        exec(&mut ed, "jumpToNextSnippetPlaceholder"),
+        "x(first, «b|»)"
+    );
+    assert!(ed.has_prev_tabstop());
+    assert_eq!(
+        exec(&mut ed, "jumpToPrevSnippetPlaceholder"),
+        "x(«first|», b)"
+    );
+    exec(&mut ed, "jumpToNextSnippetPlaceholder");
+    assert_eq!(
+        exec(&mut ed, "jumpToNextSnippetPlaceholder"),
+        "x(first, b)|"
+    );
+    assert!(!ed.in_snippet_mode());
+    assert!(ed.snippet_placeholders().is_empty());
+}
+
+#[test]
+fn mirrors_are_edited_together_and_undo_takes_back_the_snippet() {
+    let mut ed = editor("|");
+    ed.insert_snippet("let ${1:v} = 1; use($1);", &[0..0], &|_| None)
+        .unwrap();
+    assert_eq!(marked(&ed), "let «v‖» = 1; use(«v|»);");
+    assert_eq!(type_into(&mut ed, "ab"), "let ab‖ = 1; use(ab|);");
+    exec(&mut ed, "undo");
+    exec(&mut ed, "undo");
+    assert_eq!(ed.text(), "");
+}
+
+#[test]
+fn a_cursor_moved_out_of_the_placeholders_or_escape_ends_snippet_mode() {
+    let mut ed = editor("|");
+    ed.insert_snippet("${1:a} ${2:b} c", &[0..0], &|_| None)
+        .unwrap();
+    assert!(ed.in_snippet_mode());
+    exec(&mut ed, "cursorEnd");
+    assert!(!ed.in_snippet_mode(), "the line end is in no placeholder");
+    let mut ed = editor("|");
+    ed.insert_snippet("${1:a} ${2:b}", &[0..0], &|_| None)
+        .unwrap();
+    exec(&mut ed, "leaveSnippet");
+    assert!(!ed.in_snippet_mode());
+    assert_eq!(marked(&ed), "«a|» b");
+}
+
+#[test]
+fn a_placeholder_whose_text_was_deleted_is_skipped() {
+    let mut ed = editor("|");
+    ed.insert_snippet("${1:a}-${2:b}-${3:c}", &[0..0], &|_| None)
+        .unwrap();
+    exec(&mut ed, "jumpToNextSnippetPlaceholder");
+    exec(&mut ed, "deleteLeft");
+    assert_eq!(marked(&ed), "a-|-c");
+    exec(&mut ed, "jumpToNextSnippetPlaceholder");
+    assert_eq!(
+        exec(&mut ed, "jumpToPrevSnippetPlaceholder"),
+        "«a|»--c",
+        "the emptied `b` is skipped"
+    );
+}
+
+#[test]
+fn lines_take_the_insertion_lines_indentation_and_the_editors_indent_unit() {
+    let mut ed = editor("    |");
+    ed.insert_snippet("if x {\n\t$0\n}", &[4..4], &|_| None)
+        .unwrap();
+    assert_eq!(marked(&ed), "    if x {\n        |\n    }");
+    let options = EditorOptions {
+        insert_spaces: false,
+        ..EditorOptions::default()
+    };
+    let mut ed = editor_with("\t|", None, options);
+    ed.insert_snippet("a\n    b$0", &[1..1], &|_| None).unwrap();
+    assert_eq!(marked(&ed), "\ta\n\t\tb|");
+}
+
+#[test]
+fn every_cursor_gets_the_snippet_and_tab_moves_them_together() {
+    let mut ed = editor("|\n|");
+    ed.insert_snippet("f(${1:x})$0", &[0..0, 1..1], &|_| None)
+        .unwrap();
+    assert_eq!(marked(&ed), "f(«x‖»)\nf(«x|»)");
+    assert_eq!(
+        exec(&mut ed, "jumpToNextSnippetPlaceholder"),
+        "f(x)‖\nf(x)|"
+    );
+}
+
+#[test]
+fn selection_variables_come_from_the_editor() {
+    let mut ed = editor("«word|»");
+    ed.insert_snippet("[${TM_SELECTED_TEXT}] $TM_LINE_NUMBER", &[0..4], &|_| None)
+        .unwrap();
+    assert_eq!(ed.text(), "[word] 1");
+}
+
+#[test]
+fn a_transform_applies_when_its_placeholder_is_left() {
+    let mut ed = editor("|");
+    ed.insert_snippet("${1:name} ${1/(.*)/${1:/upcase}/}$0", &[0..0], &|_| None)
+        .unwrap();
+    type_into(&mut ed, "abc");
+    assert_eq!(exec(&mut ed, "jumpToNextSnippetPlaceholder"), "abc ABC|");
+}
+
+#[test]
+fn a_choice_is_reported_while_its_placeholder_is_current() {
+    let mut ed = editor("|");
+    ed.insert_snippet("${1|yes,no|}$0", &[0..0], &|_| None)
+        .unwrap();
+    assert_eq!(
+        ed.snippet_choice(),
+        Some((vec!["yes".to_string(), "no".to_string()], 0..3))
+    );
+}
+
+#[test]
+fn any_text_parses_without_panicking() {
+    let pieces = [
+        "$", "{", "}", ":", "|", ",", "/", "\\", "1", "0", "a", "_", "é", "+", "-", "?", " ", "\n",
+        "${1:", "${a/", "${1|",
+    ];
+    let mut seed = 11u64;
+    for _ in 0..2000 {
+        let mut t = String::new();
+        for _ in 0..12 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            t.push_str(pieces[(seed >> 33) as usize % pieces.len()]);
+        }
+        let mut s = Snippet::parse(&t, true);
+        s.resolve_variables(&|_| Some("v".into()));
+        let text = s.text();
+        for p in s.spans() {
+            assert!(p.range.end <= text.len(), "{t:?}");
+        }
+        let mut ed = editor("|");
+        ed.insert_snippet(&t, &[0..0], &|_| None).unwrap();
+    }
+}

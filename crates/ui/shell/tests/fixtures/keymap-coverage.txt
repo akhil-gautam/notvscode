@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 234 implemented, 769 deferred
-# when keys: 87 implemented, 348 deferred
+# commands: 237 implemented, 766 deferred
+# when keys: 90 implemented, 345 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -92,7 +92,10 @@ implemented filesExplorer.openFilePreserveFocus
 implemented filesExplorer.paste
 implemented goToNextReference
 implemented goToPreviousReference
+implemented jumpToNextSnippetPlaceholder
+implemented jumpToPrevSnippetPlaceholder
 implemented leaveEditorMessage
+implemented leaveSnippet
 implemented list.clear
 implemented list.collapse
 implemented list.collapseAll
@@ -491,8 +494,6 @@ deferred interactive.history.next
 deferred interactive.history.previous
 deferred interactive.scrollToBottom
 deferred interactive.scrollToTop
-deferred jumpToNextSnippetPlaceholder
-deferred jumpToPrevSnippetPlaceholder
 deferred keybindings.editor.acceptWhenExpression
 deferred keybindings.editor.addKeybinding
 deferred keybindings.editor.clearSearchResults
@@ -506,7 +507,6 @@ deferred keybindings.editor.removeKeybinding
 deferred keybindings.editor.searchKeybindings
 deferred keybindings.editor.toggleSortByPrecedence
 deferred lastCompressedFolder
-deferred leaveSnippet
 deferred lineBreakInsert
 deferred list.closeFind
 deferred list.expandSelectionDown
@@ -1046,11 +1046,14 @@ when-implemented filesExplorerFocus
 when-implemented findInputFocussed
 when-implemented findWidgetVisible
 when-implemented foldersViewVisible
+when-implemented hasNextTabstop
+when-implemented hasPrevTabstop
 when-implemented hasSearchResult
 when-implemented hasUndecidedChatEditingResource
 when-implemented inChat
 when-implemented inChatInput
 when-implemented inQuickOpen
+when-implemented inSnippetMode
 when-implemented isEditableItem
 when-implemented isInDiffEditor
 when-implemented isMacNative
@@ -1233,9 +1236,7 @@ when-deferred folderMatchFocus
 when-deferred folderMatchWithResourceFocus
 when-deferred foldingEnabled
 when-deferred hasAIResultProviderKey
-when-deferred hasNextTabstop
 when-deferred hasOtherSuggestions
-when-deferred hasPrevTabstop
 when-deferred hasSnippetCompletions
 when-deferred hasSpeechProvider
 when-deferred hasSymbols
@@ -1269,7 +1270,6 @@ when-deferred inSettingsEditor
 when-deferred inSettingsJSONEditor
 when-deferred inSettingsSearch
 when-deferred inSnippetChoice
-when-deferred inSnippetMode
 when-deferred inViewsPicker
 when-deferred inWelcome
 when-deferred inZenMode

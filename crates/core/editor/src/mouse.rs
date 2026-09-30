@@ -151,6 +151,7 @@ impl Editor {
         if let Some((_, sel)) = &mut self.selection_start {
             *sel = self.selections.clone();
         }
+        self.check_snippet();
     }
 
     pub fn mouse_up(&mut self) {

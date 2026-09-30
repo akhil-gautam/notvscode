@@ -524,3 +524,34 @@ fn diff_panes_drop_the_folding_lane_and_sign_their_changed_lines() {
     );
     assert_eq!(p.text_x, 50.0);
 }
+
+#[test]
+fn snippet_placeholders_are_painted_at_least_two_pixels_wide() {
+    let mut ed = editor("|");
+    let cursor = 0..0;
+    ed.insert_snippet("f(${1:ab}, $2)", &[cursor], &|_| None)
+        .unwrap();
+    let p = plan(&mut ed, &focused());
+    let rects: Vec<(nv_editor_view::plan::RectKind, f32, f32)> = p
+        .rects
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.kind,
+                nv_editor_view::plan::RectKind::SnippetTabstop
+                    | nv_editor_view::plan::RectKind::SnippetFinalTabstop
+            )
+        })
+        .map(|r| (r.kind, ((r.x - p.text_x) * 10.0).round() / 10.0, r.w))
+        .collect();
+    use nv_editor_view::plan::RectKind::{SnippetFinalTabstop, SnippetTabstop};
+    // `f(ab, )`: `ab` at column 2, the empty `$2` at 6 and `$0` at 7 (7.2px columns).
+    assert_eq!(
+        rects,
+        vec![
+            (SnippetTabstop, 14.4, 14.4),
+            (SnippetTabstop, 43.2, 2.0),
+            (SnippetFinalTabstop, 50.4, 2.0),
+        ]
+    );
+}

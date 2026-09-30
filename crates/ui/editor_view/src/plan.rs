@@ -442,6 +442,10 @@ pub enum RectKind {
     CurrentFindMatch,
     /// A range the view highlights ([`ViewState::highlights`]: a peek's references).
     MatchHighlight,
+    /// A snippet placeholder (`snippet-placeholder`), at least 2px wide.
+    SnippetTabstop,
+    /// The final tabstop (`finish-snippet-placeholder`).
+    SnippetFinalTabstop,
     Cursor,
     ScrollbarThumb,
     HorizontalScrollbarThumb,
@@ -1020,6 +1024,30 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             } else {
                 Rect::new(kind, mark_x, y, QUICK_DIFF_WIDTH, m.line_height)
             });
+        }
+    }
+    // Snippet placeholders: `.snippet-placeholder { min-width: 2px }`.
+    for p in editor.snippet_placeholders() {
+        let kind = if p.is_final {
+            RectKind::SnippetFinalTabstop
+        } else {
+            RectKind::SnippetTabstop
+        };
+        let r = &p.range;
+        for (ix, l) in lines.iter().enumerate() {
+            let (start, end) = (l.buffer_start, ends[ix]);
+            if !in_view(l.row) || r.end < start || r.start > end {
+                continue;
+            }
+            let x0 = measure.x_for_index(l, l.text_index(r.start.max(start) - start));
+            let x1 = measure.x_for_index(l, l.text_index(r.end.min(end) - start));
+            rects.push(Rect::new(
+                kind,
+                origin_x + x0,
+                y_of(l.row),
+                (x1 - x0).max(2.0),
+                m.line_height,
+            ));
         }
     }
     let squiggles = squiggles(editor.diagnostics(), lines, &ends, m, measure, |row| {

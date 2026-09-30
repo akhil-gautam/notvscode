@@ -591,6 +591,34 @@ impl Element for EditorElement {
                     }
                     window.paint_quad(q);
                 }
+                // `outline: 1px solid`: outside the placeholder's box.
+                if matches!(
+                    r.kind,
+                    RectKind::SnippetTabstop | RectKind::SnippetFinalTabstop
+                ) {
+                    let (fill_color, outline) = match r.kind {
+                        RectKind::SnippetTabstop => {
+                            (style.snippet_tabstop, style.snippet_tabstop_border)
+                        }
+                        _ => (gpui::transparent_black(), style.snippet_final_border),
+                    };
+                    let mut q = quad(r);
+                    q.background = fill_color.into();
+                    window.paint_quad(q);
+                    if let Some(outline) = outline {
+                        let mut o = quad(&plan::Rect {
+                            x: r.x - 1.0,
+                            y: r.y - 1.0,
+                            w: r.w + 2.0,
+                            h: r.h + 2.0,
+                            ..*r
+                        });
+                        o.background = gpui::transparent_black().into();
+                        o.border_widths = gpui::Edges::all(px(1.));
+                        o.border_color = outline;
+                        window.paint_quad(o);
+                    }
+                }
             }
             paint_squiggles(window, style, origin, &plan.squiggles);
             paint_zone_arrows(window, origin, lh, plan, &prepaint.zone_arrows);

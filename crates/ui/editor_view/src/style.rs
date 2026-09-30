@@ -57,6 +57,11 @@ pub struct EditorStyle {
     pub match_highlight: Hsla,
     pub match_highlight_border: Option<Hsla>,
     pub message: MessageStyle,
+    /// `editor.snippetTabstopHighlightBackground` and its border, and
+    /// `editor.snippetFinalTabstopHighlightBorder` (1px outlines).
+    pub snippet_tabstop: Hsla,
+    pub snippet_tabstop_border: Option<Hsla>,
+    pub snippet_final_border: Option<Hsla>,
 }
 
 /// The overlay message (`.monaco-editor-overlaymessage .message`).
@@ -351,6 +356,16 @@ impl EditorStyle {
                 foreground: color("editorHoverWidget.foreground"),
                 border: color("inputValidation.infoBorder"),
             },
+            snippet_tabstop: theme
+                .color("editor.snippetTabstopHighlightBackground")
+                .map(hsla)
+                .unwrap_or(gpui::transparent_black()),
+            snippet_tabstop_border: theme
+                .color("editor.snippetTabstopHighlightBorder")
+                .map(hsla),
+            snippet_final_border: theme
+                .color("editor.snippetFinalTabstopHighlightBorder")
+                .map(hsla),
         }
     }
 
@@ -368,6 +383,7 @@ impl EditorStyle {
             FindMatch => Some(self.find.match_highlight),
             CurrentFindMatch => Some(self.find.match_background),
             MatchHighlight => Some(self.match_highlight),
+            SnippetTabstop | SnippetFinalTabstop => None,
             Cursor => Some(self.cursor),
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),
             Line(crate::plan::LineKind::Inserted) => Some(self.diff.inserted_line),

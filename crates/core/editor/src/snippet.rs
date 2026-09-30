@@ -1,0 +1,918 @@
+//! VS Code's snippet syntax (`snippetParser.ts`): tabstops (`$1`, `${1}`), placeholders
+//! (`${1:text}`, nestable), choices (`${1|a,b|}`), variables (`$NAME`, `${NAME:default}`)
+//! and transforms (`${1/regex/format/flags}`). Anything that does not parse is text, as in
+//! VS Code; `\$`, `\}` and `\\` escape.
+use regex::Regex;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Marker {
+    Text(String),
+    Placeholder(Placeholder),
+    Variable(Variable),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placeholder {
+    pub index: u32,
+    pub children: Vec<Marker>,
+    /// `${1|one,two|}`: the options (the first is the placeholder's text).
+    pub choice: Option<Vec<String>>,
+    pub transform: Option<Transform>,
+}
+
+impl Placeholder {
+    pub fn is_final(&self) -> bool {
+        self.index == 0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Variable {
+    pub name: String,
+    /// The default, until a resolver gives the value.
+    pub children: Vec<Marker>,
+    pub transform: Option<Transform>,
+}
+
+/// `/regex/format/flags`.
+#[derive(Clone, Debug)]
+pub struct Transform {
+    pub regex: Regex,
+    pub global: bool,
+    pub format: Vec<FormatPart>,
+}
+
+impl PartialEq for Transform {
+    fn eq(&self, other: &Self) -> bool {
+        self.regex.as_str() == other.regex.as_str()
+            && self.global == other.global
+            && self.format == other.format
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormatPart {
+    Text(String),
+    /// `$1`, `${1:/upcase}`, `${1:+if}`, `${1:-else}`, `${1:?if:else}`, `${1:else}`.
+    Group {
+        index: usize,
+        shorthand: Option<String>,
+        if_value: Option<String>,
+        else_value: Option<String>,
+    },
+}
+
+impl FormatPart {
+    /// `FormatString.resolve`.
+    fn resolve(&self, value: &str) -> String {
+        let FormatPart::Group {
+            shorthand,
+            if_value,
+            else_value,
+            ..
+        } = self
+        else {
+            return String::new();
+        };
+        let words = || {
+            let re = Regex::new("(?i)[a-z0-9]+").expect("valid");
+            re.find_iter(value)
+                .map(|m| m.as_str().to_string())
+                .collect::<Vec<_>>()
+        };
+        let cap = |w: &str, upper: bool| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) if upper => f.to_uppercase().chain(c).collect::<String>(),
+                Some(f) => f.to_lowercase().chain(c).collect(),
+                None => String::new(),
+            }
+        };
+        match shorthand.as_deref() {
+            Some("upcase") => return value.to_uppercase(),
+            Some("downcase") => return value.to_lowercase(),
+            Some("capitalize") => return cap(value, true),
+            Some("pascalcase") => {
+                let w = words();
+                if w.is_empty() {
+                    return value.to_string();
+                }
+                return w.iter().map(|w| cap(w, true)).collect();
+            }
+            Some("camelcase") => {
+                let w = words();
+                if w.is_empty() {
+                    return value.to_string();
+                }
+                return w.iter().enumerate().map(|(i, w)| cap(w, i > 0)).collect();
+            }
+            _ => {}
+        }
+        match (value.is_empty(), if_value, else_value) {
+            (false, Some(v), _) => v.clone(),
+            (true, _, Some(v)) => v.clone(),
+            _ => value.to_string(),
+        }
+    }
+}
+
+impl Transform {
+    /// `Transform.resolve`: the regex's matches in `value` replaced by the format; without
+    /// a match, a format with an else branch still runs.
+    pub fn resolve(&self, value: &str) -> String {
+        let replace = |groups: &[Option<&str>]| -> String {
+            self.format
+                .iter()
+                .map(|p| match p {
+                    FormatPart::Text(t) => t.clone(),
+                    FormatPart::Group { index, .. } => {
+                        p.resolve(groups.get(*index).copied().flatten().unwrap_or(""))
+                    }
+                })
+                .collect()
+        };
+        let mut matched = false;
+        let mut out = String::new();
+        let mut last = 0;
+        for caps in self.regex.captures_iter(value) {
+            let m = caps.get(0).expect("group 0");
+            matched = true;
+            out.push_str(&value[last..m.start()]);
+            let groups: Vec<Option<&str>> = caps.iter().map(|g| g.map(|g| g.as_str())).collect();
+            out.push_str(&replace(&groups));
+            last = m.end();
+            if !self.global {
+                break;
+            }
+        }
+        out.push_str(&value[last..]);
+        let has_else = self
+            .format
+            .iter()
+            .any(|p| matches!(p, FormatPart::Group { else_value: Some(e), .. } if !e.is_empty()));
+        if !matched && has_else {
+            return replace(&[]);
+        }
+        out
+    }
+}
+
+impl Marker {
+    fn children(&self) -> &[Marker] {
+        match self {
+            Marker::Text(_) => &[],
+            Marker::Placeholder(p) => &p.children,
+            Marker::Variable(v) => &v.children,
+        }
+    }
+
+    /// The text this marker inserts.
+    pub fn text(&self) -> String {
+        match self {
+            Marker::Text(t) => t.clone(),
+            Marker::Placeholder(p) => match &p.choice {
+                Some(options) => options.first().cloned().unwrap_or_default(),
+                None => p.children.iter().map(Marker::text).collect(),
+            },
+            Marker::Variable(v) => v.children.iter().map(Marker::text).collect(),
+        }
+    }
+}
+
+/// Append `m`, joining it to a text marker before it.
+fn push(children: &mut Vec<Marker>, m: Marker) {
+    if let (Marker::Text(t), Some(Marker::Text(last))) = (&m, children.last_mut()) {
+        last.push_str(t);
+        return;
+    }
+    children.push(m);
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snippet {
+    pub children: Vec<Marker>,
+}
+
+/// Where a text marker starts in a snippet's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextStart {
+    /// At the snippet's start (the insertion point's line has its indentation already).
+    SnippetStart,
+    /// After a line break.
+    LineStart,
+    Inline,
+}
+
+/// Where a placeholder landed in a snippet's text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaceholderSpan {
+    pub index: u32,
+    pub range: std::ops::Range<usize>,
+    /// The span of the placeholder this one is nested in.
+    pub parent: Option<usize>,
+    pub choice: Option<Vec<String>>,
+    pub transform: Option<Transform>,
+}
+
+impl Snippet {
+    /// `SnippetParser.parse(value, insertFinalTabstop)`: with `insert_final_tabstop`, a
+    /// snippet with placeholders but no `$0` gets one at its end.
+    pub fn parse(value: &str, insert_final_tabstop: bool) -> Snippet {
+        let mut p = Parser::new(value);
+        let mut snippet = Snippet::default();
+        while p.parse(&mut snippet.children) {}
+        snippet.fill_placeholder_defaults();
+        if insert_final_tabstop
+            && !snippet.spans().is_empty()
+            && !snippet.spans().iter().any(|s| s.index == 0)
+        {
+            snippet.children.push(Marker::Placeholder(Placeholder {
+                index: 0,
+                children: Vec::new(),
+                choice: None,
+                transform: None,
+            }));
+        }
+        snippet
+    }
+
+    /// The first placeholder of an index with text (or options) gives them to the others
+    /// of that index, nested ones included (an index is not expanded inside itself).
+    fn fill_placeholder_defaults(&mut self) {
+        type Default = (usize, Vec<Marker>, Option<Vec<String>>);
+        fn collect(ms: &[Marker], n: &mut usize, d: &mut HashMap<u32, Default>) {
+            for m in ms {
+                if let Marker::Placeholder(p) = m {
+                    *n += 1;
+                    if !p.is_final()
+                        && !d.contains_key(&p.index)
+                        && (!p.children.is_empty() || p.choice.is_some())
+                    {
+                        d.insert(p.index, (*n, p.children.clone(), p.choice.clone()));
+                    }
+                }
+                collect(m.children(), n, d);
+            }
+        }
+        fn fill(
+            ms: &mut [Marker],
+            n: &mut Option<usize>,
+            d: &HashMap<u32, Default>,
+            expanding: &mut HashSet<u32>,
+        ) {
+            for m in ms {
+                match m {
+                    Marker::Placeholder(p) => {
+                        // Placeholders of the original tree are counted; clones are not.
+                        let me = n.as_mut().map(|n| {
+                            *n += 1;
+                            *n
+                        });
+                        let default = d.get(&p.index).filter(|(at, ..)| Some(*at) != me);
+                        match default {
+                            Some((_, children, choice))
+                                if !p.is_final() && !expanding.contains(&p.index) =>
+                            {
+                                // The replaced children's placeholders keep their count.
+                                if let Some(n) = n.as_mut() {
+                                    *n += count(&p.children);
+                                }
+                                p.children = children.clone();
+                                p.choice = choice.clone();
+                                expanding.insert(p.index);
+                                fill(&mut p.children, &mut None, d, expanding);
+                                expanding.remove(&p.index);
+                            }
+                            _ => fill(&mut p.children, n, d, expanding),
+                        }
+                    }
+                    Marker::Variable(v) => fill(&mut v.children, n, d, expanding),
+                    Marker::Text(_) => {}
+                }
+            }
+        }
+        fn count(ms: &[Marker]) -> usize {
+            ms.iter()
+                .map(|m| usize::from(matches!(m, Marker::Placeholder(_))) + count(m.children()))
+                .sum()
+        }
+        let mut defaults = HashMap::new();
+        collect(&self.children, &mut 0, &mut defaults);
+        fill(
+            &mut self.children,
+            &mut Some(0),
+            &defaults,
+            &mut HashSet::new(),
+        );
+    }
+
+    /// Replace each variable the resolver knows by its value (transformed); the others keep
+    /// their default text.
+    pub fn resolve_variables(&mut self, resolve: &dyn Fn(&str) -> Option<String>) {
+        fn walk(ms: &mut [Marker], resolve: &dyn Fn(&str) -> Option<String>) {
+            for m in ms {
+                match m {
+                    Marker::Variable(v) => {
+                        let value = resolve(&v.name);
+                        let value = match &v.transform {
+                            Some(t) => Some(t.resolve(&value.unwrap_or_default())),
+                            None => value,
+                        };
+                        match value {
+                            Some(value) => v.children = vec![Marker::Text(value)],
+                            None => walk(&mut v.children, resolve),
+                        }
+                    }
+                    Marker::Placeholder(p) => walk(&mut p.children, resolve),
+                    Marker::Text(_) => {}
+                }
+            }
+        }
+        walk(&mut self.children, resolve);
+    }
+
+    /// Map each text marker (not a choice's options) through `f`, given where it starts
+    /// (VS Code `adjustWhitespace`).
+    pub fn map_text(&mut self, f: &mut dyn FnMut(&str, TextStart) -> String) {
+        fn walk(
+            ms: &mut [Marker],
+            start: &mut TextStart,
+            f: &mut dyn FnMut(&str, TextStart) -> String,
+        ) {
+            for m in ms {
+                let text = match m {
+                    Marker::Text(t) => {
+                        *t = f(t, *start);
+                        t.clone()
+                    }
+                    Marker::Placeholder(p) if p.choice.is_some() => m.text(),
+                    Marker::Placeholder(p) => {
+                        walk(&mut p.children, start, f);
+                        continue;
+                    }
+                    Marker::Variable(v) => {
+                        walk(&mut v.children, start, f);
+                        continue;
+                    }
+                };
+                if !text.is_empty() {
+                    *start = if text.ends_with('\n') || text.ends_with('\r') {
+                        TextStart::LineStart
+                    } else {
+                        TextStart::Inline
+                    };
+                }
+            }
+        }
+        walk(&mut self.children, &mut TextStart::SnippetStart, f);
+    }
+
+    pub fn text(&self) -> String {
+        self.children.iter().map(Marker::text).collect()
+    }
+
+    /// Every placeholder with its byte range in [`Snippet::text`], outer before inner.
+    pub fn spans(&self) -> Vec<PlaceholderSpan> {
+        fn walk(
+            ms: &[Marker],
+            at: &mut usize,
+            parent: Option<usize>,
+            out: &mut Vec<PlaceholderSpan>,
+        ) {
+            for m in ms {
+                match m {
+                    Marker::Text(t) => *at += t.len(),
+                    Marker::Placeholder(p) => {
+                        let start = *at;
+                        let me = out.len();
+                        out.push(PlaceholderSpan {
+                            index: p.index,
+                            range: start..start,
+                            parent,
+                            choice: p.choice.clone(),
+                            transform: p.transform.clone(),
+                        });
+                        match &p.choice {
+                            Some(_) => *at += m.text().len(),
+                            None => walk(&p.children, at, Some(me), out),
+                        }
+                        out[me].range.end = *at;
+                    }
+                    Marker::Variable(v) => walk(&v.children, at, parent, out),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.children, &mut 0, None, &mut out);
+        out
+    }
+}
+
+/// `SnippetParser.escape`: `text` inserted literally.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '$' | '}' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Dollar,
+    Colon,
+    Comma,
+    CurlyOpen,
+    CurlyClose,
+    Backslash,
+    Forwardslash,
+    Pipe,
+    Int,
+    VariableName,
+    Format,
+    Plus,
+    Dash,
+    QuestionMark,
+    Eof,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Token {
+    kind: Kind,
+    pos: usize,
+    len: usize,
+}
+
+/// The scanner and parser in one (`Scanner`, `SnippetParser`), over bytes: every special
+/// char is ASCII, so a token never splits a char.
+struct Parser<'a> {
+    value: &'a str,
+    pos: usize,
+    token: Token,
+}
+
+fn special(b: u8) -> Option<Kind> {
+    Some(match b {
+        b'$' => Kind::Dollar,
+        b':' => Kind::Colon,
+        b',' => Kind::Comma,
+        b'{' => Kind::CurlyOpen,
+        b'}' => Kind::CurlyClose,
+        b'\\' => Kind::Backslash,
+        b'/' => Kind::Forwardslash,
+        b'|' => Kind::Pipe,
+        b'+' => Kind::Plus,
+        b'-' => Kind::Dash,
+        b'?' => Kind::QuestionMark,
+        _ => return None,
+    })
+}
+
+fn is_var(b: u8) -> bool {
+    b == b'_' || b.is_ascii_alphabetic()
+}
+
+impl<'a> Parser<'a> {
+    fn new(value: &'a str) -> Self {
+        let mut p = Parser {
+            value,
+            pos: 0,
+            token: Token {
+                kind: Kind::Eof,
+                pos: 0,
+                len: 0,
+            },
+        };
+        p.token = p.next();
+        p
+    }
+
+    fn next(&mut self) -> Token {
+        let bytes = self.value.as_bytes();
+        let pos = self.pos;
+        if pos >= bytes.len() {
+            return Token {
+                kind: Kind::Eof,
+                pos,
+                len: 0,
+            };
+        }
+        let b = bytes[pos];
+        let (kind, len) = if let Some(k) = special(b) {
+            (k, 1)
+        } else if b.is_ascii_digit() {
+            let n = bytes[pos..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            (Kind::Int, n)
+        } else if is_var(b) {
+            let n = bytes[pos..]
+                .iter()
+                .take_while(|&&b| is_var(b) || b.is_ascii_digit())
+                .count();
+            (Kind::VariableName, n)
+        } else {
+            let n = 1 + bytes[pos + 1..]
+                .iter()
+                .take_while(|&&b| special(b).is_none() && !b.is_ascii_digit() && !is_var(b))
+                .count();
+            (Kind::Format, n)
+        };
+        self.pos += len;
+        Token { kind, pos, len }
+    }
+
+    fn text_of(&self, t: Token) -> &'a str {
+        &self.value[t.pos..t.pos + t.len]
+    }
+
+    /// `_accept(type)`.
+    fn accept(&mut self, kind: Kind) -> bool {
+        if self.token.kind == kind {
+            self.token = self.next();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `_accept(type, true)`: the token's text (none at the end, which is `""` in VS Code).
+    fn accept_text(&mut self, kind: Option<Kind>) -> Option<String> {
+        if kind.is_none_or(|k| self.token.kind == k) {
+            let text = self.text_of(self.token).to_string();
+            self.token = self.next();
+            (!text.is_empty()).then_some(text)
+        } else {
+            None
+        }
+    }
+
+    fn back_to(&mut self, t: Token) -> bool {
+        self.pos = t.pos + t.len;
+        self.token = t;
+        false
+    }
+
+    /// `_until(type)`: the text up to that token (escapes resolved), which is consumed.
+    fn until(&mut self, kind: Kind) -> Option<String> {
+        let start = self.token;
+        while self.token.kind != kind {
+            if self.token.kind == Kind::Eof {
+                return None;
+            }
+            if self.token.kind == Kind::Backslash {
+                let n = self.next();
+                if !matches!(n.kind, Kind::Dollar | Kind::CurlyClose | Kind::Backslash) {
+                    return None;
+                }
+            }
+            self.token = self.next();
+        }
+        let raw = &self.value[start.pos..self.token.pos];
+        let mut value = String::new();
+        let mut chars = raw.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\\' && matches!(chars.peek(), Some('$' | '}' | '\\')) {
+                value.push(chars.next().expect("peeked"));
+            } else {
+                value.push(c);
+            }
+        }
+        self.token = self.next();
+        (!value.is_empty()).then_some(value)
+    }
+
+    fn parse(&mut self, out: &mut Vec<Marker>) -> bool {
+        self.parse_escaped(out)
+            || self.parse_tabstop_or_variable_name(out)
+            || self.parse_complex_placeholder(out)
+            || self.parse_complex_variable(out)
+            || self.parse_anything(out)
+    }
+
+    fn parse_escaped(&mut self, out: &mut Vec<Marker>) -> bool {
+        let Some(backslash) = self.accept_text(Some(Kind::Backslash)) else {
+            return false;
+        };
+        let value = self
+            .accept_text(Some(Kind::Dollar))
+            .or_else(|| self.accept_text(Some(Kind::CurlyClose)))
+            .or_else(|| self.accept_text(Some(Kind::Backslash)))
+            .unwrap_or(backslash);
+        push(out, Marker::Text(value));
+        true
+    }
+
+    fn parse_tabstop_or_variable_name(&mut self, out: &mut Vec<Marker>) -> bool {
+        let t = self.token;
+        if !self.accept(Kind::Dollar) {
+            return self.back_to(t);
+        }
+        let Some(value) = self
+            .accept_text(Some(Kind::VariableName))
+            .or_else(|| self.accept_text(Some(Kind::Int)))
+        else {
+            return self.back_to(t);
+        };
+        let m = match value.parse::<u32>() {
+            Ok(index) if value.bytes().all(|b| b.is_ascii_digit()) => {
+                Marker::Placeholder(Placeholder {
+                    index,
+                    children: Vec::new(),
+                    choice: None,
+                    transform: None,
+                })
+            }
+            _ if value.bytes().all(|b| b.is_ascii_digit()) => return self.back_to(t),
+            _ => Marker::Variable(Variable {
+                name: value,
+                children: Vec::new(),
+                transform: None,
+            }),
+        };
+        push(out, m);
+        true
+    }
+
+    fn parse_complex_placeholder(&mut self, out: &mut Vec<Marker>) -> bool {
+        let t = self.token;
+        if !(self.accept(Kind::Dollar) && self.accept(Kind::CurlyOpen)) {
+            return self.back_to(t);
+        }
+        let Some(index_text) = self.accept_text(Some(Kind::Int)) else {
+            return self.back_to(t);
+        };
+        let Ok(index) = index_text.parse::<u32>() else {
+            return self.back_to(t);
+        };
+        let mut p = Placeholder {
+            index,
+            children: Vec::new(),
+            choice: None,
+            transform: None,
+        };
+        if self.accept(Kind::Colon) {
+            loop {
+                if self.accept(Kind::CurlyClose) {
+                    push(out, Marker::Placeholder(p));
+                    return true;
+                }
+                if self.parse(&mut p.children) {
+                    continue;
+                }
+                push(out, Marker::Text(format!("${{{index_text}:")));
+                for c in p.children {
+                    push(out, c);
+                }
+                return true;
+            }
+        } else if p.index > 0 && self.accept(Kind::Pipe) {
+            let mut options = Vec::new();
+            loop {
+                if let Some(option) = self.parse_choice_element() {
+                    options.push(option);
+                    if self.accept(Kind::Comma) {
+                        continue;
+                    }
+                    if self.accept(Kind::Pipe) && self.accept(Kind::CurlyClose) {
+                        p.choice = Some(options);
+                        push(out, Marker::Placeholder(p));
+                        return true;
+                    }
+                }
+                return self.back_to(t);
+            }
+        } else if self.accept(Kind::Forwardslash) {
+            match self.parse_transform() {
+                Some(tr) => {
+                    p.transform = Some(tr);
+                    push(out, Marker::Placeholder(p));
+                    true
+                }
+                None => self.back_to(t),
+            }
+        } else if self.accept(Kind::CurlyClose) {
+            push(out, Marker::Placeholder(p));
+            true
+        } else {
+            self.back_to(t)
+        }
+    }
+
+    fn parse_choice_element(&mut self) -> Option<String> {
+        let t = self.token;
+        let mut values = String::new();
+        loop {
+            if matches!(self.token.kind, Kind::Comma | Kind::Pipe) {
+                break;
+            }
+            let value = match self.accept_text(Some(Kind::Backslash)) {
+                Some(b) => self
+                    .accept_text(Some(Kind::Comma))
+                    .or_else(|| self.accept_text(Some(Kind::Pipe)))
+                    .or_else(|| self.accept_text(Some(Kind::Backslash)))
+                    .unwrap_or(b),
+                None => match self.accept_text(None) {
+                    Some(v) => v,
+                    None => {
+                        self.back_to(t);
+                        return None;
+                    }
+                },
+            };
+            values.push_str(&value);
+        }
+        if values.is_empty() {
+            self.back_to(t);
+            return None;
+        }
+        Some(values)
+    }
+
+    fn parse_complex_variable(&mut self, out: &mut Vec<Marker>) -> bool {
+        let t = self.token;
+        if !(self.accept(Kind::Dollar) && self.accept(Kind::CurlyOpen)) {
+            return self.back_to(t);
+        }
+        let Some(name) = self.accept_text(Some(Kind::VariableName)) else {
+            return self.back_to(t);
+        };
+        let mut v = Variable {
+            name: name.clone(),
+            children: Vec::new(),
+            transform: None,
+        };
+        if self.accept(Kind::Colon) {
+            loop {
+                if self.accept(Kind::CurlyClose) {
+                    push(out, Marker::Variable(v));
+                    return true;
+                }
+                if self.parse(&mut v.children) {
+                    continue;
+                }
+                push(out, Marker::Text(format!("${{{name}:")));
+                for c in v.children {
+                    push(out, c);
+                }
+                return true;
+            }
+        } else if self.accept(Kind::Forwardslash) {
+            match self.parse_transform() {
+                Some(tr) => {
+                    v.transform = Some(tr);
+                    push(out, Marker::Variable(v));
+                    true
+                }
+                None => self.back_to(t),
+            }
+        } else if self.accept(Kind::CurlyClose) {
+            push(out, Marker::Variable(v));
+            true
+        } else {
+            self.back_to(t)
+        }
+    }
+
+    fn parse_transform(&mut self) -> Option<Transform> {
+        let mut regex = String::new();
+        let mut flags = String::new();
+        let mut format: Vec<FormatPart> = Vec::new();
+        let push_text = |format: &mut Vec<FormatPart>, t: String| match format.last_mut() {
+            Some(FormatPart::Text(last)) => last.push_str(&t),
+            _ => format.push(FormatPart::Text(t)),
+        };
+        loop {
+            if self.accept(Kind::Forwardslash) {
+                break;
+            }
+            if let Some(b) = self.accept_text(Some(Kind::Backslash)) {
+                regex.push_str(&self.accept_text(Some(Kind::Forwardslash)).unwrap_or(b));
+                continue;
+            }
+            if self.token.kind != Kind::Eof {
+                regex.push_str(&self.accept_text(None).unwrap_or_default());
+                continue;
+            }
+            return None;
+        }
+        loop {
+            if self.accept(Kind::Forwardslash) {
+                break;
+            }
+            if let Some(b) = self.accept_text(Some(Kind::Backslash)) {
+                let t = self
+                    .accept_text(Some(Kind::Backslash))
+                    .or_else(|| self.accept_text(Some(Kind::Forwardslash)))
+                    .unwrap_or(b);
+                push_text(&mut format, t);
+                continue;
+            }
+            if let Some(part) = self.parse_format_string() {
+                format.push(part);
+                continue;
+            }
+            if self.token.kind != Kind::Eof {
+                let t = self.text_of(self.token).to_string();
+                self.token = self.next();
+                push_text(&mut format, t);
+                continue;
+            }
+            return None;
+        }
+        loop {
+            if self.accept(Kind::CurlyClose) {
+                break;
+            }
+            if self.token.kind != Kind::Eof {
+                flags.push_str(&self.accept_text(None).unwrap_or_default());
+                continue;
+            }
+            return None;
+        }
+        // JavaScript flags: `g` (every match), `i`, `m`, `s`; `u` and `y` have no
+        // equivalent here and are ignored.
+        let inline: String = flags
+            .chars()
+            .filter(|c| matches!(c, 'i' | 'm' | 's'))
+            .collect();
+        let pattern = if inline.is_empty() {
+            regex
+        } else {
+            format!("(?{inline}){regex}")
+        };
+        Some(Transform {
+            regex: Regex::new(&pattern).ok()?,
+            global: flags.contains('g'),
+            format,
+        })
+    }
+
+    fn parse_format_string(&mut self) -> Option<FormatPart> {
+        let t = self.token;
+        if !self.accept(Kind::Dollar) {
+            return None;
+        }
+        let complex = self.accept(Kind::CurlyOpen);
+        let group = |index: usize, shorthand, if_value, else_value| FormatPart::Group {
+            index,
+            shorthand,
+            if_value,
+            else_value,
+        };
+        let Some(index) = self
+            .accept_text(Some(Kind::Int))
+            .and_then(|i| i.parse::<usize>().ok())
+        else {
+            self.back_to(t);
+            return None;
+        };
+        if !complex || self.accept(Kind::CurlyClose) {
+            return Some(group(index, None, None, None));
+        }
+        if !self.accept(Kind::Colon) {
+            self.back_to(t);
+            return None;
+        }
+        let part = if self.accept(Kind::Forwardslash) {
+            match self.accept_text(Some(Kind::VariableName)) {
+                Some(name) if self.accept(Kind::CurlyClose) => {
+                    Some(group(index, Some(name), None, None))
+                }
+                _ => None,
+            }
+        } else if self.accept(Kind::Plus) {
+            self.until(Kind::CurlyClose)
+                .map(|v| group(index, None, Some(v), None))
+        } else if self.accept(Kind::Dash) {
+            self.until(Kind::CurlyClose)
+                .map(|v| group(index, None, None, Some(v)))
+        } else if self.accept(Kind::QuestionMark) {
+            self.until(Kind::Colon).and_then(|i| {
+                self.until(Kind::CurlyClose)
+                    .map(|e| group(index, None, Some(i), Some(e)))
+            })
+        } else {
+            self.until(Kind::CurlyClose)
+                .map(|v| group(index, None, None, Some(v)))
+        };
+        if part.is_none() {
+            self.back_to(t);
+        }
+        part
+    }
+
+    fn parse_anything(&mut self, out: &mut Vec<Marker>) -> bool {
+        if self.token.kind == Kind::Eof {
+            return false;
+        }
+        push(out, Marker::Text(self.text_of(self.token).to_string()));
+        self.token = self.next();
+        true
+    }
+}

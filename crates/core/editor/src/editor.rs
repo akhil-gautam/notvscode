@@ -144,6 +144,8 @@ pub struct Editor {
     pub(crate) diagnostics_generation: u64,
     pub(crate) zones: Vec<crate::zones::Zone>,
     pub(crate) next_zone: u64,
+    /// Snippet mode, while a snippet's placeholders are being filled in.
+    pub(crate) snippet: Option<crate::snippet_session::SnippetSession>,
 }
 
 impl Editor {
@@ -179,6 +181,7 @@ impl Editor {
             diagnostics_generation: 0,
             zones: Vec::new(),
             next_zone: 0,
+            snippet: None,
         }
     }
 
@@ -253,6 +256,7 @@ impl Editor {
         self.find_session = None;
         self.composing = false;
         self.find.start = self.selections.primary().head;
+        self.check_snippet();
     }
 
     pub(crate) fn push_cursor_history(&mut self) {
@@ -576,6 +580,7 @@ impl Editor {
             self.map_find_scope(&change.changes);
             self.map_diagnostics(&change.changes);
             self.map_zones(&change.changes);
+            self.map_snippet(&change.changes);
             for pos in &mut self.autoclosed {
                 *pos = change.changes.map(*pos, Assoc::After);
             }
@@ -628,6 +633,7 @@ impl Editor {
         if cmd.kind != CommandKind::CursorHistory {
             self.reveal_primary();
         }
+        self.check_snippet();
         Ok(true)
     }
 }
