@@ -19,6 +19,9 @@ pub struct BracketConfig {
     pub surrounding_pairs: &'static [(char, char)],
     /// The language's `autoCloseBefore`; `None` uses VS Code's defaults.
     pub auto_close_before: Option<&'static str>,
+    /// `brackets` (open, close): what VS Code's bracket pair tree matches. (TypeScript's
+    /// `colorizedBracketPairs` add only `<>`, which no auto-closing pair opens.)
+    pub brackets: &'static [(&'static str, &'static str)],
 }
 
 /// VS Code `DEFAULT_AUTOCLOSE_BEFORE_LANGUAGE_DEFINED_QUOTES`.
@@ -48,6 +51,11 @@ impl BracketConfig {
         self.auto_closing_pairs
             .iter()
             .any(|p| p.open.chars().eq([open]) && p.close.chars().eq([close]))
+    }
+
+    /// `open` is one of the language's `brackets` openers.
+    pub fn is_bracket_open(&self, open: &str) -> bool {
+        self.brackets.iter().any(|(o, _)| *o == open)
     }
 
     pub fn is_single_char_close(&self, c: char) -> bool {
@@ -93,6 +101,7 @@ pub static PLAIN_TEXT_BRACKETS: BracketConfig = BracketConfig {
         ('`', '`'),
     ],
     auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
 };
 
 /// extensions/rust/language-configuration.json
@@ -105,6 +114,7 @@ static RUST: BracketConfig = BracketConfig {
     ],
     surrounding_pairs: &[('{', '}'), ('[', ']'), ('(', ')'), ('"', '"'), ('<', '>')],
     auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
 };
 
 /// extensions/javascript/javascript-language-configuration.json and
@@ -131,6 +141,7 @@ static JS_TS: BracketConfig = BracketConfig {
         ('<', '>'),
     ],
     auto_close_before: Some(";:.,=}])>` \n\t"),
+    brackets: &[("${", "}"), ("{", "}"), ("[", "]"), ("(", ")")],
 };
 
 /// extensions/json/language-configuration.json (no `surroundingPairs`, so the auto-closing
@@ -153,6 +164,7 @@ static JSON: BracketConfig = BracketConfig {
         ('`', '`'),
     ],
     auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]")],
 };
 
 /// extensions/markdown-basics/language-configuration.json
@@ -177,6 +189,7 @@ static MARKDOWN: BracketConfig = BracketConfig {
         ('$', '$'),
     ],
     auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
 };
 
 /// extensions/python/language-configuration.json
@@ -214,6 +227,7 @@ static PYTHON: BracketConfig = BracketConfig {
         ('`', '`'),
     ],
     auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
 };
 
 /// The configuration for a VS Code language id. TOML has none in VS Code 1.139.1 (no built-in

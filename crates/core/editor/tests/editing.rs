@@ -99,6 +99,54 @@ fn moving_away_forgets_auto_closed_pairs() {
 }
 
 #[test]
+fn an_auto_closed_pair_is_its_own_undo_step() {
+    // VS Code `_runAutoClosingOpenCharType`: `shouldPushStackElementBefore: true,
+    // shouldPushStackElementAfter: false`, so the typing after the pair joins it.
+    let mut ed = editor("|");
+    type_into(&mut ed, "a");
+    type_into(&mut ed, "b");
+    assert_eq!(type_into(&mut ed, "("), "ab(|)");
+    assert_eq!(exec(&mut ed, "undo"), "ab|");
+    let mut ed = editor("|");
+    for c in ["a", "(", "x"] {
+        type_into(&mut ed, c);
+    }
+    assert_eq!(exec(&mut ed, "undo"), "a|");
+}
+
+#[test]
+fn a_bracket_does_not_auto_close_before_an_unmatched_closer() {
+    // VS Code `getAutoClosingPairClose`: brackets skip auto-closing when
+    // `bracketPairs.hasUnmatchedClosingBracketAfter(position, pair.open)`.
+    assert_eq!(type_into(&mut editor("|)"), "("), "(|)");
+    assert_eq!(type_into(&mut editor("f(a|))"), "("), "f(a(|))");
+    assert_eq!(type_into(&mut editor("|\n}\n"), "{"), "{|\n}\n");
+    // Anywhere after the cursor counts, not just the next char.
+    assert_eq!(type_into(&mut editor("x |\nfoo)"), "("), "x (|\nfoo)");
+    // Matched closers after it, or unmatched ones of another kind, do not stop it.
+    assert_eq!(type_into(&mut editor("(|)"), "("), "((|))");
+    assert_eq!(type_into(&mut editor("| ]"), "("), "(|) ]");
+    // An unmatched closer before the cursor does not either.
+    assert_eq!(type_into(&mut editor(") |"), "("), ") (|)");
+    // A closer that ends an outer pair is matched, so the inner opener is not balanced by it.
+    assert_eq!(type_into(&mut editor("( [ ) |"), "["), "( [ ) [|]");
+    // Brackets in strings and comments are not brackets (VS Code tokenizes them).
+    let rust = |m: &str| editor_with(m, Some("rust"), EditorOptions::default());
+    assert_eq!(type_into(&mut rust("f|; // )"), "("), "f(|); // )");
+    assert_eq!(
+        type_into(&mut rust("f|; let s = \")\";"), "("),
+        "f(|); let s = \")\";"
+    );
+    assert_eq!(type_into(&mut rust("f|; )"), "("), "f(|; )");
+    // Quotes and non-bracket pairs are never checked; JSON's brackets are only {} and [].
+    let json = |m: &str| editor_with(m, Some("json"), EditorOptions::default());
+    assert_eq!(type_into(&mut json("[|) ]"), "("), "[(|)) ]");
+    // TypeScript's `${` opens a curly pair.
+    let ts = |m: &str| editor_with(m, Some("typescript"), EditorOptions::default());
+    assert_eq!(type_into(&mut ts("x = |;\n${a}"), "{"), "x = {|};\n${a}");
+}
+
+#[test]
 fn opening_bracket_surrounds_a_selection() {
     assert_eq!(type_into(&mut editor("«ab|»"), "("), "(«ab|»)");
     assert_eq!(type_into(&mut editor("«|ab»"), "\""), "\"«|ab»\"");
@@ -301,11 +349,12 @@ fn delete_all_left_with_a_selection_deletes_from_the_start_of_its_line() {
 
 #[test]
 fn deleting_an_auto_closed_pair_forgets_it() {
-    let mut ed = editor("|)");
-    assert_eq!(type_into(&mut ed, "("), "(|))");
-    assert_eq!(exec(&mut ed, "deleteLeft"), "|)");
+    // (Before an unmatched `)` VS Code would not auto-close; this one is matched.)
+    let mut ed = editor("(|)");
+    assert_eq!(type_into(&mut ed, "("), "((|))");
+    assert_eq!(exec(&mut ed, "deleteLeft"), "(|)");
     // The user's own `)` is not overtyped.
-    assert_eq!(type_into(&mut ed, ")"), ")|)");
+    assert_eq!(type_into(&mut ed, ")"), "()|)");
 }
 
 #[test]

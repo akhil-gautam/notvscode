@@ -268,6 +268,33 @@ impl Editor {
         ctx
     }
 
+    /// Byte ranges of the strings and comments in the syntax tree, in order (VS Code's
+    /// bracket pair tree ignores brackets in them). Empty without a tree.
+    pub(crate) fn string_and_comment_ranges(&mut self) -> Vec<Range<usize>> {
+        let Some(tree) = self.syntax.as_mut().and_then(|s| s.tree()) else {
+            return Vec::new();
+        };
+        let mut ranges = Vec::new();
+        let mut cursor = tree.walk();
+        loop {
+            let node = cursor.node();
+            let kind = node.kind();
+            let skip =
+                kind.contains("comment") || kind.contains("string") || kind == "char_literal";
+            if skip {
+                ranges.push(node.start_byte()..node.end_byte());
+            }
+            if !skip && cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return ranges;
+                }
+            }
+        }
+    }
+
     // ---- viewport -------------------------------------------------------------------------
 
     /// Top visible display row; fractional while pixel-scrolling.

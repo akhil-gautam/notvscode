@@ -176,6 +176,10 @@ fn auto_closing_pair(ed: &mut Editor, c: char) -> Option<AutoClosingPair> {
         {
             return None;
         }
+        // VS Code: `hasUnmatchedClosingBracketAfter(position, pair.open)` for bracket pairs.
+        if brackets.is_bracket_open(pair.open) && has_unmatched_closer_after(ed, h, pair.open) {
+            return None;
+        }
         if pair.not_in_string || pair.not_in_comment {
             let ctx = ed.token_context(h);
             if (pair.not_in_string && ctx.in_string) || (pair.not_in_comment && ctx.in_comment) {
@@ -186,8 +190,61 @@ fn auto_closing_pair(ed: &mut Editor, c: char) -> Option<AutoClosingPair> {
     Some(pair)
 }
 
+/// VS Code's bracket pair tree query: after parsing the whole text with the language's
+/// `brackets` (outside strings and comments), is a closer that `open` would close left
+/// unmatched at or after `at`? A closer matching an enclosing opener closes it (and the
+/// openers inside it stay unclosed); any other closer is unmatched.
+fn has_unmatched_closer_after(ed: &mut Editor, at: usize, open: &str) -> bool {
+    let brackets = ed.language().brackets.brackets;
+    let Some(&(_, target)) = brackets.iter().find(|(o, _)| *o == open) else {
+        return false;
+    };
+    let skipped = ed.string_and_comment_ranges();
+    let text = ed.text();
+    let mut skipped = skipped.iter().peekable();
+    let mut stack: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        while skipped.peek().is_some_and(|r| r.end <= i) {
+            skipped.next();
+        }
+        if let Some(r) = skipped.peek()
+            && r.start <= i
+        {
+            i = r.end;
+            continue;
+        }
+        let rest = &text[i..];
+        // The longest opener or closer here (`${` before `{`).
+        let token = brackets
+            .iter()
+            .flat_map(|(o, c)| [(*o, true), (*c, false)])
+            .filter(|(t, _)| rest.starts_with(t))
+            .max_by_key(|(t, _)| t.len());
+        match token {
+            Some((t, true)) => {
+                let close = brackets.iter().find(|(o, _)| *o == t).map(|(_, c)| *c);
+                stack.extend(close);
+                i += t.len();
+            }
+            Some((t, false)) => {
+                match stack.iter().rposition(|c| *c == t) {
+                    Some(ix) => stack.truncate(ix),
+                    None if t == target && i >= at => return true,
+                    None => {}
+                }
+                i += t.len();
+            }
+            None => i += rest.chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    false
+}
+
 /// Insert the typed char and the pair's closer at every cursor, the cursor between them.
+/// VS Code `_runAutoClosingOpenCharType` pushes an undo stop before it (not after).
 fn auto_close(ed: &mut Editor, c: char, pair: AutoClosingPair) -> R {
+    ed.buffer.break_undo_group();
     let edits: Vec<(Range<usize>, String)> = ed
         .selections
         .ranges()

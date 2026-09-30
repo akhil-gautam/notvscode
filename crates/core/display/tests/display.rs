@@ -174,6 +174,26 @@ fn line_and_paragraph_separators_nel_and_bom_render_as_replacement_chars() {
 }
 
 #[test]
+fn a_column_inside_a_substituted_char_maps_to_its_start() {
+    for sub in ['\u{85}', '\u{2028}', '\u{2029}', '\u{FEFF}'] {
+        // A multi-byte substitution before the char too, so the shift is not zero.
+        let text = format!("\u{85}a{sub}b");
+        let rope = Rope::from_str(&text);
+        let line = &DisplayMap::new(4).lines(&rope, 0..1, &[])[0];
+        let start = text.rfind(sub).unwrap();
+        let start_text = line.text.find('a').unwrap() + 1;
+        for mid in start + 1..start + sub.len_utf8() {
+            assert_eq!(
+                line.text_index(mid),
+                start_text,
+                "{sub:?}: column {mid} is inside the char at {start}"
+            );
+        }
+        assert_eq!(line.text_index(start), start_text);
+    }
+}
+
+#[test]
 fn rows_are_clamped_and_crlf_is_not_rendered() {
     let rope = Rope::from_str("a\r\nb");
     let map = DisplayMap::new(4);
