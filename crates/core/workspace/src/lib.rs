@@ -7,6 +7,7 @@ pub mod fuzzy;
 mod gitignore;
 mod names;
 mod ops;
+pub mod search;
 mod storage;
 mod tree;
 

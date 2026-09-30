@@ -1,0 +1,270 @@
+//! Workspace text search (the Search view) and replace, with VS Code's query semantics.
+#![allow(clippy::single_range_in_vec_init)] // expected match lists
+use nv_settings::Settings;
+use nv_workspace::search::{
+    FileResult, LineMatch, SearchError, SearchOptions, TextQuery, compile, expand_glob_list,
+    replace_in_file, replace_in_text, search, search_text,
+};
+use std::{
+    path::Path,
+    sync::{Mutex, atomic::AtomicBool},
+};
+
+fn q(pattern: &str) -> TextQuery {
+    TextQuery {
+        pattern: pattern.into(),
+        is_regex: false,
+        match_case: false,
+        whole_word: false,
+    }
+}
+
+fn ranges(text: &str, query: &TextQuery) -> Vec<(u32, Vec<std::ops::Range<usize>>)> {
+    let re = compile(query).unwrap();
+    search_text(text, &re, 1000)
+        .into_iter()
+        .map(|m| (m.line, m.ranges))
+        .collect()
+}
+
+#[test]
+fn literal_search_is_case_insensitive_by_default() {
+    let text = "Foo foo\nbar FOO\n";
+    assert_eq!(
+        ranges(text, &q("foo")),
+        [(0, vec![0..3, 4..7]), (1, vec![4..7])]
+    );
+    let cs = TextQuery {
+        match_case: true,
+        ..q("foo")
+    };
+    assert_eq!(ranges(text, &cs), [(0, vec![4..7])]);
+    // Regex metacharacters are literal unless the regex toggle is on.
+    assert_eq!(ranges("a.b axb", &q("a.b")), [(0, vec![0..3])]);
+}
+
+#[test]
+fn whole_word_wraps_word_characters_in_boundaries_like_create_reg_exp() {
+    let ww = |p: &str| TextQuery {
+        whole_word: true,
+        ..q(p)
+    };
+    assert_eq!(
+        ranges("foo foobar barfoo foo_x", &ww("foo")),
+        [(0, vec![0..3])]
+    );
+    // A pattern starting with a non-word char gets no leading \b.
+    assert_eq!(ranges("x-y -y", &ww("-y")), [(0, vec![1..3, 4..6])]);
+}
+
+#[test]
+fn regex_search_with_line_anchors_and_crlf() {
+    let re = |p: &str| TextQuery {
+        is_regex: true,
+        ..q(p)
+    };
+    let text = "fn a()\r\n  fn b()\r\nfn c()";
+    assert_eq!(
+        ranges(text, &re("^fn \\w")),
+        [(0, vec![0..4]), (2, vec![0..4])]
+    );
+    assert_eq!(
+        ranges(text, &re("\\)$")),
+        [(0, vec![5..6]), (1, vec![7..8]), (2, vec![5..6])]
+    );
+    // A match across lines is reported on its first line, clipped to the line's end.
+    assert_eq!(ranges("ab\ncd\n", &re("b\\ncd")), [(0, vec![1..2])]);
+}
+
+#[test]
+fn bad_queries_are_errors_not_panics() {
+    assert_eq!(compile(&q("")).unwrap_err(), SearchError::Empty);
+    let bad = TextQuery {
+        is_regex: true,
+        ..q("(unclosed")
+    };
+    assert!(matches!(compile(&bad), Err(SearchError::Regex(_))));
+}
+
+#[test]
+fn glob_lists_expand_like_the_query_builder() {
+    assert_eq!(
+        expand_glob_list("src, *.ts ,./docs/**"),
+        ["**/src/**", "**/src", "**/*.ts/**", "**/*.ts", "docs/**"]
+    );
+    assert_eq!(expand_glob_list("{a,b}/c"), ["**/{a,b}/c/**", "**/{a,b}/c"]);
+    assert!(expand_glob_list("  ").is_empty());
+}
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+fn tree() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    write(r, "src/main.rs", "fn main() {\n    todo!()\n}\n");
+    write(r, "src/lib.rs", "// TODO: docs\npub fn f() {}\n");
+    write(r, "docs/guide.md", "todo list\n");
+    write(r, "target/out.rs", "todo\n");
+    write(r, "node_modules/m/index.js", "todo\n");
+    write(r, ".gitignore", "target/\n");
+    std::fs::write(r.join("bin.dat"), b"todo\0binary").unwrap();
+    dir
+}
+
+fn run(root: &Path, query: &TextQuery, opts: &SearchOptions) -> (Vec<FileResult>, bool) {
+    let found = Mutex::new(Vec::new());
+    let never = AtomicBool::new(false);
+    let summary = search(root, query, opts, &never, &|f| {
+        found.lock().unwrap().push(f)
+    })
+    .unwrap();
+    let mut files = found.into_inner().unwrap();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(summary.files, files.len());
+    assert_eq!(
+        summary.matches,
+        files
+            .iter()
+            .map(|f| f.matches.iter().map(|m| m.ranges.len()).sum::<usize>())
+            .sum::<usize>()
+    );
+    (files, summary.limit_hit)
+}
+
+fn rels(root: &Path, files: &[FileResult]) -> Vec<String> {
+    files
+        .iter()
+        .map(|f| f.path.strip_prefix(root).unwrap().display().to_string())
+        .collect()
+}
+
+fn defaults() -> SearchOptions {
+    let s = Settings::default();
+    SearchOptions::new(
+        &s.files.exclude,
+        &s.search.exclude,
+        s.search.use_ignore_files,
+    )
+}
+
+#[test]
+fn workspace_search_honours_excludes_ignore_files_and_skips_binaries() {
+    let dir = tree();
+    let root = dir.path();
+    let (files, limit) = run(root, &q("todo"), &defaults());
+    assert!(!limit);
+    assert_eq!(
+        rels(root, &files),
+        ["docs/guide.md", "src/lib.rs", "src/main.rs"]
+    );
+    let main = files.iter().find(|f| f.path.ends_with("main.rs")).unwrap();
+    assert_eq!(
+        main.matches,
+        [LineMatch {
+            line: 1,
+            text: "    todo!()".into(),
+            ranges: vec![4..8]
+        }]
+    );
+    // Includes narrow, excludes remove, and the settings toggle brings back ignored files.
+    let only_src = SearchOptions {
+        includes: expand_glob_list("src"),
+        ..defaults()
+    };
+    assert_eq!(
+        rels(root, &run(root, &q("todo"), &only_src).0),
+        ["src/lib.rs", "src/main.rs"]
+    );
+    let no_md = SearchOptions {
+        excludes: expand_glob_list("*.md"),
+        ..defaults()
+    };
+    assert_eq!(
+        rels(root, &run(root, &q("todo"), &no_md).0),
+        ["src/lib.rs", "src/main.rs"]
+    );
+    let everything = SearchOptions {
+        use_exclude_settings_and_ignore_files: false,
+        ..defaults()
+    };
+    assert_eq!(
+        rels(root, &run(root, &q("todo"), &everything).0),
+        [
+            "docs/guide.md",
+            "node_modules/m/index.js",
+            "src/lib.rs",
+            "src/main.rs",
+            "target/out.rs"
+        ]
+    );
+}
+
+#[test]
+fn the_result_limit_stops_the_search() {
+    let dir = tree();
+    let opts = SearchOptions {
+        max_results: 2,
+        ..defaults()
+    };
+    let (files, limit) = run(dir.path(), &q("todo"), &opts);
+    assert!(limit);
+    let total: usize = files
+        .iter()
+        .map(|f| f.matches.iter().map(|m| m.ranges.len()).sum::<usize>())
+        .sum();
+    assert_eq!(total, 2);
+}
+
+#[test]
+fn a_cancelled_search_reports_nothing() {
+    let dir = tree();
+    let cancel = AtomicBool::new(true);
+    let summary = search(dir.path(), &q("todo"), &defaults(), &cancel, &|_| {}).unwrap();
+    assert_eq!(summary.files, 0);
+}
+
+#[test]
+fn replacements_expand_groups_and_escapes_in_regex_mode() {
+    let re = |p: &str| {
+        compile(&TextQuery {
+            is_regex: true,
+            match_case: true,
+            ..q(p)
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        replace_in_text("a=1, b=2", &re("(\\w)=(\\d)"), "$2:$1", true),
+        ("1:a, 2:b".to_string(), 2)
+    );
+    assert_eq!(
+        replace_in_text("ab", &re("b"), "[$&]\\n\\t\\\\", true).0,
+        "a[b]\n\t\\"
+    );
+    // $9 without a group 9 stays literal, like VS Code.
+    assert_eq!(replace_in_text("ab", &re("b"), "$9", true).0, "a$9");
+    // Literal mode: the replacement is taken as is.
+    let lit = compile(&q("a")).unwrap();
+    assert_eq!(
+        replace_in_text("Aa", &lit, "$1\\n", false),
+        ("$1\\n$1\\n".to_string(), 2)
+    );
+}
+
+#[test]
+fn replace_in_file_keeps_crlf_and_the_bom() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("f.txt");
+    std::fs::write(&p, b"\xEF\xBB\xBFold one\r\nold two\r\n").unwrap();
+    let re = compile(&q("old")).unwrap();
+    assert_eq!(replace_in_file(&p, &re, "new", false).unwrap(), 2);
+    assert_eq!(
+        std::fs::read(&p).unwrap(),
+        b"\xEF\xBB\xBFnew one\r\nnew two\r\n"
+    );
+    assert_eq!(replace_in_file(&p, &re, "new", false).unwrap(), 0);
+}

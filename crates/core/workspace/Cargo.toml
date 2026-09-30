@@ -8,7 +8,10 @@ publish.workspace = true
 [dependencies]
 globset.workspace = true
 ignore.workspace = true
+nv_fs.workspace = true
 nv_settings.workspace = true
+nv_text.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

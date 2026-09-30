@@ -1,0 +1,485 @@
+//! Workspace text search and replace (the Search view). Queries follow VS Code's
+//! `createRegExp` and ripgrep arguments (`rg --hidden --no-require-git --crlf`, literal
+//! unless regex, case-insensitive unless "Match Case", whole word as `\b` around word
+//! characters); files are walked with ripgrep's walker; "files to include/exclude" expand
+//! like VS Code's query builder. Regexes use the `regex` crate: no look-around or
+//! backreferences (VS Code falls back to PCRE2 for those).
+use crate::ExcludeSet;
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use nv_settings::ExcludeValue;
+use regex::{Captures, Regex, RegexBuilder};
+use std::{
+    io::Read,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+
+/// VS Code `search.maxResults`.
+pub const MAX_RESULTS: usize = 20_000;
+/// Longest preview line kept (the rest of a minified line is cut).
+pub const MAX_PREVIEW_BYTES: usize = 10_000;
+/// ripgrep's binary detection window: a NUL byte here means "binary, skip".
+const BINARY_SNIFF: usize = 8 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextQuery {
+    pub pattern: String,
+    pub is_regex: bool,
+    pub match_case: bool,
+    pub whole_word: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SearchError {
+    #[error("empty search pattern")]
+    Empty,
+    #[error("{0}")]
+    Regex(String),
+    #[error("{0}")]
+    Io(String),
+}
+
+/// VS Code `strings.createRegExp` for the search view.
+pub fn compile(q: &TextQuery) -> Result<Regex, SearchError> {
+    if q.pattern.is_empty() {
+        return Err(SearchError::Empty);
+    }
+    let mut source = if q.is_regex {
+        q.pattern.clone()
+    } else {
+        regex::escape(&q.pattern)
+    };
+    if q.whole_word {
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if word(source.chars().next()) {
+            source.insert_str(0, "\\b");
+        }
+        if word(source.chars().last()) {
+            source.push_str("\\b");
+        }
+    }
+    RegexBuilder::new(&source)
+        .case_insensitive(!q.match_case)
+        .multi_line(true)
+        .crlf(true)
+        .build()
+        .map_err(|e| SearchError::Regex(e.to_string()))
+}
+
+/// Split a "files to include/exclude" box on commas outside braces and expand each glob
+/// like VS Code's `QueryBuilder`: `./x` is relative to the folder, anything else matches at
+/// any depth (`**/x` and `**/x/**`).
+pub fn expand_glob_list(input: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let (mut depth, mut cur) = (0usize, String::new());
+    for c in input.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(std::mem::take(&mut cur));
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    parts.push(cur);
+    let mut out = Vec::new();
+    for p in parts {
+        let p = p.trim().replace('\\', "/");
+        if p.is_empty() {
+            continue;
+        }
+        if let Some(rel) = p.strip_prefix("./") {
+            out.push(rel.to_string());
+            continue;
+        }
+        let p = p.trim_start_matches('/');
+        for g in [format!("**/{p}/**"), format!("**/{p}")] {
+            let g = g.replace("**/**", "**");
+            if !out.contains(&g) {
+                out.push(g);
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchOptions {
+    /// Expanded "files to include" globs (empty: every file).
+    pub includes: Vec<String>,
+    /// Expanded "files to exclude" globs.
+    pub excludes: Vec<String>,
+    /// The "Use Exclude Settings and Ignore Files" toggle.
+    pub use_exclude_settings_and_ignore_files: bool,
+    /// `files.exclude` + `search.exclude`.
+    pub settings_excludes: Vec<(String, ExcludeValue)>,
+    /// `search.useIgnoreFiles`.
+    pub use_ignore_files: bool,
+    pub max_results: usize,
+}
+
+impl SearchOptions {
+    pub fn new(
+        files_exclude: &[(String, ExcludeValue)],
+        search_exclude: &[(String, ExcludeValue)],
+        use_ignore_files: bool,
+    ) -> Self {
+        Self {
+            includes: Vec::new(),
+            excludes: Vec::new(),
+            use_exclude_settings_and_ignore_files: true,
+            settings_excludes: files_exclude
+                .iter()
+                .chain(search_exclude)
+                .cloned()
+                .collect(),
+            use_ignore_files,
+            max_results: MAX_RESULTS,
+        }
+    }
+}
+
+/// One line with matches. `line` is 0-based; `ranges` are byte ranges in `text`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineMatch {
+    pub line: u32,
+    pub text: String,
+    pub ranges: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileResult {
+    pub path: PathBuf,
+    pub matches: Vec<LineMatch>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchSummary {
+    pub files: usize,
+    pub matches: usize,
+    /// Stopped at `max_results`.
+    pub limit_hit: bool,
+}
+
+/// Matches of `re` in `text`, grouped by the line each match starts on (a match that spans
+/// lines is clipped to its first line), at most `limit` matches.
+pub fn search_text(text: &str, re: &Regex, limit: usize) -> Vec<LineMatch> {
+    let mut out: Vec<LineMatch> = Vec::new();
+    let mut count = 0;
+    let mut line = 0u32;
+    let mut line_start = 0usize;
+    let mut scanned = 0usize;
+    for m in re.find_iter(text) {
+        if m.start() == m.end() {
+            continue;
+        }
+        if count >= limit {
+            break;
+        }
+        // Advance the line counter to the match start.
+        for (i, b) in text.as_bytes()[scanned..m.start()].iter().enumerate() {
+            if *b == b'\n' {
+                line += 1;
+                line_start = scanned + i + 1;
+            }
+        }
+        scanned = m.start();
+        let line_end = text[line_start..]
+            .find(['\n', '\r'])
+            .map_or(text.len(), |i| line_start + i);
+        let range = (m.start() - line_start)..(m.end().min(line_end).max(m.start()) - line_start);
+        match out.last_mut() {
+            Some(last) if last.line == line => last.ranges.push(range),
+            _ => {
+                let mut end = (line_end - line_start).min(MAX_PREVIEW_BYTES);
+                while !text.is_char_boundary(line_start + end) {
+                    end -= 1;
+                }
+                out.push(LineMatch {
+                    line,
+                    text: text[line_start..line_start + end].to_string(),
+                    ranges: vec![range],
+                });
+            }
+        }
+        count += 1;
+    }
+    out
+}
+
+fn globset(patterns: &[String]) -> GlobSet {
+    let mut b = GlobSetBuilder::new();
+    for p in patterns {
+        match GlobBuilder::new(p).literal_separator(true).build() {
+            Ok(g) => {
+                b.add(g);
+            }
+            Err(err) => tracing::warn!(pattern = p, %err, "invalid search glob; skipped"),
+        }
+    }
+    b.build().unwrap_or_else(|_| GlobSet::empty())
+}
+
+fn read_text(path: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).ok()?;
+    if bytes[..bytes.len().min(BINARY_SNIFF)].contains(&0) {
+        return None;
+    }
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    Some(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Search every file under `root`, calling `on_file` (from worker threads) for each file
+/// with matches. Stops at `options.max_results` matches or when `cancel` is set.
+pub fn search(
+    root: &Path,
+    query: &TextQuery,
+    options: &SearchOptions,
+    cancel: &AtomicBool,
+    on_file: &(dyn Fn(FileResult) + Sync),
+) -> Result<SearchSummary, SearchError> {
+    let re = compile(query)?;
+    let use_rules = options.use_exclude_settings_and_ignore_files;
+    let ignore_files = use_rules && options.use_ignore_files;
+    let settings_excludes = if use_rules {
+        ExcludeSet::new(&options.settings_excludes)
+    } else {
+        ExcludeSet::default()
+    };
+    let includes = globset(&options.includes);
+    let excludes = globset(&options.excludes);
+    let has_includes = !options.includes.is_empty();
+    let matches = AtomicUsize::new(0);
+    let files = AtomicUsize::new(0);
+    let limit_hit = AtomicBool::new(false);
+    let rel = |p: &Path| -> Option<String> {
+        Some(
+            p.strip_prefix(root)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/"),
+        )
+    };
+    let prune_root = root.to_path_buf();
+    let prune_settings = settings_excludes.clone();
+    let prune_user = excludes.clone();
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .parents(false)
+        .require_git(false)
+        .follow_links(true)
+        .git_ignore(ignore_files)
+        .git_exclude(ignore_files)
+        .git_global(ignore_files)
+        .ignore(ignore_files)
+        .filter_entry(move |e| {
+            let Ok(r) = e.path().strip_prefix(&prune_root) else {
+                return true;
+            };
+            let r = r.to_string_lossy().replace('\\', "/");
+            if r.is_empty() {
+                return true;
+            }
+            let dir = e.path().parent().map(Path::to_path_buf);
+            !(prune_user.is_match(&r)
+                || prune_settings.is_excluded(&r, &|name| {
+                    dir.as_ref().is_some_and(|d| d.join(name).exists())
+                }))
+        })
+        .build_parallel();
+    walker.run(|| {
+        Box::new(|entry| {
+            use ignore::WalkState;
+            if cancel.load(Ordering::Relaxed) || limit_hit.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|t| t.is_file()) {
+                return WalkState::Continue;
+            }
+            let path = entry.path();
+            let Some(r) = rel(path) else {
+                return WalkState::Continue;
+            };
+            if has_includes && !includes.is_match(&r) {
+                return WalkState::Continue;
+            }
+            let Some(text) = read_text(path) else {
+                return WalkState::Continue;
+            };
+            let left = options
+                .max_results
+                .saturating_sub(matches.load(Ordering::Relaxed));
+            if left == 0 {
+                limit_hit.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+            let found = search_text(&text, &re, left);
+            if found.is_empty() {
+                return WalkState::Continue;
+            }
+            let n: usize = found.iter().map(|m| m.ranges.len()).sum();
+            let before = matches.fetch_add(n, Ordering::Relaxed);
+            if before >= options.max_results {
+                matches.fetch_sub(n, Ordering::Relaxed);
+                limit_hit.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+            let keep = options.max_results - before;
+            let found = if n > keep {
+                matches.fetch_sub(n - keep, Ordering::Relaxed);
+                limit_hit.store(true, Ordering::Relaxed);
+                truncate_matches(found, keep)
+            } else {
+                found
+            };
+            if cancel.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+            files.fetch_add(1, Ordering::Relaxed);
+            on_file(FileResult {
+                path: path.to_path_buf(),
+                matches: found,
+            });
+            if limit_hit.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+            WalkState::Continue
+        })
+    });
+    Ok(SearchSummary {
+        files: files.load(Ordering::Relaxed),
+        matches: matches.load(Ordering::Relaxed),
+        limit_hit: limit_hit.load(Ordering::Relaxed),
+    })
+}
+
+fn truncate_matches(found: Vec<LineMatch>, mut keep: usize) -> Vec<LineMatch> {
+    let mut out = Vec::new();
+    for mut m in found {
+        if keep == 0 {
+            break;
+        }
+        m.ranges.truncate(keep);
+        keep -= m.ranges.len();
+        out.push(m);
+    }
+    out
+}
+
+/// VS Code's replace pattern in regex mode: `$0`/`$&` the match, `$1`–`$99` groups (kept
+/// literally when the group does not exist), `\n`, `\t`, `\\`.
+pub fn expand_replacement(replacement: &str, caps: &Captures) -> String {
+    let mut out = String::new();
+    let b: Vec<char> = replacement.chars().collect();
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1)) {
+            ('\\', Some('n')) => {
+                out.push('\n');
+                i += 2;
+            }
+            ('\\', Some('t')) => {
+                out.push('\t');
+                i += 2;
+            }
+            ('\\', Some('\\')) => {
+                out.push('\\');
+                i += 2;
+            }
+            ('$', Some('&')) => {
+                out.push_str(caps.get(0).map_or("", |m| m.as_str()));
+                i += 2;
+            }
+            ('$', Some(d)) if d.is_ascii_digit() => {
+                let two = b
+                    .get(i + 2)
+                    .filter(|c| c.is_ascii_digit())
+                    .map(|c| format!("{d}{c}"));
+                let (num, used) = match two {
+                    Some(t) if t.parse::<usize>().is_ok_and(|n| n < caps.len()) => (t, 3),
+                    _ => (d.to_string(), 2),
+                };
+                let n: usize = num.parse().unwrap_or(usize::MAX);
+                match caps.get(n) {
+                    Some(m) => out.push_str(m.as_str()),
+                    None if n < caps.len() => {}
+                    None => out.extend(&b[i..i + used]),
+                }
+                i += used;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Replace every match in `text`. Returns the new text and the number of replacements.
+pub fn replace_in_text(
+    text: &str,
+    re: &Regex,
+    replacement: &str,
+    is_regex: bool,
+) -> (String, usize) {
+    let mut count = 0;
+    let out = re.replace_all(text, |caps: &Captures| {
+        count += 1;
+        if is_regex {
+            expand_replacement(replacement, caps)
+        } else {
+            replacement.to_string()
+        }
+    });
+    (out.into_owned(), count)
+}
+
+/// The replacements for `text` as byte-range edits (for a file open in an editor, whose
+/// buffer is edited instead of the disk).
+pub fn replacement_edits(
+    text: &str,
+    re: &Regex,
+    replacement: &str,
+    is_regex: bool,
+) -> Vec<(Range<usize>, String)> {
+    re.captures_iter(text)
+        .filter_map(|caps| {
+            let m = caps.get(0)?;
+            (!m.is_empty()).then(|| {
+                let with = if is_regex {
+                    expand_replacement(replacement, &caps)
+                } else {
+                    replacement.to_string()
+                };
+                (m.range(), with)
+            })
+        })
+        .collect()
+}
+
+/// Replace every match in the file at `path` on disk, keeping its encoding and line
+/// endings. Returns the number of replacements (0 leaves the file untouched).
+pub fn replace_in_file(
+    path: &Path,
+    re: &Regex,
+    replacement: &str,
+    is_regex: bool,
+) -> Result<usize, SearchError> {
+    let loaded = nv_fs::load(path).map_err(|e| SearchError::Io(e.to_string()))?;
+    let (text, count) = replace_in_text(&loaded.rope.to_string(), re, replacement, is_regex);
+    if count > 0 {
+        nv_fs::save(path, &nv_text::Rope::from_str(&text), &loaded.meta)
+            .map_err(|e| SearchError::Io(e.to_string()))?;
+    }
+    Ok(count)
+}

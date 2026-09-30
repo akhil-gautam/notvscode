@@ -3613,7 +3613,10 @@ version = "0.1.0"
 dependencies = [
  "globset",
  "ignore",
+ "nv_fs",
  "nv_settings",
+ "nv_text",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
