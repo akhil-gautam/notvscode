@@ -13,6 +13,10 @@ use std::{
 /// fsmonitor or filter that hangs).
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// `git worktree add` checks out the whole tree and runs post-checkout hooks and LFS
+/// filters: cut short, it leaves a half-made worktree registered.
+pub const WORKTREE_ADD_TIMEOUT: Duration = Duration::from_secs(600);
+
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     #[error("cannot run git: {0}")]
@@ -238,7 +242,14 @@ impl Repo {
             std::fs::create_dir_all(parent)?;
         }
         let path = path.to_string_lossy();
-        self.git(&["worktree", "add", "--quiet", "-b", branch, &path, base])?;
+        let words = ["worktree", "add", "--quiet", "-b", branch, &path, base];
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        run_in(
+            &self.root,
+            &args,
+            &[],
+            self.timeout.max(WORKTREE_ADD_TIMEOUT),
+        )?;
         Ok(())
     }
 
