@@ -28,7 +28,7 @@ const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
 pub struct UserSettings {
     pub path: Option<PathBuf>,
     pub text: Option<String>,
-    _watcher: Option<Watcher>,
+    watch: Option<SettingsWatch>,
 }
 impl Global for UserSettings {}
 
@@ -59,47 +59,122 @@ pub fn enable_file_watching(cx: &mut App) {
 }
 
 /// Read the user's `settings.json` at `path`, apply it, and (with [`FileWatching`]) watch it
-/// for changes. A missing file is an empty layer; the watch covers the file being created
-/// later.
+/// for changes. A missing file is an empty layer; the watch covers the file, and the folders
+/// on the way to it, being created later.
 pub fn load_user_settings(cx: &mut App, path: PathBuf) {
-    let watcher = if cx.has_global::<FileWatching>() {
-        watch_file(cx, &path, reload_user_settings)
-    } else {
-        None
-    };
+    let watch = SettingsWatch::new(cx, &path, reload_user_settings);
     cx.set_global(UserSettings {
         path: Some(path),
         text: None,
-        _watcher: watcher,
+        watch: Some(watch),
     });
     reload_user_settings(cx);
 }
 
-/// Watch the folder of `path` and run `on_change` on the main thread whenever `path`
-/// changes. `None` (logged) when the folder cannot be watched, e.g. it does not exist.
-pub fn watch_file(cx: &mut App, path: &Path, on_change: fn(&mut App)) -> Option<Watcher> {
-    let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
-    let watched = path.to_path_buf();
-    let dir = path.parent()?;
-    let watcher = match Watcher::new(dir, false, WATCH_DEBOUNCE, move |batch| {
-        if batch.rescan || batch.paths.iter().any(|p| p == &watched) {
-            let _ = tx.unbounded_send(());
+/// The folders the user settings watch covers. For tests.
+#[doc(hidden)]
+pub fn user_settings_watched(cx: &mut App) -> Vec<PathBuf> {
+    cx.try_global::<UserSettings>()
+        .and_then(|u| u.watch.as_ref())
+        .map(|w| w.target.dirs.clone())
+        .unwrap_or_default()
+}
+
+/// What a settings file's watch covers: folders watched (their direct children), and the
+/// paths among their children whose change means the file may have changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WatchTarget {
+    pub dirs: Vec<PathBuf>,
+    pub paths: Vec<PathBuf>,
+}
+
+/// The watch for the settings file at `path`: its folder, or while that folder is missing
+/// the nearest folder above it that exists (waiting for the next folder on the way to be
+/// created). A file that is a symlink (into a dotfiles repository, say) is edited at its
+/// target, so the target's folder is watched too.
+pub fn watch_target(path: &Path) -> WatchTarget {
+    let mut target = WatchTarget::default();
+    target.add(path);
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+        && let Ok(real) = path.canonicalize()
+    {
+        target.add(&real);
+    }
+    target
+}
+
+impl WatchTarget {
+    fn add(&mut self, path: &Path) {
+        let mut child = path;
+        while let Some(dir) = child.parent() {
+            if dir.is_dir() {
+                if !self.dirs.iter().any(|d| d == dir) {
+                    self.dirs.push(dir.to_path_buf());
+                }
+                if !self.paths.iter().any(|p| p == child) {
+                    self.paths.push(child.to_path_buf());
+                }
+                return;
+            }
+            child = dir;
         }
-    }) {
-        Ok(w) => w,
-        Err(err) => {
-            tracing::info!(%err, "settings file is not watched");
-            return None;
+    }
+}
+
+/// A watch on one settings file that runs `on_change` on the main thread whenever the file
+/// may have changed. [`SettingsWatch::follow`] re-arms it when the file's folder appears
+/// or its symlink is re-pointed. Without [`FileWatching`] it only records its target.
+pub(crate) struct SettingsWatch {
+    target: WatchTarget,
+    _watchers: Vec<Watcher>,
+}
+
+impl SettingsWatch {
+    pub(crate) fn new(cx: &mut App, path: &Path, on_change: fn(&mut App)) -> Self {
+        let target = watch_target(path);
+        let mut watchers = Vec::new();
+        if cx.has_global::<FileWatching>() {
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+            for dir in &target.dirs {
+                let (tx, paths) = (tx.clone(), target.paths.clone());
+                let watcher = Watcher::new(dir, false, WATCH_DEBOUNCE, move |batch| {
+                    if batch.rescan || batch.paths.iter().any(|p| paths.contains(p)) {
+                        let _ = tx.unbounded_send(());
+                    }
+                });
+                match watcher {
+                    Ok(w) => watchers.push(w),
+                    Err(err) => tracing::info!(%err, "settings file is not watched"),
+                }
+            }
+            // The task ends once every watcher (and its sender) is dropped.
+            drop(tx);
+            let windows = cx.default_global::<WorkbenchWindows>().clone();
+            cx.spawn(async move |cx| {
+                while rx.next().await.is_some() {
+                    update_app_when_free(&windows, cx, on_change).await;
+                }
+            })
+            .detach();
         }
-    };
-    let windows = cx.default_global::<WorkbenchWindows>().clone();
-    cx.spawn(async move |cx| {
-        while rx.next().await.is_some() {
-            update_app_when_free(&windows, cx, on_change).await;
+        Self {
+            target,
+            _watchers: watchers,
         }
-    })
-    .detach();
-    Some(watcher)
+    }
+
+    /// Watch what `path` needs now, if that changed since the watch was made.
+    pub(crate) fn follow(&mut self, cx: &mut App, path: &Path, on_change: fn(&mut App)) {
+        if watch_target(path) != self.target {
+            *self = Self::new(cx, path, on_change);
+        }
+    }
+
+    pub(crate) fn dirs(&self) -> &[PathBuf] {
+        &self.target.dirs
+    }
 }
 
 /// The workbench windows opened so far, shared with the settings watchers: a change applies
@@ -142,6 +217,11 @@ pub fn reload_user_settings(cx: &mut App) {
     let Some(path) = cx.try_global::<UserSettings>().and_then(|u| u.path.clone()) else {
         return;
     };
+    // Re-arm first, so a change made while the file is read is still seen.
+    if let Some(mut watch) = cx.global_mut::<UserSettings>().watch.take() {
+        watch.follow(cx, &path, reload_user_settings);
+        cx.global_mut::<UserSettings>().watch = Some(watch);
+    }
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => Some(text),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,

@@ -232,3 +232,47 @@ fn focus_moving_into_the_find_widget_is_not_a_focus_change(cx: &mut TestAppConte
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "xhello\n");
 }
+
+#[test]
+fn a_settings_watch_covers_missing_folders_and_symlink_targets() {
+    use nv_shell::settings::watch_target;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // A missing folder: its nearest existing ancestor, waiting for the folder to appear.
+    let file = root.join("a/b/settings.json");
+    let t = watch_target(&file);
+    assert_eq!(t.dirs, vec![root.clone()]);
+    assert!(t.paths.contains(&root.join("a")), "{t:?}");
+    std::fs::create_dir_all(root.join("a/b")).unwrap();
+    let t = watch_target(&file);
+    assert_eq!(t.dirs, vec![root.join("a/b")]);
+    assert_eq!(t.paths, vec![file.clone()]);
+    // A symlinked file (a dotfiles repo) is edited at its target: watch both.
+    std::fs::create_dir(root.join("dotfiles")).unwrap();
+    std::fs::write(root.join("dotfiles/settings.json"), "{}").unwrap();
+    std::os::unix::fs::symlink(root.join("dotfiles/settings.json"), &file).unwrap();
+    let t = watch_target(&file);
+    assert_eq!(t.dirs, vec![root.join("a/b"), root.join("dotfiles")]);
+    assert_eq!(
+        t.paths,
+        vec![file.clone(), root.join("dotfiles/settings.json")]
+    );
+}
+
+#[gpui::test]
+fn the_user_settings_watch_follows_a_folder_created_later(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.dir.join("user").join("settings.json");
+    let p = path.clone();
+    cx.update(|cx| nv_shell::load_user_settings(cx, p));
+    cx.run_until_parked();
+    let watched = |cx: &mut TestAppContext| cx.update(nv_shell::settings::user_settings_watched);
+    assert_eq!(watched(cx), vec![h.dir.clone()]);
+    // What the watch runs when `user/` appears: it re-arms on the folder and reads the file.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{ "workbench.colorTheme": "Light Modern" }"#).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert_eq!(watched(cx), vec![h.dir.join("user")]);
+    assert_eq!(theme_name(cx), "Light Modern");
+}

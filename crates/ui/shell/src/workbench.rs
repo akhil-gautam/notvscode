@@ -81,7 +81,7 @@ pub struct Workbench {
     pub settings: SettingsStore,
     /// The open folder (VS Code's single-folder workspace).
     pub folder: Option<PathBuf>,
-    pub(crate) workspace_watcher: Option<nv_fs::watch::Watcher>,
+    pub(crate) workspace_watcher: Option<crate::settings::SettingsWatch>,
     /// The open quick input (Open Recent, Quick Open, pickers).
     pub quick: Option<crate::quick_input::QuickInput>,
     /// Quick Open's index of the folder's files.

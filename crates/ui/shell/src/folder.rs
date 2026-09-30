@@ -2,9 +2,8 @@
 //! Close Folder, the folder's `.vscode/settings.json`, the window title and command center
 //! naming it, and what is remembered across sessions (recently opened folders and files,
 //! each folder's editor history) in `storage.json`.
-use crate::{documents::update_workbench, settings::FileWatching, workbench::Workbench};
+use crate::{documents::update_workbench, settings::SettingsWatch, workbench::Workbench};
 use gpui::{App, Context, Global, PathPromptOptions, PromptLevel, Window};
-use nv_fs::watch::Watcher;
 use nv_workspace::Storage;
 use std::path::{Path, PathBuf};
 
@@ -166,12 +165,12 @@ impl Workbench {
         update_storage(cx, |s| s.add_recent_folder(folder.clone()));
         self.folder = Some(folder.clone());
         self.context.set("workbenchState", "folder");
-        self.workspace_watcher = if cx.has_global::<FileWatching>() {
-            let settings = nv_settings::workspace_settings_path(&folder);
-            watch_workspace_settings(cx, &settings)
-        } else {
-            None
-        };
+        let settings = nv_settings::workspace_settings_path(&folder);
+        self.workspace_watcher = Some(SettingsWatch::new(
+            cx,
+            &settings,
+            reload_every_workspace_settings,
+        ));
         self.reload_workspace_settings(window, cx);
         self.on_folder_changed(window, cx);
         self.sync_editor_state(window, cx);
@@ -200,8 +199,13 @@ impl Workbench {
         self.sync_editor_state(window, cx);
     }
 
-    /// Re-read the open folder's `.vscode/settings.json` and apply it.
+    /// Re-read the open folder's `.vscode/settings.json` and apply it. The watch on it
+    /// first moves into `.vscode` once that folder exists.
     pub fn reload_workspace_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(folder), Some(watch)) = (&self.folder, &mut self.workspace_watcher) {
+            let path = nv_settings::workspace_settings_path(folder);
+            watch.follow(cx, &path, reload_every_workspace_settings);
+        }
         let text = self.folder.as_ref().and_then(|f| {
             let path = nv_settings::workspace_settings_path(f);
             match std::fs::read_to_string(&path) {
@@ -250,16 +254,20 @@ impl Workbench {
     }
 }
 
-fn watch_workspace_settings(cx: &mut App, path: &Path) -> Option<Watcher> {
-    // The `.vscode` folder may not exist yet; watch the folder above it then.
-    let watched = if path.parent().is_some_and(Path::is_dir) {
-        path.to_path_buf()
-    } else {
-        path.parent()?.to_path_buf()
-    };
-    crate::settings::watch_file(cx, &watched, |cx| {
-        crate::settings::for_each_workbench(cx, |wb, window, cx| {
-            wb.reload_workspace_settings(window, cx)
-        })
+/// What the workspace settings watch runs: every window re-reads its folder's settings.
+fn reload_every_workspace_settings(cx: &mut App) {
+    crate::settings::for_each_workbench(cx, |wb, window, cx| {
+        wb.reload_workspace_settings(window, cx)
     })
+}
+
+impl Workbench {
+    /// The folders the workspace settings watch covers. For tests.
+    #[doc(hidden)]
+    pub fn workspace_settings_watched(&self) -> Vec<PathBuf> {
+        self.workspace_watcher
+            .as_ref()
+            .map(|w| w.dirs().to_vec())
+            .unwrap_or_default()
+    }
 }

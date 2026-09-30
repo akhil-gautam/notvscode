@@ -229,3 +229,41 @@ fn close_folder_stops_when_the_dirty_prompt_is_cancelled(cx: &mut TestAppContext
         Some(nv_keymap::Value::Str("empty".into()))
     );
 }
+
+#[gpui::test]
+fn the_workspace_settings_watch_moves_into_a_new_vscode_folder(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = h.dir.join("ws");
+    std::fs::create_dir(&ws).unwrap();
+    std::fs::write(ws.join("a.txt"), "a").unwrap();
+    open_folder(&h, cx, &ws);
+    h.open(cx, &ws.join("a.txt"));
+    let watched = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.workspace_settings_watched())
+            .unwrap()
+    };
+    assert_eq!(watched(cx), vec![ws.clone()]);
+    // `.vscode` appears (a git pull): the watch fires on it and moves onto the new folder,
+    // so later edits of the file are seen.
+    std::fs::create_dir(ws.join(".vscode")).unwrap();
+    std::fs::write(
+        ws.join(".vscode/settings.json"),
+        r#"{ "editor.tabSize": 2 }"#,
+    )
+    .unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.reload_workspace_settings(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(watched(cx), vec![ws.join(".vscode")]);
+    let tab = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).editor().options.tab_size
+        })
+        .unwrap();
+    assert_eq!(tab, 2);
+}
