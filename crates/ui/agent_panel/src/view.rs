@@ -98,7 +98,8 @@ impl AgentPanel {
     fn render_transcript(&self, cx: &mut Context<Self>) -> AnyElement {
         let thread = self.thread();
         let items = transcript::items(thread);
-        if items.is_empty() && self.notices.is_empty() {
+        let pending = self.pending_request();
+        if items.is_empty() && self.notices.is_empty() && pending.is_none() {
             return self.render_welcome();
         }
         let mut list = div()
@@ -117,6 +118,10 @@ impl AgentPanel {
                 Item::Response(r) => self.render_response(entry, r, cx),
                 Item::Notice { level, text } => self.render_notice(*level, text),
             });
+        }
+        // Sent, waiting for the chat's worktree.
+        if let Some(text) = pending {
+            list = list.child(self.render_request(text));
         }
         for n in &self.notices {
             list = list.child(self.render_notice(n.level, &n.text));

@@ -473,3 +473,132 @@ fn a_disabled_picker_ignores_picks(cx: &mut TestAppContext) {
     });
     assert_eq!(picker.label(), "Workspace");
 }
+
+fn repo_panel_set_to_a_worktree(cx: &mut TestAppContext) -> Harness {
+    let mut h = setup_in(
+        cx,
+        steps(json!([{"do": "text", "text": "hi"}])),
+        Some(agents()),
+        None,
+        |dir| {
+            let repo = dir.join("repo");
+            std::fs::create_dir(&repo).expect("mkdir");
+            git_repo(&repo);
+            repo
+        },
+    );
+    let panel = h.panel.clone();
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
+    h.until("the repository is found", |p, _| p.worktrees_checked());
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
+    h
+}
+
+/// The repository's worktrees, its own included.
+fn worktrees(h: &Harness) -> usize {
+    let repo = h.dir.path().join("repo");
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .expect("git worktree list");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.starts_with("worktree "))
+        .count()
+}
+
+#[gpui::test]
+fn a_message_sent_before_its_worktree_is_ready_is_not_lost(cx: &mut TestAppContext) {
+    let mut h = repo_panel_set_to_a_worktree(cx);
+    let panel = h.panel.clone();
+    h.type_text("hello");
+    let (input, pending) = h.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.submit(cx);
+            let state = (
+                p.input().read(cx).text().to_string(),
+                p.pending_request().map(str::to_string),
+            );
+            // Enter again (busy, so `queueMessage`), then a follow-up.
+            p.queue_message(cx);
+            p.input()
+                .clone()
+                .update(cx, |i, cx| i.set_text("and more", cx));
+            p.queue_message(cx);
+            state
+        })
+    });
+    assert_eq!(input, "", "the message leaves the input when sent");
+    assert_eq!(
+        pending.as_deref(),
+        Some("hello"),
+        "it waits for the worktree"
+    );
+    h.until("both are sent", |p, _| {
+        !p.is_busy() && p.thread().user_messages().count() == 2
+    });
+    let sent: Vec<String> = h.read(|p, _| p.thread().user_messages().map(String::from).collect());
+    assert_eq!(sent, ["hello", "and more"]);
+    assert_eq!(h.input_text(), "");
+}
+
+#[gpui::test]
+fn stop_before_the_worktree_is_ready_sends_nothing(cx: &mut TestAppContext) {
+    let mut h = repo_panel_set_to_a_worktree(cx);
+    let panel = h.panel.clone();
+    h.type_text("hello");
+    let busy = h.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.submit(cx);
+            p.cancel(cx);
+            p.is_busy()
+        })
+    });
+    assert!(!busy, "stopped");
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.input_text(),
+        "hello",
+        "the message goes back to the input"
+    );
+    assert_eq!(h.read(|p, _| p.thread().user_messages().count()), 0);
+    assert!(h.launcher.started.borrow().is_empty(), "no agent started");
+    assert!(h.read(|p, _| p.thread().worktree.is_none()));
+    assert_eq!(worktrees(&h), 1, "the unused worktree is removed");
+}
+
+#[gpui::test]
+fn a_replaced_chats_worktree_is_removed_and_never_starts_the_next(cx: &mut TestAppContext) {
+    let mut h = repo_panel_set_to_a_worktree(cx);
+    let panel = h.panel.clone();
+    h.cx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.input()
+                .clone()
+                .update(cx, |i, cx| i.set_text("first", cx));
+            p.submit(cx);
+            p.new_chat(window, cx);
+            p.input()
+                .clone()
+                .update(cx, |i, cx| i.set_text("second", cx));
+            p.submit(cx);
+        })
+    });
+    h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
+    h.cx.run_until_parked();
+    let sent: Vec<String> = h.read(|p, _| p.thread().user_messages().map(String::from).collect());
+    assert_eq!(sent, ["second"]);
+    assert_eq!(
+        h.launcher.started.borrow().len(),
+        1,
+        "one agent, for the second chat"
+    );
+    assert!(h.read(|p, _| p.thread().worktree.is_some()));
+    assert_eq!(
+        worktrees(&h),
+        2,
+        "the repository's and the chat's: the replaced chat's is removed"
+    );
+}

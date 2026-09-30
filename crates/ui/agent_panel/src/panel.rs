@@ -101,6 +101,14 @@ pub enum AgentPanelEvent {
     ContextChanged,
 }
 
+/// A new chat's first message, waiting for the chat's worktree (made off the UI thread).
+struct Preparing {
+    /// Which preparation this is: a result for another (a replaced or stopped chat's) is
+    /// dropped.
+    generation: u64,
+    text: String,
+}
+
 /// A panel-level notice (the agent could not start): shown under the transcript.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelNotice {
@@ -131,8 +139,10 @@ pub struct AgentPanel {
     detects_worktrees: bool,
     /// The cwd's repository check has answered.
     pub(crate) worktrees_checked: bool,
-    /// A new chat's worktree is being made (off the UI thread); the chat starts after.
-    preparing: bool,
+    /// A new chat's worktree is being made (off the UI thread); its message is sent after.
+    preparing: Option<Preparing>,
+    /// Worktree preparations started, numbering them.
+    preparations: u64,
     /// Why the worktree could not be made, shown once the chat starts without it.
     worktree_warning: Option<PanelNotice>,
     pub(crate) page: Page,
@@ -214,7 +224,8 @@ impl AgentPanel {
             isolate: false,
             detects_worktrees: false,
             worktrees_checked: false,
-            preparing: false,
+            preparing: None,
+            preparations: 0,
             worktree_warning: None,
             page: Page::Chat,
             scroll: ScrollHandle::new(),
@@ -364,7 +375,12 @@ impl AgentPanel {
 
     /// A turn is running (from the user's message until the agent ends it).
     pub fn is_busy(&self) -> bool {
-        self.preparing || self.session().is_some_and(|s| s.is_busy())
+        self.preparing.is_some() || self.session().is_some_and(|s| s.is_busy())
+    }
+
+    /// The message waiting for its chat's worktree (sent once it is made).
+    pub fn pending_request(&self) -> Option<&str> {
+        self.preparing.as_ref().map(|p| p.text.as_str())
     }
 
     /// Whether the cwd's repository check has answered ([`AgentPanel::detect_worktrees`]).
@@ -403,25 +419,59 @@ impl AgentPanel {
         if !self.ensure_session(cx) {
             return;
         }
-        let Some(session) = self.session_mut() else {
-            return;
-        };
-        match session.prompt(&text) {
-            Ok(()) => {
-                self.input.update(cx, |i, cx| {
-                    i.take(cx);
-                });
-                self.page = Page::Chat;
-                // VS Code scrolls to the new request and follows its response.
-                self.scroll.scroll_to_bottom();
-            }
-            Err(e) => self.notices.push(PanelNotice {
-                level: NoticeLevel::Error,
-                text: format!("The message was not sent: {e:?}"),
-            }),
+        if self.send(&text) {
+            self.input.update(cx, |i, cx| {
+                i.take(cx);
+            });
         }
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
+    }
+
+    /// Prompt the running agent with `text`. False (with a notice) if it was not sent.
+    fn send(&mut self, text: &str) -> bool {
+        let Some(session) = self.session_mut() else {
+            return false;
+        };
+        match session.prompt(text) {
+            Ok(()) => {
+                self.page = Page::Chat;
+                // VS Code scrolls to the new request and follows its response.
+                self.scroll.scroll_to_bottom();
+                true
+            }
+            Err(e) => {
+                self.notices.push(PanelNotice {
+                    level: NoticeLevel::Error,
+                    text: format!("The message was not sent: {e:?}"),
+                });
+                false
+            }
+        }
+    }
+
+    /// Put `text` (a message that was not sent) back in the input, ahead of any draft.
+    fn restore_input(&mut self, text: String, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| {
+            let draft = i.text().to_string();
+            let text = if draft.trim().is_empty() {
+                text
+            } else {
+                format!("{text}\n\n{draft}")
+            };
+            i.set_text(&text, cx);
+        });
+    }
+
+    /// The agent stopped with a message still queued: it goes back to the input.
+    fn unqueue(&mut self, text: String, cx: &mut Context<Self>) {
+        self.restore_input(text, cx);
+        self.notices.push(PanelNotice {
+            level: NoticeLevel::Error,
+            text: "The agent stopped before it could take your queued message; it is back in \
+                   the input."
+                .to_string(),
+        });
     }
 
     /// `workbench.action.chat.queueMessage`: send the input once the running turn ends.
@@ -443,6 +493,11 @@ impl AgentPanel {
     /// `workbench.action.chat.cancel`.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.queued = None;
+        if let Some(p) = self.preparing.take() {
+            // Stopped before it was sent: the message goes back to the input, and the
+            // worktree is removed once made.
+            self.restore_input(p.text, cx);
+        }
         if let Some(s) = self.session_mut() {
             s.cancel();
         }
@@ -466,7 +521,7 @@ impl AgentPanel {
     pub(crate) fn show_thread(&mut self, mut thread: Thread, cx: &mut Context<Self>) {
         self.stop_session();
         // A new chat's worktree being made is for the chat this replaces.
-        self.preparing = false;
+        self.preparing = None;
         self.worktree_warning = None;
         // A chat saved mid-turn (the app quit, an older build) cannot continue that turn:
         // it ended, as a stop would have ended it. The next session saves this.
@@ -624,14 +679,16 @@ impl AgentPanel {
             .unwrap_or_default();
         // A new chat set to a worktree gets it before the agent starts, so it works there.
         // `git worktree add` checks out the whole tree: it runs off the UI thread, and the
-        // message is sent once it is done.
+        // message (out of the input, as sent) waits for it.
         if let Conversation::Idle(thread) = &self.conversation
             && self.isolate
             && self.worktrees
             && thread.worktree.is_none()
             && thread.entries.is_empty()
         {
-            self.prepare_worktree(thread.clone(), cx);
+            let thread = thread.clone();
+            let text = self.input.update(cx, |i, cx| i.take(cx));
+            self.prepare_worktree(thread, text, cx);
             return false;
         }
         let warning = self.worktree_warning.take();
@@ -663,8 +720,12 @@ impl AgentPanel {
         }
     }
 
-    fn prepare_worktree(&mut self, mut thread: Thread, cx: &mut Context<Self>) {
-        self.preparing = true;
+    fn prepare_worktree(&mut self, mut thread: Thread, text: String, cx: &mut Context<Self>) {
+        self.preparations += 1;
+        let generation = self.preparations;
+        self.preparing = Some(Preparing { generation, text });
+        self.page = Page::Chat;
+        self.scroll.scroll_to_bottom();
         let task = cx.background_spawn(async move {
             let result = nv_agent_host::create_worktree(&mut thread)
                 .map(|_| ())
@@ -673,24 +734,36 @@ impl AgentPanel {
         });
         cx.spawn(async move |this, cx| {
             let (thread, result) = task.await;
-            let _ = this.update(cx, |this, cx| this.worktree_ready(thread, result, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.worktree_ready(generation, thread, result, cx)
+            });
         })
         .detach();
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
     }
 
-    /// The new chat's worktree is made (or could not be): start the chat.
+    /// Preparation `generation`'s worktree is made (or could not be): start the chat and
+    /// send its message.
     fn worktree_ready(
         &mut self,
+        generation: u64,
         thread: Thread,
         result: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        if !self.preparing {
-            return; // the chat was replaced meanwhile
-        }
-        self.preparing = false;
+        let Some(p) = self.preparing.take_if(|p| p.generation == generation) else {
+            // Its chat was replaced, or the user stopped it: nothing will work there.
+            if result.is_ok() {
+                cx.background_spawn(async move {
+                    if let Err(e) = nv_agent_host::remove_worktree(&thread) {
+                        tracing::warn!("removing an unused worktree: {e}");
+                    }
+                })
+                .detach();
+            }
+            return;
+        };
         match result {
             Ok(()) => {
                 if let Conversation::Idle(current) = &mut self.conversation
@@ -711,7 +784,15 @@ impl AgentPanel {
                 });
             }
         }
-        self.submit(cx);
+        if !(self.ensure_session(cx) && self.send(&p.text)) {
+            // It could not start (the notice says why): the message goes back to the
+            // input, with any queued after it.
+            let text = match self.queued.take() {
+                Some(q) => format!("{}\n\n{q}", p.text),
+                None => p.text,
+            };
+            self.restore_input(text, cx);
+        }
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
     }
@@ -761,26 +842,12 @@ impl AgentPanel {
             match event {
                 HostEvent::FilesChanged(paths) => docs.reload(&paths, cx),
                 HostEvent::TurnEnded(_) => {
-                    if let Some(text) = self.queued.take()
-                        && let Some(s) = self.session_mut()
-                        && s.prompt(&text).is_err()
-                    {
-                        // The agent is gone (it crashed): the message goes back to the input.
-                        self.input.update(cx, |i, cx| {
-                            let draft = i.text().to_string();
-                            let text = if draft.trim().is_empty() {
-                                text
-                            } else {
-                                format!("{text}\n\n{draft}")
-                            };
-                            i.set_text(&text, cx);
-                        });
-                        self.notices.push(PanelNotice {
-                            level: NoticeLevel::Error,
-                            text: "The agent stopped before it could take your queued message; \
-                                   it is back in the input."
-                                .to_string(),
-                        });
+                    if let Some(text) = self.queued.take() {
+                        // The agent is gone (it crashed) if it refuses the message.
+                        let sent = self.session_mut().is_some_and(|s| s.prompt(&text).is_ok());
+                        if !sent {
+                            self.unqueue(text, cx);
+                        }
                     }
                 }
                 HostEvent::PermissionRequested { .. } | HostEvent::Closed => {}
