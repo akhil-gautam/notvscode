@@ -10,7 +10,12 @@ stay byte-for-byte the upstream's.
 Usage: python3 tools/patch-codicon.py [upstream.ttf] [out.ttf]
 Defaults: assets/fonts/codicon.upstream.ttf -> assets/fonts/codicon.ttf. Needs fontTools
 (tested with 4.62). The output is byte-for-byte reproducible.
+
+It prints the SHA-256 of the font it read and of the one it wrote, in `shasum -a 256` format;
+assets/fonts/codicon.sha256 holds those lines, and crates/ui/icons/tests/icons.rs checks the
+committed fonts against them.
 """
+import hashlib
 import sys
 from pathlib import Path
 
@@ -50,3 +55,5 @@ if __name__ == "__main__":
     src = Path(args[0]) if args else ROOT / "assets/fonts/codicon.upstream.ttf"
     dst = Path(args[1]) if len(args) > 1 else ROOT / "assets/fonts/codicon.ttf"
     patch(src, dst)
+    for path in (src, dst):
+        print(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")
