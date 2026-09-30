@@ -20,6 +20,7 @@ anyhow = "1"
 async-channel = "2"
 futures = "0.3"
 png = "0.18"
+pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -54,6 +55,7 @@ nv_acp = { path = "crates/core/acp" }
 nv_adapters = { path = "crates/core/adapters" }
 nv_agent_host = { path = "crates/core/agent_host" }
 nv_agents = { path = "crates/core/agents" }
+nv_chat = { path = "crates/core/chat" }
 nv_command = { path = "crates/core/command" }
 nv_display = { path = "crates/core/display" }
 nv_editor = { path = "crates/core/editor" }
