@@ -81,6 +81,7 @@ impl Image {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionDiff {
     pub name: String,
+    /// Pixels compared; never 0 (an empty region is an error).
     pub total: usize,
     pub mismatched: usize,
     /// Largest channel difference seen in the region.
@@ -89,12 +90,91 @@ pub struct RegionDiff {
 
 impl RegionDiff {
     pub fn ratio(&self) -> f64 {
-        if self.total == 0 {
-            0.
-        } else {
-            self.mismatched as f64 / self.total as f64
+        self.mismatched as f64 / self.total as f64
+    }
+}
+
+/// When a region fails.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thresholds {
+    /// Largest per-channel difference that still matches. Dark 2026's surfaces are 7 steps
+    /// apart (#121314 shell, #191a1b cards, #202122 tab strip), so this must stay below 7.
+    pub tolerance: u8,
+    /// Largest mismatching fraction of a whole region.
+    pub max_ratio: f64,
+    /// Largest mismatching fraction of one [`EDGE_BAND`] along a region's edge. A missing,
+    /// extra or wrongly coloured 1pt border fills its band, whatever the region's size.
+    pub max_edge_ratio: f64,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Thresholds {
+            tolerance: 2,
+            max_ratio: 0.02,
+            max_edge_ratio: 0.2,
         }
     }
+}
+
+/// Width in points of the bands compared separately along each region edge.
+pub const EDGE_BAND: f32 = 2.;
+
+/// A region, its four edge bands and whether it passes [`Thresholds`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionReport {
+    pub whole: RegionDiff,
+    /// Top, bottom, left, right.
+    pub edges: [RegionDiff; 4],
+    pub failed: bool,
+}
+
+/// The four [`EDGE_BAND`]-wide bands just inside `[x, y, w, h]`: top, bottom, left, right.
+pub fn edge_bands(region: [f32; 4]) -> [(&'static str, [f32; 4]); 4] {
+    let [x, y, w, h] = region;
+    let b = EDGE_BAND.min(w).min(h);
+    [
+        ("top", [x, y, w, b]),
+        ("bottom", [x, y + h - b, w, b]),
+        ("left", [x, y, b, h]),
+        ("right", [x + w - b, y, b, h]),
+    ]
+}
+
+/// Compare every region and its edge bands.
+pub fn compare(
+    reference: &Image,
+    actual: &Image,
+    regions: &[(&str, [f32; 4])],
+    scale: f32,
+    t: Thresholds,
+) -> Result<Vec<RegionReport>> {
+    regions
+        .iter()
+        .map(|(name, region)| {
+            let whole = diff_region(reference, actual, name, *region, scale, t.tolerance)?;
+            let mut edges = Vec::with_capacity(4);
+            for (edge, band) in edge_bands(*region) {
+                let label = format!("{name} {edge}");
+                edges.push(diff_region(
+                    reference,
+                    actual,
+                    &label,
+                    band,
+                    scale,
+                    t.tolerance,
+                )?);
+            }
+            let edges: [RegionDiff; 4] = edges.try_into().expect("four edges");
+            let failed =
+                whole.ratio() > t.max_ratio || edges.iter().any(|e| e.ratio() > t.max_edge_ratio);
+            Ok(RegionReport {
+                whole,
+                edges,
+                failed,
+            })
+        })
+        .collect()
 }
 
 fn delta(a: [u8; 4], b: [u8; 4]) -> u8 {
@@ -102,7 +182,7 @@ fn delta(a: [u8; 4], b: [u8; 4]) -> u8 {
 }
 
 /// Compare `region` (`[x, y, w, h]` in points, clipped to the image) at `scale` pixels per
-/// point. The images must be the same size.
+/// point. The images must be the same size, and the region must cover at least one pixel.
 pub fn diff_region(
     reference: &Image,
     actual: &Image,
@@ -137,6 +217,9 @@ pub fn diff_region(
                 d.mismatched += 1;
             }
         }
+    }
+    if d.total == 0 {
+        bail!("region {name} {region:?} covers no pixels");
     }
     Ok(d)
 }

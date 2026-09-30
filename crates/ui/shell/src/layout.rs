@@ -127,7 +127,7 @@ const EDITOR_INNER_W: f32 = AUX_X - CARD_MARGIN - EDITOR_X - 2. * tokens::STROKE
 /// Regions `parity_diff` compares against VS Code's reference screenshot, as `[x, y, w, h]`
 /// points in the [`REFERENCE_WINDOW`] with the side bar and secondary side bar shown and one
 /// editor open.
-pub const PARITY_REGIONS: [(&str, [f32; 4]); 8] = [
+pub const PARITY_REGIONS: [(&str, [f32; 4]); 9] = [
     ("title bar", [0., 0., REFERENCE_WINDOW.0, TITLE_BAR_HEIGHT]),
     (
         "activity bar",
@@ -139,6 +139,15 @@ pub const PARITY_REGIONS: [(&str, [f32; 4]); 8] = [
             CARD_MARGIN + ACTIVITY_BAR_WIDTH,
             CARDS_TOP,
             SIDEBAR_WIDTH,
+            CARDS_HEIGHT,
+        ],
+    ),
+    (
+        "editor card",
+        [
+            EDITOR_X,
+            CARDS_TOP,
+            AUX_X - CARD_MARGIN - EDITOR_X,
             CARDS_HEIGHT,
         ],
     ),

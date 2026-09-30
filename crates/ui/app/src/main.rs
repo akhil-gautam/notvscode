@@ -1,7 +1,5 @@
-use gpui::{
-    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
-};
-use nv_shell::Workbench;
+use gpui::{App, AppContext, TitlebarOptions, WindowBounds, WindowOptions, point, px};
+use nv_shell::{Workbench, window as nv_window};
 
 fn main() {
     tracing_subscriber::fmt()
@@ -13,9 +11,16 @@ fn main() {
         if let Some(path) = nv_shell::user_keybindings_path() {
             nv_shell::load_user_keybindings(cx, &path);
         }
-        // VS Code's reference window size (the parity screenshots are 1440x900 pt).
-        let (w, h) = nv_shell::layout::REFERENCE_WINDOW;
-        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+        // VS Code's reference window size (the parity screenshots are 1440x900 pt), centred,
+        // unless NOTVSCODE_WINDOW_BOUNDS pins it.
+        let display = cx.primary_display().map(|d| d.bounds());
+        let spec = std::env::var(nv_window::BOUNDS_ENV).ok();
+        let bounds = nv_window::initial_bounds(display, spec.as_deref()).unwrap_or_else(|err| {
+            tracing::error!(%err, "ignoring window bounds");
+            nv_window::initial_bounds(display, None).expect("default bounds")
+        });
+        // NOTVSCODE_BACKGROUND=1: open behind the user's apps without activating (captures).
+        let background = std::env::var_os(nv_window::BACKGROUND_ENV).is_some_and(|v| v == "1");
         let window = cx
             .open_window(
                 WindowOptions {
@@ -29,6 +34,7 @@ fn main() {
                         )),
                     }),
                     app_owns_titlebar_drag: true,
+                    focus: !background,
                     ..Default::default()
                 },
                 |window, cx| cx.new(|cx| Workbench::new(window, cx)),
@@ -42,6 +48,8 @@ fn main() {
                 .update(cx, |wb, window, cx| wb.open_paths(paths, true, window, cx))
                 .expect("window is open");
         }
-        cx.activate(true);
+        if !background {
+            cx.activate(true);
+        }
     });
 }

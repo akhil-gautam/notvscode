@@ -157,15 +157,23 @@ fn parity_regions_are_the_drawn_parts(cx: &mut TestAppContext) {
     h.open(cx, &p);
     let (w, hgt) = layout::REFERENCE_WINDOW;
     VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(w), px(hgt)));
-    for (name, selector) in [
+    let parts = [
         ("title bar", "title-bar"),
         ("activity bar", "activity-bar"),
         ("side bar", "sidebar"),
+        ("editor card", "editor-card"),
         ("editor tabs", "tab-strip"),
         ("breadcrumbs", "breadcrumbs"),
+        ("editor text", "editor-text"),
         ("secondary side bar", "aux-card"),
         ("status bar", "status-bar"),
-    ] {
+    ];
+    assert_eq!(
+        parts.len(),
+        layout::PARITY_REGIONS.len(),
+        "every region is checked"
+    );
+    for (name, selector) in parts {
         let [x, y, rw, rh] = layout::PARITY_REGIONS
             .iter()
             .find(|(n, _)| *n == name)

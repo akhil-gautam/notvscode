@@ -465,7 +465,13 @@ impl Workbench {
                         .text_color(color(t, "breadcrumb.foreground"))
                         .child(doc.file_name()),
                 )
-                .child(div().flex_1().min_h_0().child(view)),
+                .child(
+                    div()
+                        .debug_selector(|| "editor-text".into())
+                        .flex_1()
+                        .min_h_0()
+                        .child(view),
+                ),
             _ => card
                 .items_center()
                 .justify_center()

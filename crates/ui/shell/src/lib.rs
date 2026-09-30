@@ -11,6 +11,7 @@ pub mod menus;
 pub mod parts;
 pub mod theme_ext;
 pub mod user;
+pub mod window;
 pub mod workbench;
 
 pub use globals::{
