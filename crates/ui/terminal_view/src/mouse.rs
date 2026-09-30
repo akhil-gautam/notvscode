@@ -121,7 +121,21 @@ impl TerminalView {
                 mods: mods(&ev.modifiers),
             });
         }
-        let link = self.link_under(ev.position);
+        self.hover_link(ev.position, cx);
+    }
+
+    /// Underline the link under `position`, looked up again only when the pointer's cell,
+    /// the scroll position or the content changed.
+    pub(crate) fn hover_link(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let key = self.cell_at(position).map(|at| {
+            let offset = self.terminal.display_offset();
+            (at.row, at.col, offset, self.content_epoch)
+        });
+        if key.is_some() && key == self.link_key {
+            return;
+        }
+        self.link_key = key;
+        let link = self.link_under(position);
         if link != self.hovered_link {
             self.hovered_link = link;
             cx.notify();
@@ -233,9 +247,21 @@ impl TerminalView {
 
     /// The link under a window position, resolved against the shell's working directory
     /// (else the one it started in).
-    pub fn link_under(&self, position: Point<Pixels>) -> Option<nv_terminal::links::TerminalLink> {
+    pub fn link_under(
+        &mut self,
+        position: Point<Pixels>,
+    ) -> Option<nv_terminal::links::TerminalLink> {
         let at = self.cell_at(position)?;
-        let cwd = self.terminal.process_cwd().or_else(|| self.cwd.clone());
+        self.link_lookups += 1;
+        // The shell's folder changes only with output: read it once per output generation.
+        let cwd = match &self.link_cwd {
+            Some((epoch, cwd)) if *epoch == self.content_epoch => cwd.clone(),
+            _ => {
+                let cwd = self.terminal.process_cwd().or_else(|| self.cwd.clone());
+                self.link_cwd = Some((self.content_epoch, cwd.clone()));
+                cwd
+            }
+        };
         self.terminal
             .link_at(at, cwd.as_deref(), self.home.as_deref())
     }
@@ -249,12 +275,15 @@ impl TerminalView {
     ) {
         self.cwd = cwd;
         self.home = home;
+        self.link_cwd = None;
+        self.link_key = None;
     }
 
     pub(crate) fn on_hover(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
         self.hovered = *hovered;
         if !*hovered {
             self.hovered_link = None;
+            self.link_key = None;
         }
         cx.notify();
     }

@@ -248,6 +248,33 @@ fn clicks_are_reported_to_programs_that_track_the_mouse(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn links_are_looked_up_once_per_cell_and_output(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    feed(&view, cx, b"see https://example.com/x now");
+    let hover = |cx: &mut VisualTestContext, position| {
+        cx.simulate_event(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        })
+    };
+    let lookups = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.link_lookups());
+    let at = cell(&view, cx, 0, 8);
+    hover(cx, at);
+    let first = lookups(cx);
+    hover(cx, at + point(px(1.), px(1.)));
+    assert_eq!(lookups(cx), first, "the same cell");
+    let next = cell(&view, cx, 0, 9);
+    hover(cx, next);
+    assert_eq!(lookups(cx), first + 1);
+    // New output under a still pointer: the underline follows it.
+    assert!(view.read_with(cx, |v, _| v.hovered_link().is_some()));
+    feed(&view, cx, b"\x1b[2J");
+    assert!(view.read_with(cx, |v, _| v.hovered_link().is_none()));
+    assert_eq!(lookups(cx), first + 2);
+}
+
+#[gpui::test]
 fn cmd_click_opens_a_link(cx: &mut TestAppContext) {
     let (view, cx) = open(cx);
     let opened = Rc::new(RefCell::new(Vec::new()));

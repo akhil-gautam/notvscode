@@ -61,6 +61,15 @@ pub struct TerminalView {
     /// The element's bounds at the last frame.
     pub(crate) bounds: Option<Bounds<Pixels>>,
     pub(crate) hovered_link: Option<TerminalLink>,
+    /// What `hovered_link` was looked up for: the pointer's cell, the scroll position and
+    /// the output generation.
+    pub(crate) link_key: Option<(usize, usize, usize, u64)>,
+    /// Bumped by each batch of output.
+    pub(crate) content_epoch: u64,
+    /// The shell's working directory, read once per output generation.
+    pub(crate) link_cwd: Option<(u64, Option<std::path::PathBuf>)>,
+    /// Link lookups done (tests check hovering does not repeat them).
+    pub(crate) link_lookups: usize,
     /// The IME's composition.
     pub(crate) marked: Option<String>,
     pub(crate) pointer: Option<gpui::Point<Pixels>>,
@@ -120,6 +129,10 @@ impl TerminalView {
             measured: None,
             bounds: None,
             hovered_link: None,
+            link_key: None,
+            content_epoch: 0,
+            link_cwd: None,
+            link_lookups: 0,
             marked: None,
             pointer: None,
             hovered: false,
@@ -194,9 +207,21 @@ impl TerminalView {
             }
         }
         if output {
-            self.poll_process(cx);
+            self.output_changed(cx);
         }
         cx.notify();
+    }
+
+    /// New output: the next hover looks links up again, and an underline shown under a
+    /// still pointer is checked against the new content.
+    fn output_changed(&mut self, cx: &mut Context<Self>) {
+        self.content_epoch += 1;
+        self.poll_process(cx);
+        if self.hovered_link.is_some()
+            && let Some(pointer) = self.pointer
+        {
+            self.hover_link(pointer, cx);
+        }
     }
 
     /// Look up the foreground process (at most every [`PROCESS_POLL`]).
@@ -227,6 +252,7 @@ impl TerminalView {
         f: impl FnOnce(&mut Terminal) -> R,
     ) -> R {
         let r = f(&mut self.terminal);
+        self.output_changed(cx);
         cx.notify();
         r
     }
@@ -306,6 +332,10 @@ impl TerminalView {
             .await;
         })
         .detach();
+    }
+
+    pub fn link_lookups(&self) -> usize {
+        self.link_lookups
     }
 
     pub fn hovered_link(&self) -> Option<&TerminalLink> {
