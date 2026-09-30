@@ -400,3 +400,28 @@ fn lookaround_and_backreferences_fall_back_to_a_backtracking_engine() {
     ed.set_find_search("(?<=a");
     assert!(ed.find_match_info().error.is_some());
 }
+
+/// `FIND_COMMANDS` (the ids that keep the find start position) lists exactly the commands
+/// the table routes to `find::` handlers.
+#[test]
+fn find_commands_match_the_command_table() {
+    let src = include_str!("../src/commands.rs");
+    let entry =
+        regex::Regex::new(r#"cmd\(\s*"([^"]+)",\s*"(?:[^"\\]|\\.)*",\s*\w+,\s*([\w:]+),?\s*\)"#)
+            .unwrap();
+    let entries: Vec<(String, String)> = entry
+        .captures_iter(src)
+        .map(|c| (c[1].to_string(), c[2].to_string()))
+        .collect();
+    // Every table entry was read.
+    assert_eq!(entries.len(), nv_editor::COMMANDS.len());
+    let mut routed: Vec<&str> = entries
+        .iter()
+        .filter(|(_, handler)| handler.starts_with("find::"))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    routed.sort_unstable();
+    let mut listed = nv_editor::find::FIND_COMMANDS.to_vec();
+    listed.sort_unstable();
+    assert_eq!(routed, listed);
+}
