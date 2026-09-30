@@ -75,6 +75,17 @@ pub enum OpError {
     /// explorer operation; VS Code disables these actions on a root.
     #[error("The workspace folder '{}' cannot be deleted, moved or renamed.", .path.display())]
     WorkspaceRoot { path: PathBuf },
+    /// A replace-move failed (`source`) and the replaced entry, set aside under a hidden
+    /// name so the move could not lose it, could not be renamed back (`restore`).
+    #[error("Unable to move '{}': {source}. The file or folder it was to replace could not be put back at '{}' ({restore}) and is kept as '{}'.", .source_path.display(), .target.display(), .aside.display())]
+    ReplacedEntryKept {
+        source_path: PathBuf,
+        target: PathBuf,
+        aside: PathBuf,
+        #[source]
+        source: io::Error,
+        restore: io::Error,
+    },
     #[error("{}: {source}", .path.display())]
     Io {
         path: PathBuf,
@@ -164,6 +175,24 @@ fn set_aside(path: &Path) -> Result<PathBuf, OpError> {
         }
     }
     Err(io_err(path)(last))
+}
+
+/// After moving `from` to `to` failed with `err`, rename the entry [`set_aside`] from `to`
+/// back. If that fails as well the entry stays at `aside`, and the error says so.
+fn restore_aside(from: &Path, to: &Path, aside: &Path, err: io::Error) -> OpError {
+    match rename_no_replace(aside, to) {
+        Ok(()) => io_err(from)(err),
+        Err(restore) => {
+            tracing::error!(aside = %aside.display(), %restore, "could not restore the replaced entry");
+            OpError::ReplacedEntryKept {
+                source_path: from.to_path_buf(),
+                target: to.to_path_buf(),
+                aside: aside.to_path_buf(),
+                source: err,
+                restore,
+            }
+        }
+    }
 }
 
 /// VS Code `isEqualOrParent(path, ancestor)`, by file identity as well as by name so that a
@@ -310,14 +339,10 @@ pub fn move_into(
         aside = Some(set_aside(&to)?);
     }
     if let Err(e) = rename_no_replace(from, &to) {
-        if let Some(aside) = &aside
-            && let Err(err) = rename_no_replace(aside, &to)
-        {
-            tracing::error!(aside = %aside.display(), %err, "could not restore the replaced entry");
-        }
-        return Err(match e.kind() {
-            io::ErrorKind::AlreadyExists if aside.is_none() => conflict(),
-            _ => io_err(from)(e),
+        return Err(match &aside {
+            Some(aside) => restore_aside(from, &to, aside, e),
+            None if e.kind() == io::ErrorKind::AlreadyExists => conflict(),
+            None => io_err(from)(e),
         });
     }
     if let Some(aside) = aside
@@ -363,8 +388,35 @@ pub fn move_to_trash(path: &Path, workspace: &Path) -> Result<(), OpError> {
 
 #[cfg(test)]
 mod tests {
-    use super::rename_no_replace;
+    use super::{OpError, rename_no_replace, restore_aside};
     use std::io;
+
+    /// A replace-move failed and something appeared at the target before the replaced
+    /// entry could be renamed back: the error tells the user where the entry is kept.
+    #[test]
+    fn a_failed_restore_names_where_the_replaced_entry_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("src/f.txt"), d.path().join("dst/f.txt"));
+        let aside = d.path().join("dst/.f.txt.nv-replace-1-0");
+        std::fs::create_dir_all(d.path().join("dst")).unwrap();
+        std::fs::write(&aside, "old").unwrap();
+        std::fs::write(&to, "appeared").unwrap();
+        let err = restore_aside(&from, &to, &aside, io::Error::other("move failed"));
+        assert!(
+            matches!(&err, OpError::ReplacedEntryKept { aside: a, .. } if *a == aside),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains(&aside.display().to_string()), "{message}");
+        assert!(message.contains("move failed"), "{message}");
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "appeared");
+        // When the rename back works, the error is the move's own.
+        std::fs::remove_file(&to).unwrap();
+        let err = restore_aside(&from, &to, &aside, io::Error::other("move failed"));
+        assert!(matches!(err, OpError::Io { .. }), "{err:?}");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "old");
+    }
 
     #[test]
     fn rename_no_replace_refuses_an_entry_that_appeared_at_the_target() {
