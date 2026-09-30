@@ -246,6 +246,19 @@ impl Bridge {
         stderr.follow(transport.stderr);
         let mut child = transport.child;
         let (codex, codex_rx) = Peer::from_streams(transport.reader, transport.writer);
+        // Read Codex from the start: what it sends before answering (notifications) would
+        // otherwise fill the peer's bounded event channel and hold back the responses the
+        // start waits for. Until the session reads them, they queue here.
+        let (early_tx, codex_rx_early) = async_channel::unbounded();
+        let _ = thread::Builder::new()
+            .name("codex-drain".into())
+            .spawn(move || {
+                while let Ok(incoming) = codex_rx.recv_blocking() {
+                    if early_tx.send_blocking(incoming).is_err() {
+                        break;
+                    }
+                }
+            });
         let fail = |what: String, child: &mut Option<nv_process::GroupChild>| {
             // Kill and reap: nothing else will wait for this process.
             if let Some(c) = child.as_mut() {
@@ -303,7 +316,7 @@ impl Bridge {
         let reader = session.clone();
         let _ = thread::Builder::new()
             .name("codex-events".into())
-            .spawn(move || reader.read(codex_rx));
+            .spawn(move || reader.read(codex_rx_early));
         let options = session.model_options(&current);
         Ok((session, modes(mode), options))
     }

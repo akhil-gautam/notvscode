@@ -42,6 +42,8 @@ struct FakeCodex {
     fail_start: Option<&'static str>,
     /// Launch a real process too (as a real CLI is one), recording its pid here.
     real_child: Option<Arc<Mutex<Option<u32>>>>,
+    /// Notifications sent before answering `initialize` (a chatty server).
+    chatter: usize,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -106,7 +108,12 @@ impl FakeCodex {
                 continue;
             };
             match method {
-                "initialize" => reply(&mut out, lines[0]["result"].clone()),
+                "initialize" => {
+                    for _ in 0..self.chatter {
+                        send(&mut out, &note("account/rateLimits/updated", json!({})));
+                    }
+                    reply(&mut out, lines[0]["result"].clone())
+                }
                 "thread/start" => reply(&mut out, lines[1]["result"].clone()),
                 "thread/resume" if m["params"]["threadId"] == THREAD => {
                     reply(&mut out, lines[1]["result"].clone())
@@ -710,4 +717,21 @@ fn a_commands_whole_output_is_trimmed_like_its_stream() {
         .to_string();
     assert!(text.len() <= 256 * 1024 + 16, "{} bytes", text.len());
     assert!(text.ends_with("END\n```"), "{}", &text[text.len() - 20..]);
+}
+
+#[test]
+fn a_codex_that_talks_before_it_answers_still_starts() {
+    // More than the bounded event channel holds, before the first response.
+    let fake = FakeCodex {
+        chatter: nv_jsonrpc::EVENTS_CAPACITY + 500,
+        ..FakeCodex::default()
+    };
+    let started = Instant::now();
+    let mut client = Client::new(codex::bridge(Arc::new(fake)).unwrap());
+    let _session = client.start();
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "started only after the start timeout: {:?}",
+        started.elapsed()
+    );
 }
