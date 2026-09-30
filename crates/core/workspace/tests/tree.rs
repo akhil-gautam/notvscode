@@ -208,6 +208,33 @@ fn files_exclude_hides_and_gitignore_dims() {
 }
 
 #[test]
+fn info_exclude_edits_and_rescans_refresh_the_ignore_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path().to_path_buf();
+    std::fs::create_dir_all(r.join(".git/info")).unwrap();
+    std::fs::write(r.join(".git/info/exclude"), "").unwrap();
+    let mut t = FileTree::new(&r, ExcludeSet::default(), GitIgnore::new(&r, false), false);
+    t.set_children(&r, entries(&["secret.txt", "a.txt", "b.txt"]));
+    let ignored = |t: &FileTree| -> Vec<String> {
+        t.rows()
+            .into_iter()
+            .filter(|r| r.ignored)
+            .map(|r| r.name)
+            .collect()
+    };
+    assert!(ignored(&t).is_empty());
+    std::fs::write(r.join(".git/info/exclude"), "secret.txt\n").unwrap();
+    t.dirs_to_reload(&[r.join(".git/info/exclude")], false);
+    assert_eq!(ignored(&t), ["secret.txt"]);
+    // A rescan (the watcher dropped events) drops every cached rule: here a new
+    // .gitignore whose event was lost.
+    std::fs::write(r.join(".gitignore"), "a.txt\n").unwrap();
+    std::fs::write(r.join(".git/info/exclude"), "b.txt\n").unwrap();
+    t.dirs_to_reload(&[], true);
+    assert_eq!(ignored(&t), ["a.txt", "b.txt"]);
+}
+
+#[test]
 fn watcher_batches_reload_loaded_parents_and_keep_expansion() {
     let mut t = tree();
     t.set_children(&root(), entries(&["src/", "old.txt"]));

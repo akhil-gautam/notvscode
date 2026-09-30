@@ -333,15 +333,22 @@ impl FileTree {
     }
 
     /// Folders to re-read for a watcher batch: the loaded parents of the changed paths
-    /// (first seen first), or every loaded folder on a rescan. A changed `.gitignore` also
-    /// refreshes the dimming.
+    /// (first seen first), or every loaded folder on a rescan. A changed `.gitignore` or
+    /// `.git/info/exclude`, or a rescan, also refreshes the dimming.
     pub fn dirs_to_reload(&mut self, changed: &[PathBuf], rescan: bool) -> Vec<PathBuf> {
-        let mut gitignore_changed = false;
+        let mut gitignore_changed = rescan;
+        if rescan {
+            self.gitignore.invalidate_all();
+        }
+        let info_exclude = self.gitignore.info_exclude_path();
         for p in changed {
             if p.file_name().is_some_and(|n| n == ".gitignore")
                 && let Some(dir) = p.parent()
             {
                 self.gitignore.invalidate(dir);
+                gitignore_changed = true;
+            } else if *p == info_exclude {
+                self.gitignore.reload_info_exclude();
                 gitignore_changed = true;
             }
         }
