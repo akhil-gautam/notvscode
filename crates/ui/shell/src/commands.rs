@@ -79,6 +79,11 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     )
     .expect("unique");
     reg.register(
+        meta("workbench.action.showAboutDialog", "About", "Help"),
+        Rc::new(|_, window, cx| show_about(window, cx)),
+    )
+    .expect("unique");
+    reg.register(
         meta("workbench.action.showCommands", "Show All Commands", "Help"),
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |wb, window, cx| wb.open_palette(window, cx))
@@ -137,6 +142,25 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
         }),
     )
     .expect("unique");
+}
+
+/// VS Code's About dialog: the product name, then its version details; Copy puts them on
+/// the clipboard.
+fn show_about(window: &mut gpui::Window, cx: &mut App) {
+    let detail = format!("Version: {}", env!("CARGO_PKG_VERSION"));
+    let answer = window.prompt(
+        gpui::PromptLevel::Info,
+        "notvscode",
+        Some(&detail),
+        &["Copy", "OK"],
+        cx,
+    );
+    cx.spawn(async move |cx| {
+        if answer.await == Ok(0) {
+            cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(detail)));
+        }
+    })
+    .detach();
 }
 
 /// Open, save and close. On macOS VS Code binds cmd+o to `openFileFolder` (`openFile`'s

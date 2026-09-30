@@ -41,5 +41,6 @@ pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
                 registered.contains(&id)
             });
     tracing::info!(path = %path.display(), ?report, "user keybindings loaded");
+    crate::menus::refresh(cx);
     Some(report)
 }

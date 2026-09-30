@@ -4,7 +4,7 @@ use crate::{
     globals::{ContextKeysGlobal, KeymapGlobal, dispatch_command},
     workbench::{ActiveWorkbench, Workbench},
 };
-use gpui::{App, BorrowAppContext, Keystroke, KeystrokeEvent, Window};
+use gpui::{App, BorrowAppContext, Global, Keystroke, KeystrokeEvent, Window};
 use nv_keymap::{KeyChord, KeyboardLayout, Resolution};
 use std::time::{Duration, Instant};
 
@@ -106,6 +106,15 @@ pub fn to_chord(ks: &Keystroke) -> Option<KeyChord> {
     to_chords(ks, &KeyboardLayout::us()).into_iter().next()
 }
 
+/// The last keystroke the interceptor let through unclaimed, as its candidate chords. A
+/// menu item whose shortcut is that key must not run it (see `menus::run`).
+#[derive(Clone, Debug)]
+pub struct DeclinedKeystroke {
+    pub chords: Vec<KeyChord>,
+    pub at: Instant,
+}
+impl Global for DeclinedKeystroke {}
+
 /// Installed via `cx.intercept_keystrokes`. Runs before gpui's own binding/action dispatch
 /// (and, on macOS, before the input handler receives a printable key unless IME composition
 /// is active — the platform layer sends composing keys to the IME first).
@@ -169,6 +178,14 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
         (r, had_pending, km.pending_since)
     });
 
+    if matches!(resolution, Resolution::NoMatch) && !had_pending {
+        cx.set_global(DeclinedKeystroke {
+            chords: candidates,
+            at: Instant::now(),
+        });
+    } else if cx.has_global::<DeclinedKeystroke>() {
+        cx.remove_global::<DeclinedKeystroke>();
+    }
     match resolution {
         Resolution::Match { command, args } => {
             cx.stop_propagation();

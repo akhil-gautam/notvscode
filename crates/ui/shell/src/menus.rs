@@ -1,38 +1,78 @@
 //! The native macOS menu bar. Every item runs a registered command by its VS Code id through
 //! [`RunCommand`], so the menus and the keymap share one dispatch path (Quit runs
 //! `workbench.action.quit`). Items follow VS Code's macOS menus, limited to implemented
-//! commands.
+//! commands, plus the standard application menu (About, Services, Hide, Hide Others, Show
+//! All, Quit).
 //!
-//! Items show no shortcuts: gpui derives them from its own keymap, and a macOS key
-//! equivalent fires before our `when`-aware interceptor sees the key.
-use crate::{globals::dispatch_command, workbench::ActiveWorkbench};
-use gpui::{App, Menu, MenuItem};
+//! Items show the command's keybinding from our keymap, as VS Code's do. gpui takes a menu
+//! item's shortcut from its own keymap, so each shown binding is also a gpui binding in a
+//! context that never matches: it labels the item but gpui never dispatches it. The key
+//! still reaches our `when`-aware interceptor first; only a key the interceptor declined
+//! can come back as the item's key equivalent, and [`run`] drops that (VS Code's menu
+//! accelerators are labels too; the keybinding service owns the keys).
+use crate::{
+    globals::{KeymapGlobal, dispatch_command},
+    keys::DeclinedKeystroke,
+    workbench::ActiveWorkbench,
+};
+use gpui::{App, KeyBinding, Menu, MenuItem, SystemMenuType};
 use nv_command::Args;
+use nv_keymap::parse_key_sequence;
+use std::time::{Duration, Instant};
 
 /// Run the command with this VS Code id against the active workbench window.
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
 #[action(namespace = notvscode, no_json)]
 pub struct RunCommand(pub &'static str);
 
-/// One menu entry: a command, a separator, or a submenu.
+/// The application menu's standard macOS items (`NSApplication` hide/unhide).
+#[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
+#[action(namespace = notvscode, no_json)]
+pub enum AppMenuAction {
+    Hide,
+    HideOthers,
+    ShowAll,
+}
+
+/// One menu entry: a command, a standard application item, the Services menu, a separator,
+/// or a submenu.
 pub enum Entry {
     Command(&'static str, &'static str),
+    App(&'static str, AppMenuAction, Option<&'static str>),
+    Services,
     Separator,
     Submenu(&'static str, &'static [Entry]),
 }
 
-use Entry::{Command as C, Separator as Sep, Submenu as Sub};
+use Entry::{App as A, Command as C, Separator as Sep, Services, Submenu as Sub};
 
 /// Top-level menus in menu-bar order. The first is the application menu (macOS titles it
-/// with the app name).
+/// with the app name), laid out like VS Code's (`About {0}`, Services, `Hide {0}`, Hide
+/// Others, Show All, `Quit {0}`), without the items we have no command for.
 pub const MENUS: &[(&str, &[Entry])] = &[
-    ("notvscode", &[C("Quit notvscode", "workbench.action.quit")]),
+    (
+        "notvscode",
+        &[
+            C("About notvscode", "workbench.action.showAboutDialog"),
+            Sep,
+            Services,
+            Sep,
+            A("Hide notvscode", AppMenuAction::Hide, Some("cmd-h")),
+            A("Hide Others", AppMenuAction::HideOthers, Some("alt-cmd-h")),
+            A("Show All", AppMenuAction::ShowAll, None),
+            Sep,
+            C("Quit notvscode", "workbench.action.quit"),
+        ],
+    ),
     (
         "File",
         &[
+            C("New Text File", "workbench.action.files.newUntitledFile"),
+            Sep,
             C("Open...", "workbench.action.files.openFileFolder"),
             Sep,
             C("Save", "workbench.action.files.save"),
+            C("Save As...", "workbench.action.files.saveAs"),
             Sep,
             C("Close Editor", "workbench.action.closeActiveEditor"),
         ],
@@ -106,15 +146,105 @@ fn items(entries: &'static [Entry]) -> Vec<MenuItem> {
         .iter()
         .map(|e| match e {
             Entry::Command(label, id) => MenuItem::action(*label, RunCommand(id)),
+            Entry::App(label, action, _) => MenuItem::action(*label, *action),
+            Entry::Services => MenuItem::os_submenu("Services", SystemMenuType::Services),
             Entry::Separator => MenuItem::separator(),
             Entry::Submenu(name, sub) => MenuItem::submenu(Menu::new(*name).items(items(sub))),
         })
         .collect()
 }
 
-/// Installs the menu bar and the [`RunCommand`] handler.
+/// A gpui key context no element sets: bindings in it label menu items without ever being
+/// dispatched by gpui.
+pub const MENU_LABEL_CONTEXT: &str = "notvscode_menu_label";
+
+/// The shortcut a command's menu item shows: its highest-precedence binding, as gpui
+/// keystroke text (`shift+cmd+[` → `shift-cmd-[`). Chord sequences have no macOS key
+/// equivalent, so they are not shown (VS Code shows none for them either).
+pub fn menu_shortcut(binding: &str) -> Option<String> {
+    let chords = parse_key_sequence(binding).ok()?;
+    let [chord] = chords.as_slice() else {
+        return None;
+    };
+    let mut s = String::new();
+    for (on, m) in [
+        (chord.ctrl, "ctrl-"),
+        (chord.alt, "alt-"),
+        (chord.shift, "shift-"),
+        (chord.cmd, "cmd-"),
+    ] {
+        if on {
+            s.push_str(m);
+        }
+    }
+    s.push_str(&chord.key);
+    Some(s)
+}
+
+fn command_ids(entries: &'static [Entry], out: &mut Vec<&'static str>) {
+    for e in entries {
+        match e {
+            Entry::Command(_, id) => out.push(id),
+            Entry::Submenu(_, sub) => command_ids(sub, out),
+            _ => {}
+        }
+    }
+}
+
+/// Installs the menu bar and its handlers; call again after the keymap changes so the
+/// shortcuts follow it.
 pub fn install(cx: &mut App) {
     cx.on_action(|action: &RunCommand, cx| run(action.0, cx));
+    cx.on_action(|action: &AppMenuAction, cx| match action {
+        AppMenuAction::Hide => cx.hide(),
+        AppMenuAction::HideOthers => cx.hide_other_apps(),
+        AppMenuAction::ShowAll => cx.unhide_other_apps(),
+    });
+    refresh(cx);
+}
+
+/// Re-reads every menu item's shortcut from the keymap and sets the menu bar.
+pub fn refresh(cx: &mut App) {
+    let mut ids = Vec::new();
+    let mut bindings = Vec::new();
+    let mut bind = |keys: &str, action: Box<dyn gpui::Action>, label_only: bool| {
+        let context = label_only
+            .then(|| gpui::KeyBindingContextPredicate::parse(MENU_LABEL_CONTEXT).ok())
+            .flatten()
+            .map(std::rc::Rc::new);
+        match KeyBinding::load(
+            keys,
+            action,
+            context,
+            false,
+            None,
+            &gpui::DummyKeyboardMapper,
+        ) {
+            Ok(b) => bindings.push(b),
+            Err(err) => tracing::warn!(keys, %err, "menu shortcut not shown"),
+        }
+    };
+    for (_, entries) in MENUS {
+        command_ids(entries, &mut ids);
+        for e in entries.iter() {
+            if let Entry::App(_, action, Some(keys)) = e {
+                bind(keys, Box::new(*action), false);
+            }
+        }
+    }
+    let keymap = &cx.global::<KeymapGlobal>().keymap;
+    for id in ids {
+        if let Some(keys) = keymap
+            .bindings_for(id)
+            .first()
+            .and_then(|b| menu_shortcut(b))
+        {
+            bind(&keys, Box::new(RunCommand(id)), true);
+        }
+    }
+    // The shell owns gpui's keymap; nothing else binds gpui keys.
+    cx.clear_key_bindings();
+    cx.bind_keys(bindings);
     cx.set_menus(
         MENUS
             .iter()
@@ -122,9 +252,41 @@ pub fn install(cx: &mut App) {
     );
 }
 
+/// How long after the interceptor declines a key its menu key equivalent may arrive.
+const KEY_EQUIVALENT_WINDOW: Duration = Duration::from_millis(250);
+
+/// Whether a menu action for `command` is the key equivalent of a key the interceptor just
+/// declined (its `when` was false), which must not run the command.
+pub fn is_declined_key_equivalent(
+    declined: &DeclinedKeystroke,
+    command_binding: Option<&str>,
+    now: Instant,
+) -> bool {
+    let Some(binding) = command_binding else {
+        return false;
+    };
+    now.saturating_duration_since(declined.at) <= KEY_EQUIVALENT_WINDOW
+        && declined.chords.iter().any(|c| c.to_string() == binding)
+}
+
 /// Deferred: gpui delivers menu actions from inside the active window's update
 /// (`Window::dispatch_action`, window.rs), where that window cannot be updated again.
 fn run(id: &'static str, cx: &mut App) {
+    let binding = cx
+        .global::<KeymapGlobal>()
+        .keymap
+        .bindings_for(id)
+        .into_iter()
+        .next();
+    if let Some(declined) = cx.try_global::<DeclinedKeystroke>()
+        && is_declined_key_equivalent(declined, binding.as_deref(), Instant::now())
+    {
+        tracing::debug!(
+            command = id,
+            "menu key equivalent of a declined key: ignored"
+        );
+        return;
+    }
     cx.defer(move |cx| {
         let window = cx.try_global::<ActiveWorkbench>().map(|a| a.window);
         let ran = window.is_some_and(|w| {

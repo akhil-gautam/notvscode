@@ -2,7 +2,11 @@
 mod support;
 
 use gpui::{OwnedMenu, OwnedMenuItem, TestAppContext};
-use nv_shell::{Commands, menus::RunCommand};
+use nv_shell::{
+    Commands,
+    keys::DeclinedKeystroke,
+    menus::{AppMenuAction, RunCommand, is_declined_key_equivalent, menu_shortcut},
+};
 use support::setup;
 
 /// `(menu path, label, command id)` for every command item, depth first.
@@ -10,15 +14,41 @@ fn commands(menu: &OwnedMenu, path: &str, out: &mut Vec<(String, String, &'stati
     for item in &menu.items {
         match item {
             OwnedMenuItem::Action { name, action, .. } => {
-                let run = action
-                    .as_any()
-                    .downcast_ref::<RunCommand>()
-                    .expect("every item is a RunCommand");
-                out.push((path.to_string(), name.clone(), run.0));
+                if let Some(run) = action.as_any().downcast_ref::<RunCommand>() {
+                    out.push((path.to_string(), name.clone(), run.0));
+                } else {
+                    assert!(
+                        action.as_any().downcast_ref::<AppMenuAction>().is_some(),
+                        "{name}: neither a RunCommand nor an application item"
+                    );
+                }
             }
             OwnedMenuItem::Submenu(sub) => commands(sub, &format!("{path} > {}", sub.name), out),
             _ => {}
         }
+    }
+}
+
+/// Every entry as text, depth first: `label → id`, `label (app)`, `---`, `[Services]`,
+/// `> Submenu`.
+fn outline(menu: &OwnedMenu, depth: usize, out: &mut Vec<String>) {
+    let pad = "  ".repeat(depth);
+    for item in &menu.items {
+        out.push(match item {
+            OwnedMenuItem::Action { name, action, .. } => {
+                match action.as_any().downcast_ref::<RunCommand>() {
+                    Some(run) => format!("{pad}{name} → {}", run.0),
+                    None => format!("{pad}{name} (app)"),
+                }
+            }
+            OwnedMenuItem::Separator => format!("{pad}---"),
+            OwnedMenuItem::SystemMenu(m) => format!("{pad}[{}]", m.name),
+            OwnedMenuItem::Submenu(sub) => {
+                out.push(format!("{pad}> {}", sub.name));
+                outline(sub, depth + 1, out);
+                continue;
+            }
+        });
     }
 }
 
@@ -32,37 +62,173 @@ fn menu_commands(cx: &mut TestAppContext) -> Vec<(String, String, &'static str)>
 }
 
 #[gpui::test]
-fn the_menu_bar_has_vs_codes_menus(cx: &mut TestAppContext) {
+fn the_menu_bar_has_vs_codes_menus_in_order(cx: &mut TestAppContext) {
     setup(cx);
-    let names: Vec<String> = cx
-        .update(|cx| cx.get_menus())
-        .unwrap()
-        .iter()
-        .map(|m| m.name.to_string())
-        .collect();
+    let menus = cx.update(|cx| cx.get_menus()).unwrap();
+    let mut out = Vec::new();
+    for m in &menus {
+        out.push(format!("# {}", m.name));
+        outline(m, 1, &mut out);
+    }
+    let expected = "\
+# notvscode
+  About notvscode → workbench.action.showAboutDialog
+  ---
+  [Services]
+  ---
+  Hide notvscode (app)
+  Hide Others (app)
+  Show All (app)
+  ---
+  Quit notvscode → workbench.action.quit
+# File
+  New Text File → workbench.action.files.newUntitledFile
+  ---
+  Open... → workbench.action.files.openFileFolder
+  ---
+  Save → workbench.action.files.save
+  Save As... → workbench.action.files.saveAs
+  ---
+  Close Editor → workbench.action.closeActiveEditor
+# Edit
+  Undo → undo
+  Redo → redo
+  ---
+  Cut → editor.action.clipboardCutAction
+  Copy → editor.action.clipboardCopyAction
+  Paste → editor.action.clipboardPasteAction
+  ---
+  Toggle Line Comment → editor.action.commentLine
+# Selection
+  Select All → editor.action.selectAll
+  ---
+  Copy Line Up → editor.action.copyLinesUpAction
+  Copy Line Down → editor.action.copyLinesDownAction
+  Move Line Up → editor.action.moveLinesUpAction
+  Move Line Down → editor.action.moveLinesDownAction
+  ---
+  Add Cursor Above → editor.action.insertCursorAbove
+  Add Cursor Below → editor.action.insertCursorBelow
+  Add Next Occurrence → editor.action.addSelectionToNextFindMatch
+# View
+  Command Palette... → workbench.action.showCommands
+  ---
+  > Appearance
+    Primary Side Bar → workbench.action.toggleSidebarVisibility
+    Panel → workbench.action.togglePanel
+# Go
+  > Switch Editor
+    Next Editor → workbench.action.nextEditor
+    Previous Editor → workbench.action.previousEditor
+# Help
+  Show All Commands → workbench.action.showCommands";
+    assert_eq!(out.join("\n"), expected);
+}
+
+/// The shortcut gpui shows next to the item for `action`, as gpui writes it.
+fn shown_shortcut(cx: &mut TestAppContext, action: &dyn gpui::Action) -> Option<String> {
+    cx.update(|cx| {
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        keymap.bindings_for_action(action).next().map(|b| {
+            b.keystrokes()
+                .iter()
+                .map(|k| k.inner().unparse())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    })
+}
+
+fn gpui_keys(s: &str) -> String {
+    gpui::Keystroke::parse(s).unwrap().unparse()
+}
+
+#[gpui::test]
+fn menu_items_show_their_resolved_keybindings(cx: &mut TestAppContext) {
+    setup(cx);
+    for (id, keys) in [
+        ("workbench.action.files.save", "cmd-s"),
+        ("workbench.action.files.saveAs", "shift-cmd-s"),
+        ("workbench.action.quit", "cmd-q"),
+        ("workbench.action.showCommands", "shift-cmd-p"),
+        ("editor.action.clipboardCopyAction", "cmd-c"),
+        ("workbench.action.nextEditor", "alt-cmd-right"),
+        ("workbench.action.toggleSidebarVisibility", "cmd-b"),
+    ] {
+        assert_eq!(
+            shown_shortcut(cx, &RunCommand(id)),
+            Some(gpui_keys(keys)),
+            "{id}"
+        );
+    }
     assert_eq!(
-        names,
-        [
-            "notvscode",
-            "File",
-            "Edit",
-            "Selection",
-            "View",
-            "Go",
-            "Help"
-        ]
+        shown_shortcut(cx, &AppMenuAction::Hide),
+        Some(gpui_keys("cmd-h"))
     );
-    let items = menu_commands(cx);
-    assert!(items.contains(&(
-        "notvscode".into(),
-        "Quit notvscode".into(),
-        "workbench.action.quit"
-    )));
-    assert!(items.contains(&(
-        "View > Appearance".into(),
-        "Primary Side Bar".into(),
-        "workbench.action.toggleSidebarVisibility"
-    )));
+    // A user binding moves the shortcut.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keybindings.json");
+    std::fs::write(
+        &path,
+        r#"[{ "key": "ctrl+s", "command": "workbench.action.files.save" }]"#,
+    )
+    .unwrap();
+    cx.update(|cx| nv_shell::load_user_keybindings(cx, &path));
+    assert_eq!(
+        shown_shortcut(cx, &RunCommand("workbench.action.files.save")),
+        Some(gpui_keys("ctrl-s"))
+    );
+    assert_eq!(
+        menu_shortcut("cmd+k cmd+s"),
+        None,
+        "chords have no key equivalent"
+    );
+    assert_eq!(menu_shortcut("shift+cmd+["), Some("shift-cmd-[".into()));
+}
+
+#[gpui::test]
+fn a_menu_key_equivalent_of_a_declined_key_does_not_run(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let p = h.file("a.txt", "");
+    h.open(cx, &p);
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    // cmd+z with the palette focused: undo is an editor command, so the interceptor lets
+    // the key through, and gpui's label-only binding does not dispatch it either.
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    let declined = cx.update(|cx| cx.global::<DeclinedKeystroke>().clone());
+    // AppKit would now hand the key to the Edit > Undo item as its key equivalent.
+    cx.update(|cx| cx.dispatch_action(&RunCommand("undo")));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "escape");
+    assert_eq!(h.text(cx), "x");
+    // Choosing the item with the mouse later does run it.
+    let later = |d: &DeclinedKeystroke| {
+        is_declined_key_equivalent(d, Some("cmd+z"), d.at + std::time::Duration::from_secs(1))
+    };
+    assert!(!later(&declined));
+    assert!(is_declined_key_equivalent(
+        &declined,
+        Some("cmd+z"),
+        declined.at
+    ));
+    assert!(!is_declined_key_equivalent(
+        &declined,
+        Some("cmd+y"),
+        declined.at
+    ));
+}
+
+#[gpui::test]
+fn about_shows_the_version(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.update(|cx| cx.dispatch_action(&RunCommand("workbench.action.showAboutDialog")));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    let _ = h;
 }
 
 #[gpui::test]
