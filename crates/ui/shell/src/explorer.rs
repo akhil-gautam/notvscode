@@ -214,8 +214,13 @@ impl Workbench {
                 };
                 match result {
                     Ok(entries) => explorer.tree.set_children(&dir, entries),
-                    // A folder that vanished is dropped by its parent's next listing.
-                    Err(err) => tracing::debug!(dir = %dir.display(), %err, "cannot list"),
+                    // Shown empty until it is expanded again, changes or is refreshed (a
+                    // vanished folder is dropped by its parent's next listing); a reveal
+                    // waiting on it stops there.
+                    Err(err) => {
+                        tracing::debug!(dir = %dir.display(), %err, "cannot list");
+                        explorer.tree.set_load_failed(&dir);
+                    }
                 }
                 if let Some(path) = explorer.pending_reveal.take() {
                     wb.reveal_in_explorer(path, window, cx);

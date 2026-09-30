@@ -380,6 +380,39 @@ fn reveal_expands_ancestors_and_selects() {
     assert_eq!(listing(&t), ["▸ src"]);
 }
 
+/// A folder that cannot be listed shows empty, like VS Code, and a reveal stops there
+/// instead of asking for it again and again; expanding it again, a watcher event inside
+/// it or a refresh reads it again.
+#[test]
+fn a_folder_that_cannot_be_listed_is_not_asked_for_again() {
+    let mut t = tree();
+    let locked = root().join("locked");
+    t.set_children(&root(), entries(&["locked/"]));
+    let file = locked.join("f.txt");
+    assert_eq!(t.reveal(&file), vec![locked.clone()]);
+    t.set_load_failed(&locked);
+    assert!(t.reveal(&file).is_empty(), "the reveal gives up");
+    assert!(!t.needs_load(&locked));
+    assert_eq!(listing(&t), ["▾ locked"]);
+    assert!(t.rows().iter().all(|r| !r.loading));
+    // Expanding it again tries again.
+    t.collapse(&locked);
+    assert!(t.expand(&locked));
+    // A watcher event inside it reloads it; a successful listing clears the failure.
+    assert_eq!(
+        t.dirs_to_reload(std::slice::from_ref(&file), false),
+        vec![locked.clone()]
+    );
+    t.set_children(&locked, entries(&["f.txt"]));
+    assert!(t.reveal(&file).is_empty());
+    assert_eq!(t.selected(), Some(file.as_path()));
+    // The root failing to list ends a reveal too.
+    let mut t = tree();
+    t.set_load_failed(&root());
+    assert!(t.reveal(&file).is_empty());
+    assert!(t.rows().is_empty());
+}
+
 #[test]
 fn read_dir_entries_lists_a_real_directory() {
     let dir = tempfile::tempdir().unwrap();

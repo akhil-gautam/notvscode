@@ -270,3 +270,34 @@ fn a_workspace_files_exclude_hides_entries(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!tree(&h, cx).iter().any(|r| r.ends_with(".txt")));
 }
+
+/// A folder that cannot be listed (execute-only: its files open, `read_dir` fails) shows
+/// empty and ends the auto reveal of a file inside it, instead of being read forever.
+#[gpui::test]
+fn a_folder_that_cannot_be_listed_ends_the_reveal(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::create_dir(ws.join("locked")).unwrap();
+    std::fs::write(ws.join("locked/f.txt"), "locked text").unwrap();
+    let set_mode = |mode| {
+        std::fs::set_permissions(ws.join("locked"), std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    set_mode(0o311);
+    let listable = std::fs::read_dir(ws.join("locked")).is_ok();
+    // Put the folder in the tree, then open a file in it.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&[], true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.open(cx, &ws.join("locked/f.txt"));
+    let rows = tree(&h, cx);
+    set_mode(0o755);
+    assert_eq!(h.text(cx), "locked text");
+    if !listable {
+        assert!(rows.contains(&"locked/".to_string()), "{rows:?}");
+        assert!(!rows.contains(&"  f.txt".to_string()), "{rows:?}");
+    }
+}

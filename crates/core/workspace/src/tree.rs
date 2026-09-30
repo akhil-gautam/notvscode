@@ -54,6 +54,9 @@ struct Node {
     is_symlink: bool,
     /// Sorted children; `None` until the directory is loaded.
     children: Option<Vec<PathBuf>>,
+    /// The last listing failed (no permission, gone): shown empty, and read again only
+    /// when expanded again, on a watcher event inside it or on a refresh.
+    load_failed: bool,
     expanded: bool,
     /// Hidden by `files.exclude` (or by .gitignore with `explorer.excludeGitIgnore`).
     excluded: bool,
@@ -104,6 +107,7 @@ impl FileTree {
                 kind: EntryKind::Dir,
                 is_symlink: false,
                 children: None,
+                load_failed: false,
                 expanded: true,
                 excluded: false,
                 ignored: false,
@@ -186,6 +190,7 @@ impl FileTree {
                             kind,
                             is_symlink: e.is_symlink,
                             children: None,
+                            load_failed: false,
                             expanded: false,
                             excluded,
                             ignored,
@@ -206,12 +211,25 @@ impl FileTree {
         kids.sort_by(|a, b| sort_entries(&self.nodes, a, b));
         if let Some(n) = self.nodes.get_mut(dir) {
             n.children = Some(kids);
+            n.load_failed = false;
         }
         if let Some(sel) = &self.selected
             && !self.nodes.contains_key(sel)
         {
             // The root is never selectable: a delete of `selected()` must not reach it.
             self.selected = (dir != self.root).then(|| dir.to_path_buf());
+        }
+    }
+
+    /// Listing `dir` failed: show it empty (VS Code returns no children for a folder it
+    /// cannot read) and stop a reveal there, instead of asking for it again.
+    pub fn set_load_failed(&mut self, dir: &Path) {
+        if self.nodes.get(dir).is_none_or(|n| n.kind != EntryKind::Dir) {
+            return;
+        }
+        self.set_children(dir, Vec::new());
+        if let Some(n) = self.nodes.get_mut(dir) {
+            n.load_failed = true;
         }
     }
 
@@ -263,8 +281,11 @@ impl FileTree {
     pub fn expand(&mut self, dir: &Path) -> bool {
         match self.nodes.get_mut(dir) {
             Some(n) if n.kind == EntryKind::Dir => {
+                // Expanding a folder that failed to list tries again (not while it is
+                // already open: a reveal passing through must not retry it).
+                let retry = n.load_failed && !n.expanded;
                 n.expanded = true;
-                n.children.is_none()
+                n.children.is_none() || retry
             }
             _ => false,
         }
@@ -485,7 +506,7 @@ impl FileTree {
             return vec![self.root.clone()];
         }
         for dir in ancestors {
-            if !self.nodes.contains_key(&dir) {
+            if self.nodes.get(&dir).is_none_or(|n| n.load_failed) {
                 return Vec::new();
             }
             if self.expand(&dir) {
