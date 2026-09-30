@@ -225,6 +225,11 @@ impl QuickPick {
         self.input.update(cx, |i, cx| i.select_all(cx));
     }
 
+    /// Shown while the filter is empty.
+    pub fn placeholder(&self, cx: &App) -> SharedString {
+        self.input.read(cx).placeholder().clone()
+    }
+
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text = text.into();
         self.input.update(cx, |i, cx| i.set_placeholder(text, cx));

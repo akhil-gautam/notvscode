@@ -194,6 +194,10 @@ impl Workbench {
                 t.rows = new_rows;
             }
             picker.update(cx, |p, cx| p.set_items(items, active, cx));
+            // The focused theme may change at the same row (VS Code previews by item).
+            if let Some(row) = active {
+                self.preview_theme_row(row, cx);
+            }
             return;
         }
         let (items, new_rows, active) = self.access_items(&query, cx);

@@ -53,19 +53,86 @@ fn light_then_dark_themes_with_the_current_one_focused(cx: &mut TestAppContext) 
     assert_eq!(items[0].1.as_deref(), Some("light themes"));
     assert_eq!(items[4].1.as_deref(), Some("dark themes"));
     assert_eq!(active, Some(5), "Dark 2026 is current");
-    let placeholder_shown = h
+    let (query, placeholder) = h
         .window
         .update(cx, |wb, _, cx| {
-            wb.quick
-                .as_ref()
-                .unwrap()
-                .picker
-                .read(cx)
-                .query(cx)
-                .is_empty()
+            let p = wb.quick.as_ref().unwrap().picker.read(cx);
+            (p.query(cx), p.placeholder(cx))
         })
         .unwrap();
-    assert!(placeholder_shown);
+    assert_eq!(query, "");
+    assert_eq!(
+        placeholder.as_ref(),
+        "Select Color Theme (detect system color mode disabled)"
+    );
+}
+
+/// Filtering previews the theme that ends up focused, even at the same row.
+#[gpui::test]
+fn filtering_previews_the_focused_theme(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "cmd-k cmd-t");
+    cx.simulate_input(h.any, "light");
+    wait_for_preview(cx);
+    assert_eq!(rows(&h, cx).1, Some(0));
+    assert_eq!(theme_name(cx), "Visual Studio Light");
+    cx.simulate_input(h.any, "+");
+    wait_for_preview(cx);
+    assert_eq!(
+        (rows(&h, cx).0[0].0.as_str(), rows(&h, cx).1),
+        ("Light+", Some(0))
+    );
+    assert_eq!(theme_name(cx), "Light+");
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert_eq!(theme_name(cx), "Dark 2026");
+}
+
+fn user_settings(h: &Harness, cx: &mut TestAppContext, text: &str) -> std::path::PathBuf {
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    let p = path.clone();
+    cx.update(|cx| nv_shell::load_user_settings(cx, p));
+    cx.run_until_parked();
+    path
+}
+
+fn pick(h: &Harness, cx: &mut TestAppContext, label: &str) {
+    cx.simulate_keystrokes(h.any, "cmd-k cmd-t");
+    cx.simulate_input(h.any, label);
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+}
+
+/// A settings file with unsaved changes in an editor is not written behind its back (VS
+/// Code's `errorConfigurationFileDirty`); a broken one is refused with VS Code's message.
+#[gpui::test]
+fn unsaved_or_broken_user_settings_are_not_written(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let user = user_settings(&h, cx, "{\n}");
+    h.open(cx, &user);
+    cx.simulate_input(h.any, " ");
+    pick(&h, cx, "light+");
+    assert_eq!(std::fs::read_to_string(&user).unwrap(), "{\n}");
+    let message = h.window.update(cx, |wb, _, _| wb.status_message()).unwrap();
+    assert_eq!(
+        message.as_deref(),
+        Some(
+            "Unable to write into user settings because the file has unsaved changes. Please save the user settings file first and then try again."
+        )
+    );
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    cx.run_until_parked();
+    std::fs::write(&user, "[1]").unwrap();
+    pick(&h, cx, "dark+");
+    let message = h.window.update(cx, |wb, _, _| wb.status_message()).unwrap();
+    assert_eq!(
+        message.as_deref(),
+        Some(
+            "Unable to write into user settings. Please open the user settings to correct errors/warnings in it and try again."
+        )
+    );
 }
 
 #[gpui::test]

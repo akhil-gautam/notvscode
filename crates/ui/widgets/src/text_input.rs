@@ -72,6 +72,11 @@ impl TextInput {
     }
 
     /// Shown while the input is empty.
+    pub fn placeholder(&self) -> &SharedString {
+        &self.placeholder
+    }
+
+    /// Shown while the input is empty.
     pub fn set_placeholder(
         &mut self,
         placeholder: impl Into<SharedString>,

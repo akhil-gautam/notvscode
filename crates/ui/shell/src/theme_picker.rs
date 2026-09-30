@@ -90,11 +90,39 @@ impl Workbench {
         pick.epoch += 1;
         self.close_quick(window, cx);
         settings::set_theme_by_id(cx, id);
-        if let Err(err) = write_color_theme(cx, id) {
+        if let Err(err) = self.save_color_theme(id, cx) {
             tracing::warn!(%err, "workbench.colorTheme not saved");
-            self.show_error(format!("Unable to write into user settings. {err}"));
+            self.show_error(err);
             cx.notify();
         }
+    }
+
+    /// Write `workbench.colorTheme` to the user settings. A file open with unsaved changes
+    /// is not written, and a broken one is refused (VS Code's messages). (VS Code's `auto`
+    /// target would write to the workspace settings when they set the theme, but the theme
+    /// here is the app's, from the user settings only.)
+    fn save_color_theme(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        // Only the loaded file (the app loads it at startup; tests may not).
+        let Some(path) = cx
+            .try_global::<settings::UserSettings>()
+            .and_then(|u| u.path.clone())
+        else {
+            return Ok(());
+        };
+        let key = crate::documents::dedupe_key(&path);
+        if self.documents.iter().any(|d| {
+            (d.path.as_ref() == Some(&path) || d.key.as_ref() == Some(&key)) && d.is_dirty(cx)
+        }) {
+            return Err("Unable to write into user settings because the file has unsaved changes. Please save the user settings file first and then try again.".to_string());
+        }
+        let changed = write_color_theme(&path, id).map_err(|err| match err {
+            WriteError::Invalid => "Unable to write into user settings. Please open the user settings to correct errors/warnings in it and try again.".to_string(),
+            WriteError::Io(err) => format!("Unable to write into user settings. {err}"),
+        })?;
+        if changed {
+            settings::reload_user_settings(cx);
+        }
+        Ok(())
     }
 }
 
@@ -133,44 +161,39 @@ pub(crate) fn theme_items(
     (items, rows, active)
 }
 
-/// Save `workbench.colorTheme` in the user `settings.json`, as VS Code does: choosing the
-/// default removes the setting instead. Comments and other settings are kept.
-fn write_color_theme(cx: &mut App, id: &str) -> Result<(), String> {
-    const KEY: &str = "workbench.colorTheme";
-    // Only the loaded file (the app loads it at startup; tests may not).
-    let Some(path) = cx
-        .try_global::<settings::UserSettings>()
-        .and_then(|u| u.path.clone())
-    else {
-        return Ok(());
-    };
-    let text = match std::fs::read_to_string(&path) {
+const COLOR_THEME_KEY: &str = "workbench.colorTheme";
+
+enum WriteError {
+    /// Not a JSONC object.
+    Invalid,
+    Io(String),
+}
+
+/// Save `workbench.colorTheme` in the `settings.json` at `path`, as VS Code does: choosing
+/// the default removes the setting instead. Comments and other settings are kept. Whether
+/// the file changed.
+fn write_color_theme(path: &std::path::Path, id: &str) -> Result<bool, WriteError> {
+    let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(WriteError::Io(err.to_string())),
     };
     let edited = if id == nv_theme::DEFAULT_THEME_ID {
         if text.trim().is_empty() {
-            return Ok(());
+            return Ok(false);
         }
-        nv_jsonc::remove_top_level_property(&text, KEY)
+        nv_jsonc::remove_top_level_property(&text, COLOR_THEME_KEY)
     } else {
         let value = format!("\"{}\"", id.replace('\\', "\\\\").replace('"', "\\\""));
-        nv_jsonc::set_top_level_property(&text, KEY, &value)
+        nv_jsonc::set_top_level_property(&text, COLOR_THEME_KEY, &value)
     };
-    let Some(edited) = edited else {
-        return Err(
-            "Please open the user settings file to correct errors/warnings in it and try again."
-                .to_string(),
-        );
-    };
+    let edited = edited.ok_or(WriteError::Invalid)?;
     if edited == text {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(dir).map_err(|e| WriteError::Io(e.to_string()))?;
     }
-    std::fs::write(&path, edited).map_err(|e| e.to_string())?;
-    settings::reload_user_settings(cx);
-    Ok(())
+    std::fs::write(path, edited).map_err(|e| WriteError::Io(e.to_string()))?;
+    Ok(true)
 }
