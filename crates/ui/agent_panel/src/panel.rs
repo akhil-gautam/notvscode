@@ -443,7 +443,7 @@ impl AgentPanel {
             Err(e) => {
                 self.notices.push(PanelNotice {
                     level: NoticeLevel::Error,
-                    text: format!("The message was not sent: {e:?}"),
+                    text: format!("The message was not sent: {e}."),
                 });
                 false
             }

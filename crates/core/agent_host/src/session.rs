@@ -129,6 +129,16 @@ pub enum PromptError {
     Empty,
 }
 
+impl std::fmt::Display for PromptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PromptError::Busy => "a request is already running",
+            PromptError::Closed => "the agent has stopped",
+            PromptError::Empty => "the message is empty",
+        })
+    }
+}
+
 /// One item on a session's input channel.
 #[derive(Debug)]
 pub struct Input(InputKind);

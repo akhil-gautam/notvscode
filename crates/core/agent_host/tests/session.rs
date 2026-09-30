@@ -1026,3 +1026,13 @@ fn shutting_down_mid_turn_ends_the_turn_and_saves_it() {
         })
     ));
 }
+
+#[test]
+fn a_refused_prompt_says_why_in_words() {
+    assert_eq!(
+        PromptError::Busy.to_string(),
+        "a request is already running"
+    );
+    assert_eq!(PromptError::Closed.to_string(), "the agent has stopped");
+    assert_eq!(PromptError::Empty.to_string(), "the message is empty");
+}
