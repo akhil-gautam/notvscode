@@ -1,0 +1,669 @@
+//! Every language server of a window and the documents they see. The owner reports what
+//! happens to documents (open, edits, save, close) and passes on the servers' events; the
+//! hub starts a server the first time a document of its language opens, keeps each server's
+//! copy of every document in step, restarts a crashed server the way vscode-languageclient
+//! does, and turns the rest into [`HubEvent`]s for the owner.
+use crate::client::{LanguageServer, ServerEvent, ServerId, ServerRequest, StartOptions};
+use crate::launch::Launcher;
+use crate::registry::{Registry, SearchPath};
+use crate::sync::content_changes;
+use crate::uri::{path_to_uri, uri_to_path};
+use lsp_types::{
+    Diagnostic, DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    DidSaveTextDocumentParams, ServerCapabilities, ShowMessageParams,
+    TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncSaveOptions, Uri,
+    VersionedTextDocumentIdentifier,
+    notification::{
+        DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
+    },
+};
+use nv_text::{ChangeSet, Rope};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// vscode-languageclient's default error handler restarts a crashed server this many times
+/// ...
+pub const MAX_RESTARTS: usize = 4;
+/// ... within this window; one more crash in it and the server stays down.
+pub const RESTART_WINDOW: Duration = Duration::from_secs(3 * 60);
+
+/// How the hub finds and starts servers.
+#[derive(Clone)]
+pub struct HubConfig {
+    pub registry: Registry,
+    pub search: SearchPath,
+    pub launcher: Arc<dyn Launcher>,
+}
+
+impl std::fmt::Debug for HubConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubConfig")
+            .field("registry", &self.registry)
+            .field("search", &self.search)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub enum HubEvent {
+    /// A server's diagnostics for one file (they replace that server's earlier ones).
+    Diagnostics {
+        path: PathBuf,
+        server: String,
+        version: Option<i32>,
+        diagnostics: Vec<Diagnostic>,
+    },
+    /// A server asks the owner something; dropping the reply answers with the default.
+    Request {
+        server: String,
+        request: ServerRequest,
+    },
+    /// A server became ready or went away: what the documents' servers can do changed.
+    CapabilitiesChanged,
+    /// A document's language has a server, but its program is not installed. Sent once per
+    /// server.
+    Missing { language: String, server: String },
+    /// A server failed to start or crashed too often and will not be started again until
+    /// it is restarted by hand.
+    Failed { server: String, message: String },
+    ShowMessage {
+        server: String,
+        params: ShowMessageParams,
+    },
+    /// `workspace/semanticTokens/refresh` and its siblings.
+    Refresh { server: String, method: String },
+}
+
+/// The hub's copy of an open document.
+#[derive(Clone, Debug)]
+pub struct Document {
+    pub uri: Uri,
+    pub language: String,
+    /// The LSP version: 1 when opened, one more per [`LspHub::change`].
+    pub version: i32,
+    pub text: Rope,
+    server: Option<ServerId>,
+    /// `didOpen` was sent to `server`.
+    opened: bool,
+}
+
+#[derive(Debug)]
+enum State {
+    Starting,
+    Running(Box<ServerCapabilities>),
+}
+
+#[derive(Debug)]
+struct Instance {
+    spec: usize,
+    root: PathBuf,
+    server: LanguageServer,
+    state: State,
+    /// Times of recent crashes (vscode-languageclient's `restarts`).
+    crashes: Vec<Instant>,
+}
+
+/// What `textDocumentSync` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sync {
+    open_close: bool,
+    change: TextDocumentSyncKind,
+    /// `Some(include_text)` when the server wants `didSave`.
+    save: Option<bool>,
+}
+
+fn sync_of(caps: &ServerCapabilities) -> Sync {
+    match &caps.text_document_sync {
+        None => Sync {
+            open_close: false,
+            change: TextDocumentSyncKind::NONE,
+            save: None,
+        },
+        Some(TextDocumentSyncCapability::Kind(kind)) => Sync {
+            open_close: *kind != TextDocumentSyncKind::NONE,
+            change: *kind,
+            save: (*kind != TextDocumentSyncKind::NONE).then_some(false),
+        },
+        Some(TextDocumentSyncCapability::Options(o)) => Sync {
+            open_close: o.open_close.unwrap_or(false),
+            change: o.change.unwrap_or(TextDocumentSyncKind::NONE),
+            save: match &o.save {
+                None => None,
+                Some(TextDocumentSyncSaveOptions::Supported(b)) => b.then_some(false),
+                Some(TextDocumentSyncSaveOptions::SaveOptions(s)) => {
+                    Some(s.include_text.unwrap_or(false))
+                }
+            },
+        },
+    }
+}
+
+/// A running server and what it can do.
+#[derive(Clone, Copy, Debug)]
+pub struct ServerRef<'a> {
+    pub server: &'a LanguageServer,
+    pub capabilities: &'a ServerCapabilities,
+}
+
+type EventSender = async_channel::Sender<(ServerId, ServerEvent)>;
+type EventReceiver = async_channel::Receiver<(ServerId, ServerEvent)>;
+
+pub struct LspHub {
+    config: HubConfig,
+    workspace: Option<PathBuf>,
+    tx: EventSender,
+    rx: EventReceiver,
+    next_id: u64,
+    servers: Vec<Instance>,
+    documents: HashMap<PathBuf, Document>,
+    /// Servers (spec, root) that failed and are not started again until a restart.
+    failed: HashSet<(usize, PathBuf)>,
+    /// Specs whose missing program was reported.
+    missing: HashSet<usize>,
+    events: Vec<HubEvent>,
+}
+
+impl std::fmt::Debug for LspHub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LspHub")
+            .field("workspace", &self.workspace)
+            .field("servers", &self.servers)
+            .field("documents", &self.documents.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LspHub {
+    pub fn new(config: HubConfig) -> Self {
+        let (tx, rx) = async_channel::unbounded();
+        Self {
+            config,
+            workspace: None,
+            tx,
+            rx,
+            next_id: 1,
+            servers: Vec::new(),
+            documents: HashMap::new(),
+            failed: HashSet::new(),
+            missing: HashSet::new(),
+            events: Vec::new(),
+        }
+    }
+
+    /// The servers' events; pass each to [`LspHub::handle`].
+    pub fn server_events(&self) -> EventReceiver {
+        self.rx.clone()
+    }
+
+    /// The workspace folder: files inside it share one server per language, rooted there.
+    /// A file outside it gets a server rooted at its own folder.
+    pub fn set_workspace(&mut self, folder: Option<PathBuf>) {
+        self.workspace = folder;
+    }
+
+    pub fn document(&self, path: &Path) -> Option<&Document> {
+        self.documents.get(path)
+    }
+
+    /// The initialized server of `path`'s document.
+    pub fn server_for(&self, path: &Path) -> Option<ServerRef<'_>> {
+        let id = self.documents.get(path)?.server?;
+        let instance = self.servers.iter().find(|i| i.server.id() == id)?;
+        match &instance.state {
+            State::Running(caps) => Some(ServerRef {
+                server: &instance.server,
+                capabilities: caps,
+            }),
+            State::Starting => None,
+        }
+    }
+
+    /// The names of the servers that run (starting or initialized).
+    pub fn running(&self) -> Vec<&str> {
+        self.servers.iter().map(|i| i.server.name()).collect()
+    }
+
+    /// What happened since the last call.
+    pub fn take_events(&mut self) -> Vec<HubEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// A document opened in `language` (a VS Code language id).
+    pub fn open(&mut self, path: &Path, language: &str, text: &Rope) {
+        if self.documents.contains_key(path) {
+            self.close(path);
+        }
+        let server = self.server_of(path, language);
+        let doc = Document {
+            uri: path_to_uri(path),
+            language: language.to_string(),
+            version: 1,
+            text: text.clone(),
+            server,
+            opened: false,
+        };
+        self.documents.insert(path.to_path_buf(), doc);
+        self.send_open(path);
+    }
+
+    /// The document was edited: `changes` in order, ending at `text_after`.
+    pub fn change(&mut self, path: &Path, changes: &[ChangeSet], text_after: &Rope) {
+        if changes.is_empty() {
+            return;
+        }
+        let Some(doc) = self.documents.get_mut(path) else {
+            return;
+        };
+        let before = std::mem::replace(&mut doc.text, text_after.clone());
+        doc.version += 1;
+        let (Some(id), true) = (doc.server, doc.opened) else {
+            return;
+        };
+        let Some(instance) = self.servers.iter().find(|i| i.server.id() == id) else {
+            return;
+        };
+        let State::Running(caps) = &instance.state else {
+            return;
+        };
+        let full = || {
+            vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: text_after.to_string(),
+            }]
+        };
+        let content_changes = match sync_of(caps).change {
+            TextDocumentSyncKind::INCREMENTAL => {
+                incremental(&before, changes, text_after).unwrap_or_else(full)
+            }
+            TextDocumentSyncKind::FULL => full(),
+            _ => return,
+        };
+        instance
+            .server
+            .notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier::new(doc.uri.clone(), doc.version),
+                content_changes,
+            });
+    }
+
+    /// The document was saved.
+    pub fn save(&mut self, path: &Path) {
+        let Some(doc) = self.documents.get(path) else {
+            return;
+        };
+        let Some((server, caps)) = self.opened_server(doc) else {
+            return;
+        };
+        let Some(include_text) = sync_of(caps).save else {
+            return;
+        };
+        server.notify::<DidSaveTextDocument>(DidSaveTextDocumentParams {
+            text_document: TextDocumentIdentifier::new(doc.uri.clone()),
+            text: include_text.then(|| doc.text.to_string()),
+        });
+    }
+
+    /// The document closed (its editor went away).
+    pub fn close(&mut self, path: &Path) {
+        let Some(doc) = self.documents.remove(path) else {
+            return;
+        };
+        if let Some((server, caps)) = self.opened_server(&doc)
+            && sync_of(caps).open_close
+        {
+            server.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
+                text_document: TextDocumentIdentifier::new(doc.uri.clone()),
+            });
+        }
+    }
+
+    /// Restart the server of `path`'s document, or every server: a failed server is tried
+    /// again, and the documents open in it again.
+    pub fn restart(&mut self, path: Option<&Path>) {
+        let keys: Vec<(usize, PathBuf)> = match path {
+            Some(path) => {
+                let Some(doc) = self.documents.get(path) else {
+                    return;
+                };
+                let Some(spec) = self.config.registry.spec_for(&doc.language) else {
+                    return;
+                };
+                vec![(spec, self.root_of(path))]
+            }
+            None => {
+                let mut keys: Vec<_> = self
+                    .servers
+                    .iter()
+                    .map(|i| (i.spec, i.root.clone()))
+                    .collect();
+                keys.extend(self.failed.iter().cloned());
+                keys
+            }
+        };
+        for key in keys {
+            self.failed.remove(&key);
+            if let Some(ix) = self
+                .servers
+                .iter()
+                .position(|i| (i.spec, &i.root) == (key.0, &key.1))
+            {
+                let old = self.servers.remove(ix);
+                old.server.stop();
+            }
+            let paths: Vec<PathBuf> = self
+                .documents
+                .iter()
+                .filter(|(p, d)| {
+                    self.config.registry.spec_for(&d.language) == Some(key.0)
+                        && self.root_of(p) == key.1
+                })
+                .map(|(p, _)| p.clone())
+                .collect();
+            let id = paths.first().and_then(|p| {
+                let language = self.documents[p].language.clone();
+                self.server_of(p, &language)
+            });
+            for p in paths {
+                if let Some(doc) = self.documents.get_mut(&p) {
+                    doc.server = id;
+                    doc.opened = false;
+                }
+            }
+        }
+        self.events.push(HubEvent::CapabilitiesChanged);
+    }
+
+    /// Stop every server (the window closes).
+    pub fn shutdown(&mut self) {
+        for instance in self.servers.drain(..) {
+            instance.server.stop();
+        }
+        for doc in self.documents.values_mut() {
+            doc.server = None;
+            doc.opened = false;
+        }
+    }
+
+    /// Handle one of the servers' events; `now` is the time it arrived.
+    pub fn handle(&mut self, id: ServerId, event: ServerEvent, now: Instant) {
+        let Some(ix) = self.servers.iter().position(|i| i.server.id() == id) else {
+            // A stopped server's last words.
+            if let ServerEvent::Request(_) = event {
+                tracing::debug!("request from a stopped language server");
+            }
+            return;
+        };
+        let name = self.servers[ix].server.name().to_string();
+        match event {
+            ServerEvent::Initialized(result) => {
+                self.servers[ix].state = State::Running(Box::new(result.capabilities));
+                let paths: Vec<PathBuf> = self
+                    .documents
+                    .iter()
+                    .filter(|(_, d)| d.server == Some(id))
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                for p in paths {
+                    self.send_open(&p);
+                }
+                self.events.push(HubEvent::CapabilitiesChanged);
+            }
+            ServerEvent::InitializeFailed(message) => {
+                let instance = self.servers.remove(ix);
+                instance.server.kill();
+                self.give_up(&instance, format!("{name} failed to start: {message}"));
+            }
+            ServerEvent::Diagnostics(params) => {
+                let Some(path) = uri_to_path(&params.uri) else {
+                    return;
+                };
+                self.events.push(HubEvent::Diagnostics {
+                    path,
+                    server: name,
+                    version: params.version,
+                    diagnostics: params.diagnostics,
+                });
+            }
+            ServerEvent::Log(params) => {
+                tracing::info!(server = %name, kind = ?params.typ, "{}", params.message);
+            }
+            ServerEvent::ShowMessage(params) => {
+                self.events.push(HubEvent::ShowMessage {
+                    server: name,
+                    params,
+                });
+            }
+            ServerEvent::Progress(_) => {}
+            ServerEvent::Refresh(method) => {
+                self.events.push(HubEvent::Refresh {
+                    server: name,
+                    method,
+                });
+            }
+            ServerEvent::Request(request) => {
+                self.events.push(HubEvent::Request {
+                    server: name,
+                    request,
+                });
+            }
+            ServerEvent::Exited(info) => {
+                let mut instance = self.servers.remove(ix);
+                for doc in self.documents.values_mut() {
+                    if doc.server == Some(id) {
+                        doc.opened = false;
+                    }
+                }
+                self.events.push(HubEvent::CapabilitiesChanged);
+                if info.requested {
+                    return;
+                }
+                tracing::warn!(server = %name, code = ?info.code, stderr = %info.stderr_tail, "language server exited");
+                if matches!(instance.state, State::Starting) {
+                    let last = info.stderr_tail.lines().last().unwrap_or("").trim();
+                    let message = if last.is_empty() {
+                        format!("{name} failed to start.")
+                    } else {
+                        format!("{name} failed to start: {last}")
+                    };
+                    self.give_up(&instance, message);
+                    return;
+                }
+                // vscode-languageclient's `DefaultErrorHandler.closed`.
+                instance.crashes.push(now);
+                if instance.crashes.len() > MAX_RESTARTS {
+                    let first = instance.crashes[0];
+                    if now.saturating_duration_since(first) <= RESTART_WINDOW {
+                        let message = format!(
+                            "The {name} server crashed {} times in the last 3 minutes. The server will not be restarted. See the output for more information.",
+                            MAX_RESTARTS + 1
+                        );
+                        self.give_up(&instance, message);
+                        return;
+                    }
+                    instance.crashes.remove(0);
+                }
+                let crashes = instance.crashes;
+                let new_id = self.start(instance.spec, &instance.root);
+                if let Some(new_id) = new_id
+                    && let Some(new) = self.servers.iter_mut().find(|i| i.server.id() == new_id)
+                {
+                    new.crashes = crashes;
+                }
+                for doc in self.documents.values_mut() {
+                    if doc.server == Some(id) {
+                        doc.server = new_id;
+                    }
+                }
+            }
+        }
+    }
+
+    fn give_up(&mut self, instance: &Instance, message: String) {
+        self.failed.insert((instance.spec, instance.root.clone()));
+        let id = instance.server.id();
+        for doc in self.documents.values_mut() {
+            if doc.server == Some(id) {
+                doc.server = None;
+                doc.opened = false;
+            }
+        }
+        self.events.push(HubEvent::Failed {
+            server: instance.server.name().to_string(),
+            message,
+        });
+        self.events.push(HubEvent::CapabilitiesChanged);
+    }
+
+    fn opened_server<'a>(
+        &'a self,
+        doc: &Document,
+    ) -> Option<(&'a LanguageServer, &'a ServerCapabilities)> {
+        if !doc.opened {
+            return None;
+        }
+        let instance = self
+            .servers
+            .iter()
+            .find(|i| Some(i.server.id()) == doc.server)?;
+        match &instance.state {
+            State::Running(caps) => Some((&instance.server, caps)),
+            State::Starting => None,
+        }
+    }
+
+    fn send_open(&mut self, path: &Path) {
+        let Some(doc) = self.documents.get(path) else {
+            return;
+        };
+        let Some(instance) = self
+            .servers
+            .iter()
+            .find(|i| Some(i.server.id()) == doc.server)
+        else {
+            return;
+        };
+        let State::Running(caps) = &instance.state else {
+            return;
+        };
+        if doc.opened || !sync_of(caps).open_close {
+            return;
+        }
+        instance
+            .server
+            .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem::new(
+                    doc.uri.clone(),
+                    doc.language.clone(),
+                    doc.version,
+                    doc.text.to_string(),
+                ),
+            });
+        if let Some(doc) = self.documents.get_mut(path) {
+            doc.opened = true;
+        }
+    }
+
+    fn root_of(&self, path: &Path) -> PathBuf {
+        match &self.workspace {
+            Some(ws) if path.starts_with(ws) => ws.clone(),
+            _ => path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("/")),
+        }
+    }
+
+    /// The server for a document of `language` at `path`, started if needed.
+    fn server_of(&mut self, path: &Path, language: &str) -> Option<ServerId> {
+        let spec = self.config.registry.spec_for(language)?;
+        let root = self.root_of(path);
+        if self.failed.contains(&(spec, root.clone())) {
+            return None;
+        }
+        if let Some(i) = self
+            .servers
+            .iter()
+            .find(|i| i.spec == spec && i.root == root)
+        {
+            return Some(i.server.id());
+        }
+        let started = self.start(spec, &root);
+        if started.is_none() && !self.failed.contains(&(spec, root)) && self.missing.insert(spec) {
+            self.events.push(HubEvent::Missing {
+                language: language.to_string(),
+                server: self.config.registry.specs[spec].name.clone(),
+            });
+        }
+        started
+    }
+
+    /// Start the spec's server at `root`. `None` when its program is missing, or it could
+    /// not be launched (then the server is marked failed).
+    fn start(&mut self, spec: usize, root: &Path) -> Option<ServerId> {
+        let s = &self.config.registry.specs[spec];
+        let command = self.config.search.resolve(s)?;
+        let id = ServerId(self.next_id);
+        self.next_id += 1;
+        let options = StartOptions {
+            name: s.name.clone(),
+            root: root.to_path_buf(),
+            initialization_options: s.initialization_options.clone(),
+        };
+        let name = s.name.clone();
+        match LanguageServer::start(
+            id,
+            &command,
+            options,
+            self.config.launcher.as_ref(),
+            self.tx.clone(),
+        ) {
+            Ok(server) => {
+                tracing::info!(server = %name, root = %root.display(), "language server started");
+                self.servers.push(Instance {
+                    spec,
+                    root: root.to_path_buf(),
+                    server,
+                    state: State::Starting,
+                    crashes: Vec::new(),
+                });
+                Some(id)
+            }
+            // Deleted since the search found it: as good as missing.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
+                tracing::warn!(server = %name, %err, "cannot start the language server");
+                self.failed.insert((spec, root.to_path_buf()));
+                self.events.push(HubEvent::Failed {
+                    server: name.clone(),
+                    message: format!("{name} failed to start: {err}"),
+                });
+                None
+            }
+        }
+    }
+}
+
+/// The incremental content changes for `changes` applied to `before`; `None` when they do
+/// not fit it (the owner missed an edit), and the whole text is sent instead.
+fn incremental(
+    before: &Rope,
+    changes: &[ChangeSet],
+    after: &Rope,
+) -> Option<Vec<TextDocumentContentChangeEvent>> {
+    let mut text = before.clone();
+    let mut events = Vec::new();
+    for cs in changes {
+        if cs.len_before() != text.len_bytes() {
+            return None;
+        }
+        events.extend(content_changes(&text, cs));
+        cs.apply(&mut text).ok()?;
+    }
+    (text.len_bytes() == after.len_bytes()).then_some(events)
+}

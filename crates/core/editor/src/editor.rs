@@ -136,6 +136,9 @@ pub struct Editor {
     pub(crate) find: crate::find::FindModel,
     /// Document symbols and the buffer version they were computed for.
     symbols: Option<(u64, Vec<nv_syntax::Symbol>)>,
+    /// The edits since the last [`Editor::take_changes`], when someone keeps a copy of the
+    /// text in step (a language server).
+    tracked: Option<Vec<ChangeSet>>,
 }
 
 impl Editor {
@@ -166,6 +169,7 @@ impl Editor {
             selection_start: None,
             find: Default::default(),
             symbols: None,
+            tracked: None,
         }
     }
 
@@ -525,6 +529,20 @@ impl Editor {
         Ok(())
     }
 
+    /// Keep a log of edits for [`Editor::take_changes`], from the current text on.
+    pub fn track_changes(&mut self) {
+        self.tracked.get_or_insert_with(Vec::new);
+    }
+
+    /// The edits since tracking started or the last call, oldest first; each applies to the
+    /// text the one before it left. Empty when tracking is off.
+    pub fn take_changes(&mut self) -> Vec<ChangeSet> {
+        self.tracked
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
     /// Feed buffer changes to the syntax tree and remap auto-closed positions. Any change
     /// empties the cursor history, as VS Code's `CursorUndoRedoController` does on
     /// `onDidChangeModelContent`.
@@ -536,6 +554,9 @@ impl Editor {
             self.cursor_redo.clear();
             if let Some(s) = &mut self.syntax {
                 s.edit(&change.changes, &change.text_after);
+            }
+            if let Some(log) = &mut self.tracked {
+                log.push(change.changes.clone());
             }
             // A closer whose own char was deleted is gone, even if another closer moves in.
             self.autoclosed

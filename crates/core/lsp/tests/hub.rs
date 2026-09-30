@@ -1,0 +1,368 @@
+mod common;
+
+use nv_lsp::lsp::{self, request::Request};
+use nv_lsp::{
+    HubConfig, HubEvent, LspHub, ProcessLauncher, Registry, SearchPath, ServerRequest, ServerSpec,
+};
+use nv_text::{ChangeSet, Rope};
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn hub(args: &[&str]) -> LspHub {
+    let mut hub = LspHub::new(HubConfig {
+        registry: Registry {
+            specs: vec![ServerSpec::new("Fake", &["fake"], &[("nv-fake-lsp", args)])],
+        },
+        search: SearchPath::Verbatim,
+        launcher: Arc::new(common::fake_launcher),
+    });
+    hub.set_workspace(Some(PathBuf::from("/ws")));
+    hub
+}
+
+fn path(name: &str) -> PathBuf {
+    PathBuf::from("/ws").join(name)
+}
+
+/// Feed server events to the hub until `done` holds; the events it produced are returned.
+/// `clock` gives the arrival time of the n-th event.
+fn pump_with(
+    hub: &mut LspHub,
+    what: &str,
+    mut clock: impl FnMut(&nv_lsp::ServerEvent) -> Instant,
+    mut done: impl FnMut(&LspHub, &[HubEvent]) -> bool,
+) -> Vec<HubEvent> {
+    let rx = hub.server_events();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut out = Vec::new();
+    loop {
+        out.extend(hub.take_events());
+        if done(hub, &out) {
+            return out;
+        }
+        match rx.try_recv() {
+            Ok((id, ev)) => {
+                let now = clock(&ev);
+                hub.handle(id, ev, now);
+            }
+            Err(_) => {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+}
+
+fn pump(
+    hub: &mut LspHub,
+    what: &str,
+    done: impl FnMut(&LspHub, &[HubEvent]) -> bool,
+) -> Vec<HubEvent> {
+    pump_with(hub, what, |_| Instant::now(), done)
+}
+
+fn ready(hub: &mut LspHub, p: &Path) {
+    pump(hub, "the server to initialize", |h, _| {
+        h.server_for(p).is_some()
+    });
+}
+
+/// The server's copy of the document.
+fn server_text(hub: &LspHub, p: &Path) -> Option<String> {
+    let server = hub.server_for(p).expect("server runs").server;
+    let uri = nv_lsp::path_to_uri(p);
+    futures::executor::block_on(
+        server.request::<common::DocumentText>(serde_json::json!({ "uri": uri.as_str() })),
+    )
+    .expect("fake answers")
+}
+
+enum OpenDocuments {}
+impl Request for OpenDocuments {
+    type Params = serde_json::Value;
+    type Result = Vec<String>;
+    const METHOD: &'static str = "fake/openDocuments";
+}
+
+fn edit(text: &Rope, range: std::ops::Range<usize>, insert: &str) -> (ChangeSet, Rope) {
+    let cs = ChangeSet::from_edits(text.len_bytes(), &[(range, insert)]);
+    let mut after = text.clone();
+    cs.apply(&mut after).unwrap();
+    (cs, after)
+}
+
+#[test]
+fn a_document_opened_before_the_server_is_ready_reaches_it_with_later_edits() {
+    let mut hub = hub(&["--init-delay", "100"]);
+    let p = path("a.fake");
+    let text = Rope::from_str("héllo 😀 world\nsecond");
+    hub.open(&p, "fake", &text);
+    assert!(hub.server_for(&p).is_none(), "still initializing");
+    let (cs1, t1) = edit(&text, 11..11, "big ");
+    let (cs2, t2) = edit(&t1, 0..1, "H");
+    hub.change(&p, &[cs1, cs2], &t2);
+    ready(&mut hub, &p);
+    assert_eq!(
+        server_text(&hub, &p).as_deref(),
+        Some(t2.to_string().as_str())
+    );
+    assert_eq!(hub.document(&p).unwrap().version, 2);
+}
+
+#[test]
+fn incremental_edits_after_astral_characters_keep_the_server_in_step() {
+    let mut hub = hub(&[]);
+    let p = path("a.fake");
+    let mut text = Rope::from_str("😀a\r\nb😀c\nend");
+    hub.open(&p, "fake", &text);
+    ready(&mut hub, &p);
+    // Two batches of several edits each, on lines after CRLF and emoji.
+    let (cs1, t1) = edit(&text, 5..5, "x");
+    let (cs2, t2) = edit(&t1, 9..13, "🎉");
+    hub.change(&p, &[cs1, cs2], &t2);
+    text = t2;
+    let (cs3, t3) = edit(&text, text.len_bytes() - 3..text.len_bytes(), "");
+    hub.change(&p, &[cs3], &t3);
+    assert_eq!(
+        server_text(&hub, &p).as_deref(),
+        Some(t3.to_string().as_str())
+    );
+    assert_eq!(hub.document(&p).unwrap().version, 3);
+}
+
+#[test]
+fn a_full_sync_server_gets_the_whole_text() {
+    let mut hub = hub(&["--full-sync"]);
+    let p = path("a.fake");
+    let text = Rope::from_str("one two");
+    hub.open(&p, "fake", &text);
+    ready(&mut hub, &p);
+    let (cs, after) = edit(&text, 3..3, " and");
+    hub.change(&p, &[cs], &after);
+    assert_eq!(server_text(&hub, &p).as_deref(), Some("one and two"));
+}
+
+#[test]
+fn edits_that_do_not_fit_the_hubs_copy_send_the_whole_text() {
+    let mut hub = hub(&[]);
+    let p = path("a.fake");
+    hub.open(&p, "fake", &Rope::from_str("abc"));
+    ready(&mut hub, &p);
+    // A change set for a different text (the owner missed an edit).
+    let stale = ChangeSet::from_edits(10, &[(0..1, "z")]);
+    hub.change(&p, &[stale], &Rope::from_str("fresh text"));
+    assert_eq!(server_text(&hub, &p).as_deref(), Some("fresh text"));
+}
+
+#[test]
+fn diagnostics_and_configuration_requests_reach_the_owner() {
+    let mut hub = hub(&[]);
+    let p = path("a.fake");
+    hub.open(&p, "fake", &Rope::from_str("an error here"));
+    let events = pump(&mut hub, "diagnostics and configuration", |_, evs| {
+        let diags = evs.iter().any(
+            |e| matches!(e, HubEvent::Diagnostics { diagnostics, .. } if !diagnostics.is_empty()),
+        );
+        let config = evs.iter().any(|e| {
+            matches!(
+                e,
+                HubEvent::Request {
+                    request: ServerRequest::Configuration(..),
+                    ..
+                }
+            )
+        });
+        diags && config
+    });
+    let (path_seen, server, diagnostics) = events
+        .iter()
+        .find_map(|e| match e {
+            HubEvent::Diagnostics {
+                path,
+                server,
+                diagnostics,
+                ..
+            } if !diagnostics.is_empty() => {
+                Some((path.clone(), server.clone(), diagnostics.clone()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(path_seen, p);
+    assert_eq!(server, "Fake");
+    assert_eq!(diagnostics[0].message, "found error");
+    assert_eq!(diagnostics[0].range.start, lsp::Position::new(0, 3));
+}
+
+#[test]
+fn close_and_save_reach_the_server() {
+    let mut hub = hub(&[]);
+    let a = path("a.fake");
+    let b = path("b.fake");
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    hub.open(&b, "fake", &Rope::from_str("b"));
+    ready(&mut hub, &a);
+    hub.save(&a);
+    hub.close(&b);
+    let server = hub.server_for(&a).unwrap().server;
+    let open =
+        futures::executor::block_on(server.request::<OpenDocuments>(serde_json::Value::Null))
+            .unwrap();
+    assert_eq!(open, vec![nv_lsp::path_to_uri(&a).as_str().to_string()]);
+    let saved = format!("saved {}", nv_lsp::path_to_uri(&a).as_str());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !server.log().contains(&saved) {
+        assert!(Instant::now() < deadline, "no didSave: {:?}", server.log());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(hub.running(), vec!["Fake"], "one server for both files");
+}
+
+#[test]
+fn files_outside_the_workspace_get_a_server_rooted_at_their_folder() {
+    let mut hub = hub(&[]);
+    hub.open(&path("a.fake"), "fake", &Rope::from_str("a"));
+    hub.open(Path::new("/elsewhere/b.fake"), "fake", &Rope::from_str("b"));
+    hub.open(Path::new("/ws/c.txt"), "plaintext", &Rope::from_str("c"));
+    assert_eq!(hub.running().len(), 2);
+    assert!(
+        hub.take_events().is_empty(),
+        "plain text has no server, and says nothing"
+    );
+}
+
+#[test]
+fn a_missing_server_is_reported_once() {
+    let mut hub = LspHub::new(HubConfig {
+        registry: Registry {
+            specs: vec![ServerSpec::new(
+                "Fake",
+                &["fake"],
+                &[("nv-no-such-server-program", &[])],
+            )],
+        },
+        search: SearchPath::Dirs(vec![]),
+        launcher: Arc::new(ProcessLauncher),
+    });
+    hub.open(&path("a.fake"), "fake", &Rope::from_str("a"));
+    hub.open(&path("b.fake"), "fake", &Rope::from_str("b"));
+    let events = hub.take_events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(
+        matches!(&events[0], HubEvent::Missing { language, server } if language == "fake" && server == "Fake")
+    );
+    assert!(hub.running().is_empty());
+    assert!(hub.server_for(&path("a.fake")).is_none());
+}
+
+#[test]
+fn a_program_that_vanished_after_the_search_counts_as_missing() {
+    let mut hub = LspHub::new(HubConfig {
+        registry: Registry {
+            specs: vec![ServerSpec::new(
+                "Fake",
+                &["fake"],
+                &[("/nonexistent/nv-no-such-server-program", &[])],
+            )],
+        },
+        search: SearchPath::Verbatim,
+        launcher: Arc::new(ProcessLauncher),
+    });
+    hub.open(&path("a.fake"), "fake", &Rope::from_str("a"));
+    let events = hub.take_events();
+    assert!(
+        matches!(events.as_slice(), [HubEvent::Missing { .. }]),
+        "{events:?}"
+    );
+}
+
+fn count_exits(ev: &nv_lsp::ServerEvent, exits: &Cell<u32>) {
+    if matches!(ev, nv_lsp::ServerEvent::Exited(_)) {
+        exits.set(exits.get() + 1);
+    }
+}
+
+#[test]
+fn a_server_that_keeps_crashing_is_restarted_four_times_then_left_down() {
+    let mut hub = hub(&["--crash-on", "boom"]);
+    let p = path("a.fake");
+    let text = Rope::from_str("fine");
+    hub.open(&p, "fake", &text);
+    ready(&mut hub, &p);
+    // Every restarted server gets the document again, sees "boom" and crashes.
+    let (cs, after) = edit(&text, 4..4, " boom");
+    hub.change(&p, &[cs], &after);
+    let exits = Cell::new(0);
+    let events = pump_with(
+        &mut hub,
+        "the server to be given up",
+        |ev| {
+            count_exits(ev, &exits);
+            Instant::now()
+        },
+        |_, evs| evs.iter().any(|e| matches!(e, HubEvent::Failed { .. })),
+    );
+    assert_eq!(exits.get(), 5);
+    let message = events
+        .iter()
+        .find_map(|e| match e {
+            HubEvent::Failed { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        message,
+        "The Fake server crashed 5 times in the last 3 minutes. The server will not be restarted. See the output for more information."
+    );
+    assert!(hub.running().is_empty());
+    // Opening another file does not start it again.
+    hub.open(&path("b.fake"), "fake", &Rope::from_str("b"));
+    assert!(hub.running().is_empty());
+
+    // The restart command tries again, with the document as it is now.
+    let (cs, fixed) = edit(&after, 4..9, "");
+    hub.change(&p, &[cs], &fixed);
+    hub.restart(Some(&p));
+    ready(&mut hub, &p);
+    assert_eq!(server_text(&hub, &p).as_deref(), Some("fine"));
+    assert_eq!(server_text(&hub, &path("b.fake")).as_deref(), Some("b"));
+}
+
+#[test]
+fn crashes_spread_over_more_than_three_minutes_keep_restarting() {
+    let mut hub = hub(&["--crash-on", "boom"]);
+    let p = path("a.fake");
+    hub.open(&p, "fake", &Rope::from_str("boom"));
+    let start = Instant::now();
+    let exits = Cell::new(0);
+    pump_with(
+        &mut hub,
+        "seven crashes",
+        |ev| {
+            count_exits(ev, &exits);
+            start + Duration::from_secs(61) * exits.get()
+        },
+        |_, evs| {
+            assert!(!evs.iter().any(|e| matches!(e, HubEvent::Failed { .. })));
+            exits.get() >= 7
+        },
+    );
+    assert_eq!(hub.running(), vec!["Fake"]);
+    hub.shutdown();
+}
+
+#[test]
+fn restart_all_replaces_every_server() {
+    let mut hub = hub(&[]);
+    let p = path("a.fake");
+    hub.open(&p, "fake", &Rope::from_str("x"));
+    ready(&mut hub, &p);
+    let before = hub.server_for(&p).unwrap().server.id();
+    hub.restart(None);
+    ready(&mut hub, &p);
+    assert_ne!(hub.server_for(&p).unwrap().server.id(), before);
+    assert_eq!(server_text(&hub, &p).as_deref(), Some("x"));
+    assert_eq!(hub.running().len(), 1);
+}
