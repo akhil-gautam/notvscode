@@ -279,9 +279,14 @@ impl Workbench {
         let group = &mut self.terminals.groups[g];
         group.instances.remove(i);
         if group.instances.is_empty() {
+            // VS Code `_removeGroup`: an earlier group going moves the active one down; the
+            // active group going makes the next one (else the last) active.
             self.terminals.groups.remove(g);
-            if self.terminals.active_group >= g && self.terminals.active_group > 0 {
+            let groups = self.terminals.groups.len();
+            if self.terminals.active_group > g {
                 self.terminals.active_group -= 1;
+            } else if self.terminals.active_group >= groups {
+                self.terminals.active_group = groups.saturating_sub(1);
             }
         } else if group.active >= group.instances.len() || group.active > i {
             group.active = group.active.saturating_sub(1);

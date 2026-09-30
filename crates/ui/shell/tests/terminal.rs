@@ -165,6 +165,32 @@ fn new_focus_next_and_kill(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn killing_the_active_group_selects_the_next(cx: &mut TestAppContext) {
+    // VS Code `_removeGroup`: the group now at the killed one's index, else the last.
+    let h = setup(cx);
+    for _ in 0..3 {
+        run(&h, cx, "workbench.action.terminal.new");
+    }
+    let all = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.terminals.all().map(|t| t.id).collect::<Vec<_>>()
+        })
+        .unwrap();
+    let active = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.terminals.active().map(|t| t.id))
+            .unwrap()
+    };
+    run(&h, cx, "workbench.action.terminal.focusPrevious");
+    assert_eq!(active(cx), Some(all[1]));
+    run(&h, cx, "workbench.action.terminal.kill");
+    assert_eq!(active(cx), Some(all[2]), "the next group");
+    run(&h, cx, "workbench.action.terminal.kill");
+    assert_eq!(active(cx), Some(all[0]), "the last group");
+}
+
+#[gpui::test]
 fn a_failing_shell_exit_is_reported(cx: &mut TestAppContext) {
     let h = setup(cx);
     run(&h, cx, "workbench.action.terminal.new");
