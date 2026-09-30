@@ -345,7 +345,11 @@ pub fn parse(text: &str) -> Vec<Block> {
                 b.push_block(Block::Rule);
             }
             Event::TaskListMarker(done) => {
-                if let Some(Frame::Item { checked, .. }) = b.frames.last_mut() {
+                if b.flattened > 0 {
+                    // The item was flattened into an enclosing one: its box stays with its
+                    // own text, as the source wrote it.
+                    b.text(if done { "[x] " } else { "[ ] " }, false);
+                } else if let Some(Frame::Item { checked, .. }) = b.frames.last_mut() {
                     *checked = Some(done);
                 }
             }

@@ -161,3 +161,36 @@ fn ten_thousand_levels_of_nesting_are_flattened() {
         "{at:?}"
     );
 }
+
+#[test]
+fn a_flattened_task_item_keeps_its_own_checkbox() {
+    let n = nv_chat::markdown::MAX_DEPTH + 4;
+    let mut text: String = (0..n)
+        .map(|i| format!("{}- item {i}\n", "  ".repeat(i)))
+        .collect();
+    text.push_str(&format!("{}- [x] done\n", "  ".repeat(n)));
+    let blocks = parse(&text);
+    let mut checked = Vec::new();
+    let mut texts = Vec::new();
+    let mut stack: Vec<&[Block]> = vec![&blocks];
+    while let Some(blocks) = stack.pop() {
+        for b in blocks {
+            match b {
+                Block::List { items, .. } => {
+                    for item in items {
+                        checked.extend(item.checked);
+                        stack.push(&item.blocks);
+                    }
+                }
+                Block::Quote(inner) => stack.push(inner),
+                Block::Paragraph(spans) => texts.push(plain(spans)),
+                _ => {}
+            }
+        }
+    }
+    assert!(checked.is_empty(), "no kept item was a task: {checked:?}");
+    assert!(
+        texts.iter().any(|t| t.contains("[x] done")),
+        "the box stays with its text: {texts:?}"
+    );
+}
