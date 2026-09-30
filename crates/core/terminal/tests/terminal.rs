@@ -242,3 +242,22 @@ fn scrollback_is_limited_by_the_option() {
     }
     assert_eq!(term.history_size(), 3);
 }
+
+#[test]
+fn a_test_terminal_can_exit() {
+    let size = TerminalSize {
+        cols: 10,
+        rows: 2,
+        cell_width: 7.0,
+        cell_height: 14.0,
+    };
+    let mut t = Terminal::new_test(size, TerminalOptions::default());
+    t.simulate_exit(Some(3));
+    assert_eq!(t.poll_events(), vec![TerminalEvent::Exited(Some(3))]);
+    assert!(t.has_exited());
+    t.write(&b"ignored"[..]);
+    assert_eq!(t.take_written(), b"");
+    let mut killed = Terminal::new_test(size, TerminalOptions::default());
+    killed.simulate_exit(None);
+    assert_eq!(killed.poll_events(), vec![TerminalEvent::Exited(None)]);
+}

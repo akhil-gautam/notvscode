@@ -1,8 +1,8 @@
 //! The bottom panel: VS Code's tabs (Problems, Output, Debug Console, Terminal, Ports),
 //! the active one underlined, and the Maximize/Restore and Hide Panel actions. Each view's
 //! open command (`Toggle Terminal`, Ctrl+`) shows and focuses it, or hides the panel when
-//! it shows that view and has the focus. The views' own content (a real terminal, output
-//! channels, the debug REPL) is not implemented yet.
+//! it shows that view and has the focus. The Terminal view shows the terminals
+//! (`terminal_panel`); output channels and the debug REPL are not implemented yet.
 use crate::{
     globals::{AppHandler, ThemeExt},
     layout::{self as l, ShellColors},
@@ -163,7 +163,12 @@ impl Workbench {
 
     /// The tab bar's check for `view`: pinning shows the view, unpinning is refused for the
     /// last pinned one. An unpinned view that is active keeps its tab until another is chosen.
-    pub fn toggle_panel_view_pinned(&mut self, view: PanelView, cx: &mut Context<Self>) {
+    pub fn toggle_panel_view_pinned(
+        &mut self,
+        view: PanelView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.panel_pinned(view) {
             if self.pinned_panel_views() > 1 {
                 self.panel_unpinned.push(view);
@@ -172,6 +177,7 @@ impl Workbench {
             self.panel_unpinned.retain(|v| *v != view);
             self.panel_view = view;
         }
+        self.panel_changed(window, cx);
         cx.notify();
     }
 
@@ -223,7 +229,12 @@ impl Workbench {
     /// VS Code `setPanelHidden(false)`: the panel opens its view focused.
     pub fn show_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel_visible = true;
-        window.focus(&self.panel_focus, cx);
+        if self.panel_view == PanelView::Terminal {
+            // The Terminal view takes the focus itself, creating a terminal when there is none.
+            self.panel_changed(window, cx);
+        } else {
+            window.focus(&self.panel_focus, cx);
+        }
         cx.notify();
     }
 
@@ -322,8 +333,9 @@ impl Workbench {
                             .bg(border),
                     )
                 })
-                .on_click(cx.listener(move |wb, _, _, cx| {
+                .on_click(cx.listener(move |wb, _, window, cx| {
                     wb.panel_view = view;
+                    wb.panel_changed(window, cx);
                     cx.notify();
                 }))
                 .on_mouse_down(
@@ -388,6 +400,9 @@ impl Workbench {
             .debug_selector(|| "panel-body".into())
             .flex_1()
             .min_h_0()
+            .when(self.panel_view == PanelView::Terminal, |d| {
+                d.child(self.render_terminal_body())
+            })
             .children(self.panel_view.message().map(|m| {
                 div()
                     .debug_selector(|| "panel-message".into())
@@ -447,9 +462,12 @@ pub fn register_panel_commands(reg: &mut Registry<AppHandler>) {
     // The tab bar's checks run under their container's id; `show.toggleCompositePinned` is
     // the tab's own Hide, which names the view in its context (`{"view": ...}`).
     for view in PanelView::ALL {
-        register(reg, view.container_id(), view.title(), move |wb, _, cx| {
-            wb.toggle_panel_view_pinned(view, cx)
-        });
+        register(
+            reg,
+            view.container_id(),
+            view.title(),
+            move |wb, window, cx| wb.toggle_panel_view_pinned(view, window, cx),
+        );
     }
     reg.register(
         nv_command::CommandMeta {
@@ -462,8 +480,8 @@ pub fn register_panel_commands(reg: &mut Registry<AppHandler>) {
                 .get::<String>("view")
                 .and_then(|k| PanelView::from_key(&k))
             {
-                Workbench::update_active(cx, move |wb, _, cx| {
-                    wb.toggle_panel_view_pinned(view, cx)
+                Workbench::update_active(cx, move |wb, window, cx| {
+                    wb.toggle_panel_view_pinned(view, window, cx)
                 });
             }
         }),

@@ -27,6 +27,7 @@ pub mod quick_input;
 pub mod quick_open;
 pub mod search_view;
 pub mod settings;
+pub mod terminal_panel;
 pub mod theme_ext;
 pub mod theme_picker;
 pub mod user;
@@ -52,7 +53,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 62] = [
+pub const CONTEXT_KEYS: [&str; 71] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -115,6 +116,15 @@ pub const CONTEXT_KEYS: [&str; 62] = [
     "chatSessionHasActiveRequest",
     "chatHasToolConfirmation",
     "hasUndecidedChatEditingResource",
+    "terminalProcessSupported",
+    "terminalHasBeenCreated",
+    "terminalIsOpen",
+    "terminalFocus",
+    "terminalFocusInAny",
+    "terminalTextSelected",
+    "terminalTextSelectedInFocused",
+    "terminalAltBufferActive",
+    "terminalSplitPaneActive",
 ];
 
 pub fn init(cx: &mut App) {

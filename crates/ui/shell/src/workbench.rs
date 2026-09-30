@@ -57,6 +57,8 @@ pub struct Workbench {
     pub panel_focus: FocusHandle,
     /// The focus is in the panel (`panelFocus`).
     pub(crate) panel_focused: bool,
+    /// The Terminal view's terminals.
+    pub terminals: crate::terminal_panel::Terminals,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
     pub aux_visible: bool,
     /// Open documents, each shown in one editor group.
@@ -280,6 +282,7 @@ impl Workbench {
             replay_press: None,
             panel_focus,
             panel_focused: false,
+            terminals: Default::default(),
             aux_visible: true,
             documents: Vec::new(),
             mru: Vec::new(),
@@ -417,6 +420,7 @@ impl Workbench {
         self.write_explorer_context(&mut view);
         self.write_search_context(&mut view);
         self.write_panel_context(&mut view);
+        self.write_terminal_context(&mut view, cx);
         if let Some(doc) = self
             .documents
             .iter()

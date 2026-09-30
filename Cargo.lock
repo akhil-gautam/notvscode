@@ -3976,6 +3976,8 @@ dependencies = [
  "nv_review",
  "nv_settings",
  "nv_syntax",
+ "nv_terminal",
+ "nv_terminal_view",
  "nv_text",
  "nv_theme",
  "nv_threads",

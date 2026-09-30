@@ -405,6 +405,28 @@ pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
     style
 }
 
+/// The terminal style for `settings` under the current theme: `terminal.integrated.
+/// fontFamily`, else the editor's font.
+pub fn terminal_style(settings: &Settings, cx: &mut App) -> nv_terminal_view::TerminalStyle {
+    let names = cx.default_global::<FontNames>().clone();
+    let text_system = cx.text_system().clone();
+    // Waits for the background listing if it is running.
+    let names = names.0.get_or_init(|| text_system.all_font_names());
+    let t = &settings.terminal;
+    let families = if t.font_family.trim().is_empty() {
+        &settings.editor.font_family
+    } else {
+        &t.font_family
+    };
+    let family = resolve_font_family(families, names);
+    nv_terminal_view::TerminalStyle::new(
+        &cx.global::<ThemeGlobal>().0,
+        t,
+        family.into(),
+        nv_terminal::colors::TerminalLocation::Panel,
+    )
+}
+
 /// `editor.cursorBlinking` other than `solid` blinks.
 pub fn cursor_blinks(settings: &Settings) -> bool {
     settings.editor.cursor_blinking != CursorBlinking::Solid

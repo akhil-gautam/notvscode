@@ -6,6 +6,7 @@ use crate::{
 };
 use gpui::{AnyWindowHandle, App, BorrowAppContext, Global, Keystroke, KeystrokeEvent, Window};
 use nv_keymap::{KeyChord, KeyboardLayout, Resolution};
+use nv_terminal::{KeybindingMatch, SkipShell};
 use nv_widgets::busy;
 use std::time::{Duration, Instant};
 
@@ -132,14 +133,18 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     }
     // Follow the user's focus: commands act on the workbench of the window that got the key,
     // and `when` clauses see that window's context keys.
-    let ctx = match window.root::<Workbench>() {
+    let (ctx, skip_shell) = match window.root::<Workbench>() {
         Some(Some(root)) => {
-            // An IME composition in the focused editor owns the keys (VS Code's keybinding
-            // dispatch skips composition events), whatever gpui_macos sends here.
-            let composing = root.read(cx).documents.iter().any(|d| {
+            // An IME composition in the focused editor or terminal owns the keys (VS Code's
+            // keybinding dispatch skips composition events), whatever gpui_macos sends here.
+            let wb = root.read(cx);
+            let composing = wb.documents.iter().any(|d| {
                 let view = d.view.read(cx);
                 view.is_focused() && view.marked_range().is_some()
-            });
+            }) || wb
+                .terminals
+                .focused(cx)
+                .is_some_and(|t| t.view.read(cx).marked_text().is_some());
             if composing {
                 return;
             }
@@ -152,14 +157,22 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
                 }
                 root.update(cx, |wb, cx| wb.refocus_context_menu(window, cx));
             }
+            // A focused terminal keeps the keys the shell should get.
+            let wb = root.read(cx);
+            let skip_shell = wb
+                .terminals
+                .focused(cx)
+                .map(|_| SkipShell::from_settings(&wb.settings.settings().terminal));
             cx.set_global(ActiveWorkbench {
                 window: window.window_handle(),
                 workbench: root.downgrade(),
             });
-            root.read(cx).context(cx)
+            (root.read(cx).context(cx), skip_shell)
         }
-        _ => cx.global::<ContextKeysGlobal>().0.clone(),
+        _ => (cx.global::<ContextKeysGlobal>().0.clone(), None),
     };
+    let escape = ev.keystroke.key == "escape";
+    let cmd = ev.keystroke.modifiers.platform;
     // Editor commands only claim their keys (and chord prefixes) while an editor has text
     // focus; otherwise the key goes on to the focused widget (the palette's text field
     // handles cmd+a/c/v/x).
@@ -183,6 +196,21 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
         let (r, used) = km
             .keymap
             .resolve_chords_where(&km.pending, &candidates, &ctx, &keep);
+        // VS Code's terminal key handler (`attachCustomKeyEventHandler`): unless the
+        // workbench takes the key, xterm.js gets it, and no chord starts.
+        let found = match &r {
+            Resolution::Match { command, .. } => KeybindingMatch::Command(command),
+            Resolution::Pending => KeybindingMatch::MoreChordsNeeded,
+            Resolution::NoMatch => KeybindingMatch::NoMatch,
+        };
+        if skip_shell
+            .as_ref()
+            .is_some_and(|s| !s.workbench_handles(found, had_pending, escape, cmd))
+        {
+            km.pending.clear();
+            km.pending_since = None;
+            return (Resolution::NoMatch, had_pending, None);
+        }
         match (&r, used) {
             (Resolution::Pending, Some(chord)) => {
                 km.pending.push(chord);

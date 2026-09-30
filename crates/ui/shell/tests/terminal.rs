@@ -1,0 +1,216 @@
+//! The Terminal panel view: creating, focusing and killing terminals, the keys a focused
+//! terminal keeps, and a shell's exit. Terminals here have no process (the test backend).
+mod support;
+
+use gpui::TestAppContext;
+use nv_shell::panel::PanelView;
+use support::{Harness, setup};
+
+fn count(h: &Harness, cx: &mut TestAppContext) -> (usize, usize) {
+    h.window
+        .update(cx, |wb, _, _| {
+            (wb.terminals.groups.len(), wb.terminals.count())
+        })
+        .unwrap()
+}
+
+fn written(h: &Harness, cx: &mut TestAppContext) -> Vec<u8> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.terminals.active().unwrap().view.clone();
+            view.update(cx, |v, cx| v.update_terminal(cx, |t| t.take_written()))
+        })
+        .unwrap()
+}
+
+fn active_focused(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.terminals
+                .active()
+                .is_some_and(|t| t.view.read(cx).is_focused())
+        })
+        .unwrap()
+}
+
+fn run(h: &Harness, cx: &mut TestAppContext, command: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(command, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn toggle_terminal_creates_and_focuses_one(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let p = h.file("a.txt", "x\n");
+    h.open(cx, &p);
+    assert!(!h.context_true(cx, "terminalHasBeenCreated"));
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    assert_eq!(count(&h, cx), (1, 1));
+    assert!(active_focused(&h, cx));
+    for key in [
+        "terminalFocus",
+        "terminalIsOpen",
+        "terminalHasBeenCreated",
+        "terminalProcessSupported",
+    ] {
+        assert!(h.context_true(cx, key), "{key}");
+    }
+    h.bounds(cx, "terminal-body")
+        .expect("the terminal is drawn");
+    // Toggling again hides the panel and gives the editor focus back; the terminal lives on.
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    assert!(!h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+    assert!(!h.context_true(cx, "terminalFocus"));
+    assert!(h.context_true(cx, "editorTextFocus"));
+    assert_eq!(count(&h, cx), (1, 1));
+    // cmd+j shows the panel on the terminal, focused, without a second terminal.
+    cx.simulate_keystrokes(h.any, "cmd-j");
+    cx.run_until_parked();
+    assert_eq!(count(&h, cx), (1, 1));
+    assert!(active_focused(&h, cx));
+}
+
+#[gpui::test]
+fn keys_go_to_the_shell_unless_the_workbench_takes_them(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "ls");
+    cx.simulate_keystrokes(h.any, "enter ctrl-c ctrl-p");
+    assert_eq!(written(&h, cx), b"ls\r\x03\x10");
+    // Quick Open is in commandsToSkipShell, and cmd bindings always reach the workbench.
+    cx.simulate_keystrokes(h.any, "cmd-p");
+    cx.run_until_parked();
+    assert!(h.window.update(cx, |wb, _, _| wb.quick.is_some()).unwrap());
+    assert_eq!(written(&h, cx), b"");
+}
+
+#[gpui::test]
+fn send_keybindings_to_shell_keeps_the_keys(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(
+                    r#"{ "terminal.integrated.sendKeybindingsToShell": true }"#,
+                ))
+                .unwrap()
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "cmd-p");
+    cx.run_until_parked();
+    assert!(h.window.update(cx, |wb, _, _| wb.quick.is_none()).unwrap());
+    // Toggle Terminal is a skip-shell command, but the setting sends it on too.
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    assert!(h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+}
+
+#[gpui::test]
+fn new_focus_next_and_kill(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    run(&h, cx, "workbench.action.terminal.new");
+    run(&h, cx, "workbench.action.terminal.new");
+    assert_eq!(count(&h, cx), (2, 2));
+    let ids = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                (
+                    wb.terminals.active().map(|t| t.id),
+                    wb.terminals.all().map(|t| t.id).collect::<Vec<_>>(),
+                )
+            })
+            .unwrap()
+    };
+    let (active, all) = ids(cx);
+    assert_eq!(active, Some(all[1]), "the new terminal is active");
+    run(&h, cx, "workbench.action.terminal.focusNext");
+    assert_eq!(ids(cx).0, Some(all[0]), "wraps around");
+    assert!(active_focused(&h, cx));
+    run(&h, cx, "workbench.action.terminal.focusPrevious");
+    assert_eq!(ids(cx).0, Some(all[1]));
+    run(&h, cx, "workbench.action.terminal.kill");
+    assert_eq!(count(&h, cx), (1, 1));
+    assert_eq!(ids(cx).0, Some(all[0]));
+    assert!(active_focused(&h, cx), "the next terminal takes focus");
+    run(&h, cx, "workbench.action.terminal.kill");
+    assert_eq!(count(&h, cx), (0, 0));
+    assert!(
+        !h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap(),
+        "the last one closing hides the panel"
+    );
+}
+
+#[gpui::test]
+fn a_failing_shell_exit_is_reported(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    run(&h, cx, "workbench.action.terminal.new");
+    run(&h, cx, "workbench.action.terminal.new");
+    let exit = |cx: &mut TestAppContext, code: Option<i32>| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let view = wb.terminals.active().unwrap().view.clone();
+                view.update(cx, |v, cx| {
+                    v.update_terminal(cx, |t| t.simulate_exit(code));
+                    v.flush_events(cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    exit(cx, Some(0));
+    assert_eq!(count(&h, cx), (1, 1), "the terminal closes");
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.status_message()).unwrap(),
+        None
+    );
+    exit(cx, Some(127));
+    assert_eq!(count(&h, cx), (0, 0));
+    let message = h
+        .window
+        .update(cx, |wb, _, _| wb.status_message())
+        .unwrap()
+        .unwrap();
+    assert!(
+        message.starts_with("The terminal process \"")
+            && message.ends_with("\" terminated with exit code: 127."),
+        "{message}"
+    );
+}
+
+#[gpui::test]
+fn a_shell_that_cannot_start_says_why(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.update(nv_shell::terminal_panel::enable_pty);
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(
+                    r#"{ "terminal.integrated.cwd": "/nonexistent-nv-dir" }"#,
+                ))
+                .unwrap()
+        })
+        .unwrap();
+    run(&h, cx, "workbench.action.terminal.new");
+    assert_eq!(count(&h, cx), (0, 0));
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.status_message())
+            .unwrap()
+            .as_deref(),
+        Some(
+            "The terminal process failed to launch: Starting directory (cwd) \
+             \"/nonexistent-nv-dir\" does not exist."
+        )
+    );
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.panel_view).unwrap(),
+        PanelView::Terminal
+    );
+}

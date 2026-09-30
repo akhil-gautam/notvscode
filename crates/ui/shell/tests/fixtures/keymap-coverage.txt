@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 190 implemented, 813 deferred
-# when keys: 59 implemented, 376 deferred
+# commands: 194 implemented, 809 deferred
+# when keys: 68 implemented, 367 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -183,6 +183,10 @@ implemented workbench.action.showCommands
 implemented workbench.action.splitEditor
 implemented workbench.action.splitEditorLeft
 implemented workbench.action.splitEditorRight
+implemented workbench.action.terminal.focus
+implemented workbench.action.terminal.focusNext
+implemented workbench.action.terminal.focusPrevious
+implemented workbench.action.terminal.new
 implemented workbench.action.terminal.toggleTerminal
 implemented workbench.action.toggleAuxiliaryBar
 implemented workbench.action.togglePanel
@@ -923,13 +927,10 @@ deferred workbench.action.terminal.clearSelection
 deferred workbench.action.terminal.copySelection
 deferred workbench.action.terminal.findNext
 deferred workbench.action.terminal.findPrevious
-deferred workbench.action.terminal.focus
 deferred workbench.action.terminal.focusAccessibleBuffer
 deferred workbench.action.terminal.focusFind
 deferred workbench.action.terminal.focusHover
-deferred workbench.action.terminal.focusNext
 deferred workbench.action.terminal.focusNextPane
-deferred workbench.action.terminal.focusPrevious
 deferred workbench.action.terminal.focusPreviousPane
 deferred workbench.action.terminal.focusTabs
 deferred workbench.action.terminal.goToRecentDirectory
@@ -938,7 +939,6 @@ deferred workbench.action.terminal.hideSuggestWidget
 deferred workbench.action.terminal.hideSuggestWidgetAndNavigateHistory
 deferred workbench.action.terminal.killActiveTab
 deferred workbench.action.terminal.killEditor
-deferred workbench.action.terminal.new
 deferred workbench.action.terminal.newInNewWindow
 deferred workbench.action.terminal.openDetectedLink
 deferred workbench.action.terminal.openNativeConsole
@@ -1054,6 +1054,15 @@ when-implemented replaceInputFocussed
 when-implemented searchViewletFocus
 when-implemented searchViewletVisible
 when-implemented terminal.active
+when-implemented terminalAltBufferActive
+when-implemented terminalFocus
+when-implemented terminalFocusInAny
+when-implemented terminalHasBeenCreated
+when-implemented terminalIsOpen
+when-implemented terminalProcessSupported
+when-implemented terminalSplitPaneActive
+when-implemented terminalTextSelected
+when-implemented terminalTextSelectedInFocused
 when-implemented textInputFocus
 when-implemented treeElementCanCollapse
 when-implemented treeElementCanExpand
@@ -1383,7 +1392,6 @@ when-deferred tabShouldAcceptInlineEdit
 when-deferred tabShouldJumpToInlineEdit
 when-deferred taskCommandsRegistered
 when-deferred taskTerminalActive
-when-deferred terminalAltBufferActive
 when-deferred terminalChatActiveRequest
 when-deferred terminalChatAgentRegistered
 when-deferred terminalChatFocus
@@ -1394,19 +1402,11 @@ when-deferred terminalEditorFocus
 when-deferred terminalFindFocused
 when-deferred terminalFindInputFocused
 when-deferred terminalFindVisible
-when-deferred terminalFocus
-when-deferred terminalFocusInAny
-when-deferred terminalHasBeenCreated
-when-deferred terminalIsOpen
-when-deferred terminalProcessSupported
 when-deferred terminalShellIntegrationEnabled
 when-deferred terminalShellType
-when-deferred terminalSplitPaneActive
 when-deferred terminalSuggestWidgetVisible
 when-deferred terminalTabsFocus
 when-deferred terminalTabsSingularSelection
-when-deferred terminalTextSelected
-when-deferred terminalTextSelectedInFocused
 when-deferred terminalWebExtensionContributedProfile
 when-deferred testing.canRefresh
 when-deferred testing.hasAnyResults

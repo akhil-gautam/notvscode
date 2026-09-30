@@ -280,6 +280,19 @@ impl Terminal {
         }
     }
 
+    /// A test terminal's program exits with `code` (ignored by a real one).
+    pub fn simulate_exit(&mut self, code: Option<i32>) {
+        if let Backend::Test { listener, .. } = &self.backend {
+            use std::os::unix::process::ExitStatusExt;
+            let status = match code {
+                Some(c) => std::process::ExitStatus::from_raw((c & 0xff) << 8),
+                None => std::process::ExitStatus::from_raw(libc::SIGKILL),
+            };
+            listener.send_event(AlacEvent::ChildExit(status));
+            listener.send_event(AlacEvent::Exit);
+        }
+    }
+
     /// What a test terminal's program was sent since the last call.
     pub fn take_written(&mut self) -> Vec<u8> {
         match &mut self.backend {
