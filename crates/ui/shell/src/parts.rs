@@ -454,27 +454,41 @@ impl Workbench {
             .when(!self.sidebar_visible, |d| d.rounded_r(radius))
             // The item rows start at the card's top edge and end at its bottom edge, over
             // the 1pt border (measured: first icon centered at y 57 = 35 + 22).
-            .child(div().flex().flex_col().mt(px(-l::tokens::STROKE)).children(
-                ACTIVITY_ITEMS.iter().map(|(i, _)| {
-                    let view = match i {
-                        Icon::Files => Some(SidebarView::Explorer),
-                        Icon::SearchLarge => Some(SidebarView::Search),
-                        Icon::SourceControl => Some(SidebarView::Scm),
-                        _ => None,
-                    };
-                    let el =
-                        item(*i, view.is_some() && view == shown).when_some(view, |d, view| {
-                            d.on_click(cx.listener(move |wb, _, window, cx| {
-                                wb.click_activity(view, window, cx)
-                            }))
-                        });
-                    if *i == Icon::SourceControl && badge != "0" {
-                        with_badge(el, &badge)
-                    } else {
-                        el
-                    }
-                }),
-            ))
+            .child(
+                div().flex().flex_col().mt(px(-l::tokens::STROKE)).children(
+                    ACTIVITY_ITEMS
+                        .iter()
+                        .map(|(i, _)| {
+                            let view = match i {
+                                Icon::Files => Some(SidebarView::Explorer),
+                                Icon::SearchLarge => Some(SidebarView::Search),
+                                Icon::SourceControl => Some(SidebarView::Scm),
+                                _ => None,
+                            };
+                            let el = item(*i, view.is_some() && view == shown).when_some(
+                                view,
+                                |d, view| {
+                                    d.on_click(cx.listener(move |wb, _, window, cx| {
+                                        wb.click_activity(view, window, cx)
+                                    }))
+                                },
+                            );
+                            if *i == Icon::SourceControl && badge != "0" {
+                                with_badge(el, &badge)
+                            } else {
+                                el
+                            }
+                        })
+                        // The References container shows once its view was used.
+                        .chain(self.references.is_some().then(|| {
+                            item(Icon::References, shown == Some(SidebarView::References)).on_click(
+                                cx.listener(|wb, _, window, cx| {
+                                    wb.click_activity(SidebarView::References, window, cx)
+                                }),
+                            )
+                        })),
+                ),
+            )
             .child(
                 div()
                     .flex()
@@ -486,6 +500,10 @@ impl Workbench {
             SidebarView::Explorer => ("Explorer", self.render_explorer(c, cx)),
             SidebarView::Search => ("Search", self.render_search(window, cx)),
             SidebarView::Scm => ("Source Control", self.render_scm(cx)),
+            SidebarView::References => (
+                self.references.as_ref().map_or("References", |v| v.title()),
+                self.render_references(window, cx),
+            ),
         };
         let sidebar = div()
             .debug_selector(|| "sidebar".into())
@@ -528,6 +546,9 @@ impl Workbench {
                             })
                             .when(self.sidebar_view == SidebarView::Scm, |d| {
                                 d.children(self.render_scm_actions(cx))
+                            })
+                            .when(self.sidebar_view == SidebarView::References, |d| {
+                                d.children(self.render_references_actions(cx))
                             })
                             .child(toolbar_button(
                                 "explorer-more",

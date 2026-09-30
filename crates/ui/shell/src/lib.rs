@@ -33,6 +33,7 @@ pub mod problems;
 pub mod quick_diff;
 pub mod quick_input;
 pub mod quick_open;
+pub mod references_view;
 pub mod scm;
 pub mod scm_ops;
 pub mod scm_view;
@@ -64,7 +65,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 88] = [
+pub const CONTEXT_KEYS: [&str; 91] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -153,6 +154,9 @@ pub const CONTEXT_KEYS: [&str; 88] = [
     "markersNavigationVisible",
     "messageVisible",
     "referenceSearchVisible",
+    "reference-list.isActive",
+    "reference-list.hasResult",
+    "references-view.canNavigate",
 ];
 
 pub fn init(cx: &mut App) {

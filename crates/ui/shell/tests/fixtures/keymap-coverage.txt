@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 228 implemented, 775 deferred
-# when keys: 85 implemented, 350 deferred
+# commands: 231 implemented, 772 deferred
+# when keys: 87 implemented, 348 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -105,6 +105,9 @@ implemented list.toggleExpand
 implemented moveFileToTrash
 implemented outdent
 implemented redo
+implemented references-view.findReferences
+implemented references-view.next
+implemented references-view.prev
 implemented removeSecondaryCursors
 implemented renameFile
 implemented revealFileInOS
@@ -667,9 +670,6 @@ deferred quickInput.toggleCheckbox
 deferred quickInput.toggleHover
 deferred refactorPreview.apply
 deferred refactorPreview.toggleCheckedState
-deferred references-view.findReferences
-deferred references-view.next
-deferred references-view.prev
 deferred references-view.showCallHierarchy
 deferred remote.tunnel.closeInline
 deferred remote.tunnel.copyAddressInline
@@ -1061,7 +1061,9 @@ when-implemented matchFocus
 when-implemented messageVisible
 when-implemented multipleEditorGroups
 when-implemented openFolderWorkspaceSupport
+when-implemented reference-list.hasResult
 when-implemented referenceSearchVisible
+when-implemented references-view.canNavigate
 when-implemented replaceActive
 when-implemented replaceInputFocussed
 when-implemented scmRepository
@@ -1352,8 +1354,6 @@ when-deferred quickDiffDecorationCount
 when-deferred quickInputType
 when-deferred refactorPreview.enabled
 when-deferred refactorPreview.hasCheckedChanges
-when-deferred reference-list.hasResult
-when-deferred references-view.canNavigate
 when-deferred relatedInformationFocus
 when-deferred remoteFileDialogVisible
 when-deferred renameInputVisible

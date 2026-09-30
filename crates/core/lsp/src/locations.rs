@@ -136,6 +136,40 @@ impl ReferencesModel {
         })
     }
 
+    /// The references view's `nearest`: in `path`, the location containing `position`, else
+    /// the first ending after it, else the file's last; in another file, the first location
+    /// of the file with the longest URI prefix in common. (VS Code compares each file with
+    /// the first file's prefix length, not the best so far, so the last file beating the
+    /// first wins; this keeps that.)
+    pub fn view_nearest(&self, path: &Path, position: Position) -> Option<usize> {
+        let groups = self.group_ranges();
+        if let Some(g) = groups
+            .iter()
+            .find(|g| self.references[g.start].path == path)
+        {
+            let at = key(position);
+            let refs = || g.clone().map(|i| (i, &self.references[i]));
+            return refs()
+                .find(|(_, r)| key(r.range.start) <= at && at <= key(r.range.end))
+                .or_else(|| refs().find(|(_, r)| key(r.range.end) > at))
+                .map(|(i, _)| i)
+                .or(Some(g.end - 1));
+        }
+        let uri = path_to_uri(path).as_str().to_string();
+        let prefix = |g: &std::ops::Range<usize>| {
+            let other = path_to_uri(&self.references[g.start].path)
+                .as_str()
+                .to_string();
+            uri.bytes()
+                .zip(other.bytes())
+                .take_while(|(a, b)| a == b)
+                .count()
+        };
+        let first = prefix(groups.first()?);
+        let best = groups.iter().rposition(|g| prefix(g) > first).unwrap_or(0);
+        Some(groups[best].start)
+    }
+
     /// `nextOrPreviousReference`: within the file, then on to the next file's first (or the
     /// previous file's last), round the list.
     pub fn next_or_previous(&self, index: usize, next: bool) -> Option<usize> {

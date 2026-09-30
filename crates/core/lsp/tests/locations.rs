@@ -121,3 +121,24 @@ fn nearest_prefers_the_same_file_then_the_closest_and_next_wraps_across_files() 
     assert_eq!(one_file.next_or_previous(1, true), Some(0));
     assert_eq!(one_file.next_or_previous(9, true), None);
 }
+
+#[test]
+fn the_view_picks_the_location_at_the_cursor_else_the_next_else_the_last() {
+    let model = ReferencesModel::from_locations(Some(vec![
+        loc("a.rs", r(2, 4, 7)),
+        loc("a.rs", r(5, 0, 3)),
+        loc("src/b.rs", r(1, 0, 3)),
+        loc("src/c.rs", r(1, 0, 3)),
+    ]));
+    let at = |name: &str, line, ch| model.view_nearest(&p(name), Position::new(line, ch));
+    assert_eq!(at("a.rs", 2, 7), Some(0), "inside, at its end");
+    assert_eq!(at("a.rs", 3, 0), Some(1), "the first ending after");
+    assert_eq!(at("a.rs", 9, 0), Some(1), "the file's last");
+    // Another file: the last file sharing more of the URI than the first file does.
+    assert_eq!(at("src/d.rs", 0, 0), Some(3));
+    assert_eq!(at("z.rs", 0, 0), Some(0));
+    assert_eq!(
+        ReferencesModel::default().view_nearest(&p("a.rs"), Position::new(0, 0)),
+        None
+    );
+}

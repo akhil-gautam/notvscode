@@ -31,7 +31,7 @@ pub enum GotoKind {
 type Reply = Result<Option<GotoDefinitionResponse>, RequestError>;
 
 impl GotoKind {
-    fn supported(self, c: &ServerCapabilities) -> bool {
+    pub(crate) fn supported(self, c: &ServerCapabilities) -> bool {
         use lsp::{
             DeclarationCapability as Declaration, ImplementationProviderCapability as Impl, OneOf,
             TypeDefinitionProviderCapability as TypeDef,

@@ -134,6 +134,7 @@ icons! {
     Remove = "remove", 0xEB3B;
     Cloud = "cloud", 0xEBAA;
     DebugDisconnect = "debug-disconnect", 0xEAD0;
+    References = "references", 0xEB36;
 }
 
 impl Icon {

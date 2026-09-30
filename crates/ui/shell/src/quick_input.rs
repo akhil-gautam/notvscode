@@ -205,6 +205,7 @@ impl Workbench {
                     .iter()
                     .any(|input| *handle == input.focus_handle(cx))
             }),
+            crate::search_view::SidebarView::References => false,
             crate::search_view::SidebarView::Scm => self
                 .scm
                 .view

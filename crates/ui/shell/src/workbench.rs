@@ -171,6 +171,8 @@ pub struct Workbench {
     pub(crate) peek: Option<crate::peek::PeekSession>,
     /// F4 opened another file: the peek opens there with these locations.
     pub(crate) pending_peek: Option<(PathBuf, nv_lsp::ReferencesModel, &'static str)>,
+    /// The References view (Find All References), once used.
+    pub(crate) references: Option<crate::references_view::ReferencesView>,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -363,6 +365,7 @@ impl Workbench {
             link_request: 0,
             peek: None,
             pending_peek: None,
+            references: None,
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }
@@ -457,6 +460,7 @@ impl Workbench {
         self.write_terminal_context(&mut view, cx);
         self.write_scm_context(&mut view);
         self.write_peek_context(&mut view);
+        self.write_references_context(&mut view);
         if let Some(doc) = self
             .documents
             .iter()
