@@ -209,7 +209,7 @@ pub struct AgentSession {
 
 impl AgentSession {
     /// Start `spec`'s binary in `cwd` and open a session for `thread`. ACP agents speak to the
-    /// host directly; Claude Code goes through its bridge (`nv_adapters`).
+    /// host directly; Claude Code and Codex go through their bridges (`nv_adapters`).
     pub fn spawn(
         spec: &AgentSpec,
         binary: &Path,
@@ -218,22 +218,23 @@ impl AgentSession {
         thread: Thread,
         store: Option<ThreadStore>,
     ) -> std::io::Result<(AgentSession, async_channel::Receiver<Input>)> {
+        let launch = || {
+            Arc::new(ProcessLaunch {
+                binary: binary.to_path_buf(),
+                args: spec.args.clone(),
+                env: spec.env.clone(),
+                path_var: path_var.to_string(),
+            })
+        };
         let (peer, rx) = match spec.protocol {
             Protocol::Acp => Peer::spawn(spec.command(binary, &cwd, path_var))?,
             Protocol::ClaudeStreamJson => {
-                let (reader, writer) = nv_adapters::claude::bridge(Arc::new(ProcessLaunch {
-                    binary: binary.to_path_buf(),
-                    args: spec.args.clone(),
-                    env: spec.env.clone(),
-                    path_var: path_var.to_string(),
-                }))?;
+                let (reader, writer) = nv_adapters::claude::bridge(launch())?;
                 Peer::from_streams(reader, writer)
             }
             Protocol::CodexAppServer => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    format!("{} is not supported yet", spec.name),
-                ));
+                let (reader, writer) = nv_adapters::codex::bridge(launch())?;
+                Peer::from_streams(reader, writer)
             }
         };
         Ok(AgentSession::connect(

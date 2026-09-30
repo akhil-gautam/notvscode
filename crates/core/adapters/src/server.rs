@@ -7,6 +7,7 @@ use nv_jsonrpc::{Incoming, Peer};
 use serde_json::Value;
 use std::{
     io::{PipeReader, PipeWriter, Read},
+    process::Child,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -38,6 +39,20 @@ pub(crate) fn notify(peer: &Peer, session: &str, update: SessionUpdate) {
         "session/update",
         to_value(&SessionNotification::new(session.to_string(), update)),
     );
+}
+
+/// How the process ended, once it has closed its stdout; one that lingers is killed.
+pub(crate) fn exit_status(child: &mut Child) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(_) => return None,
+        }
+    }
+    let _ = child.kill();
+    child.wait().ok()
 }
 
 /// What the user decided about a tool call.

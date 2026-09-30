@@ -5,6 +5,7 @@
 //! every agent alike. The CLIs run unmodified, signed in as the user; nothing here sees a
 //! credential.
 pub mod claude;
+pub mod codex;
 mod launch;
 mod server;
 

@@ -5,7 +5,7 @@
 //! files itself; the agent host reviews them through git like any agent that does.
 use crate::{
     launch::{Launch, Transport},
-    server::{Decision, StderrTail, ask_permission, notify, spawn_server, to_value},
+    server::{Decision, StderrTail, ask_permission, exit_status, notify, spawn_server, to_value},
 };
 use agent_client_protocol_schema::{
     ProtocolVersion,
@@ -745,20 +745,6 @@ impl Session {
         };
         self.end_turn(result);
     }
-}
-
-/// How the process ended, once it has closed its stdout; one that lingers is killed.
-fn exit_status(child: &mut Child) -> Option<std::process::ExitStatus> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(1);
-    while std::time::Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(_) => return None,
-        }
-    }
-    let _ = child.kill();
-    child.wait().ok()
 }
 
 /// The context window after a turn, from the result's per-model usage.

@@ -1,0 +1,625 @@
+//! The Codex bridge against a scripted stand-in for `codex app-server` that replays a recorded
+//! turn (tests/fixtures/codex-write.jsonl) and asks for approvals like it does.
+mod common;
+
+use common::Client;
+use nv_acp::{
+    decode,
+    schema::v1::{
+        InitializeResponse, LoadSessionResponse, NewSessionResponse, PlanEntryStatus,
+        PromptResponse, SessionConfigId, SessionConfigKind, SessionConfigValueId, SessionId,
+        SessionModeId, SessionUpdate, StopReason, ToolCallContent, ToolCallStatus, ToolKind,
+    },
+    text_block,
+};
+use nv_adapters::{Launch, Transport, codex};
+use serde_json::{Value, json};
+use std::{
+    io::{self, BufRead, BufReader, PipeWriter, Write, pipe},
+    path::Path,
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+const FIXTURE: &str = include_str!("fixtures/codex-write.jsonl");
+const THREAD: &str = "01a0efcd-c879-7f10-a40f-6c02cc8fd51d";
+const TURN: &str = "01a0efcd-c989-7473-9ec6-3c2735f87150";
+const FILE_CHANGE: &str = "exec-a220826f-b8cd-49c0-be7d-d1dca92fbec6";
+
+fn fixture() -> Vec<Value> {
+    FIXTURE
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// Every request and notification the stand-in received, in order.
+#[derive(Clone, Default)]
+struct FakeCodex {
+    seen: Arc<Mutex<Vec<Value>>>,
+    /// Exit before answering `initialize`, with this on stderr.
+    fail_start: Option<&'static str>,
+}
+
+fn send(out: &mut PipeWriter, v: &Value) {
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+fn note(method: &str, params: Value) -> Value {
+    json!({"method": method, "params": params})
+}
+
+fn completed(status: &str, error: Value) -> Value {
+    note(
+        "turn/completed",
+        json!({"threadId": THREAD, "turn": {"id": TURN, "items": [], "status": status, "error": error}}),
+    )
+}
+
+fn command_item(status: &str, output: Option<&str>, exit: Option<i32>) -> Value {
+    json!({"type": "commandExecution", "id": "exec-run", "command": "/bin/zsh -lc 'cargo test'",
+        "cwd": "/work/demo", "status": status,
+        "commandActions": [{"type": "unknown", "command": "cargo test"}],
+        "aggregatedOutput": output, "exitCode": exit})
+}
+
+/// A turn waiting for the client's answer to an approval: what follows on each decision.
+struct Waiting {
+    request: Value,
+    accepted: Vec<Value>,
+    declined: Vec<Value>,
+}
+
+impl FakeCodex {
+    fn run(&self, stdin: io::PipeReader, mut out: PipeWriter, mut err: PipeWriter) {
+        if let Some(message) = self.fail_start {
+            let _ = writeln!(err, "{message}");
+            return;
+        }
+        let lines = fixture();
+        let mut waiting: Option<Waiting> = None;
+        for line in BufReader::new(stdin).lines() {
+            let Ok(line) = line else { break };
+            let m: Value = serde_json::from_str(&line).unwrap();
+            self.seen.lock().unwrap().push(m.clone());
+            let id = m["id"].clone();
+            let reply = |out: &mut PipeWriter, result: Value| {
+                send(out, &json!({"id": id, "result": result}));
+            };
+            let Some(method) = m["method"].as_str() else {
+                // The answer to an approval.
+                let Some(w) = waiting.take() else { continue };
+                assert_eq!(m["id"], w.request["id"]);
+                let decision = m["result"]["decision"].as_str().unwrap();
+                let rest = if decision.starts_with("accept") {
+                    w.accepted
+                } else {
+                    w.declined
+                };
+                for l in &rest {
+                    send(&mut out, l);
+                }
+                continue;
+            };
+            match method {
+                "initialize" => reply(&mut out, lines[0]["result"].clone()),
+                "thread/start" => reply(&mut out, lines[1]["result"].clone()),
+                "thread/resume" if m["params"]["threadId"] == THREAD => {
+                    reply(&mut out, lines[1]["result"].clone())
+                }
+                "thread/resume" => send(
+                    &mut out,
+                    &json!({"id": id, "error": {"code": -32600, "message": "thread not found"}}),
+                ),
+                "model/list" => reply(
+                    &mut out,
+                    json!({"data": [
+                        {"id": "gpt-5.6-luna", "model": "gpt-5.6-luna", "displayName": "GPT-5.6 Luna", "description": "Fast", "hidden": false, "isDefault": true},
+                        {"id": "gpt-5.6-sol", "model": "gpt-5.6-sol", "displayName": "GPT-5.6 Sol", "description": "Deep", "hidden": false, "isDefault": false},
+                        {"id": "internal", "model": "internal", "displayName": "Internal", "description": "", "hidden": true, "isDefault": false}
+                    ], "nextCursor": null}),
+                ),
+                "turn/interrupt" => {
+                    reply(&mut out, json!({}));
+                    send(&mut out, &completed("interrupted", Value::Null));
+                }
+                "turn/start" => {
+                    reply(&mut out, lines[2]["result"].clone());
+                    match m["params"]["input"][0]["text"].as_str().unwrap_or("") {
+                        "write" => {
+                            let at = lines
+                                .iter()
+                                .position(|l| {
+                                    l["method"] == "item/completed"
+                                        && l["params"]["item"]["id"] == FILE_CHANGE
+                                })
+                                .unwrap();
+                            for l in &lines[3..at] {
+                                send(&mut out, l);
+                            }
+                            let request = json!({"id": 900, "method": "item/fileChange/requestApproval", "params": {
+                                "itemId": FILE_CHANGE, "threadId": THREAD, "turnId": TURN, "startedAtMs": 0, "reason": null}});
+                            send(&mut out, &request);
+                            let mut declined = lines[at].clone();
+                            declined["params"]["item"]["status"] = json!("declined");
+                            let mut after_decline = vec![declined];
+                            after_decline.extend(lines[at + 1..].iter().cloned());
+                            waiting = Some(Waiting {
+                                request,
+                                accepted: lines[at..].to_vec(),
+                                declined: after_decline,
+                            });
+                        }
+                        "run" => {
+                            send(
+                                &mut out,
+                                &note(
+                                    "item/started",
+                                    json!({"threadId": THREAD, "turnId": TURN, "item": command_item("inProgress", None, None)}),
+                                ),
+                            );
+                            let request = json!({"id": 901, "method": "item/commandExecution/requestApproval", "params": {
+                                "itemId": "exec-run", "threadId": THREAD, "turnId": TURN, "startedAtMs": 0, "command": "cargo test", "cwd": "/work/demo", "reason": "needs the network"}});
+                            send(&mut out, &request);
+                            let delta = |d: &str| {
+                                note(
+                                    "item/commandExecution/outputDelta",
+                                    json!({"threadId": THREAD, "turnId": TURN, "itemId": "exec-run", "delta": d}),
+                                )
+                            };
+                            waiting = Some(Waiting {
+                                request,
+                                accepted: vec![
+                                    delta("running 2 tests\n"),
+                                    delta("test result: ok\n"),
+                                    note(
+                                        "item/completed",
+                                        json!({"threadId": THREAD, "turnId": TURN, "item": command_item("completed", Some("running 2 tests\ntest result: ok\n"), Some(0))}),
+                                    ),
+                                    completed("completed", Value::Null),
+                                ],
+                                declined: vec![
+                                    note(
+                                        "item/completed",
+                                        json!({"threadId": THREAD, "turnId": TURN, "item": command_item("declined", None, None)}),
+                                    ),
+                                    completed("completed", Value::Null),
+                                ],
+                            });
+                        }
+                        "hang" => {
+                            send(
+                                &mut out,
+                                &note(
+                                    "item/started",
+                                    json!({"threadId": THREAD, "turnId": TURN, "item": {"type": "agentMessage", "id": "msg-1", "text": ""}}),
+                                ),
+                            );
+                            send(
+                                &mut out,
+                                &note(
+                                    "item/agentMessage/delta",
+                                    json!({"threadId": THREAD, "turnId": TURN, "itemId": "msg-1", "delta": "Working"}),
+                                ),
+                            );
+                        }
+                        "plan" => {
+                            send(
+                                &mut out,
+                                &note(
+                                    "turn/plan/updated",
+                                    json!({"threadId": THREAD, "turnId": TURN, "explanation": null, "plan": [
+                                        {"step": "Read the code", "status": "completed"},
+                                        {"step": "Fix the bug", "status": "inProgress"},
+                                        {"step": "Run the tests", "status": "pending"}
+                                    ]}),
+                                ),
+                            );
+                            send(
+                                &mut out,
+                                &note(
+                                    "item/completed",
+                                    json!({"threadId": THREAD, "turnId": TURN, "item": {"type": "agentMessage", "id": "msg-2", "text": "Planned."}}),
+                                ),
+                            );
+                            send(&mut out, &completed("completed", Value::Null));
+                        }
+                        "fail" => {
+                            send(
+                                &mut out,
+                                &note(
+                                    "error",
+                                    json!({"threadId": THREAD, "turnId": TURN, "willRetry": true, "error": {"message": "Reconnecting... 1/5"}}),
+                                ),
+                            );
+                            send(
+                                &mut out,
+                                &note(
+                                    "error",
+                                    json!({"threadId": THREAD, "turnId": TURN, "willRetry": false, "error": {"message": "{\"type\":\"error\",\"status\":400,\"error\":{\"type\":\"invalid_request_error\",\"message\":\"The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.\"}}"}}),
+                                ),
+                            );
+                            send(&mut out, &completed("failed", Value::Null));
+                        }
+                        "die" => {
+                            let _ = writeln!(err, "thread 'main' panicked: out of memory");
+                            let _ = err.flush();
+                            return;
+                        }
+                        _ => send(&mut out, &completed("completed", Value::Null)),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn requests(&self, method: &str) -> Vec<Value> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m["method"] == method)
+            .map(|m| m["params"].clone())
+            .collect()
+    }
+
+    fn answers(&self) -> Vec<Value> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m["method"].is_null())
+            .map(|m| m["result"].clone())
+            .collect()
+    }
+}
+
+impl Launch for FakeCodex {
+    fn launch(&self, args: &[String], _cwd: &Path) -> io::Result<Transport> {
+        assert!(
+            args.is_empty(),
+            "the configured args (app-server) are enough"
+        );
+        let (stdin_r, stdin_w) = pipe()?;
+        let (stdout_r, stdout_w) = pipe()?;
+        let (stderr_r, stderr_w) = pipe()?;
+        let me = self.clone();
+        thread::spawn(move || me.run(stdin_r, stdout_w, stderr_w));
+        Ok(Transport {
+            reader: Box::new(stdout_r),
+            writer: Box::new(stdin_w),
+            stderr: Some(Box::new(stderr_r)),
+            child: None,
+        })
+    }
+}
+
+fn client(fake: &FakeCodex) -> Client {
+    Client::new(codex::bridge(Arc::new(fake.clone())).unwrap())
+}
+
+#[test]
+fn a_new_session_starts_a_codex_thread_with_the_users_settings_and_a_model_picker() {
+    let fake = FakeCodex::default();
+    let mut client = client(&fake);
+    let init: InitializeResponse = decode(client.wait(client.acp.initialize()).unwrap()).unwrap();
+    assert_eq!(init.agent_info.unwrap().name, "Codex");
+    let id = client.acp.new_session(Path::new("/work/demo"));
+    let new: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
+    assert_eq!(new.session_id.0.as_ref(), THREAD);
+
+    assert_eq!(
+        fake.requests("initialize")[0]["clientInfo"]["name"],
+        "notvscode"
+    );
+    assert_eq!(fake.requests("initialized").len(), 1);
+    // No approval or sandbox override: the user's Codex configuration applies.
+    assert_eq!(
+        fake.requests("thread/start")[0],
+        json!({"cwd": "/work/demo"})
+    );
+
+    let modes = new.modes.unwrap();
+    assert_eq!(modes.current_mode_id.0.as_ref(), "read-only");
+    let names: Vec<_> = modes
+        .available_modes
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(names, ["Read Only", "Auto", "Full Access"]);
+
+    let options = new.config_options.unwrap();
+    let SessionConfigKind::Select(select) = &options[0].kind else {
+        panic!("model is a select")
+    };
+    assert_eq!(select.current_value.0.as_ref(), "gpt-5.6-luna");
+    let json = serde_json::to_value(&options[0]).unwrap();
+    let names: Vec<_> = json["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["GPT-5.6 Luna", "GPT-5.6 Sol"]);
+}
+
+#[test]
+fn a_recorded_turn_streams_messages_commands_and_an_approved_file_change() {
+    let fake = FakeCodex::default();
+    let mut client = client(&fake);
+    let session = client.start();
+    assert_eq!(client.prompt(&session, "write"), Ok(StopReason::EndTurn));
+    assert_eq!(
+        client.text(),
+        "I’m checking the required guidance, then I’ll create the file exactly as requested.\n\n\
+         Using the required skill to keep this file operation scoped and exact.\n\ndone"
+    );
+    assert_eq!(
+        fake.requests("turn/start")[0],
+        json!({"threadId": THREAD, "input": [{"type": "text", "text": "write"}]})
+    );
+
+    let calls: Vec<_> = client
+        .updates
+        .iter()
+        .filter_map(|u| match u {
+            SessionUpdate::ToolCall(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    let [command, edit] = calls[..] else {
+        panic!("{calls:?}")
+    };
+    assert_eq!(
+        (command.title.as_str(), command.kind),
+        ("`pwd && ls -la`", ToolKind::Execute)
+    );
+    assert_eq!(
+        (edit.title.as_str(), edit.kind),
+        ("Edit /work/demo/hello.txt", ToolKind::Edit)
+    );
+    let [ToolCallContent::Diff(diff)] = &edit.content[..] else {
+        panic!("{:?}", edit.content)
+    };
+    assert_eq!(
+        (diff.old_text.as_deref(), diff.new_text.as_str()),
+        (None, "hi\n")
+    );
+
+    let asked = &client.asked[0];
+    assert_eq!(asked.tool_call.tool_call_id.0.as_ref(), FILE_CHANGE);
+    assert_eq!(
+        asked.tool_call.fields.title.as_deref(),
+        Some("Edit /work/demo/hello.txt")
+    );
+    assert_eq!(fake.answers(), [json!({"decision": "accept"})]);
+
+    let done: Vec<_> = client
+        .updates
+        .iter()
+        .filter_map(|u| match u {
+            SessionUpdate::ToolCallUpdate(u) => {
+                Some((u.tool_call_id.0.to_string(), u.fields.status))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        done.contains(&(FILE_CHANGE.to_string(), Some(ToolCallStatus::Completed))),
+        "{done:?}"
+    );
+    let usage = client.updates.iter().rev().find_map(|u| match u {
+        SessionUpdate::UsageUpdate(u) => Some((u.used, u.size)),
+        _ => None,
+    });
+    assert_eq!(usage, Some((25885, 258400)));
+}
+
+#[test]
+fn command_output_streams_into_the_tool_call_and_approvals_map_to_codex_decisions() {
+    let fake = FakeCodex::default();
+    let mut client = client(&fake);
+    let session = client.start();
+    client.answer = "always";
+    assert_eq!(client.prompt(&session, "run"), Ok(StopReason::EndTurn));
+    let asked = &client.asked[0];
+    assert_eq!(
+        asked.tool_call.fields.title.as_deref(),
+        Some("`cargo test`")
+    );
+    let last = client
+        .updates
+        .iter()
+        .rev()
+        .find_map(|u| match u {
+            SessionUpdate::ToolCallUpdate(u) => Some(u.fields.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(last.status, Some(ToolCallStatus::Completed));
+    let Some([ToolCallContent::Content(c)]) = last.content.as_deref() else {
+        panic!("{last:?}")
+    };
+    let text = serde_json::to_value(&c.content).unwrap();
+    assert_eq!(text["text"], "```\nrunning 2 tests\ntest result: ok\n```");
+
+    client.answer = "reject";
+    client.updates.clear();
+    assert_eq!(client.prompt(&session, "run"), Ok(StopReason::EndTurn));
+    let failed = client.updates.iter().any(|u| {
+        matches!(u, SessionUpdate::ToolCallUpdate(u) if u.fields.status == Some(ToolCallStatus::Failed))
+    });
+    assert!(failed);
+    assert_eq!(
+        fake.answers(),
+        [
+            json!({"decision": "acceptForSession"}),
+            json!({"decision": "decline"})
+        ]
+    );
+}
+
+#[test]
+fn cancel_interrupts_the_running_turn() {
+    let fake = FakeCodex::default();
+    let mut client = client(&fake);
+    let session = client.start();
+    let id = client.acp.prompt(&session, vec![text_block("hang")]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while client.text().is_empty() {
+        assert!(Instant::now() < deadline);
+        client.drain(10);
+    }
+    client.acp.cancel(&session);
+    let stop: PromptResponse = decode(client.wait(id).unwrap()).unwrap();
+    assert_eq!(stop.stop_reason, StopReason::Cancelled);
+    assert_eq!(
+        fake.requests("turn/interrupt"),
+        [json!({"threadId": THREAD, "turnId": TURN})]
+    );
+}
+
+#[test]
+fn the_plan_and_whole_messages_are_shown() {
+    let fake = FakeCodex::default();
+    let mut client = client(&fake);
+    let session = client.start();
+    assert_eq!(client.prompt(&session, "plan"), Ok(StopReason::EndTurn));
+    assert_eq!(client.text(), "Planned.");
+    let plan = client
+        .updates
+        .iter()
+        .find_map(|u| match u {
+            SessionUpdate::Plan(p) => Some(p),
+            _ => None,
+        })
+        .unwrap();
+    let entries: Vec<_> = plan
+        .entries
+        .iter()
+        .map(|e| (e.content.as_str(), e.status.clone()))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("Read the code", PlanEntryStatus::Completed),
+            ("Fix the bug", PlanEntryStatus::InProgress),
+            ("Run the tests", PlanEntryStatus::Pending)
+        ]
+    );
+}
+
+#[test]
+fn failed_turns_report_codexs_error_and_a_crash_its_stderr() {
+    let fake = FakeCodex::default();
+    let mut client = client(&fake);
+    let session = client.start();
+    let err = client.prompt(&session, "fail").unwrap_err();
+    assert_eq!(
+        err.message,
+        "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account."
+    );
+    let err = client.prompt(&session, "die").unwrap_err();
+    assert!(err.message.contains("exited"), "{}", err.message);
+    assert!(err.message.contains("out of memory"), "{}", err.message);
+    let err = client.prompt(&session, "again").unwrap_err();
+    assert!(err.message.contains("exited"), "{}", err.message);
+}
+
+#[test]
+fn mode_and_model_changes_apply_to_the_next_turn() {
+    let fake = FakeCodex::default();
+    let mut client = client(&fake);
+    let session = client.start();
+    client
+        .wait(
+            client
+                .acp
+                .set_mode(&session, &SessionModeId::new("full-access")),
+        )
+        .unwrap();
+    let id = client.acp.set_config_option(
+        &session,
+        &SessionConfigId::new("model"),
+        &SessionConfigValueId::new("gpt-5.6-sol"),
+    );
+    let options = client.wait(id).unwrap();
+    assert_eq!(options["configOptions"][0]["currentValue"], "gpt-5.6-sol");
+    assert_eq!(client.prompt(&session, "hi"), Ok(StopReason::EndTurn));
+    let start = &fake.requests("turn/start")[0];
+    assert_eq!(start["model"], "gpt-5.6-sol");
+    assert_eq!(start["approvalPolicy"], "never");
+    assert_eq!(start["sandboxPolicy"], json!({"type": "dangerFullAccess"}));
+
+    let err = client
+        .wait(client.acp.set_mode(&session, &SessionModeId::new("yolo")))
+        .unwrap_err();
+    assert_eq!(err.message, "unknown mode");
+}
+
+#[test]
+fn load_resumes_the_codex_thread_and_an_unknown_one_is_an_error() {
+    let fake = FakeCodex::default();
+    let mut client = client(&fake);
+    client.wait(client.acp.initialize()).unwrap();
+    let id = client
+        .acp
+        .load_session(&SessionId::new(THREAD), Path::new("/work/demo"));
+    let _: LoadSessionResponse = decode(client.wait(id).unwrap()).unwrap();
+    assert_eq!(
+        fake.requests("thread/resume")[0],
+        json!({"threadId": THREAD, "cwd": "/work/demo", "excludeTurns": true})
+    );
+    assert_eq!(
+        client.prompt(&SessionId::new(THREAD), "hi"),
+        Ok(StopReason::EndTurn)
+    );
+
+    let id = client
+        .acp
+        .load_session(&SessionId::new("gone"), Path::new("/work/demo"));
+    let err = client.wait(id).unwrap_err();
+    assert!(err.message.contains("thread not found"), "{}", err.message);
+}
+
+#[test]
+fn a_codex_that_cannot_start_reports_its_stderr() {
+    let fake = FakeCodex {
+        fail_start: Some("Error: not logged in. Run `codex login`."),
+        ..FakeCodex::default()
+    };
+    let mut client = client(&fake);
+    client.wait(client.acp.initialize()).unwrap();
+    let err = client
+        .wait(client.acp.new_session(Path::new("/work/demo")))
+        .unwrap_err();
+    assert!(err.message.contains("codex login"), "{}", err.message);
+}
+
+#[test]
+fn display_commands_drop_the_login_shell_wrapper() {
+    assert_eq!(
+        codex::display_command("/bin/zsh -lc 'ls -la'", None),
+        "ls -la"
+    );
+    assert_eq!(codex::display_command("bash -lc make", None), "make");
+    assert_eq!(codex::display_command("git status", None), "git status");
+    assert_eq!(
+        codex::display_command(
+            "/bin/zsh -lc 'rg foo'",
+            Some(&json!([{"type": "search", "command": "rg foo"}]))
+        ),
+        "rg foo"
+    );
+    assert_eq!(
+        codex::mode_of(&json!("never"), &json!({"type": "dangerFullAccess"})),
+        "full-access"
+    );
+    assert_eq!(
+        codex::mode_of(&json!("on-request"), &json!({"type": "workspaceWrite"})),
+        "auto"
+    );
+}

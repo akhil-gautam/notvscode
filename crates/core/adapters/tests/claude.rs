@@ -1,18 +1,18 @@
 //! The Claude Code bridge against a scripted stand-in for `claude` that replays a recorded
 //! session (tests/fixtures/claude-write.jsonl) and answers control requests like it does.
+mod common;
+
+use common::Client;
 use nv_acp::{
-    AcpClient, AgentRequest, ClientEvent, classify, decode,
+    decode,
     schema::v1::{
-        ContentBlock, InitializeResponse, LoadSessionResponse, NewSessionResponse,
-        PermissionOptionId, PlanEntryStatus, PromptResponse, RequestPermissionOutcome,
-        RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-        SessionConfigId, SessionConfigKind, SessionConfigValueId, SessionId, SessionModeId,
-        SessionUpdate, StopReason, ToolCallContent, ToolCallStatus, ToolKind,
+        InitializeResponse, LoadSessionResponse, NewSessionResponse, PlanEntryStatus,
+        PromptResponse, SessionConfigId, SessionConfigKind, SessionConfigValueId, SessionId,
+        SessionModeId, SessionUpdate, StopReason, ToolCallContent, ToolCallStatus, ToolKind,
     },
     text_block,
 };
 use nv_adapters::{Launch, Transport, claude};
-use nv_jsonrpc::{Incoming, Peer, RequestId, RpcError};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, PipeWriter, Write, pipe},
@@ -181,104 +181,10 @@ impl Launch for FakeClaude {
     }
 }
 
-struct Client {
-    acp: AcpClient,
-    rx: async_channel::Receiver<Incoming>,
-    updates: Vec<SessionUpdate>,
-    asked: Vec<RequestPermissionRequest>,
-    /// The option picked for permission requests.
-    answer: &'static str,
-}
-
-impl Client {
-    fn new(fake: &FakeClaude) -> Client {
-        let (reader, writer) = claude::bridge(Arc::new(fake.clone())).unwrap();
-        let (peer, rx) = Peer::from_streams(reader, writer);
-        Client {
-            acp: AcpClient::new(peer),
-            rx,
-            updates: Vec::new(),
-            asked: Vec::new(),
-            answer: "allow",
-        }
-    }
-
-    /// Handle everything until the response to `id`.
-    fn wait(&mut self, id: RequestId) -> Result<Value, RpcError> {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            assert!(Instant::now() < deadline, "no response to {id:?}");
-            let Ok(incoming) = self.rx.try_recv() else {
-                thread::sleep(Duration::from_millis(2));
-                continue;
-            };
-            match classify(incoming) {
-                Some(ClientEvent::Update(n)) => self.updates.push(n.update),
-                Some(ClientEvent::Request(AgentRequest::RequestPermission(req, reply))) => {
-                    self.asked.push(*req);
-                    reply.ok(RequestPermissionResponse::new(
-                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
-                            PermissionOptionId::new(self.answer),
-                        )),
-                    ));
-                }
-                Some(ClientEvent::Response { id: got, result }) if got == id => return result,
-                Some(ClientEvent::Closed(_)) => panic!("bridge closed"),
-                _ => {}
-            }
-        }
-    }
-
-    /// Updates arriving within `ms` (notifications sent after a response).
-    fn drain(&mut self, ms: u64) {
-        let deadline = Instant::now() + Duration::from_millis(ms);
-        while Instant::now() < deadline {
-            match self.rx.try_recv() {
-                Ok(incoming) => {
-                    if let Some(ClientEvent::Update(n)) = classify(incoming) {
-                        self.updates.push(n.update);
-                    }
-                }
-                Err(_) => thread::sleep(Duration::from_millis(2)),
-            }
-        }
-    }
-
-    fn start(&mut self) -> SessionId {
-        let init: InitializeResponse = decode(self.wait(self.acp.initialize()).unwrap()).unwrap();
-        assert!(init.agent_capabilities.load_session);
-        let new: NewSessionResponse = decode(
-            self.wait(self.acp.new_session(Path::new("/work/demo")))
-                .unwrap(),
-        )
-        .unwrap();
-        new.session_id
-    }
-
-    fn prompt(&mut self, session: &SessionId, text: &str) -> Result<StopReason, RpcError> {
-        let id = self.acp.prompt(session, vec![text_block(text)]);
-        self.wait(id)
-            .map(|v| decode::<PromptResponse>(v).unwrap().stop_reason)
-    }
-
-    fn text(&self) -> String {
-        self.updates
-            .iter()
-            .filter_map(|u| match u {
-                SessionUpdate::AgentMessageChunk(c) => match &c.content {
-                    ContentBlock::Text(t) => Some(t.text.as_str()),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect()
-    }
-}
-
 #[test]
 fn a_new_session_starts_claude_in_stream_json_mode_with_modes_models_and_commands() {
     let fake = FakeClaude::default();
-    let mut client = Client::new(&fake);
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
     let init: InitializeResponse = decode(client.wait(client.acp.initialize()).unwrap()).unwrap();
     assert_eq!(init.agent_info.unwrap().name, "Claude Code");
     let id = client.acp.new_session(Path::new("/work/demo"));
@@ -324,7 +230,7 @@ fn a_new_session_starts_claude_in_stream_json_mode_with_modes_models_and_command
 #[test]
 fn a_recorded_turn_streams_text_and_a_write_that_asks_for_permission() {
     let fake = FakeClaude::default();
-    let mut client = Client::new(&fake);
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
     let session = client.start();
     assert_eq!(client.prompt(&session, "write"), Ok(StopReason::EndTurn));
     assert_eq!(client.text(), "Done.");
@@ -402,7 +308,7 @@ fn a_recorded_turn_streams_text_and_a_write_that_asks_for_permission() {
 #[test]
 fn always_allow_passes_claudes_suggested_rule_and_reject_denies() {
     let fake = FakeClaude::default();
-    let mut client = Client::new(&fake);
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
     let session = client.start();
     client.answer = "always";
     assert_eq!(client.prompt(&session, "write"), Ok(StopReason::EndTurn));
@@ -431,7 +337,7 @@ fn always_allow_passes_claudes_suggested_rule_and_reject_denies() {
 #[test]
 fn cancel_interrupts_the_turn() {
     let fake = FakeClaude::default();
-    let mut client = Client::new(&fake);
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
     let session = client.start();
     let id = client.acp.prompt(&session, vec![text_block("hang")]);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -453,7 +359,7 @@ fn cancel_interrupts_the_turn() {
 #[test]
 fn todo_write_becomes_the_plan_and_subagent_messages_are_not_shown() {
     let fake = FakeClaude::default();
-    let mut client = Client::new(&fake);
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
     let session = client.start();
     assert_eq!(client.prompt(&session, "todo"), Ok(StopReason::EndTurn));
     let plan = client
@@ -485,7 +391,7 @@ fn todo_write_becomes_the_plan_and_subagent_messages_are_not_shown() {
 #[test]
 fn turn_limits_errors_and_crashes_end_the_turn() {
     let fake = FakeClaude::default();
-    let mut client = Client::new(&fake);
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
     let session = client.start();
     assert_eq!(
         client.prompt(&session, "limit"),
@@ -510,7 +416,7 @@ fn a_claude_that_cannot_start_reports_its_stderr() {
         fail_start: Some("Invalid API key · Please run /login"),
         ..FakeClaude::default()
     };
-    let mut client = Client::new(&fake);
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
     client.wait(client.acp.initialize()).unwrap();
     let err = client
         .wait(client.acp.new_session(Path::new("/work/demo")))
@@ -521,7 +427,7 @@ fn a_claude_that_cannot_start_reports_its_stderr() {
 #[test]
 fn load_resumes_the_session_and_mode_and_model_changes_are_control_requests() {
     let fake = FakeClaude::default();
-    let mut client = Client::new(&fake);
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
     client.wait(client.acp.initialize()).unwrap();
     let session = SessionId::new("c1593083-cfdf-404e-a4ae-b71785651cc1");
     let id = client.acp.load_session(&session, Path::new("/work/demo"));
@@ -565,7 +471,7 @@ fn load_resumes_the_session_and_mode_and_model_changes_are_control_requests() {
 #[test]
 fn unknown_sessions_are_errors() {
     let fake = FakeClaude::default();
-    let mut client = Client::new(&fake);
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
     client.wait(client.acp.initialize()).unwrap();
     let err = client.prompt(&SessionId::new("nope"), "hi").unwrap_err();
     assert_eq!(err.message, "unknown session");

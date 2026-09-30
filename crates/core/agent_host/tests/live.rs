@@ -2,7 +2,7 @@
 //! `NV_LIVE_AGENTS=1 cargo test -p nv_agent_host --test live -- --ignored --nocapture`.
 //! They spend a little of the user's quota (one short prompt per agent).
 use nv_agent_host::{AgentSession, NoDocuments, Status};
-use nv_agents::{Protocol, Registry, SearchPath};
+use nv_agents::{Registry, SearchPath};
 use nv_threads::{Entry, Part, Stop, Thread};
 use std::time::{Duration, Instant};
 
@@ -48,44 +48,20 @@ fn installed_agents_answer_a_prompt() {
         let Some(binary) = d.binary.clone() else {
             continue;
         };
-        if d.spec.protocol == Protocol::CodexAppServer {
-            continue;
-        }
         let dir = tempfile::tempdir().expect("tempdir");
         let cwd = dir.path().canonicalize().expect("canonical");
         let thread = Thread::new(cwd.clone(), nv_threads::now_ms());
         let (mut session, rx) =
             AgentSession::spawn(&d.spec, &binary, &path_var, cwd, thread, None).expect("spawn");
-        session
-            .prompt("Reply with the single word pong and nothing else. Do not use tools.")
-            .expect("prompt");
-        let deadline = Instant::now() + Duration::from_secs(180);
-        while session.is_busy() && Instant::now() < deadline {
-            match rx.try_recv() {
-                Ok(input) => {
-                    session.handle(input, &mut NoDocuments);
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
+        let (mut stop, mut said) = pong(&mut session, &rx);
+        // An account can lack the configured default model (Codex): try the next one offered.
+        if let Some(Stop::Error { message }) = &stop
+            && let Some(other) = other_model(&session)
+        {
+            println!("{}: {message}; retrying with {other}", d.spec.id);
+            session.set_config_option("model", &other);
+            (stop, said) = pong(&mut session, &rx);
         }
-        let t = session.thread();
-        let said: String = t
-            .entries
-            .iter()
-            .filter_map(|e| match e {
-                Entry::Agent { parts, .. } => Some(parts),
-                _ => None,
-            })
-            .flatten()
-            .filter_map(|p| match p {
-                Part::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        let stop = t.entries.iter().rev().find_map(|e| match e {
-            Entry::Agent { stop, .. } => stop.clone(),
-            _ => None,
-        });
         println!("{}: {:?} {stop:?} {said:?}", d.spec.id, session.status());
         match stop {
             Some(Stop::EndTurn) => assert!(said.to_lowercase().contains("pong"), "{said:?}"),
@@ -107,4 +83,53 @@ fn installed_agents_answer_a_prompt() {
             }
         }
     }
+}
+
+/// Ask for "pong"; returns how the turn ended and what the agent said in it.
+fn pong(
+    session: &mut AgentSession,
+    rx: &async_channel::Receiver<nv_agent_host::Input>,
+) -> (Option<Stop>, String) {
+    if session
+        .prompt("Reply with the single word pong and nothing else. Do not use tools.")
+        .is_err()
+    {
+        return (None, String::new());
+    }
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while session.is_busy() && Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok(input) => {
+                session.handle(input, &mut NoDocuments);
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    let Some(Entry::Agent { parts, stop, .. }) = session.thread().entries.last() else {
+        return (None, String::new());
+    };
+    let said = parts
+        .iter()
+        .filter_map(|p| match p {
+            Part::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    (stop.clone(), said)
+}
+
+/// A model the session offers other than the current one.
+fn other_model(session: &AgentSession) -> Option<String> {
+    let option = session
+        .config_options()
+        .iter()
+        .find(|o| o.id.0.as_ref() == "model")?;
+    let json = serde_json::to_value(option).ok()?;
+    let current = json["currentValue"].as_str()?;
+    json["options"]
+        .as_array()?
+        .iter()
+        .filter_map(|o| o["value"].as_str())
+        .find(|v| *v != current)
+        .map(str::to_string)
 }
