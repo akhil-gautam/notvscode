@@ -3942,6 +3942,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_scm"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "nv_settings"
 version = "0.1.0"
 dependencies = [
