@@ -119,6 +119,8 @@ pub(crate) enum MessageSource {
     Open(std::path::PathBuf),
     /// Saving this document failed.
     Save(crate::documents::DocId),
+    /// The open folder's `.vscode/settings.json` could not be applied; applying it clears it.
+    WorkspaceSettings,
     /// Anything else (settings, file operations): the next open or save clears it.
     Other,
 }

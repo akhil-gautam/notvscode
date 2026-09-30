@@ -2,17 +2,51 @@
 //! Close Folder, the folder's `.vscode/settings.json`, the window title and command center
 //! naming it, and what is remembered across sessions (recently opened folders and files,
 //! each folder's editor history) in `storage.json`.
-use crate::{documents::update_workbench, settings::SettingsWatch, workbench::Workbench};
+use crate::{
+    documents::update_workbench,
+    settings::SettingsWatch,
+    workbench::{MessageSource, StatusMessage, Workbench},
+};
 use gpui::{App, Context, Global, PathPromptOptions, PromptLevel, Window};
 use nv_workspace::Storage;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 /// `storage.json`: where it lives (`None` keeps it in memory, as in tests) and its contents.
 pub struct StorageGlobal {
     pub path: Option<PathBuf>,
     pub data: Storage,
+    writer: Arc<StorageWriter>,
 }
 impl Global for StorageGlobal {}
+
+/// Writes `storage.json` off the UI thread: the latest contents wait in `pending`, and one
+/// background write at a time takes them, so a burst of changes is written once or twice.
+#[derive(Default)]
+struct StorageWriter {
+    pending: Mutex<Option<String>>,
+    running: AtomicBool,
+}
+
+impl StorageWriter {
+    fn take(&self) -> Option<String> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    fn write(path: &Path, json: &str) {
+        if let Err(err) = Storage::write_json(path, json) {
+            tracing::warn!(path = %path.display(), %err, "cannot write storage");
+        }
+    }
+}
 
 /// Read `storage.json` from `path` and keep writing it there.
 pub fn load_storage(cx: &mut App, path: PathBuf) {
@@ -20,6 +54,7 @@ pub fn load_storage(cx: &mut App, path: PathBuf) {
     cx.set_global(StorageGlobal {
         path: Some(path),
         data,
+        writer: Arc::default(),
     });
 }
 
@@ -28,21 +63,70 @@ pub fn storage(cx: &App) -> Option<&Storage> {
     cx.try_global::<StorageGlobal>().map(|s| &s.data)
 }
 
-/// Change the remembered state and write it out (errors are logged, never fatal).
+/// Change the remembered state and write it out in the background (errors are logged,
+/// never fatal).
 pub fn update_storage(cx: &mut App, f: impl FnOnce(&mut Storage)) {
     if !cx.has_global::<StorageGlobal>() {
         cx.set_global(StorageGlobal {
             path: None,
             data: Storage::default(),
+            writer: Arc::default(),
         });
     }
     let global = cx.global_mut::<StorageGlobal>();
     f(&mut global.data);
-    if let Some(path) = &global.path
-        && let Err(err) = global.data.save(path)
-    {
-        tracing::warn!(path = %path.display(), %err, "cannot write storage");
+    let Some(path) = global.path.clone() else {
+        return;
+    };
+    let json = match global.data.to_json() {
+        Ok(json) => json,
+        Err(err) => {
+            tracing::warn!(%err, "cannot serialize storage");
+            return;
+        }
+    };
+    let writer = global.writer.clone();
+    *writer.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(json);
+    if writer.running.swap(true, Ordering::AcqRel) {
+        return;
     }
+    cx.background_executor()
+        .spawn(async move {
+            loop {
+                while let Some(json) = writer.take() {
+                    StorageWriter::write(&path, &json);
+                }
+                writer.running.store(false, Ordering::Release);
+                // Contents that arrived after the last take, while `running` was still set.
+                let more = writer
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some();
+                if !more || writer.running.swap(true, Ordering::AcqRel) {
+                    break;
+                }
+            }
+        })
+        .detach();
+}
+
+/// Write what is still waiting to be written, now (before quitting). A background write in
+/// flight (of older contents) is given a moment to finish first, so it cannot land last.
+pub fn flush_storage(cx: &mut App) {
+    let Some(global) = cx.try_global::<StorageGlobal>() else {
+        return;
+    };
+    let (Some(path), Some(json)) = (&global.path, global.writer.take()) else {
+        return;
+    };
+    for _ in 0..200 {
+        if !global.writer.running.load(Ordering::Acquire) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    StorageWriter::write(path, &json);
 }
 
 /// The folder's display name (`${rootName}`): its last component.
@@ -191,10 +275,7 @@ impl Workbench {
         self.folder = None;
         self.workspace_watcher = None;
         self.context.set("workbenchState", "empty");
-        if let Err(err) = self.settings.set_workspace(None) {
-            tracing::warn!(%err, "workspace settings not cleared");
-        }
-        self.apply_settings(window, cx);
+        self.clear_workspace_settings(window, cx);
         self.on_folder_changed(window, cx);
         self.sync_editor_state(window, cx);
     }
@@ -206,22 +287,57 @@ impl Workbench {
             let path = nv_settings::workspace_settings_path(folder);
             watch.follow(cx, &path, reload_every_workspace_settings);
         }
-        let text = self.folder.as_ref().and_then(|f| {
-            let path = nv_settings::workspace_settings_path(f);
-            match std::fs::read_to_string(&path) {
-                Ok(t) => Some(t),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-                Err(err) => {
-                    tracing::warn!(path = %path.display(), %err, "cannot read workspace settings");
-                    None
-                }
-            }
-        });
-        if let Err(err) = self.settings.set_workspace(text.as_deref()) {
-            tracing::warn!(%err, "workspace settings not applied");
+        let Some(path) = self
+            .folder
+            .as_deref()
+            .map(nv_settings::workspace_settings_path)
+        else {
+            self.clear_workspace_settings(window, cx);
             return;
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => Some(t),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
+                tracing::warn!(path = %path.display(), %err, "cannot read workspace settings");
+                self.workspace_settings_error(&path, &err.to_string(), cx);
+                return;
+            }
+        };
+        match self.settings.set_workspace(text.as_deref()) {
+            Ok(()) => {
+                self.clear_message(&MessageSource::WorkspaceSettings);
+                self.apply_settings(window, cx);
+            }
+            Err(err) => {
+                tracing::warn!(%err, "workspace settings not applied");
+                let err = err.to_string();
+                let detail = err.strip_prefix("settings.json: ").unwrap_or(&err);
+                self.workspace_settings_error(&path, detail, cx);
+            }
         }
+    }
+
+    /// No folder: drop the workspace layer and apply that.
+    fn clear_workspace_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(err) = self.settings.set_workspace(None) {
+            tracing::warn!(%err, "workspace settings not applied");
+        }
+        self.clear_message(&MessageSource::WorkspaceSettings);
         self.apply_settings(window, cx);
+    }
+
+    /// The folder's settings file cannot be read or parsed: the previous settings stay, and
+    /// the status bar says why (until the file is fixed, or the next open or save).
+    fn workspace_settings_error(&mut self, path: &Path, detail: &str, cx: &mut Context<Self>) {
+        self.message = Some(StatusMessage {
+            text: format!(
+                "Unable to apply the workspace settings in '{}': {detail}",
+                tildify(path)
+            ),
+            source: MessageSource::WorkspaceSettings,
+        });
+        cx.notify();
     }
 
     /// `workbench.action.clearRecentFiles`: asks first, like VS Code.

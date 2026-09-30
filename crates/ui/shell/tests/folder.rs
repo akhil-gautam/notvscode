@@ -59,6 +59,16 @@ fn the_folder_names_the_window_and_command_center(cx: &mut TestAppContext) {
     assert_eq!(h.title(cx), "main.rs — ws");
     assert!(h.edited(cx));
     let _ = h.bounds(cx, "command-center").expect("drawn");
+    let label = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.command_center_label())
+            .unwrap()
+    };
+    assert_eq!(label(cx), "ws");
+    run(&h, cx, "workbench.action.closeFolder");
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert_eq!(label(cx), nv_shell::parts::COMMAND_CENTER_LABEL);
 }
 
 #[gpui::test]
@@ -145,8 +155,20 @@ fn open_recent_lists_folders_then_files(cx: &mut TestAppContext) {
             ),
         ]
     );
-    // Descriptions are fuzzy-matched too and hold the random temp folder name; a longer
-    // query keeps a chance match inside it out.
+    // VS Code's plain quick pick filter: substrings and camel case parts of the label or
+    // the description (not scattered characters, see nv_workspace's quick_pick tests);
+    // sorted by label with no separators.
+    cx.simulate_input(h.any, "a");
+    let rows = quick_rows(&h, cx);
+    assert_eq!(
+        rows[0].0, "alpha",
+        "a prefix match of the label first: {rows:?}"
+    );
+    assert!(rows.iter().all(|r| r.2.is_none()), "{rows:?}");
+    cx.simulate_keystrokes(h.any, "backspace");
+    cx.simulate_input(h.any, "nmd");
+    assert_eq!(quick_rows(&h, cx).len(), 1, "{:?}", quick_rows(&h, cx));
+    cx.simulate_keystrokes(h.any, "backspace backspace backspace");
     cx.simulate_input(h.any, "notes.md");
     assert_eq!(quick_rows(&h, cx).len(), 1, "{:?}", quick_rows(&h, cx));
     cx.simulate_keystrokes(h.any, "enter");
@@ -266,4 +288,74 @@ fn the_workspace_settings_watch_moves_into_a_new_vscode_folder(cx: &mut TestAppC
         })
         .unwrap();
     assert_eq!(tab, 2);
+}
+
+#[gpui::test]
+fn storage_is_written_in_the_background_latest_state_last(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let storage = h.dir.join("state").join("storage.json");
+    let p = storage.clone();
+    cx.update(|cx| nv_shell::load_storage(cx, p));
+    let (a, b) = (h.dir.join("a.md"), h.dir.join("b.md"));
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, |s| s.add_recent_file(a.clone()));
+        nv_shell::folder::update_storage(cx, |s| s.add_recent_file(b.clone()));
+        // Not written on the UI thread.
+        assert!(!storage.exists());
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        nv_workspace::Storage::load(&storage).recent_files,
+        vec![b.clone(), a.clone()]
+    );
+    // Quitting writes what is still pending.
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, |s| s.remove_recent(&b));
+        nv_shell::folder::flush_storage(cx);
+    });
+    assert_eq!(nv_workspace::Storage::load(&storage).recent_files, vec![a]);
+}
+
+#[gpui::test]
+fn broken_workspace_settings_say_so_in_the_status_bar(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = h.dir.join("ws");
+    std::fs::create_dir_all(ws.join(".vscode")).unwrap();
+    let settings = ws.join(".vscode/settings.json");
+    std::fs::write(&settings, r#"{ "editor.tabSize": 2 }"#).unwrap();
+    open_folder(&h, cx, &ws);
+    std::fs::write(&settings, "{ \"editor.tabSize\": ").unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.reload_workspace_settings(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let message = h
+        .window
+        .update(cx, |wb, _, _| wb.status_message())
+        .unwrap()
+        .expect("a status bar message");
+    assert!(
+        message.contains(".vscode/settings.json") && message.contains("line 1"),
+        "{message}"
+    );
+    // The previous settings stay; a good file clears the message.
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.settings.settings().editor.tab_size)
+            .unwrap(),
+        2
+    );
+    std::fs::write(&settings, r#"{ "editor.tabSize": 3 }"#).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.reload_workspace_settings(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.status_message()).unwrap(),
+        None
+    );
 }

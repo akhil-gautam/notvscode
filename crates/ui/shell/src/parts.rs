@@ -240,6 +240,14 @@ fn disabled_button(id: &'static str, i: Icon, fg: Hsla) -> Stateful<Div> {
 }
 
 impl Workbench {
+    /// The command center's label: the folder's name, else [`COMMAND_CENTER_LABEL`].
+    pub fn command_center_label(&self) -> String {
+        self.folder
+            .as_deref()
+            .map(crate::folder::folder_name)
+            .unwrap_or_else(|| COMMAND_CENTER_LABEL.to_string())
+    }
+
     /// Run a command from a click in this window (clicks re-point the active workbench the
     /// way keystrokes do).
     pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -288,12 +296,7 @@ impl Workbench {
             .bg(hsla_of(c.command_center_background))
             .text_color(hsla_of(c.command_center_foreground))
             .text_size(px(12.))
-            .child(
-                self.folder
-                    .as_deref()
-                    .map(crate::folder::folder_name)
-                    .unwrap_or_else(|| COMMAND_CENTER_LABEL.to_string()),
-            )
+            .child(self.command_center_label())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|wb, _, window, cx| {
                 wb.run_command("workbench.action.showCommands", window, cx)

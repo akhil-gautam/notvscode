@@ -56,10 +56,19 @@ impl Storage {
 
     /// Write atomically (temp file + rename), creating the directory.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        Self::write_json(path, &self.to_json()?)
+    }
+
+    /// What [`Storage::save`] writes.
+    pub fn to_json(&self) -> std::io::Result<String> {
+        serde_json::to_string_pretty(self).map_err(std::io::Error::other)
+    }
+
+    /// Write `json` (from [`Storage::to_json`]) to `path` atomically, creating the directory.
+    pub fn write_json(path: &Path, json: &str) -> std::io::Result<()> {
         let dir = path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(dir)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         tmp.write_all(json.as_bytes())?;
         tmp.persist(path).map_err(|e| e.error)?;
         Ok(())

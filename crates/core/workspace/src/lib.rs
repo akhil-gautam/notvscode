@@ -8,6 +8,7 @@ mod gitignore;
 mod groups;
 mod names;
 mod ops;
+pub mod quick_pick;
 pub mod search;
 mod storage;
 mod tree;

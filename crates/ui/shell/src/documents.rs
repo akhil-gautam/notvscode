@@ -223,6 +223,7 @@ pub fn quit(cx: &mut App) {
 
 fn quit_windows(mut windows: Vec<WindowHandle<Workbench>>, cx: &mut App) {
     let Some(handle) = windows.pop() else {
+        crate::folder::flush_storage(cx);
         cx.quit();
         return;
     };
@@ -233,6 +234,7 @@ fn quit_windows(mut windows: Vec<WindowHandle<Workbench>>, cx: &mut App) {
         })
     });
     if result.is_err() {
+        crate::folder::flush_storage(cx);
         cx.quit();
     }
 }

@@ -9,7 +9,7 @@ use nv_palette::{
 };
 use nv_theme::ThemeKind;
 use nv_widgets::TextInputStyle;
-use nv_workspace::fuzzy::{self, ScoredItem};
+use nv_workspace::quick_pick::{compare_anything, matches_fuzzy};
 use std::{ops::Range, path::PathBuf};
 
 /// VS Code's Open Recent placeholder on macOS.
@@ -260,54 +260,65 @@ impl Workbench {
     }
 }
 
-/// Open Recent rows: name and `~`-relative parent folder, fuzzy-filtered on both, with the
-/// "folders & workspaces" and "files" separators on each group's first shown row.
+/// Open Recent rows: name and `~`-relative parent folder, with the "folders & workspaces"
+/// and "files" separators on each group's first row. A query filters them like VS Code's
+/// plain quick pick (`matchOnDescription`, `sortByLabel`): label or description
+/// [`matches_fuzzy`], label matches first by `compareAnything`, and no separators.
 fn recent_items(
     entries: &[RecentEntry],
     query: &str,
     cx: &App,
 ) -> (Vec<QuickPickItem>, Vec<usize>) {
-    let prepared = fuzzy::prepare_query(query);
-    let mut items = Vec::new();
-    let mut rows = Vec::new();
-    let mut last_group = None;
+    let query = query.trim();
+    let mut shown: Vec<(usize, QuickPickItem)> = Vec::new();
     for (ix, e) in entries.iter().enumerate() {
         let label = folder::folder_name(&e.path);
         let description = e.path.parent().map(folder::tildify).unwrap_or_default();
-        let score = fuzzy::score_item(
-            ScoredItem {
-                label: &label,
-                description: &description,
-                path: "",
-            },
-            &prepared,
-            true,
-        );
-        if !prepared.is_empty() && score.score == 0 {
+        let label_match = matches_fuzzy(query, &label);
+        let description_match = matches_fuzzy(query, &description);
+        if label_match.is_none() && description_match.is_none() {
             continue;
         }
-        let separator = (last_group != Some(e.is_folder)).then(|| {
-            if e.is_folder {
-                "folders & workspaces".to_string()
-            } else {
-                "files".to_string()
+        shown.push((
+            ix,
+            QuickPickItem {
+                label_highlights: label_match.unwrap_or_default(),
+                description_highlights: description_match.unwrap_or_default(),
+                icon: if e.is_folder {
+                    None
+                } else {
+                    file_glyph(&e.path, 13., cx)
+                },
+                label,
+                description: Some(description),
+                ..QuickPickItem::default()
+            },
+        ));
+    }
+    if query.is_empty() {
+        let mut last_group = None;
+        for (ix, item) in &mut shown {
+            let is_folder = entries[*ix].is_folder;
+            if last_group != Some(is_folder) {
+                item.separator = Some(if is_folder {
+                    "folders & workspaces".to_string()
+                } else {
+                    "files".to_string()
+                });
+            }
+            last_group = Some(is_folder);
+        }
+    } else {
+        // VS Code `compareEntries`: rows with a label match first, those by label.
+        let lower = query.to_lowercase();
+        shown.sort_by(|(_, a), (_, b)| {
+            match (a.label_highlights.is_empty(), b.label_highlights.is_empty()) {
+                (false, true) => std::cmp::Ordering::Less,
+                (true, false) => std::cmp::Ordering::Greater,
+                (true, true) => std::cmp::Ordering::Equal,
+                (false, false) => compare_anything(&a.label, &b.label, &lower),
             }
         });
-        last_group = Some(e.is_folder);
-        items.push(QuickPickItem {
-            label_highlights: byte_ranges(&label, &score.label_match),
-            description_highlights: byte_ranges(&description, &score.description_match),
-            icon: if e.is_folder {
-                None
-            } else {
-                file_glyph(&e.path, 13., cx)
-            },
-            label,
-            description: Some(description),
-            separator,
-            ..QuickPickItem::default()
-        });
-        rows.push(ix);
     }
-    (items, rows)
+    shown.into_iter().map(|(ix, item)| (item, ix)).unzip()
 }
