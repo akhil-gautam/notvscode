@@ -10,7 +10,7 @@ use crate::{
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
-    Subscription, Task, Window,
+    Subscription, Task, Window, px,
 };
 use nv_agent_host::{AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, Status};
 use nv_chat::markdown::Block;
@@ -343,6 +343,17 @@ impl AgentPanel {
         self.session().is_some_and(|s| s.is_busy())
     }
 
+    /// The transcript's scroll position.
+    pub fn transcript_scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    /// The transcript is at its end (or shorter than the panel): new content keeps it there.
+    fn at_bottom(&self) -> bool {
+        let max = self.scroll.max_offset().y;
+        max <= px(1.) || self.scroll.offset().y <= -max + px(2.)
+    }
+
     fn update_placeholder(&mut self, cx: &mut Context<Self>) {
         // `chat.input.placeholder.lockedToAgent`
         let text = self
@@ -372,8 +383,13 @@ impl AgentPanel {
                     i.take(cx);
                 });
                 self.page = Page::Chat;
+                // VS Code scrolls to the new request and follows its response.
+                self.scroll.scroll_to_bottom();
             }
-            Err(e) => tracing::warn!("prompt refused: {e:?}"),
+            Err(e) => self.notices.push(PanelNotice {
+                level: NoticeLevel::Error,
+                text: format!("The message was not sent: {e:?}"),
+            }),
         }
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
@@ -644,6 +660,7 @@ impl AgentPanel {
 
     fn handle_input(&mut self, input: Input, cx: &mut Context<Self>) {
         let docs = self.docs.clone();
+        let follow = self.at_bottom();
         let Conversation::Live(session) = &mut self.conversation else {
             return;
         };
@@ -657,13 +674,31 @@ impl AgentPanel {
                 HostEvent::TurnEnded(_) => {
                     if let Some(text) = self.queued.take()
                         && let Some(s) = self.session_mut()
-                        && let Err(e) = s.prompt(&text)
+                        && s.prompt(&text).is_err()
                     {
-                        tracing::warn!("queued message refused: {e:?}");
+                        // The agent is gone (it crashed): the message goes back to the input.
+                        self.input.update(cx, |i, cx| {
+                            let draft = i.text().to_string();
+                            let text = if draft.trim().is_empty() {
+                                text
+                            } else {
+                                format!("{text}\n\n{draft}")
+                            };
+                            i.set_text(&text, cx);
+                        });
+                        self.notices.push(PanelNotice {
+                            level: NoticeLevel::Error,
+                            text: "The agent stopped before it could take your queued message; \
+                                   it is back in the input."
+                                .to_string(),
+                        });
                     }
                 }
                 HostEvent::PermissionRequested { .. } | HostEvent::Closed => {}
             }
+        }
+        if follow {
+            self.scroll.scroll_to_bottom();
         }
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();

@@ -231,3 +231,73 @@ fn outside_a_repository_there_is_no_isolation_picker(cx: &mut TestAppContext) {
     h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
     assert!(h.read(|p, _| p.thread().worktree.is_none()));
 }
+
+#[gpui::test]
+fn a_queued_message_comes_back_when_the_agent_crashes(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "text", "text": "Working"},
+            {"do": "sleep", "ms": 300},
+            {"do": "crash", "code": 3}
+        ])),
+    );
+    h.type_text("first");
+    h.keys("enter");
+    h.until("the agent is working", |p, _| {
+        p.is_busy() && said(p) == "Working"
+    });
+    h.type_text("second");
+    let panel = h.panel.clone();
+    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.queue_message(cx)));
+    assert_eq!(h.input_text(), "", "queued");
+    h.until("the turn ends", |p, _| !p.is_busy());
+    assert_eq!(h.input_text(), "second", "the queued message is not lost");
+    assert!(h.read(|p, _| {
+        p.notices()
+            .iter()
+            .any(|n| n.level == nv_threads::NoticeLevel::Error)
+    }));
+}
+
+#[gpui::test]
+fn the_list_follows_the_response_until_scrolled_up(cx: &mut TestAppContext) {
+    let long: String = (0..80).map(|i| format!("Line {i}\n\n")).collect();
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "text", "text": long},
+            {"do": "sleep", "ms": 400},
+            {"do": "text", "text": long}
+        ])),
+    );
+    let at_bottom = |h: &mut Harness| {
+        h.bounds("chat-list");
+        h.read(|p, _| {
+            let s = p.transcript_scroll();
+            (s.offset().y, -s.max_offset().y)
+        })
+    };
+    h.type_text("go");
+    h.keys("enter");
+    h.until("the first part streams in", |p, _| {
+        said(p).len() == long.len()
+    });
+    let (y, bottom) = at_bottom(&mut h);
+    assert!(bottom < gpui::px(0.), "the response overflows the panel");
+    assert_eq!(y, bottom, "following the response");
+    // Scrolled up, new content leaves the view where the user put it.
+    h.read(|p, _| {
+        p.transcript_scroll()
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)))
+    });
+    h.until("the turn ends", |p, _| !p.is_busy());
+    let (y, _) = at_bottom(&mut h);
+    assert_eq!(y, gpui::px(0.));
+    // A new request scrolls to it, as VS Code does.
+    h.type_text("again");
+    h.keys("enter");
+    h.until("the second turn ends", |p, _| !p.is_busy());
+    let (y, bottom) = at_bottom(&mut h);
+    assert_eq!(y, bottom);
+}
