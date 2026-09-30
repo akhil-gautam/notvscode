@@ -156,6 +156,15 @@ fn open_changes_from_the_editor_and_scroll_both_panes(cx: &mut TestAppContext) {
     run(&h, cx, "git.openChange");
     assert_eq!(diff(&h, cx).0, "long.txt (Working Tree)");
     assert_eq!(h.tabs(cx), 2);
+    // `vscode.diff` with no `preview` option follows `workbench.editor.enablePreview`.
+    let preview = h
+        .window
+        .update(cx, |wb, _, _| {
+            let group = wb.groups.active_group();
+            group.active_index().map(|i| group.tabs()[i].preview)
+        })
+        .unwrap();
+    assert_eq!(preview, Some(true), "a preview tab");
     // From the diff tab, the same change is the same tab.
     run(&h, cx, "git.openChange");
     assert_eq!(h.tabs(cx), 2);
