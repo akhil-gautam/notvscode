@@ -107,6 +107,10 @@ pub enum FsError {
     /// The file changed on disk since it was read or last written (`FILE_MODIFIED_SINCE`).
     #[error("{0}: the content of the file is newer")]
     Stale(PathBuf),
+    /// The caller gave the write up (the file was renamed meanwhile) before it replaced the
+    /// file: nothing was written.
+    #[error("{0}: not saved, the file was renamed")]
+    Abandoned(PathBuf),
 }
 
 impl FsError {
@@ -366,6 +370,19 @@ pub fn save_checked(
     meta: &FileMeta,
     expected: Option<DiskStamp>,
 ) -> Result<Option<DiskStamp>, FsError> {
+    save_checked_unless(path, rope, meta, expected, &|| false)
+}
+
+/// [`save_checked`] that asks `abandon` right before it replaces the file: `true` drops the
+/// temp file and writes nothing ([`FsError::Abandoned`]), so a file renamed while the temp
+/// file was written is not put back at its old path.
+pub fn save_checked_unless(
+    path: &Path,
+    rope: &Rope,
+    meta: &FileMeta,
+    expected: Option<DiskStamp>,
+    abandon: &dyn Fn() -> bool,
+) -> Result<Option<DiskStamp>, FsError> {
     if meta.read_only {
         return Err(FsError::ReadOnly(path.to_path_buf()));
     }
@@ -399,6 +416,9 @@ pub fn save_checked(
     tmp.as_file().sync_all().map_err(io)?;
     if let Some(existing) = existing {
         fs::set_permissions(tmp.path(), existing.permissions()).map_err(io)?;
+    }
+    if abandon() {
+        return Err(FsError::Abandoned(path.to_path_buf()));
     }
     tmp.persist(&target)
         .map_err(|e| FsError::io(&target, e.error))?;

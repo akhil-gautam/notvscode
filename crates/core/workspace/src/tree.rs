@@ -81,6 +81,17 @@ pub struct Row {
     pub is_symlink: bool,
 }
 
+thread_local! {
+    static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Set lookups [`FileTree::set_children`] made on this thread so far (for the sibling test
+/// of a `when` exclude and for the entries that vanished). Tests bound the work of a huge
+/// listing by this count, not by wall time.
+pub fn listing_lookup_count() -> usize {
+    LOOKUPS.with(std::cell::Cell::get)
+}
+
 pub struct FileTree {
     root: PathBuf,
     nodes: BTreeMap<PathBuf, Node>,
@@ -168,6 +179,10 @@ impl FileTree {
     /// dropped with their subtrees (a vanished selection moves to `dir`, or is cleared when
     /// `dir` is the root).
     pub fn set_children(&mut self, dir: &Path, entries: Vec<DirEntryInfo>) {
+        let counted = |hit: bool| {
+            LOOKUPS.with(|n| n.set(n.get() + 1));
+            hit
+        };
         self.dirty();
         if self.nodes.get(dir).is_none_or(|n| n.kind != EntryKind::Dir) {
             return;
@@ -183,7 +198,9 @@ impl FileTree {
             };
             let rel = self.rel(&path);
             let ignored = self.gitignore.is_ignored(&path, e.is_dir);
-            let excluded = self.exclude.is_excluded(&rel, &|n| names.contains(n))
+            let excluded = self
+                .exclude
+                .is_excluded(&rel, &|n| counted(names.contains(n)))
                 || (self.hide_ignored && ignored);
             match self.nodes.get_mut(&path) {
                 Some(n) if n.kind == kind => {
@@ -216,7 +233,7 @@ impl FileTree {
             .and_then(|n| n.children.take())
             .unwrap_or_default();
         let kept: HashSet<&PathBuf> = kids.iter().collect();
-        for gone in old.iter().filter(|p| !kept.contains(p)) {
+        for gone in old.iter().filter(|p| !counted(kept.contains(p))) {
             self.remove_subtree(gone);
         }
         kids.sort_by(|a, b| sort_entries(&self.nodes, a, b));

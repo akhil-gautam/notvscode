@@ -505,32 +505,36 @@ fn loaded_rows_include_collapsed_folders_children() {
 /// whole listing per entry.
 #[test]
 fn listing_a_huge_folder_is_linear() {
-    let s = Settings::default();
-    let mut patterns = s.files.exclude.clone();
-    patterns.push((
-        "**/*.js".into(),
-        nv_settings::ExcludeValue::When("$(basename).ts".into()),
-    ));
-    let mut t = FileTree::new(
-        &root(),
-        ExcludeSet::new(&patterns),
-        GitIgnore::new(&root(), false),
-        false,
-    );
-    let all: Vec<DirEntryInfo> = (0..20_000).map(|i| e(&format!("f{i}.js"))).collect();
-    let half: Vec<DirEntryInfo> = (0..20_000)
-        .filter(|i| i % 2 == 0)
-        .map(|i| e(&format!("f{i}.js")))
-        .collect();
-    let start = std::time::Instant::now();
-    t.set_children(&root(), all);
-    t.set_children(&root(), half);
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(1),
-        "{:?}",
-        start.elapsed()
-    );
-    assert_eq!(t.rows().len(), 10_000);
+    // The lookups a listing and a re-listing of half of it make, for `n` entries.
+    let lookups = |n: usize| {
+        let s = Settings::default();
+        let mut patterns = s.files.exclude.clone();
+        patterns.push((
+            "**/*.js".into(),
+            nv_settings::ExcludeValue::When("$(basename).ts".into()),
+        ));
+        let mut t = FileTree::new(
+            &root(),
+            ExcludeSet::new(&patterns),
+            GitIgnore::new(&root(), false),
+            false,
+        );
+        let all: Vec<DirEntryInfo> = (0..n).map(|i| e(&format!("f{i}.js"))).collect();
+        let half: Vec<DirEntryInfo> = (0..n)
+            .filter(|i| i % 2 == 0)
+            .map(|i| e(&format!("f{i}.js")))
+            .collect();
+        let before = nv_workspace::listing_lookup_count();
+        t.set_children(&root(), all);
+        t.set_children(&root(), half);
+        assert_eq!(t.rows().len(), n / 2);
+        nv_workspace::listing_lookup_count() - before
+    };
+    let (small, big) = (lookups(5_000), lookups(20_000));
+    // A set lookup per entry for the sibling test and one per old entry: a few per entry.
+    assert!(big <= 4 * 20_000, "{big} lookups for 20k entries");
+    // Four times the entries, about four times the work (a scan per entry would be 16x).
+    assert!(big <= 5 * small, "{small} lookups for 5k, {big} for 20k");
 }
 
 /// The visible rows are built once per change of the tree, not per call: a keystroke and a

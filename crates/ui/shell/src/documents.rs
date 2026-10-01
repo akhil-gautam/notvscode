@@ -22,6 +22,10 @@ use nv_workspace::{GroupId, OpenMode};
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -52,6 +56,9 @@ pub struct Document {
     /// A save found newer content on disk and the user kept their edits: auto save leaves
     /// the document alone until they save it themselves.
     conflict: bool,
+    /// The file changed on disk while the document had unsaved edits: when it is clean
+    /// again (undone), it reloads.
+    changed_on_disk: bool,
     /// [`Editor::alternative_version`] of the text last written to (or read from) disk, so
     /// undoing back to it reads clean like VS Code.
     pub saved_version: u64,
@@ -110,6 +117,9 @@ struct RunningSave {
     /// The document's path when the write started: if it differs when the write ends, the
     /// file was renamed or moved meanwhile.
     started_at: Option<PathBuf>,
+    /// Set when the document was renamed or moved while the write runs: the write must not
+    /// put the file back at its old path.
+    abandon: Arc<AtomicBool>,
     waiters: Vec<Completer<bool>>,
 }
 
@@ -186,6 +196,23 @@ impl Document {
         self.path.is_some() && !self.new_file && !self.conflict
     }
 
+    /// The document moves to `path`: the write in flight must not put the file back at
+    /// its old path, and a queued save goes to the new one.
+    pub(crate) fn retarget_saves(&mut self, path: &Path) {
+        if let Some(running) = &self.saves.running {
+            running.abandon.store(true, Ordering::SeqCst);
+        }
+        if let Some(queued) = &mut self.saves.queued {
+            queued.path = path.to_path_buf();
+        }
+    }
+
+    /// The stamp of the file as this document last read or wrote it. For tests.
+    #[doc(hidden)]
+    pub fn disk_stamp(&self) -> Option<nv_fs::DiskStamp> {
+        self.disk
+    }
+
     pub fn is_dirty(&self, cx: &App) -> bool {
         let ed = self.view.read(cx).editor();
         if self.loading {
@@ -254,7 +281,7 @@ impl Workbench {
         self.documents.iter().find(|d| d.id == id)
     }
 
-    fn doc_mut(&mut self, id: DocId) -> Option<&mut Document> {
+    pub(crate) fn doc_mut(&mut self, id: DocId) -> Option<&mut Document> {
         self.documents.iter_mut().find(|d| d.id == id)
     }
 
@@ -448,6 +475,7 @@ impl Workbench {
             meta,
             disk: None,
             conflict: false,
+            changed_on_disk: false,
             saved_version,
             name: String::new(),
             saves: Saves::default(),
@@ -495,6 +523,7 @@ impl Workbench {
         doc.meta = loaded.meta;
         doc.disk = loaded.stamp;
         doc.conflict = false;
+        doc.changed_on_disk = false;
         doc.loading = false;
         doc.indentation = Some(indentation);
         let view = doc.view.clone();
@@ -882,17 +911,22 @@ impl Workbench {
             .flatten();
         let ed = doc.view.read(cx).editor();
         let (rope, version) = (ed.rope().clone(), ed.alternative_version());
+        let abandon = Arc::new(AtomicBool::new(false));
         doc.saves.running = Some(RunningSave {
             version,
             started_at: doc.path.clone(),
             path: path.clone(),
+            abandon: abandon.clone(),
             waiters,
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    nv_fs::save_checked(&path, &rope, &meta, expected).map(|stamp| {
+                    nv_fs::save_checked_unless(&path, &rope, &meta, expected, &|| {
+                        abandon.load(Ordering::SeqCst)
+                    })
+                    .map(|stamp| {
                         let key = dedupe_key(&path);
                         (path, key, stamp)
                     })
@@ -980,30 +1014,57 @@ impl Workbench {
             return;
         };
         let read = path.clone();
+        // What the document had read or written when this reload was planned.
+        let planned = self.doc(id).and_then(|d| d.disk);
         let task = cx
             .background_executor()
             .spawn(async move { nv_fs::load(&read) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
-                wb.finish_reload(id, discard, result, window, cx)
+                wb.finish_reload(id, discard, planned, result, window, cx)
             })
             .await;
         })
         .detach();
     }
 
+    /// [`reload_document`](Self::reload_document)'s result arriving. For tests, with the
+    /// stamp the reload was planned from and the text it read.
+    #[doc(hidden)]
+    pub fn finish_reload_for_test(
+        &mut self,
+        id: DocId,
+        planned: Option<nv_fs::DiskStamp>,
+        loaded: Loaded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_reload(id, false, planned, Ok(loaded), window, cx);
+    }
+
     fn finish_reload(
         &mut self,
         id: DocId,
         discard: bool,
+        planned: Option<nv_fs::DiskStamp>,
         result: Result<Loaded, FsError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(ix) = self.index_of(id) else { return };
         let doc = &self.documents[ix];
-        if doc.loading || doc.save_in_flight() || (!discard && doc.is_dirty(cx)) {
+        if !discard && doc.is_dirty(cx) {
+            // Its save reports the conflict; undone to clean, it reloads.
+            self.documents[ix].changed_on_disk = true;
+            return;
+        }
+        if doc.loading || doc.save_in_flight() {
+            return;
+        }
+        // A save, another reload or a revert got in between: what was read is older than
+        // what the document has now.
+        if !discard && doc.disk != planned {
             return;
         }
         let loaded = match result {
@@ -1102,6 +1163,9 @@ impl Workbench {
         }
         let ok = result.is_ok();
         match result {
+            // Renamed before the file was replaced: nothing was written, the document is
+            // still dirty at its new path.
+            Err(FsError::Abandoned(_)) => {}
             Ok((path, key, stamp)) => {
                 if Some(&path) == crate::settings::user_settings_file(cx).as_ref() {
                     crate::settings::reload_user_settings(cx);
@@ -1123,8 +1187,16 @@ impl Workbench {
                         .running
                         .as_ref()
                         .is_some_and(|r| r.started_at != d.path);
-                    d.saved_version = version;
+                    // The text went to a path the document no longer has, or into the
+                    // renamed file at an unknown moment: the document stays dirty, and the
+                    // next save writes it to its new path.
+                    if renamed {
+                        d.disk = None;
+                    } else {
+                        d.saved_version = version;
+                    }
                     d.conflict = false;
+                    d.changed_on_disk = false;
                     if !renamed {
                         d.disk = stamp;
                         d.path = Some(path);
@@ -1410,6 +1482,11 @@ impl Workbench {
             self.refresh_name(id, cx);
             if self.doc(id).is_some_and(|d| d.is_dirty(cx)) {
                 self.groups.pin(id);
+            } else if let Some(d) = self.doc_mut(id)
+                && std::mem::take(&mut d.changed_on_disk)
+            {
+                // Undone back to what was saved, and the file changed meanwhile.
+                self.reload_document(id, false, window, cx);
             }
         }
         if ev == EditorEvent::Focused
@@ -1440,7 +1517,7 @@ impl Workbench {
                     update_workbench(&this, cx, |wb, window, cx| {
                         let Some(ix) = wb.index_of(id) else { return };
                         let doc = &wb.documents[ix];
-                        if doc.autosave_epoch == epoch && doc.is_dirty(cx) {
+                        if doc.autosave_epoch == epoch && doc.auto_saves() && doc.is_dirty(cx) {
                             wb.save_document(id, false, window, cx).detach();
                         }
                     })

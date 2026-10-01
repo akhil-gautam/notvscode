@@ -862,6 +862,22 @@ fn a_rename_during_a_save_keeps_the_new_path(cx: &mut TestAppContext) {
             (d.path.clone(), d.file_name())
         })
         .unwrap();
-    assert_eq!(path, Some(b), "the new path");
+    assert_eq!(path, Some(b.clone()), "the new path");
     assert_eq!(name, "b.txt");
+    assert!(!a.exists(), "the write did not put the old path back");
+    assert_eq!(
+        std::fs::read_to_string(&b).unwrap(),
+        "a",
+        "the edit is not in the new file"
+    );
+    assert!(
+        h.edited(cx),
+        "the edit is not saved anywhere, so the document is still dirty"
+    );
+    // The next save writes the new path.
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "1a");
+    assert!(!a.exists());
+    assert!(!h.edited(cx));
 }

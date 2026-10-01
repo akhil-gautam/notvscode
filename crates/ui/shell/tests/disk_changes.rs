@@ -59,6 +59,14 @@ fn an_external_edit_of_a_clean_open_file_reloads_it(cx: &mut TestAppContext) {
     );
 }
 
+/// Undo steps back over the typed text only if the buffer was not replaced by a reload
+/// (a reload starts a new history), so it tells a reload from none.
+fn undo_still_works(h: &Harness, cx: &mut TestAppContext) -> bool {
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    cx.run_until_parked();
+    h.edited(cx) || !h.text(cx).starts_with('x')
+}
+
 #[gpui::test]
 fn the_files_own_save_is_not_an_external_change(cx: &mut TestAppContext) {
     let h = setup(cx);
@@ -67,11 +75,237 @@ fn the_files_own_save_is_not_an_external_change(cx: &mut TestAppContext) {
     cx.simulate_input(h.any, "x");
     cx.simulate_keystrokes(h.any, "cmd-s");
     cx.run_until_parked();
-    cx.simulate_input(h.any, "y");
-    // The watcher reports our own write; the text typed since stays.
+    assert!(!h.edited(cx));
+    // The watcher reports our own write while the document is clean: it is not reloaded
+    // (a reload would drop the undo history) and nothing asks.
     disk_changed(&h, cx, &a);
-    assert_eq!(h.text(cx), "xyone\n");
-    assert!(h.edited(cx));
+    assert!(!cx.has_pending_prompt());
+    assert!(
+        undo_still_works(&h, cx),
+        "the buffer was reloaded after its own save"
+    );
+    assert_eq!(h.text(cx), "one\n");
+}
+
+#[gpui::test]
+fn an_event_during_a_save_is_not_an_external_change(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "one\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    h.window
+        .update(cx, |wb, window, cx| wb.save_active(window, cx))
+        .unwrap();
+    for _ in 0..1_000 {
+        let flying = h
+            .window
+            .update(cx, |wb, _, _| {
+                wb.active_document().unwrap().save_in_flight()
+            })
+            .unwrap();
+        if flying {
+            break;
+        }
+        assert!(cx.executor().tick(), "the save never started");
+    }
+    let paths = vec![a.clone()];
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&paths, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    disk_changed(&h, cx, &a);
+    assert!(!cx.has_pending_prompt());
+    assert!(!h.edited(cx));
+    assert!(undo_still_works(&h, cx), "reloaded over its own write");
+    assert_eq!(h.text(cx), "one\n");
+}
+
+#[gpui::test]
+fn a_writer_that_renames_a_temp_file_over_it_is_followed(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "one\n");
+    h.open(cx, &a);
+    let tmp = h.dir.join(".a.txt.tmp");
+    std::fs::write(&tmp, "two, from an atomic writer\n").unwrap();
+    std::fs::rename(&tmp, &a).unwrap();
+    disk_changed(&h, cx, &a);
+    assert_eq!(h.text(cx), "two, from an atomic writer\n");
+    assert!(!h.edited(cx));
+    // The new file is the one the document knows now: a save of an edit is not "newer".
+    cx.simulate_input(h.any, "!");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        "!two, from an atomic writer\n"
+    );
+}
+
+#[gpui::test]
+fn undoing_back_to_clean_after_an_external_change_reloads(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "mine\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "my ");
+    external_write(&a, "theirs, changed outside\n");
+    disk_changed(&h, cx, &a);
+    assert_eq!(
+        h.text(cx),
+        "my mine\n",
+        "the edit stays while it is unsaved"
+    );
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "theirs, changed outside\n");
+    assert!(!h.edited(cx));
+}
+
+#[gpui::test]
+fn the_stamp_is_the_new_files_after_save_as_and_rename(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "one\n");
+    h.open(cx, &a);
+    // Save As: the new file's own write is not an external change.
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-shift-s");
+    let b = h.dir.join("b.txt");
+    let chosen = b.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    cx.run_until_parked();
+    disk_changed(&h, cx, &b);
+    assert!(undo_still_works(&h, cx), "reloaded after Save As");
+    // Rename: the same file under another name is not an external change either.
+    cx.simulate_keystrokes(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    let c = h.dir.join("c.txt");
+    let b_key = b.canonicalize().unwrap();
+    std::fs::rename(&b, &c).unwrap();
+    let (from, to) = (b.clone(), c.clone());
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.repoint_documents_for_test(&from, &b_key, &to, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    disk_changed(&h, cx, &c);
+    assert!(undo_still_works(&h, cx), "reloaded after a rename");
+}
+
+#[gpui::test]
+fn a_file_deleted_on_disk_keeps_its_buffer(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "one\n");
+    h.open(cx, &a);
+    std::fs::remove_file(&a).unwrap();
+    disk_changed(&h, cx, &a);
+    assert_eq!(h.text(cx), "one\n");
+    assert!(!h.edited(cx));
+    assert_eq!(h.tabs(cx), 1);
+    // Typing and saving writes the file again.
+    cx.simulate_input(h.any, "x");
+    disk_changed(&h, cx, &a);
+    assert_eq!(h.text(cx), "xone\n");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "xone\n");
+}
+
+#[gpui::test]
+fn a_reload_that_a_save_overtook_is_dropped(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "old\n");
+    h.open(cx, &a);
+    // A reload planned now reads the file as it is.
+    let planned = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().disk_stamp())
+        .unwrap();
+    let stale = nv_fs::load(&a).unwrap();
+    // Meanwhile the file changed, the user typed and overwrote it.
+    external_write(&a, "newer outside\n");
+    cx.simulate_input(h.any, "mine ");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Overwrite");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "mine old\n");
+    // The read from before lands now.
+    h.window
+        .update(cx, |wb, window, cx| {
+            let id = wb.active_document().unwrap().id;
+            wb.finish_reload_for_test(id, planned, stale, window, cx)
+        })
+        .unwrap();
+    assert_eq!(
+        h.text(cx),
+        "mine old\n",
+        "older text did not replace the saved buffer"
+    );
+}
+
+#[gpui::test]
+fn a_move_to_another_volume_does_not_make_the_next_save_conflict(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "one\n");
+    h.open(cx, &a);
+    let b = h.dir.join("b.txt");
+    let a_key = a.canonicalize().unwrap();
+    // Copy then delete gives the file a new modification time.
+    std::fs::copy(&a, &b).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(30);
+    std::fs::File::options()
+        .write(true)
+        .open(&b)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    std::fs::remove_file(&a).unwrap();
+    let (from, to) = (a.clone(), b.clone());
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.repoint_documents_for_test(&from, &a_key, &to, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt(), "no false 'newer' prompt");
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "xone\n");
+}
+
+#[gpui::test]
+fn an_auto_save_timer_from_before_a_cancel_does_not_ask_again(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let user = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(
+        &user,
+        r#"{ "files.autoSave": "afterDelay", "files.autoSaveDelay": 500 }"#,
+    )
+    .unwrap();
+    let u = user.clone();
+    cx.update(|cx| nv_shell::load_user_settings(cx, u));
+    cx.run_until_parked();
+    let a = h.file("a.txt", "mine\n");
+    h.open(cx, &a);
+    // The timer starts with this edit.
+    cx.simulate_input(h.any, "my ");
+    external_write(&a, "theirs, changed outside\n");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    // The old timer fires with the conflict known: nothing asks.
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
 }
 
 #[gpui::test]

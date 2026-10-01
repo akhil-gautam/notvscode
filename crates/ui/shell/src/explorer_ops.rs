@@ -384,8 +384,46 @@ impl Workbench {
             if doc.key.is_some() {
                 doc.key = Some(dedupe_key(&path));
             }
+            // A write in flight must not put the file back where it was.
+            doc.retarget_saves(&path);
             doc.path = Some(path);
             moved.push(doc.id);
+        }
+        // A move across volumes copies the file, which gives it a new modification time:
+        // take its stamp again, or the first save would find the file "newer".
+        let restamp: Vec<(crate::documents::DocId, PathBuf)> = moved
+            .iter()
+            .filter_map(|id| {
+                let d = self.doc(*id)?;
+                d.disk?;
+                Some((*id, d.path.clone()?))
+            })
+            .collect();
+        if !restamp.is_empty() {
+            let task = cx.background_executor().spawn(async move {
+                restamp
+                    .into_iter()
+                    .map(|(id, path)| {
+                        let stamp = nv_fs::stamp(&path);
+                        (id, path, stamp)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            cx.spawn(async move |this, cx| {
+                let stamps = task.await;
+                this.update(cx, |wb, _| {
+                    for (id, path, stamp) in stamps {
+                        if let Some(d) = wb.doc_mut(id)
+                            && d.path.as_ref() == Some(&path)
+                            && stamp.is_some()
+                        {
+                            d.disk = stamp;
+                        }
+                    }
+                })
+                .ok();
+            })
+            .detach();
         }
         for id in moved {
             self.refresh_name(id, cx);
