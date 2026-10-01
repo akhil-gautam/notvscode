@@ -319,6 +319,12 @@ impl Element for EditorElement {
                 .filter(|(l, _)| plan.rows.iter().any(|r| r.row == l.row))
                 .map(|(_, s)| s.clone())
                 .collect();
+            // The find widget fits the editor's width: draw it again once that changes.
+            if view.editor.find_state().revealed
+                && view.layout.as_ref().map(|l| l.bounds.size.width) != Some(bounds.size.width)
+            {
+                cx.notify();
+            }
             view.layout = Some(LayoutSnapshot {
                 bounds,
                 metrics,

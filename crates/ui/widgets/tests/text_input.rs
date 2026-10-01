@@ -722,3 +722,13 @@ fn double_click_selects_a_word_and_triple_click_everything(cx: &mut TestAppConte
         assert_eq!(&text[r], expected, "{clicks} clicks");
     }
 }
+
+/// A composition that holds a line break stays on one line: the break becomes a space.
+#[gpui::test]
+fn marked_text_with_a_line_break_stays_single_line(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    compose(&window, &input, cx, |i, w, cx| {
+        i.replace_and_mark_text_in_range(None, "a\nb\r\nc", None, w, cx);
+    });
+    assert_eq!(text(&input, cx), "a b c");
+}

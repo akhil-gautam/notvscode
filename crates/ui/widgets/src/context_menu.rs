@@ -533,6 +533,8 @@ pub struct ContextMenu {
     /// Bumped to cancel the pending submenu timers.
     timers: u64,
     last_pointer: Option<Point<Pixels>>,
+    /// Each panel's scroll position: a panel taller than the window scrolls.
+    scrolls: std::cell::RefCell<Vec<gpui::ScrollHandle>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -591,6 +593,7 @@ impl ContextMenu {
             armed: false,
             timers: 0,
             last_pointer: None,
+            scrolls: Default::default(),
             _subscriptions: vec![blur, resize],
         };
         this.arm_mouse_up(window, cx);
@@ -741,8 +744,22 @@ impl ContextMenu {
             // host's keybindings still see it first).
             _ => {}
         }
+        // The focused entry stays in view when a key moved it.
+        let level = self.nav.depth() - 1;
+        if let Some(ix) = self.nav.focused(level) {
+            self.scroll_handle(level).scroll_to_item(ix);
+        }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Panel `level`'s scroll handle.
+    fn scroll_handle(&self, level: usize) -> gpui::ScrollHandle {
+        let mut scrolls = self.scrolls.borrow_mut();
+        while scrolls.len() <= level {
+            scrolls.push(gpui::ScrollHandle::new());
+        }
+        scrolls[level].clone()
     }
 
     fn mouse_move(
@@ -1020,6 +1037,7 @@ impl ContextMenu {
                     .size_full()
                     .py(px(PADDING_Y))
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle(level))
                     .flex()
                     .flex_col()
                     .children(rows),

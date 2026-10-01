@@ -5,8 +5,8 @@
 //! [`nv_editor::FindState`] is the model; the inputs mirror it.
 use crate::{EditorView, style::FindStyle};
 use gpui::{
-    AnyElement, BoxShadow, ClickEvent, Context, Entity, Focusable, Hsla, Subscription, Window, div,
-    point, prelude::*, px,
+    AnyElement, BoxShadow, ClickEvent, Context, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent,
+    Subscription, Window, div, point, prelude::*, px,
 };
 use nv_command::Args;
 use nv_icons::{Icon, icon};
@@ -41,6 +41,10 @@ pub const FIND_INPUT_WIDTH: f32 = FIND_WIDGET_WIDTH
     - PART_MARGIN_RIGHT
     - (COUNT_MARGIN + COUNT_MIN_WIDTH)
     - 3. * (BUTTON_MARGIN + BUTTON_SIZE);
+/// The gap kept between the widget and the editor's left edge, and the narrowest it gets.
+const FIND_WIDGET_EDGE_GAP: f32 = 4.;
+const FIND_WIDGET_MIN_WIDTH: f32 = 120.;
+const FIND_INPUT_MIN_WIDTH: f32 = 40.;
 /// `.matchesCount { margin-left: 3px; padding: 2px 0 0 2px }`, `MAX_MATCHES_COUNT_WIDTH`.
 const COUNT_MARGIN: f32 = 3.;
 const COUNT_MIN_WIDTH: f32 = 69.;
@@ -66,8 +70,31 @@ pub const REPLACE_PLACEHOLDER: &str = "Replace";
 /// type.
 pub const FIND_ON_TYPE_DELAY: std::time::Duration = std::time::Duration::from_millis(240);
 
+/// The widget's toggles and buttons in Tab order, after the find input (`None`) and before
+/// the replace input (`Some(replace)`...): id, command Enter or Space runs, whether it
+/// belongs to the replace row.
+const CONTROLS: [(&str, &str, bool); 9] = [
+    ("find-match-case", "toggleFindCaseSensitive", false),
+    ("find-whole-word", "toggleFindWholeWord", false),
+    ("find-regex", "toggleFindRegex", false),
+    (
+        "find-previous",
+        "editor.action.previousMatchFindAction",
+        false,
+    ),
+    ("find-next", "editor.action.nextMatchFindAction", false),
+    ("find-in-selection", "toggleFindInSelection", false),
+    ("find-preserve-case", "togglePreserveCase", true),
+    ("find-replace", "editor.action.replaceOne", true),
+    ("find-replace-all", "editor.action.replaceAll", true),
+];
+
 pub(crate) struct FindWidget {
     pub find: Entity<TextInput>,
+    /// A focus handle for each of [`CONTROLS`]: Tab reaches them.
+    controls: Vec<(&'static str, FocusHandle)>,
+    /// One of the controls has the focus (not an input).
+    control_focused: bool,
     pub replace: Entity<TextInput>,
     pub find_focused: bool,
     pub replace_focused: bool,
@@ -95,7 +122,20 @@ impl FindWidget {
         let find = cx.new(|cx| TextInput::new(FIND_PLACEHOLDER, st, cx));
         let replace = cx.new(|cx| TextInput::new(REPLACE_PLACEHOLDER, st, cx));
         let (fh, rh) = (find.focus_handle(cx), replace.focus_handle(cx));
-        let subs = vec![
+        let controls: Vec<(&'static str, FocusHandle)> = CONTROLS
+            .iter()
+            .map(|(id, ..)| (*id, cx.focus_handle()))
+            .collect();
+        let mut subs = Vec::new();
+        for (_, handle) in &controls {
+            subs.push(cx.on_focus(handle, window, |view, window, cx| {
+                view.control_focus_moved(window, cx)
+            }));
+            subs.push(cx.on_blur(handle, window, |view, window, cx| {
+                view.control_focus_moved(window, cx)
+            }));
+        }
+        subs.extend([
             cx.subscribe(&find, |view, input, ev: &TextInputEvent, cx| {
                 if *ev == TextInputEvent::Changed {
                     let text = input.read(cx).text().to_string();
@@ -121,9 +161,11 @@ impl FindWidget {
             cx.on_blur(&rh, window, |view, window, cx| {
                 view.set_widget_focus(true, false, window, cx)
             }),
-        ];
+        ]);
         Self {
             find,
+            controls,
+            control_focused: false,
             replace,
             find_focused: false,
             replace_focused: false,
@@ -135,6 +177,10 @@ impl FindWidget {
 }
 
 impl FindWidget {
+    pub(crate) fn controls(&self) -> &[(&'static str, FocusHandle)] {
+        &self.controls
+    }
+
     /// The inputs take the find style's colours (a theme switch).
     pub fn set_style(&self, style: &FindStyle, cx: &mut gpui::App) {
         let st = input_style(style);
@@ -158,8 +204,87 @@ impl EditorView {
             self.find_widget.find_focused = focused;
         }
         self.track_widget_focus(window, cx);
-        cx.emit(crate::EditorEvent::Changed);
+        cx.emit(crate::EditorEvent::WidgetFocusMoved);
         cx.notify();
+    }
+
+    /// A toggle or button of the widget took or lost the focus.
+    fn control_focus_moved(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.find_widget.control_focused = self
+            .find_widget
+            .controls
+            .iter()
+            .any(|(_, h)| h.is_focused(window));
+        self.track_widget_focus(window, cx);
+        cx.emit(crate::EditorEvent::WidgetFocusMoved);
+        cx.notify();
+    }
+
+    /// The id of the toggle or button of the find widget that has the focus. For tests.
+    #[doc(hidden)]
+    pub fn focused_find_control(&self, window: &Window) -> Option<&'static str> {
+        self.find_widget
+            .controls
+            .iter()
+            .find(|(_, h)| h.is_focused(window))
+            .map(|(id, _)| *id)
+    }
+
+    /// Tab and Shift+Tab move through the widget's inputs and controls (find, its toggles
+    /// and buttons, then the replace row), wrapping; Enter and Space press a control.
+    fn on_find_widget_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let m = ev.keystroke.modifiers;
+        let key = ev.keystroke.key.as_str();
+        let focused = self
+            .find_widget
+            .controls
+            .iter()
+            .find(|(_, h)| h.is_focused(window))
+            .map(|(id, _)| *id);
+        if let (Some(id), "enter" | "space", false) = (focused, key, m.modified()) {
+            if let Some((_, command, _)) = CONTROLS.iter().find(|(i, ..)| *i == id) {
+                self.find_command(command, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if key != "tab" || m.control || m.alt || m.platform {
+            return;
+        }
+        let replace_row = self.editor.find_state().replace_revealed;
+        let has_matches = self.editor.find_match_info().count > 0;
+        let mut order: Vec<FocusHandle> = vec![self.find_widget.find.focus_handle(cx)];
+        let mut before_replace = true;
+        for (id, handle) in &self.find_widget.controls {
+            let (_, _, in_replace) = CONTROLS.iter().find(|(i, ..)| i == id).copied().unwrap();
+            if in_replace && !replace_row {
+                continue;
+            }
+            if in_replace && before_replace {
+                order.push(self.find_widget.replace.focus_handle(cx));
+                before_replace = false;
+            }
+            let needs_matches = matches!(
+                *id,
+                "find-previous" | "find-next" | "find-replace" | "find-replace-all"
+            );
+            if !needs_matches || has_matches {
+                order.push(handle.clone());
+            }
+        }
+        let at = order.iter().position(|h| h.is_focused(window));
+        let next = match (at, m.shift) {
+            (None, _) => 0,
+            (Some(i), false) => (i + 1) % order.len(),
+            (Some(i), true) => (i + order.len() - 1) % order.len(),
+        };
+        window.focus(&order[next], cx);
+        cx.stop_propagation();
     }
 
     /// The find and replace inputs' styles. For tests.
@@ -173,7 +298,10 @@ impl EditorView {
 
     /// Focus is in the text or in the find widget (VS Code's `editorFocus`).
     pub fn contains_focus(&self) -> bool {
-        self.focused || self.find_widget.find_focused || self.find_widget.replace_focused
+        self.focused
+            || self.find_widget.find_focused
+            || self.find_widget.replace_focused
+            || self.find_widget.control_focused
     }
 
     /// After a command: the inputs show the find state (a seeded search string), a find
@@ -202,7 +330,9 @@ impl EditorView {
             }
             None => {}
         }
-        let in_widget = self.find_widget.find_focused || self.find_widget.replace_focused;
+        let in_widget = self.find_widget.find_focused
+            || self.find_widget.replace_focused
+            || self.find_widget.control_focused;
         if !state.revealed && in_widget {
             window.focus(&self.focus_handle, cx);
         }
@@ -253,11 +383,33 @@ impl EditorView {
         }
         let info = self.editor.find_match_info();
         let right = FIND_WIDGET_RIGHT + self.minimap_width();
+        // VS Code's `_onResize`: in an editor narrower than the widget it shrinks, first
+        // dropping the match count, then Previous, Next and Find in Selection.
+        let widget_width = self.last_bounds().map_or(FIND_WIDGET_WIDTH, |b| {
+            (b.size.width.as_f32() - right - FIND_WIDGET_EDGE_GAP)
+                .clamp(FIND_WIDGET_MIN_WIDTH, FIND_WIDGET_WIDTH)
+        });
+        let show_count = widget_width >= FIND_WIDGET_WIDTH;
+        let show_steps = widget_width >= FIND_WIDGET_WIDTH - (COUNT_MARGIN + COUNT_MIN_WIDTH);
+        let mut freed = 0.;
+        if !show_count {
+            freed += COUNT_MARGIN + COUNT_MIN_WIDTH;
+        }
+        if !show_steps {
+            freed += 3. * (BUTTON_MARGIN + BUTTON_SIZE);
+        }
+        let input_width = (widget_width - (FIND_WIDGET_WIDTH - FIND_INPUT_WIDTH) + freed)
+            .max(FIND_INPUT_MIN_WIDTH);
         let s = self.style.find.clone();
         let has_matches = info.count > 0;
+        let handles = self.find_widget.controls.clone();
+        let handle_of = move |id: &str| handles.iter().find(|(i, _)| *i == id).unwrap().1.clone();
         let button = |id: &'static str, i: Icon, enabled: bool, command: &'static str| {
             div()
                 .id(id)
+                .track_focus(&handle_of(id))
+                // A click presses it; focus stays where it was (Tab reaches it).
+                .capture_any_mouse_down(|_, window, _| window.prevent_default())
                 .debug_selector(move || id.to_string())
                 .flex_none()
                 .size(px(BUTTON_SIZE))
@@ -278,6 +430,9 @@ impl EditorView {
         let option = |id: &'static str, i: Icon, on: bool, command: &'static str| {
             div()
                 .id(id)
+                .track_focus(&handle_of(id))
+                // A click presses it; focus stays where it was (Tab reaches it).
+                .capture_any_mouse_down(|_, window, _| window.prevent_default())
                 .debug_selector(move || id.to_string())
                 .flex_none()
                 .size(px(OPTION_SIZE))
@@ -325,7 +480,7 @@ impl EditorView {
             div()
                 .debug_selector(move || id.to_string())
                 .flex_none()
-                .w(px(FIND_INPUT_WIDTH))
+                .w(px(input_width))
                 .h(px(FIND_INPUT_HEIGHT))
                 .pl(px(4.))
                 .pr(px(OPTION_GAP))
@@ -367,7 +522,7 @@ impl EditorView {
                     .absolute()
                     .top(px(FIND_INPUT_HEIGHT - 1.))
                     .left_0()
-                    .w(px(FIND_INPUT_WIDTH))
+                    .w(px(input_width))
                     .p(px(MESSAGE_PADDING))
                     .bg(bg)
                     .border_1()
@@ -408,7 +563,7 @@ impl EditorView {
                         .into_any_element(),
                 ],
             ))
-            .child(
+            .children(show_count.then(|| {
                 div()
                     .debug_selector(|| "find-matches-count".into())
                     .flex_none()
@@ -423,21 +578,25 @@ impl EditorView {
                     .when(!has_matches && !state.search.is_empty(), |d| {
                         d.text_color(s.error_foreground)
                     })
-                    .child(info.label()),
-            )
-            .child(button(
-                "find-previous",
-                Icon::ArrowUp,
-                has_matches,
-                "editor.action.previousMatchFindAction",
-            ))
-            .child(button(
-                "find-next",
-                Icon::ArrowDown,
-                has_matches,
-                "editor.action.nextMatchFindAction",
-            ))
-            .child(
+                    .child(info.label())
+            }))
+            .children(show_steps.then(|| {
+                button(
+                    "find-previous",
+                    Icon::ArrowUp,
+                    has_matches,
+                    "editor.action.previousMatchFindAction",
+                )
+            }))
+            .children(show_steps.then(|| {
+                button(
+                    "find-next",
+                    Icon::ArrowDown,
+                    has_matches,
+                    "editor.action.nextMatchFindAction",
+                )
+            }))
+            .children(show_steps.then(|| {
                 option(
                     "find-in-selection",
                     Icon::Selection,
@@ -446,8 +605,8 @@ impl EditorView {
                 )
                 .size(px(BUTTON_SIZE))
                 .ml(px(BUTTON_MARGIN))
-                .rounded(px(BUTTON_RADIUS)),
-            );
+                .rounded(px(BUTTON_RADIUS))
+            }));
         let replace_part = state.replace_revealed.then(|| {
             div()
                 .mt(px(PART_MARGIN_TOP))
@@ -542,7 +701,8 @@ impl EditorView {
                 .absolute()
                 .top(px(FIND_WIDGET_TOP))
                 .right(px(right))
-                .w(px(FIND_WIDGET_WIDTH))
+                .w(px(widget_width))
+                .overflow_hidden()
                 .h(px(if state.replace_revealed {
                     FIND_WIDGET_REPLACE_HEIGHT
                 } else {
@@ -563,6 +723,9 @@ impl EditorView {
                     inset: false,
                 }])
                 .cursor_default()
+                .on_key_down(cx.listener(|v, ev: &KeyDownEvent, window, cx| {
+                    v.on_find_widget_key(ev, window, cx)
+                }))
                 .child(toggle_replace)
                 .child(
                     div()

@@ -56,6 +56,9 @@ pub enum EditorEvent {
     /// Text or selections changed (status bar, dirty dot, context keys). Scrolling alone
     /// only repaints.
     Changed,
+    /// Focus moved between the text and the find widget's inputs: the context keys
+    /// (`findInputFocussed`, ...) are out of date, nothing else.
+    WidgetFocusMoved,
 }
 
 /// What the rows of a frame depend on: a frame with the same key reuses the last one's rows
@@ -337,7 +340,13 @@ impl EditorView {
             self.find_widget.find.focus_handle(cx),
             self.find_widget.replace.focus_handle(cx),
         ];
-        let now = window.is_window_active() && handles.iter().any(|h| h.is_focused(window));
+        let in_controls = self
+            .find_widget
+            .controls()
+            .iter()
+            .any(|(_, h)| h.is_focused(window));
+        let now = window.is_window_active()
+            && (in_controls || handles.iter().any(|h| h.is_focused(window)));
         if now != self.widget_focused {
             self.widget_focused = now;
             cx.emit(if now {
@@ -510,7 +519,10 @@ impl EditorView {
         let w = &self.find_widget;
         ctx.set_bool("editorTextFocus", focused);
         ctx.set_bool("editorFocus", self.contains_focus());
-        ctx.set_bool("textInputFocus", self.contains_focus());
+        ctx.set_bool(
+            "textInputFocus",
+            focused || w.find_focused || w.replace_focused,
+        );
         ctx.set_bool("findWidgetVisible", self.editor.find_state().revealed);
         ctx.set_bool("findInputFocussed", w.find_focused);
         ctx.set_bool("replaceInputFocussed", w.replace_focused);

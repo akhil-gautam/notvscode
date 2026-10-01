@@ -269,6 +269,34 @@ pub fn is_declined_key_equivalent(
         && declined.chords.iter().any(|c| c.to_string() == binding)
 }
 
+/// The Edit menu's items act on a text field that has the focus (the Search view's inputs,
+/// the find widget, the palette) instead of the editor behind it. Whether one did.
+fn act_on_focused_input(id: &str, window: &mut gpui::Window, cx: &mut App) -> bool {
+    if !matches!(
+        id,
+        "undo"
+            | "redo"
+            | "editor.action.clipboardCutAction"
+            | "editor.action.clipboardCopyAction"
+            | "editor.action.clipboardPasteAction"
+            | "editor.action.selectAll"
+    ) {
+        return false;
+    }
+    let Some(input) = nv_widgets::TextInput::focused(window, cx) else {
+        return false;
+    };
+    input.update(cx, |i, cx| match id {
+        "undo" => i.undo(cx),
+        "redo" => i.redo(cx),
+        "editor.action.clipboardCutAction" => i.cut(cx),
+        "editor.action.clipboardCopyAction" => i.copy(cx),
+        "editor.action.clipboardPasteAction" => i.paste(cx),
+        _ => i.select_all(cx),
+    });
+    true
+}
+
 /// Deferred: gpui delivers menu actions from inside the active window's update
 /// (`Window::dispatch_action`, window.rs), where that window cannot be updated again.
 fn run(id: &'static str, cx: &mut App) {
@@ -291,7 +319,9 @@ fn run(id: &'static str, cx: &mut App) {
         let window = cx.try_global::<ActiveWorkbench>().map(|a| a.window);
         let ran = window.is_some_and(|w| {
             w.update(cx, |_, window, cx| {
-                dispatch_command(id, &Args::none(), window, cx)
+                if !act_on_focused_input(id, window, cx) {
+                    dispatch_command(id, &Args::none(), window, cx);
+                }
             })
             .is_ok()
         });

@@ -20,6 +20,17 @@ pub type MenuHookFn = dyn Fn(Entity<TextInput>, Point<Pixels>, &mut Window, &mut
 
 impl gpui::Global for TextInputMenuHook {}
 
+/// Every input made, to find the one that has the focus ([`TextInput::focused`]).
+#[derive(Default)]
+struct Inputs(Vec<gpui::WeakEntity<TextInput>>);
+
+impl gpui::Global for Inputs {}
+
+/// `text` with every kind of line break folded into one space.
+fn fold_line_breaks(text: &str) -> String {
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+}
+
 /// What Undo returns to: the text and selection before an edit.
 #[derive(Clone, Debug, PartialEq)]
 struct Snapshot {
@@ -98,6 +109,10 @@ impl TextInput {
         style: TextInputStyle,
         cx: &mut Context<Self>,
     ) -> Self {
+        let weak = cx.weak_entity();
+        let inputs = cx.default_global::<Inputs>();
+        inputs.0.retain(|w| w.upgrade().is_some());
+        inputs.0.push(weak);
         Self {
             focus_handle: cx.focus_handle(),
             style,
@@ -115,6 +130,16 @@ impl TextInput {
             run: Run::None,
             composition_origin: None,
         }
+    }
+
+    /// The input that has the focus in `window`, if one does. For commands that act on
+    /// "the focused text field", like the native Edit menu.
+    pub fn focused(window: &Window, cx: &App) -> Option<Entity<TextInput>> {
+        cx.try_global::<Inputs>()?
+            .0
+            .iter()
+            .filter_map(|w| w.upgrade())
+            .find(|input| input.read(cx).focus_handle.is_focused(window))
     }
 
     pub fn text(&self) -> &str {
@@ -319,7 +344,7 @@ impl TextInput {
                 .unwrap_or(self.selected_range.clone())
         });
         // Single-line input: fold every kind of line break into one space.
-        let new_text = new_text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        let new_text = fold_line_breaks(new_text);
         let origin = self.composition_origin.take();
         if range.is_empty() && new_text.is_empty() {
             self.marked_range = None;
@@ -774,6 +799,8 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Single-line input, as in `edit`.
+        let new_text = &fold_line_breaks(new_text);
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))

@@ -62,10 +62,18 @@ fn open(
     cx: &mut TestAppContext,
     anchor: Rect,
 ) -> (gpui::WindowHandle<Host>, Entity<ContextMenu>, Events) {
+    open_with(cx, anchor, entries())
+}
+
+fn open_with(
+    cx: &mut TestAppContext,
+    anchor: Rect,
+    entries: Vec<Entry>,
+) -> (gpui::WindowHandle<Host>, Entity<ContextMenu>, Events) {
     let events: Events = Rc::default();
     let sink = events.clone();
     let window = cx.add_window(move |window, cx| {
-        let menu = cx.new(|cx| ContextMenu::new(entries(), anchor, style(), window, cx));
+        let menu = cx.new(|cx| ContextMenu::new(entries, anchor, style(), window, cx));
         cx.subscribe(&menu, move |_: &mut Host, _, ev: &ContextMenuEvent, _| {
             sink.borrow_mut().push(ev.clone())
         })
@@ -490,4 +498,27 @@ fn the_menu_claims_its_navigation_keys_and_no_shortcuts() {
             "{shortcut}"
         );
     }
+}
+
+/// A menu taller than the window scrolls: the arrow keys keep the focused item in view.
+#[gpui::test]
+fn keyboard_focus_scrolls_a_long_menu(cx: &mut TestAppContext) {
+    let many = (0..60)
+        .map(|i| Entry::item(format!("i{i}"), format!("Item {i}")))
+        .collect();
+    let (window, menu, _) = open_with(cx, Rect::new(10., 10., 2., 2.), many);
+    for _ in 0..50 {
+        cx.simulate_keystrokes(any(window), "down");
+    }
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().focused(0)), Some(49));
+    let panel = bounds(cx, window, "context-menu-0").expect("drawn");
+    let item = bounds(cx, window, "context-menu-item-0-49").expect("drawn");
+    assert!(
+        item.top() >= panel.top() && item.bottom() <= panel.bottom(),
+        "{item:?} is inside {panel:?}"
+    );
+    cx.simulate_keystrokes(any(window), "home");
+    let first = bounds(cx, window, "context-menu-item-0-0").expect("drawn");
+    let panel = bounds(cx, window, "context-menu-0").expect("drawn");
+    assert!(first.top() >= panel.top(), "Home scrolls back up");
 }

@@ -385,3 +385,46 @@ fn quit_with_no_window_writes_storage(cx: &mut TestAppContext) {
         vec![file]
     );
 }
+
+/// Edit > Cut, Copy, Paste, Undo, Redo and Select All (and Selection > Select All) act on
+/// the text input that has the focus, not on the editor behind it.
+#[gpui::test]
+fn the_edit_menu_acts_on_the_focused_text_input(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let p = h.file("a.txt", "editor text");
+    h.open(cx, &p);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "needle");
+    let menu = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update(|cx| cx.dispatch_action(&RunCommand(id)));
+        cx.run_until_parked();
+    };
+    let query = |h: &support::Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.search
+                    .as_ref()
+                    .unwrap()
+                    .query
+                    .read(cx)
+                    .text()
+                    .to_string()
+            })
+            .unwrap()
+    };
+    menu(cx, "editor.action.selectAll");
+    menu(cx, "editor.action.clipboardCutAction");
+    assert_eq!(query(&h, cx), "");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("needle")
+    );
+    menu(cx, "editor.action.clipboardPasteAction");
+    assert_eq!(query(&h, cx), "needle");
+    menu(cx, "undo");
+    assert_eq!(query(&h, cx), "");
+    menu(cx, "redo");
+    assert_eq!(query(&h, cx), "needle");
+    assert_eq!(h.text(cx), "editor text", "the editor was not touched");
+}

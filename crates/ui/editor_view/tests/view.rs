@@ -467,3 +467,37 @@ fn blink_frames_reuse_the_minimap(cx: &mut TestAppContext) {
     cx.simulate_input("x");
     assert_eq!(frame(cx), built + 1, "an edit");
 }
+
+/// Focus moving into the find widget is not a change of the text: only the context keys
+/// move, and hosts (status bar, dirty dot, auto save) are not told the editor changed.
+#[gpui::test]
+fn focusing_the_find_widget_does_not_say_the_editor_changed(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "a|b");
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
+            sink.borrow_mut().push(*ev)
+        })
+        .detach()
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.run_command("actions.find", &nv_command::Args::none(), cx);
+            v.sync_find_widget(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let mut ctx = ContextKeys::new();
+    view.read_with(cx, |v, _| v.write_context(&mut ctx));
+    assert!(
+        ctx.is_true("findInputFocussed"),
+        "the find input has the focus"
+    );
+    assert!(
+        !events.borrow().contains(&EditorEvent::Changed),
+        "{:?}",
+        events.borrow()
+    );
+    assert!(events.borrow().contains(&EditorEvent::WidgetFocusMoved));
+}

@@ -293,3 +293,112 @@ fn a_command_inside_the_typing_pause_uses_the_typed_pattern(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(found(&h, cx), ("1 of 1".to_string(), 0..1));
 }
+
+/// What has the focus in the widget: the context keys for the inputs, else the toggle.
+fn focus_in_widget(h: &Harness, cx: &mut TestAppContext) -> String {
+    if h.context_true(cx, "findInputFocussed") {
+        return "find".into();
+    }
+    if h.context_true(cx, "replaceInputFocussed") {
+        return "replace".into();
+    }
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.active_view()
+                .unwrap()
+                .read(cx)
+                .focused_find_control(window)
+                .unwrap_or("none")
+                .to_string()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn tab_and_shift_tab_walk_the_inputs_and_toggles(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_text(&h, cx, "abc abc\n");
+    cx.simulate_keystrokes(h.any, "alt-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "abc");
+    cx.run_until_parked();
+    assert_eq!(focus_in_widget(&h, cx), "find");
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        cx.simulate_keystrokes(h.any, "tab");
+        cx.run_until_parked();
+        seen.push(focus_in_widget(&h, cx));
+    }
+    assert_eq!(
+        seen,
+        [
+            "find-match-case",
+            "find-whole-word",
+            "find-regex",
+            "find-previous",
+            "find-next",
+            "find-in-selection",
+            "replace",
+            "find-preserve-case",
+            "find-replace",
+            "find-replace-all",
+            "find",
+            "find-match-case",
+        ],
+        "Tab wraps"
+    );
+    cx.simulate_keystrokes(h.any, "shift-tab");
+    cx.run_until_parked();
+    assert_eq!(focus_in_widget(&h, cx), "find");
+    // Focus in a toggle is still focus in the editor widget; Space presses it.
+    cx.simulate_keystrokes(h.any, "tab tab space");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "editorFocus"));
+    assert!(h.context_true(cx, "findWidgetVisible"));
+    let on = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view()
+                .unwrap()
+                .read(cx)
+                .editor()
+                .find_state()
+                .whole_word
+        })
+        .unwrap();
+    assert!(on, "Space toggled Match Whole Word");
+}
+
+/// In an editor narrower than the widget, the widget shrinks to fit and drops the count
+/// instead of hanging over the neighbouring side bar.
+#[gpui::test]
+fn the_widget_shrinks_in_a_narrow_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_text(&h, cx, "abc abc\n");
+    gpui::VisualTestContext::from_window(h.any, cx).simulate_resize(gpui::size(px(860.), px(500.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.run_until_parked();
+    cx.update(|cx| cx.refresh_windows());
+    cx.run_until_parked();
+    let editor = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).last_bounds().unwrap()
+        })
+        .unwrap();
+    assert!(
+        editor.size.width < px(419.),
+        "the test editor is narrow: {editor:?}"
+    );
+    let widget = h.bounds(cx, "find-widget").expect("drawn");
+    assert!(
+        widget.left() >= editor.left() && widget.right() <= editor.right(),
+        "{widget:?} inside {editor:?}"
+    );
+    assert!(
+        h.bounds(cx, "find-matches-count").is_none(),
+        "the count makes room"
+    );
+    assert!(h.bounds(cx, "find-input").is_some());
+}
