@@ -59,8 +59,10 @@ pub fn diff(original: &str, modified: &str, options: DiffOptions) -> Vec<LineCha
 
 /// The whole-line edits that turn `original` into `modified`: (byte range of `original`,
 /// byte range of `modified` that replaces it), in order. A line is compared with its line
-/// break, so applying them gives `modified` exactly (VS Code updates a model with line
-/// edits, `ModelService._computeEdits`).
+/// break, so applying them gives `modified` exactly. VS Code's `ModelService._computeEdits`
+/// replaces everything between the common first and last lines with one edit; a line diff
+/// also keeps the unchanged lines between two changes, and what is on them. It can take up
+/// to the 5 s deadline on a large, much-changed text, so callers run it off the UI thread.
 pub fn line_edits(original: &str, modified: &str) -> Vec<(Range<usize>, Range<usize>)> {
     if original == modified {
         return Vec::new();

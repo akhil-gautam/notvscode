@@ -7,8 +7,8 @@ use crate::{
     documents::update_workbench, globals::ThemeExt, theme_ext::color, workbench::Workbench,
 };
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Window, div, prelude::FluentBuilder, px, relative,
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    Styled, Window, div, prelude::FluentBuilder, px, relative,
 };
 use nv_editor::{Editor, EditorOptions};
 use nv_editor_view::{
@@ -21,7 +21,7 @@ use nv_scm::{
     diff::{self, DiffOptions},
     layout::{self, DiffPane, RowKind},
 };
-use nv_text::{Buffer, ChangeSet, LineEnding};
+use nv_text::{Buffer, LineEnding};
 use nv_workspace::OpenMode;
 use std::path::{Path, PathBuf};
 
@@ -124,6 +124,9 @@ pub struct DiffEditor {
     seen: [(f32, f32); 2],
     /// Bumped by each refresh; a slower, older read that lands later is dropped.
     generation: u64,
+    /// Bumped each time the panes are shown; a pane edit found after a newer showing is
+    /// dropped.
+    shown: u64,
 }
 
 impl DiffEditor {
@@ -357,8 +360,10 @@ impl Workbench {
     }
 
     /// Show `diff`'s layout in its panes, side by side or inline, keeping the scroll row.
-    /// With `keep` (a refresh) a pane whose text is unchanged is left alone and one whose
-    /// text changed keeps its selections and scroll.
+    /// With `keep` (a refresh, or the inline toggle) a pane whose text is unchanged keeps
+    /// its editor, and one whose text changed moves its selections and scroll through the
+    /// edit: that edit is found off the UI thread, and dropped if the panes were shown
+    /// again meanwhile.
     fn show_panes(
         &self,
         diff: &Entity<DiffEditor>,
@@ -380,6 +385,11 @@ impl Workbench {
                 (diff.read(cx).modified.clone(), laid.modified),
             ]
         };
+        let shown = diff.update(cx, |d, _| {
+            d.shown += 1;
+            d.shown
+        });
+        let mut moved = Vec::new();
         for (view, pane) in panes {
             let (editor, style) = self.pane_editor(&pane, file, single, cx);
             let decorations = if single {
@@ -387,29 +397,60 @@ impl Workbench {
             } else {
                 pane_decorations(&pane)
             };
+            let old = view.read(cx).editor().text();
+            if keep && old != pane.text {
+                moved.push((view, editor, style, decorations, old));
+                continue;
+            }
             view.update(cx, |v, cx| {
                 if !keep {
                     v.set_editor(editor, cx);
                     v.set_scroll_position(at, cx);
-                } else if v.editor().text() != pane.text {
-                    let change = line_change(&v.editor().text(), &editor.text());
-                    v.replace_editor_keeping_view(editor, &change, cx);
                 }
-                // A new style drops the shaped rows; only a changed one is set.
-                if *v.style() != style {
-                    v.set_style(style, cx);
-                }
-                v.set_decorations(decorations, cx);
+                show_pane_style(v, style, decorations, cx);
             });
         }
-        diff.update(cx, |d, cx| {
-            d.inline = inline;
-            d.seen = [
-                d.original.read(cx).scroll_position(),
-                d.modified.read(cx).scroll_position(),
-            ];
-            cx.notify();
+        if moved.is_empty() {
+            set_inline(diff, inline, cx);
+            return;
+        }
+        let texts: Vec<(String, String)> = moved
+            .iter()
+            .map(|(_, editor, _, _, old)| (old.clone(), editor.text()))
+            .collect();
+        let task = cx.background_executor().spawn(async move {
+            texts
+                .into_iter()
+                .map(|(old, new)| {
+                    let edits = diff::line_edits(&old, &new);
+                    (old, new, edits)
+                })
+                .collect::<Vec<_>>()
         });
+        let diff = diff.clone();
+        cx.spawn(async move |_, cx| {
+            let edits = task.await;
+            cx.update(|cx| {
+                if diff.read(cx).shown != shown {
+                    return;
+                }
+                for ((view, editor, style, decorations, _), (old, new, edits)) in
+                    moved.into_iter().zip(edits)
+                {
+                    view.update(cx, |v, cx| {
+                        if v.editor().text() == old {
+                            let map = |p| map_offset(&old, &new, &edits, p);
+                            v.replace_editor_keeping_view(editor, map, cx);
+                        } else {
+                            v.replace_editor_keeping_view(editor, |p| p, cx);
+                        }
+                        show_pane_style(v, style, decorations, cx);
+                    });
+                }
+                set_inline(&diff, inline, cx);
+            });
+        })
+        .detach();
     }
 
     /// The text of `file`'s open editor, if it has one.
@@ -513,6 +554,7 @@ impl Workbench {
             laid,
             seen: [(0.0, 0.0); 2],
             generation: 0,
+            shown: 0,
         });
         self.show_panes(&editor, &change.file, false, cx);
         self.set_diff(id, DiffDoc { change, editor }, cx);
@@ -701,11 +743,67 @@ pub fn register_diff_commands(reg: &mut nv_command::Registry<crate::globals::App
     );
 }
 
-/// The edit from `old` to `new`, whole lines per diff hunk.
-fn line_change(old: &str, new: &str) -> ChangeSet {
-    let edits: Vec<_> = diff::line_edits(old, new)
-        .into_iter()
-        .map(|(o, m)| (o, &new[m]))
-        .collect();
-    ChangeSet::from_edits(old.len(), &edits)
+/// A pane's style (a new one drops the shaped rows, so only a changed one is set) and its
+/// decorations.
+fn show_pane_style(
+    v: &mut EditorView,
+    style: EditorStyle,
+    decorations: Decorations,
+    cx: &mut Context<EditorView>,
+) {
+    if *v.style() != style {
+        v.set_style(style, cx);
+    }
+    v.set_decorations(decorations, cx);
+}
+
+/// The panes now show inline or side by side; they are in sync as they stand.
+fn set_inline(diff: &Entity<DiffEditor>, inline: bool, cx: &mut App) {
+    diff.update(cx, |d, cx| {
+        d.inline = inline;
+        d.seen = [
+            d.original.read(cx).scroll_position(),
+            d.modified.read(cx).scroll_position(),
+        ];
+        cx.notify();
+    });
+}
+
+/// Where offset `p` of `old` lands in `new` through `edits` (whole-line edits): an
+/// unchanged line moves with the edits above it; a position on a replaced line stays on
+/// the same row of the replacement, its column clamped to that row (a row the replacement
+/// lacks goes to the line after it).
+fn map_offset(
+    old: &str,
+    new: &str,
+    edits: &[(std::ops::Range<usize>, std::ops::Range<usize>)],
+    p: usize,
+) -> usize {
+    let mut delta: isize = 0;
+    for (o, m) in edits {
+        if p < o.start {
+            break;
+        }
+        if p < o.end {
+            let block = &old[o.start..p];
+            let row = block.matches('\n').count();
+            let column = p - (o.start + block.rfind('\n').map_or(0, |i| i + 1));
+            let mut start = m.start;
+            for (r, line) in new[m.clone()].split_inclusive('\n').enumerate() {
+                if r == row {
+                    let body = line.strip_suffix('\n').unwrap_or(line);
+                    let body = body.strip_suffix('\r').unwrap_or(body);
+                    let mut at = start + column.min(body.len());
+                    while !new.is_char_boundary(at) {
+                        at -= 1;
+                    }
+                    return at;
+                }
+                start += line.len();
+            }
+            return m.end;
+        }
+        delta = m.end as isize - o.end as isize;
+    }
+    (p as isize + delta).clamp(0, new.len() as isize) as usize
 }

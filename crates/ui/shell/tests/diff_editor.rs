@@ -417,6 +417,66 @@ fn a_refresh_moves_the_cursor_and_scroll_with_the_text(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_refresh_keeps_a_cursor_on_a_replaced_line_on_that_line(cx: &mut TestAppContext) {
+    // The cursor and the top row stay on the row the change replaced, the column clamped
+    // to its new length (not moved to the line after it).
+    let h = setup(cx);
+    init_repo(&h.dir);
+    let lines = |row25: &str| -> String {
+        (0..40)
+            .map(|i| {
+                if i == 25 {
+                    format!("{row25}\n")
+                } else {
+                    format!("line {i}\n")
+                }
+            })
+            .collect()
+    };
+    h.file("f.txt", &format!("{}end\n", lines("old line 25")));
+    commit_all(&h.dir, "first");
+    let before = lines("old line 25");
+    h.file("f.txt", &before);
+    open_folder(&h, cx, &h.dir);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    h.click(cx, "scm-row-1");
+    let row25 = before.find("old line 25").unwrap();
+    let pane = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+            d.editor.read(cx).modified.clone()
+        })
+        .unwrap();
+    h.window
+        .update(cx, |_, _, cx| {
+            pane.update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.go_to_offset(row25 + 8));
+                v.set_scroll_position((25.0, 0.0), cx);
+            })
+        })
+        .unwrap();
+    assert_eq!(view_state(&h, cx, false).1.0, 25.0);
+    let after = lines("new 25");
+    h.file("f.txt", &after);
+    run(&h, cx, "git.refresh");
+    let (selections, (row, _)) = view_state(&h, cx, false);
+    let text = h
+        .window
+        .update(cx, |_, _, cx| pane.read(cx).editor().text())
+        .unwrap();
+    assert!(text.starts_with(&after), "{text:?}");
+    let new25 = after.find("new 25").unwrap();
+    assert_eq!(
+        selections.primary().head,
+        new25 + "new 25".len(),
+        "row 25, clamped"
+    );
+    assert_eq!(row, 25.0);
+}
+
+#[gpui::test]
 fn alt_f5_goes_from_change_to_change(cx: &mut TestAppContext) {
     let h = setup(cx);
     init_repo(&h.dir);

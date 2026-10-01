@@ -14,7 +14,7 @@ use nv_command::Args;
 use nv_display::{DisplayLine, DisplayPoint};
 use nv_editor::{ClickKind, ClipboardPayload, Editor};
 use nv_keymap::ContextKeys;
-use nv_text::{Assoc, Bias, ChangeSet};
+use nv_text::{Bias, SelRange, Selections};
 use nv_widgets::busy::{self, Unavailable};
 use std::{
     ops::Range,
@@ -318,28 +318,29 @@ impl EditorView {
         cx.notify();
     }
 
-    /// New text for the view, `change` taking the old text to it: the selections and the
-    /// top line move through it, and the horizontal scroll and the widest line seen stay.
-    /// VS Code updates a diff side's model with edits, which move its view state. A change
-    /// that does not fit the two texts keeps the old offsets and row (clipped).
+    /// New text for the view, `map` taking an offset of the old text to the new one: the
+    /// selections and the top line move with it (clipped to the new text), and the
+    /// horizontal scroll and the widest line seen stay. VS Code updates a diff side's model
+    /// with edits, which move its view state.
     pub fn replace_editor_keeping_view(
         &mut self,
         mut editor: Editor,
-        change: &ChangeSet,
+        map: impl Fn(usize) -> usize,
         cx: &mut Context<Self>,
     ) {
         let (old, new) = (self.editor.rope(), editor.rope());
         let row = self.editor.scroll_row();
-        if change.len_before() == old.len_bytes() && change.len_after() == new.len_bytes() {
-            // Diff panes do not wrap or fold, so a row is a line.
-            let top = old.line_to_byte(row.max(0.0) as usize);
-            let line = new.byte_to_line(change.map(top, Assoc::Before));
-            editor.set_scroll_row(line as f32 + row.fract());
-            editor.set_selections(self.editor.selections().map(change));
-        } else {
-            editor.set_scroll_row(row);
-            editor.set_selections(self.editor.selections().clone());
-        }
+        // Diff panes do not wrap or fold, so a row is a line.
+        let top = old.line_to_byte(row.max(0.0) as usize);
+        let line = new.byte_to_line(map(top));
+        editor.set_scroll_row(line as f32 + row.fract());
+        let selections = self.editor.selections();
+        let ranges = selections
+            .ranges()
+            .iter()
+            .map(|r| SelRange::new(map(r.anchor), map(r.head)))
+            .collect();
+        editor.set_selections(Selections::from_ranges(ranges, selections.primary_index()));
         self.editor = editor;
         self.cache.clear();
         self.forget_rows();
