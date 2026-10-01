@@ -642,3 +642,38 @@ fn a_server_with_no_open_documents_stops_after_five_minutes() {
     ready(&mut hub, &a);
     assert_eq!(server_text(&hub, &a).as_deref(), Some("again"));
 }
+
+#[test]
+fn diagnostics_for_an_older_version_of_the_document_are_dropped() {
+    let mut hub = hub(&[]);
+    let p = path("a.fake");
+    let text = Rope::from_str("one");
+    hub.open(&p, "fake", &text);
+    ready(&mut hub, &p);
+    let (cs, after) = edit(&text, 3..3, " two");
+    hub.change(&p, &[cs], &after);
+    hub.take_events();
+    let version = hub.document(&p).unwrap().version;
+    assert_eq!(version, 2);
+    let id = hub.server_for(&p).unwrap().server.id();
+    let publish = |hub: &mut LspHub, version: Option<i32>| {
+        hub.handle(
+            id,
+            nv_lsp::ServerEvent::Diagnostics(lsp::PublishDiagnosticsParams {
+                uri: nv_lsp::path_to_uri(&p),
+                diagnostics: Vec::new(),
+                version,
+            }),
+            Instant::now(),
+        );
+        hub.take_events()
+            .iter()
+            .filter(|e| matches!(e, HubEvent::Diagnostics { .. }))
+            .count()
+    };
+    // Computed for the text before the last edit: stale.
+    assert_eq!(publish(&mut hub, Some(1)), 0);
+    assert_eq!(publish(&mut hub, Some(version)), 1);
+    // No version, or a file the hub has not open, is not judged.
+    assert_eq!(publish(&mut hub, None), 1);
+}

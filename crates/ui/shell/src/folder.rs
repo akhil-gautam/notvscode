@@ -260,7 +260,7 @@ impl Workbench {
     fn open_folder_now(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         update_storage(cx, |s| s.add_recent_folder(folder.clone()));
         self.folder = Some(folder.clone());
-        self.lsp_folder_changed();
+        self.lsp_folder_changed(cx);
         self.context.set("workbenchState", "folder");
         let settings = nv_settings::workspace_settings_path(&folder);
         self.workspace_watcher = Some(SettingsWatch::new(
@@ -295,7 +295,7 @@ impl Workbench {
     /// Back to an empty window once the folder's editors are closed.
     fn forget_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.folder = None;
-        self.lsp_folder_changed();
+        self.lsp_folder_changed(cx);
         self.workspace_watcher = None;
         self.context.set("workbenchState", "empty");
         self.clear_workspace_settings(window, cx);

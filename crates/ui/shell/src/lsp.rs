@@ -261,10 +261,12 @@ impl Workbench {
     }
 
     /// The folder opened or closed: servers restart for the new roots.
-    pub(crate) fn lsp_folder_changed(&mut self) {
+    pub(crate) fn lsp_folder_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(lsp) = &mut self.lsp {
             lsp.hub.set_workspace(self.folder.clone());
         }
+        // The old servers' problems go now, not with the next server event.
+        self.lsp_drain(cx);
     }
 
     /// A document closed.

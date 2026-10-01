@@ -558,6 +558,13 @@ impl LspHub {
                 let Some(path) = uri_to_path(&params.uri) else {
                     return;
                 };
+                // Computed for text the document no longer has (`versionSupport`): the
+                // editor keeps what it has, moved by the edits, until the server catches up.
+                if let (Some(version), Some(doc)) = (params.version, self.documents.get(&path))
+                    && doc.version != version
+                {
+                    return;
+                }
                 self.events.push(HubEvent::Diagnostics {
                     path,
                     server: name,

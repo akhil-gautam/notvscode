@@ -474,3 +474,25 @@ fn a_missing_server_starts_after_install_and_a_restart_and_its_notice_goes(
     h.open(cx, &rs);
     assert_eq!(notice(cx), None);
 }
+
+#[gpui::test]
+fn changing_the_folder_clears_the_old_servers_diagnostics_at_once(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let error = 1;\n");
+    h.open(cx, &p);
+    until(cx, "diagnostics", |cx| counts(&h, cx).errors == 1);
+    let other = tempfile::tempdir().unwrap();
+    let dir = other.path().to_path_buf();
+    // Straight after the change: the old servers are gone, and their problems with them,
+    // before the new servers have said anything.
+    let after = h
+        .window
+        .update(cx, |wb, window, cx| {
+            wb.open_folder(dir, window, cx);
+            wb.problem_counts()
+        })
+        .unwrap();
+    assert_eq!(after, Counts::default());
+    // The document opened again in a server for the new root, which reports it afresh.
+    until(cx, "diagnostics again", |cx| counts(&h, cx).errors == 1);
+}
