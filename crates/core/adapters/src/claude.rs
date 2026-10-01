@@ -953,8 +953,12 @@ fn todo_plan(input: &Value) -> Option<Plan> {
 }
 
 impl Process for Session {
+    /// Never waits: a write blocked on a Claude that stopped reading holds the stdin lock
+    /// (this runs on the UI thread). Then the kill at the deadline breaks that write instead.
     fn close_input(&self) {
-        *self.stdin.lock().unwrap_or_else(|p| p.into_inner()) = Box::new(std::io::sink());
+        if let Ok(mut stdin) = self.stdin.try_lock() {
+            *stdin = Box::new(std::io::sink());
+        }
     }
 
     fn child(&self) -> &Mutex<Option<nv_process::GroupChild>> {

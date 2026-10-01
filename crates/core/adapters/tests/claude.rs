@@ -38,6 +38,8 @@ struct FakeClaude {
     fail_start: Option<&'static str>,
     /// Run a real process as well ([`common::lingering_cli`]), writing its child's pid here.
     lingering: Option<std::path::PathBuf>,
+    /// After answering `initialize`, stop reading stdin (wedged) for this long, then exit.
+    deaf_for: Option<Duration>,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -81,6 +83,10 @@ impl FakeClaude {
                             let mut init = lines[0].clone();
                             init["response"]["request_id"] = id.clone();
                             send(&mut out, &init);
+                            if let Some(deaf) = self.deaf_for {
+                                thread::sleep(deaf);
+                                return;
+                            }
                         }
                         "interrupt" => {
                             send(&mut out, &control_success(id, json!({})));
@@ -527,5 +533,49 @@ fn quitting_stops_claude_and_what_it_started() {
     assert!(
         common::gone(started, Duration::from_millis(500)),
         "what Claude Code started outlived the quit"
+    );
+}
+
+#[test]
+fn stopping_a_claude_that_stopped_reading_does_not_wait_for_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fake = FakeClaude {
+        lingering: Some(dir.path().join("pid")),
+        deaf_for: Some(Duration::from_secs(5)),
+        ..FakeClaude::default()
+    };
+    let mut client = Client::stopping(claude::start(Arc::new(fake.clone())).unwrap());
+    client.wait(client.acp.initialize()).unwrap();
+    let new: NewSessionResponse = decode(
+        client
+            .wait(client.acp.new_session(Path::new("/work/demo")))
+            .unwrap(),
+    )
+    .unwrap();
+    // More than the pipe holds: the bridge's write to Claude blocks, holding its stdin.
+    let _ = client
+        .acp
+        .prompt(&new.session_id, vec![text_block("x".repeat(1 << 20))]);
+    thread::sleep(Duration::from_secs(1));
+    let peer = client.acp.peer().clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let started = Instant::now();
+        peer.shutdown();
+        let shutdown = started.elapsed();
+        let started = Instant::now();
+        peer.shutdown_blocking(Duration::from_millis(300));
+        let _ = tx.send((shutdown, started.elapsed()));
+    });
+    let (shutdown, blocking) = rx
+        .recv_timeout(Duration::from_secs(4))
+        .expect("the shutdown waited for the wedged write");
+    assert!(
+        shutdown < Duration::from_millis(100),
+        "shutdown took {shutdown:?}"
+    );
+    assert!(
+        blocking < Duration::from_millis(800),
+        "a blocking shutdown past its deadline: {blocking:?}"
     );
 }
