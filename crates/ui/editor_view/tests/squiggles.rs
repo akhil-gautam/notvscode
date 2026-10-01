@@ -60,8 +60,8 @@ fn squiggles_sit_on_the_row_bottom_errors_painted_last() {
 fn a_diagnostic_over_a_line_break_squiggles_each_row_part() {
     let mut ed = editor("|ab\ncd\nef");
     ed.set_diagnostics(&[d(1..7, Severity::Error)]);
-    // Row 0 from "b" to its end; row 1 whole; row 2 ends at its start, which is narrower
-    // than half a char and grows to one, centred on it.
+    // Row 0 from "b" to its end; row 1 whole; row 2 ends one char in (7.0 <
+    // 7.2), narrower than half a char, so it grows to one, centred.
     assert_eq!(
         squiggles(&plan(&mut ed)),
         "Squiggle Error x=73.0 y=15.0 w=7.2\n\
@@ -131,4 +131,46 @@ fn the_zigzag_repeats_six_pixel_tiles_from_the_left() {
         vec![(11.0, 16.0), (15.0, 16.0)],
         "the image is not repeated"
     );
+}
+
+#[test]
+fn a_range_ending_at_the_start_of_a_later_line_leaves_that_line_alone() {
+    // VS Code cuts a collapsible range that ends at column 1 of a later line back to the
+    // previous line's end: no phantom squiggle on "cd".
+    let mut ed = editor("|ab\ncd");
+    ed.set_diagnostics(&[d(0..3, Severity::Error)]);
+    assert_eq!(
+        squiggles(&plan(&mut ed)),
+        "Squiggle Error x=66.0 y=15.0 w=14.0"
+    );
+}
+
+#[test]
+fn squiggles_are_culled_to_the_visible_width() {
+    let long = "x".repeat(5000);
+    let mut ed = editor(&format!("|{long}"));
+    ed.set_diagnostics(&[d(0..5000, Severity::Error)]);
+    let state = ViewState {
+        scroll_x: 2000.0,
+        ..ViewState::default()
+    };
+    let rows = visible_rows(ed.scroll_row(), &M, ed.display_row_count());
+    let lines = ed.display_lines(rows);
+    let p = build_plan(&ed, &lines, &M, &MonoMeasure(7.2), &state);
+    let [mark]: [SquiggleMark; 1] = p.squiggles.clone().try_into().unwrap();
+    // The text area is `width - text_x` wide; the mark may overshoot by one repeat period.
+    assert!(mark.w <= M.width + 12.0, "w = {}", mark.w);
+    assert!(mark.polygons().len() <= 3 * (M.width as usize / 6 + 3));
+    // It still covers the visible part, and starts on a tile boundary of the full mark.
+    let origin = p.text_x - 2000.0;
+    assert!(mark.x <= p.text_x && mark.x + mark.w >= M.width - 1.0);
+    assert_eq!((mark.x - origin) % 12.0, 0.0);
+    // A mark entirely off to the left is dropped.
+    let state = ViewState {
+        scroll_x: 4000.0,
+        ..ViewState::default()
+    };
+    ed.set_diagnostics(&[d(0..100, Severity::Error)]);
+    let p = build_plan(&ed, &lines, &M, &MonoMeasure(7.2), &state);
+    assert!(p.squiggles.is_empty());
 }

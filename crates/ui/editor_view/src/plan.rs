@@ -1114,9 +1114,17 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             ));
         }
     }
-    let squiggles = squiggles(editor.diagnostics(), lines, &ends, m, measure, |row| {
-        in_view(row).then(|| y_of(row))
-    })
+    // The text area in text coordinates, so a mark costs by what shows of it.
+    let visible_x = (scroll_x, scroll_x + (m.width - text_x).max(0.0));
+    let squiggles = squiggles(
+        editor.diagnostics(),
+        lines,
+        &ends,
+        m,
+        measure,
+        visible_x,
+        |row| in_view(row).then(|| y_of(row)),
+    )
     .into_iter()
     .map(|s| SquiggleMark {
         x: origin_x + s.x,
@@ -1247,6 +1255,7 @@ fn squiggles(
     ends: &[usize],
     m: &Metrics,
     measure: &dyn LineMeasure,
+    visible_x: (f32, f32),
     row_y: impl Fn(u32) -> Option<f32>,
 ) -> Vec<SquiggleMark> {
     let (Some(first), Some(&last)) = (lines.first(), ends.last()) else {
@@ -1263,6 +1272,11 @@ fn squiggles(
             if d.range.end < start || d.range.start > end {
                 continue;
             }
+            // A range ending at the start of a later line stops at the previous line's end
+            // (VS Code, for `showIfCollapsed` decorations with `endColumn === 1`).
+            if d.range.end == start && d.range.start < start {
+                continue;
+            }
             let x0 = measure.x_for_index(l, l.text_index(d.range.start.max(start) - start));
             let x1 = measure.x_for_index(l, l.text_index(d.range.end.min(end) - start));
             let (mut x, mut w) = (x0.round(), (x1 - x0).round());
@@ -1271,6 +1285,9 @@ fn squiggles(
                 x = (center - m.digit_width / 2.0).round().max(0.0);
                 w = m.digit_width;
             }
+            let Some((x, w)) = cull(kind, x, w, visible_x) else {
+                continue;
+            };
             marks.push((
                 d.z,
                 SquiggleMark {
@@ -1284,6 +1301,27 @@ fn squiggles(
     }
     marks.sort_by_key(|(z, _)| *z);
     marks.into_iter().map(|(_, s)| s).collect()
+}
+
+/// The part of a mark worth painting: what falls inside `visible` (text coordinates), or
+/// `None` when none of it does. The left edge moves by whole periods of the zigzag (6px) and
+/// the unnecessary dashes (4px), so the pattern keeps its phase; the hint's three dots are
+/// only dropped when out of view, since they are not repeated.
+fn cull(kind: Squiggle, x: f32, w: f32, visible: (f32, f32)) -> Option<(f32, f32)> {
+    const PERIOD: f32 = 12.0;
+    let end = x + w;
+    if end <= visible.0 || x >= visible.1 {
+        return None;
+    }
+    if kind == Squiggle::Hint {
+        return Some((x, w));
+    }
+    let left = if x < visible.0 {
+        x + ((visible.0 - x) / PERIOD).floor() * PERIOD
+    } else {
+        x
+    };
+    Some((left, end.min(visible.1 + PERIOD) - left))
 }
 
 /// `[start top, start bottom, end top, end bottom]` for each row of one selection, from its
