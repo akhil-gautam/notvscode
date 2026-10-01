@@ -222,6 +222,21 @@ impl Workbench {
                 },
                 None => None,
             };
+            // The server had nothing: the whole document is scanned for the word (as
+            // VS Code does), off the UI thread, where a big file would stall it.
+            let scan = if reply.is_none() {
+                let (rope, text, separators) = (rope.clone(), text.clone(), separators.clone());
+                Some(
+                    cx.background_executor()
+                        .spawn(async move { textual(&rope.to_string(), &text, &separators) }),
+                )
+            } else {
+                None
+            };
+            let scanned = match scan {
+                Some(task) => Some(task.await),
+                None => None,
+            };
             // `editor.occurrencesHighlightDelay` (from the reply, not the cursor move).
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
@@ -240,7 +255,7 @@ impl Workbench {
                         .map(|h| (nv_lsp::to_byte_range(&rope, &h.range), kind_of(h)))
                         .filter(|(r, _)| r.start <= r.end && r.end <= rope.len_bytes())
                         .collect(),
-                    None => textual(&rope.to_string(), &text, &separators),
+                    None => scanned.unwrap_or_default(),
                 };
                 wb.word_highlight_show(id, highlights, cx);
             })
