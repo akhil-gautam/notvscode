@@ -281,20 +281,26 @@ impl LanguageServer {
                     };
                     let _ = handshake_events.try_send((id, event));
                 };
-                let reader = blocking::Unblock::new(reader);
+                let reader = blocking::Unblock::new(crate::framing::Resync::new(reader, &name));
                 let writer = blocking::Unblock::new(writer);
-                let (ended, ()) = futures::executor::block_on(futures::future::join(
-                    main_loop.run_buffered(reader, writer),
-                    handshake,
-                ));
-                let error = match ended {
-                    Ok(()) | Err(async_lsp::Error::Eof) => None,
+                // A panic in the loop must still end in `Exited` and a reaped child.
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    futures::executor::block_on(futures::future::join(
+                        main_loop.run_buffered(reader, writer),
+                        handshake,
+                    ))
+                }));
+                let error = match ran.map(|(ended, ())| ended) {
+                    Err(_) => Some("the language server connection panicked".to_string()),
+                    Ok(Ok(())) | Ok(Err(async_lsp::Error::Eof)) => None,
                     // The server closed its input as it exited (after `exit`, or a crash
                     // the exit code reports): the end of the connection, not a failure.
-                    Err(async_lsp::Error::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                    Ok(Err(async_lsp::Error::Io(e)))
+                        if e.kind() == std::io::ErrorKind::BrokenPipe =>
+                    {
                         None
                     }
-                    Err(err) => Some(err.to_string()),
+                    Ok(Err(err)) => Some(err.to_string()),
                 };
                 if let Some(err) = &error {
                     tracing::warn!(server = %name, %err, "language server connection failed");
@@ -653,10 +659,7 @@ pub fn client_capabilities() -> ClientCapabilities {
             "applyEdit": true,
             "workspaceEdit": {
                 "documentChanges": true,
-                "resourceOperations": ["create", "rename", "delete"],
-                "failureHandling": "textOnlyTransactional",
-                "normalizesLineEndings": true,
-                "changeAnnotationSupport": {"groupsOnLabel": true}
+                "failureHandling": "textOnlyTransactional"
             },
             "configuration": true,
             "workspaceFolders": true,
@@ -711,7 +714,7 @@ pub fn client_capabilities() -> ClientCapabilities {
             "formatting": {"dynamicRegistration": false},
             "rangeFormatting": {"dynamicRegistration": false},
             "rename": {"dynamicRegistration": false, "prepareSupport": true,
-                "prepareSupportDefaultBehavior": 1, "honorsChangeAnnotations": true},
+                "prepareSupportDefaultBehavior": 1},
             "codeAction": {
                 "dynamicRegistration": false,
                 "isPreferredSupport": true,
@@ -721,8 +724,7 @@ pub fn client_capabilities() -> ClientCapabilities {
                 "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
                     "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
                     "refactor.rewrite", "source", "source.organizeImports"
-                ]}},
-                "honorsChangeAnnotations": true
+                ]}}
             },
             "publishDiagnostics": {
                 "relatedInformation": true,

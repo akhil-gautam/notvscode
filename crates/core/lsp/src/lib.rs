@@ -7,6 +7,7 @@ pub mod completion;
 pub mod diagnostics;
 pub mod edit;
 pub mod format;
+pub mod framing;
 pub mod fuzzy;
 pub mod hub;
 pub mod launch;

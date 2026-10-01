@@ -251,3 +251,147 @@ fn junk_from_the_server_does_not_end_the_connection() {
     let text = block_on(server.request::<DocumentText>(json!({"uri": "file:///x"}))).unwrap();
     assert_eq!(text.as_deref(), Some("alive"));
 }
+
+/// A hand-written server that writes `junk` (raw bytes) before every reply and answers
+/// `fake/documentText` with "alive" afterwards.
+fn start_with_raw_junk(junk: Vec<u8>) -> (LanguageServer, common::Events) {
+    use nv_fake_lsp::{read_message, write_message};
+    use std::io::Write;
+    let (stdin_r, stdin_w) = std::io::pipe().unwrap();
+    let (stdout_r, mut stdout_w) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let mut input = std::io::BufReader::new(stdin_r);
+        while let Ok(Some(msg)) = read_message(&mut input) {
+            let id = msg.get("id").cloned();
+            let reply = match msg["method"].as_str() {
+                Some("initialize") => {
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"capabilities": {}}})
+                }
+                Some("fake/documentText") => json!({"jsonrpc": "2.0", "id": id, "result": "alive"}),
+                _ => continue,
+            };
+            if stdout_w.write_all(&junk).is_err() {
+                return;
+            }
+            write_message(&mut stdout_w, &reply).unwrap();
+        }
+    });
+    let launcher = move |_: &nv_lsp::ServerCommand, _: &std::path::Path| {
+        Ok(Transport::Streams {
+            reader: Box::new(stdout_r.try_clone()?),
+            writer: Box::new(stdin_w.try_clone()?),
+            stderr: None,
+        })
+    };
+    let (tx, rx) = async_channel::unbounded();
+    let options = StartOptions {
+        name: "raw".into(),
+        root: PathBuf::from("/ws"),
+        initialization_options: None,
+    };
+    let server =
+        LanguageServer::start(ServerId(8), &fake_command(&[]), options, &launcher, tx).unwrap();
+    (server, rx)
+}
+
+/// The connection survives `junk` before every message: initialize and a later request are
+/// both answered.
+fn survives(junk: Vec<u8>) {
+    let (server, rx) = start_with_raw_junk(junk);
+    initialized(&rx);
+    let request = server.request::<DocumentText>(json!({"uri": "file:///x"}));
+    let text = block_on(async {
+        futures::select_biased! {
+            r = futures::FutureExt::fuse(request) => Some(r),
+            () = futures::FutureExt::fuse(async_io_sleep()) => None,
+        }
+    });
+    assert_eq!(text.expect("answered").unwrap().as_deref(), Some("alive"));
+}
+
+async fn async_io_sleep() {
+    let (tx, rx) = futures::channel::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+}
+
+#[test]
+fn raw_junk_bytes_between_messages_are_skipped() {
+    survives(b"server banner: listening on stdout\r\nanother line\r\n".to_vec());
+}
+
+#[test]
+fn a_bad_content_length_is_skipped() {
+    survives(b"Content-Length: banana\r\n\r\nContent-Length: -5\r\n\r\n".to_vec());
+}
+
+#[test]
+fn a_huge_content_length_is_skipped_without_allocating_it() {
+    survives(b"Content-Length: 9223372036854775807\r\n\r\n".to_vec());
+    survives(b"Content-Length: 4294967296\r\n\r\nnot a body".to_vec());
+}
+
+#[test]
+fn a_body_that_is_not_json_rpc_is_skipped() {
+    survives(b"Content-Length: 9\r\n\r\nnot json!".to_vec());
+    survives(b"Content-Length: 14\r\n\r\n{\"jsonrpc\":\"2\"}".to_vec());
+    survives(b"Content-Length: 2\r\n\r\n[]".to_vec());
+}
+
+#[test]
+fn a_panic_in_the_connection_still_reports_exited() {
+    struct Panics;
+    impl std::io::Read for Panics {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            panic!("reader blew up");
+        }
+    }
+    let launcher = |_: &nv_lsp::ServerCommand, _: &std::path::Path| {
+        Ok(Transport::Streams {
+            reader: Box::new(Panics),
+            writer: Box::new(std::io::sink()),
+            stderr: None,
+        })
+    };
+    let (tx, rx) = async_channel::unbounded();
+    let options = StartOptions {
+        name: "panics".into(),
+        root: PathBuf::from("/ws"),
+        initialization_options: None,
+    };
+    let _server =
+        LanguageServer::start(ServerId(9), &fake_command(&[]), options, &launcher, tx).unwrap();
+    let ServerEvent::Exited(_) = wait_for(&rx, "exit", |e| matches!(e, ServerEvent::Exited(_)))
+    else {
+        unreachable!()
+    };
+}
+
+/// The spec forbids advertising what the client refuses: no resource operations, no change
+/// annotations, no line-ending normalisation.
+#[test]
+fn the_client_does_not_advertise_what_it_refuses() {
+    let caps = serde_json::to_value(nv_lsp::client::client_capabilities()).unwrap();
+    let edit = &caps["workspace"]["workspaceEdit"];
+    assert!(edit["documentChanges"] == json!(true));
+    for key in [
+        "resourceOperations",
+        "changeAnnotationSupport",
+        "normalizesLineEndings",
+    ] {
+        assert!(edit.get(key).is_none(), "{key} is advertised: {edit}");
+    }
+    assert!(
+        caps["textDocument"]["rename"]
+            .get("honorsChangeAnnotations")
+            .is_none()
+    );
+    assert!(
+        caps["textDocument"]["codeAction"]
+            .get("honorsChangeAnnotations")
+            .is_none()
+    );
+}
