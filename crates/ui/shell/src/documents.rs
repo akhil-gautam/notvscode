@@ -592,6 +592,12 @@ impl Workbench {
         }
     }
 
+    /// Whether the next editor focus would be swallowed (a paste's open left it set). For tests.
+    #[doc(hidden)]
+    pub fn preserve_focus_pending(&self) -> bool {
+        self.preserve_focus
+    }
+
     /// Close `id` in every group that shows it, without asking.
     pub(crate) fn forget_document(&mut self, id: DocId) {
         while let Some(group) = self.groups.groups().iter().position(|g| g.contains(id)) {

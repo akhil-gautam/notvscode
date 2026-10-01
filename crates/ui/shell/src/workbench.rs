@@ -113,6 +113,7 @@ pub struct Workbench {
     /// What Cut or Copy took in the Explorer.
     pub(crate) explorer_clipboard: Option<crate::explorer_clipboard::ExplorerClipboard>,
     /// Whether the selected path is read-only, with the selection epoch and path it was asked for.
+    pub(crate) read_only_lookups: std::cell::Cell<usize>,
     pub(crate) read_only_cache: std::cell::RefCell<Option<(u64, std::path::PathBuf, bool)>>,
     /// The next editor to open does not take focus (a single click in the tree).
     pub(crate) preserve_focus: bool,
@@ -290,6 +291,7 @@ impl Workbench {
             explorer_focused: false,
             explorer_hovered: false,
             explorer_clipboard: None,
+            read_only_lookups: Default::default(),
             read_only_cache: Default::default(),
             preserve_focus: false,
             pin_hover: None,

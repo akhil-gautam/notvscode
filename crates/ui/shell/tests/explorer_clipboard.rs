@@ -587,14 +587,19 @@ fn the_read_only_check_is_cached_per_selection_until_the_disk_changes(cx: &mut T
     let h = setup(cx);
     let ws = workspace(&h, cx);
     h.click(cx, "explorer-row-0"); // docs/
-    let before = nv_shell::explorer::read_only_checks();
+    let lookups = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.read_only_lookups())
+            .unwrap()
+    };
+    let before = lookups(cx);
     for _ in 0..5 {
         assert!(!h.context_true(cx, "explorerResourceReadonly"));
     }
-    assert!(
-        nv_shell::explorer::read_only_checks() - before <= 1,
-        "{} stats",
-        nv_shell::explorer::read_only_checks() - before
+    assert_eq!(
+        lookups(cx) - before,
+        1,
+        "one lookup for five context builds"
     );
     // The disk changes: the watcher's batch invalidates the answer.
     std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -608,4 +613,56 @@ fn the_read_only_check_is_cached_per_selection_until_the_disk_changes(cx: &mut T
     let readonly = h.context_true(cx, "explorerResourceReadonly");
     std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(readonly, "the cached answer outlived a change on disk");
+}
+
+/// Selecting the entry again asks the disk again, even for the same path: the answer is for
+/// the selection, and a permission changed under it is seen at the next click.
+#[cfg(unix)]
+#[gpui::test]
+fn the_read_only_check_is_asked_again_when_the_selection_changes(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    let lookups = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.read_only_lookups())
+            .unwrap()
+    };
+    h.click(cx, "explorer-row-0"); // docs/
+    assert!(!h.context_true(cx, "explorerResourceReadonly"));
+    let first = lookups(cx);
+    // The same path, selected again (the cache holds exactly this entry).
+    std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    h.click(cx, "explorer-row-0");
+    let readonly = h.context_true(cx, "explorerResourceReadonly");
+    std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(lookups(cx) > first, "the new selection was looked up");
+    assert!(readonly, "and it saw the permission change");
+}
+
+/// The paste's `preserve_focus` does not outlive the paste: the tree keeps the focus for the
+/// pasted file only, and the next editor to open takes it. (Every open reaches
+/// `focus_active_editor` at once, which consumes the flag; the reset in `open_pasted` is for
+/// an open that ever stops short, so no failing-first test can exist for it.)
+#[gpui::test]
+fn a_paste_leaves_no_focus_flag_behind(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    click_row(&h, cx, "b.txt");
+    keys(&h, cx, "cmd-c");
+    click_row(&h, cx, "docs");
+    keys(&h, cx, "cmd-v");
+    assert!(documents(&h, cx, &ws).iter().any(|d| d.0 == "docs/b.txt"));
+    assert!(
+        h.context_true(cx, "explorerViewletFocus"),
+        "the tree kept the focus"
+    );
+    assert!(
+        !h.window
+            .update(cx, |wb, _, _| wb.preserve_focus_pending())
+            .unwrap()
+    );
+    // The next file to open takes the focus.
+    h.open(cx, &ws.join("A.txt"));
+    assert!(h.context_true(cx, "editorTextFocus"));
 }

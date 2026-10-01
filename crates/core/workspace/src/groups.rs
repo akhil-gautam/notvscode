@@ -643,3 +643,27 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         self.sizes.iter_mut().for_each(|s| *s = 1.0 / n);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pinned tab wrongly marked preview (no public call builds one) is never what a preview
+    /// open replaces, and `sticky` stays the number of pinned tabs.
+    #[test]
+    fn a_preview_open_never_replaces_a_pinned_tab() {
+        let mut g = EditorGroups::<char>::new();
+        g.open('p', OpenMode::Pinned, None);
+        g.open('a', OpenMode::Pinned, None);
+        g.stick(0, 'p');
+        g.group_mut(0).unwrap().tabs[0].preview = true;
+        assert_eq!(g.groups()[0].sticky_count(), 1);
+        assert_eq!(g.groups()[0].preview_index(), None);
+        assert_eq!(g.open('q', OpenMode::Preview, None), None);
+        assert_eq!(g.open('r', OpenMode::Preview, None), Some('q'));
+        let docs: Vec<char> = g.groups()[0].tabs().iter().map(|t| t.doc).collect();
+        assert!(docs.contains(&'p'), "the pinned tab survived: {docs:?}");
+        assert_eq!(g.groups()[0].sticky_count(), 1);
+        assert!(g.groups()[0].is_sticky(g.groups()[0].index_of('p').unwrap()));
+    }
+}

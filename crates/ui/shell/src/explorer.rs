@@ -26,7 +26,6 @@ use nv_workspace::{EntryKind, ExcludeSet, FileTree, GitIgnore, OpenMode, read_di
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -266,9 +265,16 @@ impl Workbench {
         {
             return *read_only;
         }
+        self.read_only_lookups.set(self.read_only_lookups.get() + 1);
         let read_only = is_read_only(path);
         *cache = Some((epoch, path.to_path_buf(), read_only));
         read_only
+    }
+
+    /// How many times this window looked the selection's writability up on disk. For tests.
+    #[doc(hidden)]
+    pub fn read_only_lookups(&self) -> usize {
+        self.read_only_lookups.get()
     }
 
     /// The explorer's `when` keys for the current focus and selection.
@@ -1081,14 +1087,6 @@ pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
     );
 }
 
-/// How many times a path's writability was looked up on disk. For tests.
-static READ_ONLY_CHECKS: AtomicUsize = AtomicUsize::new(0);
-
-#[doc(hidden)]
-pub fn read_only_checks() -> usize {
-    READ_ONLY_CHECKS.load(Ordering::Relaxed)
-}
-
 /// `explorerResourceReadonly`: this user may not write the entry. VS Code reads the owner bit
 /// (`stat.permissions`), which says nothing about what this user can do (a folder root owns,
 /// an ACL, a read-only volume), so ask the system, as `write_atomic` does: EACCES and EROFS
@@ -1096,7 +1094,6 @@ pub fn read_only_checks() -> usize {
 /// say what is wrong.)
 #[doc(hidden)]
 pub fn is_read_only(path: &Path) -> bool {
-    READ_ONLY_CHECKS.fetch_add(1, Ordering::Relaxed);
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
