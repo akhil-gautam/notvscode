@@ -171,3 +171,65 @@ fn the_highlight_delay_runs_from_the_cursor_move(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(marked(&h, cx).len(), 2);
 }
+
+#[gpui::test]
+fn the_textual_scan_stops_at_999_matches(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let body = "apple\n".repeat(5000);
+    let p = h.file("notes.txt", &body);
+    h.open(cx, &p);
+    cursor_at(&h, cx, 1);
+    rest(&h, cx, "the textual highlights", |m| !m.is_empty());
+    let found = marked(&h, cx);
+    // `findMatches` with its default limit: the first 999, in order.
+    assert_eq!(found.len(), 999);
+    assert_eq!(found[0].0, 0..5);
+    assert_eq!(found[998].0, 998 * 6..998 * 6 + 5);
+}
+
+#[gpui::test]
+fn a_huge_document_is_scanned_around_the_cursor_only(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    // 6 MiB: over the size above which only the lines around the cursor are scanned.
+    let line = "pear x\n";
+    let lines = 6 * 1024 * 1024 / line.len();
+    let mut body = line.repeat(lines);
+    // The cursor's word occurs here only: the window around it holds it, the rest of the
+    // file does not.
+    let at_line = lines / 2;
+    let offset = at_line * line.len();
+    body.replace_range(offset..offset + 4, "kiwi");
+    let p = h.file("big.txt", &body);
+    h.open(cx, &p);
+    cx.run_until_parked();
+    until(cx, "the file to load", |cx| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view()
+                    .unwrap()
+                    .read(cx)
+                    .editor()
+                    .rope()
+                    .len_bytes()
+                    == body.len()
+            })
+            .unwrap()
+    });
+    cursor_at(&h, cx, offset + 1);
+    rest(&h, cx, "the textual highlights", |m| !m.is_empty());
+    assert_eq!(marked(&h, cx), [(offset..offset + 4, WordHighlight::Text)]);
+    // A word that is everywhere: marked only near the cursor, and no more than 999.
+    cursor_at(&h, cx, offset + 6);
+    rest(&h, cx, "the other word", |m| m.len() > 1);
+    let found = marked(&h, cx);
+    assert!(found.len() <= 999, "{}", found.len());
+    let (lo, hi) = (
+        offset.saturating_sub(2001 * line.len()),
+        offset + 2001 * line.len(),
+    );
+    assert!(
+        found.iter().all(|(r, _)| lo <= r.start && r.end <= hi),
+        "{:?}",
+        &found[..3]
+    );
+}

@@ -17,6 +17,7 @@ use nv_lsp::lsp::{
     DocumentHighlight, DocumentHighlightKind, DocumentHighlightParams, TextDocumentIdentifier,
     TextDocumentPositionParams, request::DocumentHighlightRequest,
 };
+use nv_text::Rope;
 use std::{ops::Range, time::Duration};
 
 /// `runDelayer`: the cursor rests this long before the occurrences are asked for.
@@ -56,23 +57,53 @@ fn kind_of(h: &DocumentHighlight) -> WordHighlight {
     }
 }
 
+/// `findMatches`' default limit: the scan stops at this many matches.
+const MAX_TEXTUAL_MATCHES: usize = 999;
+/// Above this size only the lines around the cursor are scanned.
+const WHOLE_DOCUMENT_BYTES: usize = 5 * 1024 * 1024;
+/// How many lines either side of the cursor a huge document is scanned.
+const WINDOW_LINES: usize = 2000;
+
 /// `TextualDocumentHighlightProvider`: every whole-word, case-sensitive match of `word`
-/// (`findMatches` goes line by line, so a line break bounds a word too).
-fn textual(text: &str, word: &str, separators: &str) -> Vec<(Range<usize>, WordHighlight)> {
+/// (`findMatches` goes line by line, so a line break bounds a word too), at most
+/// [`MAX_TEXTUAL_MATCHES`]. A document over [`WHOLE_DOCUMENT_BYTES`] is scanned around
+/// `near` only. Reads the rope line by line: no copy of the document is made.
+fn textual(
+    rope: &Rope,
+    word: &str,
+    separators: &str,
+    near: usize,
+) -> Vec<(Range<usize>, WordHighlight)> {
     if word.is_empty() {
         return Vec::new();
     }
     let edge = |c: Option<char>| {
         c.is_none_or(|c| {
-            matches!(c, '\n' | '\r')
-                || nv_editor::words::classify(c, separators) != nv_editor::words::CharClass::Regular
+            nv_editor::words::classify(c, separators) != nv_editor::words::CharClass::Regular
         })
     };
-    text.match_indices(word)
-        .map(|(start, w)| start..start + w.len())
-        .filter(|r| edge(text[..r.start].chars().next_back()) && edge(text[r.end..].chars().next()))
-        .map(|r| (r, WordHighlight::Text))
-        .collect()
+    let lines = rope.len_lines();
+    let rows = if rope.len_bytes() > WHOLE_DOCUMENT_BYTES {
+        let at = rope.byte_to_line(near.min(rope.len_bytes()));
+        at.saturating_sub(WINDOW_LINES)..(at + WINDOW_LINES).min(lines)
+    } else {
+        0..lines
+    };
+    let mut out = Vec::new();
+    for row in rows {
+        let start = rope.line_range(row).start;
+        let line = rope.line_text(row);
+        for (at, w) in line.match_indices(word) {
+            let end = at + w.len();
+            if edge(line[..at].chars().next_back()) && edge(line[end..].chars().next()) {
+                out.push((start + at..start + end, WordHighlight::Text));
+                if out.len() >= MAX_TEXTUAL_MATCHES {
+                    return out;
+                }
+            }
+        }
+    }
+    out
 }
 
 impl Workbench {
@@ -237,7 +268,7 @@ impl Workbench {
                 let (rope, text, separators) = (rope.clone(), text.clone(), separators.clone());
                 Some(
                     cx.background_executor()
-                        .spawn(async move { textual(&rope.to_string(), &text, &separators) }),
+                        .spawn(async move { textual(&rope, &text, &separators, head) }),
                 )
             } else {
                 None
