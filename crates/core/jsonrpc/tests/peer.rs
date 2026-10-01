@@ -264,3 +264,39 @@ fn a_request_made_while_closing_is_answered_before_closed_even_on_a_full_channel
     }
     assert!(answered, "the answer came after Closed, or never");
 }
+
+#[test]
+fn a_long_stalled_receiver_still_gets_the_answer_before_closed() {
+    let (peer_in, mut remote_out) = pipe().unwrap();
+    let (_remote_in, peer_out) = pipe().unwrap();
+    for _ in 0..nv_jsonrpc::EVENTS_CAPACITY {
+        writeln!(remote_out, r#"{{"jsonrpc":"2.0","method":"tick"}}"#).unwrap();
+    }
+    drop(remote_out);
+    let (peer, rx) = Peer::from_streams(peer_in, peer_out);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !peer.is_closed() {
+        assert!(std::time::Instant::now() < deadline, "never closed");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let id = peer.send_request("late", Value::Null);
+    // Held but not drained long enough for the reader to back off all the way.
+    thread::sleep(Duration::from_millis(500));
+    let drained = std::time::Instant::now();
+    let mut answered = false;
+    loop {
+        match rx.recv_blocking().expect("Closed comes") {
+            Incoming::Response { id: got, result } if got == id => {
+                assert_eq!(result.unwrap_err().code, CONNECTION_CLOSED);
+                answered = true;
+            }
+            Incoming::Closed(_) => break,
+            _ => {}
+        }
+    }
+    assert!(answered, "the answer came after Closed, or never");
+    assert!(
+        drained.elapsed() < Duration::from_secs(1),
+        "once drained, the rest comes promptly"
+    );
+}

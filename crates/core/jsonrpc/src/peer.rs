@@ -380,7 +380,9 @@ impl Peer {
     /// every message the other side sent before it. A state machine driven by the incoming
     /// channel alone uses this. If the connection closes first, the response is an error with
     /// code [`CONNECTION_CLOSED`], delivered before [`Incoming::Closed`] (after it only for a
-    /// request made once `Closed` went out).
+    /// request made once `Closed` went out). Such an answer goes out with `Closed`, so it can
+    /// wait as long as the close does: up to [`SHUTDOWN_GRACE`] for the child to exit and a
+    /// little more for its stderr.
     pub fn send_request(&self, method: &str, params: Value) -> RequestId {
         let id = self.next_id();
         {
@@ -722,9 +724,28 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// How long to wait before trying a full event channel again: 1 ms, doubling up to 64 ms, so
+/// a receiver that is held but never drained costs a few wakeups a second, not a thousand.
+struct Backoff(Duration);
+
+impl Backoff {
+    const MAX: Duration = Duration::from_millis(64);
+
+    fn new() -> Self {
+        Self(Duration::from_millis(1))
+    }
+
+    fn wait(&mut self) -> Duration {
+        let wait = self.0;
+        self.0 = (wait * 2).min(Self::MAX);
+        wait
+    }
+}
+
 /// Send what is owed after the close, `Closed` last, without blocking while a request may
 /// still slip an answer in ahead of it.
 fn deliver_closing(inner: &Inner, events: &async_channel::Sender<Incoming>) {
+    let mut backoff = Backoff::new();
     loop {
         let mut closing = lock(&inner.closing);
         let Some(next) = closing.queue.pop_front() else {
@@ -737,11 +758,11 @@ fn deliver_closing(inner: &Inner, events: &async_channel::Sender<Incoming>) {
                 closing.delivered = true;
                 return;
             }
-            Ok(()) => {}
+            Ok(()) => backoff = Backoff::new(),
             Err(async_channel::TrySendError::Full(next)) => {
                 closing.queue.push_front(next);
                 drop(closing);
-                thread::sleep(Duration::from_millis(1));
+                thread::sleep(backoff.wait());
             }
             Err(async_channel::TrySendError::Closed(_)) => {
                 closing.delivered = true;
@@ -778,5 +799,18 @@ fn exit_info(status: std::process::ExitStatus) -> ExitInfo {
     ExitInfo {
         code: status.code(),
         signal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_channel_is_retried_less_and_less_often() {
+        let mut backoff = Backoff::new();
+        let waits: Vec<u128> = (0..9).map(|_| backoff.wait().as_millis()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 64, 64, 64]);
+        assert_eq!(Backoff::new().wait(), Duration::from_millis(1));
     }
 }
