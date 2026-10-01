@@ -704,6 +704,13 @@ fn palette_lists(id: &str, text_editor: bool) -> bool {
     shown_by_vs_code(id) && (text_editor || get(id).is_none_or(|c| c.source != Source::Editor))
 }
 
+/// Commands of built-in extensions (so not in the bundle's palette fixture) that VS Code's
+/// palette lists only while a context key is set: the References view's Clear and Refresh.
+const EXTENSION_PALETTE_WHEN: [(&str, &str); 2] = [
+    ("references-view.clear", "reference-list.hasResult"),
+    ("references-view.refresh", "reference-list.hasResult"),
+];
+
 /// `>`: every palette command ranked like VS Code's (recently used, commonly used, then
 /// the rest), with keybindings.
 fn command_items(
@@ -716,7 +723,12 @@ fn command_items(
     let keymap = &cx.global::<KeymapGlobal>().keymap;
     let palette_items: Vec<PaletteItem> = commands
         .iter()
-        .filter(|e| palette_lists(e.meta.id.0, text_editor))
+        .filter(|e| {
+            palette_lists(e.meta.id.0, text_editor)
+                || EXTENSION_PALETTE_WHEN
+                    .iter()
+                    .any(|(id, key)| *id == e.meta.id.0 && ctx.is_true(key))
+        })
         .map(|e| PaletteItem {
             id: e.meta.id.0,
             label: e.meta.display_title(),

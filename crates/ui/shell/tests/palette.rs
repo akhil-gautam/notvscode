@@ -422,3 +422,41 @@ fn escape_gives_focus_back_to_the_panel(cx: &mut TestAppContext) {
     assert!(!in_quick_open(cx, h.window));
     assert!(focused(cx), "back in the panel, not the editor");
 }
+
+/// The labels the palette lists for `text`.
+fn labels_for(cx: &mut TestAppContext, h: &support::Harness, text: &str) -> Vec<String> {
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    cx.simulate_input(h.any, text);
+    let (labels, ..) = palette_state(cx, h.window).unwrap();
+    cx.simulate_keystrokes(h.any, "escape");
+    labels
+}
+
+/// VS Code registers the peek, marker and message keys without a palette entry, and the
+/// References view's Clear and Refresh only while the view has a result.
+#[gpui::test]
+fn plumbing_commands_are_not_in_the_palette(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &[]);
+    for text in [
+        "go to next reference",
+        "go to previous reference",
+        "reveal reference",
+        "leave editor message",
+        "references: clear",
+        "references: refresh",
+    ] {
+        let labels = labels_for(cx, &h, text);
+        assert!(
+            labels.iter().all(|l| !l.contains("Reference")
+                && !l.contains("Message")
+                && !l.ends_with("Clear")
+                && !l.ends_with("Refresh")),
+            "{text:?} lists {labels:?}"
+        );
+    }
+    let close: Vec<String> = labels_for(cx, &h, "close")
+        .into_iter()
+        .filter(|l| l == "Close")
+        .collect();
+    assert!(close.is_empty(), "a bare Close is listed");
+}

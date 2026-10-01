@@ -235,3 +235,34 @@ fn files_that_are_not_open_fill_in_their_previews_when_read_in_the_background(
     });
     assert_eq!(label(&h, cx, RefRow::Reference(3)), "");
 }
+
+#[gpui::test]
+fn clear_and_refresh_are_in_the_palette_while_the_view_has_a_result(cx: &mut TestAppContext) {
+    let h = two_files(cx);
+    let listed = |cx: &mut TestAppContext| -> Vec<String> {
+        keys(&h, cx, "cmd-shift-p");
+        cx.simulate_input(h.any, "references: ");
+        let labels = h
+            .window
+            .update(cx, |wb, _, cx| {
+                let p = wb.quick.as_ref().unwrap().picker.read(cx);
+                p.items().iter().map(|i| i.label.clone()).collect()
+            })
+            .unwrap();
+        keys(&h, cx, "escape");
+        labels
+    };
+    let before = listed(cx);
+    assert!(
+        !before.iter().any(|l| l == "References: Clear"),
+        "{before:?}"
+    );
+    keys(&h, cx, "shift-alt-f12");
+    until(cx, "the result", |cx| has_message(&h, cx));
+    let after = listed(cx);
+    assert!(after.iter().any(|l| l == "References: Clear"), "{after:?}");
+    assert!(
+        after.iter().any(|l| l == "References: Refresh"),
+        "{after:?}"
+    );
+}
