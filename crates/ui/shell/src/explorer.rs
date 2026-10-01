@@ -15,8 +15,8 @@ use crate::{
 };
 use futures::StreamExt;
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, UniformListScrollHandle, Window, div, prelude::*,
-    px, uniform_list,
+    AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use nv_command::Registry;
 use nv_fs::watch::{WatchBatch, Watcher};
@@ -555,7 +555,16 @@ impl Workbench {
             .on_drop(cx.listener(move |wb, d: &DraggedEntry, window, cx| {
                 wb.drop_entry(d.path.clone(), root.clone(), window, cx)
             }))
-            .child(header)
+            // Rows handle their own right click; the rest of the view is the folder's.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|wb, ev: &MouseDownEvent, window, cx| {
+                    // The view takes the focus on a press; the menu is to have it.
+                    window.prevent_default();
+                    wb.show_explorer_context_menu(None, ev.position, window, cx)
+                }),
+            )
+            .child(header.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()))
             .child(list)
             .children(message)
             .into_any_element()
@@ -705,7 +714,20 @@ impl Workbench {
                 path.parent().map(PathBuf::from).unwrap_or_default()
             };
             let click_path = path.clone();
+            let menu_path = path.clone();
             el = el
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |wb, ev: &MouseDownEvent, window, cx| {
+                        wb.show_explorer_context_menu(
+                            Some(menu_path.clone()),
+                            ev.position,
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }),
+                )
                 .on_click(cx.listener(move |wb, ev: &ClickEvent, window, cx| {
                     wb.click_row(click_path.clone(), ev, window, cx)
                 }))

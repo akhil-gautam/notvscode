@@ -99,7 +99,29 @@ impl Workbench {
 
     /// `explorer.newFile` / `explorer.newFolder`.
     pub fn start_new_entry(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent) = self.new_entry_parent() else {
+        self.start_new_entry_in(folder, None, window, cx)
+    }
+
+    /// New File / New Folder in `target` (a menu's resource; its folder when it is a file),
+    /// or where the selection says.
+    pub fn start_new_entry_in(
+        &mut self,
+        folder: bool,
+        target: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let in_target = target.and_then(|t| {
+            let tree = &self.explorer.as_ref()?.tree;
+            (t == tree.root() || tree.contains(&t)).then(|| {
+                if t == tree.root() || tree.kind(&t) == Some(EntryKind::Dir) {
+                    t
+                } else {
+                    t.parent().unwrap_or(tree.root()).to_path_buf()
+                }
+            })
+        });
+        let Some(parent) = in_target.or_else(|| self.new_entry_parent()) else {
             return;
         };
         self.sidebar_visible = true;
@@ -561,20 +583,27 @@ fn register(
 pub const HIDDEN_FILE_COMMANDS: [&str; 3] = ["renameFile", "moveFileToTrash", "deleteFile"];
 
 pub fn register_file_op_commands(reg: &mut Registry<AppHandler>) {
-    register(
-        reg,
-        "explorer.newFile",
-        "New File...",
-        Some("File"),
-        |wb, w, cx| wb.start_new_entry(false, w, cx),
-    );
-    register(
-        reg,
-        "explorer.newFolder",
-        "New Folder...",
-        Some("File"),
-        |wb, w, cx| wb.start_new_entry(true, w, cx),
-    );
+    // The Explorer's menu names the folder it was opened on (`{"path": ...}`); the title
+    // bar button and the palette go by the selection.
+    for (id, title, folder) in [
+        ("explorer.newFile", "New File...", false),
+        ("explorer.newFolder", "New Folder...", true),
+    ] {
+        reg.register(
+            nv_command::CommandMeta {
+                id: nv_command::CommandId(id),
+                title,
+                category: Some("File"),
+            },
+            Rc::new(move |args: &nv_command::Args, _window, cx| {
+                let target = args.get::<PathBuf>("path");
+                Workbench::update_active(cx, move |wb, w, cx| {
+                    wb.start_new_entry_in(folder, target, w, cx)
+                })
+            }),
+        )
+        .expect("unique");
+    }
     register(
         reg,
         "renameFile",

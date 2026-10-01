@@ -279,6 +279,15 @@ pub const MENU_ITEMS: &[MenuItem] = &[
     ),
     cmd(
         EXPLORER_CONTEXT,
+        "filesExplorer.findInFolder",
+        "Find in Folder...",
+        "4_search",
+        10.,
+        "explorerResourceIsFolder",
+        "",
+    ),
+    cmd(
+        EXPLORER_CONTEXT,
         "copyFilePath",
         "Copy Path",
         "6_copypath",
@@ -322,6 +331,70 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "!explorerResourceIsRoot && !explorerResourceMoveableToTrash",
         "",
     ),
+    // MenuId.SearchContext
+    cmd(
+        SEARCH_CONTEXT,
+        "search.action.remove",
+        "Dismiss",
+        "search",
+        2.,
+        "",
+        "",
+    ),
+    cmd(
+        SEARCH_CONTEXT,
+        "search.action.excludeFileTypeFromSearch",
+        "Exclude File Type from Search",
+        "search",
+        5.,
+        "fileMatchFocus",
+        "",
+    ),
+    cmd(
+        SEARCH_CONTEXT,
+        "search.action.includeFileTypeInSearch",
+        "Include File Type from Search",
+        "search",
+        6.,
+        "fileMatchFocus",
+        "",
+    ),
+    cmd(
+        SEARCH_CONTEXT,
+        "search.action.copyMatch",
+        "Copy",
+        "search_2",
+        1.,
+        "fileMatchOrMatchFocus",
+        "",
+    ),
+    cmd(
+        SEARCH_CONTEXT,
+        "search.action.copyPath",
+        "Copy Path",
+        "search_2",
+        2.,
+        "fileMatchOrFolderMatchWithResourceFocus",
+        "",
+    ),
+    cmd(
+        SEARCH_CONTEXT,
+        "search.action.copyAll",
+        "Copy All",
+        "search_2",
+        3.,
+        "hasSearchResult",
+        "",
+    ),
+    cmd(
+        SEARCH_CONTEXT,
+        "search.action.revealInSideBar",
+        "Reveal in Explorer View",
+        "search_3",
+        1.,
+        "fileMatchFocus && hasSearchResult",
+        "",
+    ),
 ];
 
 /// The context keys the rows' `when` and `precondition` clauses read besides the ones the
@@ -338,6 +411,10 @@ pub const MENU_CONTEXT_KEYS: &[&str] = &[
     "config.workbench.editor.enablePreview",
     "activeEditorIsNotPreview",
     "splitEditorsVertically",
+    "fileMatchFocus",
+    "matchFocus",
+    "fileMatchOrMatchFocus",
+    "fileMatchOrFolderMatchWithResourceFocus",
 ];
 
 /// VS Code sorts groups with `localeCompare`: punctuation before digits before letters,
@@ -638,6 +715,61 @@ impl Workbench {
                 args: crate::groups::target_args(group, id),
                 anchor: pointer_anchor(position),
                 restore: Restore::ActiveEditor,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The Explorer's menu (`MenuId.ExplorerContext`) for a right click at `position` on the
+    /// row of `row`, or on the empty area (`None`, where it acts on the folder itself: the
+    /// root). As in VS Code the tree takes the focus and the row is selected first; the
+    /// focus returns to the tree when the menu goes away.
+    pub(crate) fn show_explorer_context_menu(
+        &mut self,
+        row: Option<std::path::PathBuf>,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.explorer_focus, cx);
+        let Some(explorer) = &mut self.explorer else {
+            return;
+        };
+        let (path, is_dir, is_root) = match row {
+            Some(path) => {
+                explorer.tree.select(&path);
+                let is_dir = explorer.tree.kind(&path) == Some(nv_workspace::EntryKind::Dir);
+                (path, is_dir, false)
+            }
+            // The empty area is the folder itself; the selection stays, as in VS Code.
+            None => (explorer.tree.root().to_path_buf(), true, true),
+        };
+        let mut keys = ContextKeys::new();
+        for key in ["editorFocus", "editorTextFocus", "textInputFocus"] {
+            keys.set_bool(key, false);
+        }
+        for key in [
+            "listFocus",
+            "filesExplorerFocus",
+            "explorerViewletFocus",
+            "foldersViewVisible",
+            "isFileSystemResource",
+            "explorerResourceMoveableToTrash",
+        ] {
+            keys.set_bool(key, true);
+        }
+        keys.set_bool("listHasSelectionOrFocus", !is_root);
+        keys.set_bool("explorerResourceIsFolder", is_dir);
+        keys.set_bool("explorerResourceIsRoot", is_root);
+        keys.set_bool("explorerResourceReadonly", false);
+        self.show_context_menu(
+            MenuRequest {
+                menu: EXPLORER_CONTEXT,
+                keys,
+                args: Args(serde_json::json!({ "path": path })),
+                anchor: pointer_anchor(position),
+                restore: Restore::Previous,
             },
             window,
             cx,

@@ -1,6 +1,6 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 163 implemented, 840 deferred
+# commands: 167 implemented, 836 deferred
 # when keys: 40 implemented, 395 deferred
 implemented actions.find
 implemented actions.findWithSelection
@@ -67,6 +67,7 @@ implemented editor.action.selectAllMatches
 implemented editor.action.selectHighlights
 implemented editor.action.startFindReplaceAction
 implemented explorer.openAndPassFocus
+implemented filesExplorer.findInFolder
 implemented filesExplorer.openFilePreserveFocus
 implemented list.clear
 implemented list.collapse
@@ -86,8 +87,11 @@ implemented redo
 implemented removeSecondaryCursors
 implemented renameFile
 implemented revealFileInOS
+implemented search.action.copyMatch
+implemented search.action.copyPath
 implemented search.action.focusNextSearchResult
 implemented search.action.focusPreviousSearchResult
+implemented search.action.remove
 implemented search.action.replaceAll
 implemented tab
 implemented toggleFindCaseSensitive
@@ -405,7 +409,6 @@ deferred extension.node-debug.startWithStopOnEntry
 deferred filesExplorer.cancelCut
 deferred filesExplorer.copy
 deferred filesExplorer.cut
-deferred filesExplorer.findInFolder
 deferred filesExplorer.paste
 deferred firstCompressedFolder
 deferred focusNextRenameSuggestion
@@ -652,14 +655,11 @@ deferred scrollLineUp
 deferred scrollPageDown
 deferred scrollPageUp
 deferred search.action.cancel
-deferred search.action.copyMatch
-deferred search.action.copyPath
 deferred search.action.focusQueryEditorWidget
 deferred search.action.focusSearchFromResults
 deferred search.action.openInEditor
 deferred search.action.openResult
 deferred search.action.openResultToSide
-deferred search.action.remove
 deferred search.action.replace
 deferred search.action.replaceAllInFile
 deferred search.action.replaceAllInFolder

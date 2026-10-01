@@ -362,3 +362,309 @@ fn close_saved_closes_the_clean_tabs_and_keeps_the_dirty_one(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(tab_names(&h, cx), ["b.txt"]);
 }
+
+/// A folder with `docs/guide.md`, `src/main.rs`, `A.txt` and `b.txt`, opened.
+fn workspace(h: &Harness, cx: &mut TestAppContext) -> std::path::PathBuf {
+    let ws = h.dir.join("ws");
+    for d in ["src", "docs"] {
+        std::fs::create_dir_all(ws.join(d)).unwrap();
+    }
+    for f in ["src/main.rs", "docs/guide.md", "b.txt", "A.txt"] {
+        std::fs::write(ws.join(f), f).unwrap();
+    }
+    let dir = ws.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    ws
+}
+
+fn selected(h: &Harness, cx: &mut TestAppContext) -> Option<std::path::PathBuf> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.explorer
+                .as_ref()
+                .and_then(|e| e.tree.selected().map(Into::into))
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_explorer_menu_on_a_folder_a_file_and_the_empty_area(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    // Rows: docs/, src/, A.txt, b.txt.
+    right_click_selector(&h, cx, "explorer-row-0");
+    assert_eq!(
+        menu(&h, cx).expect("a menu opened"),
+        [
+            "New File...",
+            "New Folder...",
+            "Reveal in Finder ⌥⌘R",
+            "|",
+            "Find in Folder... ⇧⌥F",
+            "|",
+            "Copy Path ⌥⌘C",
+            "Copy Relative Path ⇧⌥⌘C",
+            "|",
+            "Rename... Enter",
+            "Delete ⌘Backspace",
+        ]
+    );
+    cx.simulate_keystrokes(h.any, "escape");
+    right_click_selector(&h, cx, "explorer-row-2");
+    assert_eq!(
+        menu(&h, cx).unwrap(),
+        [
+            "Reveal in Finder ⌥⌘R",
+            "|",
+            "Copy Path ⌥⌘C",
+            "Copy Relative Path ⇧⌥⌘C",
+            "|",
+            "Rename... Enter",
+            "Delete ⌘Backspace",
+        ]
+    );
+    cx.simulate_keystrokes(h.any, "escape");
+    // Below the last row: the folder itself, which cannot be renamed or deleted.
+    let tree = h.bounds(cx, "explorer-tree").expect("drawn");
+    right_click(&h, cx, point(tree.center().x, tree.bottom() - px(10.)));
+    assert_eq!(
+        menu(&h, cx).unwrap(),
+        [
+            "New File...",
+            "New Folder...",
+            "Reveal in Finder ⌥⌘R",
+            "|",
+            "Find in Folder... ⇧⌥F",
+            "|",
+            "Copy Path ⌥⌘C",
+            "Copy Relative Path ⇧⌥⌘C",
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_right_click_on_an_explorer_row_selects_it_and_focus_returns_to_the_tree(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    right_click_selector(&h, cx, "explorer-row-3");
+    assert_eq!(selected(&h, cx), Some(ws.join("b.txt")));
+    cx.simulate_keystrokes(h.any, "escape");
+    assert!(!open(&h, cx));
+    assert!(h.context_true(cx, "filesExplorerFocus"));
+}
+
+#[gpui::test]
+fn new_file_from_the_explorer_menu_creates_it_in_the_clicked_folder(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    right_click_selector(&h, cx, "explorer-row-1");
+    // src/: New File... opens the inline box inside it.
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "new.rs");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert!(ws.join("src/new.rs").exists());
+}
+
+#[gpui::test]
+fn copy_path_from_the_explorer_menu_copies_the_rows_path(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    right_click_selector(&h, cx, "explorer-row-3");
+    // Reveal in Finder, Copy Path.
+    cx.simulate_keystrokes(h.any, "down down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()),
+        Some(ws.join("b.txt").to_string_lossy().into_owned())
+    );
+}
+
+/// The Search view with results for `needle`: `main.rs` (1 match) and `notes.md` (2).
+fn searched(h: &Harness, cx: &mut TestAppContext) -> std::path::PathBuf {
+    let ws = h.dir.join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    for (f, text) in [
+        ("src/main.rs", "fn main() {\n    let needle = 1;\n}\n"),
+        ("notes.md", "Needle in a haystack, needle again\n"),
+    ] {
+        std::fs::write(ws.join(f), text).unwrap();
+    }
+    let dir = ws.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "needle");
+    cx.executor()
+        .advance_clock(nv_shell::search_view::SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    ws
+}
+
+/// The result rows as `name` for files and `  line` for matches.
+fn result_rows(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let mut rows = Vec::new();
+            for f in &wb.search.as_ref().unwrap().results {
+                rows.push(f.path.file_name().unwrap().to_string_lossy().into_owned());
+                for m in &f.matches {
+                    for _ in &m.ranges {
+                        rows.push(format!("  {}", m.line + 1));
+                    }
+                }
+            }
+            rows
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_search_menu_on_a_file_row_and_a_match_row(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    searched(&h, cx);
+    // Rows: notes.md, two matches, main.rs, one match.
+    assert_eq!(
+        result_rows(&h, cx),
+        ["notes.md", "  1", "  1", "main.rs", "  2"]
+    );
+    right_click_selector(&h, cx, "search-row-0");
+    assert_eq!(
+        menu(&h, cx).expect("a menu opened"),
+        [
+            "Dismiss ⌘Backspace",
+            "Exclude File Type from Search",
+            "Include File Type from Search",
+            "|",
+            "Copy ⌘C",
+            "Copy Path ⌥⌘C",
+            "Copy All",
+            "|",
+            "Reveal in Explorer View",
+        ]
+    );
+    cx.simulate_keystrokes(h.any, "escape");
+    right_click_selector(&h, cx, "search-row-1");
+    assert_eq!(
+        menu(&h, cx).unwrap(),
+        ["Dismiss ⌘Backspace", "|", "Copy ⌘C", "Copy All"]
+    );
+}
+
+#[gpui::test]
+fn dismiss_removes_the_match_and_then_its_file(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    searched(&h, cx);
+    right_click_selector(&h, cx, "search-row-4");
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        result_rows(&h, cx),
+        ["notes.md", "  1", "  1"],
+        "main.rs went with its only match"
+    );
+    right_click_selector(&h, cx, "search-row-0");
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    assert!(result_rows(&h, cx).is_empty());
+}
+
+#[gpui::test]
+fn copy_puts_the_match_line_and_the_path_on_the_clipboard(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = searched(&h, cx);
+    // main.rs's match: line 2, column 9.
+    right_click_selector(&h, cx, "search-row-4");
+    cx.simulate_keystrokes(h.any, "down down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()),
+        Some("2,9:     let needle = 1;".to_string())
+    );
+    // The file row's Copy Path (Dismiss, Exclude, Include, Copy, Copy Path).
+    right_click_selector(&h, cx, "search-row-3");
+    cx.simulate_keystrokes(h.any, "down down down down down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()),
+        Some(ws.join("src/main.rs").to_string_lossy().into_owned())
+    );
+}
+
+#[gpui::test]
+fn exclude_file_type_adds_the_pattern_and_searches_again(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    searched(&h, cx);
+    right_click_selector(&h, cx, "search-row-3");
+    cx.simulate_keystrokes(h.any, "down down enter");
+    cx.executor()
+        .advance_clock(nv_shell::search_view::SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    assert_eq!(result_rows(&h, cx), ["notes.md", "  1", "  1"]);
+    let exclude = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.search
+                .as_ref()
+                .unwrap()
+                .exclude
+                .read(cx)
+                .text()
+                .to_string()
+        })
+        .unwrap();
+    assert_eq!(exclude, "*.rs");
+}
+
+#[gpui::test]
+fn new_file_from_the_empty_area_goes_in_the_root_whatever_is_selected(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    // Select src/ (row 1), then right-click below the rows.
+    h.click(cx, "explorer-row-1");
+    let tree = h.bounds(cx, "explorer-tree").expect("drawn");
+    right_click(&h, cx, point(tree.center().x, tree.bottom() - px(10.)));
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "root.txt");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert!(ws.join("root.txt").exists());
+    assert!(!ws.join("src/root.txt").exists());
+}
+
+#[gpui::test]
+fn find_in_folder_limits_the_search_to_the_folder(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    right_click_selector(&h, cx, "explorer-row-1");
+    // New File, New Folder, Reveal in Finder, Find in Folder.
+    cx.simulate_keystrokes(h.any, "down down down down enter");
+    cx.run_until_parked();
+    let (view, include) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            (
+                wb.sidebar_view,
+                wb.search
+                    .as_ref()
+                    .unwrap()
+                    .include
+                    .read(cx)
+                    .text()
+                    .to_string(),
+            )
+        })
+        .unwrap();
+    assert_eq!(view, nv_shell::search_view::SidebarView::Search);
+    assert_eq!(include, "./src");
+}

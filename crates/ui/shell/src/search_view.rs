@@ -14,8 +14,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent,
-    PromptLevel, SharedString, StyledText, Subscription, UniformListScrollHandle, Window, div,
-    prelude::*, px, uniform_list,
+    MouseButton, MouseDownEvent, PromptLevel, SharedString, StyledText, Subscription,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use nv_command::Registry;
 use nv_icons::{Icon, icon};
@@ -179,6 +179,8 @@ fn apply_edits(text: &str, edits: &[(Range<usize>, String)]) -> String {
     out.push_str(&text[at..]);
     out
 }
+
+mod menu;
 
 impl SearchView {
     fn text_query(&self, cx: &App) -> TextQuery {
@@ -1247,6 +1249,13 @@ impl Workbench {
             .when(!selected, |d| {
                 d.hover(|d| d.bg(color(t, "list.hoverBackground")))
             })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |wb, ev: &MouseDownEvent, window, cx| {
+                    wb.show_search_context_menu(row, ev.position, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(cx.listener(move |wb, ev: &ClickEvent, window, cx| {
                 wb.open_search_row(row, ev.click_count() >= 2, window, cx)
             }));
@@ -1464,6 +1473,7 @@ fn register(
 }
 
 pub fn register_search_commands(reg: &mut Registry<AppHandler>) {
+    menu::register_menu_commands(reg);
     register(
         reg,
         "workbench.view.search",
