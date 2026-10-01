@@ -1118,3 +1118,63 @@ fn a_dropped_write_waits_for_the_move_and_runs_at_the_new_path(cx: &mut TestAppC
     assert!(!a.exists());
     assert!(!h.edited(cx));
 }
+
+/// The dropped write's result can arrive after the document was repointed and before the move
+/// is over (the restamp is still running, or a second move of the same file is). It is queued
+/// for the document's new path: the old name is neither recreated nor overwritten.
+#[gpui::test]
+fn a_dropped_write_that_reports_after_the_repoint_runs_at_the_new_path(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    let b = a.with_file_name("b.txt");
+    h.open(cx, &a);
+    let a_key = a.canonicalize().unwrap();
+    start_save_and_wait(&h, cx);
+    // Two moves of the file overlap; the first one ends at its repoint.
+    let (first, second) = h
+        .window
+        .update(cx, |wb, _, _| {
+            (
+                wb.begin_move_for_test(&a, &a_key),
+                wb.begin_move_for_test(&a, &a_key),
+            )
+        })
+        .unwrap();
+    std::fs::rename(&a, &b).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&a, &a_key, &b, &[], window, cx)
+        })
+        .unwrap();
+    // The dropped write reports now: the document is at `b`, a move is still under way.
+    cx.run_until_parked();
+    // Someone makes a file at the old name meanwhile.
+    std::fs::write(&a, "stranger").unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.end_move_for_test(&a, &first, window, cx);
+            wb.end_move_for_test(&a, &second, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        "stranger",
+        "the old name was not overwritten"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&b).unwrap(),
+        "1a",
+        "the edit is at the new path"
+    );
+    let path = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().path.clone())
+        .unwrap();
+    assert_eq!(
+        path,
+        Some(b),
+        "the document did not flip back to the old name"
+    );
+    assert!(!h.edited(cx));
+}

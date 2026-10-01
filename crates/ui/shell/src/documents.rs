@@ -128,6 +128,10 @@ struct RunningSave {
     /// Set when the document was renamed or moved while the write runs: the write must not
     /// put the file back at its old path.
     abandon: Arc<AtomicBool>,
+    /// Where `path` is now, once the file it targets has moved (set by
+    /// [`Document::retarget_saves`]). `path` itself stays what the write was started with:
+    /// that is where it wrote, and what a save joining it is compared with.
+    moved_to: Option<PathBuf>,
     waiters: Vec<Completer<bool>>,
 }
 
@@ -264,6 +268,13 @@ impl Document {
         path: &Path,
     ) {
         self.abandon_saves_for_move(from);
+        if let Some(running) = &mut self.saves.running {
+            if Some(running.path.as_path()) == old_path {
+                running.moved_to = Some(path.to_path_buf());
+            } else if let Ok(rest) = running.path.strip_prefix(from) {
+                running.moved_to = Some(to.join(rest));
+            }
+        }
         if let Some(queued) = &mut self.saves.queued {
             if Some(queued.path.as_path()) == old_path {
                 queued.path = path.to_path_buf();
@@ -1139,6 +1150,7 @@ impl Workbench {
             started_at: doc.path.clone(),
             path: path.clone(),
             abandon: abandon.clone(),
+            moved_to: None,
             waiters,
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -1483,7 +1495,11 @@ impl Workbench {
         let running = saves.running.take();
         let mut queued = saves.queued.take();
         let moving = saves.moving > 0;
-        let run_path = running.as_ref().map(|r| r.path.clone());
+        // Where the write that was dropped belongs now: the new path of its file when the
+        // document was repointed since it started, never the old name.
+        let run_path = running
+            .as_ref()
+            .map(|r| r.moved_to.clone().unwrap_or_else(|| r.path.clone()));
         let mut waiting = running.map(|r| r.waiters).unwrap_or_default();
         if moving {
             // A move is under way. A write it dropped is not restarted (it could land at the
