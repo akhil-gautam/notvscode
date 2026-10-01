@@ -876,6 +876,78 @@ fn replace_edits_an_open_editors_buffer_not_the_file(cx: &mut TestAppContext) {
     );
 }
 
+/// Replace All in a file is one undo step in an open editor.
+#[gpui::test]
+fn replace_all_in_a_file_is_one_undo_step(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = searched(&h, cx);
+    h.open(cx, &ws.join("notes.md"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    replace_with(&h, cx, "X");
+    h.click(cx, "search-row-0"); // the notes.md row
+    cx.simulate_keystrokes(h.any, "shift-cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "X in a haystack, X again\n");
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_active_editor(window, cx))
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    assert_eq!(
+        h.text(cx),
+        "Needle in a haystack, needle again\n",
+        "both matches come back with one undo"
+    );
+    cx.simulate_keystrokes(h.any, "cmd-shift-z");
+    assert_eq!(h.text(cx), "X in a haystack, X again\n");
+}
+
+/// A file that changed on disk after the search: the matches that are no longer where they
+/// were are left alone, nothing is written, and their rows stay in the results.
+#[gpui::test]
+fn replace_in_a_file_changed_since_the_search_leaves_it_and_its_rows_alone(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let ws = searched(&h, cx);
+    replace_with(&h, cx, "X");
+    let changed = "a new first line\nNeedle in a haystack, needle again\n";
+    std::fs::write(ws.join("notes.md"), changed).unwrap();
+    h.click(cx, "search-row-0"); // the notes.md row
+    cx.simulate_keystrokes(h.any, "shift-cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(read(&ws, "notes.md"), changed);
+    assert_eq!(
+        result_rows(&h, cx),
+        ["notes.md", "  1", "  1", "main.rs", "  2"],
+        "nothing was replaced: nothing is dismissed"
+    );
+}
+
+/// A replace that fails (the file is gone) says so and keeps the row.
+#[gpui::test]
+fn a_failed_replace_keeps_the_row_and_says_why(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = searched(&h, cx);
+    replace_with(&h, cx, "X");
+    std::fs::remove_file(ws.join("notes.md")).unwrap();
+    h.click(cx, "search-row-0");
+    cx.simulate_keystrokes(h.any, "shift-cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        result_rows(&h, cx),
+        ["notes.md", "  1", "  1", "main.rs", "  2"]
+    );
+    let error = h
+        .window
+        .update(cx, |wb, _, _| wb.search.as_ref().unwrap().error.clone())
+        .unwrap();
+    assert!(error.is_some(), "the failure is shown");
+    assert_eq!(
+        read(&ws, "src/main.rs"),
+        "fn main() {\n    let needle = 1;\n}\n"
+    );
+}
+
 #[gpui::test]
 fn the_replace_keys_do_nothing_while_replace_is_closed(cx: &mut TestAppContext) {
     let h = setup(cx);

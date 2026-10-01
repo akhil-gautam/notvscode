@@ -475,3 +475,39 @@ fn open_to_the_side_of_a_vanished_file_leaves_no_empty_group(cx: &mut TestAppCon
     let groups = h.window.update(cx, |wb, _, _| wb.groups.len()).unwrap();
     assert_eq!(groups, 1);
 }
+
+/// Pasting into a folder that cannot be written (the command run anyway) fails with the
+/// system's message and leaves nothing behind, for a copy and for a cut.
+#[cfg(unix)]
+#[gpui::test]
+fn pasting_into_a_read_only_folder_fails_and_leaves_nothing(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    click_row(&h, cx, "b.txt");
+    keys(&h, cx, "cmd-c");
+    click_row(&h, cx, "docs");
+    std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("filesExplorer.paste", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let message = h.window.update(cx, |wb, _, _| wb.status_message()).unwrap();
+    assert!(message.is_some(), "the failure is shown");
+    assert_eq!(std::fs::read_dir(ws.join("docs")).unwrap().count(), 1);
+    // A cut: the file stays where it was.
+    click_row(&h, cx, "A.txt");
+    keys(&h, cx, "cmd-x");
+    click_row(&h, cx, "docs");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("filesExplorer.paste", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(ws.join("A.txt").is_file());
+    assert_eq!(std::fs::read_dir(ws.join("docs")).unwrap().count(), 1);
+}

@@ -668,7 +668,14 @@ impl Workbench {
             return;
         };
         let Some(s) = &mut self.search else { return };
+        let succeeded = done.replaced > 0 && done.failed.is_none();
         s.error = done.failed;
+        // Nothing replaced (the match moved or changed since, or the write failed): the row
+        // stays, so it is not lost without having been replaced.
+        if !succeeded {
+            cx.notify();
+            return;
+        }
         let simple = match (single, &done.first_with) {
             (Some((fi, li, ri)), Some(with)) => s.shift_after_replace(fi, li, ri, with),
             _ => true,
