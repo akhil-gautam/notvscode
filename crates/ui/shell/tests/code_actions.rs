@@ -335,23 +335,89 @@ fn disabled_refactorings_are_listed_when_nothing_else_is_and_cannot_be_chosen(
 }
 
 /// A click on a group header does not reach the editor (which would move the cursor
-/// behind the list and close it).
+/// behind the list and close it). The click lands on the header's own box, away from the
+/// editor's cursor row, so a click that got through would move the cursor.
 #[gpui::test]
 fn a_click_on_a_header_does_nothing(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     open(&h, cx, "let error = 1;\n", 1);
     cursor_at(&h, cx, 6);
     open_list(&h, cx);
-    let header = h.bounds(cx, "action-widget").unwrap();
+    let before = cursor(&h, cx);
+    let header = h.bounds(cx, "action-header-0").expect("the header row");
     let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
-    // The first row is the header, at the top of the list under its padding.
+    vcx.simulate_click(header.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(rows(&h, cx).is_some(), "the list stays");
+    assert_eq!(
+        cursor(&h, cx),
+        before,
+        "and the editor did not see the click"
+    );
+    // The control: a click at the same height just left of the list does reach the editor
+    // and move the cursor, so the check above can tell.
     vcx.simulate_click(
-        gpui::point(
-            header.origin.x + gpui::px(40.0),
-            header.origin.y + gpui::px(10.0),
-        ),
+        gpui::point(header.left() - gpui::px(6.0), header.center().y),
         gpui::Modifiers::none(),
     );
     vcx.run_until_parked();
-    assert!(rows(&h, cx).is_some(), "the list stays");
+    assert_ne!(
+        cursor(&h, cx),
+        before,
+        "a click beside the list reaches the editor"
+    );
+}
+
+fn cursor(h: &Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.read(cx).editor().selections().primary().head
+        })
+        .unwrap()
+}
+
+/// `option-disabled`: `disabledForeground` text on no background, focused or not, with the
+/// reason as the row's tooltip; the enabled row beside it keeps the focus look.
+#[gpui::test]
+fn a_disabled_row_is_greyed_unfocusable_and_says_why(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    open(&h, cx, "let stuck = 1;\n", 0);
+    cursor_at(&h, cx, 5);
+    refactor(&h, cx);
+    let disabled_fg = h
+        .window
+        .update(cx, |_, _, cx| {
+            nv_shell::theme_ext::color(nv_shell::ThemeExt::theme(&**cx), "disabledForeground")
+        })
+        .unwrap();
+    let (look, reason) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let w = wb.code_action_widget().unwrap().read(cx);
+            (w.row_look(1, cx), w.tooltip_at(1).map(str::to_string))
+        })
+        .unwrap();
+    // The first (and only) action row is focused, and still has no background.
+    let (fg, bg) = look.expect("an action row");
+    assert_eq!(fg, disabled_fg);
+    assert_eq!(bg, None, "no focus background on a disabled row");
+    assert_eq!(reason.as_deref(), Some("Nothing to extract"));
+    // A hover does not move the focus onto it or give it a background.
+    let row = h.bounds(cx, "action-row-1").unwrap();
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    let bg = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.code_action_widget()
+                .unwrap()
+                .read(cx)
+                .row_look(1, cx)
+                .unwrap()
+                .1
+        })
+        .unwrap();
+    assert_eq!(bg, None, "no hover background either");
 }

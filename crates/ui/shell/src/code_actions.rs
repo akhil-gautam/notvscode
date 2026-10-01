@@ -16,8 +16,8 @@ use crate::{
     workbench::Workbench,
 };
 use gpui::{
-    AnyElement, BoxShadow, Context, Entity, FontWeight, Hsla, MouseButton, Render, ScrollHandle,
-    WeakEntity, Window, div, font, point, prelude::*, px, rgba,
+    AnyElement, App, BoxShadow, Context, Entity, FontWeight, Hsla, MouseButton, Render,
+    ScrollHandle, WeakEntity, Window, div, font, point, prelude::*, px, rgba,
 };
 use nv_editor_view::{ContentWidget, EditorView, Placement};
 use nv_icons::{Icon, icon};
@@ -120,6 +120,43 @@ impl CodeActionWidget {
         }
     }
 
+    fn row_title(&self, row: usize) -> String {
+        match self.items.get(row) {
+            Some(MenuItem::Action { index, .. }) => self.actions[*index].title.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// Why the action on `row` cannot be chosen.
+    pub fn tooltip_at(&self, row: usize) -> Option<&str> {
+        match self.items.get(row)? {
+            MenuItem::Action { index, .. } => self.actions[*index]
+                .disabled
+                .as_ref()
+                .map(|d| d.reason.as_str()),
+            MenuItem::Header(_) => None,
+        }
+    }
+
+    /// The text colour and the background of action row `row`: a disabled row is
+    /// `disabledForeground` on nothing, focused or hovered or not (`option-disabled`).
+    pub fn row_look(&self, row: usize, cx: &App) -> Option<(Hsla, Option<Hsla>)> {
+        if !matches!(self.items.get(row)?, MenuItem::Action { .. }) {
+            return None;
+        }
+        let t = cx.theme();
+        if self.tooltip_at(row).is_some() {
+            return Some((color(t, "disabledForeground"), None));
+        }
+        let focused = row == self.focused;
+        let foreground = match (focused, t.color("list.hoverForeground").map(hsla_of)) {
+            (true, Some(c)) => c,
+            _ => color(t, "menu.foreground"),
+        };
+        let background = focused.then(|| color(t, "list.hoverBackground"));
+        Some((foreground, background))
+    }
+
     fn render_row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme();
         let base = div()
@@ -133,6 +170,7 @@ impl CodeActionWidget {
             .whitespace_nowrap();
         match self.items[row] {
             MenuItem::Header(g) => base
+                .debug_selector(move || format!("action-header-{row}"))
                 .when(row > 0, |d| d.mt(px(2.)))
                 // A click on a header does nothing (and not the editor's either).
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -141,29 +179,28 @@ impl CodeActionWidget {
                 .text_size(px(11.))
                 .child(g.title)
                 .into_any_element(),
-            MenuItem::Action { index, group } => {
-                let focused = row == self.focused;
+            MenuItem::Action { group, .. } => {
                 // A group's own icon takes the row's colour; the light bulb has its own.
+                let (foreground, background) = self.row_look(row, cx).unwrap_or_default();
                 let icon_color = match group.icon {
                     Some(_) => None,
                     None => Some(color(t, "editorLightBulb.foreground")),
                 };
-                let hover_foreground = t.color("list.hoverForeground").map(hsla_of);
-                let foreground: Hsla = match (focused, hover_foreground) {
-                    (true, Some(c)) => c,
-                    _ => color(t, "menu.foreground"),
-                };
                 let workbench = self.workbench.clone();
-                let disabled = self.actions[index].disabled.is_some();
+                let reason = self.tooltip_at(row).map(str::to_string);
+                let disabled = reason.is_some();
                 base.debug_selector(move || format!("action-row-{row}"))
                     .gap(px(6.))
                     .when(!disabled, |d| d.cursor_pointer())
-                    .when(disabled, |d| d.opacity(0.4))
                     .rounded(px(ROW_RADIUS))
                     .text_color(foreground)
-                    .when(focused, |d| d.bg(color(t, "list.hoverBackground")))
+                    .when_some(background, |d, bg| d.bg(bg))
+                    // `option-disabled` rows take no focus or hover, and say why.
+                    .when_some(reason, |d, reason| {
+                        d.tooltip(move |_, cx| cx.new(|_| ReasonTip(reason.clone())).into())
+                    })
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if this.focused != row {
+                        if this.focused != row && this.tooltip_at(row).is_none() {
                             this.focused = row;
                             cx.notify();
                         }
@@ -177,18 +214,40 @@ impl CodeActionWidget {
                     .child(icon(
                         row_icon(group.icon),
                         px(ROW_ICON),
-                        icon_color.unwrap_or(foreground),
+                        if disabled {
+                            foreground
+                        } else {
+                            icon_color.unwrap_or(foreground)
+                        },
                     ))
                     .child(
                         div()
                             .flex_1()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(self.actions[index].title.clone()),
+                            .child(self.row_title(row)),
                     )
                     .into_any_element()
             }
         }
+    }
+}
+
+/// A disabled row's reason, on hover.
+struct ReasonTip(String);
+
+impl Render for ReasonTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .text_size(px(12.))
+            .border_1()
+            .border_color(color(t, "editorHoverWidget.border"))
+            .bg(color(t, "editorHoverWidget.background"))
+            .text_color(color(t, "editorHoverWidget.foreground"))
+            .child(self.0.clone())
     }
 }
 
