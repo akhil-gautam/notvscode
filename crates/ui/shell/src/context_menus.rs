@@ -921,12 +921,15 @@ impl Workbench {
         if let Some(arg) = &label_arg {
             fill_label_arg(&mut entries, arg);
         }
-        // A menu already open goes away without taking the focus back: this one is opening.
-        let return_focus = self
-            .context_menu
-            .take()
-            .and_then(|m| m.return_focus)
-            .or_else(|| window.focused(cx));
+        // A menu already open is closed the normal way (its input gets the focus back, or its
+        // blur is replayed), and what it would have returned the focus to stays the new
+        // menu's: unless that was an input that has gone.
+        let inherited = self.context_menu.as_ref().and_then(|m| {
+            let dead = m.input.as_ref().is_some_and(|i| i.upgrade().is_none());
+            m.return_focus.clone().filter(|_| !dead)
+        });
+        self.close_context_menu(window, cx);
+        let return_focus = inherited.or_else(|| window.focused(cx));
         if entries.is_empty() {
             return;
         }
@@ -1029,6 +1032,7 @@ impl Workbench {
             return;
         }
         let focus = window.focused(cx);
+        let active = self.groups.active_doc();
         let edit_box = self
             .explorer
             .as_ref()
@@ -1047,7 +1051,10 @@ impl Workbench {
         if self.breadcrumb_picker.is_some() && !self.picker_focus.contains_focused(window, cx) {
             self.close_breadcrumb_picker(false, window, cx);
         }
-        if let Some(focus) = focus {
+        // Unless the host opened another editor, which took the focus itself.
+        if self.groups.active_doc() == active
+            && let Some(focus) = focus
+        {
             window.focus(&focus, cx);
         }
     }
@@ -1272,6 +1279,24 @@ impl Workbench {
                 window.focus(&focus, cx);
             }
         }
+    }
+
+    /// Ask for a menu that has no rows (as a shortcut-opened menu can). For tests.
+    #[doc(hidden)]
+    pub fn show_empty_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_context_menu(
+            MenuRequest {
+                menu: MenuId("Nothing"),
+                keys: ContextKeys::new(),
+                args: Args::none(),
+                anchor: pointer_anchor(gpui::point(gpui::px(0.), gpui::px(0.))),
+                restore: Restore::Previous,
+                label_arg: None,
+                target: MenuTarget::Panel,
+            },
+            window,
+            cx,
+        );
     }
 
     /// Whether the open menu holds the focus.

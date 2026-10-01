@@ -828,6 +828,15 @@ fn a_focus_moving_shortcut_under_the_find_inputs_menu_closes_the_picker(cx: &mut
             .unwrap()
     );
     assert!(picker_rows(&h, cx).is_none(), "the picker closed");
+    assert!(
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.active_view()
+                    .is_some_and(|v| v.focus_handle(cx).is_focused(window))
+            })
+            .unwrap(),
+        "the shortcut put the focus on the editor"
+    );
 }
 
 #[test]

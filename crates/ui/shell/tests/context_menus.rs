@@ -1916,6 +1916,10 @@ fn a_focus_moving_shortcut_under_the_explorer_edit_menu_commits_the_name(cx: &mu
     cx.run_until_parked();
     assert!(!open(&h, cx));
     assert!(
+        h.context_true(cx, "editorTextFocus"),
+        "the shortcut put the focus on the editor"
+    );
+    assert!(
         ws.join("src/half.rs").exists(),
         "the blur committed the name"
     );
@@ -1945,6 +1949,10 @@ fn a_focus_moving_shortcut_under_the_explorer_edit_menu_cancels_an_invalid_name(
         .update(cx, |wb, _, _| wb.explorer.as_ref().unwrap().edit.is_some())
         .unwrap();
     assert!(!editing, "a name that is not valid is dropped");
+    assert!(
+        h.context_true(cx, "editorTextFocus"),
+        "the shortcut put the focus on the editor"
+    );
 }
 
 #[gpui::test]
@@ -1961,7 +1969,35 @@ fn a_focus_moving_shortcut_under_the_palette_input_menu_closes_the_palette(
     cx.run_until_parked();
     assert!(!open(&h, cx));
     assert!(
+        h.context_true(cx, "editorTextFocus"),
+        "the shortcut put the focus on the editor"
+    );
+    assert!(
         h.bounds(cx, "palette-input").is_none(),
         "the palette closed as it does on any blur"
+    );
+}
+
+/// A menu that replaces an input's menu (a shortcut can open one under it) goes through the
+/// normal close: the input gets the focus back, and nothing is left holding a dropped menu's
+/// focus when the new menu has nothing to show.
+#[gpui::test]
+fn a_menu_replacing_an_input_menu_closes_it_properly(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "abc");
+    right_click_selector(&h, cx, "search-input");
+    assert!(open(&h, cx));
+    h.window
+        .update(cx, |wb, window, cx| wb.show_empty_context_menu(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!open(&h, cx), "nothing to show, nothing open");
+    cx.simulate_input(h.any, "def");
+    assert_eq!(
+        input_text(&h, cx),
+        "abcdef",
+        "the input has the focus again"
     );
 }
