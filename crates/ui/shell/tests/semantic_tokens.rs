@@ -155,3 +155,44 @@ fn a_request_the_server_never_answers_times_out_and_the_next_edit_asks_again(
     cx.executor().advance_clock(Duration::from_millis(300));
     until(cx, "the second request", |cx| ignored(&h, cx) == 2);
 }
+
+#[gpui::test]
+fn a_delta_that_does_not_fit_keeps_the_painted_tokens_until_the_full_reply(
+    cx: &mut TestAppContext,
+) {
+    // The server's delta names tokens that are not there; its full answer comes late.
+    let h = setup(cx, &["--bad-delta"]);
+    let p = h.file("a.rs", "fn main() {}\nlet x = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the tokens", |cx| !tokens(&h, cx).is_empty());
+    let before = ranges(&h, cx);
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: 24..24,
+                        new_text: " ".into(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    // The delta arrives (and fails), then the full request is sent.
+    until(cx, "the full request", |cx| {
+        requests(&h, cx)
+            .iter()
+            .filter(|r| r.starts_with("textDocument/semanticTokens/full null"))
+            .count()
+            == 2
+    });
+    cx.run_until_parked();
+    assert!(
+        !tokens(&h, cx).is_empty(),
+        "the old tokens stay, were {before:?}"
+    );
+}

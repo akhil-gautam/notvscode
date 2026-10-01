@@ -210,6 +210,8 @@ impl Workbench {
         };
         state.requesting = false;
         let mut again = std::mem::take(&mut state.again);
+        // The painted tokens stay while a failed delta waits for the full answer.
+        let mut repaint = true;
         match reply {
             Some(Reply::Full(result_id, data)) => {
                 state.result_id = result_id;
@@ -226,6 +228,7 @@ impl Workbench {
                         state.result_id = None;
                         state.data.clear();
                         again = true;
+                        repaint = false;
                     }
                 }
             }
@@ -237,7 +240,7 @@ impl Workbench {
         };
         // Tokens of an older text would land in the wrong places: the edit since then
         // asks again (its wait is running, or it came while this request ran).
-        if view.read(cx).editor().version() == version {
+        if repaint && view.read(cx).editor().version() == version {
             self.semantic_tokens_paint(id, cx);
         }
         if again {

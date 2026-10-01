@@ -80,6 +80,9 @@ pub struct Options {
     pub include_current: bool,
     /// `--extra-actions N`: code actions also list N more rewrites ("Extra 1"...).
     pub extra_actions: usize,
+    /// `--bad-delta`: a semantic tokens delta names tokens that are not there, and the full
+    /// request that follows is answered a few seconds late.
+    pub bad_delta: bool,
 }
 
 impl Options {
@@ -102,6 +105,7 @@ impl Options {
                 "--scan-siblings" => o.scan_siblings = true,
                 "--include-current" => o.include_current = true,
                 "--lazy-symbols" => o.lazy_symbols = true,
+                "--bad-delta" => o.bad_delta = true,
                 "--never-answer" => o.never.extend(it.next().map(str::to_string)),
                 "--extra-actions" => {
                     o.extra_actions = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
@@ -167,6 +171,7 @@ pub fn serve(
         next_id: 0,
         pending: HashMap::new(),
         result_id: 0,
+        stall_full: false,
         semantic: HashMap::new(),
     };
     let mut input = input;
@@ -247,6 +252,8 @@ struct Server<W: Write> {
     result_id: u64,
     /// Each document's last semantic tokens, by result id, for deltas.
     semantic: HashMap<String, (String, Vec<SemanticToken>)>,
+    /// A bad delta was sent: the next full request waits.
+    stall_full: bool,
 }
 
 impl<W: Write> Server<W> {
@@ -746,10 +753,31 @@ impl<W: Write> Server<W> {
                     .semantic
                     .insert(uri.clone(), (id.clone(), data.clone()));
                 match previous {
+                    Some((old_id, _))
+                        if self.options.bad_delta
+                            && params["previousResultId"] == old_id.as_str() =>
+                    {
+                        self.stall_full = true;
+                        js(&SemanticTokensDelta {
+                            result_id: Some(id),
+                            edits: vec![SemanticTokensEdit {
+                                start: 1_000_000,
+                                delete_count: 1,
+                                data: None,
+                            }],
+                        })
+                    }
                     Some((old_id, old)) if params["previousResultId"] == old_id.as_str() => {
                         js(&SemanticTokensDelta {
                             result_id: Some(id),
                             edits: token_edits(&old, &data),
+                        })
+                    }
+                    _ if std::mem::take(&mut self.stall_full) => {
+                        std::thread::sleep(std::time::Duration::from_millis(3000));
+                        js(&SemanticTokens {
+                            result_id: Some(id),
+                            data,
                         })
                     }
                     _ => js(&SemanticTokens {
