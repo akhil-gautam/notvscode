@@ -100,3 +100,61 @@ fn mirrors_of_a_default_holding_a_big_choice_are_refused_before_they_are_copied(
     );
     assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
 }
+
+/// Parses `value` and returns the peak extra memory in bytes.
+fn peak_of(value: &str) -> (usize, Snippet) {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let before = LIVE.load(Ordering::Relaxed);
+    PEAK.store(before, Ordering::Relaxed);
+    let s = Snippet::parse(value, true);
+    (PEAK.load(Ordering::Relaxed) - before, s)
+}
+
+/// A variable's name is copied with the default that holds it.
+#[test]
+fn mirrors_of_a_default_holding_a_long_variable_name_are_refused_before_they_are_copied() {
+    let value = format!("${{1:${}}}{}", "A".repeat(500_000), "$1".repeat(4000));
+    let (peak, _) = peak_of(&value);
+    assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
+}
+
+/// A transform's format is copied with the placeholder or variable that holds it.
+#[test]
+fn mirrors_of_a_default_holding_a_big_transform_are_refused_before_they_are_copied() {
+    let big = "b".repeat(500_000);
+    for value in [
+        format!("${{1:${{2/(a)/{big}/}}}}{}", "$1".repeat(4000)),
+        format!("${{1:${{TM_X/(a)/{big}/}}}}{}", "$1".repeat(4000)),
+    ] {
+        let (peak, _) = peak_of(&value);
+        assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
+    }
+}
+
+/// The defaults collected for mirroring are copies too: nested to the depth limit, they
+/// would be as many copies of the input as there are levels.
+#[test]
+fn collecting_defaults_of_a_deeply_nested_snippet_is_bounded() {
+    let depth = 90;
+    let mut value = "a".repeat(900_000);
+    for i in (1..=depth).rev() {
+        value = format!("${{{i}:{value}}}");
+    }
+    assert!(value.len() < nv_editor::snippet::MAX_TEXT_BYTES);
+    let (peak, s) = peak_of(&value);
+    assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
+    assert!(s.text().len() <= nv_editor::snippet::MAX_TEXT_BYTES);
+}
+
+/// A pattern is refused for its length before the regex crate parses it: one `\w` is a
+/// class of kilobytes in its syntax tree.
+#[test]
+fn a_huge_pattern_is_refused_before_it_is_parsed() {
+    let value = format!("${{1/{}/x/}}", r"\w".repeat(500_000));
+    let start = std::time::Instant::now();
+    let (peak, s) = peak_of(&value);
+    let took = start.elapsed();
+    assert_eq!(s.text(), value, "plain text");
+    assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+}

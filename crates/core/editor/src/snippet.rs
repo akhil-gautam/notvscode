@@ -20,6 +20,10 @@ const MAX_TRANSFORMS: usize = 100;
 const MAX_COMPILES: usize = 300;
 /// What one transform's regex may build (the crate's default is 10 MB).
 const REGEX_SIZE_LIMIT: usize = 256 * 1024;
+/// The longest transform pattern, in bytes. Real ones are under 200; the regex crate
+/// parses a pattern into a syntax tree before any size limit applies, and one `\w` is a
+/// class of kilobytes there.
+const MAX_PATTERN: usize = 4096;
 /// Tokens the parser may read per byte of the snippet, backtracking included, before it
 /// gives up: an input that makes it rescan the rest again and again (`${a/` repeated)
 /// costs time in proportion to its size, not its square.
@@ -200,6 +204,89 @@ impl Marker {
     }
 }
 
+impl Marker {
+    /// What a copy of this node and everything below it takes: its markers, and the heap
+    /// bytes it owns (text, names, options, patterns, formats). Every kind and field is
+    /// named, with no wildcard, so one that is added does not compile until it is charged;
+    /// the budget in [`Snippet::parse`] charges this before any clone.
+    fn weight(&self) -> (usize, usize) {
+        let (mut markers, mut bytes) = (1, 0);
+        match self {
+            Marker::Text(t) => bytes += t.len(),
+            Marker::Placeholder(Placeholder {
+                index: _,
+                children,
+                choice,
+                transform,
+            }) => {
+                bytes += choice_weight(choice) + transform_weight(transform);
+                let (m, b) = weight_of(children);
+                (markers, bytes) = (markers + m, bytes + b);
+            }
+            Marker::Variable(Variable {
+                name,
+                children,
+                transform,
+            }) => {
+                bytes += name.len() + transform_weight(transform);
+                let (m, b) = weight_of(children);
+                (markers, bytes) = (markers + m, bytes + b);
+            }
+        }
+        (markers, bytes)
+    }
+}
+
+/// [`Marker::weight`] of each of `ms`, summed.
+fn weight_of(ms: &[Marker]) -> (usize, usize) {
+    ms.iter().fold((0, 0), |(n, b), m| {
+        let (mn, mb) = m.weight();
+        (n + mn, b + mb)
+    })
+}
+
+/// What a choice's options take: their text and a `String` each.
+fn choice_weight(choice: &Option<Vec<String>>) -> usize {
+    choice.as_ref().map_or(0, |options| {
+        options
+            .iter()
+            .map(|o| o.len() + std::mem::size_of::<String>())
+            .sum()
+    })
+}
+
+/// What a transform's copy takes: its pattern (the compiled regex is shared) and format.
+fn transform_weight(transform: &Option<Transform>) -> usize {
+    let Some(Transform {
+        regex,
+        global: _,
+        format,
+    }) = transform
+    else {
+        return 0;
+    };
+    let parts: usize = format
+        .iter()
+        .map(|part| {
+            std::mem::size_of::<FormatPart>()
+                + match part {
+                    FormatPart::Text(t) => t.len(),
+                    FormatPart::Group {
+                        index: _,
+                        shorthand,
+                        if_value,
+                        else_value,
+                    } => [shorthand, if_value, else_value]
+                        .into_iter()
+                        .flatten()
+                        .map(String::len)
+                        .sum(),
+                }
+        })
+        .sum();
+    regex.as_str().len() + parts
+}
+
 /// Append `m`, joining it to a text marker before it.
 fn push(children: &mut Vec<Marker>, m: Marker) {
     if let (Marker::Text(t), Some(Marker::Text(last))) = (&m, children.last_mut()) {
@@ -273,21 +360,8 @@ impl Snippet {
     /// `false` when the expansion grows past [`MAX_MARKERS`].
     fn fill_placeholder_defaults(&mut self) -> bool {
         type Default = (usize, Vec<Marker>, Option<Vec<String>>);
-        fn collect(ms: &[Marker], n: &mut usize, d: &mut HashMap<u32, Default>) {
-            for m in ms {
-                if let Marker::Placeholder(p) = m {
-                    *n += 1;
-                    if !p.is_final()
-                        && !d.contains_key(&p.index)
-                        && (!p.children.is_empty() || p.choice.is_some())
-                    {
-                        d.insert(p.index, (*n, p.children.clone(), p.choice.clone()));
-                    }
-                }
-                collect(m.children(), n, d);
-            }
-        }
-        /// What expanding may still add: markers and text bytes.
+        /// What expanding may still add: markers and bytes. Every copy made while
+        /// expanding, the defaults collected first included, is charged before it is made.
         struct Budget {
             markers: usize,
             bytes: usize,
@@ -295,6 +369,38 @@ impl Snippet {
         impl Budget {
             fn spent(&self) -> bool {
                 self.markers == 0 || self.bytes == 0
+            }
+            /// Takes `markers` and `bytes` if there is that much left; otherwise the
+            /// budget is spent.
+            fn take(&mut self, markers: usize, bytes: usize) -> bool {
+                if markers > self.markers || bytes > self.bytes {
+                    self.markers = 0;
+                    return false;
+                }
+                self.markers -= markers;
+                self.bytes -= bytes;
+                true
+            }
+        }
+        fn collect(ms: &[Marker], n: &mut usize, d: &mut HashMap<u32, Default>, b: &mut Budget) {
+            for m in ms {
+                if b.spent() {
+                    return;
+                }
+                if let Marker::Placeholder(p) = m {
+                    *n += 1;
+                    if !p.is_final()
+                        && !d.contains_key(&p.index)
+                        && (!p.children.is_empty() || p.choice.is_some())
+                    {
+                        let (markers, bytes) = weight_of(&p.children);
+                        if !b.take(markers, bytes + choice_weight(&p.choice)) {
+                            return;
+                        }
+                        d.insert(p.index, (*n, p.children.clone(), p.choice.clone()));
+                    }
+                }
+                collect(m.children(), n, d, b);
             }
         }
         fn fill(
@@ -325,14 +431,11 @@ impl Snippet {
                                     *n += count(&p.children);
                                 }
                                 // Checked before the copy is made.
-                                let (markers, bytes) = size(children);
-                                let bytes = bytes + choice_size(choice);
-                                if markers > budget.markers || bytes > budget.bytes {
-                                    budget.markers = 0;
+                                let (markers, bytes) = weight_of(children);
+                                let bytes = bytes + choice_weight(choice);
+                                if !budget.take(markers, bytes) {
                                     return;
                                 }
-                                budget.markers -= markers;
-                                budget.bytes -= bytes;
                                 p.children = children.clone();
                                 p.choice = choice.clone();
                                 expanding.insert(p.index);
@@ -352,35 +455,13 @@ impl Snippet {
                 .map(|m| usize::from(matches!(m, Marker::Placeholder(_))) + count(m.children()))
                 .sum()
         }
-        /// What a choice's options take: their text and a `String` each.
-        fn choice_size(choice: &Option<Vec<String>>) -> usize {
-            choice.as_ref().map_or(0, |options| {
-                options
-                    .iter()
-                    .map(|o| o.len() + std::mem::size_of::<String>())
-                    .sum()
-            })
-        }
-        /// Markers in `ms`, nested ones included, and the bytes of their text and choices.
-        fn size(ms: &[Marker]) -> (usize, usize) {
-            ms.iter().fold((0, 0), |(n, b), m| {
-                let (cn, cb) = size(m.children());
-                let own = match m {
-                    Marker::Text(t) => t.len(),
-                    // A copy of the placeholder carries its choice along.
-                    Marker::Placeholder(p) => choice_size(&p.choice),
-                    _ => 0,
-                };
-                (n + 1 + cn, b + own + cb)
-            })
-        }
-        let mut defaults = HashMap::new();
-        collect(&self.children, &mut 0, &mut defaults);
-        let (markers, bytes) = size(&self.children);
+        let (markers, bytes) = weight_of(&self.children);
         let mut budget = Budget {
             markers: MAX_MARKERS.saturating_sub(markers),
             bytes: MAX_TEXT_BYTES.saturating_sub(bytes),
         };
+        let mut defaults = HashMap::new();
+        collect(&self.children, &mut 0, &mut defaults, &mut budget);
         fill(
             &mut self.children,
             &mut Some(0),
@@ -968,6 +1049,10 @@ impl<'a> Parser<'a> {
             self.overflow = true;
             return None;
         }
+        // Refused as any transform that does not parse is: its text stays text.
+        if pattern.len() > MAX_PATTERN {
+            return None;
+        }
         let regex = RegexBuilder::new(&pattern)
             .size_limit(REGEX_SIZE_LIMIT)
             .dfa_size_limit(REGEX_SIZE_LIMIT)
@@ -1042,5 +1127,82 @@ impl<'a> Parser<'a> {
         push(out, Marker::Text(self.text_of(self.token).to_string()));
         self.token = self.next();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A transform whose every string field is `n` bytes long.
+    fn transform(n: usize) -> Transform {
+        Transform {
+            regex: Regex::new(&"a".repeat(n)).unwrap(),
+            global: false,
+            format: vec![
+                FormatPart::Text("t".repeat(n)),
+                FormatPart::Group {
+                    index: 1,
+                    shorthand: Some("s".repeat(n)),
+                    if_value: Some("i".repeat(n)),
+                    else_value: Some("e".repeat(n)),
+                },
+            ],
+        }
+    }
+
+    /// Every kind of node, and every field of it that owns a string, is in its weight. A
+    /// new kind or field does not compile in `weight` until it is named there; this pins
+    /// that the ones named count their whole length.
+    #[test]
+    fn a_copy_of_every_kind_of_node_is_charged_its_whole_length() {
+        const N: usize = 10_000;
+        let kinds = [
+            (Marker::Text("x".repeat(N)), N),
+            (
+                Marker::Placeholder(Placeholder {
+                    index: 1,
+                    children: Vec::new(),
+                    choice: Some(vec!["o".repeat(N), "p".repeat(N)]),
+                    transform: None,
+                }),
+                2 * N,
+            ),
+            (
+                Marker::Placeholder(Placeholder {
+                    index: 1,
+                    children: Vec::new(),
+                    choice: None,
+                    transform: Some(transform(N)),
+                }),
+                5 * N,
+            ),
+            (
+                Marker::Variable(Variable {
+                    name: "V".repeat(N),
+                    children: Vec::new(),
+                    transform: Some(transform(N)),
+                }),
+                6 * N,
+            ),
+            (
+                Marker::Placeholder(Placeholder {
+                    index: 1,
+                    children: vec![Marker::Variable(Variable {
+                        name: "V".repeat(N),
+                        children: vec![Marker::Text("x".repeat(N))],
+                        transform: None,
+                    })],
+                    choice: None,
+                    transform: None,
+                }),
+                2 * N,
+            ),
+        ];
+        for (marker, at_least) in kinds {
+            let (markers, bytes) = marker.weight();
+            assert!(markers >= 1);
+            assert!(bytes >= at_least, "{marker:?}: {bytes} < {at_least}");
+        }
     }
 }
