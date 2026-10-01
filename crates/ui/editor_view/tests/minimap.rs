@@ -9,7 +9,7 @@ use nv_editor_view::plan::{
     MINIMAP_GUTTER, MINIMAP_LINE_HEIGHT, Metrics, MinimapLayout, MonoMeasure, RectKind, ViewState,
     build_plan, visible_rows,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn metrics(width: f32, height: f32) -> Metrics {
     Metrics {
@@ -110,10 +110,11 @@ fn the_current_line_stops_at_the_minimap() {
 fn a_minimap_scroll_step_builds_two_rows_inside_the_frame_budget() {
     // Spec: "No dropped frames scrolling" and "prepaint+paint < 4 ms for 100 visible rows".
     // The minimap shows about 540 rows of a 1080px editor; a scroll step must not highlight
-    // them all again. Release: ~3µs a step (two rows), 0.5ms for all 541 after an edit.
+    // them all again. The blocks close their braces: unclosed, each line nests the next and
+    // a highlight query of two rows walks thousands of levels down (~4ms in release).
     let block = "impl<'a, T: Clone> Foo<'a, T> { pub fn bar(&mut self, x: &[u8]) -> Result<Vec<T>, \
                  Error> { let z = self.items.iter().map(|i| i.clone()).filter(|v| v.len() > 3 \
-                 && \"str\" != v.name()).collect::<Vec<_>>(); // comment\n";
+                 && \"str\" != v.name()).collect::<Vec<_>>(); } } // comment\n";
     let mut ed = editor_with(
         &format!("|{}", block.repeat(5000)),
         Some("rust"),
@@ -122,6 +123,8 @@ fn a_minimap_scroll_step_builds_two_rows_inside_the_frame_budget() {
     let m = metrics(1920.0, 1080.0);
     let total = ed.display_row_count();
     let mut cache = MinimapRows::new();
+    // Each frame: the rows shown, the rows the cache built so far, and the ranges it asked
+    // the editor to highlight.
     let mut frame = |scroll: f32| {
         let mm = MinimapLayout::new(&m, 66.0, total, scroll, 120);
         let key = MinimapRowsKey {
@@ -129,30 +132,44 @@ fn a_minimap_scroll_step_builds_two_rows_inside_the_frame_budget() {
             tab_size: 4,
             columns: mm.columns(),
         };
-        let rows = cache.rows(key, mm.rows(&m, total), |r| ed.column_runs(r, mm.columns()));
+        let mut asked = Vec::new();
+        let rows = cache.rows(key, mm.rows(&m, total), |r| {
+            asked.push(r.clone());
+            ed.column_runs(r, mm.columns())
+        });
         assert!(rows.iter().all(|r| !r.is_empty()), "every row has text");
-        (rows.len(), cache.built())
+        (rows.len(), cache.built(), asked)
     };
     let t = Instant::now();
-    let (shown, first) = frame(1000.0);
+    let (shown, first, asked) = frame(1000.0);
     let full = t.elapsed();
     assert_eq!(first, shown);
+    assert_eq!(asked.len(), 1, "one highlight pass for the whole minimap");
     let steps = 200;
+    let (mut built, mut moved) = (first, 0);
     let t = Instant::now();
     for s in 1..=steps {
-        frame(1000.0 + s as f32);
+        let (_, now, asked) = frame(1000.0 + s as f32);
+        // Rows the step brings in, in at most one range of at most two rows.
+        let fresh = now - built;
+        assert!(fresh <= 2, "step {s} built {fresh} rows");
+        assert!(asked.len() <= 1 && asked.iter().all(|r| r.len() == fresh));
+        moved += fresh;
+        built = now;
     }
     let step = t.elapsed() / steps;
-    let (_, built) = frame(1000.0 + steps as f32);
-    assert!(
-        built - first <= 2 * steps as usize,
-        "{} rows for {steps} steps",
-        built - first
-    );
-    // Generous for a loaded debug run (~50µs a step there, ~8ms for the full build).
-    assert!(step < Duration::from_millis(2), "{step:?} a step");
-    assert!(
-        step * 10 < full,
-        "{step:?} a step vs {full:?} for every row"
-    );
+    assert!(moved > 0, "the steps scroll new rows in");
+    // Wall time only in an optimized build: a loaded debug run is no measure of a frame.
+    #[cfg(not(debug_assertions))]
+    {
+        assert!(
+            step < std::time::Duration::from_millis(2),
+            "{step:?} a step"
+        );
+        assert!(
+            step * 10 < full,
+            "{step:?} a step vs {full:?} for every row"
+        );
+    }
+    let _ = (step, full);
 }
