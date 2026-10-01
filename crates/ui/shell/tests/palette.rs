@@ -460,3 +460,53 @@ fn plumbing_commands_are_not_in_the_palette(cx: &mut TestAppContext) {
         .collect();
     assert!(close.is_empty(), "a bare Close is listed");
 }
+
+/// The navigation commands VS Code disables until a provider exists are not listed (nor run)
+/// before the server has answered `initialize`.
+#[gpui::test]
+fn navigation_commands_wait_for_their_provider(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &["--init-delay", "1500"]);
+    let p = h.file("a.rs", "nothing here\n");
+    h.open(cx, &p);
+    let gated = [
+        "Go to Definition",
+        "Peek Definition",
+        "Go to Implementations",
+        "Peek Implementations",
+        "Go to References",
+        "Peek References",
+    ];
+    for text in ["go to", "peek"] {
+        let labels = labels_for(cx, &h, text);
+        assert!(
+            labels.iter().all(|l| !gated.contains(&l.as_str())),
+            "{text:?} lists {labels:?} while the server starts"
+        );
+    }
+    // Running one anyway says nothing: the command is disabled.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.goto_location(nv_shell::definition::GotoKind::Definition, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let message = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view()
+                .unwrap()
+                .read(cx)
+                .message()
+                .map(str::to_string)
+        })
+        .unwrap();
+    assert_eq!(message, None);
+    // VS Code 1.140.0 gives these actions no Command Palette entry (no `f1`), so the palette
+    // (which lists what its bundle lists) does not show them even once the server answers.
+    support::fake::ready(&h, cx);
+    let labels = labels_for(cx, &h, "go to definition");
+    assert!(
+        labels.iter().all(|l| !gated.contains(&l.as_str())),
+        "{labels:?}"
+    );
+}

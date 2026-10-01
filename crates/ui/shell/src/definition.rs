@@ -269,11 +269,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some((origin, request)) = self.location_request(kind, id, offset, cx) else {
-            // No provider yet (the server is starting, or has none): the same answer as
-            // a provider with no result.
-            if !nav.mute {
-                self.show_no_result(kind, id, offset, cx);
-            }
+            // No provider (the server is starting, or has none): VS Code disables the
+            // command, so it does nothing and says nothing.
             return;
         };
         cx.spawn_in(window, async move |this, cx| {

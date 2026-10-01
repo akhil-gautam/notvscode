@@ -100,8 +100,9 @@ fn f12_opens_the_defining_file_pinned(cx: &mut TestAppContext) {
     );
 }
 
+/// VS Code disables the command until a provider exists: it does nothing, says nothing.
 #[gpui::test]
-fn go_to_definition_while_the_server_starts_says_nothing_was_found(cx: &mut TestAppContext) {
+fn go_to_definition_while_the_server_starts_does_nothing(cx: &mut TestAppContext) {
     let h = setup(cx, &["--init-delay", "300"]);
     let p = h.file("a.rs", "nothing here\n");
     h.open(cx, &p);
@@ -111,11 +112,8 @@ fn go_to_definition_while_the_server_starts_says_nothing_was_found(cx: &mut Test
             wb.goto_location(nv_shell::definition::GotoKind::Definition, window, cx)
         })
         .unwrap();
-    until(cx, "the message", |cx| message(&h, cx).is_some());
-    assert_eq!(
-        message(&h, cx).as_deref(),
-        Some("No definition found for 'nothing'")
-    );
+    cx.run_until_parked();
+    assert_eq!(message(&h, cx), None);
 }
 
 #[gpui::test]

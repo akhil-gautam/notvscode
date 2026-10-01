@@ -157,7 +157,14 @@ impl Workbench {
             AccessMode::Files => self.file_items(rest, cx),
             AccessMode::Commands => {
                 // Key caps as VS Code's `lookupKeybinding` shows them: in this window's context.
-                let ctx = self.context(cx);
+                // The palette has the focus, but the commands that need a provider are
+                // listed by the editor it was opened from.
+                let mut ctx = self.context(cx);
+                if let Some(id) = self.active_document().map(|d| d.id) {
+                    let mut editor = nv_keymap::ContextKeys::new();
+                    self.write_lsp_context(id, &mut editor);
+                    ctx = nv_keymap::ContextKeys::layered(&[&ctx, &editor]);
+                }
                 let text_editor = self.groups.active_group().active_index().is_some();
                 command_items(rest, &ctx, text_editor, cx)
             }
