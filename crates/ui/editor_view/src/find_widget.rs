@@ -275,8 +275,9 @@ impl EditorView {
             .map(|(id, _)| *id)
     }
 
-    /// Tab and Shift+Tab move through the widget's inputs and controls (find, its toggles
-    /// and buttons, then the replace row), wrapping; Enter and Space press a control.
+    /// Tab and Shift+Tab follow the bundle's key handlers of the two inputs and the DOM
+    /// order elsewhere, without wrapping; Cmd+Down in an input returns to the text; Enter and
+    /// Space press a control.
     fn on_find_widget_key(
         &mut self,
         ev: &KeyDownEvent,
@@ -301,6 +302,15 @@ impl EditorView {
                     }
                 }
             }
+            cx.stop_propagation();
+            return;
+        }
+        // Both inputs: `if(e.equals(2066)){this._codeEditor.focus(),e.preventDefault();return}`,
+        // 2066 being CtrlCmd + DownArrow.
+        let in_input = self.find_widget.find.focus_handle(cx).is_focused(window)
+            || self.find_widget.replace.focus_handle(cx).is_focused(window);
+        if key == "down" && in_input && m.platform && !m.shift && !m.alt && !m.control {
+            window.focus(&self.focus_handle, cx);
             cx.stop_propagation();
             return;
         }
@@ -342,13 +352,35 @@ impl EditorView {
                 }
             }
         }
+        let find = self.find_widget.find.focus_handle(cx);
+        let replace = self.find_widget.replace.focus_handle(cx);
+        let case = handle("find-match-case").filter(|_| !tier.collapsed);
         let at = order.iter().position(|h| h.is_focused(window));
-        let next = match (at, m.shift) {
-            (None, _) => 0,
-            (Some(i), false) => (i + 1) % order.len(),
-            (Some(i), true) => (i + order.len() - 1) % order.len(),
+        // The bundle's handlers for the two inputs; everything else is the browser's Tab
+        // order, which is the DOM order and does not wrap:
+        //   _onFindInputKeyDown:    Tab -> this._isReplaceVisible ? this._replaceInput.focus()
+        //                                  : this._findInput.focusOnCaseSensitive()
+        //   _onReplaceInputKeyDown: Tab -> this._findInput.focusOnCaseSensitive()
+        //                           Shift+Tab -> this._findInput.focus()
+        // (focusing a toggle the width hides does nothing, so the focus stays).
+        let target = if find.is_focused(window) && !m.shift {
+            Some(if replace_row { Some(replace) } else { case })
+        } else if replace.is_focused(window) {
+            Some(if m.shift { Some(find) } else { case })
+        } else {
+            None
         };
-        window.focus(&order[next], cx);
+        match target {
+            Some(Some(h)) => window.focus(&h, cx),
+            Some(None) => {}
+            None => match (at, m.shift) {
+                (None, _) => window.focus(&order[0], cx),
+                (Some(i), false) if i + 1 < order.len() => window.focus(&order[i + 1], cx),
+                (Some(i), true) if i > 0 => window.focus(&order[i - 1], cx),
+                // Past either end the focus leaves the widget.
+                _ => window.focus(&self.focus_handle, cx),
+            },
+        }
         cx.stop_propagation();
     }
 

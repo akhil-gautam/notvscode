@@ -315,7 +315,7 @@ fn focus_in_widget(h: &Harness, cx: &mut TestAppContext) -> String {
 }
 
 #[gpui::test]
-fn tab_and_shift_tab_walk_the_inputs_and_toggles(cx: &mut TestAppContext) {
+fn tab_and_shift_tab_follow_the_bundles_key_handlers(cx: &mut TestAppContext) {
     let h = setup(cx);
     open_text(&h, cx, "abc abc\n");
     cx.simulate_keystrokes(h.any, "alt-cmd-f");
@@ -324,16 +324,19 @@ fn tab_and_shift_tab_walk_the_inputs_and_toggles(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(focus_in_widget(&h, cx), "find");
     let mut seen = Vec::new();
-    for _ in 0..13 {
+    for _ in 0..10 {
         cx.simulate_keystrokes(h.any, "tab");
         cx.run_until_parked();
         seen.push(focus_in_widget(&h, cx));
     }
-    // The bundle's DOM order: chevron, find input, its toggles, Previous, Next, Find in
-    // Selection, Close, then the replace row.
+    // `_onFindInputKeyDown`: Tab -> `this._isReplaceVisible ? this._replaceInput.focus() :
+    // this._findInput.focusOnCaseSensitive()`; `_onReplaceInputKeyDown`: Tab ->
+    // `this._findInput.focusOnCaseSensitive()`. From there the DOM order: the toggles,
+    // Previous, Next, Find in Selection, Close, and the replace input after it.
     assert_eq!(
         seen,
         [
+            "replace",
             "find-match-case",
             "find-whole-word",
             "find-regex",
@@ -342,23 +345,74 @@ fn tab_and_shift_tab_walk_the_inputs_and_toggles(cx: &mut TestAppContext) {
             "find-in-selection",
             "find-close",
             "replace",
-            "find-preserve-case",
-            "find-replace",
-            "find-replace-all",
-            "find-toggle-replace",
-            "find",
+            "find-match-case",
         ],
-        "Tab wraps"
     );
+    // Shift+Tab from the first toggle is the DOM order backwards: the find input.
+    cx.simulate_keystrokes(h.any, "shift-tab");
+    cx.run_until_parked();
+    assert_eq!(focus_in_widget(&h, cx), "find");
+    // `_onReplaceInputKeyDown`: Shift+Tab -> `this._findInput.focus()` (the DOM order would
+    // say Close).
+    cx.simulate_keystrokes(h.any, "tab shift-tab");
+    cx.run_until_parked();
+    assert_eq!(focus_in_widget(&h, cx), "find");
+    // The find input has no Shift+Tab handler: the DOM order, the chevron before it, and
+    // before that the focus leaves the widget instead of wrapping to its end.
     cx.simulate_keystrokes(h.any, "shift-tab");
     cx.run_until_parked();
     assert_eq!(focus_in_widget(&h, cx), "find-toggle-replace");
-    cx.simulate_keystrokes(h.any, "tab");
+    cx.simulate_keystrokes(h.any, "shift-tab");
+    cx.run_until_parked();
+    assert_eq!(focus_in_widget(&h, cx), "none");
+    assert!(
+        h.context_true(cx, "editorTextFocus"),
+        "the focus left the widget"
+    );
+    assert!(h.context_true(cx, "findWidgetVisible"), "which stays open");
+    // `if(e.equals(2066)){this._codeEditor.focus()...}` in both inputs: Cmd+Down.
+    cx.simulate_keystrokes(h.any, "alt-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "cmd-down");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "editorTextFocus"));
+    cx.simulate_keystrokes(h.any, "alt-cmd-f");
+    cx.run_until_parked();
+    assert_eq!(
+        focus_in_widget(&h, cx),
+        "replace",
+        "Replace focuses its input"
+    );
+    cx.simulate_keystrokes(h.any, "cmd-down");
+    cx.run_until_parked();
+    assert_eq!(
+        focus_in_widget(&h, cx),
+        "none",
+        "also from the replace input"
+    );
+    assert!(h.context_true(cx, "editorTextFocus"));
+    // Without the replace row Tab from the find input goes to its first toggle, and past
+    // Close the focus leaves the widget.
+    cx.simulate_keystrokes(h.any, "escape cmd-f");
     cx.run_until_parked();
     assert_eq!(focus_in_widget(&h, cx), "find");
+    cx.simulate_keystrokes(h.any, "tab");
+    cx.run_until_parked();
+    assert_eq!(focus_in_widget(&h, cx), "find-match-case");
+    cx.simulate_keystrokes(h.any, "tab tab tab tab tab tab");
+    cx.run_until_parked();
+    assert_eq!(focus_in_widget(&h, cx), "find-close");
+    cx.simulate_keystrokes(h.any, "tab");
+    cx.run_until_parked();
+    assert_eq!(focus_in_widget(&h, cx), "none");
+    assert!(h.context_true(cx, "editorTextFocus"));
+    // Back to the first scenario's widget for the Space press below.
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.run_until_parked();
     // Focus in a toggle is still focus in the editor widget; Space presses it.
     cx.simulate_keystrokes(h.any, "tab tab space");
     cx.run_until_parked();
+    assert_eq!(focus_in_widget(&h, cx), "find-whole-word");
     assert!(h.context_true(cx, "editorFocus"));
     assert!(h.context_true(cx, "findWidgetVisible"));
     let on = h
