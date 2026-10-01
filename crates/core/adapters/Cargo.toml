@@ -19,6 +19,7 @@ uuid.workspace = true
 [dev-dependencies]
 nv_acp.workspace = true
 nv_process.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -3637,6 +3637,7 @@ dependencies = [
  "nv_process",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
  "uuid",
 ]

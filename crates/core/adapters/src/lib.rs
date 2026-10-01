@@ -10,3 +10,4 @@ mod launch;
 mod server;
 
 pub use launch::{Launch, ProcessLaunch, Transport};
+pub use server::Bridged;

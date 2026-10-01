@@ -3,12 +3,12 @@ use agent_client_protocol_schema::v1::{
     PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, SessionNotification, SessionUpdate, ToolCallUpdate,
 };
-use nv_jsonrpc::{Incoming, Peer};
+use nv_jsonrpc::{Incoming, Peer, Stop};
 use serde_json::Value;
 use std::{
     io::{PipeReader, PipeWriter, Read},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -17,6 +17,74 @@ use std::{
 
 pub(crate) fn to_value(v: &impl serde::Serialize) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+/// A bridge as the client sees it: the ACP pipes (for [`Peer::from_streams_stopping`]) and
+/// the CLI processes behind them, which the client stops itself on quit, when no bridge
+/// thread is left to.
+pub struct Bridged {
+    pub reader: PipeReader,
+    pub writer: PipeWriter,
+    pub stop: Arc<dyn Stop>,
+}
+
+/// One CLI process a bridge runs.
+pub(crate) trait Process: Send + Sync {
+    /// Close its stdin: it exits on EOF.
+    fn close_input(&self);
+    fn child(&self) -> &Mutex<Option<nv_process::GroupChild>>;
+}
+
+/// The CLI processes a bridge started, as its client's [`Stop`].
+#[derive(Clone, Default)]
+pub(crate) struct Processes(Arc<Mutex<Vec<Weak<dyn Process>>>>);
+
+impl Processes {
+    pub(crate) fn add(&self, process: Weak<dyn Process>) {
+        let mut list = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        list.retain(|p| p.strong_count() > 0);
+        list.push(process);
+    }
+
+    fn live(&self) -> Vec<Arc<dyn Process>> {
+        let list = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        list.iter().filter_map(Weak::upgrade).collect()
+    }
+}
+
+/// Whether `child` is still running. One whose lock is held (its reader is reaping it) counts
+/// as running.
+fn running(child: &Mutex<Option<nv_process::GroupChild>>) -> bool {
+    match child.try_lock() {
+        Ok(mut c) => c.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))),
+        Err(std::sync::TryLockError::Poisoned(p)) => p
+            .into_inner()
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None))),
+        Err(std::sync::TryLockError::WouldBlock) => true,
+    }
+}
+
+impl Stop for Processes {
+    fn close(&self) {
+        for p in self.live() {
+            p.close_input();
+        }
+    }
+
+    fn stop_by(&self, deadline: Instant) {
+        let live = self.live();
+        // A process that exits has what is left of its group killed (`try_wait`).
+        while live.iter().any(|p| running(p.child())) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        for p in &live {
+            let mut child = p.child().lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(c) = child.as_mut() {
+                c.kill();
+            }
+        }
+    }
 }
 
 /// Run `serve` on its own thread as the agent end of a pipe pair; returns the client's ends.

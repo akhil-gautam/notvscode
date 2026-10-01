@@ -5,7 +5,10 @@
 //! files itself; the agent host reviews them through git like any agent that does.
 use crate::{
     launch::{Launch, Transport},
-    server::{Decision, StderrTail, ask_permission, exit_status, notify, spawn_server, to_value},
+    server::{
+        Bridged, Decision, Process, Processes, StderrTail, ask_permission, exit_status, notify,
+        spawn_server, to_value,
+    },
 };
 use agent_client_protocol_schema::{
     ProtocolVersion,
@@ -75,11 +78,19 @@ pub fn modes(current: &str) -> SessionModeState {
 
 /// Start the bridge; hand the returned pipes to `Peer::from_streams`.
 pub fn bridge(launch: Arc<dyn Launch>) -> std::io::Result<(PipeReader, PipeWriter)> {
-    spawn_server("claude-bridge", move |peer, rx| {
+    start(launch).map(|b| (b.reader, b.writer))
+}
+
+/// [`bridge`], with the Claude Code processes it starts, for the client to stop on quit.
+pub fn start(launch: Arc<dyn Launch>) -> std::io::Result<Bridged> {
+    let processes = Processes::default();
+    let stop = Arc::new(processes.clone());
+    let (reader, writer) = spawn_server("claude-bridge", move |peer, rx| {
         let bridge = Arc::new(Bridge {
             peer,
             launch,
             sessions: Mutex::new(HashMap::new()),
+            processes,
         });
         while let Ok(incoming) = rx.recv_blocking() {
             match incoming {
@@ -100,6 +111,11 @@ pub fn bridge(launch: Arc<dyn Launch>) -> std::io::Result<(PipeReader, PipeWrite
         for s in bridge.sessions().values() {
             s.close();
         }
+    })?;
+    Ok(Bridged {
+        reader,
+        writer,
+        stop,
     })
 }
 
@@ -107,6 +123,7 @@ struct Bridge {
     peer: Peer,
     launch: Arc<dyn Launch>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+    processes: Processes,
 }
 
 fn params<T: serde::de::DeserializeOwned>(params: Value, method: &str) -> Result<T, RpcError> {
@@ -232,6 +249,8 @@ impl Bridge {
             .launch(&all, cwd)
             .map_err(|e| RpcError::internal(format!("cannot start Claude Code: {e}")))?;
         let session = Session::new(id, self.peer.clone(), transport);
+        let process: Arc<dyn Process> = session.clone();
+        self.processes.add(Arc::downgrade(&process));
         // Loading a session that is already open replaces it: the old process is closed, not
         // orphaned.
         if let Some(old) = self.sessions().insert(id.to_string(), session.clone()) {
@@ -931,4 +950,14 @@ fn todo_plan(input: &Value) -> Option<Plan> {
         })
         .collect();
     Some(Plan::new(entries))
+}
+
+impl Process for Session {
+    fn close_input(&self) {
+        *self.stdin.lock().unwrap_or_else(|p| p.into_inner()) = Box::new(std::io::sink());
+    }
+
+    fn child(&self) -> &Mutex<Option<nv_process::GroupChild>> {
+        &self.child
+    }
 }

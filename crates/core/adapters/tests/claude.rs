@@ -36,6 +36,8 @@ struct FakeClaude {
     seen: Arc<Mutex<Seen>>,
     /// Exit before answering `initialize`, with this on stderr.
     fail_start: Option<&'static str>,
+    /// Run a real process as well ([`common::lingering_cli`]), writing its child's pid here.
+    lingering: Option<std::path::PathBuf>,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -177,11 +179,15 @@ impl Launch for FakeClaude {
         let (stderr_r, stderr_w) = pipe()?;
         let me = self.clone();
         thread::spawn(move || me.run(stdin_r, stdout_w, stderr_w));
+        let child = match &self.lingering {
+            Some(file) => Some(common::lingering_cli(file)?),
+            None => None,
+        };
         Ok(Transport {
             reader: Box::new(stdout_r),
             writer: Box::new(stdin_w),
             stderr: Some(Box::new(stderr_r)),
-            child: None,
+            child,
         })
     }
 }
@@ -490,4 +496,36 @@ fn unknown_sessions_are_errors() {
     client.wait(client.acp.initialize()).unwrap();
     let err = client.prompt(&SessionId::new("nope"), "hi").unwrap_err();
     assert_eq!(err.message, "unknown session");
+}
+
+#[test]
+fn quitting_stops_claude_and_what_it_started() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("pid");
+    let fake = FakeClaude {
+        lingering: Some(file.clone()),
+        ..FakeClaude::default()
+    };
+    let mut client = Client::stopping(claude::start(Arc::new(fake.clone())).unwrap());
+    client.wait(client.acp.initialize()).unwrap();
+    client
+        .wait(client.acp.new_session(Path::new("/work/demo")))
+        .unwrap();
+    let started = common::pid_in(&file);
+    let quit = Instant::now();
+    client
+        .acp
+        .peer()
+        .shutdown_blocking(Duration::from_millis(300));
+    assert!(
+        quit.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        quit.elapsed()
+    );
+    // Killed before the call returned (the bridge's own kill comes 2 s later, and on quit
+    // never): only the kernel's reaping is left.
+    assert!(
+        common::gone(started, Duration::from_millis(500)),
+        "what Claude Code started outlived the quit"
+    );
 }

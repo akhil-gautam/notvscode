@@ -44,6 +44,8 @@ struct FakeCodex {
     real_child: Option<Arc<Mutex<Option<u32>>>>,
     /// Notifications sent before answering `initialize` (a chatty server).
     chatter: usize,
+    /// Run [`common::lingering_cli`] as the process, writing its child's pid here.
+    lingering: Option<std::path::PathBuf>,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -315,13 +317,14 @@ impl Launch for FakeCodex {
         let (stderr_r, stderr_w) = pipe()?;
         let me = self.clone();
         thread::spawn(move || me.run(stdin_r, stdout_w, stderr_w));
-        let child = match &self.real_child {
-            Some(pid) => {
+        let child = match (&self.real_child, &self.lingering) {
+            (Some(pid), _) => {
                 let child = nv_process::spawn(std::process::Command::new("sleep").arg("30"))?;
                 *pid.lock().unwrap() = Some(child.id());
                 Some(child)
             }
-            None => None,
+            (None, Some(file)) => Some(common::lingering_cli(file)?),
+            (None, None) => None,
         };
         Ok(Transport {
             reader: Box::new(stdout_r),
@@ -733,5 +736,32 @@ fn a_codex_that_talks_before_it_answers_still_starts() {
         started.elapsed() < Duration::from_secs(20),
         "started only after the start timeout: {:?}",
         started.elapsed()
+    );
+}
+
+#[test]
+fn quitting_stops_codex_and_what_it_started() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("pid");
+    let fake = FakeCodex {
+        lingering: Some(file.clone()),
+        ..FakeCodex::default()
+    };
+    let mut client = Client::stopping(codex::start(Arc::new(fake.clone())).unwrap());
+    let _session = client.start();
+    let started = common::pid_in(&file);
+    let quit = Instant::now();
+    client
+        .acp
+        .peer()
+        .shutdown_blocking(Duration::from_millis(300));
+    assert!(
+        quit.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        quit.elapsed()
+    );
+    assert!(
+        common::gone(started, Duration::from_millis(500)),
+        "what Codex started outlived the quit"
     );
 }

@@ -29,7 +29,19 @@ pub struct Client {
 
 impl Client {
     pub fn new((reader, writer): (PipeReader, PipeWriter)) -> Client {
-        let (peer, rx) = Peer::from_streams(reader, writer);
+        Client::over(Peer::from_streams(reader, writer))
+    }
+
+    /// A client that stops the bridge's processes with its peer, as the agent host does.
+    pub fn stopping(bridged: nv_adapters::Bridged) -> Client {
+        Client::over(Peer::from_streams_stopping(
+            bridged.reader,
+            bridged.writer,
+            bridged.stop,
+        ))
+    }
+
+    fn over((peer, rx): (Peer, async_channel::Receiver<Incoming>)) -> Client {
         Client {
             acp: AcpClient::new(peer),
             rx,
@@ -109,4 +121,50 @@ impl Client {
             })
             .collect()
     }
+}
+
+/// A stand-in for a CLI that started something of its own (an MCP server, a background job)
+/// and ignores EOF: `sh` writes the background process's pid to `file`.
+pub fn lingering_cli(file: &Path) -> std::io::Result<nv_process::GroupChild> {
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c").arg(format!(
+        "sleep 30 & echo $! > '{}'; exec sleep 30",
+        file.display()
+    ));
+    nv_process::spawn(&mut cmd)
+}
+
+/// The pid written to `file`, once it is there.
+pub fn pid_in(file: &Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(pid) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "no pid in {}", file.display());
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether process `pid` exists (a zombie counts).
+pub fn exists(pid: u32) -> bool {
+    std::process::Command::new("/bin/ps")
+        .args(["-o", "pid=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+}
+
+/// Whether `pid` is gone within `within`.
+pub fn gone(pid: u32, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while exists(pid) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    true
 }

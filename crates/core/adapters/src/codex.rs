@@ -6,7 +6,8 @@
 use crate::{
     launch::Launch,
     server::{
-        Decision, StderrTail, ask_permission, exit_status, notify, spawn_server, tail, to_value,
+        Bridged, Decision, Process, Processes, StderrTail, ask_permission, exit_status, notify,
+        spawn_server, tail, to_value,
     },
 };
 use agent_client_protocol_schema::{
@@ -70,11 +71,19 @@ pub fn mode_of(approval_policy: &Value, sandbox: &Value) -> &'static str {
 
 /// Start the bridge; hand the returned pipes to `Peer::from_streams`.
 pub fn bridge(launch: Arc<dyn Launch>) -> std::io::Result<(PipeReader, PipeWriter)> {
-    spawn_server("codex-bridge", move |peer, rx| {
+    start(launch).map(|b| (b.reader, b.writer))
+}
+
+/// [`bridge`], with the Codex processes it starts, for the client to stop on quit.
+pub fn start(launch: Arc<dyn Launch>) -> std::io::Result<Bridged> {
+    let processes = Processes::default();
+    let stop = Arc::new(processes.clone());
+    let (reader, writer) = spawn_server("codex-bridge", move |peer, rx| {
         let bridge = Arc::new(Bridge {
             peer,
             launch,
             sessions: Mutex::new(HashMap::new()),
+            processes,
         });
         while let Ok(incoming) = rx.recv_blocking() {
             match incoming {
@@ -95,6 +104,11 @@ pub fn bridge(launch: Arc<dyn Launch>) -> std::io::Result<(PipeReader, PipeWrite
         for s in bridge.sessions().values() {
             s.close();
         }
+    })?;
+    Ok(Bridged {
+        reader,
+        writer,
+        stop,
     })
 }
 
@@ -125,6 +139,7 @@ struct Bridge {
     peer: Peer,
     launch: Arc<dyn Launch>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+    processes: Processes,
 }
 
 impl Bridge {
@@ -313,6 +328,8 @@ impl Bridge {
             items: Mutex::new(HashMap::new()),
         });
         self.sessions().insert(id, session.clone());
+        let process: Arc<dyn Process> = session.clone();
+        self.processes.add(Arc::downgrade(&process));
         let reader = session.clone();
         let _ = thread::Builder::new()
             .name("codex-events".into())
@@ -897,4 +914,14 @@ fn user_input(block: &ContentBlock) -> Option<Value> {
         },
         _ => return None,
     })
+}
+
+impl Process for Session {
+    fn close_input(&self) {
+        self.codex.shutdown();
+    }
+
+    fn child(&self) -> &Mutex<Option<nv_process::GroupChild>> {
+        &self.child
+    }
 }

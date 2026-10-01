@@ -242,13 +242,14 @@ impl AgentSession {
         };
         let (peer, rx) = match spec.protocol {
             Protocol::Acp => Peer::spawn(spec.command(binary, &cwd, path_var))?,
+            // The bridge owns the CLI's process: the peer stops it through the bridge.
             Protocol::ClaudeStreamJson => {
-                let (reader, writer) = nv_adapters::claude::bridge(launch())?;
-                Peer::from_streams(reader, writer)
+                let b = nv_adapters::claude::start(launch())?;
+                Peer::from_streams_stopping(b.reader, b.writer, b.stop)
             }
             Protocol::CodexAppServer => {
-                let (reader, writer) = nv_adapters::codex::bridge(launch())?;
-                Peer::from_streams(reader, writer)
+                let b = nv_adapters::codex::start(launch())?;
+                Peer::from_streams_stopping(b.reader, b.writer, b.stop)
             }
         };
         let (mut session, inputs) =
@@ -541,11 +542,19 @@ impl AgentSession {
     }
 
     /// [`AgentSession::shutdown`] for when the app quits: the turn ends and is saved, the
-    /// terminals are killed, and the agent gets `grace` to exit on EOF before its process
-    /// group is killed, all before this returns.
+    /// terminals are killed, and the agent (a bridged CLI included) gets `grace` to exit on
+    /// EOF before its process group is killed, all before this returns.
     pub fn shutdown_now(&mut self, grace: std::time::Duration) {
+        let deadline = std::time::Instant::now() + grace;
         self.shutdown();
-        self.client.peer().shutdown_blocking(grace);
+        self.stop_by(deadline);
+    }
+
+    /// After [`AgentSession::shutdown`], which told the agent to exit: wait until `deadline`
+    /// for it, then kill it and what it started. Sessions quitting together share one
+    /// deadline.
+    pub fn stop_by(&mut self, deadline: std::time::Instant) {
+        self.client.peer().stop_by(deadline);
     }
 
     /// The agent's process id (`None` for an agent bridged in process or connected over

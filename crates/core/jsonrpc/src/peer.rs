@@ -188,11 +188,22 @@ impl Tail {
     }
 }
 
+/// The processes behind a peer over streams (an in-process bridge's CLIs), which the peer
+/// stops with itself: a blocking shutdown has no other thread left to do it.
+pub trait Stop: Send + Sync {
+    /// Close their stdin: each exits on EOF.
+    fn close(&self);
+    /// Wait until `deadline` for them to exit, then kill each with its process group.
+    /// Returns once they are gone.
+    fn stop_by(&self, deadline: Instant);
+}
+
 struct Inner {
     out: mpsc::Sender<Outgoing>,
     pending: Mutex<HashMap<RequestId, Pending>>,
     next_id: AtomicI64,
     child: Mutex<Option<nv_process::GroupChild>>,
+    stop: Option<Arc<dyn Stop>>,
     pid: Option<u32>,
     stderr: Arc<Mutex<Tail>>,
     stderr_done: Arc<AtomicBool>,
@@ -226,7 +237,17 @@ impl Peer {
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
     ) -> (Peer, async_channel::Receiver<Incoming>) {
-        Self::start(reader, writer, None, None)
+        Self::start(reader, writer, None, None, None)
+    }
+
+    /// [`Peer::from_streams`] for streams that stand for processes (a bridge to a CLI):
+    /// shutting the peer down stops them through `stop`.
+    pub fn from_streams_stopping(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        stop: Arc<dyn Stop>,
+    ) -> (Peer, async_channel::Receiver<Incoming>) {
+        Self::start(reader, writer, None, None, Some(stop))
     }
 
     /// Spawn `command` with piped stdio, leading its own process group, and speak JSON-RPC
@@ -244,7 +265,7 @@ impl Peer {
             .take_stdout()
             .ok_or_else(|| io::Error::other("no stdout"))?;
         let stderr = child.take_stderr();
-        Ok(Self::start(stdout, stdin, Some(child), stderr))
+        Ok(Self::start(stdout, stdin, Some(child), stderr, None))
     }
 
     fn start(
@@ -252,6 +273,7 @@ impl Peer {
         writer: impl Write + Send + 'static,
         child: Option<nv_process::GroupChild>,
         stderr: Option<std::process::ChildStderr>,
+        stop: Option<Arc<dyn Stop>>,
     ) -> (Peer, async_channel::Receiver<Incoming>) {
         let (out_tx, out_rx) = mpsc::channel::<Outgoing>();
         let (events_tx, events_rx) = async_channel::bounded(EVENTS_CAPACITY);
@@ -263,6 +285,7 @@ impl Peer {
             next_id: AtomicI64::new(0),
             pid: child.as_ref().map(|c| c.id()),
             child: Mutex::new(child),
+            stop,
             stderr: tail.clone(),
             stderr_done: stderr_done.clone(),
             closed: AtomicBool::new(false),
@@ -417,17 +440,29 @@ impl Peer {
     }
 
     /// Close the child's stdin (most agents exit on EOF), then kill its process group if it
-    /// is still running after [`SHUTDOWN_GRACE`]. Returns immediately.
+    /// is still running after [`SHUTDOWN_GRACE`]. Returns immediately. A bridge's processes
+    /// ([`Stop`]) are told the same way.
     pub fn shutdown(&self) {
         shutdown(&self.inner);
     }
 
+    /// The second half of a blocking shutdown, after [`Peer::shutdown`]: wait until
+    /// `deadline` for the child (or a bridge's processes) to exit, then kill what is left
+    /// with its process group. For when the app quits and no thread is left to finish a
+    /// delayed kill; several peers share one deadline.
+    pub fn stop_by(&self, deadline: Instant) {
+        stop_by(&self.inner, deadline);
+        if let Some(stop) = &self.inner.stop {
+            stop.stop_by(deadline);
+        }
+    }
+
     /// [`Peer::shutdown`], finished before returning: the child gets `grace` to exit on EOF,
-    /// then its process group is killed. For when the app quits and no thread is left to
-    /// finish a delayed kill.
+    /// then its process group is killed.
     pub fn shutdown_blocking(&self, grace: Duration) {
-        let _ = self.inner.out.send(Outgoing::CloseInput);
-        stop_after(&self.inner, grace);
+        let deadline = Instant::now() + grace;
+        self.shutdown();
+        self.stop_by(deadline);
     }
 
     /// Kill the child and its process group now (no-op for stream peers).
@@ -451,18 +486,26 @@ impl Peer {
 
 fn shutdown(inner: &Arc<Inner>) {
     let _ = inner.out.send(Outgoing::CloseInput);
-    if inner.pid.is_none() {
+    if let Some(stop) = &inner.stop {
+        stop.close();
+    }
+    if inner.pid.is_none() && inner.stop.is_none() {
         return;
     }
     let inner = inner.clone();
     let _ = thread::Builder::new()
         .name("jsonrpc-shutdown".into())
-        .spawn(move || stop_after(&inner, SHUTDOWN_GRACE));
+        .spawn(move || {
+            let deadline = Instant::now() + SHUTDOWN_GRACE;
+            stop_by(&inner, deadline);
+            if let Some(stop) = &inner.stop {
+                stop.stop_by(deadline);
+            }
+        });
 }
 
-/// Wait up to `grace` for the child to exit, then kill its process group.
-fn stop_after(inner: &Inner, grace: Duration) {
-    let deadline = Instant::now() + grace;
+/// Wait until `deadline` for the child to exit, then kill its process group.
+fn stop_by(inner: &Inner, deadline: Instant) {
     loop {
         let mut guard = inner.child.lock().unwrap_or_else(|p| p.into_inner());
         let Some(child) = guard.as_mut() else { return };
