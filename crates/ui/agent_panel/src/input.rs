@@ -266,6 +266,71 @@ impl ChatInput {
         self.buffer.selection()
     }
 
+    /// Put the selection on the clipboard (and remove it when `cut`). Whether there was a
+    /// selection.
+    fn copy_selection(&mut self, cut: bool, cx: &mut Context<Self>) -> bool {
+        let r = self.buffer.selection();
+        if r.is_empty() {
+            return false;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(self.buffer.text()[r].to_string()));
+        if cut {
+            self.buffer.insert("");
+        }
+        true
+    }
+
+    /// Insert the clipboard's text at the cursor. Whether the text changed.
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
+        match cx.read_from_clipboard().and_then(|i| i.text()) {
+            Some(text) => {
+                self.buffer.insert(&text);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The Edit menu's items (and the keys') on this input.
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        let edited = self.buffer.undo();
+        self.edited(edited, cx);
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        let edited = self.buffer.redo();
+        self.edited(edited, cx);
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.buffer.select_all();
+        self.edited(false, cx);
+    }
+
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        self.copy_selection(false, cx);
+    }
+
+    pub fn cut(&mut self, cx: &mut Context<Self>) {
+        let edited = self.copy_selection(true, cx);
+        self.edited(edited, cx);
+    }
+
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        let edited = self.paste_clipboard(cx);
+        self.edited(edited, cx);
+    }
+
+    /// After an edit made outside the key handler: the composition ends.
+    fn edited(&mut self, text_changed: bool, cx: &mut Context<Self>) {
+        self.marked = None;
+        if text_changed {
+            self.changed(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.buffer.set_text(text);
         self.marked = None;
@@ -422,29 +487,18 @@ impl ChatInput {
                 false
             }
             ("c", true, false, false) | ("x", true, false, false) if !shift => {
-                let r = self.buffer.selection();
-                if r.is_empty() {
+                let cut = ks.key == "x";
+                if !self.copy_selection(cut, cx) {
                     cx.stop_propagation();
                     return;
                 }
-                cx.write_to_clipboard(ClipboardItem::new_string(self.buffer.text()[r].to_string()));
-                if ks.key == "x" {
-                    self.buffer.insert("");
-                    true
-                } else {
+                if !cut {
                     cx.stop_propagation();
                     return;
                 }
+                true
             }
-            ("v", true, false, false) if !shift => {
-                match cx.read_from_clipboard().and_then(|i| i.text()) {
-                    Some(text) => {
-                        self.buffer.insert(&text);
-                        true
-                    }
-                    None => false,
-                }
-            }
+            ("v", true, false, false) if !shift => self.paste_clipboard(cx),
             _ => return,
         };
         cx.stop_propagation();

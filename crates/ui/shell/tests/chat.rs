@@ -445,3 +445,47 @@ fn enter_during_an_ime_composition_in_the_chat_input_does_not_send(cx: &mut Test
         assert!(p.input().read(cx).text().starts_with("hello "));
     });
 }
+
+/// X3-I3 (R-I2): the Edit menu acts on the chat input when it has the focus, item by item,
+/// and the file behind is not touched.
+#[gpui::test]
+fn the_edit_menu_acts_on_the_chat_input(cx: &mut TestAppContext) {
+    use nv_shell::menus::RunCommand;
+    let h = support::setup_chat(cx, |_| support::steps(json!([])));
+    let file = h.file("a.txt", "file text\n");
+    h.open(cx, &file);
+    cx.simulate_keystrokes(h.any, "ctrl-cmd-i");
+    assert!(h.context_true(cx, "inChatInput"));
+    let menu = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update(|cx| cx.dispatch_action(&RunCommand(id)));
+        cx.run_until_parked();
+    };
+    let draft = |h: &support::Harness, cx: &mut TestAppContext| {
+        h.panel(cx)
+            .read_with(cx, |p, cx| p.input().read(cx).text().to_string())
+    };
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
+    menu(cx, "editor.action.clipboardPasteAction");
+    assert_eq!(draft(&h, cx), "pasted");
+    assert_eq!(h.text(cx), "file text\n", "not the file");
+    menu(cx, "undo");
+    assert_eq!(draft(&h, cx), "");
+    menu(cx, "redo");
+    assert_eq!(draft(&h, cx), "pasted");
+    menu(cx, "editor.action.selectAll");
+    menu(cx, "editor.action.clipboardCopyAction");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("pasted")
+    );
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("other".into()));
+    menu(cx, "editor.action.clipboardCutAction");
+    assert_eq!(draft(&h, cx), "");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("pasted"),
+        "cut put the selection on the clipboard"
+    );
+    assert_eq!(h.text(cx), "file text\n");
+    assert!(!h.edited(cx));
+}

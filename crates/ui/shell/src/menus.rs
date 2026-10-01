@@ -285,7 +285,7 @@ fn is_edit_item(id: &str) -> bool {
 /// The Edit menu's items act on what has the focus, as their keys do (VS Code's
 /// `MultiCommand`s run the implementation of the focused thing, and fall back to the DOM
 /// focus, xterm's textarea included): a text field (the Search view's inputs, the find
-/// widget, the palette, the chat input), the focused terminal, else the editor, and only
+/// widget, the palette), the chat input, the focused terminal, else the editor, and only
 /// when it has the focus. With the focus elsewhere (the Explorer, the Problems list, the
 /// chat transcript) they do nothing. Whether the item was handled here; `false` means
 /// the editor's command runs.
@@ -307,6 +307,19 @@ fn act_on_focus(id: &str, window: &mut gpui::Window, cx: &mut App) -> bool {
     let Some(Some(root)) = window.root::<crate::Workbench>() else {
         return false;
     };
+    let wb = root.read(cx);
+    let chat = wb.agent_panel.read(cx).input().clone();
+    if gpui::Focusable::focus_handle(&chat, cx).is_focused(window) {
+        chat.update(cx, |i, cx| match id {
+            "undo" => i.undo(cx),
+            "redo" => i.redo(cx),
+            "editor.action.clipboardCutAction" => i.cut(cx),
+            "editor.action.clipboardCopyAction" => i.copy(cx),
+            "editor.action.clipboardPasteAction" => i.paste(cx),
+            _ => i.select_all(cx),
+        });
+        return true;
+    }
     let wb = root.read(cx);
     if wb.terminals.focused(cx).is_some() {
         let command = match id {
