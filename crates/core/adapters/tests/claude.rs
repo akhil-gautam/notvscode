@@ -40,6 +40,11 @@ struct FakeClaude {
     lingering: Option<std::path::PathBuf>,
     /// After answering `initialize`, stop reading stdin (wedged) for this long, then exit.
     deaf_for: Option<Duration>,
+    /// After answering `initialize`, stop reading stdin for this long, then go on.
+    pause_for: Option<Duration>,
+    /// Exits on EOF, as Claude Code does ([`common::eof_cli`]): this file is created when the
+    /// stand-in's stdin closes, and the process writes the second one on exiting.
+    exits_on_eof: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -86,6 +91,9 @@ impl FakeClaude {
                             if let Some(deaf) = self.deaf_for {
                                 thread::sleep(deaf);
                                 return;
+                            }
+                            if let Some(pause) = self.pause_for {
+                                thread::sleep(pause);
                             }
                         }
                         "interrupt" => {
@@ -174,6 +182,9 @@ impl FakeClaude {
                 _ => {}
             }
         }
+        if let Some((eof, _)) = &self.exits_on_eof {
+            let _ = std::fs::write(eof, "");
+        }
     }
 }
 
@@ -185,9 +196,10 @@ impl Launch for FakeClaude {
         let (stderr_r, stderr_w) = pipe()?;
         let me = self.clone();
         thread::spawn(move || me.run(stdin_r, stdout_w, stderr_w));
-        let child = match &self.lingering {
-            Some(file) => Some(common::lingering_cli(file)?),
-            None => None,
+        let child = match (&self.lingering, &self.exits_on_eof) {
+            (Some(file), _) => Some(common::lingering_cli(file)?),
+            (None, Some((eof, done))) => Some(common::eof_cli(eof, done)?),
+            (None, None) => None,
         };
         Ok(Transport {
             reader: Box::new(stdout_r),
@@ -610,4 +622,43 @@ fn a_quit_while_the_bridge_reaps_claude_keeps_its_deadline() {
         common::gone(started, Duration::from_secs(3)),
         "the reaper kills it"
     );
+}
+
+#[test]
+fn a_write_in_progress_at_the_stop_still_gets_claude_a_graceful_eof() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (eof, done) = (dir.path().join("eof"), dir.path().join("done"));
+    let fake = FakeClaude {
+        pause_for: Some(Duration::from_millis(600)),
+        exits_on_eof: Some((eof, done.clone())),
+        ..FakeClaude::default()
+    };
+    let bridged = claude::start(Arc::new(fake.clone())).unwrap();
+    let stop = bridged.stop.clone();
+    let mut client = Client::stopping(bridged);
+    client.wait(client.acp.initialize()).unwrap();
+    let new: NewSessionResponse = decode(
+        client
+            .wait(client.acp.new_session(Path::new("/work/demo")))
+            .unwrap(),
+    )
+    .unwrap();
+    // More than the pipe holds: the bridge's write blocks, holding its stdin, until the
+    // stand-in reads on again.
+    let _ = client
+        .acp
+        .prompt(&new.session_id, vec![text_block("x".repeat(1 << 20))]);
+    thread::sleep(Duration::from_millis(200));
+    // The processes alone, as a quit finds them: the bridge's own thread is the one writing,
+    // so it does not close the session either.
+    let quit = Instant::now();
+    stop.close();
+    stop.stop_by(Instant::now() + Duration::from_secs(3));
+    let took = quit.elapsed();
+    // The write finishes at ~600 ms and the stop closes stdin then, not at the deadline.
+    assert!(
+        took < Duration::from_millis(2500),
+        "waited out the deadline: {took:?}"
+    );
+    assert!(done.exists(), "Claude was killed, not closed: {took:?}");
 }

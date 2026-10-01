@@ -783,6 +783,16 @@ fn quitting_while_codex_starts_stops_it_too() {
     // Codex is launched, and its start waits for an answer that never comes.
     let _ = client.acp.new_session(Path::new("/work/demo"));
     let started = common::pid_in(&file);
+    // The bridge registers the process before it sends `initialize`: once the stand-in has
+    // that, the quit cannot come before the registration.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while fake.requests("initialize").is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the bridge never initialized Codex"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
     client
         .acp
         .peer()

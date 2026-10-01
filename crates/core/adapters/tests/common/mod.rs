@@ -134,6 +134,18 @@ pub fn lingering_cli(file: &Path) -> std::io::Result<nv_process::GroupChild> {
     nv_process::spawn(&mut cmd)
 }
 
+/// A stand-in for a CLI that exits on EOF: `sh` waits for `eof` to appear (the test's fake
+/// creates it when its stdin closes), then writes `done`. A kill leaves no `done`.
+pub fn eof_cli(eof: &Path, done: &Path) -> std::io::Result<nv_process::GroupChild> {
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c").arg(format!(
+        "while [ ! -e '{}' ]; do sleep 0.02; done; echo ok > '{}'",
+        eof.display(),
+        done.display()
+    ));
+    nv_process::spawn(&mut cmd)
+}
+
 /// The pid written to `file`, once it is there.
 pub fn pid_in(file: &Path) -> u32 {
     let deadline = Instant::now() + Duration::from_secs(20);

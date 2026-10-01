@@ -936,8 +936,9 @@ fn user_input(block: &ContentBlock) -> Option<Value> {
 }
 
 impl Process for Session {
-    fn close_input(&self) {
+    fn close_input(&self) -> bool {
         self.codex.shutdown();
+        true
     }
 
     fn child(&self) -> &Mutex<Option<nv_process::GroupChild>> {
@@ -952,8 +953,9 @@ struct Starting {
 }
 
 impl Process for Starting {
-    fn close_input(&self) {
+    fn close_input(&self) -> bool {
         self.codex.shutdown();
+        true
     }
 
     fn child(&self) -> &Mutex<Option<nv_process::GroupChild>> {

@@ -30,8 +30,9 @@ pub struct Bridged {
 
 /// One CLI process a bridge runs.
 pub(crate) trait Process: Send + Sync {
-    /// Close its stdin: it exits on EOF.
-    fn close_input(&self);
+    /// Close its stdin: it exits on EOF. Never waits. Returns whether it is closed: `false`
+    /// when a write in progress holds the stdin, so the caller tries again.
+    fn close_input(&self) -> bool;
     fn child(&self) -> &Mutex<Option<nv_process::GroupChild>>;
 }
 
@@ -74,8 +75,17 @@ impl Stop for Processes {
 
     fn stop_by(&self, deadline: Instant) {
         let live = self.live();
-        // A process that exits has what is left of its group killed (`try_wait`).
-        while live.iter().any(|p| running(p.child())) && Instant::now() < deadline {
+        let mut open = vec![true; live.len()];
+        loop {
+            // Each pass asks again of those a write in progress kept from closing, so a
+            // short, healthy write only delays their EOF.
+            for (p, open) in live.iter().zip(&mut open) {
+                *open = *open && !p.close_input();
+            }
+            // A process that exits has what is left of its group killed (`try_wait`).
+            if !live.iter().any(|p| running(p.child())) || Instant::now() >= deadline {
+                break;
+            }
             thread::sleep(Duration::from_millis(10));
         }
         for p in &live {

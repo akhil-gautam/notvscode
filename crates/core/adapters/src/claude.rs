@@ -949,14 +949,74 @@ fn todo_plan(input: &Value) -> Option<Plan> {
 
 impl Process for Session {
     /// Never waits: a write blocked on a Claude that stopped reading holds the stdin lock
-    /// (this runs on the UI thread). Then the kill at the deadline breaks that write instead.
-    fn close_input(&self) {
-        if let Ok(mut stdin) = self.stdin.try_lock() {
-            *stdin = Box::new(std::io::sink());
-        }
+    /// (this runs on the UI thread). A short write is waited out by the caller's retries; the
+    /// kill at the deadline breaks a blocked one.
+    fn close_input(&self) -> bool {
+        let mut stdin = match self.stdin.try_lock() {
+            Ok(stdin) => stdin,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        *stdin = Box::new(std::io::sink());
+        true
     }
 
     fn child(&self) -> &Mutex<Option<nv_process::GroupChild>> {
         &self.child
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stdin whose write panics, which poisons the lock it is written under.
+    struct PanicsOnWrite;
+
+    impl Write for PanicsOnWrite {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            panic!("a writer died holding stdin");
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn session() -> Arc<Session> {
+        let (reader, _out) = std::io::pipe().unwrap();
+        let (_in, writer) = std::io::pipe().unwrap();
+        let (peer, _rx) = Peer::from_streams(reader, writer);
+        Session::new(
+            "s",
+            peer,
+            Transport {
+                reader: Box::new(std::io::empty()),
+                writer: Box::new(PanicsOnWrite),
+                stderr: None,
+                child: None,
+            },
+        )
+    }
+
+    #[test]
+    fn close_input_reports_a_stdin_held_by_a_write_and_closes_it_once_released() {
+        let session = session();
+        let held = session.stdin.lock().unwrap();
+        assert!(!session.close_input(), "closed under a write in progress");
+        drop(held);
+        assert!(session.close_input());
+        // Closed: writes go nowhere, so they no longer reach the panicking writer.
+        assert!(session.write(&json!({})).is_ok());
+    }
+
+    #[test]
+    fn close_input_closes_a_stdin_whose_writer_panicked() {
+        let session = session();
+        let s = session.clone();
+        assert!(thread::spawn(move || s.write(&json!({}))).join().is_err());
+        assert!(session.stdin.is_poisoned());
+        assert!(session.close_input());
+        assert!(session.write(&json!({})).is_ok());
     }
 }
