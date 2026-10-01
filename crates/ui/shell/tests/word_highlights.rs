@@ -148,3 +148,26 @@ fn occurrences_highlight_off_marks_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(marked(&h, cx).is_empty());
 }
+
+#[gpui::test]
+fn the_highlight_delay_runs_from_the_cursor_move(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"editor.occurrencesHighlightDelay": 250}"#).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+    let p = h.file("notes.txt", "apple apple\n");
+    h.open(cx, &p);
+    cursor_at(&h, cx, 1);
+    // The 50ms the cursor rests, then the rest of the 250ms from the move (the textual
+    // scan answers at once, so none of the delay is spent waiting for a server).
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(199));
+    cx.run_until_parked();
+    assert!(marked(&h, cx).is_empty(), "199ms into the remaining 200");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(marked(&h, cx).len(), 2);
+}

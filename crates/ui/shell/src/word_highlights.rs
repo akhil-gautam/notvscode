@@ -34,6 +34,10 @@ pub(crate) struct WordHighlightState {
     seen: Option<(DocId, u64)>,
     /// The request in flight: dropping it cancels the request at the server.
     task: Option<gpui::Task<()>>,
+    /// When the cursor last moved: `editor.occurrencesHighlightDelay` counts from there
+    /// (`_lastCursorPositionChangeTime`). `None` for the trigger command, which waits for
+    /// nothing.
+    moved_at: Option<std::time::Instant>,
 }
 
 struct Shown {
@@ -119,6 +123,7 @@ impl Workbench {
     fn word_highlight_schedule(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         self.word_highlight.epoch += 1;
         self.word_highlight.running = true;
+        self.word_highlight.moved_at = Some(cx.background_executor().now());
         let epoch = self.word_highlight.epoch;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(RUN_DELAY).await;
@@ -136,6 +141,7 @@ impl Workbench {
     pub fn trigger_word_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active_document().map(|d| d.id) {
             self.word_highlight.shown = None;
+            self.word_highlight.moved_at = None;
             self.word_highlight_run(id, window, cx);
         }
     }
@@ -211,6 +217,7 @@ impl Workbench {
                 _ => None,
             };
         let text = rope.slice(word).into_owned();
+        let moved_at = self.word_highlight.moved_at;
         self.word_highlight.task = Some(cx.spawn_in(window, async move |this, cx| {
             let reply = match request {
                 Some(r) => match r.await {
@@ -239,9 +246,13 @@ impl Workbench {
                 Some(task) => Some(task.await),
                 None => None,
             };
-            // `editor.occurrencesHighlightDelay` (from the reply, not the cursor move).
-            if !delay.is_zero() {
-                cx.background_executor().timer(delay).await;
+            // `editor.occurrencesHighlightDelay`, from the cursor move: only what is left
+            // of it after the wait and the reply.
+            let left = moved_at.map_or(Duration::ZERO, |at| {
+                delay.saturating_sub(cx.background_executor().now().saturating_duration_since(at))
+            });
+            if !left.is_zero() {
+                cx.background_executor().timer(left).await;
             }
             update_workbench(&this, cx, move |wb, _, cx| {
                 let Some(doc) = wb.doc(id) else { return };
