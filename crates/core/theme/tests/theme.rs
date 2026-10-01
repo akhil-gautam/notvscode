@@ -278,3 +278,22 @@ fn builtin_themes_load_by_id_and_label() {
     assert_eq!(nv_theme::builtin_theme_id("Dark+"), Some("Dark+"));
     assert_eq!(nv_theme::builtin_theme_id("Solarized Dark"), None);
 }
+
+/// VS Code's `rgt` normalises stored theme names before the lookup: settings written for
+/// years with "Default Dark+" or "Default Dark Modern" still name a theme.
+#[test]
+fn legacy_color_theme_names_map_like_vs_codes_migration() {
+    for (stored, id) in [
+        ("Default Dark Modern", "Dark Modern"),
+        ("Default Light Modern", "Light Modern"),
+        ("Default Dark+", "Dark+"),
+        ("Default Light+", "Light+"),
+        ("Experimental Dark", "Dark 2026"),
+        ("VS Code Dark", "Dark 2026"),
+        ("Experimental Light", "Light 2026"),
+        ("VS Code Light", "Light 2026"),
+    ] {
+        assert_eq!(nv_theme::builtin_theme_id(stored), Some(id), "{stored}");
+        assert_eq!(Theme::builtin(stored).unwrap().name, id, "{stored}");
+    }
+}

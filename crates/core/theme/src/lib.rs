@@ -118,8 +118,23 @@ pub struct BuiltinTheme {
     file: &'static str,
 }
 
-/// The embedded theme a `workbench.colorTheme` value names, by id or else by label.
+/// VS Code's `rgt`: the names settings used before the themes were renamed.
+fn migrated_theme_name(name: &str) -> &str {
+    match name {
+        "Default Dark Modern" => "Dark Modern",
+        "Default Light Modern" => "Light Modern",
+        "Default Dark+" => "Dark+",
+        "Default Light+" => "Light+",
+        "Experimental Dark" | "VS Code Dark" => "Dark 2026",
+        "Experimental Light" | "VS Code Light" => "Light 2026",
+        other => other,
+    }
+}
+
+/// The embedded theme a `workbench.colorTheme` value names, by id or else by label, after
+/// VS Code's migration of legacy names.
 fn builtin_theme(id: &str) -> Option<&'static BuiltinTheme> {
+    let id = migrated_theme_name(id);
     BUILTIN_THEMES
         .iter()
         .find(|b| b.id == id)
