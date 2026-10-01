@@ -58,6 +58,8 @@ pub struct LspState {
     open: HashMap<DocId, PathBuf>,
     /// The servers whose program is not installed (each covers several languages).
     missing: HashSet<String>,
+    /// The document whose Format Document waits for its server to finish starting.
+    pub(crate) format_when_ready: Option<DocId>,
     /// Workspace edits from the servers and the editor features, one at a time.
     pub(crate) edits: crate::workspace_edit::EditQueue,
     _pump: Task<()>,
@@ -109,6 +111,7 @@ impl LspState {
             diagnostics: DiagnosticStore::default(),
             open: HashMap::new(),
             missing: HashSet::new(),
+            format_when_ready: None,
             edits: Default::default(),
             _pump: pump,
             _idle: idle,
@@ -305,6 +308,7 @@ impl Workbench {
         self.lsp_drain(cx);
         // Workspace edits the servers asked for start now that there is a window.
         self.pump_edits(window, cx);
+        self.resume_format(window, cx);
         if self.diagnostics().is_some_and(|d| d.version() != before) {
             self.code_action_markers_changed(window, cx);
         }
@@ -454,6 +458,31 @@ impl Workbench {
     /// The diagnostics store (Problems, F8), if language servers run in this window.
     pub fn diagnostics(&self) -> Option<&DiagnosticStore> {
         self.lsp.as_ref().map(|l| &l.diagnostics)
+    }
+
+    /// Whether the document's server is still starting.
+    pub fn server_starting(&self, id: DocId) -> bool {
+        self.lsp
+            .as_ref()
+            .and_then(|l| Some(l.hub.is_starting(l.open.get(&id)?)))
+            .unwrap_or(false)
+    }
+
+    /// Format Document waited for a starting server: now it runs, or says there is no
+    /// formatter if the server did not come up.
+    fn resume_format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.lsp.as_ref().and_then(|l| l.format_when_ready) else {
+            return;
+        };
+        if self.server_starting(id) {
+            return;
+        }
+        if let Some(lsp) = &mut self.lsp {
+            lsp.format_when_ready = None;
+        }
+        if self.active_document().is_some_and(|d| d.id == id) {
+            self.format_document(window, cx);
+        }
     }
 
     /// The initialized server of a document, with its capabilities.

@@ -345,10 +345,17 @@ pub fn quit(cx: &mut App) {
     quit_windows(windows, cx);
 }
 
+/// Quit once the language servers have had [`nv_lsp::STOP_TIMEOUT`] to shut down; the
+/// window's own stops started when it closed.
+fn finish_quit(cx: &mut App) {
+    crate::folder::flush_storage(cx);
+    nv_lsp::wait_for_stops(nv_lsp::STOP_TIMEOUT);
+    cx.quit();
+}
+
 fn quit_windows(mut windows: Vec<WindowHandle<Workbench>>, cx: &mut App) {
     let Some(handle) = windows.pop() else {
-        crate::folder::flush_storage(cx);
-        cx.quit();
+        finish_quit(cx);
         return;
     };
     let result = handle.update(cx, |wb, window, cx| {
@@ -358,8 +365,7 @@ fn quit_windows(mut windows: Vec<WindowHandle<Workbench>>, cx: &mut App) {
         })
     });
     if result.is_err() {
-        crate::folder::flush_storage(cx);
-        cx.quit();
+        finish_quit(cx);
     }
 }
 

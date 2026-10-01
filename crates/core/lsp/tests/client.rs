@@ -193,6 +193,15 @@ fn stop_shuts_the_server_down() {
 }
 
 #[test]
+fn waiting_for_stops_returns_once_the_server_has_exited() {
+    let (server, rx) = start(&[]);
+    initialized(&rx);
+    server.stop();
+    assert!(nv_lsp::wait_for_stops(std::time::Duration::from_secs(10)));
+    wait_for(&rx, "exit", |e| matches!(e, ServerEvent::Exited(_)));
+}
+
+#[test]
 fn junk_from_the_server_does_not_end_the_connection() {
     use nv_fake_lsp::{read_message, write_message};
     let (stdin_r, stdin_w) = std::io::pipe().unwrap();

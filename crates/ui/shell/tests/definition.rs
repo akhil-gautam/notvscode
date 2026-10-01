@@ -101,6 +101,24 @@ fn f12_opens_the_defining_file_pinned(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn go_to_definition_while_the_server_starts_says_nothing_was_found(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--init-delay", "300"]);
+    let p = h.file("a.rs", "nothing here\n");
+    h.open(cx, &p);
+    until(cx, "the text", |cx| h.text(cx) == "nothing here\n");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.goto_location(nv_shell::definition::GotoKind::Definition, window, cx)
+        })
+        .unwrap();
+    until(cx, "the message", |cx| message(&h, cx).is_some());
+    assert_eq!(
+        message(&h, cx).as_deref(),
+        Some("No definition found for 'nothing'")
+    );
+}
+
+#[gpui::test]
 fn no_definition_shows_a_message_until_the_cursor_moves_or_escape(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     let p = h.file("a.rs", "nothing here\n");

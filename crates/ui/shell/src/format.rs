@@ -15,8 +15,8 @@ use nv_lsp::lsp::{
 use std::time::Duration;
 
 /// How long a save waits for the formatter before it writes the text as it is
-/// (`files.participants.timeout`, 60000 ms in VS Code).
-pub const FORMAT_ON_SAVE_TIMEOUT: Duration = Duration::from_secs(60);
+/// (the spec's 5 s; VS Code's `files.participants.timeout` is 60000 ms).
+pub const FORMAT_ON_SAVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 type Edits = Result<Vec<TextEdit>, RequestError>;
 
@@ -209,6 +209,14 @@ impl Workbench {
         let Some(doc) = self.active_document() else {
             return;
         };
+        // VS Code waits for the provider: the message is for a language that has none.
+        if self.server_starting(doc.id) {
+            let id = doc.id;
+            if let Some(lsp) = &mut self.lsp {
+                lsp.format_when_ready = Some(id);
+            }
+            return;
+        }
         let language = doc.view.read(cx).editor().language().id;
         let message = format!("There is no formatter for '{language}' files installed.");
         // VS Code offers `Install Formatter...` (an extension search); there are no

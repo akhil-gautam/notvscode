@@ -126,6 +126,16 @@ fn format_on_save_formats_before_writing_when_enabled(cx: &mut TestAppContext) {
     assert!(!h.edited(cx), "the formatted text is what was saved");
 }
 
+/// The spec: format on save gives up after 5 s (VS Code's `files.participants.timeout` is
+/// 60 s; a save should not hang that long on a stuck server).
+#[test]
+fn format_on_save_gives_up_after_five_seconds() {
+    assert_eq!(
+        nv_shell::format::FORMAT_ON_SAVE_TIMEOUT,
+        std::time::Duration::from_secs(5)
+    );
+}
+
 /// A formatter that is too slow does not hold the save: after the participants timeout the
 /// text is written as it is.
 #[gpui::test]
@@ -167,6 +177,20 @@ fn without_a_formatter_format_document_says_so(cx: &mut TestAppContext) {
     );
     cx.simulate_prompt_answer("OK");
     assert_eq!(marked(&h, cx), "|x  \n", "nothing changed");
+}
+
+/// VS Code waits for the provider; the "no formatter" message is for a language that has
+/// none, not for one whose server is still starting.
+#[gpui::test]
+fn format_document_while_the_server_starts_waits_for_it(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--init-delay", "300"]);
+    let p = h.file("a.rs", "x  \n");
+    h.open(cx, &p);
+    until(cx, "the text", |cx| h.text(cx) == "x  \n");
+    keys(&h, cx, "shift-alt-f");
+    assert_eq!(cx.pending_prompt(), None, "no message while it starts");
+    until(cx, "the formatting", |cx| marked(&h, cx) == "|x\n");
+    assert_eq!(cx.pending_prompt(), None);
 }
 
 #[gpui::test]

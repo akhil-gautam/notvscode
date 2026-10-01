@@ -269,6 +269,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some((origin, request)) = self.location_request(kind, id, offset, cx) else {
+            // No provider yet (the server is starting, or has none): the same answer as
+            // a provider with no result.
+            if !nav.mute {
+                self.show_no_result(kind, id, offset, cx);
+            }
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -279,6 +284,17 @@ impl Workbench {
             .await;
         })
         .detach();
+    }
+
+    /// The editor's "No definition found" message for the word at `offset`.
+    fn show_no_result(&self, kind: GotoKind, id: DocId, offset: usize, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(id) else { return };
+        let view = doc.view.clone();
+        view.update(cx, |v, cx| {
+            let word = word_at(v.editor(), offset).map(|w| v.editor().rope().slice(w).into_owned());
+            let head = v.editor().selections().primary().head;
+            v.show_message(kind.no_result(word.as_deref()), head, cx);
+        });
     }
 
     fn on_locations(
@@ -306,15 +322,8 @@ impl Workbench {
         };
         let model = ReferencesModel::from_response(response);
         let Some(first) = model.first_reference().cloned() else {
-            if !nav.mute
-                && let Some(doc) = self.doc(origin.doc)
-            {
-                let view = doc.view.clone();
-                view.update(cx, |v, cx| {
-                    let word = word_at(v.editor(), origin.offset)
-                        .map(|w| v.editor().rope().slice(w).into_owned());
-                    v.show_message(kind.no_result(word.as_deref()), origin.head, cx);
-                });
+            if !nav.mute {
+                self.show_no_result(kind, origin.doc, origin.offset, cx);
             }
             return;
         };

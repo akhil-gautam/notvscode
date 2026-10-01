@@ -262,6 +262,16 @@ impl LspHub {
         }
     }
 
+    /// Whether `path`'s document has a server that has not finished `initialize`.
+    pub fn is_starting(&self, path: &Path) -> bool {
+        let Some(id) = self.documents.get(path).and_then(|d| d.server) else {
+            return false;
+        };
+        self.servers
+            .iter()
+            .any(|i| i.server.id() == id && matches!(i.state, State::Starting))
+    }
+
     /// Every initialized server, with its capabilities (workspace-wide requests go to all).
     pub fn servers(&self) -> Vec<ServerRef<'_>> {
         self.servers

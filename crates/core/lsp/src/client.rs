@@ -33,6 +33,43 @@ use std::{
 /// How long `shutdown` may take, and how long an exited server's process may take to go,
 /// before it is killed (vscode-languageclient's stop timeout).
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How many [`LanguageServer::stop`] threads are still running.
+static STOPPING: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+
+struct StopGuard;
+
+impl StopGuard {
+    fn new() -> Self {
+        *STOPPING.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        StopGuard
+    }
+}
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        *STOPPING.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        STOPPING.1.notify_all();
+    }
+}
+
+/// Wait until every server being stopped has exited, or `timeout` has passed (the app
+/// is quitting and would otherwise leave them running). Whether all of them did.
+pub fn wait_for_stops(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let mut count = STOPPING.0.lock().unwrap_or_else(|e| e.into_inner());
+    while *count > 0 {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        count = STOPPING
+            .1
+            .wait_timeout(count, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    true
+}
 /// How much of stderr [`ExitInfo::stderr_tail`] keeps.
 pub const STDERR_TAIL_BYTES: usize = 8 * 1024;
 /// Lines of log (`window/logMessage` and stderr) a server keeps for [`LanguageServer::log`].
@@ -455,9 +492,11 @@ impl LanguageServer {
         let (next_id, timers) = (self.next_id.clone(), self.timers.clone());
         let child = self.child.clone();
         let name = self.name.clone();
+        let guard = StopGuard::new();
         let spawned = std::thread::Builder::new()
             .name(format!("lsp stop {name}"))
             .spawn(move || {
+                let _guard = guard;
                 let shutdown =
                     crate::pending::send::<Shutdown>(&socket, &next_id, &timers, (), None);
                 let answered = futures::executor::block_on(timeout(STOP_TIMEOUT, shutdown));
