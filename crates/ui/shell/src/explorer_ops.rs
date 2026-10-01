@@ -323,6 +323,36 @@ impl Workbench {
     /// editor opened through a symlink or in another letter case follows too. Their identity
     /// moves as well, so a file created later at the old name opens on its own. `from_key`
     /// is `from`'s [`entry_key`](crate::documents::entry_key) from before the move.
+    /// The file was renamed: its language follows the new name (`foo.txt` → `foo.rs`
+    /// highlights as Rust), the text, selection and undo history stay.
+    fn redetect_language(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(id) else { return };
+        let Some(path) = doc.path.clone() else { return };
+        let language = if doc.meta.syntax_disabled {
+            None
+        } else {
+            self.languages.for_path(&path)
+        };
+        let view = doc.view.clone();
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |e| e.set_language(language))
+        });
+    }
+
+    /// Point the documents at `from` (and under it) at `to`, as an Explorer rename or move
+    /// does. A seam for tests of what happens meanwhile; `from_key` is
+    /// [`entry_key`](crate::documents::entry_key) of `from` from before it moved.
+    #[doc(hidden)]
+    pub fn repoint_documents_for_test(
+        &mut self,
+        from: &Path,
+        from_key: &Path,
+        to: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        self.repoint_documents(from, from_key, to, cx);
+    }
+
     fn repoint_documents(
         &mut self,
         from: &Path,
@@ -358,6 +388,7 @@ impl Workbench {
         }
         for id in moved {
             self.refresh_name(id, cx);
+            self.redetect_language(id, cx);
         }
         cx.notify();
     }

@@ -432,11 +432,12 @@ fn the_dirty_prompt_shows_the_editor_it_asks_about(cx: &mut TestAppContext) {
     // cmd+k w: Close All Editors in Group; a.txt is revealed before it is asked about.
     keys(&h, cx, "cmd-k w");
     assert!(cx.has_pending_prompt());
-    assert_eq!(show(&h, cx), ">[*a.txt]");
+    // Nothing closes before the question is answered.
+    assert_eq!(show(&h, cx), ">[*a.txt b.txt c.txt]");
     assert_eq!(h.title(cx), "a.txt");
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
-    assert_eq!(show(&h, cx), ">[*a.txt]");
+    assert_eq!(show(&h, cx), ">[*a.txt b.txt c.txt]");
 }
 
 /// A group that closes while the sash is being dragged must not take the drag handler down

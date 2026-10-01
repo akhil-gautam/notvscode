@@ -767,3 +767,101 @@ fn save_as_over_a_file_another_tab_shows_closes_that_tab(cx: &mut TestAppContext
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&x).unwrap(), "zy on disk\n");
 }
+
+/// Closing several tabs asks about the unsaved ones before it closes any: Cancel leaves
+/// every tab (the clean ones too), as VS Code's close-editors confirmation does.
+#[gpui::test]
+fn closing_several_tabs_asks_before_closing_the_clean_ones(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let (a, b, c) = (
+        h.file("a.txt", "a"),
+        h.file("b.txt", "b"),
+        h.file("c.txt", "c"),
+    );
+    h.open(cx, &a);
+    h.open(cx, &b);
+    cx.simulate_input(h.any, "x");
+    h.open(cx, &c);
+    let names = |h: &support::Harness, cx: &mut TestAppContext| -> Vec<String> {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.group_docs(0)
+                    .into_iter()
+                    .filter_map(|d| wb.doc(d).map(|d| d.file_name()))
+                    .collect()
+            })
+            .unwrap()
+    };
+    let close_all = |h: &support::Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, window, cx| {
+                let ids = wb.group_docs(0);
+                wb.close_docs(0, ids, window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    close_all(&h, cx);
+    assert!(cx.has_pending_prompt());
+    assert_eq!(
+        names(&h, cx),
+        ["a.txt", "b.txt", "c.txt"],
+        "nothing closed yet"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(names(&h, cx), ["a.txt", "b.txt", "c.txt"]);
+    close_all(&h, cx);
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert!(names(&h, cx).is_empty());
+}
+
+/// A rename or move that lands while a save is writing keeps the document at its new path;
+/// the finished write does not put the old one back.
+#[gpui::test]
+fn a_rename_during_a_save_keeps_the_new_path(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    let b = a.with_file_name("b.txt");
+    h.open(cx, &a);
+    let a_key = a.canonicalize().unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| ed.input_text(None, "1"))
+            })
+            .unwrap();
+            wb.save_active(window, cx);
+        })
+        .unwrap();
+    for _ in 0..1_000 {
+        let flying = h
+            .window
+            .update(cx, |wb, _, _| {
+                wb.active_document().unwrap().save_in_flight()
+            })
+            .unwrap();
+        if flying {
+            break;
+        }
+        assert!(cx.executor().tick(), "never started");
+    }
+    std::fs::rename(&a, &b).unwrap();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.repoint_documents_for_test(&a, &a_key, &b, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (path, name) = h
+        .window
+        .update(cx, |wb, _, _| {
+            let d = wb.active_document().unwrap();
+            (d.path.clone(), d.file_name())
+        })
+        .unwrap();
+    assert_eq!(path, Some(b), "the new path");
+    assert_eq!(name, "b.txt");
+}

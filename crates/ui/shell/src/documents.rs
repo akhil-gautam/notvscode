@@ -107,6 +107,9 @@ struct Saves {
 struct RunningSave {
     version: u64,
     path: PathBuf,
+    /// The document's path when the write started: if it differs when the write ends, the
+    /// file was renamed or moved meanwhile.
+    started_at: Option<PathBuf>,
     waiters: Vec<Completer<bool>>,
 }
 
@@ -888,6 +891,7 @@ impl Workbench {
         let (rope, version) = (ed.rope().clone(), ed.alternative_version());
         doc.saves.running = Some(RunningSave {
             version,
+            started_at: doc.path.clone(),
             path: path.clone(),
             waiters,
         });
@@ -1119,13 +1123,22 @@ impl Workbench {
                 }
                 if let Some(ix) = self.index_of(id) {
                     let d = &mut self.documents[ix];
+                    // Renamed or moved while the write ran: the document keeps its new
+                    // path (the write finished at the old one).
+                    let renamed = d
+                        .saves
+                        .running
+                        .as_ref()
+                        .is_some_and(|r| r.started_at != d.path);
                     d.saved_version = version;
-                    d.disk = stamp;
                     d.conflict = false;
-                    d.path = Some(path);
-                    d.key = Some(key);
-                    d.untitled = None;
-                    d.new_file = false;
+                    if !renamed {
+                        d.disk = stamp;
+                        d.path = Some(path);
+                        d.key = Some(key);
+                        d.untitled = None;
+                        d.new_file = false;
+                    }
                     self.refresh_name(id, cx);
                     // Saved over a file another tab shows (the save panel asked about the
                     // overwrite): one document holds a file, so that tab goes.
@@ -1177,9 +1190,9 @@ impl Workbench {
         self.close_docs(group, vec![id], window, cx);
     }
 
-    /// Close tabs of `group`. Clean ones close at once; each dirty one asks first, like VS
-    /// Code: Save closes after a successful save, Don't Save closes, Cancel keeps it and
-    /// stops closing the rest. Text typed while the save is writing keeps the tab open.
+    /// Close tabs of `group`. Each dirty one asks first, before any tab closes, like VS Code:
+    /// Save closes after a successful save, Don't Save closes, Cancel keeps it and stops
+    /// closing the rest. Text typed while the save is writing keeps the tab open.
     pub fn close_docs(
         &mut self,
         group: usize,
@@ -1190,17 +1203,20 @@ impl Workbench {
         let Some(gid) = self.groups.groups().get(group).map(|g| g.id) else {
             return;
         };
-        let (dirty, clean): (Vec<DocId>, Vec<DocId>) = ids
-            .into_iter()
-            .partition(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)));
-        for id in clean {
-            self.remove_from_group(gid, id);
-        }
-        let Some((&first, rest)) = dirty.split_first() else {
+        // The unsaved ones are asked about before anything closes: Cancel leaves every tab.
+        let Some(at) = ids
+            .iter()
+            .position(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
+        else {
+            for id in ids {
+                self.remove_from_group(gid, id);
+            }
             self.focus_active_editor(window, cx);
             return;
         };
-        let rest = rest.to_vec();
+        let first = ids[at];
+        let mut rest = ids;
+        rest.remove(at);
         // VS Code shows the editor it asks about (`doHandleCloseConfirmation`).
         if let Some(tab) = self
             .groups

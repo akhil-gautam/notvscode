@@ -882,3 +882,34 @@ fn quick_open_history_follows_rename_move_and_delete(cx: &mut TestAppContext) {
     );
     assert!(hist.contains(&ws.join("renamed.txt")), "{hist:?}");
 }
+
+/// A renamed file takes the language of its new name; the text and the undo history stay.
+#[gpui::test]
+fn a_rename_re_detects_the_language(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("b.txt"));
+    let lang = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view().unwrap().read(cx).editor().language().id
+            })
+            .unwrap()
+    };
+    assert_eq!(lang(&h, cx), "plaintext");
+    cx.simulate_input(h.any, "fn x() {}");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.simulate_keystrokes(h.any, "enter cmd-a");
+    cx.simulate_input(h.any, "b.rs");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert!(ws.join("b.rs").is_file());
+    assert_eq!(lang(&h, cx), "rust");
+    assert!(h.text(cx).starts_with("fn x() {}"));
+    // Back to a name without a language.
+    cx.simulate_keystrokes(h.any, "enter cmd-a");
+    cx.simulate_input(h.any, "b.txt");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(lang(&h, cx), "plaintext");
+}
