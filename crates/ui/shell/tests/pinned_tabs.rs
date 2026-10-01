@@ -417,6 +417,45 @@ fn a_pinned_tab_moved_to_another_group_stays_pinned(cx: &mut TestAppContext) {
     assert_eq!(group_tabs(&h, cx, 1), ["^c.txt"]);
 }
 
+/// Don't Save discards what the question named. An editor that became unsaved while it was up
+/// was not named: it is asked about on its own and stays until the answer.
+#[gpui::test]
+fn dont_save_does_not_discard_an_editor_that_became_dirty_during_the_question(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    three(&h, cx); // c.txt is active
+    cx.simulate_input(h.any, "x");
+    run(&h, cx, "workbench.action.closeAllEditors");
+    let first = cx.pending_prompt().expect("asks about c.txt").0;
+    assert!(
+        first.contains("c.txt") && !first.contains("b.txt"),
+        "{first}"
+    );
+    let b = h.dir.join("b.txt");
+    h.open(cx, &b);
+    cx.simulate_input(h.any, "y");
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    let second = cx.pending_prompt().expect("asks about b.txt").0;
+    assert!(
+        second.contains("b.txt") && !second.contains("c.txt"),
+        "{second}"
+    );
+    assert_eq!(tabs(&h, cx).len(), 3, "nothing closed yet");
+    assert_eq!(h.text(cx), "yb.txt");
+    // Cancel keeps all of it.
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(tabs(&h, cx).len(), 3);
+    assert_eq!(h.text(cx), "yb.txt");
+    // Asked again, Don't Save closes everything.
+    run(&h, cx, "workbench.action.closeAllEditors");
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert!(tabs(&h, cx).is_empty());
+}
+
 /// Cmd+W on a pinned tab does not close it (`workbench.editor.preventPinnedEditorClose`,
 /// default "keyboardAndMouse"): the first unpinned editor is shown instead.
 #[gpui::test]
@@ -475,6 +514,49 @@ fn a_pinned_tab_closes_from_its_menu_or_when_the_setting_is_never(cx: &mut TestA
     cx.simulate_keystrokes(h.any, "cmd-w");
     cx.run_until_parked();
     assert_eq!(tabs(&h, cx).len(), before - 1);
+}
+
+/// Cmd+W on the pinned active tab with the setting at `value` (JSON): whether it closed.
+fn cmd_w_closes_pinned(cx: &mut TestAppContext, value: &str) -> bool {
+    let h = setup(cx);
+    three(&h, cx);
+    run(&h, cx, "workbench.action.pinEditor"); // c, active
+    let json = format!(r#"{{"workbench.editor.preventPinnedEditorClose": {value}}}"#);
+    h.window
+        .update(cx, |wb, _, _| wb.settings.set_user(Some(&json)).unwrap())
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    cx.run_until_parked();
+    !tabs(&h, cx).iter().any(|t| t == "^c.txt")
+}
+
+/// The keyboard is blocked for `keyboard` and `keyboardAndMouse`; `mouse` and `never` let
+/// Cmd+W close the pinned tab.
+#[gpui::test]
+fn keyboard_and_keyboard_and_mouse_block_cmd_w_on_a_pinned_tab(cx: &mut TestAppContext) {
+    assert!(!cmd_w_closes_pinned(cx, r#""keyboard""#));
+}
+
+#[gpui::test]
+fn keyboard_and_mouse_blocks_cmd_w_on_a_pinned_tab(cx: &mut TestAppContext) {
+    assert!(!cmd_w_closes_pinned(cx, r#""keyboardAndMouse""#));
+}
+
+#[gpui::test]
+fn mouse_alone_lets_cmd_w_close_a_pinned_tab(cx: &mut TestAppContext) {
+    assert!(cmd_w_closes_pinned(cx, r#""mouse""#));
+}
+
+/// A value outside the setting's enum falls back to VS Code's default: the keyboard is
+/// blocked.
+#[gpui::test]
+fn an_unknown_value_blocks_cmd_w_like_the_default(cx: &mut TestAppContext) {
+    assert!(!cmd_w_closes_pinned(cx, r#""whenever""#));
+}
+
+#[gpui::test]
+fn a_value_of_the_wrong_type_blocks_cmd_w_like_the_default(cx: &mut TestAppContext) {
+    assert!(!cmd_w_closes_pinned(cx, "7"));
 }
 
 /// `.sticky.dirty .action-label:not(:hover)` shows `pinned-dirty`; under the pointer it is

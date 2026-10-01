@@ -21,6 +21,7 @@ use nv_widgets::busy::BUSY_RETRY;
 use nv_workspace::{GroupId, OpenMode};
 use std::{
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
@@ -1043,7 +1044,7 @@ impl Workbench {
         cx: &mut Context<Self>,
         proceed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let in_scope = move |id: DocId| scope.as_ref().is_none_or(|s| s.contains(&id));
+        let in_scope = Rc::new(move |id: DocId| scope.as_ref().is_none_or(|s| s.contains(&id)));
         let dirty: Vec<(DocId, String)> = self
             .documents
             .iter()
@@ -1055,6 +1056,7 @@ impl Workbench {
             return;
         }
         let (message, detail, save) = save_confirm_text(&dirty);
+        let asked: Vec<DocId> = dirty.iter().map(|(id, _)| *id).collect();
         let answer = window.prompt(
             PromptLevel::Warning,
             &message,
@@ -1092,7 +1094,22 @@ impl Workbench {
                     .await;
                 }
                 1 => {
-                    update_workbench(&this, cx, |wb, window, cx| proceed(wb, window, cx)).await;
+                    // What became unsaved while the question was up was not part of it: ask
+                    // about that on its own before anything is discarded.
+                    update_workbench(&this, cx, move |wb, window, cx| {
+                        let late: Vec<DocId> = wb
+                            .documents
+                            .iter()
+                            .filter(|d| in_scope(d.id) && !asked.contains(&d.id) && d.is_dirty(cx))
+                            .map(|d| d.id)
+                            .collect();
+                        if late.is_empty() {
+                            proceed(wb, window, cx);
+                        } else {
+                            wb.confirm_dirty_in(Some(late), window, cx, proceed);
+                        }
+                    })
+                    .await;
                 }
                 _ => {}
             }

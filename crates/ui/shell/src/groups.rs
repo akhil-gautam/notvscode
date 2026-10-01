@@ -619,17 +619,17 @@ impl Workbench {
         self.close(target.group, doc, window, cx);
     }
 
-    /// `workbench.editor.preventPinnedEditorClose` is `keyboard` or `keyboardAndMouse`.
+    /// `workbench.editor.preventPinnedEditorClose` blocks the keyboard: `keyboard`,
+    /// `keyboardAndMouse`, and any value outside the enum (VS Code's default is
+    /// `keyboardAndMouse`). Only `mouse` and `never` let the keyboard close a pinned tab.
     fn keyboard_cannot_close_pinned(&self) -> bool {
-        match self
-            .settings
-            .value(concat!("workbench.editor.", "preventPinnedEditorClose"))
-            .as_ref()
-            .and_then(|v| v.as_str())
-        {
-            Some("keyboard" | "keyboardAndMouse") | None => true,
-            Some(_) => false,
-        }
+        !matches!(
+            self.settings
+                .value(concat!("workbench.editor.", "preventPinnedEditorClose"))
+                .as_ref()
+                .and_then(|v| v.as_str()),
+            Some("mouse" | "never")
+        )
     }
 
     pub fn open_editor_at_index(
