@@ -232,3 +232,35 @@ fn requests_after_close_fail_at_once() {
     peer.notify("session/cancel", json!({}));
     thread::sleep(Duration::from_millis(20));
 }
+
+#[test]
+fn a_request_made_while_closing_is_answered_before_closed_even_on_a_full_channel() {
+    let (peer_in, mut remote_out) = pipe().unwrap();
+    let (_remote_in, peer_out) = pipe().unwrap();
+    // Exactly enough notifications to fill the event channel, then the other side closes:
+    // the reader is left holding `Closed` for a full channel.
+    for _ in 0..nv_jsonrpc::EVENTS_CAPACITY {
+        writeln!(remote_out, r#"{{"jsonrpc":"2.0","method":"tick"}}"#).unwrap();
+    }
+    drop(remote_out);
+    let (peer, rx) = Peer::from_streams(peer_in, peer_out);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !peer.is_closed() {
+        assert!(std::time::Instant::now() < deadline, "never closed");
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(Duration::from_millis(50));
+    let id = peer.send_request("late", Value::Null);
+    let mut answered = false;
+    loop {
+        match rx.recv_blocking().expect("Closed comes") {
+            Incoming::Response { id: got, result } if got == id => {
+                assert_eq!(result.unwrap_err().code, CONNECTION_CLOSED);
+                answered = true;
+            }
+            Incoming::Closed(_) => break,
+            _ => {}
+        }
+    }
+    assert!(answered, "the answer came after Closed, or never");
+}

@@ -209,8 +209,20 @@ struct Inner {
     stderr_done: Arc<AtomicBool>,
     /// Set by the reader, under the `pending` lock, when the other side's output ends.
     closed: AtomicBool,
+    /// What the reader delivers once the output ended, `Closed` last.
+    closing: Mutex<Closing>,
     malformed: AtomicUsize,
     events: async_channel::Sender<Incoming>,
+}
+
+/// The answers owed once the connection closed, and [`Incoming::Closed`] after them. The
+/// reader delivers them without blocking, so a request made while it waits on a full channel
+/// still gets its answer in ahead of `Closed`.
+#[derive(Default)]
+struct Closing {
+    queue: VecDeque<Incoming>,
+    /// `Closed` went out: a later answer can only follow it.
+    delivered: bool,
 }
 
 /// One JSON-RPC connection. Cheap to clone; every clone talks to the same peer. When the
@@ -289,6 +301,7 @@ impl Peer {
             stderr: tail.clone(),
             stderr_done: stderr_done.clone(),
             closed: AtomicBool::new(false),
+            closing: Mutex::new(Closing::default()),
             malformed: AtomicUsize::new(0),
             events: events_tx.clone(),
         });
@@ -366,7 +379,8 @@ impl Peer {
     /// Send a request whose response arrives as [`Incoming::Response`] in wire order, after
     /// every message the other side sent before it. A state machine driven by the incoming
     /// channel alone uses this. If the connection closes first, the response is an error with
-    /// code [`CONNECTION_CLOSED`] (delivered before [`Incoming::Closed`]).
+    /// code [`CONNECTION_CLOSED`], delivered before [`Incoming::Closed`] (after it only for a
+    /// request made once `Closed` went out).
     pub fn send_request(&self, method: &str, params: Value) -> RequestId {
         let id = self.next_id();
         {
@@ -376,6 +390,17 @@ impl Peer {
                     id: id.clone(),
                     result: Err(RpcError::new(CONNECTION_CLOSED, "the connection closed")),
                 };
+                let mut closing = self.inner.closing.lock().unwrap_or_else(|p| p.into_inner());
+                if !closing.delivered {
+                    // Ahead of `Closed`, which the reader may be holding for a full channel.
+                    let at = match closing.queue.back() {
+                        Some(Incoming::Closed(_)) => closing.queue.len() - 1,
+                        _ => closing.queue.len(),
+                    };
+                    closing.queue.insert(at, closed);
+                    return id;
+                }
+                drop(closing);
                 // The caller may be the one draining the channel: never block it, but never
                 // drop the answer either.
                 if let Err(async_channel::TrySendError::Full(closed)) =
@@ -664,10 +689,11 @@ fn read_loop(reader: impl Read, inner: Arc<Inner>, events: async_channel::Sender
                 let _ = tx.send(Err(CallError::Closed));
             }
             Pending::InBand => {
-                let _ = events.send_blocking(Incoming::Response {
+                let answer = Incoming::Response {
                     id,
                     result: Err(RpcError::new(CONNECTION_CLOSED, "the connection closed")),
-                });
+                };
+                lock(&inner.closing).queue.push_back(answer);
             }
         }
     }
@@ -682,11 +708,47 @@ fn read_loop(reader: impl Read, inner: Arc<Inner>, events: async_channel::Sender
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .text();
-    let _ = events.send_blocking(Incoming::Closed(CloseInfo {
-        exit,
-        stderr_tail,
-        malformed_lines: inner.malformed.load(Ordering::SeqCst),
-    }));
+    lock(&inner.closing)
+        .queue
+        .push_back(Incoming::Closed(CloseInfo {
+            exit,
+            stderr_tail,
+            malformed_lines: inner.malformed.load(Ordering::SeqCst),
+        }));
+    deliver_closing(&inner, &events);
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Send what is owed after the close, `Closed` last, without blocking while a request may
+/// still slip an answer in ahead of it.
+fn deliver_closing(inner: &Inner, events: &async_channel::Sender<Incoming>) {
+    loop {
+        let mut closing = lock(&inner.closing);
+        let Some(next) = closing.queue.pop_front() else {
+            closing.delivered = true;
+            return;
+        };
+        let last = matches!(next, Incoming::Closed(_));
+        match events.try_send(next) {
+            Ok(()) if last => {
+                closing.delivered = true;
+                return;
+            }
+            Ok(()) => {}
+            Err(async_channel::TrySendError::Full(next)) => {
+                closing.queue.push_front(next);
+                drop(closing);
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(async_channel::TrySendError::Closed(_)) => {
+                closing.delivered = true;
+                return;
+            }
+        }
+    }
 }
 
 fn wait_for_exit(inner: &Inner) -> Option<ExitInfo> {
