@@ -551,12 +551,7 @@ impl Session {
         }
         self.alive.store(false, Ordering::SeqCst);
         self.stderr.settle(Duration::from_millis(500));
-        let status = self
-            .child
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_mut()
-            .and_then(exit_status);
+        let status = exit_status(&self.child);
         let what = match status.and_then(|s| s.code()) {
             Some(code) => format!("exited with code {code}"),
             None => "exited".to_string(),

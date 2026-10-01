@@ -579,3 +579,35 @@ fn stopping_a_claude_that_stopped_reading_does_not_wait_for_it() {
         "a blocking shutdown past its deadline: {blocking:?}"
     );
 }
+
+#[test]
+fn a_quit_while_the_bridge_reaps_claude_keeps_its_deadline() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("pid");
+    // Claude closes its output right after `initialize` but its process lingers: the
+    // bridge's reader is busy reaping it (holding it) when the quit comes.
+    let fake = FakeClaude {
+        lingering: Some(file.clone()),
+        deaf_for: Some(Duration::ZERO),
+        ..FakeClaude::default()
+    };
+    let mut client = Client::stopping(claude::start(Arc::new(fake.clone())).unwrap());
+    client.wait(client.acp.initialize()).unwrap();
+    let _ = client.wait(client.acp.new_session(Path::new("/work/demo")));
+    let started = common::pid_in(&file);
+    thread::sleep(Duration::from_millis(100));
+    let quit = Instant::now();
+    client
+        .acp
+        .peer()
+        .shutdown_blocking(Duration::from_millis(300));
+    assert!(
+        quit.elapsed() < Duration::from_millis(650),
+        "the quit waited for the reaper: {:?}",
+        quit.elapsed()
+    );
+    assert!(
+        common::gone(started, Duration::from_secs(3)),
+        "the reaper kills it"
+    );
+}

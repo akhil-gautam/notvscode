@@ -79,6 +79,8 @@ impl Stop for Processes {
             thread::sleep(Duration::from_millis(10));
         }
         for p in &live {
+            // Brief: a reader reaping the process holds this only for one look or one
+            // bounded kill ([`exit_status`]).
             let mut child = p.child().lock().unwrap_or_else(|p| p.into_inner());
             if let Some(c) = child.as_mut() {
                 c.kill();
@@ -108,17 +110,29 @@ pub(crate) fn notify(peer: &Peer, session: &str, update: SessionUpdate) {
     );
 }
 
-/// How the process ended, once it has closed its stdout; one that lingers is killed.
-pub(crate) fn exit_status(child: &mut nv_process::GroupChild) -> Option<std::process::ExitStatus> {
+/// How the process ended, once it has closed its stdout; one that lingers is killed. The
+/// lock is held only for each look (a quit's kill takes it too, on the UI thread), and the
+/// kill is [`nv_process::GroupChild::kill`]'s bounded one.
+pub(crate) fn exit_status(
+    child: &Mutex<Option<nv_process::GroupChild>>,
+) -> Option<std::process::ExitStatus> {
     let deadline = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(_) => return None,
+    loop {
+        {
+            let mut guard = child.lock().unwrap_or_else(|p| p.into_inner());
+            let child = guard.as_mut()?;
+            match child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Err(_) => return None,
+                Ok(None) if Instant::now() >= deadline => {
+                    child.kill();
+                    return child.try_wait().ok().flatten();
+                }
+                Ok(None) => {}
+            }
         }
+        thread::sleep(Duration::from_millis(10));
     }
-    child.kill_and_wait()
 }
 
 /// The last `limit` bytes of `text`, starting at a character boundary.
