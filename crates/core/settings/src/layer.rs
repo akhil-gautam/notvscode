@@ -116,6 +116,7 @@ impl Layer {
             "workbench.editor.enablePreview": true,
             "files.autoSave": "off",
             "files.autoSaveDelay": 1000,
+            "files.refactoring.autoSave": true,
             "files.eol": "auto",
             "files.exclude": {
                 "**/.git": true,
@@ -146,6 +147,7 @@ impl Layer {
             "diffEditor.ignoreTrimWhitespace": true,
             "git.enableSmartCommit": false,
             "git.suggestSmartCommit": true,
+            "git.promptToSaveFilesBeforeCommit": "always",
             "git.showReferenceDetails": true
         });
         // Language defaults: the workbench's `registerDefaultConfigurations` and the

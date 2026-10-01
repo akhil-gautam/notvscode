@@ -42,6 +42,16 @@ pub enum AutoSave {
     OnWindowChange,
 }
 
+/// `git.promptToSaveFilesBeforeCommit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptToSave {
+    /// Any unsaved file in the repository.
+    Always,
+    /// Only unsaved files that are staged.
+    Staged,
+    Never,
+}
+
 /// `explorer.autoReveal`: `true`, `false` or `"focusNoScroll"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoReveal {
@@ -241,6 +251,9 @@ pub struct WorkbenchSettings {
 pub struct FilesSettings {
     pub auto_save: AutoSave,
     pub auto_save_delay: u64,
+    /// `files.refactoring.autoSave`: a rename or code action that changes several files
+    /// saves them.
+    pub refactoring_auto_save: bool,
     pub eol: Eol,
     /// Patterns, in no meaningful order.
     pub exclude: Vec<(String, ExcludeValue)>,
@@ -275,6 +288,8 @@ pub struct GitSettings {
     pub enable_smart_commit: bool,
     /// `git.suggestSmartCommit`: with nothing staged, ask; off, do nothing.
     pub suggest_smart_commit: bool,
+    /// `git.promptToSaveFilesBeforeCommit`.
+    pub prompt_to_save_files_before_commit: PromptToSave,
     /// `git.showReferenceDetails`: ref pickers show each commit's date, author and subject,
     /// and a branch's upstream counts.
     pub show_reference_details: bool,
@@ -590,6 +605,7 @@ impl Settings {
                 ],
             ),
             auto_save_delay: r.num("files.autoSaveDelay").max(0.0) as u64,
+            refactoring_auto_save: r.bool("files.refactoring.autoSave"),
             eol: r.one_of(
                 "files.eol",
                 &[("\n", Eol::Lf), ("\r\n", Eol::CrLf), ("auto", Eol::Auto)],
@@ -620,6 +636,14 @@ impl Settings {
         let git = GitSettings {
             enable_smart_commit: r.bool("git.enableSmartCommit"),
             suggest_smart_commit: r.bool("git.suggestSmartCommit"),
+            prompt_to_save_files_before_commit: r.one_of(
+                "git.promptToSaveFilesBeforeCommit",
+                &[
+                    ("always", PromptToSave::Always),
+                    ("staged", PromptToSave::Staged),
+                    ("never", PromptToSave::Never),
+                ],
+            ),
             show_reference_details: r.bool("git.showReferenceDetails"),
         };
         Settings {

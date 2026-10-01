@@ -68,6 +68,12 @@ fn defaults_are_vs_code_macos_defaults() {
     assert_eq!(s.workbench.icon_theme.as_deref(), Some("vs-seti"));
     assert_eq!(s.files.auto_save, AutoSave::Off);
     assert_eq!(s.files.auto_save_delay, 1000);
+    // `files.refactoring.autoSave` and `git.promptToSaveFilesBeforeCommit` (1.140.0).
+    assert!(s.files.refactoring_auto_save);
+    assert_eq!(
+        s.git.prompt_to_save_files_before_commit,
+        nv_settings::PromptToSave::Always
+    );
     assert_eq!(s.files.eol, Eol::Auto);
     assert_eq!(
         globs(&s.files.exclude),
