@@ -471,7 +471,7 @@ impl Workbench {
             self.pending_marker_nav = Some((marker.path.clone(), forward, multi));
             self.pending_lsp_selection = Some((marker.path.clone(), marker.range));
             self.preserve_focus = false;
-            self.open_path(marker.path, window, cx);
+            self.open_path_with(marker.path, nv_workspace::OpenMode::Preview, window, cx);
             self.apply_pending_lsp_selection(cx);
             self.apply_pending_marker_nav(window, cx);
             return;

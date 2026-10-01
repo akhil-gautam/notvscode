@@ -87,6 +87,39 @@ fn f8_goes_on_to_the_next_file_with_problems(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_hop_to_another_file_leaves_a_preview_tab_a_preview(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "error\n");
+    let b = h.file("b.rs", "ok\nwarning\n");
+    // b.rs opens as a preview (a single click in the Explorer), a.rs pinned.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_path_with(b, nv_workspace::OpenMode::Preview, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.open(cx, &a);
+    until(cx, "both files' diagnostics", |cx| {
+        counts(&h, cx).total() == 2
+    });
+    keys(&h, cx, "f8");
+    keys(&h, cx, "f8");
+    until(cx, "b.rs to show its problem", |cx| {
+        widget(&h, cx).is_some_and(|(c, _)| c.file_name == "b.rs")
+    });
+    // VS Code opens the problem's file with `pinned: false`.
+    let tab = h
+        .window
+        .update(cx, |wb, _, _| {
+            let group = wb.groups.active_group();
+            let tab = &group.tabs()[group.active_index().unwrap()];
+            (wb.doc(tab.doc).unwrap().file_name(), tab.preview)
+        })
+        .unwrap();
+    assert_eq!(tab, ("b.rs".to_string(), true));
+}
+
+#[gpui::test]
 fn a_fixed_problem_fades_and_the_title_buttons_navigate_and_close(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     let p = h.file("a.rs", "error warning\n");
