@@ -489,3 +489,34 @@ fn closing_a_pinned_tab_shrinks_the_pinned_region() {
     assert_eq!(sticky_row(&g, 0), "^b a");
     assert_eq!(g.groups()[0].sticky_count(), 1);
 }
+
+#[test]
+fn splitting_a_tab_moves_it_and_leaves_the_active_tab_of_the_group_alone() {
+    let mut g = abc();
+    assert_eq!(g.split_doc(0, 'a', true), Some(1));
+    let tabs = |i: usize| {
+        g.groups()[i]
+            .tabs()
+            .iter()
+            .map(|t| t.doc)
+            .collect::<String>()
+    };
+    assert_eq!((tabs(0), tabs(1)), ("bc".to_string(), "a".to_string()));
+    assert_eq!(
+        g.groups()[0].active_doc(),
+        Some('c'),
+        "the source keeps its active tab"
+    );
+    assert_eq!(g.active_index(), 1, "the new group is focused");
+}
+
+#[test]
+fn splitting_left_puts_the_new_group_first_and_an_unknown_tab_does_nothing() {
+    let mut g = abc();
+    assert_eq!(g.split_doc(0, 'b', false), Some(0));
+    assert_eq!(g.groups()[0].active_doc(), Some('b'));
+    assert_eq!(g.groups()[1].active_doc(), Some('c'));
+    assert_eq!(g.split_doc(0, 'z', true), None);
+    assert_eq!(g.split_doc(9, 'a', true), None);
+    assert_eq!(g.len(), 2);
+}

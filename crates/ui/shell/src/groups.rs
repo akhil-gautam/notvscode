@@ -145,16 +145,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
     register_targeted(
         reg,
         meta("workbench.action.splitEditor", "Split Editor", "View"),
-        |wb, target, w, cx| {
-            // A tab's "Split Right" splits that tab's editor, which it shows first.
-            if let Some(tab) = target
-                .doc
-                .and_then(|d| wb.groups.groups()[target.group].index_of(d))
-            {
-                wb.groups.activate(target.group, tab);
-            }
-            wb.split_editor(w, cx)
-        },
+        |wb, target, w, cx| wb.split_target(target, false, w, cx),
     );
     register_targeted(
         reg,
@@ -505,19 +496,20 @@ impl Workbench {
             .unwrap_or_default()
     }
 
-    /// Split with the tab `target` shown first: right of its group, or left.
+    /// Split with the tab `target`'s editor: right of its group, or left. The group it
+    /// leaves keeps its active tab.
     fn split_target(&mut self, target: Target, left: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = target
-            .doc
-            .and_then(|d| self.groups.groups()[target.group].index_of(d))
-        {
-            self.groups.activate(target.group, tab);
-        }
-        if left {
-            self.groups.split_left_moving();
-            self.focus_active_editor(w, cx);
-        } else {
-            self.split_editor(w, cx);
+        match target.doc {
+            Some(doc) => {
+                if self.groups.split_doc(target.group, doc, !left).is_some() {
+                    self.focus_active_editor(w, cx);
+                }
+            }
+            None if left => {
+                self.groups.split_left_moving();
+                self.focus_active_editor(w, cx);
+            }
+            None => self.split_editor(w, cx),
         }
     }
 

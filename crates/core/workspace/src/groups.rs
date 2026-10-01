@@ -457,6 +457,23 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         at
     }
 
+    /// Split with `doc` of `group` (a tab's Split Left / Right): like
+    /// [`split_right_moving`](Self::split_right_moving) and
+    /// [`split_left_moving`](Self::split_left_moving), but for that tab, and the group it
+    /// leaves keeps its own active tab. `None` when the group or doc is not there.
+    pub fn split_doc(&mut self, group: usize, doc: D, right: bool) -> Option<usize> {
+        if !self.groups.get(group)?.contains(doc) {
+            return None;
+        }
+        let at = self.insert_group(if right { group + 1 } else { group });
+        let from = if right { group } else { group + 1 };
+        self.set_active_group(at);
+        if self.groups[from].tabs.len() > 1 {
+            self.move_to_group(doc, from, at, None);
+        }
+        Some(at)
+    }
+
     /// `workbench.action.moveEditorToLeftGroup` / `RightGroup`: `doc` of `group` moves to
     /// the neighbouring group on that side, a new one when there is none.
     pub fn move_to_side(&mut self, group: usize, doc: D, right: bool) {

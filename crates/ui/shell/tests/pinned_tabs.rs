@@ -263,3 +263,33 @@ fn move_left_and_right_send_the_editor_to_the_neighbouring_group_or_a_new_one(
     run(&h, cx, "workbench.action.moveEditorToRightGroup");
     assert_eq!(groups(&h, cx), [vec!["a.txt", "b.txt", "c.txt"]]);
 }
+
+#[gpui::test]
+fn split_right_from_a_tab_moves_that_editor_and_leaves_the_source_group_s_active_tab(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    three(&h, cx);
+    let a = h.window.update(cx, |wb, _, _| wb.group_docs(0)[0]).unwrap();
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::globals::dispatch_command(
+                "workbench.action.splitEditor",
+                &nv_shell::groups::target_args(0, a),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(groups(&h, cx), [vec!["b.txt", "c.txt"], vec!["a.txt"]]);
+    let source_active = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.groups.groups()[0]
+                .active_doc()
+                .and_then(|d| wb.doc(d).map(|d| d.file_name()))
+        })
+        .unwrap();
+    assert_eq!(source_active.as_deref(), Some("c.txt"));
+}
