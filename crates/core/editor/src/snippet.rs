@@ -13,6 +13,12 @@ pub const MAX_NESTING: usize = 100;
 /// snippet can mirror itself exponentially.
 pub const MAX_MARKERS: usize = 20_000;
 pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
+/// The most transforms (each compiles a regex) a snippet may have.
+const MAX_TRANSFORMS: usize = 100;
+/// Tokens the parser may read per byte of the snippet, backtracking included, before it
+/// gives up: an input that makes it rescan the rest again and again (`${a/` repeated)
+/// costs time in proportion to its size, not its square.
+const STEPS_PER_BYTE: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Marker {
@@ -276,15 +282,25 @@ impl Snippet {
                 collect(m.children(), n, d);
             }
         }
+        /// What expanding may still add: markers and text bytes.
+        struct Budget {
+            markers: usize,
+            bytes: usize,
+        }
+        impl Budget {
+            fn spent(&self) -> bool {
+                self.markers == 0 || self.bytes == 0
+            }
+        }
         fn fill(
             ms: &mut [Marker],
             n: &mut Option<usize>,
             d: &HashMap<u32, Default>,
             expanding: &mut HashSet<u32>,
-            budget: &mut usize,
+            budget: &mut Budget,
         ) {
             for m in ms {
-                if *budget == 0 {
+                if budget.spent() {
                     return;
                 }
                 match m {
@@ -303,12 +319,14 @@ impl Snippet {
                                 if let Some(n) = n.as_mut() {
                                     *n += count(&p.children);
                                 }
-                                let size = size(children);
-                                if size > *budget {
-                                    *budget = 0;
+                                // Checked before the copy is made.
+                                let (markers, bytes) = size(children);
+                                if markers > budget.markers || bytes > budget.bytes {
+                                    budget.markers = 0;
                                     return;
                                 }
-                                *budget -= size;
+                                budget.markers -= markers;
+                                budget.bytes -= bytes;
                                 p.children = children.clone();
                                 p.choice = choice.clone();
                                 expanding.insert(p.index);
@@ -328,13 +346,24 @@ impl Snippet {
                 .map(|m| usize::from(matches!(m, Marker::Placeholder(_))) + count(m.children()))
                 .sum()
         }
-        /// Markers in `ms`, nested ones included.
-        fn size(ms: &[Marker]) -> usize {
-            ms.iter().map(|m| 1 + size(m.children())).sum()
+        /// Markers in `ms`, nested ones included, and the bytes of their text.
+        fn size(ms: &[Marker]) -> (usize, usize) {
+            ms.iter().fold((0, 0), |(n, b), m| {
+                let (cn, cb) = size(m.children());
+                let own = match m {
+                    Marker::Text(t) => t.len(),
+                    _ => 0,
+                };
+                (n + 1 + cn, b + own + cb)
+            })
         }
         let mut defaults = HashMap::new();
         collect(&self.children, &mut 0, &mut defaults);
-        let mut budget = MAX_MARKERS.saturating_sub(size(&self.children));
+        let (markers, bytes) = size(&self.children);
+        let mut budget = Budget {
+            markers: MAX_MARKERS.saturating_sub(markers),
+            bytes: MAX_TEXT_BYTES.saturating_sub(bytes),
+        };
         fill(
             &mut self.children,
             &mut Some(0),
@@ -342,7 +371,7 @@ impl Snippet {
             &mut HashSet::new(),
             &mut budget,
         );
-        budget > 0
+        !budget.spent()
     }
 
     /// Replace each variable the resolver knows by its value (transformed); the others keep
@@ -489,6 +518,10 @@ struct Token {
 /// char is ASCII, so a token never splits a char.
 struct Parser<'a> {
     value: &'a str,
+    /// Tokens read so far, and the most allowed.
+    steps: usize,
+    max_steps: usize,
+    transforms: usize,
     pos: usize,
     token: Token,
     /// How many `parse` calls are open (placeholders and variables nested), and whether
@@ -522,6 +555,9 @@ impl<'a> Parser<'a> {
     fn new(value: &'a str) -> Self {
         let mut p = Parser {
             value,
+            steps: 0,
+            max_steps: value.len() * STEPS_PER_BYTE + 1000,
+            transforms: 0,
             pos: 0,
             token: Token {
                 kind: Kind::Eof,
@@ -537,6 +573,12 @@ impl<'a> Parser<'a> {
 
     fn next(&mut self) -> Token {
         let bytes = self.value.as_bytes();
+        self.steps += 1;
+        if self.steps > self.max_steps {
+            // Out of steps: the rest reads as the end, and the parse is abandoned.
+            self.overflow = true;
+            self.pos = bytes.len();
+        }
         let pos = self.pos;
         if pos >= bytes.len() {
             return Token {
@@ -835,6 +877,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_transform(&mut self) -> Option<Transform> {
+        self.transforms += 1;
+        if self.transforms > MAX_TRANSFORMS {
+            self.overflow = true;
+            return None;
+        }
         let mut regex = String::new();
         let mut flags = String::new();
         let mut format: Vec<FormatPart> = Vec::new();

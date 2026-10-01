@@ -324,3 +324,29 @@ fn a_joined_snippet_after_an_undo_stop_alone_is_its_own_step() {
     exec(&mut ed, "undo");
     assert_eq!(ed.rope().to_string(), "abx");
 }
+
+#[test]
+fn unclosed_transforms_are_parsed_in_linear_time() {
+    // Every `${a/` rescans to the end looking for the closing `}` it will not find; the
+    // same for a format section's `until`.
+    for unit in ["${a/", "${1/", "${a/x/${1:+", "${1/(a)/${1:-"] {
+        let value = unit.repeat(40_000 / unit.len());
+        let start = std::time::Instant::now();
+        let s = Snippet::parse(&value, true);
+        let took = start.elapsed();
+        assert!(!s.text().is_empty());
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "{unit:?} x {}: {took:?}",
+            value.len() / unit.len()
+        );
+    }
+}
+
+#[test]
+fn a_snippet_of_many_transforms_is_plain_text() {
+    // Each transform compiles a regex; a snippet is not allowed hundreds of them.
+    let value = "${a/(b)/$1/g}".repeat(2000);
+    let s = Snippet::parse(&value, true);
+    assert_eq!(s.text(), value);
+}
