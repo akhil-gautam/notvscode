@@ -990,12 +990,20 @@ pub fn register_terminal_commands(reg: &mut Registry<AppHandler>) {
         "Scroll Down (Page)",
         |v, cx| v.update_terminal(cx, |t| t.scroll_page(false)),
     );
-    on_view(
-        reg,
-        "workbench.action.terminal.scrollUpPage",
-        "Scroll Up (Page)",
-        |v, cx| v.update_terminal(cx, |t| t.scroll_page(true)),
-    );
+    // VS Code registers this one without a category, so the palette lists it bare.
+    reg.register(
+        CommandMeta {
+            id: CommandId("workbench.action.terminal.scrollUpPage"),
+            title: "Scroll Up (Page)",
+            category: None,
+        },
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, _, cx| {
+                wb.with_active_terminal(cx, |v, cx| v.update_terminal(cx, |t| t.scroll_page(true)))
+            })
+        }),
+    )
+    .expect("unique");
     on_view(
         reg,
         "workbench.action.terminal.scrollToBottom",
@@ -1019,7 +1027,7 @@ pub fn register_terminal_commands(reg: &mut Registry<AppHandler>) {
         CommandMeta {
             id: CommandId("workbench.action.terminal.sendSequence"),
             title: "Send Sequence",
-            category: Some("Terminal"),
+            category: None,
         },
         Rc::new(|args: &Args, _window, cx| {
             let Some(text) = args.get::<String>("text") else {

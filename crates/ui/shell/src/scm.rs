@@ -532,7 +532,7 @@ pub fn register_scm_commands(reg: &mut Registry<AppHandler>) {
     register(
         reg,
         "workbench.view.scm",
-        "Show Source Control",
+        "Show Changes",
         Some("View"),
         Workbench::show_scm,
     );
