@@ -233,20 +233,35 @@ impl CodeActionWidget {
     }
 }
 
-/// A disabled row's reason, on hover.
-struct ReasonTip(String);
+/// A disabled row's reason, on hover: the hover widget's look, at most as wide as its
+/// markdown, wrapping.
+pub struct ReasonTip(pub String);
+
+/// The hover widget's markdown width.
+const TIP_MAX_WIDTH: f32 = 500.0;
 
 impl Render for ReasonTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
         div()
+            .debug_selector(|| "reason-tip".into())
+            .max_w(px(TIP_MAX_WIDTH))
             .px(px(8.))
             .py(px(4.))
             .text_size(px(12.))
             .border_1()
             .border_color(color(t, "editorHoverWidget.border"))
+            .rounded(px(RADIUS))
             .bg(color(t, "editorHoverWidget.background"))
             .text_color(color(t, "editorHoverWidget.foreground"))
+            // `--vscode-shadow-lg: 0 0 12px rgba(0, 0, 0, .14)`.
+            .shadow(vec![BoxShadow {
+                color: Hsla::from(rgba(0x0000_0024)),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(12.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
             .child(self.0.clone())
     }
 }

@@ -421,3 +421,21 @@ fn a_disabled_row_is_greyed_unfocusable_and_says_why(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(bg, None, "no hover background either");
 }
+
+/// A long reason wraps inside the hover widget's width instead of running across the window.
+#[gpui::test]
+fn a_long_reason_wraps_inside_a_limited_tip(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let reason = "Cannot extract because the selection crosses a boundary. ".repeat(12);
+    let (_, vcx) = cx.add_window_view(|_, _| nv_shell::code_actions::ReasonTip(reason));
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let tip = vcx.debug_bounds("reason-tip").expect("the tip is drawn");
+    assert!(tip.size.width <= gpui::px(500.0), "{:?}", tip.size);
+    assert!(
+        tip.size.height > gpui::px(40.0),
+        "it wraps onto lines: {:?}",
+        tip.size
+    );
+    drop(h);
+}
