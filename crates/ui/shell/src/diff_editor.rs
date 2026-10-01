@@ -21,7 +21,7 @@ use nv_scm::{
     diff::{self, DiffOptions},
     layout::{self, DiffPane, RowKind},
 };
-use nv_text::{Buffer, LineEnding};
+use nv_text::{Buffer, ChangeSet, LineEnding};
 use nv_workspace::OpenMode;
 use std::path::{Path, PathBuf};
 
@@ -392,7 +392,8 @@ impl Workbench {
                     v.set_editor(editor, cx);
                     v.set_scroll_position(at, cx);
                 } else if v.editor().text() != pane.text {
-                    v.replace_editor_keeping_view(editor, cx);
+                    let change = line_change(&v.editor().text(), &editor.text());
+                    v.replace_editor_keeping_view(editor, &change, cx);
                 }
                 // A new style drops the shaped rows; only a changed one is set.
                 if *v.style() != style {
@@ -698,4 +699,13 @@ pub fn register_diff_commands(reg: &mut nv_command::Registry<crate::globals::App
         None,
         |wb, _, cx| wb.go_to_change(false, cx),
     );
+}
+
+/// The edit from `old` to `new`, whole lines per diff hunk.
+fn line_change(old: &str, new: &str) -> ChangeSet {
+    let edits: Vec<_> = diff::line_edits(old, new)
+        .into_iter()
+        .map(|(o, m)| (o, &new[m]))
+        .collect();
+    ChangeSet::from_edits(old.len(), &edits)
 }

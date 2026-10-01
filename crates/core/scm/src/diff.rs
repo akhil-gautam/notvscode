@@ -57,6 +57,47 @@ pub fn diff(original: &str, modified: &str, options: DiffOptions) -> Vec<LineCha
     )
 }
 
+/// The whole-line edits that turn `original` into `modified`: (byte range of `original`,
+/// byte range of `modified` that replaces it), in order. A line is compared with its line
+/// break, so applying them gives `modified` exactly (VS Code updates a model with line
+/// edits, `ModelService._computeEdits`).
+pub fn line_edits(original: &str, modified: &str) -> Vec<(Range<usize>, Range<usize>)> {
+    if original == modified {
+        return Vec::new();
+    }
+    let (a, b): (Vec<&str>, Vec<&str>) = (
+        original.split_inclusive('\n').collect(),
+        modified.split_inclusive('\n').collect(),
+    );
+    // Where each line starts, and the end of the text after the last.
+    let starts = |lines: &[&str]| -> Vec<usize> {
+        std::iter::once(0)
+            .chain(lines.iter().scan(0, |at, l| {
+                *at += l.len();
+                Some(*at)
+            }))
+            .collect()
+    };
+    let (sa, sb) = (starts(&a), starts(&b));
+    let deadline = Instant::now() + MAX_COMPUTATION;
+    let mut edits: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    for op in capture_diff_slices_deadline(Algorithm::Myers, &a, &b, Some(deadline)) {
+        if let DiffOp::Equal { .. } = op {
+            continue;
+        }
+        let (o, m) = (op.old_range(), op.new_range());
+        let (o, m) = (sa[o.start]..sa[o.end], sb[m.start]..sb[m.end]);
+        match edits.last_mut() {
+            Some((lo, lm)) if lo.end == o.start && lm.end == m.start => {
+                lo.end = o.end;
+                lm.end = m.end;
+            }
+            _ => edits.push((o, m)),
+        }
+    }
+    edits
+}
+
 /// Spaces and tabs only, as VS Code's `ignoreTrimWhitespace`.
 fn trim(line: &str) -> &str {
     line.trim_matches([' ', '\t'])
@@ -350,6 +391,37 @@ pub fn gutter_marks(primary: &[LineChange], secondary: &[LineChange]) -> Vec<Gut
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn line_edits_rebuild_the_new_text() {
+        let texts = [
+            "",
+            "a",
+            "a\n",
+            "a\nb",
+            "a\nb\n",
+            "b\na\n",
+            "x\na\nb\ny",
+            "a\r\nb\r\n",
+            "é\n中\n",
+        ];
+        for old in texts {
+            for new in texts {
+                let mut out = String::new();
+                let mut at = 0;
+                for (o, m) in super::line_edits(old, new) {
+                    assert!(o.start >= at, "{old:?} -> {new:?}");
+                    out.push_str(&old[at..o.start]);
+                    out.push_str(&new[m]);
+                    at = o.end;
+                }
+                out.push_str(&old[at..]);
+                assert_eq!(out, new, "{old:?} -> {new:?}");
+            }
+        }
+        // Lines above an edit are not touched: the edit is the new lines alone.
+        assert_eq!(super::line_edits("a\nb\n", "n\na\nb\n"), [(0..0, 0..2)]);
+    }
+
     use super::*;
 
     /// `changes` turn `a` into `b`: the lines between them are equal.

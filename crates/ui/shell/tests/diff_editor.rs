@@ -367,6 +367,56 @@ fn a_refresh_keeps_each_panes_cursor_and_scroll(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_refresh_moves_the_cursor_and_scroll_with_the_text(cx: &mut TestAppContext) {
+    // VS Code edits a diff side's model, so its cursors and scroll follow the text.
+    let h = setup(cx);
+    init_repo(&h.dir);
+    let body: String = (0..40).map(|i| format!("line {i}\n")).collect();
+    h.file("f.txt", &body);
+    commit_all(&h.dir, "first");
+    let changed = body.replacen("line 25\n", "LINE 25\n", 1);
+    h.file("f.txt", &changed);
+    open_folder(&h, cx, &h.dir);
+    // Rows: 0 Changes, 1 f.txt (no editor on the file, so the working tree is read).
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    h.click(cx, "scm-row-1");
+    let modified = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+                d.editor.read(cx).modified.clone()
+            })
+            .unwrap()
+    };
+    let at = changed.find("LINE 25").unwrap() + 2;
+    let pane = modified(&h, cx);
+    h.window
+        .update(cx, |_, _, cx| {
+            pane.update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.go_to_offset(at));
+                v.set_scroll_position((20.0, 0.0), cx);
+            })
+        })
+        .unwrap();
+    let before = view_state(&h, cx, false);
+    assert_eq!(before.1.0, 20.0);
+    // Three lines arrive at the top of the working tree.
+    h.file("f.txt", &format!("new 1\nnew 2\nnew 3\n{changed}"));
+    run(&h, cx, "git.refresh");
+    let (selections, (row, _)) = view_state(&h, cx, false);
+    let pane = modified(&h, cx);
+    let text = h
+        .window
+        .update(cx, |_, _, cx| pane.read(cx).editor().text())
+        .unwrap();
+    assert!(text.starts_with("new 1\n"), "{text:?}");
+    let head = selections.primary().head;
+    assert!(text[head..].starts_with("NE 25"), "{:?}", &text[head..]);
+    assert_eq!(row, 23.0);
+}
+
+#[gpui::test]
 fn alt_f5_goes_from_change_to_change(cx: &mut TestAppContext) {
     let h = setup(cx);
     init_repo(&h.dir);
