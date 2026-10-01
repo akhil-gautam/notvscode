@@ -5,7 +5,7 @@ use gpui::TestAppContext;
 use nv_lsp::lsp::{Position, Range};
 use nv_shell::peek::{PeekRow, preview_text};
 use support::Harness;
-use support::fake::{marked, ready, setup, until};
+use support::fake::{marked, ready, server_log, setup, until};
 
 fn cursor_at(h: &Harness, cx: &mut TestAppContext, offset: usize) {
     h.window
@@ -388,4 +388,55 @@ fn a_file_arriving_late_does_not_reopen_a_group_the_user_closed(cx: &mut TestApp
         })
         .unwrap();
     assert_eq!(rows(cx), closed_rows);
+}
+
+#[gpui::test]
+fn references_send_one_request_unless_there_are_exactly_two_locations(cx: &mut TestAppContext) {
+    let requests = |cx: &mut TestAppContext, h: &Harness| {
+        server_log(h, cx)
+            .iter()
+            .filter(|l| l.starts_with("request textDocument/references"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    // Three locations: the common case is one request.
+    let h = setup(cx, &["--log-requests", "textDocument/references"]);
+    let p = h.file("a.rs", "fn foo\nfoo\nfoo\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 4);
+    keys(&h, cx, "shift-f12");
+    until(cx, "the references", |cx| is_open(&h, cx));
+    until(cx, "the request in the log", |cx| {
+        !requests(cx, &h).is_empty()
+    });
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(
+        requests(cx, &h),
+        ["request textDocument/references {\"includeDeclaration\":true}"]
+    );
+}
+
+#[gpui::test]
+fn two_references_ask_again_without_the_declaration(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--log-requests", "textDocument/references"]);
+    let p = h.file("a.rs", "fn foo\nfoo\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 4);
+    keys(&h, cx, "f12");
+    until(cx, "the use", |cx| marked(&h, cx) == "fn foo\n|foo\n");
+    until(cx, "both requests in the log", |cx| {
+        server_log(&h, cx)
+            .iter()
+            .filter(|l| l.starts_with("request textDocument/references"))
+            .count()
+            == 2
+    });
+    let log = server_log(&h, cx);
+    assert!(
+        log.iter()
+            .any(|l| l.ends_with("{\"includeDeclaration\":false}"))
+    );
 }

@@ -120,31 +120,39 @@ impl GotoKind {
             GotoKind::Implementation => Box::pin(server.request::<GotoImplementation>(params)),
             GotoKind::References => {
                 // `getReferencesAtPosition(compact)`: two locations with the declaration and
-                // one without means the one without.
-                let request = |include: bool| {
-                    server.request::<References>(ReferenceParams {
-                        text_document_position: params.text_document_position_params.clone(),
-                        work_done_progress_params: Default::default(),
-                        partial_result_params: Default::default(),
-                        context: ReferenceContext {
-                            include_declaration: include,
-                        },
-                    })
-                };
-                let (all, without) = (request(true), request(false));
+                // one without means the one without. Only then is the second request sent.
+                let position = params.text_document_position_params.clone();
+                let again = server.request_later::<References>();
+                let all = server.request::<References>(references_params(position.clone(), true));
                 Box::pin(async move {
                     let all = all.await?;
                     let locations = match all {
-                        Some(all) if all.len() == 2 => match without.await {
-                            Ok(Some(one)) if one.len() == 1 => one,
-                            _ => all,
-                        },
+                        Some(all) if all.len() == 2 => {
+                            match again(references_params(position, false)).await {
+                                Ok(Some(one)) if one.len() == 1 => one,
+                                _ => all,
+                            }
+                        }
                         other => other.unwrap_or_default(),
                     };
                     Ok(Some(GotoDefinitionResponse::Array(locations)))
                 })
             }
         }
+    }
+}
+
+fn references_params(
+    position: TextDocumentPositionParams,
+    include_declaration: bool,
+) -> ReferenceParams {
+    ReferenceParams {
+        text_document_position: position,
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+        context: ReferenceContext {
+            include_declaration,
+        },
     }
 }
 

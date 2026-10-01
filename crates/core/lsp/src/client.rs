@@ -371,6 +371,40 @@ impl LanguageServer {
         self.request_within::<R>(params, Duration::from_millis(ms))
     }
 
+    /// A request that is sent only when it is called, from a future that outlives this
+    /// borrow of the server (for a second request that depends on the first reply).
+    #[allow(clippy::type_complexity)]
+    pub fn request_later<R: Request>(
+        &self,
+    ) -> Box<
+        dyn FnOnce(
+                R::Params,
+            )
+                -> futures::future::BoxFuture<'static, Result<R::Result, RequestError>>
+            + Send,
+    >
+    where
+        R::Result: Send + 'static,
+        R::Params: Send + 'static,
+    {
+        let socket = self.socket.clone();
+        let next = self.next_id.clone();
+        let timers = self.timers.clone();
+        let limit = Duration::from_millis(
+            self.request_timeout_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        Box::new(move |params| {
+            Box::pin(crate::pending::send::<R>(
+                &socket,
+                &next,
+                &timers,
+                params,
+                Some(limit),
+            ))
+        })
+    }
+
     /// Change how long [`LanguageServer::request`] waits.
     pub fn set_request_timeout(&self, limit: Duration) {
         self.request_timeout_ms.store(

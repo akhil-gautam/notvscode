@@ -25,7 +25,7 @@
 //! only), `--format-delay MS` (formatting answers late), `--delay METHOD MS` (that method
 //! answers late), `--include-current` (completions list the word being typed), `--extra-actions N`
 //! (N more rewrites among the code actions), `--die-on-init` (exit when `initialize` arrives), `--lf-edits` (whole-document formatting uses `\n`), `--never-answer METHOD` (that method's
-//! requests are never answered), `--lazy-symbols` (workspace symbols without ranges, to resolve).
+//! requests are never answered), `--lazy-symbols` (workspace symbols without ranges, to resolve), `--log-requests METHOD` (each request of that method is logged with its `context`).
 
 // lsp-types keys `WorkspaceEdit::changes` by `Uri`, whose hash and equality are its string
 // (fluent-uri's interior cell is a parse cache).
@@ -73,6 +73,9 @@ pub struct Options {
     /// `--never-answer METHOD`: requests of that method are logged ("ignored METHOD") and
     /// never answered (repeatable).
     pub never: Vec<String>,
+    /// `--log-requests METHOD`: requests of that method are logged ("request METHOD
+    /// CONTEXT") and answered as usual (repeatable).
+    pub logged: Vec<String>,
     /// `--lazy-symbols`: workspace symbols come without a range, which `workspaceSymbol/resolve`
     /// fills in.
     pub lazy_symbols: bool,
@@ -114,6 +117,7 @@ impl Options {
                 "--die-on-init" => o.die_on_init = true,
                 "--lf-edits" => o.lf_edits = true,
                 "--never-answer" => o.never.extend(it.next().map(str::to_string)),
+                "--log-requests" => o.logged.extend(it.next().map(str::to_string)),
                 "--extra-actions" => {
                     o.extra_actions = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
                 }
@@ -450,6 +454,9 @@ impl<W: Write> Server<W> {
             self.shut_down = true;
             self.reply(id, Value::Null)?;
             return Ok(Flow::Continue);
+        }
+        if self.options.logged.iter().any(|m| m == method) {
+            let _ = self.log(format!("request {method} {}", params["context"]));
         }
         if self.options.never.iter().any(|m| m == method) {
             let _ = self.log(format!("ignored {method}"));
