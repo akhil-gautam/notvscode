@@ -1454,24 +1454,33 @@ impl Workbench {
     }
 
     /// `ids` close in group `gid` once every document of `asking` that is still unsaved has
-    /// been answered for. `declined` are those answered "Don't Save". A tab that is
-    /// unsaved by then and was not answered for (edited during a slow save, say) is asked
-    /// about too: nothing closes with an edit nobody agreed to lose.
+    /// been answered for. `declined` are those answered "Don't Save", with the editor's
+    /// version at the answer. A tab that is unsaved by then and was not answered for (edited
+    /// during a slow save, say), or was edited after its answer, is asked about too: nothing
+    /// closes with an edit nobody agreed to lose.
     fn confirm_close(
         &mut self,
         gid: GroupId,
         ids: Vec<DocId>,
         mut asking: Vec<DocId>,
-        declined: Vec<DocId>,
+        declined: Vec<(DocId, u64)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         asking.retain(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)));
         if asking.is_empty() {
+            let version = |wb: &Self, id: DocId| {
+                wb.doc(id)
+                    .map(|d| d.view.read(cx).editor().alternative_version())
+            };
             asking = ids
                 .iter()
                 .copied()
-                .filter(|id| !declined.contains(id))
+                .filter(|id| {
+                    !declined
+                        .iter()
+                        .any(|(d, v)| d == id && version(self, *id) == Some(*v))
+                })
                 .filter(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
                 .collect();
         }
@@ -1518,7 +1527,12 @@ impl Workbench {
                 0 => Some(wb.save_document(first, false, window, cx)),
                 1 => {
                     let mut declined = declined;
-                    declined.push(first);
+                    if let Some(v) = wb
+                        .doc(first)
+                        .map(|d| d.view.read(cx).editor().alternative_version())
+                    {
+                        declined.push((first, v));
+                    }
                     wb.confirm_close(gid, ids, asking, declined, window, cx);
                     None
                 }

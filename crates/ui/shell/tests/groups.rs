@@ -595,3 +595,63 @@ fn a_tab_edited_during_a_slow_save_is_asked_about_not_closed(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(h.tabs(cx), 2, "Cancel keeps both tabs");
 }
+
+/// A tab answered "Don't Save" and then edited while a later tab's save runs is asked again:
+/// the answer covered the text it was given for, not what was typed after.
+#[gpui::test]
+fn a_tab_edited_after_dont_save_is_asked_again(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    keys(&h, cx, "ctrl-1");
+    cx.simulate_input(h.any, "x");
+    keys(&h, cx, "ctrl-2");
+    cx.simulate_input(h.any, "x"); // both unsaved
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.closeEditorsInGroup", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let declined = ask(cx);
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    let saved = ask(cx);
+    assert_ne!(declined, saved);
+    cx.simulate_prompt_answer("Save");
+    for _ in 0..1_000 {
+        let flying = h
+            .window
+            .update(cx, |wb, _, _| {
+                wb.documents
+                    .iter()
+                    .any(|d| d.file_name() == saved && d.save_in_flight())
+            })
+            .unwrap();
+        if flying {
+            break;
+        }
+        assert!(cx.executor().tick(), "the save never started");
+    }
+    // The user keeps typing in the tab they declined.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb
+                .documents
+                .iter()
+                .find(|d| d.file_name() == declined)
+                .map(|d| d.view.clone())
+                .unwrap();
+            view.update(cx, |v, cx| v.update_editor(cx, |e| e.input_text(None, "y")))
+                .ok();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        ask(cx),
+        declined,
+        "the edit after Don't Save is asked about"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(h.tabs(cx), 2, "Cancel keeps both tabs");
+}
