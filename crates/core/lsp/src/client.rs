@@ -701,7 +701,7 @@ pub fn client_capabilities() -> ClientCapabilities {
             "applyEdit": true,
             "workspaceEdit": {
                 "documentChanges": true,
-                "failureHandling": "textOnlyTransactional"
+                "failureHandling": "abort"
             },
             "configuration": true,
             "workspaceFolders": true,

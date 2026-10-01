@@ -552,11 +552,11 @@ impl LspHub {
                 }
                 // The program is gone since it started: as good as missing.
                 if new_id.is_none()
+                    && let Some(language) = language
                     && !self
                         .failed
                         .contains(&(instance.spec, instance.root.clone()))
                     && self.missing.insert(instance.spec)
-                    && let Some(language) = language
                 {
                     self.events.push(HubEvent::Missing {
                         language,

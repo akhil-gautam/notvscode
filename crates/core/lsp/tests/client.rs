@@ -384,6 +384,8 @@ fn the_client_does_not_advertise_what_it_refuses() {
     let caps = serde_json::to_value(nv_lsp::client::client_capabilities()).unwrap();
     let edit = &caps["workspace"]["workspaceEdit"];
     assert!(edit["documentChanges"] == json!(true));
+    // Edits are not rolled back when a later one fails: "abort", not a transaction.
+    assert_eq!(edit["failureHandling"], json!("abort"));
     for key in [
         "resourceOperations",
         "changeAnnotationSupport",
