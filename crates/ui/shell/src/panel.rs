@@ -13,7 +13,12 @@ use crate::{
 use gpui::{AnyElement, Context, MouseButton, SharedString, Window, div, prelude::*, px};
 use nv_command::Registry;
 use nv_icons::{Icon, icon};
-use std::rc::Rc;
+use nv_keymap::ContextKeys;
+use nv_widgets::context_menu::Rect;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+/// Window bounds of the panel's tabs, as last drawn.
+pub type TabBounds = Rc<RefCell<HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PanelView {
@@ -42,6 +47,32 @@ impl PanelView {
             PanelView::Terminal => "Terminal",
             PanelView::Ports => "Ports",
         }
+    }
+
+    /// The view container's id, which names its entry in the tab bar's menu.
+    fn container_id(self) -> &'static str {
+        match self {
+            PanelView::Problems => "workbench.panel.markers",
+            PanelView::Output => "workbench.panel.output",
+            PanelView::DebugConsole => "workbench.panel.repl",
+            PanelView::Terminal => "terminal",
+            PanelView::Ports => "~remote.forwardedPorts",
+        }
+    }
+
+    /// The menu key that holds while the view's tab is pinned.
+    fn pinned_key(self) -> &'static str {
+        match self {
+            PanelView::Problems => "panelPinned.problems",
+            PanelView::Output => "panelPinned.output",
+            PanelView::DebugConsole => "panelPinned.debugConsole",
+            PanelView::Terminal => "panelPinned.terminal",
+            PanelView::Ports => "panelPinned.ports",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<PanelView> {
+        PanelView::ALL.into_iter().find(|v| v.key() == key)
     }
 
     /// Short id for element selectors (`panel-tab-terminal`).
@@ -85,6 +116,11 @@ impl PanelView {
 }
 
 /// The `${viewId}.active` keys: the panel views exist (their commands' preconditions).
+/// Commands the tab bar's menu runs, which VS Code gives no palette entry.
+pub fn is_hidden_panel_command(id: &str) -> bool {
+    id == "show.toggleCompositePinned" || PanelView::ALL.iter().any(|v| v.container_id() == id)
+}
+
 pub const PANEL_VIEW_KEYS: [&str; 4] = [
     "workbench.panel.markers.view.active",
     "workbench.panel.output.active",
@@ -108,6 +144,74 @@ impl Workbench {
             self.panel_view = view;
             self.show_panel(window, cx);
         }
+    }
+
+    /// Whether the view's tab is pinned to the panel.
+    pub fn panel_pinned(&self, view: PanelView) -> bool {
+        !self.panel_unpinned.contains(&view)
+    }
+
+    /// The tabs shown: the pinned views, and the active one even when it is not pinned.
+    pub fn panel_tabs(&self) -> Vec<PanelView> {
+        PanelView::ALL
+            .into_iter()
+            .filter(|v| self.panel_pinned(*v) || *v == self.panel_view)
+            .collect()
+    }
+
+    fn pinned_panel_views(&self) -> usize {
+        PanelView::ALL
+            .into_iter()
+            .filter(|v| self.panel_pinned(*v))
+            .count()
+    }
+
+    /// The tab bar's check for `view`: pinning shows the view, unpinning is refused for the
+    /// last pinned one. An unpinned view that is active keeps its tab until another is chosen.
+    pub fn toggle_panel_view_pinned(&mut self, view: PanelView, cx: &mut Context<Self>) {
+        if self.panel_pinned(view) {
+            if self.pinned_panel_views() > 1 {
+                self.panel_unpinned.push(view);
+            }
+        } else {
+            self.panel_unpinned.retain(|v| *v != view);
+            self.panel_view = view;
+        }
+        cx.notify();
+    }
+
+    /// The tab bar's menu (`CompositeBar.showContextMenu`): on a tab, under it, starting with
+    /// that view's Hide; elsewhere in the title bar, at the pointer.
+    pub(crate) fn show_panel_context_menu(
+        &mut self,
+        tab: Option<PanelView>,
+        pointer: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::context_menus::{MenuRequest, PANEL_TITLE_CONTEXT, Restore, pointer_anchor};
+        let mut keys = ContextKeys::new();
+        for view in PanelView::ALL {
+            keys.set_bool(view.pinned_key(), self.panel_pinned(view));
+        }
+        keys.set_bool("panelPinnedMany", self.pinned_panel_views() > 1);
+        keys.set_bool("panelTabMenu", tab.is_some());
+        let anchor = tab
+            .and_then(|v| self.panel_tab_bounds.borrow().get(v.key()).copied())
+            .map(|b| Rect::new(b.center().x.as_f32(), b.bottom().as_f32(), 2., 2.))
+            .unwrap_or_else(|| pointer_anchor(pointer));
+        self.show_context_menu(
+            MenuRequest {
+                menu: PANEL_TITLE_CONTEXT,
+                keys,
+                args: nv_command::Args(serde_json::json!({ "view": tab.map(PanelView::key) })),
+                anchor,
+                restore: Restore::Previous,
+                label_arg: tab.map(|v| v.title().to_string()),
+            },
+            window,
+            cx,
+        );
     }
 
     /// `workbench.action.togglePanel`.
@@ -164,12 +268,14 @@ impl Workbench {
         let active_fg = color(t, "panelTitle.activeForeground");
         let inactive_fg = color(t, "panelTitle.inactiveForeground");
         let border = color(t, "panelTitle.activeBorder");
-        let tabs = PanelView::ALL.map(|view| {
+        let tabs = self.panel_tabs().into_iter().map(|view| {
             let active = view == self.panel_view;
             let key = view.key();
             let group = SharedString::from(format!("panel-tab-group-{key}"));
+            let bounds = self.panel_tab_bounds.clone();
             div()
                 .id(key)
+                .debug_selector(move || format!("panel-tab-item-{key}"))
                 .group(group.clone())
                 .relative()
                 .flex_none()
@@ -178,6 +284,16 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .cursor_pointer()
+                .child(
+                    gpui::canvas(
+                        move |b, _, _| {
+                            bounds.borrow_mut().insert(key, b);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .child(
                     panel_tab_label(view.title(), if active { active_fg } else { inactive_fg })
                         .debug_selector(move || format!("panel-tab-{key}"))
@@ -199,6 +315,13 @@ impl Workbench {
                     wb.panel_view = view;
                     cx.notify();
                 }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |wb, ev: &gpui::MouseDownEvent, window, cx| {
+                        wb.show_panel_context_menu(Some(view), ev.position, window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
         });
         let action = |id: &'static str, i: Icon, command: Option<&'static str>| {
             div()
@@ -226,6 +349,13 @@ impl Workbench {
             .px(px(l::PANEL_TITLE_PADDING_X))
             .flex()
             .items_center()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|wb, ev: &gpui::MouseDownEvent, window, cx| {
+                    wb.show_panel_context_menu(None, ev.position, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .child(div().h_full().flex().children(tabs))
             .child(div().flex_1())
             .child(action("panel-more", Icon::Ellipsis, None))
@@ -311,6 +441,31 @@ pub fn register_panel_commands(reg: &mut Registry<AppHandler>) {
         "Toggle Maximized Panel",
         |wb, _, cx| wb.toggle_maximized_panel(cx),
     );
+    // The tab bar's checks run under their container's id; `show.toggleCompositePinned` is
+    // the tab's own Hide, which names the view in its context (`{"view": ...}`).
+    for view in PanelView::ALL {
+        register(reg, view.container_id(), view.title(), move |wb, _, cx| {
+            wb.toggle_panel_view_pinned(view, cx)
+        });
+    }
+    reg.register(
+        nv_command::CommandMeta {
+            id: nv_command::CommandId("show.toggleCompositePinned"),
+            title: "Toggle View Pinned",
+            category: Some("View"),
+        },
+        Rc::new(|args: &nv_command::Args, _window, cx| {
+            if let Some(view) = args
+                .get::<String>("view")
+                .and_then(|k| PanelView::from_key(&k))
+            {
+                Workbench::update_active(cx, move |wb, _, cx| {
+                    wb.toggle_panel_view_pinned(view, cx)
+                });
+            }
+        }),
+    )
+    .expect("unique");
     for view in PanelView::ALL {
         if let Some((id, title)) = view.command() {
             register(reg, id, title, move |wb, window, cx| {

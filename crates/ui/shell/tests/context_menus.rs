@@ -17,7 +17,8 @@ fn menu(h: &Harness, cx: &mut TestAppContext) -> Option<Vec<String>> {
                 .map(|e| match e {
                     Entry::Separator => "|".to_string(),
                     Entry::Item(i) => format!(
-                        "{}{}{}",
+                        "{}{}{}{}",
+                        if i.checked { "✓ " } else { "" },
                         i.label,
                         i.keybinding
                             .as_ref()
@@ -904,4 +905,152 @@ fn the_search_menu_offers_replace_when_replace_is_open(cx: &mut TestAppContext) 
     cx.simulate_keystrokes(h.any, "down enter");
     cx.run_until_parked();
     assert_eq!(read(&ws, "src/main.rs"), "fn main() {\n    let X = 1;\n}\n");
+}
+
+fn show_panel(h: &Harness, cx: &mut TestAppContext) {
+    h.window
+        .update(cx, |wb, window, cx| wb.show_panel(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// A point in the panel's title bar clear of the tabs and the buttons.
+fn panel_title_gap(h: &Harness, cx: &mut TestAppContext) -> Point<gpui::Pixels> {
+    let title = h.bounds(cx, "panel-title").expect("the panel is shown");
+    point(title.right() - px(200.), title.center().y)
+}
+
+fn panel_tabs(h: &Harness, cx: &mut TestAppContext) -> Vec<&'static str> {
+    ["problems", "output", "debug-console", "terminal", "ports"]
+        .into_iter()
+        .filter(|key| h.bounds(cx, format!("panel-tab-{key}").leak()).is_some())
+        .collect()
+}
+
+fn panel_view(h: &Harness, cx: &mut TestAppContext) -> &'static str {
+    h.window.update(cx, |wb, _, _| wb.panel_view.key()).unwrap()
+}
+
+const VIEW_TOGGLES: [&str; 5] = [
+    "✓ Problems",
+    "✓ Output",
+    "✓ Debug Console",
+    "✓ Terminal",
+    "✓ Ports",
+];
+
+#[gpui::test]
+fn the_panel_title_menu_checks_the_shown_views_and_offers_hide_panel(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    show_panel(&h, cx);
+    let at = panel_title_gap(&h, cx);
+    right_click(&h, cx, at);
+    let mut expected: Vec<&str> = VIEW_TOGGLES.to_vec();
+    expected.extend(["|", "Hide Panel"]);
+    assert_eq!(menu(&h, cx).expect("a menu opened"), expected);
+}
+
+#[gpui::test]
+fn the_panel_tab_menu_starts_with_hiding_that_view(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    show_panel(&h, cx);
+    right_click_selector(&h, cx, "panel-tab-output");
+    let mut expected = vec!["Hide 'Output'", "|"];
+    expected.extend(VIEW_TOGGLES);
+    expected.extend(["|", "Hide Panel"]);
+    assert_eq!(menu(&h, cx).expect("a menu opened"), expected);
+    assert_eq!(
+        panel_view(&h, cx),
+        "terminal",
+        "a right click does not switch views"
+    );
+}
+
+#[gpui::test]
+fn the_panel_tab_menu_is_anchored_at_the_bottom_centre_of_the_tab(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    show_panel(&h, cx);
+    right_click_selector(&h, cx, "panel-tab-output");
+    let tab = h.bounds(cx, "panel-tab-item-output").expect("drawn");
+    let menu = h.bounds(cx, "context-menu-0").expect("drawn");
+    assert_eq!(menu.origin.x, tab.center().x);
+    // The panel is at the bottom of the window: there is no room below the tab, so the menu
+    // opens above the anchor, which is the tab's bottom edge.
+    assert_eq!(menu.bottom(), tab.bottom());
+}
+
+#[gpui::test]
+fn unchecking_a_view_hides_its_tab(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    show_panel(&h, cx);
+    let at = panel_title_gap(&h, cx);
+    right_click(&h, cx, at);
+    cx.simulate_keystrokes(h.any, "down enter"); // Problems
+    cx.run_until_parked();
+    assert_eq!(
+        panel_tabs(&h, cx),
+        ["output", "debug-console", "terminal", "ports"]
+    );
+    right_click(&h, cx, at);
+    assert_eq!(menu(&h, cx).unwrap()[0], "Problems");
+    // Checking it again brings the tab back and shows the view.
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    assert_eq!(panel_tabs(&h, cx).len(), 5);
+    assert_eq!(panel_view(&h, cx), "problems");
+}
+
+#[gpui::test]
+fn hide_from_a_tab_menu_hides_that_view(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    show_panel(&h, cx);
+    right_click_selector(&h, cx, "panel-tab-ports");
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        panel_tabs(&h, cx),
+        ["problems", "output", "debug-console", "terminal"]
+    );
+}
+
+#[gpui::test]
+fn the_last_shown_view_cannot_be_hidden(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    show_panel(&h, cx);
+    for key in ["problems", "output", "debug-console", "ports"] {
+        right_click_selector(&h, cx, format!("panel-tab-{key}").leak());
+        cx.simulate_keystrokes(h.any, "down enter");
+        cx.run_until_parked();
+    }
+    assert_eq!(panel_tabs(&h, cx), ["terminal"]);
+    right_click_selector(&h, cx, "panel-tab-terminal");
+    let entries = menu(&h, cx).unwrap();
+    assert_eq!(entries[0], "Hide 'Terminal'~");
+    assert!(entries.contains(&"✓ Terminal~".to_string()), "{entries:?}");
+}
+
+#[gpui::test]
+fn hiding_the_active_view_keeps_its_tab_until_another_is_chosen(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    show_panel(&h, cx);
+    right_click_selector(&h, cx, "panel-tab-terminal");
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    assert_eq!(panel_tabs(&h, cx).len(), 5, "the active view stays");
+    h.click(cx, "panel-tab-output");
+    assert_eq!(
+        panel_tabs(&h, cx),
+        ["problems", "output", "debug-console", "ports"]
+    );
+}
+
+#[gpui::test]
+fn hide_panel_from_the_menu_hides_the_panel(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    show_panel(&h, cx);
+    let at = panel_title_gap(&h, cx);
+    right_click(&h, cx, at);
+    cx.simulate_keystrokes(h.any, "end enter");
+    cx.run_until_parked();
+    assert!(h.bounds(cx, "panel-title").is_none());
 }

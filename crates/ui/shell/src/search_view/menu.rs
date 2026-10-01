@@ -222,6 +222,7 @@ impl Workbench {
                 args: Args::none(),
                 anchor: pointer_anchor(position),
                 restore: Restore::Previous,
+                label_arg: None,
             },
             window,
             cx,

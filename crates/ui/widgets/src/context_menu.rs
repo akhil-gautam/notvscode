@@ -20,6 +20,8 @@ use std::time::Duration;
 pub const FONT_SIZE: f32 = 13.;
 /// `.action-menu-item{height:24px}`.
 pub const ITEM_HEIGHT: f32 = 24.;
+/// `.codicon{font-size:16px}` of the check.
+const CHECK_SIZE: f32 = 16.;
 /// `.action-menu-item{margin:0 4px}`.
 pub const ITEM_MARGIN: f32 = 4.;
 /// `.action-menu-item{border-radius:var(--vscode-cornerRadius-medium)}`: 6.
@@ -70,6 +72,8 @@ pub struct Item {
     pub keybinding: Option<SharedString>,
     /// A disabled item is shown dimmed and skipped by the keyboard.
     pub enabled: bool,
+    /// A check at the item's left edge (`toggled`, `Action.checked`).
+    pub checked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +96,15 @@ impl Entry {
             label: label.into(),
             keybinding: None,
             enabled: true,
+            checked: false,
         })
+    }
+
+    pub fn checked(mut self, checked: bool) -> Entry {
+        if let Entry::Item(item) = &mut self {
+            item.checked = checked;
+        }
+        self
     }
 
     pub fn with_keybinding(mut self, keybinding: impl Into<SharedString>) -> Entry {
@@ -825,9 +837,15 @@ impl ContextMenu {
                     .child(div().w_full().h(px(1.)).bg(s.separator))
                     .into_any_element(),
                 Entry::Item(_) | Entry::Submenu(_) => {
-                    let (label, keys, enabled, submenu) = match entry {
-                        Entry::Item(it) => (&it.label, it.keybinding.as_ref(), it.enabled, false),
-                        Entry::Submenu(sub) => (&sub.label, None, true, true),
+                    let (label, keys, enabled, submenu, checked) = match entry {
+                        Entry::Item(it) => (
+                            &it.label,
+                            it.keybinding.as_ref(),
+                            it.enabled,
+                            false,
+                            it.checked,
+                        ),
+                        Entry::Submenu(sub) => (&sub.label, None, true, true, false),
                         Entry::Separator => unreachable!(),
                     };
                     let on = focused == Some(i) && enabled;
@@ -851,6 +869,29 @@ impl ContextMenu {
                         .rounded(px(ITEM_RADIUS))
                         .text_color(fg)
                         .when(on, |d| d.bg(s.selection_background))
+                        // `.menu-item-check{position:absolute;width:1em;height:100%}`, shown
+                        // for `.checked`, its codicon centred in it.
+                        .when(checked, |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(move || {
+                                        format!("context-menu-check-{level}-{i}")
+                                    })
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .w(px(FONT_SIZE))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(nv_icons::icon(
+                                        nv_icons::Icon::Check,
+                                        px(CHECK_SIZE),
+                                        fg,
+                                    )),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()

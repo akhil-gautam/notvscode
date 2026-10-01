@@ -63,6 +63,7 @@ icons! {
     ChevronRight = "chevron-right", 0xEAB6;
     ChevronDown = "chevron-down", 0xEAB4;
     Remote = "remote", 0xEB3A;
+    Check = "check", 0xEAB2;
     Pinned = "pinned", 0xEBA0;
     PinnedDirty = "pinned-dirty", 0xEBB2;
     Error = "error", 0xEA87;

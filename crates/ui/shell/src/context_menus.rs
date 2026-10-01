@@ -63,6 +63,8 @@ pub struct MenuItem {
     pub when: &'static str,
     /// The row is enabled only when this holds ("" = always); otherwise it is shown dimmed.
     pub precondition: &'static str,
+    /// The row is checked when this holds (`toggled`; "" = never).
+    pub toggled: &'static str,
 }
 
 const fn cmd(
@@ -82,6 +84,23 @@ const fn cmd(
         order,
         when,
         precondition,
+        toggled: "",
+    }
+}
+
+/// A row that is checked while `toggled` holds.
+const fn toggle(
+    menu: MenuId,
+    command: &'static str,
+    title: &'static str,
+    group: &'static str,
+    order: f32,
+    toggled: &'static str,
+    precondition: &'static str,
+) -> MenuItem {
+    MenuItem {
+        toggled,
+        ..cmd(menu, command, title, group, order, "", precondition)
     }
 }
 
@@ -100,6 +119,7 @@ const fn sub(
         order,
         when: "",
         precondition: "",
+        toggled: "",
     }
 }
 
@@ -531,11 +551,84 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "fileMatchFocus && hasSearchResult",
         "",
     ),
+    // The panel's tab bar: one row per view (checked while its tab is shown), the tab's own
+    // `Hide '{0}'` and Hide Panel. VS Code builds them in `CompositeBar.getContextMenuActions`,
+    // `showContextMenu` and `PanelPart.fillExtraContextMenuActions`.
+    cmd(
+        PANEL_TITLE_CONTEXT,
+        "show.toggleCompositePinned",
+        "Hide '{0}'",
+        "1_tab",
+        1.,
+        "panelTabMenu",
+        "panelPinnedMany",
+    ),
+    toggle(
+        PANEL_TITLE_CONTEXT,
+        "workbench.panel.markers",
+        "Problems",
+        "2_views",
+        1.,
+        "panelPinned.problems",
+        "!panelPinned.problems || panelPinnedMany",
+    ),
+    toggle(
+        PANEL_TITLE_CONTEXT,
+        "workbench.panel.output",
+        "Output",
+        "2_views",
+        2.,
+        "panelPinned.output",
+        "!panelPinned.output || panelPinnedMany",
+    ),
+    toggle(
+        PANEL_TITLE_CONTEXT,
+        "workbench.panel.repl",
+        "Debug Console",
+        "2_views",
+        3.,
+        "panelPinned.debugConsole",
+        "!panelPinned.debugConsole || panelPinnedMany",
+    ),
+    toggle(
+        PANEL_TITLE_CONTEXT,
+        "terminal",
+        "Terminal",
+        "2_views",
+        4.,
+        "panelPinned.terminal",
+        "!panelPinned.terminal || panelPinnedMany",
+    ),
+    toggle(
+        PANEL_TITLE_CONTEXT,
+        "~remote.forwardedPorts",
+        "Ports",
+        "2_views",
+        5.,
+        "panelPinned.ports",
+        "!panelPinned.ports || panelPinnedMany",
+    ),
+    cmd(
+        PANEL_TITLE_CONTEXT,
+        "workbench.action.closePanel",
+        "Hide Panel",
+        "4_panel",
+        1.,
+        "",
+        "",
+    ),
 ];
 
 /// The context keys the rows' `when` and `precondition` clauses read besides the ones the
 /// workbench sets for keybindings ([`crate::CONTEXT_KEYS`]); each menu's source sets them.
 pub const MENU_CONTEXT_KEYS: &[&str] = &[
+    "panelTabMenu",
+    "panelPinnedMany",
+    "panelPinned.problems",
+    "panelPinned.output",
+    "panelPinned.debugConsole",
+    "panelPinned.terminal",
+    "panelPinned.ports",
     "editorSimpleInput",
     "activeEditorCannotClose",
     "groupEditorsCount",
@@ -617,6 +710,9 @@ pub fn build_menu(
                 if !holds(row.precondition, ctx) {
                     e = e.disabled();
                 }
+                if !row.toggled.is_empty() {
+                    e = e.checked(holds(row.toggled, ctx));
+                }
                 e
             }
             Kind::Submenu(sub) => {
@@ -634,6 +730,17 @@ pub fn build_menu(
         entries.push(entry);
     }
     entries
+}
+
+/// `{0}` in the labels of `entries` becomes `arg`.
+fn fill_label_arg(entries: &mut [Entry], arg: &str) {
+    for entry in entries {
+        match entry {
+            Entry::Item(item) => item.label = item.label.replace("{0}", arg).into(),
+            Entry::Submenu(sub) => fill_label_arg(&mut sub.entries, arg),
+            Entry::Separator => {}
+        }
+    }
 }
 
 /// How VS Code returns the focus when a context menu goes away.
@@ -655,6 +762,8 @@ pub(crate) struct MenuRequest {
     /// Window coordinates.
     pub anchor: Rect,
     pub restore: Restore,
+    /// What `{0}` in the titles stands for (`Hide '{0}'`).
+    pub label_arg: Option<String>,
 }
 
 /// An open context menu and what runs its commands.
@@ -701,15 +810,19 @@ impl Workbench {
             args,
             anchor,
             restore,
+            label_arg,
         } = request;
         let ctx = ContextKeys::layered(&[&self.context(cx), &keys]);
-        let entries = build_menu(
+        let mut entries = build_menu(
             MENU_ITEMS,
             menu,
             &ctx,
             &cx.global::<Commands>().0,
             &cx.global::<KeymapGlobal>().keymap,
         );
+        if let Some(arg) = &label_arg {
+            fill_label_arg(&mut entries, arg);
+        }
         // A menu already open goes away without taking the focus back: this one is opening.
         let return_focus = self
             .context_menu
@@ -801,6 +914,7 @@ impl Workbench {
                 args: Args::none(),
                 anchor,
                 restore: Restore::ActiveEditor,
+                label_arg: None,
             },
             window,
             cx,
@@ -849,6 +963,7 @@ impl Workbench {
                 args: crate::groups::target_args(group, id),
                 anchor: pointer_anchor(position),
                 restore: Restore::ActiveEditor,
+                label_arg: None,
             },
             window,
             cx,
@@ -904,6 +1019,7 @@ impl Workbench {
                 args: Args(serde_json::json!({ "path": path })),
                 anchor: pointer_anchor(position),
                 restore: Restore::Previous,
+                label_arg: None,
             },
             window,
             cx,

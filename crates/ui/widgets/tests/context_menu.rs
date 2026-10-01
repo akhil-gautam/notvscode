@@ -325,3 +325,28 @@ fn losing_the_focus_dismisses_the_menu(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(*events.borrow(), vec![ContextMenuEvent::Dismiss]);
 }
+
+#[gpui::test]
+fn a_checked_item_shows_a_check_at_its_left_edge(cx: &mut TestAppContext) {
+    let (window, _, _) = open(cx, Rect::new(100., 80., 2., 2.));
+    window
+        .update(cx, |h, window, cx| {
+            let entries = vec![
+                Entry::item("a", "Problems").checked(true),
+                Entry::item("b", "Output").checked(false),
+                Entry::item("c", "Terminal").checked(true).disabled(),
+            ];
+            let menu = cx.new(|cx| {
+                ContextMenu::new(entries, Rect::new(100., 80., 2., 2.), style(), window, cx)
+            });
+            window.focus(&menu.focus_handle(cx), cx);
+            h.menu = menu;
+        })
+        .unwrap();
+    let item = bounds(cx, window, "context-menu-item-0-0").expect("drawn");
+    let check = bounds(cx, window, "context-menu-check-0-0").expect("a checked item has a check");
+    assert_eq!(check.origin.x, item.origin.x, "at the item's left edge");
+    assert_eq!(check.size.height, item.size.height);
+    assert!(bounds(cx, window, "context-menu-check-0-1").is_none());
+    assert!(bounds(cx, window, "context-menu-check-0-2").is_some());
+}

@@ -45,6 +45,11 @@ pub struct Workbench {
     pub panel_view: crate::panel::PanelView,
     /// The panel fills the editor area.
     pub panel_maximized: bool,
+    /// Views whose tab is not pinned to the panel (VS Code's `CompositeBar` pinned state):
+    /// their tab shows only while the view is the active one.
+    pub(crate) panel_unpinned: Vec<crate::panel::PanelView>,
+    /// Where each panel tab was last drawn, for the menu that opens under it.
+    pub(crate) panel_tab_bounds: crate::panel::TabBounds,
     /// Focus inside the panel (VS Code's `workbench.parts.panel` focus).
     pub panel_focus: FocusHandle,
     /// The focus is in the panel (`panelFocus`).
@@ -242,6 +247,8 @@ impl Workbench {
             panel_visible: false,
             panel_view: Default::default(),
             panel_maximized: false,
+            panel_unpinned: Vec::new(),
+            panel_tab_bounds: Default::default(),
             panel_focus,
             panel_focused: false,
             aux_visible: true,

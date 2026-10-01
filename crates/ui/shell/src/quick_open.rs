@@ -592,6 +592,7 @@ fn command_items(
                 && !crate::explorer_ops::HIDDEN_FILE_COMMANDS.contains(&e.meta.id.0)
                 && !crate::path_commands::HIDDEN_PATH_COMMANDS.contains(&e.meta.id.0)
                 && !crate::explorer_clipboard::HIDDEN_CLIPBOARD_COMMANDS.contains(&e.meta.id.0)
+                && !crate::panel::is_hidden_panel_command(e.meta.id.0)
         })
         .map(|e| PaletteItem {
             id: e.meta.id.0,
