@@ -14,6 +14,8 @@ pub const MAX_BODY: usize = 64 * 1024 * 1024;
 const MAX_HEADER: usize = 1024;
 const HEADER: &[u8] = b"content-length:";
 const CHUNK: usize = 16 * 1024;
+/// Buffers that grew past this for one frame are cut back between frames.
+const PEAK: usize = 1024 * 1024;
 
 pub struct Resync<R> {
     inner: R,
@@ -51,10 +53,6 @@ impl<R: Read> Resync<R> {
         if self.eof {
             return Ok(false);
         }
-        if self.pos > CHUNK && self.pos * 2 > self.input.len() {
-            self.input.drain(..self.pos);
-            self.pos = 0;
-        }
         let start = self.input.len();
         self.input.resize(start + CHUNK, 0);
         loop {
@@ -74,6 +72,23 @@ impl<R: Read> Resync<R> {
                     return Err(e);
                 }
             }
+        }
+    }
+
+    /// Drops what was consumed. Only between frames: while one is being read, the offsets
+    /// that rewind to just after its `Content-Length:` must stay valid.
+    fn compact(&mut self) {
+        if self.pos > CHUNK && self.pos * 2 > self.input.len() {
+            self.input.drain(..self.pos);
+            self.pos = 0;
+        }
+        // A big frame leaves its peak capacity behind otherwise.
+        if self.input.capacity() > PEAK && self.input.len() < self.input.capacity() / 4 {
+            self.input.shrink_to(self.input.len().max(CHUNK) * 2);
+        }
+        if self.out.capacity() > PEAK && self.out_pos >= self.out.len() {
+            self.out = Vec::new();
+            self.out_pos = 0;
         }
     }
 
@@ -134,6 +149,7 @@ impl<R: Read> Resync<R> {
 
     /// Produces the next well-formed frame into `out`; `false` at the end of the stream.
     fn next_frame(&mut self) -> std::io::Result<bool> {
+        self.compact();
         loop {
             if !self.seek_header()? {
                 return Ok(false);
@@ -236,30 +252,51 @@ fn parse_header_block(block: &[u8]) -> Option<usize> {
 }
 
 /// Whether `body` is a JSON-RPC message `async-lsp` decodes: `jsonrpc: "2.0"` and a
-/// request, notification or response.
+/// request, notification or response. Only the fields that decide it are looked at; the
+/// payload (`params`, `result`) is skipped without building a tree of it.
 fn is_message(body: &[u8]) -> bool {
-    use serde_json::Value;
-    let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(body) else {
+    use serde::{Deserialize, Deserializer};
+    use serde_json::value::RawValue;
+
+    /// A field kept as its raw text; unlike `Option`, `null` is a value.
+    fn raw<'de, D: Deserializer<'de>>(d: D) -> Result<Option<&'de RawValue>, D::Error> {
+        <&RawValue>::deserialize(d).map(Some)
+    }
+
+    #[derive(Deserialize)]
+    struct Probe<'a> {
+        jsonrpc: Option<&'a str>,
+        #[serde(borrow, default, deserialize_with = "raw")]
+        id: Option<&'a RawValue>,
+        #[serde(borrow, default, deserialize_with = "raw")]
+        method: Option<&'a RawValue>,
+        // Read only so that a malformed `error` rejects the message.
+        #[allow(dead_code)]
+        error: Option<ErrorProbe<'a>>,
+    }
+
+    #[derive(Deserialize)]
+    struct ErrorProbe<'a> {
+        // `i32`, as lsp-types has them.
+        #[allow(dead_code)]
+        code: i32,
+        #[allow(dead_code)]
+        message: &'a str,
+    }
+
+    let Ok(m) = serde_json::from_slice::<Probe>(body) else {
         return false;
     };
-    if m.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+    if m.jsonrpc != Some("2.0") {
         return false;
     }
-    let id_ok = |v: Option<&Value>| matches!(v, Some(Value::Number(_) | Value::String(_)));
-    if m.get("method").is_some_and(Value::is_string) {
-        return m.get("id").is_none() || id_ok(m.get("id"));
+    // An `i32` or a string (lsp-types' `NumberOrString`).
+    let id_ok =
+        |v: &RawValue| v.get().starts_with('"') || serde_json::from_str::<i32>(v.get()).is_ok();
+    if let Some(method) = m.method {
+        return method.get().starts_with('"') && m.id.is_none_or(id_ok);
     }
-    if !id_ok(m.get("id")) {
-        return false;
-    }
-    match m.get("error") {
-        None | Some(Value::Null) => true,
-        Some(Value::Object(e)) => {
-            e.get("code").is_some_and(Value::is_i64)
-                && e.get("message").is_some_and(Value::is_string)
-        }
-        Some(_) => false,
-    }
+    m.id.is_some_and(id_ok)
 }
 
 #[cfg(test)]
@@ -280,6 +317,123 @@ mod tests {
 
     const A: &str = r#"{"jsonrpc":"2.0","method":"a"}"#;
     const B: &str = r#"{"jsonrpc":"2.0","method":"b"}"#;
+
+    /// Hands out at most `sizes[n % len]` bytes per read.
+    struct Dribble<R> {
+        inner: R,
+        sizes: Vec<usize>,
+        n: usize,
+    }
+
+    impl<R: Read> Read for Dribble<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let max = self.sizes[self.n % self.sizes.len()];
+            self.n += 1;
+            let n = buf.len().min(max);
+            self.inner.read(&mut buf[..n])
+        }
+    }
+
+    fn read_dribbled(input: Vec<u8>, sizes: &[usize]) -> Vec<u8> {
+        let inner = Dribble {
+            inner: std::io::Cursor::new(input),
+            sizes: sizes.to_vec(),
+            n: 0,
+        };
+        let mut out = Vec::new();
+        Resync::new(inner, "t").read_to_end(&mut out).unwrap();
+        out
+    }
+
+    fn big(n: usize) -> String {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"big","params":"{}"}}"#,
+            "x".repeat(n)
+        )
+    }
+
+    #[test]
+    fn a_rewind_after_a_big_frame_survives_the_buffer_compaction() {
+        // A frame over 16 KiB is consumed, the next header is already buffered, its body
+        // arrives in pieces (the buffer is compacted meanwhile) and is not a message: the
+        // scan resumes inside it and still finds the frame after.
+        let junk_body = format!(r#"{{"not":"rpc","pad":"{}"}}"#, "y".repeat(6000));
+        let input = [frame(&big(20_000)), frame(&junk_body), frame(B)].concat();
+        for sizes in [&[4000][..], &[5000][..], &[3000, 7000][..], &[1, 2, 3][..]] {
+            assert_eq!(
+                read_dribbled(input.clone(), sizes),
+                [frame(&big(20_000)), frame(B)].concat(),
+                "reads of {sizes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_what_async_lsp_decodes_counts_as_a_message() {
+        let ok = |b: &str| is_message(b.as_bytes());
+        assert!(ok(r#"{"jsonrpc":"2.0","method":"m","params":{"a":[1,2]}}"#));
+        assert!(ok(r#"{"jsonrpc":"2.0","id":7,"method":"m"}"#));
+        assert!(ok(r#"{"jsonrpc":"2.0","id":"x","result":null}"#));
+        assert!(ok(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"no"}}"#
+        ));
+        // An id lsp-types cannot hold, a non-string method, a bad error, no id on a reply.
+        assert!(!ok(r#"{"jsonrpc":"2.0","id":1.5,"result":1}"#));
+        assert!(!ok(r#"{"jsonrpc":"2.0","id":4294967296,"result":1}"#));
+        assert!(!ok(r#"{"jsonrpc":"2.0","method":5}"#));
+        assert!(!ok(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":4294967296,"message":"x"}}"#
+        ));
+        assert!(!ok(r#"{"jsonrpc":"2.0","result":1}"#));
+        assert!(!ok(r#"{"jsonrpc":"2.0","id":null,"result":1}"#));
+        assert!(!ok(r#"[]"#));
+    }
+
+    #[test]
+    fn frames_split_across_tiny_reads_come_out_whole() {
+        let input = [frame(A), frame(&big(20_000)), frame(B)].concat();
+        assert_eq!(read_dribbled(input.clone(), &[1, 2, 3]), input);
+    }
+
+    #[test]
+    fn a_header_and_junk_split_across_reads_are_found() {
+        let mut input = b"banner Content-Len\nsecond line\r\n".to_vec();
+        input.extend(frame(A));
+        input.extend(b"xx");
+        input.extend(frame(B));
+        for sizes in [&[1][..], &[2][..], &[7][..], &[1, 3][..]] {
+            assert_eq!(
+                read_dribbled(input.clone(), sizes),
+                [frame(A), frame(B)].concat(),
+                "reads of {sizes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lf_only_headers_are_accepted() {
+        let input = format!("Content-Length: {}\n\n{A}", A.len()).into_bytes();
+        for sizes in [&[1000][..], &[1][..]] {
+            assert_eq!(read_dribbled(input.clone(), sizes), frame(A));
+        }
+    }
+
+    #[test]
+    fn the_stream_ending_mid_header_or_mid_body_ends_cleanly() {
+        let whole = frame(A);
+        for cut in [3, 10, 16, 18, whole.len() - 1] {
+            for sizes in [&[1000][..], &[1][..]] {
+                assert_eq!(
+                    read_dribbled(whole[..cut].to_vec(), sizes),
+                    Vec::<u8>::new(),
+                    "cut at {cut}"
+                );
+            }
+        }
+        // A good frame, then a cut one.
+        let input = [frame(A), whole[..whole.len() - 2].to_vec()].concat();
+        assert_eq!(read_dribbled(input, &[5]), frame(A));
+    }
 
     #[test]
     fn good_frames_pass_through_unchanged() {
