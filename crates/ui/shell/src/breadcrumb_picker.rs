@@ -19,13 +19,13 @@ use crate::{
     globals::ThemeExt,
     layout::{self as l, LIST_ROW_HEIGHT},
     quick_input::byte_ranges,
-    theme_ext::color,
+    theme_ext::{color, hsla_of},
     workbench::Workbench,
 };
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Entity, Focusable, FontWeight, HighlightStyle,
-    KeyDownEvent, MouseButton, Pixels, Size, StyledText, Subscription, Task,
-    UniformListScrollHandle, Window, canvas, div, prelude::*, px, uniform_list,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Entity, Focusable, FontWeight,
+    HighlightStyle, Hsla, KeyDownEvent, MouseButton, Pixels, Size, StyledText, Subscription, Task,
+    UniformListScrollHandle, Window, canvas, div, hsla, point, prelude::*, px, uniform_list,
 };
 use nv_icons::{Icon, icon};
 use nv_syntax::{Symbol, SymbolKind};
@@ -72,6 +72,8 @@ const FIND_ACTION_SIZE: f32 = 20.;
 /// font-size:.9em}` on a 13px row.
 const DETAIL_SIZE: f32 = 13. * 0.9;
 const DETAIL_OPACITY: f32 = 0.7;
+/// `.vs .monaco-icon-label ... .label-description{opacity:.95}` (light themes).
+const DETAIL_OPACITY_LIGHT: f32 = 0.95;
 /// The list's type navigation (`TypeNavigationController`): typed chars add up until the
 /// keyboard has been still this long.
 pub const TYPE_NAVIGATION_TIMEOUT: Duration = Duration::from_millis(800);
@@ -258,6 +260,7 @@ pub struct PickerRow {
     pub icon: PickerIcon,
     pub expandable: bool,
     pub expanded: bool,
+    /// The tree's focus row (VS Code's picker moves the focus, not the selection).
     pub selected: bool,
     /// The bytes of `label` the find pattern matched (drawn bold, highlighted).
     pub highlights: Vec<Range<usize>>,
@@ -611,6 +614,79 @@ impl BreadcrumbPicker {
         let top = -handle.offset().y.as_f32();
         let y = ix as f32 * LIST_ROW_HEIGHT;
         height <= 0. || (y + LIST_ROW_HEIGHT > top && y < top + height)
+    }
+}
+
+/// How a picker row draws. The picker only moves the tree's focus (`setFocus`, no
+/// `selectionNavigation`), so its row is `.monaco-list-row.focused`, never `.selected`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickerRowStyle {
+    pub background: Option<Hsla>,
+    pub foreground: Hsla,
+    /// `outline: 1px solid; outline-offset: -1px`.
+    pub outline: Option<Hsla>,
+    pub highlight: Hsla,
+    pub detail_opacity: f32,
+}
+
+/// The list styles for a row (`focused` is the tree's focus row) while the tree has the
+/// focus (`tree_focused`) or not (its find input has it):
+/// `.monaco-list:focus .monaco-list-row.focused { background-color: list.focusBackground;
+/// color: list.focusForeground; outline: 1px solid list.focusOutline }`,
+/// `.monaco-list .monaco-list-row.focused { background-color: list.inactiveFocusBackground;
+/// outline: 1px dotted list.inactiveFocusOutline }`, `.monaco-list .monaco-list-row.focused
+/// .highlight{color: list.focusHighlightForeground}` (`list.highlightForeground` under
+/// `.monaco-list:not(:focus)`), and `.monaco-list-row.focused .label-description{opacity:1}`.
+pub fn picker_row_style(
+    theme: &nv_theme::Theme,
+    focused: bool,
+    tree_focused: bool,
+) -> PickerRowStyle {
+    let get = |key: &str| theme.color(key).map(hsla_of);
+    let foreground = color(theme, "foreground");
+    let detail_opacity = match theme.kind {
+        _ if focused => 1.,
+        nv_theme::ThemeKind::Light => DETAIL_OPACITY_LIGHT,
+        nv_theme::ThemeKind::Dark => DETAIL_OPACITY,
+    };
+    let highlight = color(theme, "list.highlightForeground");
+    if !focused {
+        return PickerRowStyle {
+            background: None,
+            foreground,
+            outline: None,
+            highlight,
+            detail_opacity,
+        };
+    }
+    if tree_focused {
+        PickerRowStyle {
+            background: get("list.focusBackground"),
+            foreground: get("list.focusForeground").unwrap_or(foreground),
+            outline: get("list.focusOutline"),
+            highlight: color(theme, "list.focusHighlightForeground"),
+            detail_opacity,
+        }
+    } else {
+        PickerRowStyle {
+            background: get("list.inactiveFocusBackground"),
+            foreground,
+            outline: get("list.inactiveFocusOutline"),
+            highlight,
+            detail_opacity,
+        }
+    }
+}
+
+/// `this._treeContainer.style.boxShadow = "var(--vscode-shadow-lg)"`:
+/// `0 0 12px rgba(0, 0, 0, .14)`.
+pub fn picker_shadow() -> BoxShadow {
+    BoxShadow {
+        color: hsla(0., 0., 0., 0.14),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(12.),
+        spread_radius: px(0.),
+        inset: false,
     }
 }
 
@@ -1209,18 +1285,8 @@ impl Workbench {
         .left_0()
         .w(px(f.width))
         .h(px(PICKER_ARROW));
-        let focused = self.picker_focused;
-        let (sel_bg, sel_fg) = (
-            color(t, "list.activeSelectionBackground"),
-            color(t, "list.activeSelectionForeground"),
-        );
-        let fg = color(t, "foreground");
+        let styles = [false, true].map(|row| picker_row_style(t, row, self.picker_focused));
         let hover = color(t, "list.hoverBackground");
-        let outline = color(t, "list.focusOutline");
-        let (highlight, focus_highlight) = (
-            color(t, "list.highlightForeground"),
-            color(t, "list.focusHighlightForeground"),
-        );
         let list = uniform_list(
             "breadcrumb-picker-tree",
             view.rows.len(),
@@ -1234,7 +1300,8 @@ impl Workbench {
                     range
                         .filter_map(|ix| {
                             let r = rows.get(ix)?.clone();
-                            let row_fg = if r.selected { sel_fg } else { fg };
+                            let style = styles[r.selected as usize];
+                            let row_fg = style.foreground;
                             let twistie = r.expandable.then(|| {
                                 let i = if r.expanded {
                                     Icon::ChevronDown
@@ -1259,11 +1326,7 @@ impl Workbench {
                             // `.monaco-highlighted-label .highlight`: bold, in the list's
                             // highlight colour (the focus one on the focused row).
                             let hl = HighlightStyle {
-                                color: Some(if r.selected && focused {
-                                    focus_highlight
-                                } else {
-                                    highlight
-                                }),
+                                color: Some(style.highlight),
                                 font_weight: Some(FontWeight::BOLD),
                                 ..Default::default()
                             };
@@ -1274,22 +1337,22 @@ impl Workbench {
                                     .flex_none()
                                     .ml(px(DETAIL_SIZE * 0.5))
                                     .text_size(px(DETAIL_SIZE))
-                                    .opacity(DETAIL_OPACITY)
+                                    .opacity(style.detail_opacity)
                                     .child(d)
                             });
                             Some(
                                 div()
                                     .id(("breadcrumb-picker-row", ix))
                                     .debug_selector(move || format!("breadcrumb-picker-row-{ix}"))
+                                    .w_full()
                                     .h(px(LIST_ROW_HEIGHT))
-                                    .mx(px(l::LIST_ROW_INSET))
                                     .relative()
                                     .flex()
                                     .items_center()
                                     .rounded(px(l::LIST_ROW_RADIUS))
                                     .text_color(row_fg)
-                                    .when(r.selected, |d| d.bg(sel_bg))
-                                    .when(r.selected && focused, |d| {
+                                    .when_some(style.background, |d, bg| d.bg(bg))
+                                    .when_some(style.outline, |d, outline| {
                                         d.child(
                                             div()
                                                 .absolute()
@@ -1351,6 +1414,7 @@ impl Workbench {
             ),
         )
         .track_scroll(&p.scroll)
+        .w_full()
         .h(px(
             (height - if find_open { FIND_PADDING_TOP } else { 0. }).max(0.)
         ));
@@ -1389,7 +1453,7 @@ impl Workbench {
                         .rounded(px(RADIUS))
                         .border_1()
                         .border_color(color(t, "widget.border"))
-                        .shadow_lg()
+                        .shadow(vec![picker_shadow()])
                         .text_size(px(13.))
                         .child(
                             div()

@@ -7,7 +7,10 @@ mod support;
 
 use gpui::{Bounds, Focusable, TestAppContext, point, px, size};
 use nv_shell::{
-    breadcrumb_picker::{FindState, NodeId, PickerIcon, PickerTree, SymbolTree, picker_frame},
+    breadcrumb_picker::{
+        FindState, NodeId, PickerIcon, PickerTree, SymbolTree, picker_frame, picker_row_style,
+        picker_shadow,
+    },
     breadcrumbs::{Crumb, CrumbKind, SYMBOLS_DEBOUNCE, path_segments},
 };
 use nv_syntax::SymbolKind;
@@ -748,4 +751,72 @@ fn the_picker_closes_when_the_focus_leaves_it_not_when_its_find_input_takes_it(
         .unwrap();
     cx.run_until_parked();
     assert!(picker_rows(&h, cx).is_none());
+}
+
+#[test]
+fn the_picker_draws_its_focused_row_as_the_list_focus_not_a_selection() {
+    let rgba = |c: Option<nv_theme::Rgba>| c.map(nv_shell::theme_ext::hsla_of);
+    let dark = nv_theme::Theme::dark_2026();
+    let fg = rgba(dark.color("foreground")).unwrap();
+    // The picker only sets the tree's focus (`setFocus`), so its row is `.focused`:
+    // `list.focusBackground`, `list.focusForeground` and `list.focusOutline` while the
+    // tree has the focus.
+    let s = picker_row_style(&dark, true, true);
+    assert_eq!(
+        Some(s.background),
+        rgba(dark.color("list.focusBackground")).map(Some)
+    );
+    // Dark Modern leaves `list.focusBackground` unset: the row is only outlined.
+    let modern = nv_theme::Theme::dark_modern();
+    assert!(modern.color("list.activeSelectionBackground").is_some());
+    assert_eq!(picker_row_style(&modern, true, true).background, None);
+    assert_eq!(Some(s.foreground), rgba(dark.color("list.focusForeground")));
+    assert_eq!(s.outline, rgba(dark.color("list.focusOutline")));
+    assert_eq!(
+        Some(s.highlight),
+        rgba(dark.color("list.focusHighlightForeground"))
+    );
+    assert_eq!(s.detail_opacity, 1.);
+    // Its find input has the focus: `list.inactiveFocusBackground` (unset), no outline.
+    let s = picker_row_style(&dark, true, false);
+    assert_eq!((s.background, s.foreground, s.outline), (None, fg, None));
+    assert_eq!(
+        Some(s.highlight),
+        rgba(dark.color("list.highlightForeground"))
+    );
+    assert_eq!(s.detail_opacity, 1.);
+    // Other rows: `.label-description{opacity:.7}`, `.vs ...{opacity:.95}`.
+    let s = picker_row_style(&dark, false, true);
+    assert_eq!(
+        (s.background, s.outline, s.detail_opacity),
+        (None, None, 0.7)
+    );
+    let light = nv_theme::Theme::light_2026();
+    assert_eq!(picker_row_style(&light, false, true).detail_opacity, 0.95);
+    // `var(--vscode-shadow-lg)`: `0 0 12px rgba(0, 0, 0, .14)`.
+    let shadow = picker_shadow();
+    assert_eq!(
+        (
+            shadow.offset,
+            shadow.blur_radius,
+            shadow.spread_radius,
+            shadow.color.a
+        ),
+        (point(px(0.), px(0.)), px(12.), px(0.), 0.14)
+    );
+}
+
+#[gpui::test]
+fn the_picker_rows_span_the_tree(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    h.click(cx, "breadcrumb-0-1");
+    let tree = h.bounds(cx, "breadcrumb-picker-tree").unwrap();
+    let row = h.bounds(cx, "breadcrumb-picker-row-0").unwrap();
+    // Only pane bodies inset their rows (`.modern-ui .monaco-pane-view .pane-body
+    // .monaco-list-row{left:4px;right:4px}`): the picker's span its 1px border.
+    assert_eq!(
+        (row.left(), row.right()),
+        (tree.left() + px(1.), tree.right() - px(1.))
+    );
 }
