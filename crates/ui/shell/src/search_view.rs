@@ -160,20 +160,7 @@ fn replace_on_disk(job: &ReplaceAll, files: &[FileResult]) -> Replaced {
         return done;
     };
     for f in files {
-        let result = nv_fs::load(&f.path)
-            .map_err(|e| e.to_string())
-            .and_then(|loaded| {
-                let text = loaded.rope.to_string();
-                let edits = replacement_edits(&re, job, &text, f).map_err(|e| e.to_string())?;
-                if edits.is_empty() {
-                    return Ok(None);
-                }
-                let out = apply_edits(&text, &edits);
-                nv_fs::save(&f.path, &nv_text::Rope::from_str(&out), &loaded.meta)
-                    .map(|_| Some((edits.len(), edits[0].1.clone())))
-                    .map_err(|e| e.to_string())
-            });
-        match result {
+        match replace_in_file(&re, job, f, &|| {}) {
             Ok(None) => {}
             Ok(Some((n, first))) => {
                 done.replaced += n;
@@ -187,6 +174,40 @@ fn replace_on_disk(job: &ReplaceAll, files: &[FileResult]) -> Replaced {
         }
     }
     done
+}
+
+/// One file of [`replace_on_disk`]: the replacements made and the first replacement text,
+/// `None` when nothing in it matched any more. The save checks the stamp the load saw, so a
+/// file rewritten (by git, a formatter, an agent) between the two is not overwritten with
+/// the replaced old text; the user searches again. `between` runs after the load.
+fn replace_in_file(
+    re: &search::TextPattern,
+    job: &ReplaceAll,
+    f: &FileResult,
+    between: &dyn Fn(),
+) -> Result<Option<(usize, String)>, String> {
+    let loaded = nv_fs::load(&f.path).map_err(|e| e.to_string())?;
+    let text = loaded.rope.to_string();
+    let edits = replacement_edits(re, job, &text, f).map_err(|e| e.to_string())?;
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    let out = apply_edits(&text, &edits);
+    between();
+    nv_fs::save_checked(
+        &f.path,
+        &nv_text::Rope::from_str(&out),
+        &loaded.meta,
+        loaded.stamp,
+    )
+    .map(|_| Some((edits.len(), edits[0].1.clone())))
+    .map_err(|e| match e {
+        nv_fs::FsError::Stale(_) => format!(
+            "{}: the file changed on disk while it was replaced; search again",
+            f.path.display()
+        ),
+        e => e.to_string(),
+    })
 }
 
 /// Flips one of the search options.
@@ -1901,6 +1922,48 @@ pub fn register_search_commands(reg: &mut Registry<AppHandler>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file rewritten between Replace All's load and its save keeps the rewrite (X1-M6).
+    #[test]
+    fn replace_on_disk_does_not_overwrite_a_file_that_changed_since_it_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note");
+        std::fs::write(&path, "foo here\n").unwrap();
+        let query = TextQuery {
+            pattern: "foo".into(),
+            is_regex: false,
+            match_case: true,
+            whole_word: false,
+        };
+        let re = search::compile(&query).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let f = FileResult {
+            path: path.clone(),
+            matches: search::search_text(&text, &re, 100).unwrap(),
+        };
+        let job = ReplaceAll {
+            query,
+            files: vec![f.clone()],
+            untitled: HashMap::new(),
+            with: "bar".into(),
+            preserve_case: false,
+        };
+        // Someone else rewrites the file after it was read.
+        let rewrite = || std::fs::write(&path, "foo here, and a longer line\n").unwrap();
+        let err = replace_in_file(&re, &job, &f, &rewrite).expect_err("stale");
+        assert!(err.contains("changed on disk"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "foo here, and a longer line\n"
+        );
+        // Untouched meanwhile, it is replaced.
+        std::fs::write(&path, "foo here\n").unwrap();
+        assert_eq!(
+            replace_in_file(&re, &job, &f, &|| {}),
+            Ok(Some((1, "bar".to_string())))
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "bar here\n");
+    }
 
     /// The part of a line before a match reads as `lcut` of all of it, looking only at
     /// its end.

@@ -200,6 +200,38 @@ fn write_color_theme(path: &std::path::Path, id: &str) -> Result<bool, WriteErro
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| WriteError::Io(e.to_string()))?;
     }
-    std::fs::write(path, edited).map_err(|e| WriteError::Io(e.to_string()))?;
+    // Atomic like a save: a full disk or a crash mid-write must not leave the user's
+    // settings.json empty (and a symlinked settings file stays a link).
+    nv_fs::write_atomic(path, edited.as_bytes()).map_err(|e| WriteError::Io(e.to_string()))?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The theme write goes through `nv_fs::write_atomic` (X1-M2): a settings file that is
+    /// a link to a dotfiles repository stays a link, and no temp file is left behind.
+    #[test]
+    fn the_theme_is_written_atomically_through_a_symlinked_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles-settings.json");
+        std::fs::write(&real, "{\n  // mine\n  \"editor.fontSize\": 14\n}\n").unwrap();
+        let link = dir.path().join("settings");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(matches!(write_color_theme(&link, "Light Modern"), Ok(true)));
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let text = std::fs::read_to_string(&real).unwrap();
+        assert!(text.contains("// mine") && text.contains("\"workbench.colorTheme\""));
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+    }
 }
