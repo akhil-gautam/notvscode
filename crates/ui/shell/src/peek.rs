@@ -547,6 +547,7 @@ impl PeekWidget {
                         .child(text[..a].to_string())
                         .child(
                             div()
+                                .debug_selector(move || format!("peek-match-{r}"))
                                 .bg(color(t, "peekViewResult.matchHighlightBackground"))
                                 .text_color(color(t, "peekViewResult.fileForeground"))
                                 .child(text[a..b].to_string()),

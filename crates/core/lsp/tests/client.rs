@@ -387,10 +387,8 @@ fn an_error_reply_with_escapes_resolves_the_request() {
         }
     });
     let err = answer.expect("answered, not timed out").unwrap_err();
-    assert!(
-        format!("{err:?}").contains("C:\\\\dir") || format!("{err}").contains("C:\\dir"),
-        "{err:?}"
-    );
+    // The message as the server wrote it, escapes decoded.
+    assert_eq!(err.to_string(), "bad \"x\"\nC:\\dir\\f.rs \u{e9}");
 }
 
 #[test]

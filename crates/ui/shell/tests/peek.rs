@@ -271,7 +271,8 @@ fn the_preview_of_a_file_that_is_not_open_fills_in_when_it_is_read(cx: &mut Test
         preview.contains(nv_shell::peek::TOO_LARGE),
         "it says why: {preview:?}"
     );
-    // Its list row is empty too; it is not a slice of the message.
+    // Its list row is empty too; it is not a slice of the message. The row is drawn: the
+    // match highlight of a readable file's row has width, this one's has none.
     let row = h
         .window
         .update(cx, |wb, _, cx| {
@@ -279,6 +280,14 @@ fn the_preview_of_a_file_that_is_not_open_fills_in_when_it_is_read(cx: &mut Test
         })
         .unwrap();
     assert_eq!(row.0, "", "no text for a file that was not read");
+    let readable = h
+        .bounds(cx, "peek-match-1")
+        .expect("a readable row is drawn");
+    assert!(readable.size.width > gpui::px(0.), "{readable:?}");
+    let unread = h
+        .bounds(cx, "peek-match-3")
+        .expect("the unread row is drawn");
+    assert_eq!(unread.size.width, gpui::px(0.), "nothing drawn: {unread:?}");
 }
 
 /// `alwaysConsumeMouseWheel`: a list that does not overflow still takes the wheel.
