@@ -679,7 +679,7 @@ fn what_waits_for_the_worktree_comes_back_when_the_chat_stops_or_goes(cx: &mut T
     assert_eq!(h.read(|p, _| p.thread().user_messages().count()), 0);
 }
 
-#[gpui::test]
+#[gpui::test(iterations = 20)]
 fn sending_again_after_stop_waits_for_the_same_worktree(cx: &mut TestAppContext) {
     let mut h = repo_panel_set_to_a_worktree(cx);
     let panel = h.panel.clone();
