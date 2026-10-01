@@ -562,8 +562,13 @@ impl AgentPanel {
 
     /// `workbench.action.chat.newChat`: stop the agent and start over with an empty thread.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A message still waiting for its worktree (and anything queued behind it) comes back
+        // to the input rather than being dropped with the chat.
+        let waiting = self.preparing.is_some();
         self.clear_thread(cx);
-        self.input.update(cx, |i, cx| i.clear(cx));
+        if !waiting {
+            self.input.update(cx, |i, cx| i.clear(cx));
+        }
         window.focus(&self.input.focus_handle(cx), cx);
     }
 

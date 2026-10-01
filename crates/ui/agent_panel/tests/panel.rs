@@ -679,6 +679,33 @@ fn what_waits_for_the_worktree_comes_back_when_the_chat_stops_or_goes(cx: &mut T
     assert_eq!(h.read(|p, _| p.thread().user_messages().count()), 0);
 }
 
+#[gpui::test]
+fn new_chat_keeps_what_waits_for_the_worktree(cx: &mut TestAppContext) {
+    let mut h = repo_panel_set_to_a_worktree(cx);
+    let panel = h.panel.clone();
+    h.cx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.input()
+                .clone()
+                .update(cx, |i, cx| i.set_text("hello", cx));
+            p.submit(cx);
+            p.input()
+                .clone()
+                .update(cx, |i, cx| i.set_text("and more", cx));
+            p.queue_message(cx);
+            p.new_chat(window, cx);
+        })
+    });
+    assert_eq!(
+        h.input_text(),
+        "hello\n\nand more",
+        "New Chat keeps the waiting message and the queued one"
+    );
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|p, _| p.thread().user_messages().count()), 0);
+    assert!(h.launcher.started.borrow().is_empty(), "nothing was sent");
+}
+
 #[gpui::test(iterations = 20)]
 fn sending_again_after_stop_waits_for_the_same_worktree(cx: &mut TestAppContext) {
     let mut h = repo_panel_set_to_a_worktree(cx);
