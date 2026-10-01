@@ -126,6 +126,8 @@ pub struct Workbench {
     pub breadcrumb_picker: Option<crate::breadcrumb_picker::BreadcrumbPicker>,
     pub picker_focus: FocusHandle,
     pub(crate) picker_focused: bool,
+    /// The open right-click menu.
+    pub(crate) context_menu: Option<crate::context_menus::OpenMenu>,
     /// The crumb whose press just closed its own picker: its click does not open it again.
     pub(crate) picker_ignore_once: Option<(usize, usize)>,
     _focus_subscriptions: Vec<gpui::Subscription>,
@@ -166,6 +168,8 @@ impl Workbench {
         cx.observe_window_activation(window, |wb: &mut Self, window, cx| {
             if !window.is_window_active() {
                 crate::keys::clear_pending_chord(cx);
+                // A menu goes away when the window loses focus.
+                wb.dismiss_context_menu(window, cx);
                 // `files.autoSave` `onFocusChange` and `onWindowChange` save on window change.
                 if matches!(
                     wb.settings.settings().files.auto_save,
@@ -278,6 +282,7 @@ impl Workbench {
             breadcrumb_picker: None,
             picker_focus,
             picker_focused: false,
+            context_menu: None,
             picker_ignore_once: None,
             _focus_subscriptions: focus_subscriptions,
         }

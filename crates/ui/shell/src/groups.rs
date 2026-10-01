@@ -3,7 +3,7 @@
 //! (pin) a preview editor, and open an editor by its tab index. VS Code ids and titles.
 use crate::{commands::meta, documents::DocId, globals::AppHandler, workbench::Workbench};
 use gpui::{Context, Window};
-use nv_command::Registry;
+use nv_command::{Args, Registry};
 use nv_keymap::ContextKeys;
 use std::rc::Rc;
 
@@ -80,12 +80,76 @@ fn register(
     .expect("unique");
 }
 
+/// The editor a tab-menu command acts on: the tab right-clicked (`{"group": index, "doc":
+/// id}`, VS Code's `getActionsContext` `{groupId, editorIndex}`), or the active editor of the
+/// active group when no tab is named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub group: usize,
+    /// `None` in an empty group.
+    pub doc: Option<DocId>,
+}
+
+/// The args a command gets from the menu of tab `doc` of group `group`.
+pub fn target_args(group: usize, doc: DocId) -> Args {
+    Args(serde_json::json!({ "group": group, "doc": doc }))
+}
+
+impl Workbench {
+    /// The editor `args` name, the active one without any, nothing if the named tab has gone.
+    pub fn editor_target(&self, args: &Args) -> Option<Target> {
+        match (args.get::<usize>("group"), args.get::<DocId>("doc")) {
+            (Some(group), Some(doc)) => self
+                .groups
+                .groups()
+                .get(group)
+                .filter(|g| g.contains(doc))
+                .map(|_| Target {
+                    group,
+                    doc: Some(doc),
+                }),
+            _ => Some(Target {
+                group: self.groups.active_index(),
+                doc: self.groups.active_doc(),
+            }),
+        }
+    }
+}
+
+/// Registers a command that acts on the tab `args` name ([`Target`]).
+pub(crate) fn register_targeted(
+    reg: &mut Registry<AppHandler>,
+    meta: nv_command::CommandMeta,
+    f: impl Fn(&mut Workbench, Target, &mut Window, &mut Context<Workbench>) + Copy + 'static,
+) {
+    reg.register(
+        meta,
+        Rc::new(move |args: &Args, _window, cx| {
+            let args = args.clone();
+            Workbench::update_active(cx, move |wb, w, cx| {
+                if let Some(target) = wb.editor_target(&args) {
+                    f(wb, target, w, cx)
+                }
+            })
+        }),
+    )
+    .expect("unique");
+}
+
 pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
-    register(
+    register_targeted(
         reg,
-        "workbench.action.splitEditor",
-        "Split Editor",
-        |wb, w, cx| wb.split_editor(w, cx),
+        meta("workbench.action.splitEditor", "Split Editor", "View"),
+        |wb, target, w, cx| {
+            // A tab's "Split Right" splits that tab's editor, which it shows first.
+            if let Some(tab) = target
+                .doc
+                .and_then(|d| wb.groups.groups()[target.group].index_of(d))
+            {
+                wb.groups.activate(target.group, tab);
+            }
+            wb.split_editor(w, cx)
+        },
     );
     const FOCUS_IDS: [&str; 8] = [
         "workbench.action.focusFirstEditorGroup",
@@ -228,49 +292,68 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
         "Close Editor Group",
         |wb, w, cx| wb.close_group(wb.groups.active_index(), w, cx),
     );
-    register(
+    register_targeted(
         reg,
-        "workbench.action.closeEditorsInGroup",
-        "Close All Editors in Group",
-        |wb, w, cx| {
-            let g = wb.groups.active_index();
-            let docs = wb.group_docs(g);
-            wb.close_docs(g, docs, w, cx)
+        meta(
+            "workbench.action.closeEditorsInGroup",
+            "Close All Editors in Group",
+            "View",
+        ),
+        |wb, target, w, cx| {
+            let docs = wb.group_docs(target.group);
+            wb.close_docs(target.group, docs, w, cx)
+        },
+    );
+    register_targeted(
+        reg,
+        meta(
+            "workbench.action.closeUnmodifiedEditors",
+            "Close Saved Editors in Group",
+            "View",
+        ),
+        |wb, target, w, cx| {
+            let docs = wb
+                .group_docs(target.group)
+                .into_iter()
+                .filter(|d| wb.doc(*d).is_some_and(|doc| !doc.is_dirty(cx)))
+                .collect();
+            wb.close_docs(target.group, docs, w, cx)
         },
     );
     // Both pin the editor they keep, as VS Code does.
-    register(
+    register_targeted(
         reg,
-        "workbench.action.closeOtherEditors",
-        "Close Other Editors in Group",
-        |wb, w, cx| {
-            let g = wb.groups.active_index();
-            let Some(active) = wb.groups.active_doc() else {
-                return;
-            };
-            wb.groups.pin(active);
+        meta(
+            "workbench.action.closeOtherEditors",
+            "Close Other Editors in Group",
+            "View",
+        ),
+        |wb, target, w, cx| {
+            let Some(keep) = target.doc else { return };
+            wb.groups.pin(keep);
             let docs = wb
-                .group_docs(g)
+                .group_docs(target.group)
                 .into_iter()
-                .filter(|d| *d != active)
+                .filter(|d| *d != keep)
                 .collect();
-            wb.close_docs(g, docs, w, cx)
+            wb.close_docs(target.group, docs, w, cx)
         },
     );
-    register(
+    register_targeted(
         reg,
-        "workbench.action.closeEditorsToTheRight",
-        "Close Editors to the Right in Group",
-        |wb, w, cx| {
-            let g = wb.groups.active_index();
-            let Some(at) = wb.groups.active_group().active_index() else {
+        meta(
+            "workbench.action.closeEditorsToTheRight",
+            "Close Editors to the Right in Group",
+            "View",
+        ),
+        |wb, target, w, cx| {
+            let Some(keep) = target.doc else { return };
+            let Some(at) = wb.groups.groups()[target.group].index_of(keep) else {
                 return;
             };
-            if let Some(active) = wb.groups.active_doc() {
-                wb.groups.pin(active);
-            }
-            let docs = wb.group_docs(g).split_off(at + 1);
-            wb.close_docs(g, docs, w, cx)
+            wb.groups.pin(keep);
+            let docs = wb.group_docs(target.group).split_off(at + 1);
+            wb.close_docs(target.group, docs, w, cx)
         },
     );
     register(
@@ -279,12 +362,11 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
         "Close All Editors",
         |wb, w, cx| wb.close_all_editors(w, cx),
     );
-    register(
+    register_targeted(
         reg,
-        "workbench.action.keepEditor",
-        "Keep Editor",
-        |wb, _, cx| {
-            if let Some(doc) = wb.groups.active_doc() {
+        meta("workbench.action.keepEditor", "Keep Editor", "View"),
+        |wb, target, _, cx| {
+            if let Some(doc) = target.doc {
                 wb.groups.pin(doc);
                 cx.notify();
             }

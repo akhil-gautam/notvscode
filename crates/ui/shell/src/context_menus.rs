@@ -1,0 +1,719 @@
+//! Right-click menus, the way VS Code builds them: a registry of menu items keyed by
+//! [`MenuId`] (`MenuRegistry.appendMenuItem`), each with a command, a title, a `group` and
+//! `order`, and `when` / `precondition` clauses over context keys. [`build_menu`] filters the
+//! items by their `when`, drops those whose command is not registered, orders them by group
+//! and order with a separator between groups, and looks up each command's keybinding label.
+//! The result is what [`nv_widgets::context_menu::ContextMenu`] shows.
+//!
+//! Adding an item is one row in [`MENU_ITEMS`]: the integrated terminal's "Open in Integrated
+//! Terminal" (plan 5) or the editor's language-server items (plan 6: Go to Definition, Peek,
+//! Rename Symbol, Format Document, ... in `EditorContext`'s `navigation` and `1_modification`
+//! groups) need their command registered and a row here, and nothing else.
+//!
+//! Rows and their `when` clauses are VS Code 1.140.0's, read from `workbench.desktop.main.js`
+//! (the `N.<MenuId>` `appendMenuItem` calls and the actions' `menu`/`contextMenuOpts`); the
+//! titles are the nls strings it shows.
+use crate::{
+    globals::{AppHandler, Commands, KeymapGlobal, ThemeExt, dispatch_command},
+    theme_ext::color,
+    workbench::Workbench,
+};
+use gpui::{App, AppContext, Context, FocusHandle, Focusable, Subscription, Window};
+use nv_command::{Args, Registry};
+use nv_keymap::{ContextKeys, Keymap, WhenExpr, mac_label};
+use nv_widgets::context_menu::{ContextMenu, ContextMenuEvent, Entry, MenuStyle, Rect};
+use std::cmp::Ordering;
+
+/// A VS Code `MenuId`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuId(pub &'static str);
+
+/// The editor's context menu.
+pub const EDITOR_CONTEXT: MenuId = MenuId("EditorContext");
+/// The editor tab's context menu.
+pub const EDITOR_TITLE_CONTEXT: MenuId = MenuId("EditorTitleContext");
+/// A row (or the empty area) of the Explorer.
+pub const EXPLORER_CONTEXT: MenuId = MenuId("ExplorerContext");
+/// A row of the Search view's results.
+pub const SEARCH_CONTEXT: MenuId = MenuId("SearchContext");
+/// The panel's tab bar.
+pub const PANEL_TITLE_CONTEXT: MenuId = MenuId("PanelTitleContext");
+
+/// What a menu row is.
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    /// Runs the command with this id.
+    Command(&'static str),
+    /// Opens the submenu of the rows registered under this menu id.
+    Submenu(MenuId),
+}
+
+/// One `MenuRegistry.appendMenuItem`.
+#[derive(Clone, Copy, Debug)]
+pub struct MenuItem {
+    pub menu: MenuId,
+    pub kind: Kind,
+    pub title: &'static str,
+    /// Rows of one group are together, groups are separated; `navigation` comes first.
+    pub group: &'static str,
+    pub order: f32,
+    /// The row is shown only when this holds ("" = always).
+    pub when: &'static str,
+    /// The row is enabled only when this holds ("" = always); otherwise it is shown dimmed.
+    pub precondition: &'static str,
+}
+
+const fn cmd(
+    menu: MenuId,
+    command: &'static str,
+    title: &'static str,
+    group: &'static str,
+    order: f32,
+    when: &'static str,
+    precondition: &'static str,
+) -> MenuItem {
+    MenuItem {
+        menu,
+        kind: Kind::Command(command),
+        title,
+        group,
+        order,
+        when,
+        precondition,
+    }
+}
+
+/// The registry: VS Code's rows for the commands this app implements.
+pub const MENU_ITEMS: &[MenuItem] = &[
+    // MenuId.EditorContext
+    cmd(
+        EDITOR_CONTEXT,
+        "editor.action.changeAll",
+        "Change All Occurrences",
+        "1_modification",
+        1.2,
+        "editorTextFocus && !editorReadonly",
+        "",
+    ),
+    cmd(
+        EDITOR_CONTEXT,
+        "editor.action.clipboardCutAction",
+        "Cut",
+        "9_cutcopypaste",
+        1.,
+        "!editorReadonly",
+        "",
+    ),
+    cmd(
+        EDITOR_CONTEXT,
+        "editor.action.clipboardCopyAction",
+        "Copy",
+        "9_cutcopypaste",
+        2.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_CONTEXT,
+        "editor.action.clipboardPasteAction",
+        "Paste",
+        "9_cutcopypaste",
+        4.,
+        "!editorReadonly",
+        "",
+    ),
+    cmd(
+        EDITOR_CONTEXT,
+        "workbench.action.showCommands",
+        "Command Palette...",
+        "z_commands",
+        1.,
+        "!editorSimpleInput",
+        "",
+    ),
+    // MenuId.EditorTitleContext
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "workbench.action.closeActiveEditor",
+        "Close",
+        "1_close",
+        10.,
+        "!activeEditorCannotClose",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "workbench.action.closeOtherEditors",
+        "Close Others",
+        "1_close",
+        20.,
+        "",
+        "groupEditorsCount != 1",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "workbench.action.closeEditorsToTheRight",
+        "Close to the Right",
+        "1_close",
+        30.,
+        "editorTabsVisible",
+        "!activeEditorIsLastInGroup && !multipleEditorsSelectedInGroup",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "workbench.action.closeUnmodifiedEditors",
+        "Close Saved",
+        "1_close",
+        40.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "workbench.action.closeEditorsInGroup",
+        "Close All",
+        "1_close",
+        50.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "workbench.action.files.save",
+        "Save",
+        "1_close_save",
+        10.,
+        "activeEditorIsDirty",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "workbench.action.files.saveAs",
+        "Save As...",
+        "1_close_save",
+        20.,
+        "activeEditorIsDirty",
+        "!multipleEditorsSelectedInGroup",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "copyFilePath",
+        "Copy Path",
+        "1_cutcopypaste",
+        10.,
+        "isFileSystemResource",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "copyRelativeFilePath",
+        "Copy Relative Path",
+        "1_cutcopypaste",
+        20.,
+        "isFileSystemResource",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "revealFileInOS",
+        "Reveal in Finder",
+        "2_files",
+        0.,
+        "isFileSystemResource",
+        "!multipleEditorsSelectedInGroup",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "revealInExplorer",
+        "Reveal in Explorer View",
+        "2_files",
+        1.,
+        "isFileSystemResource",
+        "!multipleEditorsSelectedInGroup",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "workbench.action.keepEditor",
+        "Keep Open",
+        "3_preview",
+        10.,
+        "config.workbench.editor.enablePreview",
+        "!activeEditorIsNotPreview",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "workbench.action.splitEditor",
+        "Split Right",
+        "5_split",
+        10.,
+        "!splitEditorsVertically",
+        "",
+    ),
+    // MenuId.ExplorerContext
+    cmd(
+        EXPLORER_CONTEXT,
+        "explorer.newFile",
+        "New File...",
+        "navigation",
+        4.,
+        "explorerResourceIsFolder",
+        "!explorerResourceReadonly",
+    ),
+    cmd(
+        EXPLORER_CONTEXT,
+        "explorer.newFolder",
+        "New Folder...",
+        "navigation",
+        6.,
+        "explorerResourceIsFolder",
+        "!explorerResourceReadonly",
+    ),
+    cmd(
+        EXPLORER_CONTEXT,
+        "revealFileInOS",
+        "Reveal in Finder",
+        "navigation",
+        20.,
+        "isFileSystemResource",
+        "",
+    ),
+    cmd(
+        EXPLORER_CONTEXT,
+        "copyFilePath",
+        "Copy Path",
+        "6_copypath",
+        10.,
+        "isFileSystemResource",
+        "",
+    ),
+    cmd(
+        EXPLORER_CONTEXT,
+        "copyRelativeFilePath",
+        "Copy Relative Path",
+        "6_copypath",
+        20.,
+        "isFileSystemResource",
+        "",
+    ),
+    cmd(
+        EXPLORER_CONTEXT,
+        "renameFile",
+        "Rename...",
+        "7_modification",
+        10.,
+        "!explorerResourceIsRoot",
+        "!explorerResourceReadonly",
+    ),
+    cmd(
+        EXPLORER_CONTEXT,
+        "moveFileToTrash",
+        "Delete",
+        "7_modification",
+        20.,
+        "!explorerResourceIsRoot && explorerResourceMoveableToTrash",
+        "",
+    ),
+    cmd(
+        EXPLORER_CONTEXT,
+        "deleteFile",
+        "Delete Permanently",
+        "7_modification",
+        20.,
+        "!explorerResourceIsRoot && !explorerResourceMoveableToTrash",
+        "",
+    ),
+];
+
+/// The context keys the rows' `when` and `precondition` clauses read besides the ones the
+/// workbench sets for keybindings ([`crate::CONTEXT_KEYS`]); each menu's source sets them.
+pub const MENU_CONTEXT_KEYS: &[&str] = &[
+    "editorSimpleInput",
+    "activeEditorCannotClose",
+    "groupEditorsCount",
+    "editorTabsVisible",
+    "activeEditorIsLastInGroup",
+    "multipleEditorsSelectedInGroup",
+    "activeEditorIsDirty",
+    "isFileSystemResource",
+    "config.workbench.editor.enablePreview",
+    "activeEditorIsNotPreview",
+    "splitEditorsVertically",
+];
+
+/// VS Code sorts groups with `localeCompare`: punctuation before digits before letters,
+/// character by character (so `1_close` < `1_close_save` < `11_share` < `2_files`);
+/// `navigation` first.
+pub fn group_cmp(a: &str, b: &str) -> Ordering {
+    match (a == "navigation", b == "navigation") {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Less,
+        (false, true) => return Ordering::Greater,
+        _ => {}
+    }
+    let key = |c: char| -> (u8, char) {
+        if c.is_alphabetic() {
+            (2, c.to_lowercase().next().unwrap_or(c))
+        } else if c.is_ascii_digit() {
+            (1, c)
+        } else {
+            (0, c)
+        }
+    };
+    a.chars().map(key).cmp(b.chars().map(key))
+}
+
+fn holds(clause: &str, ctx: &ContextKeys) -> bool {
+    if clause.is_empty() {
+        return true;
+    }
+    match WhenExpr::parse(clause) {
+        Ok(expr) => expr.eval(ctx),
+        Err(err) => {
+            tracing::warn!(clause, %err, "menu clause does not parse");
+            false
+        }
+    }
+}
+
+/// The entries of `menu` in `ctx`: rows whose `when` holds and whose command is registered,
+/// in group and order, separators between groups; a row whose `precondition` fails is
+/// disabled. A submenu with no entries is left out.
+pub fn build_menu(
+    items: &[MenuItem],
+    menu: MenuId,
+    ctx: &ContextKeys,
+    commands: &Registry<AppHandler>,
+    keymap: &Keymap,
+) -> Vec<Entry> {
+    let mut rows: Vec<&MenuItem> = items
+        .iter()
+        .filter(|i| i.menu == menu && holds(i.when, ctx))
+        .filter(|i| match i.kind {
+            Kind::Command(id) => commands.contains(id),
+            Kind::Submenu(_) => true,
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        group_cmp(a.group, b.group).then(a.order.partial_cmp(&b.order).unwrap_or(Ordering::Equal))
+    });
+    let mut entries = Vec::with_capacity(rows.len() * 2);
+    let mut previous: Option<&str> = None;
+    for row in rows {
+        let entry = match row.kind {
+            Kind::Command(id) => {
+                let mut e = Entry::item(id, row.title);
+                if let Some(binding) = keymap.primary_binding_for(id, ctx) {
+                    e = e.with_keybinding(mac_label(&binding));
+                }
+                if !holds(row.precondition, ctx) {
+                    e = e.disabled();
+                }
+                e
+            }
+            Kind::Submenu(sub) => {
+                let inner = build_menu(items, sub, ctx, commands, keymap);
+                if inner.is_empty() {
+                    continue;
+                }
+                Entry::submenu(row.title, inner)
+            }
+        };
+        if previous.is_some_and(|g| g != row.group) {
+            entries.push(Entry::Separator);
+        }
+        previous = Some(row.group);
+        entries.push(entry);
+    }
+    entries
+}
+
+/// How VS Code returns the focus when a context menu goes away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restore {
+    /// To whatever had it (the Explorer's tree, ...).
+    Previous,
+    /// To the active editor (`onHide: groupsView.activeGroup.focus()`).
+    ActiveEditor,
+}
+
+/// What opens a context menu.
+pub(crate) struct MenuRequest {
+    pub menu: MenuId,
+    /// Context keys over the workbench's for the rows' clauses and keybinding labels.
+    pub keys: ContextKeys,
+    /// What the chosen command is given (VS Code's `getActionsContext` / `arg`).
+    pub args: Args,
+    /// Window coordinates.
+    pub anchor: Rect,
+    pub restore: Restore,
+}
+
+/// An open context menu and what runs its commands.
+pub struct OpenMenu {
+    pub(crate) menu: gpui::Entity<ContextMenu>,
+    /// The context VS Code's `getActionsContext`/`menuActionOptions.arg` gives the commands.
+    args: Args,
+    return_focus: Option<FocusHandle>,
+    restore: Restore,
+    _subscription: Subscription,
+}
+
+fn menu_style(cx: &App) -> MenuStyle {
+    let t = cx.theme();
+    MenuStyle {
+        font_family: ".SystemUIFont".into(),
+        background: color(t, "menu.background"),
+        foreground: color(t, "menu.foreground"),
+        selection_background: color(t, "menu.selectionBackground"),
+        selection_foreground: color(t, "menu.selectionForeground"),
+        selection_border: color(t, "menu.selectionBorder"),
+        separator: color(t, "menu.separatorBackground"),
+        border: color(t, "menu.border"),
+        disabled_foreground: color(t, "disabledForeground"),
+    }
+}
+
+/// The anchor VS Code gives a mouse event: a 2×2 box at the pointer.
+pub fn pointer_anchor(position: gpui::Point<gpui::Pixels>) -> Rect {
+    Rect::new(position.x.as_f32(), position.y.as_f32(), 2., 2.)
+}
+
+impl Workbench {
+    /// Shows the menu `request` asks for. Nothing is shown when no row qualifies.
+    pub(crate) fn show_context_menu(
+        &mut self,
+        request: MenuRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let MenuRequest {
+            menu,
+            keys,
+            args,
+            anchor,
+            restore,
+        } = request;
+        let ctx = ContextKeys::layered(&[&self.context(cx), &keys]);
+        let entries = build_menu(
+            MENU_ITEMS,
+            menu,
+            &ctx,
+            &cx.global::<Commands>().0,
+            &cx.global::<KeymapGlobal>().keymap,
+        );
+        // A menu already open goes away without taking the focus back: this one is opening.
+        let return_focus = self
+            .context_menu
+            .take()
+            .and_then(|m| m.return_focus)
+            .or_else(|| window.focused(cx));
+        if entries.is_empty() {
+            return;
+        }
+        let style = menu_style(cx);
+        let widget = cx.new(|cx| ContextMenu::new(entries, anchor, style, window, cx));
+        window.focus(&widget.focus_handle(cx), cx);
+        let subscription = cx.subscribe_in(&widget, window, |wb, _, ev, window, cx| {
+            wb.on_context_menu_event(ev.clone(), window, cx)
+        });
+        self.context_menu = Some(OpenMenu {
+            menu: widget,
+            args,
+            return_focus,
+            restore,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Closes the open context menu, if any, handing the focus back when the menu had it.
+    pub fn dismiss_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_context_menu(window, cx);
+    }
+
+    fn close_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Args> {
+        let open = self.context_menu.take()?;
+        let had_focus = open.menu.focus_handle(cx).contains_focused(window, cx);
+        if had_focus {
+            match (open.restore, open.return_focus) {
+                (Restore::ActiveEditor, _) | (_, None) => self.focus_active_editor(window, cx),
+                (Restore::Previous, Some(handle)) => window.focus(&handle, cx),
+            }
+        }
+        cx.notify();
+        Some(open.args)
+    }
+
+    fn on_context_menu_event(
+        &mut self,
+        ev: ContextMenuEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            ContextMenuEvent::Dismiss => {
+                self.close_context_menu(window, cx);
+            }
+            ContextMenuEvent::Activate(command) => {
+                // The focus goes back first (VS Code hides the menu, then runs the action).
+                if let Some(args) = self.close_context_menu(window, cx) {
+                    dispatch_command(&command, &args, window, cx);
+                }
+            }
+        }
+    }
+
+    /// The editor's menu (`MenuId.EditorContext`) for a right click at `position` in the
+    /// editor of document `id`. The editor has taken the focus and moved its cursor; its
+    /// group becomes the active one.
+    pub(crate) fn show_editor_context_menu(
+        &mut self,
+        id: crate::documents::DocId,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(group) = self
+            .groups
+            .groups()
+            .iter()
+            .position(|g| g.active_doc() == Some(id))
+        {
+            self.groups.focus_group(group);
+        }
+        let mut keys = ContextKeys::new();
+        keys.set_bool("editorSimpleInput", false);
+        // VS Code anchors the editor's menu at the click, one pixel up and left, 2x2.
+        let anchor = Rect::new(position.x.as_f32() - 1., position.y.as_f32() - 1., 2., 2.);
+        self.show_context_menu(
+            MenuRequest {
+                menu: EDITOR_CONTEXT,
+                keys,
+                args: Args::none(),
+                anchor,
+                restore: Restore::ActiveEditor,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The tab menu (`MenuId.EditorTitleContext`) for a right click at `position` on tab `tab`
+    /// of group `group`. As in VS Code the tab is not activated: the menu acts on it
+    /// (`getActionsContext: { groupId, editorIndex }`) and its context keys describe it.
+    pub(crate) fn show_tab_context_menu(
+        &mut self,
+        group: usize,
+        tab: usize,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(g) = self.groups.groups().get(group) else {
+            return;
+        };
+        let Some(t) = g.tabs().get(tab) else { return };
+        let Some(doc) = self.doc(t.doc) else { return };
+        let (id, preview, count) = (doc.id, t.preview, g.tabs().len());
+        let mut keys = ContextKeys::new();
+        // The tab strip is not the editor: its labels show the bindings that hold outside it
+        // (`alt+cmd+c`, not the editor's `cmd+k alt+cmd+c`).
+        for key in ["editorFocus", "editorTextFocus", "textInputFocus"] {
+            keys.set_bool(key, false);
+        }
+        keys.set_bool("activeEditorCannotClose", false);
+        keys.set("groupEditorsCount", count as f64);
+        keys.set_bool("editorTabsVisible", true);
+        keys.set_bool("activeEditorIsLastInGroup", tab + 1 == count);
+        keys.set_bool("multipleEditorsSelectedInGroup", false);
+        keys.set_bool("activeEditorIsDirty", doc.is_dirty(cx));
+        keys.set_bool("isFileSystemResource", doc.path.is_some());
+        keys.set_bool("config.workbench.editor.enablePreview", true);
+        keys.set_bool("activeEditorIsNotPreview", !preview);
+        keys.set_bool("splitEditorsVertically", false);
+        self.show_context_menu(
+            MenuRequest {
+                menu: EDITOR_TITLE_CONTEXT,
+                keys,
+                args: crate::groups::target_args(group, id),
+                anchor: pointer_anchor(position),
+                restore: Restore::ActiveEditor,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Whether a context menu is open.
+    pub fn context_menu_open(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
+    /// The open context menu's entries. For tests.
+    #[doc(hidden)]
+    pub fn context_menu_entries(&self, cx: &App) -> Option<Vec<Entry>> {
+        self.context_menu
+            .as_ref()
+            .map(|m| m.menu.read(cx).entries().to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_sort_like_vs_codes_locale_compare() {
+        let mut groups = vec![
+            "z_commands",
+            "9_cutcopypaste",
+            "navigation",
+            "1_modification",
+            "11_share",
+            "1_close_save",
+            "1_close",
+            "2_files",
+            "1_cutcopypaste",
+        ];
+        groups.sort_by(|a, b| group_cmp(a, b));
+        assert_eq!(
+            groups,
+            vec![
+                "navigation",
+                "1_close",
+                "1_close_save",
+                "1_cutcopypaste",
+                "1_modification",
+                "11_share",
+                "2_files",
+                "9_cutcopypaste",
+                "z_commands",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_clause_parses_and_reads_known_keys() {
+        let known: Vec<&str> = crate::CONTEXT_KEYS
+            .iter()
+            .chain(MENU_CONTEXT_KEYS)
+            .copied()
+            .collect();
+        for item in MENU_ITEMS {
+            for clause in [item.when, item.precondition] {
+                if clause.is_empty() {
+                    continue;
+                }
+                let expr = WhenExpr::parse(clause)
+                    .unwrap_or_else(|e| panic!("{} `{clause}`: {e}", item.title));
+                for key in expr.keys() {
+                    assert!(
+                        known.contains(&key),
+                        "{} reads the unknown context key {key}",
+                        item.title
+                    );
+                }
+            }
+        }
+    }
+}

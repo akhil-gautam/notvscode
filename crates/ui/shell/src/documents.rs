@@ -739,7 +739,7 @@ impl Workbench {
 
     /// Write document `id` on a background thread; the task yields whether it was written.
     /// With `save_as`, or for an untitled document, the save panel picks the path first.
-    fn save_document(
+    pub(crate) fn save_document(
         &mut self,
         id: DocId,
         save_as: bool,
@@ -1116,6 +1116,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let EditorEvent::ContextMenu(position) = ev {
+            self.show_editor_context_menu(id, position, window, cx);
+            return;
+        }
         if ev == EditorEvent::Changed {
             self.refresh_name(id, cx);
             if self.doc(id).is_some_and(|d| d.is_dirty(cx)) {

@@ -592,6 +592,11 @@ impl ContextMenu {
         self.entries.is_empty()
     }
 
+    /// The entries shown, separators tidied.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
     pub fn nav(&self) -> &Nav {
         &self.nav
     }

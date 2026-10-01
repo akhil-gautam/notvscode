@@ -105,6 +105,7 @@ fn every_theme_key_used_by_the_ui_is_in_the_color_registry(cx: &mut TestAppConte
                 || NOT_COLOR_KEYS.contains(&lit.as_str())
                 || nv_shell::CONTEXT_KEYS.contains(&lit.as_str())
                 || nv_editor_view::CONTEXT_KEYS.contains(&lit.as_str())
+                || nv_shell::context_menus::MENU_CONTEXT_KEYS.contains(&lit.as_str())
             {
                 continue;
             }

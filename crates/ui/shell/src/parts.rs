@@ -10,8 +10,8 @@ use crate::{
     workbench::{ActiveWorkbench, Workbench},
 };
 use gpui::{
-    AnyElement, Context, Div, DragMoveEvent, Hsla, MouseButton, Render, SharedString, Stateful,
-    Window, div, prelude::*, px, relative,
+    AnyElement, Context, Div, DragMoveEvent, Hsla, MouseButton, MouseDownEvent, Render,
+    SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 use nv_icons::{Icon, icon};
 
@@ -721,6 +721,13 @@ impl Workbench {
                             st.foreground,
                             cx,
                         ))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |wb, ev: &MouseDownEvent, window, cx| {
+                                wb.show_tab_context_menu(gi, ix, ev.position, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
                         .on_click(cx.listener(move |wb, ev: &gpui::ClickEvent, window, cx| {
                             wb.activate(gi, ix, window, cx);
                             if ev.click_count() >= 2 {
@@ -1098,6 +1105,7 @@ impl Render for Workbench {
         let status = self.render_status_bar(&c, cx);
         let palette = self.quick.as_ref().map(|q| q.picker.clone());
         let picker = self.render_breadcrumb_picker(window, cx);
+        let context_menu = self.context_menu.as_ref().map(|m| m.menu.clone());
         div()
             .id("workbench")
             .track_focus(&self.focus_handle)
@@ -1145,5 +1153,6 @@ impl Render for Workbench {
                     .left(px(left))
                     .child(p)
             }))
+            .children(context_menu)
     }
 }

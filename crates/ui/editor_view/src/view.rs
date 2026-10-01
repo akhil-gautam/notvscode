@@ -46,10 +46,13 @@ pub const CONTEXT_KEYS: [&str; 10] = [
     "replaceInputFocussed",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EditorEvent {
     Focused,
     Blurred,
+    /// A right click on the text (the cursor already moved there unless it was inside a
+    /// selection): the host shows the editor's context menu at this window position.
+    ContextMenu(gpui::Point<gpui::Pixels>),
     /// Text or selections changed (status bar, dirty dot, context keys). Scrolling alone
     /// only repaints.
     Changed,
@@ -1123,6 +1126,37 @@ impl EditorView {
         cx.notify();
     }
 
+    /// VS Code `ContextMenuController._onContextMenu`: focus the editor, put the cursor at the
+    /// click unless a selection already contains it, and ask for the menu. Only the text
+    /// has one: the scrollbars and the minimap do not.
+    fn on_right_mouse_down(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.minimap_at(ev.position).is_some() || self.scrollbar_at(ev.position).is_some() {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        self.marked = None;
+        let offset = self.offset_for_position(ev.position);
+        let inside = self
+            .editor()
+            .selections()
+            .ranges()
+            .iter()
+            .any(|r| r.start() <= offset && offset <= r.end());
+        if !inside {
+            self.update_editor(cx, |ed| {
+                ed.set_selections(nv_text::Selections::single(nv_text::SelRange::new(
+                    offset, offset,
+                )))
+            });
+        }
+        cx.emit(EditorEvent::ContextMenu(ev.position));
+    }
+
     /// The pointer over the minimap shows its slider.
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((mm, _, y)) = self.minimap_at(ev.position) {
@@ -1259,6 +1293,7 @@ impl Render for EditorView {
                     .size_full()
                     .on_key_down(cx.listener(Self::on_key_down))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
                     // VS Code's scrollable element listens on the whole editor
                     // (`listenOnDomNode`); typing must not count as the pointer leaving.
                     .on_hover(cx.listener(Self::on_hover))

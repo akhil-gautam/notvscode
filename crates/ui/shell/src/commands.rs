@@ -19,6 +19,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::groups::register_group_commands(reg);
     crate::explorer::register_explorer_commands(reg);
     crate::explorer_ops::register_file_op_commands(reg);
+    crate::path_commands::register_path_commands(reg);
     crate::search_view::register_search_commands(reg);
     crate::panel::register_panel_commands(reg);
     reg.register(
@@ -292,20 +293,24 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
         Rc::new(|_, _window, cx| Workbench::update_active(cx, Workbench::select_theme)),
     )
     .expect("unique");
-    reg.register(
+    crate::groups::register_targeted(
+        reg,
         meta("workbench.action.files.save", "Save", "File"),
-        Rc::new(|_, _window, cx| {
-            Workbench::update_active(cx, |wb, window, cx| wb.save_active(window, cx))
-        }),
-    )
-    .expect("unique");
-    reg.register(
+        |wb, target, window, cx| {
+            if let Some(id) = target.doc {
+                wb.save_document(id, false, window, cx).detach();
+            }
+        },
+    );
+    crate::groups::register_targeted(
+        reg,
         meta("workbench.action.files.saveAs", "Save As...", "File"),
-        Rc::new(|_, _window, cx| {
-            Workbench::update_active(cx, |wb, window, cx| wb.save_active_as(window, cx))
-        }),
-    )
-    .expect("unique");
+        |wb, target, window, cx| {
+            if let Some(id) = target.doc {
+                wb.save_document(id, true, window, cx).detach();
+            }
+        },
+    );
     reg.register(
         meta(
             "workbench.action.files.newUntitledFile",
@@ -341,11 +346,13 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
         )
         .expect("unique");
     }
-    reg.register(
+    crate::groups::register_targeted(
+        reg,
         meta("workbench.action.closeActiveEditor", "Close Editor", "View"),
-        Rc::new(|_, _window, cx| {
-            Workbench::update_active(cx, |wb, window, cx| wb.close_active(window, cx))
-        }),
-    )
-    .expect("unique");
+        |wb, target, window, cx| {
+            if let Some(id) = target.doc {
+                wb.close(target.group, id, window, cx);
+            }
+        },
+    );
 }

@@ -1,11 +1,13 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 159 implemented, 844 deferred
+# commands: 163 implemented, 840 deferred
 # when keys: 40 implemented, 395 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
 implemented closeFindWidget
+implemented copyFilePath
+implemented copyRelativeFilePath
 implemented cursorBottom
 implemented cursorBottomSelect
 implemented cursorDown
@@ -83,6 +85,7 @@ implemented outdent
 implemented redo
 implemented removeSecondaryCursors
 implemented renameFile
+implemented revealFileInOS
 implemented search.action.focusNextSearchResult
 implemented search.action.focusPreviousSearchResult
 implemented search.action.replaceAll
@@ -104,6 +107,7 @@ implemented workbench.action.closeFolder
 implemented workbench.action.closeGroup
 implemented workbench.action.closeOtherEditors
 implemented workbench.action.closeQuickOpen
+implemented workbench.action.closeUnmodifiedEditors
 implemented workbench.action.closeWindow
 implemented workbench.action.files.newUntitledFile
 implemented workbench.action.files.openFile
@@ -215,8 +219,6 @@ deferred collapseSectionCodeAction
 deferred commentsClearFilterText
 deferred commentsFocusFilter
 deferred commentsFocusViewFromFilter
-deferred copyFilePath
-deferred copyRelativeFilePath
 deferred cursorColumnSelectDown
 deferred cursorColumnSelectLeft
 deferred cursorColumnSelectPageDown
@@ -636,7 +638,6 @@ deferred repl.execute
 deferred repl.focusLastItemExecuted
 deferred repl.input.focus
 deferred rerunSearchEditorSearch
-deferred revealFileInOS
 deferred revealReference
 deferred saveAll
 deferred scm.acceptInput
@@ -815,7 +816,6 @@ deferred workbench.action.chat.undoEdits
 deferred workbench.action.chat.voiceInputMode.holdToTalk
 deferred workbench.action.closeAllGroups
 deferred workbench.action.closeModalEditor
-deferred workbench.action.closeUnmodifiedEditors
 deferred workbench.action.compareEditor.nextChange
 deferred workbench.action.compareEditor.openSide
 deferred workbench.action.compareEditor.previousChange
