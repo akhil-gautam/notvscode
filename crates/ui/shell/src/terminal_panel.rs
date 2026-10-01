@@ -16,12 +16,13 @@ use nv_command::Args;
 use nv_command::{CommandId, CommandMeta, Registry};
 use nv_icons::{Icon, icon};
 use nv_keymap::ContextKeys;
+use nv_terminal::shell_env::{self, Probe, SHELL_ENV_TIMEOUT};
 use nv_terminal::{
     Launch, LaunchContext, Terminal, TerminalOptions, TerminalSize,
     alacritty_terminal::term::TermMode, default_launch, links::LinkTarget,
 };
 use nv_terminal_view::{TerminalView, TerminalViewEvent};
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 /// How terminals start: a shell in a pseudoterminal (the app calls [`enable_pty`]), or a
 /// terminal with no process (tests: gpui's test scheduler cannot take wakeups from the PTY
@@ -38,7 +39,39 @@ impl Global for TerminalBackend {}
 /// background (an app started from the Dock lacks it).
 pub fn enable_pty(cx: &mut App) {
     cx.set_global(TerminalBackend::Pty);
-    nv_terminal::shell_env::resolve_in_background();
+    if let Some(probe) = shell_env::resolve_in_background() {
+        use_shell_env(probe, cx);
+    }
+}
+
+/// The read of the login shell's environment that terminals start from.
+pub struct ShellEnvProbe(pub Arc<Probe>);
+impl Global for ShellEnvProbe {}
+
+/// How often a wait for the login shell's environment looks at it.
+const SHELL_ENV_POLL: Duration = Duration::from_millis(25);
+
+/// Terminals start from `probe`'s environment, and one created before it is read waits for
+/// it, at most [`SHELL_ENV_TIMEOUT`] (VS Code awaits `getResolvedShellEnv`). A read that
+/// fails is reported, as VS Code's notification is.
+pub fn use_shell_env(probe: Arc<Probe>, cx: &mut App) {
+    cx.set_global(ShellEnvProbe(probe.clone()));
+    cx.spawn(async move |cx| {
+        // The read ends by itself: it is killed at its own timeout.
+        while probe.pending() {
+            cx.background_executor().timer(SHELL_ENV_POLL).await;
+        }
+        if let Some(Err(err)) = probe.result() {
+            let text = err.to_string();
+            cx.update(|cx| {
+                Workbench::update_active(cx, move |wb, _, cx| {
+                    wb.show_error(text);
+                    cx.notify();
+                })
+            });
+        }
+    })
+    .detach();
 }
 
 /// How soon after its launch an exit counts as a failure to launch (VS Code
@@ -87,6 +120,8 @@ pub struct Terminals {
     next_id: u32,
     /// A terminal was created in this window (`terminalHasBeenCreated`).
     pub created: bool,
+    /// Terminals asked for that wait for the login shell's environment.
+    pub waiting: usize,
 }
 
 impl Terminals {
@@ -150,15 +185,54 @@ const INITIAL_SIZE: TerminalSize = TerminalSize {
 impl Workbench {
     /// Start a terminal with the default profile in the workspace folder, as a new group or
     /// (with `split`) beside the active terminal, and focus it. A shell that cannot start
-    /// shows VS Code's `launchFail` message.
+    /// shows VS Code's `launchFail` message. While the login shell's environment is being
+    /// read it starts once that is done (`None` now), with the terminal view shown.
     pub fn create_terminal(
         &mut self,
         split: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u32> {
+        let Some(probe) = cx
+            .try_global::<ShellEnvProbe>()
+            .map(|p| p.0.clone())
+            .filter(|p| p.pending())
+        else {
+            return self.start_terminal(split, window, cx);
+        };
+        self.terminals.waiting += 1;
+        self.panel_visible = true;
+        self.panel_view = PanelView::Terminal;
+        cx.spawn_in(window, async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let deadline = executor.now() + SHELL_ENV_TIMEOUT;
+            while probe.pending() && executor.now() < deadline {
+                executor.timer(SHELL_ENV_POLL).await;
+            }
+            crate::documents::update_workbench(&this, cx, |wb, window, cx| {
+                wb.terminals.waiting -= 1;
+                let split = split && !wb.terminals.is_empty();
+                wb.start_terminal(split, window, cx);
+            })
+            .await;
+        })
+        .detach();
+        cx.notify();
+        None
+    }
+
+    fn start_terminal(
+        &mut self,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<u32> {
         let settings = self.settings.settings();
-        let ctx = LaunchContext::current(self.folder.clone(), env!("CARGO_PKG_VERSION"));
+        let env = match cx.try_global::<ShellEnvProbe>() {
+            Some(probe) => probe.0.env().cloned(),
+            None => shell_env::resolved().cloned(),
+        };
+        let ctx = LaunchContext::with_env(self.folder.clone(), env!("CARGO_PKG_VERSION"), env);
         let launch = default_launch(&settings.terminal, &ctx);
         let options = TerminalOptions::from_settings(&settings.terminal);
         let terminal = match cx
@@ -319,7 +393,7 @@ impl Workbench {
     pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel_visible = true;
         self.panel_view = PanelView::Terminal;
-        if self.terminals.is_empty() {
+        if self.terminals.is_empty() && self.terminals.waiting == 0 {
             self.create_terminal(false, window, cx);
         } else {
             self.focus_active_terminal(window, cx);

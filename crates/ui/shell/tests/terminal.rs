@@ -4,6 +4,8 @@ mod support;
 
 use gpui::TestAppContext;
 use nv_shell::panel::PanelView;
+use nv_terminal::shell_env::{Probe, SHELL_ENV_TIMEOUT, ShellEnvError};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use support::{Harness, setup};
 
 fn count(h: &Harness, cx: &mut TestAppContext) -> (usize, usize) {
@@ -298,7 +300,9 @@ fn maximizing_the_hidden_terminal_panel_focuses_a_terminal(cx: &mut TestAppConte
 #[gpui::test]
 fn a_shell_that_cannot_start_says_why(cx: &mut TestAppContext) {
     let h = setup(cx);
-    cx.update(nv_shell::terminal_panel::enable_pty);
+    // Real shells, without `enable_pty`'s read of the login shell's environment (the
+    // terminal would wait for it).
+    cx.update(|cx| cx.set_global(nv_shell::terminal_panel::TerminalBackend::Pty));
     h.window
         .update(cx, |wb, _, _| {
             wb.settings
@@ -323,6 +327,79 @@ fn a_shell_that_cannot_start_says_why(cx: &mut TestAppContext) {
     assert_eq!(
         h.window.update(cx, |wb, _, _| wb.panel_view).unwrap(),
         PanelView::Terminal
+    );
+}
+
+fn launch_env(h: &Harness, cx: &mut TestAppContext) -> BTreeMap<String, String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.terminals.active().map(|t| t.launch.env.clone()).unwrap()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_terminal_waits_for_the_login_shells_environment(cx: &mut TestAppContext) {
+    // The app reads it at launch, so the first terminal usually asks before it is read.
+    let h = setup(cx);
+    let probe = Arc::new(Probe::default());
+    cx.update(|cx| nv_shell::terminal_panel::use_shell_env(probe.clone(), cx));
+    run(&h, cx, "workbench.action.terminal.new");
+    assert_eq!(count(&h, cx), (0, 0));
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.panel_view).unwrap(),
+        PanelView::Terminal
+    );
+    // Showing the view again does not ask for a second one.
+    run(&h, cx, "workbench.action.terminal.focus");
+    probe.finish(Ok(BTreeMap::from([(
+        "FROM_LOGIN_SHELL".to_string(),
+        "yes".to_string(),
+    )])));
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(count(&h, cx), (1, 1));
+    assert_eq!(
+        launch_env(&h, cx)
+            .get("FROM_LOGIN_SHELL")
+            .map(String::as_str),
+        Some("yes")
+    );
+    // Once it is read, a terminal starts at once.
+    run(&h, cx, "workbench.action.terminal.new");
+    assert_eq!(count(&h, cx), (2, 2));
+}
+
+#[gpui::test]
+fn a_terminal_waits_for_the_login_shells_environment_up_to_its_timeout(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let probe = Arc::new(Probe::default());
+    cx.update(|cx| nv_shell::terminal_panel::use_shell_env(probe.clone(), cx));
+    run(&h, cx, "workbench.action.terminal.new");
+    cx.executor()
+        .advance_clock(SHELL_ENV_TIMEOUT - Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(count(&h, cx), (0, 0));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(
+        count(&h, cx),
+        (1, 1),
+        "it starts with the app's environment"
+    );
+    // A read that fails says why (VS Code's notification).
+    probe.finish(Err(ShellEnvError::Timeout));
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.status_message())
+            .unwrap()
+            .as_deref(),
+        Some(
+            "Unable to resolve your shell environment in a reasonable time. Please review \
+             your shell configuration and restart."
+        )
     );
 }
 

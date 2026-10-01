@@ -9,7 +9,7 @@ use std::{
     os::unix::process::{CommandExt, ExitStatusExt},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
-    sync::{OnceLock, mpsc::RecvTimeoutError},
+    sync::{Arc, OnceLock, mpsc::RecvTimeoutError},
     time::{Duration, Instant},
 };
 
@@ -92,34 +92,65 @@ fn signal_name(signal: &Option<i32>) -> String {
     name.to_string()
 }
 
-static RESOLVED: OnceLock<Result<BTreeMap<String, String>, ShellEnvError>> = OnceLock::new();
+/// A read of the login shell's environment: pending until it finishes.
+#[derive(Debug, Default)]
+pub struct Probe(OnceLock<Result<BTreeMap<String, String>, ShellEnvError>>);
 
-/// Start reading the login shell's environment on a background thread, unless this process
-/// was started from a terminal and so already has it (VS Code skips it when launched from
-/// its CLI).
-pub fn resolve_in_background() {
-    // SAFETY: `isatty` only inspects the descriptor.
-    if unsafe { libc::isatty(0) } == 1 || RESOLVED.get().is_some() {
-        return;
+impl Probe {
+    /// The read finished (only the first result counts).
+    pub fn finish(&self, result: Result<BTreeMap<String, String>, ShellEnvError>) {
+        let _ = self.0.set(result);
     }
-    let Some(shell) = crate::launch::system_shell() else {
-        return;
-    };
-    std::thread::spawn(move || {
-        let env = resolve(Path::new(&shell), SHELL_ENV_TIMEOUT);
-        if let Err(err) = &env {
-            tracing::warn!(%shell, %err, "the login shell's environment could not be read");
-        }
-        let _ = RESOLVED.set(env);
+
+    pub fn pending(&self) -> bool {
+        self.0.get().is_none()
+    }
+
+    pub fn result(&self) -> Option<&Result<BTreeMap<String, String>, ShellEnvError>> {
+        self.0.get()
+    }
+
+    /// The environment it read, unless it failed or read none.
+    pub fn env(&self) -> Option<&BTreeMap<String, String>> {
+        self.0
+            .get()
+            .and_then(|r| r.as_ref().ok())
+            .filter(|env| !env.is_empty())
+    }
+}
+
+static PROBE: OnceLock<Arc<Probe>> = OnceLock::new();
+
+/// Start reading the login shell's environment on a background thread (once: later calls
+/// return the same read), unless this process was started from a terminal and so already
+/// has it (VS Code skips it when launched from its CLI); `None` then.
+pub fn resolve_in_background() -> Option<Arc<Probe>> {
+    if let Some(probe) = PROBE.get() {
+        return Some(probe.clone());
+    }
+    // SAFETY: `isatty` only inspects the descriptor.
+    if unsafe { libc::isatty(0) } == 1 {
+        return None;
+    }
+    let shell = crate::launch::system_shell()?;
+    let probe = PROBE.get_or_init(|| {
+        let probe = Arc::new(Probe::default());
+        let read = probe.clone();
+        std::thread::spawn(move || {
+            let env = resolve(Path::new(&shell), SHELL_ENV_TIMEOUT);
+            if let Err(err) = &env {
+                tracing::warn!(%shell, %err, "the login shell's environment could not be read");
+            }
+            read.finish(env);
+        });
+        probe
     });
+    Some(probe.clone())
 }
 
 /// The login shell's environment, once [`resolve_in_background`] has read one.
 pub fn resolved() -> Option<&'static BTreeMap<String, String>> {
-    RESOLVED
-        .get()
-        .and_then(|r| r.as_ref().ok())
-        .filter(|env| !env.is_empty())
+    PROBE.get()?.env()
 }
 
 /// Run `shell` as an interactive login shell with `VSCODE_RESOLVING_ENVIRONMENT=1`, and read
