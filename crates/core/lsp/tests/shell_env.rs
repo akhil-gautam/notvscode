@@ -8,10 +8,40 @@ use std::time::{Duration, Instant};
 
 /// An executable shell script standing in for `$SHELL`; the real one is run as
 /// `$SHELL -ilc <script>`, and the fake ignores its arguments.
+///
+/// It has been run once before it is returned (with `NV_WARM` set, which makes it exit at
+/// once). macOS scans a freshly written executable on its first run, which on a loaded
+/// machine takes seconds, and a test whose shell must be up inside a few-second deadline
+/// would otherwise kill it before its first line ran.
 fn fake_shell(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join("fake-shell");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\n[ -n \"$NV_WARM\" ] && exit 0\n{body}\n"),
+    )
+    .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A process forked by another test thread while the file was open for writing holds it
+    // for a moment: running it then fails as busy.
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        match std::process::Command::new(&path)
+            .env("NV_WARM", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                assert!(Instant::now() < until, "the fake shell stays busy");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => {
+                result.expect("the fake shell runs");
+                break;
+            }
+        }
+    }
     path
 }
 
@@ -175,7 +205,7 @@ fn assert_group_gone(leader: u32) {
 
 fn leader_pid(file: &Path) -> u32 {
     std::fs::read_to_string(file)
-        .unwrap()
+        .expect("the shell ran its first line")
         .trim()
         .parse()
         .expect("the shell wrote its pid")
@@ -214,11 +244,11 @@ fn a_shell_that_hangs_is_killed_with_everything_it_started() {
     );
     let start = Instant::now();
     assert_eq!(resolve(&shell, Duration::from_secs(3)), None);
-    assert!(
-        start.elapsed() < Duration::from_secs(8),
-        "{:?}",
-        start.elapsed()
-    );
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    // The capture ended at its deadline, not early (a shell that failed to start also reads
+    // as no environment, and would leave nothing to check).
+    assert!(took >= Duration::from_secs(3), "{took:?}");
     assert_group_gone(leader_pid(&pid));
 }
 
