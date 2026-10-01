@@ -118,7 +118,11 @@ pub enum SearchPath {
 impl SearchPath {
     /// `$PATH`, then the install directories of rustup, Homebrew, Go, npm, pip and Volta.
     pub fn from_env() -> Self {
-        let mut all: Vec<PathBuf> = std::env::var_os("PATH")
+        Self::with_path(std::env::var_os("PATH"))
+    }
+
+    fn with_path(path: Option<std::ffi::OsString>) -> Self {
+        let mut all: Vec<PathBuf> = path
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
@@ -143,6 +147,16 @@ impl SearchPath {
             }
         }
         SearchPath::Dirs(dirs)
+    }
+
+    /// Like [`SearchPath::from_env`] with the login shell's `PATH` (see
+    /// [`crate::shell_env`]) in place of the process's, when the shell gave one. Waits for
+    /// the shell if it is still running.
+    pub fn from_login_env() -> Self {
+        let login = crate::shell_env::login_env()
+            .and_then(|env| env.iter().find(|(k, _)| k == "PATH"))
+            .map(|(_, v)| std::ffi::OsString::from(v));
+        Self::with_path(login.or_else(|| std::env::var_os("PATH")))
     }
 
     /// The full path of `program` (an absolute path is checked as is).

@@ -29,7 +29,7 @@ impl Global for LspConfig {}
 pub fn enable_language_servers(cx: &mut App) {
     cx.set_global(LspConfig(HubConfig {
         registry: Registry::builtin(),
-        search: SearchPath::from_env(),
+        search: SearchPath::from_login_env(),
         launcher: Arc::new(ProcessLauncher),
     }));
 }

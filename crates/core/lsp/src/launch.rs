@@ -3,7 +3,7 @@
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 /// A resolved server command: the executable's path and its arguments.
@@ -35,14 +35,11 @@ pub struct ProcessLauncher;
 
 impl Launcher for ProcessLauncher {
     fn launch(&self, command: &ServerCommand, root: &Path) -> std::io::Result<Transport> {
-        let mut cmd = Command::new(&command.program);
-        cmd.args(&command.args)
-            .stdin(Stdio::piped())
+        // The login shell's environment when the app has read it (see [`crate::shell_env`]).
+        let mut cmd = crate::shell_env::command_for(command, root, crate::shell_env::captured());
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if root.is_dir() {
-            cmd.current_dir(root);
-        }
         cmd.spawn().map(Transport::Process)
     }
 }

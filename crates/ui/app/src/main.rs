@@ -2,6 +2,8 @@ use gpui::{App, AppContext, TitlebarOptions, WindowBounds, WindowOptions, point,
 use nv_shell::{Workbench, window as nv_window};
 
 fn main() {
+    // The login shell's environment (language servers' `PATH`) is read while the app starts.
+    nv_lsp::shell_env::start_capture();
     // RUST_LOG when set, else info (keymap load reports, skipped keybindings).
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));

@@ -3565,6 +3565,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "nv_lsp",
  "nv_settings",
  "nv_shell",
  "nv_workspace",

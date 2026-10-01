@@ -17,6 +17,7 @@ mod pending;
 pub mod position;
 pub mod registry;
 pub mod semantic_tokens;
+pub mod shell_env;
 pub mod sync;
 pub mod uri;
 
