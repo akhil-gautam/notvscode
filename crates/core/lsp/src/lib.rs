@@ -27,7 +27,10 @@ pub use completion::{CompletionModel, Match, Suggestion};
 pub use diagnostics::{
     Counts, DiagnosticStore, Marker, MarkerNav, Related, Selected, Severity, pack_number,
 };
-pub use edit::{EditError, text_edits, workspace_edit_files};
+pub use edit::{
+    DocumentEdits, EditError, apply_text_edits, text_edits, workspace_edit_documents,
+    workspace_edit_files,
+};
 pub use fuzzy::{FuzzyOptions, FuzzyScore};
 pub use hub::{Document, HubConfig, HubEvent, LspHub, MAX_RESTARTS, RESTART_WINDOW, ServerRef};
 pub use launch::{Launcher, ProcessLauncher, ServerCommand, Transport};

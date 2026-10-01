@@ -119,3 +119,64 @@ fn changes_maps_are_ordered_by_file_and_file_operations_are_refused() {
         Err(EditError::NotAFile(_))
     ));
 }
+
+#[test]
+fn the_expected_version_of_each_document_is_kept() {
+    use nv_lsp::workspace_edit_documents;
+    let mut a = doc_edit("/w/a.rs", vec![OneOf::Left(edit(0, 0, 0, 0, "a"))]);
+    a.text_document.version = Some(7);
+    let b = doc_edit("/w/b.rs", vec![OneOf::Left(edit(0, 0, 0, 0, "b"))]);
+    let we = WorkspaceEdit {
+        document_changes: Some(DocumentChanges::Edits(vec![a, b])),
+        ..Default::default()
+    };
+    let docs = workspace_edit_documents(&we).unwrap();
+    assert_eq!(docs[0].version, Some(7));
+    assert_eq!(docs[1].version, None);
+}
+
+/// A file written to disk gets the same text as an open document: same-position inserts
+/// keep the array order (LSP), in every order the edits arrive in.
+#[test]
+fn disk_and_editor_paths_apply_edits_identically() {
+    use nv_lsp::apply_text_edits;
+    use nv_text::{Buffer, SelRange, Selections};
+    let text = "alpha\nbeta\ngamma\n";
+    let cases: Vec<Vec<TextEdit>> = vec![
+        vec![edit(0, 0, 0, 0, "A"), edit(0, 0, 0, 0, "B")],
+        vec![
+            edit(1, 2, 1, 2, "X"),
+            edit(0, 0, 0, 0, "A"),
+            edit(1, 2, 1, 2, "Y"),
+        ],
+        vec![
+            edit(0, 5, 1, 0, " "),
+            edit(1, 0, 1, 0, "[1]"),
+            edit(1, 0, 1, 0, "[2]"),
+            edit(1, 0, 1, 4, "BETA"),
+        ],
+        vec![
+            edit(2, 5, 2, 5, "!"),
+            edit(2, 5, 2, 5, "?"),
+            edit(2, 0, 2, 0, "> "),
+        ],
+    ];
+    for edits in cases {
+        let rope = Rope::from_str(text);
+        let disk = apply_text_edits(&rope, &edits);
+        let mut buffer = Buffer::new(text);
+        let applied = buffer.apply_edits(
+            &text_edits(&rope, &edits),
+            &Selections::single(SelRange::new(0, 0)),
+        );
+        match (disk, applied) {
+            (Ok(disk), Ok(_)) => assert_eq!(disk, buffer.rope().to_string(), "{edits:?}"),
+            (Err(_), Err(_)) => {}
+            (disk, applied) => panic!("{edits:?}: {disk:?} vs {applied:?}"),
+        }
+    }
+    let rope = Rope::from_str("ab");
+    let both = apply_text_edits(&rope, &[edit(0, 0, 0, 0, "1"), edit(0, 0, 0, 0, "2")]).unwrap();
+    assert_eq!(both, "12ab", "array order");
+    assert!(apply_text_edits(&rope, &[edit(0, 0, 0, 2, "x"), edit(0, 1, 0, 2, "y")]).is_err());
+}

@@ -263,3 +263,117 @@ fn without_a_config_no_server_starts(cx: &mut TestAppContext) {
     assert!(h.bounds(cx, "status-infos-icon").is_none());
     assert!(h.bounds(cx, "status-errors-icon").is_some());
 }
+
+fn versioned_edit(
+    path: &std::path::Path,
+    version: Option<i32>,
+    text: &str,
+) -> nv_lsp::lsp::WorkspaceEdit {
+    use nv_lsp::lsp::{
+        DocumentChanges, OneOf, OptionalVersionedTextDocumentIdentifier, Position, Range,
+        TextDocumentEdit, TextEdit, WorkspaceEdit,
+    };
+    WorkspaceEdit {
+        document_changes: Some(DocumentChanges::Edits(vec![TextDocumentEdit {
+            text_document: OptionalVersionedTextDocumentIdentifier {
+                uri: nv_lsp::path_to_uri(path),
+                version,
+            },
+            edits: vec![OneOf::Left(TextEdit::new(
+                Range::new(Position::new(0, 0), Position::new(0, 0)),
+                text.into(),
+            ))],
+        }])),
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn a_versioned_edit_for_a_changed_document_is_refused(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "one\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    let id = active_id(&h, cx);
+    let old = h
+        .window
+        .update(cx, |wb, _, _| wb.document_version(id))
+        .unwrap()
+        .expect("the hub has the document");
+    set_text(&h, cx, "two\n");
+    let apply = |edit, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| wb.apply_workspace_edit(&edit, cx))
+            .unwrap()
+    };
+    // The server computed the edit for the text before the typing: stale.
+    let refused = apply(versioned_edit(&p, Some(old), "X"), cx);
+    let reason = refused.expect_err("a stale edit is refused");
+    assert!(reason.contains("has changed in the meantime"), "{reason}");
+    assert_eq!(h.text(cx), "two\n");
+    // The current version, or none, applies.
+    let now = h
+        .window
+        .update(cx, |wb, _, _| wb.document_version(id))
+        .unwrap()
+        .unwrap();
+    assert_ne!(now, old);
+    assert_eq!(apply(versioned_edit(&p, Some(now), "Y"), cx), Ok(()));
+    assert_eq!(h.text(cx), "Ytwo\n");
+    assert_eq!(apply(versioned_edit(&p, None, "Z"), cx), Ok(()));
+    assert_eq!(h.text(cx), "ZYtwo\n");
+}
+
+#[gpui::test]
+fn an_edit_for_a_read_only_editor_is_refused(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "one\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |ed| ed.options.read_only = true)
+            })
+        })
+        .unwrap();
+    let result = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.apply_workspace_edit(&versioned_edit(&p, None, "X"), cx)
+        })
+        .unwrap();
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(h.text(cx), "one\n");
+}
+
+#[gpui::test]
+fn same_position_inserts_keep_their_order_on_disk_too(cx: &mut TestAppContext) {
+    use nv_lsp::lsp::{Position, Range, TextEdit, WorkspaceEdit};
+    let h = setup(cx, &[]);
+    let open = h.file("a.rs", "x\n");
+    let closed = h.file("b.rs", "x\n");
+    h.open(cx, &open);
+    ready(&h, cx);
+    let at = Position::new(0, 0);
+    let inserts = || {
+        vec![
+            TextEdit::new(Range::new(at, at), "A".into()),
+            TextEdit::new(Range::new(at, at), "B".into()),
+        ]
+    };
+    let mut changes = std::collections::HashMap::new();
+    changes.insert(nv_lsp::path_to_uri(&open), inserts());
+    changes.insert(nv_lsp::path_to_uri(&closed), inserts());
+    let edit = WorkspaceEdit {
+        changes: Some(changes),
+        ..Default::default()
+    };
+    let result = h
+        .window
+        .update(cx, |wb, _, cx| wb.apply_workspace_edit(&edit, cx))
+        .unwrap();
+    assert_eq!(result, Ok(()));
+    assert_eq!(h.text(cx), "ABx\n");
+    assert_eq!(std::fs::read_to_string(&closed).unwrap(), "ABx\n");
+}

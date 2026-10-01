@@ -379,25 +379,55 @@ impl Workbench {
         edit: &lsp::WorkspaceEdit,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let files = nv_lsp::workspace_edit_files(edit).map_err(|e| e.to_string())?;
-        for (path, edits) in files {
+        let files = nv_lsp::workspace_edit_documents(edit).map_err(|e| e.to_string())?;
+        // Check every open document first, so a refusal changes nothing.
+        let mut targets = Vec::new();
+        for file in &files {
             let doc = self
                 .documents
                 .iter()
-                .find(|d| d.path.as_deref() == Some(&path) || d.key.as_deref() == Some(&path))
+                .find(|d| {
+                    d.path.as_deref() == Some(&file.path) || d.key.as_deref() == Some(&file.path)
+                })
                 .filter(|d| !d.loading)
-                .map(|d| d.view.clone());
+                .map(|d| (d.id, d.view.clone()));
+            if let Some((id, view)) = &doc {
+                if view.read(cx).editor().options.read_only {
+                    return Err(format!(
+                        "{}: cannot edit in read-only editor",
+                        file.path.display()
+                    ));
+                }
+                if let Some(expected) = file.version {
+                    // What the server heard last must include the user's latest typing.
+                    self.lsp_changed(*id, cx);
+                    if self
+                        .document_version(*id)
+                        .is_some_and(|current| current != expected)
+                    {
+                        return Err(format!(
+                            "{} has changed in the meantime",
+                            nv_lsp::path_to_uri(&file.path).as_str()
+                        ));
+                    }
+                }
+            }
+            targets.push(doc);
+        }
+        for (file, doc) in files.into_iter().zip(targets) {
             match doc {
-                Some(view) => {
+                Some((id, view)) => {
                     let result = view.update(cx, |v, cx| {
                         v.update_editor(cx, |ed| {
-                            let byte_edits = nv_lsp::text_edits(ed.rope(), &edits);
+                            let byte_edits = nv_lsp::text_edits(ed.rope(), &file.edits);
                             ed.apply_edits(&byte_edits)
                         })
                     });
-                    result.map_err(|e| format!("{}: {e}", path.display()))?;
+                    result.map_err(|e| format!("{}: {e}", file.path.display()))?;
+                    // The server hears of the edit before it hears the edit was applied.
+                    self.lsp_changed(id, cx);
                 }
-                None => write_edits(&path, &edits)?,
+                None => write_edits(&file.path, &file.edits)?,
             }
         }
         Ok(())
@@ -444,6 +474,12 @@ impl Workbench {
     pub fn server_for(&self, id: DocId) -> Option<nv_lsp::ServerRef<'_>> {
         let lsp = self.lsp.as_ref()?;
         lsp.hub.server_for(lsp.open.get(&id)?)
+    }
+
+    /// The LSP version the hub has for a document (what the server last heard).
+    pub fn document_version(&self, id: DocId) -> Option<i32> {
+        let lsp = self.lsp.as_ref()?;
+        Some(lsp.hub.document(lsp.open.get(&id)?)?.version)
     }
 
     /// Open `path` (a preview unless `pin`) and select `range` once its text is there, in
@@ -525,20 +561,10 @@ impl Workbench {
 fn write_edits(path: &Path, edits: &[lsp::TextEdit]) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     let text = std::fs::read_to_string(path).map_err(fail)?;
-    let mut rope = nv_text::Rope::from_str(&text);
-    let mut byte_edits = nv_lsp::text_edits(&rope, edits);
-    byte_edits.sort_by_key(|e| std::cmp::Reverse((e.range.start, e.range.end)));
-    for w in byte_edits.windows(2) {
-        if w[1].range.end > w[0].range.start {
-            return Err(format!("{}: overlapping edits", path.display()));
-        }
-    }
-    for e in &byte_edits {
-        rope.remove(e.range.clone())
-            .and_then(|()| rope.insert(e.range.start, &e.new_text))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    std::fs::write(path, rope.to_string()).map_err(fail)
+    let rope = nv_text::Rope::from_str(&text);
+    let result =
+        nv_lsp::apply_text_edits(&rope, edits).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(path, result).map_err(fail)
 }
 
 pub(crate) fn register_lsp_commands(reg: &mut nv_command::Registry<crate::globals::AppHandler>) {
