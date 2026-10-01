@@ -114,6 +114,18 @@ pub struct Workbench {
     pub(crate) pending_selection: Option<(PathBuf, u32, std::ops::Range<usize>)>,
     /// Each visible editor's symbol path at the cursor (the breadcrumbs).
     pub(crate) breadcrumb_symbols: HashMap<DocId, Vec<(String, nv_syntax::SymbolKind)>>,
+    /// The editors whose outline is behind their text, and the pause after which it is
+    /// built again.
+    pub(crate) breadcrumb_debounce: Option<crate::breadcrumbs::SymbolsDebounce>,
+    /// Each group's breadcrumb row scroll.
+    pub(crate) breadcrumb_scroll:
+        std::cell::RefCell<HashMap<usize, crate::breadcrumbs::CrumbScroll>>,
+    /// The open breadcrumb picker.
+    pub breadcrumb_picker: Option<crate::breadcrumb_picker::BreadcrumbPicker>,
+    pub picker_focus: FocusHandle,
+    pub(crate) picker_focused: bool,
+    /// The crumb whose press just closed its own picker: its click does not open it again.
+    pub(crate) picker_ignore_once: Option<(usize, usize)>,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -177,7 +189,18 @@ impl Workbench {
                 .unwrap_or(true)
         });
         let explorer_focus = cx.focus_handle();
+        let picker_focus = cx.focus_handle();
         let focus_subscriptions = vec![
+            cx.on_focus(&picker_focus, window, |wb: &mut Self, _, cx| {
+                wb.picker_focused = true;
+                cx.notify();
+            }),
+            // VS Code's picker closes when the focus leaves it.
+            cx.on_blur(&picker_focus, window, |wb: &mut Self, window, cx| {
+                wb.picker_focused = false;
+                wb.close_breadcrumb_picker(false, window, cx);
+                cx.notify();
+            }),
             cx.on_focus(&explorer_focus, window, |wb: &mut Self, _, cx| {
                 wb.explorer_focused = true;
                 cx.notify();
@@ -235,6 +258,12 @@ impl Workbench {
             search: None,
             pending_selection: None,
             breadcrumb_symbols: HashMap::new(),
+            breadcrumb_debounce: None,
+            breadcrumb_scroll: Default::default(),
+            breadcrumb_picker: None,
+            picker_focus,
+            picker_focused: false,
+            picker_ignore_once: None,
             _focus_subscriptions: focus_subscriptions,
         }
     }

@@ -334,6 +334,14 @@ impl Editor {
         self.symbols.as_ref().map_or(&[], |(_, s)| s)
     }
 
+    /// The last outline [`Editor::document_symbols`] built, and whether it is for the
+    /// current text: callers that must not walk the tree on every keystroke (the
+    /// breadcrumbs) use it while the text changes and refresh after a pause.
+    pub fn last_document_symbols(&self) -> Option<(&[nv_syntax::Symbol], bool)> {
+        let (version, symbols) = self.symbols.as_ref()?;
+        Some((symbols, *version == self.buffer.version()))
+    }
+
     // ---- viewport -------------------------------------------------------------------------
 
     /// Top visible display row; fractional while pixel-scrolling.

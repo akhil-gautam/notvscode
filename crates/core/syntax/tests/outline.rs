@@ -1,5 +1,6 @@
 use nv_syntax::{
-    LanguageRegistry, Symbol, SymbolKind, SyntaxState, document_symbols, flatten, symbol_path_at,
+    LanguageRegistry, Symbol, SymbolKind, SyntaxState, document_symbols, flatten,
+    symbol_at_indices, symbol_indices_at, symbol_path_at,
 };
 use nv_text::Rope;
 
@@ -181,6 +182,14 @@ fn the_breadcrumb_path_is_the_chain_of_containing_symbols() {
         .collect();
     assert_eq!(path, ["a", "S", "f"]);
     assert!(symbol_path_at(&syms, src.len()).is_empty());
+    let g = src.find("g()").unwrap();
+    assert_eq!(symbol_indices_at(&syms, g), [0, 1]);
+    assert_eq!(
+        symbol_at_indices(&syms, &[0, 1]).map(|s| s.name.as_str()),
+        Some("g")
+    );
+    assert_eq!(symbol_at_indices(&syms, &[0, 5]), None);
+    assert_eq!(symbol_at_indices(&syms, &[]), None);
     let flat = flatten(&syms);
     assert_eq!(flat[1].container, Some("a"));
     assert_eq!(SymbolKind::Struct as u8, 22);

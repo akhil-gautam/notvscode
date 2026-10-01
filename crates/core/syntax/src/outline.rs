@@ -196,6 +196,30 @@ pub fn symbol_path_at(symbols: &[Symbol], offset: usize) -> Vec<&Symbol> {
     path
 }
 
+/// [`symbol_path_at`] as indices: the child index at each level, outermost first.
+pub fn symbol_indices_at(symbols: &[Symbol], offset: usize) -> Vec<usize> {
+    let mut path = Vec::new();
+    let mut level = symbols;
+    while let Some(i) = level
+        .iter()
+        .position(|s| s.range.start <= offset && offset <= s.range.end)
+    {
+        path.push(i);
+        level = &level[i].children;
+    }
+    path
+}
+
+/// The symbol at an index path (as [`symbol_indices_at`] returns it).
+pub fn symbol_at_indices<'a>(symbols: &'a [Symbol], path: &[usize]) -> Option<&'a Symbol> {
+    let (&first, rest) = path.split_first()?;
+    let mut s = symbols.get(first)?;
+    for &i in rest {
+        s = s.children.get(i)?;
+    }
+    Some(s)
+}
+
 /// Every symbol, depth first in document order.
 pub fn flatten(symbols: &[Symbol]) -> Vec<FlatSymbol<'_>> {
     fn go<'a>(
