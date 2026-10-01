@@ -218,6 +218,8 @@ pub struct AgentSession {
     repo: Option<Repo>,
     turn: u64,
     before: Option<Checkpoint>,
+    /// Turn diffs started and not yet delivered as input.
+    diffs_pending: usize,
     inputs: async_channel::Sender<Input>,
 }
 
@@ -316,6 +318,7 @@ impl AgentSession {
             queued: None,
             handoff: None,
             awaiting_checkpoint: false,
+            diffs_pending: 0,
             permissions: Vec::new(),
             terminals: Terminals::new(),
             review: ReviewSet::default(),
@@ -387,6 +390,11 @@ impl AgentSession {
     }
     pub fn review_mut(&mut self) -> &mut ReviewSet {
         &mut self.review
+    }
+    /// A turn's changes on disk are still being collected (off the UI thread, after the turn
+    /// ended): the working set does not have them yet.
+    pub fn turn_diff_pending(&self) -> bool {
+        self.diffs_pending > 0
     }
     /// True from the user's message until the agent ends the turn.
     pub fn is_busy(&self) -> bool {
@@ -584,6 +592,7 @@ impl AgentSession {
                 }
             }
             InputKind::TurnDiff { files, skipped } => {
+                self.diffs_pending = self.diffs_pending.saturating_sub(1);
                 if !skipped.is_empty() {
                     let paths: Vec<_> = skipped.iter().map(|p| p.display().to_string()).collect();
                     self.notice(
@@ -948,18 +957,20 @@ impl AgentSession {
             return;
         };
         let tx = self.inputs.clone();
-        let _ = thread::Builder::new()
+        self.diffs_pending += 1;
+        let spawned = thread::Builder::new()
             .name("turn-diff".into())
             .spawn(move || {
-                let (files, skipped) = match turn_diff(&repo, &before) {
-                    Ok(diff) => diff,
-                    Err(e) => {
-                        tracing::warn!("turn diff failed: {e}");
-                        return;
-                    }
-                };
+                // Always delivered, empty when the diff failed, so the count settles.
+                let (files, skipped) = turn_diff(&repo, &before).unwrap_or_else(|e| {
+                    tracing::warn!("turn diff failed: {e}");
+                    (Vec::new(), Vec::new())
+                });
                 let _ = tx.send_blocking(Input(InputKind::TurnDiff { files, skipped }));
             });
+        if spawned.is_err() {
+            self.diffs_pending -= 1;
+        }
     }
 
     fn end_turn(&mut self, stop: Stop) {

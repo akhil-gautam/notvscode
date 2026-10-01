@@ -59,9 +59,12 @@ fn focus_editor(h: &support::Harness, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// The turn is over and the working set has its changes, including those the turn-end diff
+/// of the disk collects on a thread of its own (a move made before it arrives would show up
+/// in it as a deletion and a new file).
 fn finished(h: &support::Harness, cx: &mut TestAppContext) {
     h.until(cx, "the agent edits", |p, _| {
-        !p.is_busy() && pending(p) == 1
+        !p.is_busy() && !p.session().is_some_and(|s| s.turn_diff_pending()) && pending(p) == 1
     });
 }
 
