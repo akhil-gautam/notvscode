@@ -26,6 +26,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// How long a server with no open document keeps running. Neither VS Code nor the
+/// specification has a value (a language client runs until its extension stops it), so
+/// this is the app's own: five minutes.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
 /// The largest document a server is told about: VS Code's `_MODEL_SYNC_LIMIT` (50 MiB),
 /// past which `isTooLargeForSyncing` keeps the model from the extension host. It is decided
 /// when the document opens, so such a document is never copied for a server either.
@@ -116,6 +121,8 @@ struct Instance {
     state: State,
     /// Times of recent crashes (vscode-languageclient's `restarts`).
     crashes: Vec<Instant>,
+    /// Since when no document uses the server (see [`LspHub::stop_idle`]).
+    idle_since: Option<Instant>,
 }
 
 /// What `textDocumentSync` asks for.
@@ -211,7 +218,7 @@ impl LspHub {
     }
 
     /// The workspace folder: files inside it share one server per language, rooted there.
-    /// A file outside it gets a server rooted at its own folder. When it changes, every
+    /// Files outside it share another, rooted at the folder of the first. When it changes, every
     /// server stops and the documents open again in servers for the new roots (VS Code
     /// starts a new extension host for another folder).
     pub fn set_workspace(&mut self, folder: Option<PathBuf>) {
@@ -392,7 +399,7 @@ impl LspHub {
                 let Some(spec) = self.config.registry.spec_for(&doc.language) else {
                     return;
                 };
-                vec![(spec, self.root_of(path))]
+                vec![(spec, self.root_for(path, spec))]
             }
             None => {
                 let mut keys: Vec<_> = self
@@ -406,6 +413,17 @@ impl LspHub {
         };
         for key in keys {
             self.failed.remove(&key);
+            // Found while the old server still runs: files outside the workspace are
+            // rooted by it.
+            let paths: Vec<PathBuf> = self
+                .documents
+                .iter()
+                .filter(|(p, d)| {
+                    self.config.registry.spec_for(&d.language) == Some(key.0)
+                        && self.root_for(p, key.0) == key.1
+                })
+                .map(|(p, _)| p.clone())
+                .collect();
             if let Some(ix) = self
                 .servers
                 .iter()
@@ -417,15 +435,6 @@ impl LspHub {
                     server_id: old.server.id(),
                 });
             }
-            let paths: Vec<PathBuf> = self
-                .documents
-                .iter()
-                .filter(|(p, d)| {
-                    self.config.registry.spec_for(&d.language) == Some(key.0)
-                        && self.root_of(p) == key.1
-                })
-                .map(|(p, _)| p.clone())
-                .collect();
             let id = paths.first().and_then(|p| {
                 let language = self.documents[p].language.clone();
                 self.server_of(p, &language)
@@ -471,6 +480,33 @@ impl LspHub {
                     server: self.config.registry.specs[spec].name.clone(),
                 });
             }
+        }
+    }
+
+    /// Stop the servers no document has used for [`IDLE_TIMEOUT`]. Call it now and then
+    /// (the app does every half minute); a server is idle from the first call that finds
+    /// no document open in it.
+    pub fn stop_idle(&mut self, now: Instant) {
+        let mut stopped = false;
+        let documents = &self.documents;
+        self.servers.retain_mut(|i| {
+            let id = i.server.id();
+            if documents.values().any(|d| d.server == Some(id)) {
+                i.idle_since = None;
+                return true;
+            }
+            let since = *i.idle_since.get_or_insert(now);
+            if now.saturating_duration_since(since) < IDLE_TIMEOUT {
+                return true;
+            }
+            tracing::info!(server = i.server.name(), "stopping an idle language server");
+            i.server.stop();
+            self.events.push(HubEvent::Stopped { server_id: id });
+            stopped = true;
+            false
+        });
+        if stopped {
+            self.events.push(HubEvent::CapabilitiesChanged);
         }
     }
 
@@ -685,20 +721,32 @@ impl LspHub {
         }
     }
 
-    fn root_of(&self, path: &Path) -> PathBuf {
-        match &self.workspace {
-            Some(ws) if path.starts_with(ws) => ws.clone(),
-            _ => path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from("/")),
+    /// The root of the server for `path` of server `spec`: the workspace folder for files
+    /// in it. Files outside it share the one such server that runs (as a language client's
+    /// default client serves every file outside the workspace folders); the first of them
+    /// roots it at its own folder.
+    fn root_for(&self, path: &Path, spec: usize) -> PathBuf {
+        if let Some(ws) = &self.workspace
+            && path.starts_with(ws)
+        {
+            return ws.clone();
         }
+        if let Some(running) = self
+            .servers
+            .iter()
+            .find(|i| i.spec == spec && Some(&i.root) != self.workspace.as_ref())
+        {
+            return running.root.clone();
+        }
+        path.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("/"))
     }
 
     /// The server for a document of `language` at `path`, started if needed.
     fn server_of(&mut self, path: &Path, language: &str) -> Option<ServerId> {
         let spec = self.config.registry.spec_for(language)?;
-        let root = self.root_of(path);
+        let root = self.root_for(path, spec);
         if self.failed.contains(&(spec, root.clone())) {
             return None;
         }
@@ -755,6 +803,7 @@ impl LspHub {
                     server,
                     state: State::Starting,
                     crashes: Vec::new(),
+                    idle_since: None,
                 });
                 Some(id)
             }

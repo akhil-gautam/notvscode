@@ -574,3 +574,71 @@ fn opening_a_document_after_the_install_starts_the_server_too() {
         "{events:?}"
     );
 }
+
+#[test]
+fn files_outside_the_workspace_share_one_running_server_per_spec() {
+    let mut hub = hub(&[]);
+    let (a, b, c, d) = (
+        path("a.fake"),
+        PathBuf::from("/elsewhere/b.fake"),
+        PathBuf::from("/other/place/c.fake"),
+        PathBuf::from("/third/d.fake"),
+    );
+    for (p, text) in [(&a, "a"), (&b, "b"), (&c, "c"), (&d, "d")] {
+        hub.open(p, "fake", &Rope::from_str(text));
+    }
+    // The workspace server, and one for everything outside it.
+    assert_eq!(hub.running().len(), 2, "{:?}", hub.running());
+    ready(&mut hub, &b);
+    ready(&mut hub, &c);
+    ready(&mut hub, &d);
+    let id = |p: &Path| hub.server_for(p).unwrap().server.id();
+    assert_eq!(id(&b), id(&c));
+    assert_eq!(id(&c), id(&d));
+    assert_ne!(id(&a), id(&b));
+    assert_eq!(server_text(&hub, &d).as_deref(), Some("d"));
+    assert_eq!(server_text(&hub, &b).as_deref(), Some("b"));
+}
+
+#[test]
+fn a_server_with_no_open_documents_stops_after_five_minutes() {
+    use nv_lsp::IDLE_TIMEOUT;
+    let mut hub = hub(&[]);
+    let (a, b) = (path("a.fake"), path("b.fake"));
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    hub.open(&b, "fake", &Rope::from_str("b"));
+    ready(&mut hub, &a);
+    let t0 = Instant::now();
+    // Busy: nothing stops.
+    hub.stop_idle(t0);
+    hub.stop_idle(t0 + IDLE_TIMEOUT * 2);
+    assert_eq!(hub.running().len(), 1);
+    hub.close(&a);
+    hub.stop_idle(t0 + IDLE_TIMEOUT * 2);
+    assert_eq!(hub.running().len(), 1, "one document is still open");
+    hub.close(&b);
+    let t1 = t0 + IDLE_TIMEOUT * 3;
+    hub.stop_idle(t1);
+    hub.stop_idle(t1 + IDLE_TIMEOUT - Duration::from_secs(1));
+    assert_eq!(hub.running().len(), 1, "not yet");
+    // A document opening in the meantime keeps it.
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    hub.stop_idle(t1 + IDLE_TIMEOUT * 2);
+    assert_eq!(hub.running().len(), 1);
+    hub.close(&a);
+    let t2 = t1 + IDLE_TIMEOUT * 3;
+    hub.stop_idle(t2);
+    let events = hub.take_events();
+    hub.stop_idle(t2 + IDLE_TIMEOUT);
+    assert!(hub.running().is_empty());
+    assert!(
+        hub.take_events()
+            .iter()
+            .any(|e| matches!(e, HubEvent::Stopped { .. })),
+        "{events:?}"
+    );
+    // The next document starts it again.
+    hub.open(&a, "fake", &Rope::from_str("again"));
+    ready(&mut hub, &a);
+    assert_eq!(server_text(&hub, &a).as_deref(), Some("again"));
+}

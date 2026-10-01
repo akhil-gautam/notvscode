@@ -19,6 +19,9 @@ use std::{
     time::Instant,
 };
 
+/// How often servers without documents are looked for.
+const IDLE_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How windows find and start language servers. Without it (after [`crate::init`] alone)
 /// windows start none; the app sets the built-in table with [`enable_language_servers`],
 /// tests a fake server.
@@ -58,6 +61,7 @@ pub struct LspState {
     /// Workspace edits from the servers and the editor features, one at a time.
     pub(crate) edits: crate::workspace_edit::EditQueue,
     _pump: Task<()>,
+    _idle: Task<()>,
 }
 
 impl Drop for LspState {
@@ -84,6 +88,22 @@ impl LspState {
                 }
             }
         });
+        // Servers nobody uses any more stop (see `LspHub::stop_idle`).
+        let idle = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(IDLE_CHECK).await;
+                let live = update_workbench(&this, cx, |wb, _, cx| {
+                    if let Some(lsp) = &mut wb.lsp {
+                        lsp.hub.stop_idle(Instant::now());
+                    }
+                    wb.lsp_drain(cx);
+                })
+                .await;
+                if live.is_none() {
+                    break;
+                }
+            }
+        });
         Some(Self {
             hub,
             diagnostics: DiagnosticStore::default(),
@@ -91,6 +111,7 @@ impl LspState {
             missing: HashSet::new(),
             edits: Default::default(),
             _pump: pump,
+            _idle: idle,
         })
     }
 }
