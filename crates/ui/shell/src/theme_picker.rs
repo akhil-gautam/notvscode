@@ -219,7 +219,14 @@ mod tests {
         std::fs::write(&real, "{\n  // mine\n  \"editor.fontSize\": 14\n}\n").unwrap();
         let link = dir.path().join("settings");
         std::os::unix::fs::symlink(&real, &link).unwrap();
+        let inode = |p: &std::path::Path| {
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap())
+        };
+        let before = inode(&real);
         assert!(matches!(write_color_theme(&link, "Light Modern"), Ok(true)));
+        // A temp file renamed over it, not the file truncated and written in place: a crash
+        // between the two would leave an empty settings file.
+        assert_ne!(inode(&real), before, "the file was replaced, not rewritten");
         assert!(
             std::fs::symlink_metadata(&link)
                 .unwrap()

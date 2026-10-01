@@ -111,6 +111,27 @@ fn a_document_opened_before_the_server_is_ready_reaches_it_with_later_edits() {
     assert_eq!(hub.document(&p).unwrap().version, 2);
 }
 
+/// A document opened again (after a reload) goes on from its version, not from 1: an answer the
+/// server computed for the text before is for a version the document no longer has.
+#[test]
+fn a_document_opened_again_keeps_its_version_going_up() {
+    let mut hub = hub(&[]);
+    let p = path("a.fake");
+    let text = Rope::from_str("one");
+    hub.open(&p, "fake", &text);
+    ready(&mut hub, &p);
+    let (cs, after) = edit(&text, 0..0, "x");
+    hub.change(&p, &[cs], &after);
+    let before = hub.document(&p).unwrap().version;
+    assert_eq!(before, 2);
+    hub.open(&p, "fake", &Rope::from_str("reloaded"));
+    assert!(hub.document(&p).unwrap().version > before);
+    // A document that was closed in between starts afresh, as a new file.
+    hub.close(&p);
+    hub.open(&p, "fake", &Rope::from_str("again"));
+    assert_eq!(hub.document(&p).unwrap().version, 1);
+}
+
 #[test]
 fn incremental_edits_after_astral_characters_keep_the_server_in_step() {
     let mut hub = hub(&[]);

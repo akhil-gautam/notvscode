@@ -476,33 +476,62 @@ fn a_rename_over_an_open_file_closes_the_replaced_document(cx: &mut TestAppConte
     assert_eq!(text_of(&h, cx, &b).as_deref(), Some("a\n"));
 }
 
-/// The carried edit of step 4 (INT-7 C2): a move that starts after the edit was accepted,
-/// while it waits for other work, still refuses a file nobody had open.
+/// The carried edit of step 4 (INT-7 C2): a move that starts while the edit waits for a file
+/// to load (the load is held by hand) still refuses a file nobody had open, whole.
 #[gpui::test]
-fn a_move_that_starts_before_the_edit_applies_still_refuses_the_file(cx: &mut TestAppContext) {
+fn a_move_that_starts_while_the_edit_waits_for_a_load_refuses_the_file(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     let open = h.file("o.rs", "o\n");
     h.open(cx, &open);
     ready(&h, cx);
-    let created = h.dir.join("made.rs");
-    // The edit creates `made.rs` and edits it; an Explorer move of that name starts first
-    // (the edit has not run yet: it checks and applies in its own turn).
-    let key = created.clone();
-    h.window
-        .update(cx, |wb, _, _| {
-            wb.begin_move_for_test(&created, &key);
-        })
+    let id = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().id)
         .unwrap();
+    let created = h.dir.join("made.rs");
     let edit = operations(vec![
+        edit_of(&open, "X"),
         DocumentChangeOperation::Op(ResourceOp::Create(CreateFile {
             uri: nv_lsp::path_to_uri(&created),
             options: None,
             annotation_id: None,
         })),
         edit_of(&created, "fresh\n"),
-        edit_of(&open, "X"),
     ]);
-    let reason = apply_edit(&h, cx, &edit).expect_err("made.rs is being moved");
+    // The text of `o.rs` has not arrived: the edit waits for it.
+    h.window
+        .update(cx, |wb, _, _| wb.hold_load_for_test(id, true))
+        .unwrap();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.apply_workspace_edit(
+                &edit,
+                Box::new(move |_, result, _, _| *out.borrow_mut() = Some(result)),
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(slot.borrow().is_none(), "still waiting for the load");
+    // The move of the created file starts now, in the middle of the wait.
+    let key = created.clone();
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.begin_move_for_test(&created, &key);
+        })
+        .unwrap();
+    h.window
+        .update(cx, |wb, _, _| wb.hold_load_for_test(id, false))
+        .unwrap();
+    until(cx, "the edit", |_| slot.borrow().is_some());
+    let reason = slot
+        .borrow()
+        .clone()
+        .unwrap()
+        .expect_err("made.rs is being moved");
     assert!(reason.contains("being moved"), "{reason}");
     assert!(!has_document(&h, cx, &created));
     assert!(!created.exists(), "nothing was created");

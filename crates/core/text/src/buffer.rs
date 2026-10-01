@@ -145,6 +145,14 @@ impl Buffer {
         }
     }
 
+    /// This buffer counting its versions from `version`: a buffer that replaces another one
+    /// (a reload) goes on from the old one's, so a version recorded before is never taken for
+    /// one of the new text.
+    pub fn starting_at_version(mut self, version: u64) -> Self {
+        self.version = version;
+        self
+    }
+
     pub fn rope(&self) -> &Rope {
         &self.rope
     }

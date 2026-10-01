@@ -147,17 +147,20 @@ fn an_agent_write_to_a_dirty_document_does_not_save_the_users_typing(cx: &mut Te
     );
 }
 
-/// X1-I1 (4): a file that changed on disk behind a clean buffer is not overwritten by an agent
-/// write computed from the old text.
+/// X1-I1 (4), and the review's note: a file that changed on disk behind a clean buffer is not
+/// overwritten by an agent write computed from the old text; the refusal says "read it
+/// again" and that can now succeed, as the editor has taken the file's text meanwhile (the
+/// agent's `fs/read_text_file` answers from the editor), so the next attempt goes through.
 #[gpui::test]
-fn an_agent_write_to_a_document_stale_on_disk_is_refused(cx: &mut TestAppContext) {
+fn an_agent_write_to_a_document_stale_on_disk_is_refused_and_the_document_reloaded(
+    cx: &mut TestAppContext,
+) {
     let (h, file) = agent(cx, false);
     // A formatter in the terminal rewrote the file; the watcher has not run yet.
     fs::write(&file, "external change!\n").unwrap();
     send(&h, cx, "go");
     h.until(cx, "the turn ends", |p, _| !p.is_busy());
     assert_eq!(fs::read_to_string(&file).unwrap(), "external change!\n");
-    assert_eq!(h.text(cx), BEFORE);
     let said = h.panel(cx).read_with(cx, |p, _| {
         p.thread()
             .entries
@@ -169,6 +172,17 @@ fn an_agent_write_to_a_document_stale_on_disk_is_refused(cx: &mut TestAppContext
             .collect::<String>()
     });
     assert!(said.contains("changed on disk"), "{said}");
+    assert_eq!(
+        h.text(cx),
+        "external change!\n",
+        "the editor holds the file's text now, so a read gives the agent the real one"
+    );
+    assert!(!h.edited(cx));
+    // The agent tries again, from the text it reads now.
+    send(&h, cx, "again");
+    h.until(cx, "the agent edits", |p, _| !p.is_busy());
+    assert_eq!(h.text(cx), AFTER);
+    assert_eq!(fs::read_to_string(&file).unwrap(), AFTER);
 }
 
 /// X1-I1 (5): an Explorer move of the file in flight holds the agent's write back.
@@ -211,37 +225,83 @@ fn an_agent_write_creates_the_file_of_a_new_file_document(cx: &mut TestAppContex
     assert!(!wb_doc(&h, cx, |d, cx| d.is_dirty(cx)), "no longer new");
 }
 
-/// X1-I4: Undo reads the agent's text from the record. An editor with unsaved typing is
-/// not the agent's text and is not undone with it.
+/// X1-I4 (R-I1), as VS Code's `_doReject`: Undo reverts the agent's hunks in the editor even
+/// though the user has typed since, the typing outside them stays, and nothing is written
+/// (the document is not all the agent's: `allEditsAreFromUs` is false).
 #[gpui::test]
-fn undo_leaves_a_document_with_the_users_typing_alone(cx: &mut TestAppContext) {
-    let (h, file) = agent(cx, true);
-    cx.simulate_input(h.any, "typed ");
-    let typed = h.text(cx);
+fn undo_keeps_the_users_typing_and_saves_nothing(cx: &mut TestAppContext) {
+    let (h, file) = agent(cx, false);
     send(&h, cx, "go");
-    h.until(cx, "the agent edits", |p, _| {
-        !p.is_busy() && pending(p) == 1
-    });
-    assert_eq!(fs::read_to_string(&file).unwrap(), AFTER, "on disk");
-    assert_eq!(h.text(cx), typed, "the editor keeps the user's text");
-    cx.simulate_keystrokes(h.any, "cmd-backspace");
+    finished(&h, cx);
+    assert_eq!(fs::read_to_string(&file).unwrap(), AFTER, "the agent saved");
+    focus_editor(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-down");
+    cx.simulate_input(h.any, "typed");
+    assert!(wb_doc(&h, cx, |d, cx| d.is_dirty(cx)));
+    cx.simulate_keystrokes(h.any, "ctrl-cmd-i cmd-backspace");
     cx.simulate_prompt_answer("Yes");
     cx.run_until_parked();
-    assert_eq!(h.text(cx), typed, "the user's typing is not undone");
+    assert_eq!(
+        h.text(cx),
+        format!("{BEFORE}typed"),
+        "the agent's change is undone, the user's typing is not"
+    );
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         AFTER,
-        "nothing was written"
+        "the user's typing was not saved for them"
     );
+    assert!(wb_doc(&h, cx, |d, cx| d.is_dirty(cx)), "still unsaved");
     h.panel(cx).read_with(cx, |p, _| {
-        assert_eq!(pending(p), 1, "the change stays to review");
-        assert!(
-            p.notices()
-                .iter()
-                .any(|n| n.text.contains("unsaved changes")),
-            "the user is told"
-        );
+        assert_eq!(pending(p), 0, "decided");
+        assert!(p.notices().is_empty(), "{:?}", p.notices());
     });
+}
+
+/// R-I1: with every edit the agent's, the undo is saved.
+#[gpui::test]
+fn undo_of_a_clean_document_is_saved(cx: &mut TestAppContext) {
+    let (h, file) = agent(cx, false);
+    send(&h, cx, "go");
+    finished(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-backspace");
+    cx.simulate_prompt_answer("Yes");
+    h.until(cx, "undone", |p, _| pending(p) == 0);
+    assert_eq!(h.text(cx), BEFORE);
+    assert_eq!(fs::read_to_string(&file).unwrap(), BEFORE);
+    assert!(!wb_doc(&h, cx, |d, cx| d.is_dirty(cx)));
+}
+
+/// R-I1: a file the user moved in the app is reviewed at its new path.
+#[gpui::test]
+fn undo_after_the_user_moved_the_file_reverts_the_new_path(cx: &mut TestAppContext) {
+    let (h, file) = agent(cx, false);
+    send(&h, cx, "go");
+    finished(&h, cx);
+    let moved = file.with_file_name("b.rs");
+    let from = file.clone();
+    let to = moved.clone();
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&from, &from))
+        .unwrap();
+    fs::rename(&file, &moved).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&from, &from, &to, &before, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.panel(cx).read_with(cx, |p, _| {
+        assert_eq!(pending(p), 1);
+        assert!(p.session().unwrap().review().file(&moved).is_some());
+    });
+    cx.simulate_keystrokes(h.any, "cmd-backspace");
+    cx.simulate_prompt_answer("Yes");
+    h.until(cx, "undone", |p, _| pending(p) == 0);
+    assert_eq!(fs::read_to_string(&moved).unwrap(), BEFORE);
+    assert!(!file.exists(), "the old name is not recreated");
+    assert_eq!(h.text(cx), BEFORE);
 }
 
 /// X1-I4: after the user has saved or reverted, the same Undo puts the agent's change back.
@@ -267,4 +327,28 @@ fn undo_works_once_the_document_is_clean(cx: &mut TestAppContext) {
     h.until(cx, "undone", |p, _| pending(p) == 0);
     assert_eq!(fs::read_to_string(&file).unwrap(), BEFORE);
     assert_eq!(h.text(cx), BEFORE);
+}
+
+/// X1-M3 (a): a read-only editor (a file that is not UTF-8) cannot take edits. When the host
+/// reports the file changed on disk, it is not adopted as if the editor had its text: the
+/// document keeps the stamp it read, so the disk check reloads it.
+#[gpui::test]
+fn an_agent_change_to_a_read_only_document_is_left_to_the_disk_check(cx: &mut TestAppContext) {
+    use nv_agent_panel::Documents;
+    let h = support::fake::setup_chat(cx, |_| support::steps(json!([])));
+    let file = h.dir.join("b.rs");
+    fs::write(&file, [0xff, 0xfe, b'a', 0x80, b'\n']).unwrap();
+    h.open(cx, &file);
+    ready(&h, cx);
+    assert!(wb_doc(&h, cx, |d, _| d.meta.read_only), "not editable");
+    let read = wb_doc(&h, cx, |d, _| d.disk_stamp());
+    fs::write(&file, "text now\n").unwrap();
+    let docs = nv_shell::chat::WorkbenchDocuments(h.window.root(cx).unwrap().downgrade());
+    cx.update(|cx| docs.reload(std::slice::from_ref(&file), cx));
+    assert_eq!(
+        wb_doc(&h, cx, |d, _| d.disk_stamp()),
+        read,
+        "the editor was not marked as holding the new file"
+    );
+    assert_ne!(read, nv_fs::stamp(&file));
 }

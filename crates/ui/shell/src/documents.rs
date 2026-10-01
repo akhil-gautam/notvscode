@@ -33,6 +33,13 @@ use std::{
 /// and close meanwhile.
 pub type DocId = u64;
 
+/// Why an agent's write to a document was refused. `stale`: the file changed on disk since the
+/// document read it, and the document should take the file's text.
+pub(crate) struct AgentWriteRefused {
+    pub message: String,
+    pub stale: bool,
+}
+
 pub struct Document {
     pub id: DocId,
     /// The file on disk (or to be created), as it was opened or saved: VS Code keeps the
@@ -698,7 +705,13 @@ impl Workbench {
             insert_spaces,
             ..EditorOptions::default()
         };
-        let editor = Editor::new(Buffer::from_rope(loaded.rope), language, options);
+        // A reload goes on from the old editor's version: see `Buffer::starting_at_version`.
+        let version = self.documents[ix].view.read(cx).editor().version();
+        let editor = Editor::new(
+            Buffer::from_rope(loaded.rope).starting_at_version(version + 1),
+            language,
+            options,
+        );
         let style = crate::settings::editor_style(&settings, cx);
         let blinks = crate::settings::cursor_blinks(&settings);
         let doc = &mut self.documents[ix];
@@ -1093,9 +1106,10 @@ impl Workbench {
     /// or an Explorer move of the file is under way, and not when the file changed on disk
     /// since the document read or wrote it (the editor's text is not what the agent saw).
     /// `Err` says why not.
-    pub(crate) fn check_agent_write(&self, id: DocId) -> Result<(), String> {
+    pub(crate) fn check_agent_write(&self, id: DocId) -> Result<(), AgentWriteRefused> {
+        let refuse = |message: String, stale: bool| Err(AgentWriteRefused { message, stale });
         let Some(doc) = self.doc(id) else {
-            return Err("the file is not open".to_string());
+            return refuse("the file is not open".to_string(), false);
         };
         let name = doc.file_name();
         let moving = doc.saves.moving > 0
@@ -1104,15 +1118,18 @@ impl Workbench {
                 .flatten()
                 .any(|p| self.is_moving(p));
         if moving || doc.save_in_flight() || doc.save_queued() {
-            return Err(format!("{name} is being saved or moved; try again"));
+            return refuse(format!("{name} is being saved or moved; try again"), false);
         }
         if let (Some(path), false) = (&doc.path, doc.new_file)
             && let Some(now) = nv_fs::stamp(path)
             && Some(now) != doc.disk
         {
-            return Err(format!(
-                "{name} changed on disk since it was opened; read it again"
-            ));
+            return refuse(
+                format!(
+                    "{name} changed on disk since it was opened; it was reloaded, read it again"
+                ),
+                true,
+            );
         }
         Ok(())
     }
@@ -1169,6 +1186,8 @@ impl Workbench {
         d.disk = stamp;
         d.conflict = false;
         d.changed_on_disk = false;
+        // The one rule for a text replaced from disk: the servers open it again.
+        self.lsp_open(id, cx);
         cx.notify();
     }
 
@@ -1366,6 +1385,19 @@ impl Workbench {
             .await;
         })
         .detach();
+    }
+
+    /// Make loaded document `id` look as if its text had not arrived (`hold`), or let it
+    /// arrive, which wakes a workspace edit that waits for it: a gate on the load that a
+    /// test opens by hand. For tests.
+    #[doc(hidden)]
+    pub fn hold_load_for_test(&mut self, id: DocId, hold: bool) {
+        if let Some(doc) = self.doc_mut(id) {
+            doc.loading = hold;
+        }
+        if !hold && let Some(lsp) = &mut self.lsp {
+            lsp.edits.loaded();
+        }
     }
 
     /// Revert document `id` to its file, as the conflict dialog's Revert does. For tests.

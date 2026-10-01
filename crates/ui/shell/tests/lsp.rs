@@ -590,6 +590,39 @@ fn a_reloaded_document_is_synced_to_the_server_again(cx: &mut TestAppContext) {
     });
 }
 
+/// X1 minor: a reload does not restart the versions, at the editor or at the server, so an
+/// answer computed for the text before the reload (a rename, a code action, a format) cannot
+/// pass the version check against the new text.
+#[gpui::test]
+fn a_reload_does_not_restart_the_versions(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "x\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    let versions = |h: &support::Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let doc = wb.active_document().unwrap();
+                (
+                    doc.view.read(cx).editor().version(),
+                    wb.document_version(doc.id),
+                )
+            })
+            .unwrap()
+    };
+    set_text(&h, cx, "typed\n");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    let (editor, server) = versions(&h, cx);
+    assert!(editor > 0 && server.unwrap() > 1, "{editor} {server:?}");
+    std::fs::write(&p, "reloaded\n").unwrap();
+    disk_changed(&h, cx, &p);
+    assert_eq!(h.text(cx), "reloaded\n");
+    let (after_editor, after_server) = versions(&h, cx);
+    assert!(after_editor > editor, "{after_editor} > {editor}");
+    assert!(after_server > server, "{after_server:?} > {server:?}");
+}
+
 /// X1-I2: an Explorer rename re-keys the document at the server: didClose of the old URI,
 /// didOpen of the new, with the editor's text (unsaved typing included).
 #[gpui::test]

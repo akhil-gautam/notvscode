@@ -178,6 +178,37 @@ fn reveal_line(view: &Entity<nv_editor_view::EditorView>, line: u32, cx: &mut Ap
     });
 }
 
+/// Document `id`, clean, takes the text its file has now (`path`), as edits to the editor it
+/// has (one undo step, cursors kept), and the language servers open it again.
+fn reload_clean(
+    wb: &mut Workbench,
+    id: crate::documents::DocId,
+    path: &Path,
+    cx: &mut Context<Workbench>,
+) {
+    let Some(view) = wb.doc(id).map(|d| d.view.clone()) else {
+        return;
+    };
+    let loaded = match nv_fs::load(path) {
+        Ok(l) => l,
+        Err(err) => {
+            tracing::warn!(%err, "reload after an agent change");
+            return;
+        }
+    };
+    let text = loaded.rope.to_string();
+    let result = view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            let edits = nv_review::edits_between(&ed.text(), &text);
+            ed.apply_edits(&edits).map(|()| ed.alternative_version())
+        })
+    });
+    match result {
+        Ok(version) => wb.adopt_disk_text(id, version, loaded.meta, loaded.stamp, cx),
+        Err(err) => tracing::warn!(%err, "reload after an agent change"),
+    }
+}
+
 impl Documents for WorkbenchDocuments {
     fn open_text(&self, path: &Path, cx: &App) -> Option<String> {
         let (wb, ix) = self.find(path, cx)?;
@@ -206,8 +237,13 @@ impl Documents for WorkbenchDocuments {
             }
             let (id, view) = (doc.id, doc.view.clone());
             let dirty = doc.has_unsaved_edits(cx);
-            if !dirty {
-                wb.check_agent_write(id)?;
+            if !dirty && let Err(refused) = wb.check_agent_write(id) {
+                if refused.stale {
+                    // The editor takes the file's text now, so the agent's next read of it
+                    // (answered from the editor) is the real one and its retry can go through.
+                    reload_clean(wb, id, path, cx);
+                }
+                return Err(refused.message);
             }
             view.update(cx, |v, cx| v.update_editor(cx, |ed| ed.apply_edits(edits)))
                 .map_err(|e| e.to_string())?;
@@ -220,7 +256,8 @@ impl Documents for WorkbenchDocuments {
     }
 
     /// Files the agent changed on disk take their new text in clean editors, as edits to
-    /// the editor they have (one undo step, and the language servers keep hearing of it).
+    /// the editor they have (one undo step), and the language servers open them again, as for
+    /// every text replaced from disk.
     fn reload(&self, paths: &[PathBuf], cx: &mut App) {
         for path in paths {
             let Some((wb, ix)) = self.find(path, cx) else {
@@ -233,27 +270,8 @@ impl Documents for WorkbenchDocuments {
             if doc.is_dirty(cx) || doc.meta.read_only || doc.new_file {
                 continue;
             }
-            let (id, view) = (doc.id, doc.view.clone());
-            let loaded = match nv_fs::load(path) {
-                Ok(l) => l,
-                Err(err) => {
-                    tracing::warn!(%err, "reload after an agent change");
-                    continue;
-                }
-            };
-            let text = loaded.rope.to_string();
-            let result = view.update(cx, |v, cx| {
-                v.update_editor(cx, |ed| {
-                    let edits = nv_review::edits_between(&ed.text(), &text);
-                    ed.apply_edits(&edits).map(|()| ed.alternative_version())
-                })
-            });
-            match result {
-                Ok(version) => wb.update(cx, |wb, cx| {
-                    wb.adopt_disk_text(id, version, loaded.meta, loaded.stamp, cx)
-                }),
-                Err(err) => tracing::warn!(%err, "reload after an agent change"),
-            }
+            let id = doc.id;
+            wb.update(cx, |wb, cx| reload_clean(wb, id, path, cx));
         }
     }
 

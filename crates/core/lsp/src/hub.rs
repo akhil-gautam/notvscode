@@ -312,14 +312,18 @@ impl LspHub {
             self.close(path);
             return false;
         }
-        if self.documents.contains_key(path) {
+        // Opened again (the text was replaced): the version goes on, so an answer computed for
+        // the text before cannot pass for one about this text.
+        let mut version = 1;
+        if let Some(old) = self.documents.get(path) {
+            version = old.version.saturating_add(1);
             self.close(path);
         }
         let server = self.server_of(path, language);
         let doc = Document {
             uri: path_to_uri(path),
             language: language.to_string(),
-            version: 1,
+            version,
             text: text.clone(),
             server,
             opened: false,
