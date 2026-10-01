@@ -93,9 +93,8 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
             "View",
         ),
         Rc::new(|_, _window, cx| {
-            Workbench::update_active(cx, |wb, _, cx| {
-                wb.aux_visible = !wb.aux_visible;
-                cx.notify();
+            Workbench::update_active(cx, |wb, window, cx| {
+                wb.set_aux_visible(!wb.aux_visible, window, cx)
             })
         }),
     )

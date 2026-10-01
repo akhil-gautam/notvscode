@@ -8,8 +8,8 @@ use crate::{
     workbench::Workbench,
 };
 use gpui::{
-    App, AppContext, Context, Div, Entity, Focusable, Global, Hsla, MouseButton, PromptLevel,
-    Stateful, Subscription, WeakEntity, Window, div, prelude::*, px,
+    App, AppContext, Context, Div, Entity, Global, Hsla, MouseButton, PromptLevel, Stateful,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use nv_agent_host::{PermissionChoice, ReviewDecision};
 use nv_agent_panel::{
@@ -323,12 +323,7 @@ fn with_panel(
 
 /// Show the secondary side bar and put the cursor in the chat input.
 fn open_chat(cx: &mut App) {
-    Workbench::update_active(cx, |wb, window, cx| {
-        wb.aux_visible = true;
-        cx.notify();
-        let input = wb.agent_panel.read(cx).input().focus_handle(cx);
-        window.focus(&input, cx);
-    });
+    Workbench::update_active(cx, |wb, window, cx| wb.set_aux_visible(true, window, cx));
 }
 
 type PanelAction = fn(&mut AgentPanel, &mut Window, &mut Context<AgentPanel>);

@@ -146,6 +146,11 @@ impl TextInput {
         &self.content
     }
 
+    /// An IME composition is under way (marked text): it owns the keys until it ends.
+    pub fn is_composing(&self) -> bool {
+        self.marked_range.is_some()
+    }
+
     pub fn style(&self) -> TextInputStyle {
         self.style
     }
@@ -497,6 +502,10 @@ impl TextInput {
     /// The macOS text-field keys: arrows with Option (words) and Command (line ends), Home
     /// and End, and the Emacs-style Control keys.
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        // The IME owns the keys of a composition.
+        if self.marked_range.is_some() {
+            return;
+        }
         let ks = &ev.keystroke;
         let m = ks.modifiers;
         let (alt, ctrl, cmd, shift) = (m.alt, m.control, m.platform, m.shift);

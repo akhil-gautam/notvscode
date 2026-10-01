@@ -4,7 +4,9 @@ use crate::{
     globals::{ContextKeysGlobal, KeymapGlobal, dispatch_command},
     workbench::{ActiveWorkbench, Workbench},
 };
-use gpui::{AnyWindowHandle, App, BorrowAppContext, Global, Keystroke, KeystrokeEvent, Window};
+use gpui::{
+    AnyWindowHandle, App, BorrowAppContext, Focusable, Global, Keystroke, KeystrokeEvent, Window,
+};
 use nv_keymap::{KeyChord, KeyboardLayout, Resolution};
 use nv_terminal::{KeybindingMatch, SkipShell};
 use nv_widgets::busy;
@@ -120,6 +122,12 @@ pub struct DeclinedKeystroke {
 }
 impl Global for DeclinedKeystroke {}
 
+/// Global commands whose chords a focused terminal takes for its own commands.
+const TERMINAL_SHADOWED: [&str; 2] = [
+    "workbench.action.moveEditorToNextGroup",
+    "workbench.action.moveEditorToPreviousGroup",
+];
+
 /// Installed via `cx.intercept_keystrokes`. Runs before gpui's own binding/action dispatch
 /// (and, on macOS, before the input handler receives a printable key unless IME composition
 /// is active — the platform layer sends composing keys to the IME first).
@@ -135,7 +143,7 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     // and `when` clauses see that window's context keys.
     let (ctx, skip_shell) = match window.root::<Workbench>() {
         Some(Some(root)) => {
-            // An IME composition in the focused editor or terminal owns the keys (VS Code's
+            // An IME composition in the focused editor, terminal or input owns the keys (VS Code's
             // keybinding dispatch skips composition events), whatever gpui_macos sends here.
             let wb = root.read(cx);
             let composing = wb.documents.iter().any(|d| {
@@ -144,7 +152,15 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
             }) || wb
                 .terminals
                 .focused(cx)
-                .is_some_and(|t| t.view.read(cx).marked_text().is_some());
+                .is_some_and(|t| t.view.read(cx).marked_text().is_some())
+                // The text inputs (Search, SCM, the find widget, the palette) and the chat
+                // input have marked text of their own.
+                || nv_widgets::TextInput::focused(window, cx)
+                    .is_some_and(|i| i.read(cx).is_composing())
+                || {
+                    let chat = wb.agent_panel.read(cx).input();
+                    chat.focus_handle(cx).is_focused(window) && chat.read(cx).is_composing()
+                };
             if composing {
                 return;
             }
@@ -184,8 +200,15 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     // binds them `when: editorFocus`).
     let editor_focus = ctx.is_true("editorTextFocus");
     let widget_focus = ctx.is_true("editorFocus");
+    // The terminal owns these chords while it has the focus (VS Code's
+    // `terminal.resizePaneLeft/Right`, `when: terminalFocus`); that command is not
+    // implemented here, and the global binding it would shadow must not run instead.
+    let terminal_focus = ctx.is_true("terminalFocus");
     let keep = |command: &str| {
-        editor_focus || !is_editor_command(command) || (widget_focus && is_find_command(command))
+        !(terminal_focus && TERMINAL_SHADOWED.contains(&command))
+            && (editor_focus
+                || !is_editor_command(command)
+                || (widget_focus && is_find_command(command)))
     };
 
     let (resolution, had_pending, since) = cx.update_global::<KeymapGlobal, _>(|km, _| {

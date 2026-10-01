@@ -269,10 +269,9 @@ pub fn is_declined_key_equivalent(
         && declined.chords.iter().any(|c| c.to_string() == binding)
 }
 
-/// The Edit menu's items act on a text field that has the focus (the Search view's inputs,
-/// the find widget, the palette) instead of the editor behind it. Whether one did.
-fn act_on_focused_input(id: &str, window: &mut gpui::Window, cx: &mut App) -> bool {
-    if !matches!(
+/// Whether `id` is one of the Edit menu's clipboard and history items (and Select All).
+fn is_edit_item(id: &str) -> bool {
+    matches!(
         id,
         "undo"
             | "redo"
@@ -280,21 +279,50 @@ fn act_on_focused_input(id: &str, window: &mut gpui::Window, cx: &mut App) -> bo
             | "editor.action.clipboardCopyAction"
             | "editor.action.clipboardPasteAction"
             | "editor.action.selectAll"
-    ) {
+    )
+}
+
+/// The Edit menu's items act on what has the focus, as their keys do (VS Code's
+/// `MultiCommand`s run the implementation of the focused thing, and fall back to the DOM
+/// focus, xterm's textarea included): a text field (the Search view's inputs, the find
+/// widget, the palette, the chat input), the focused terminal, else the editor, and only
+/// when it has the focus. With the focus elsewhere (the Explorer, the Problems list, the
+/// chat transcript) they do nothing. Whether the item was handled here; `false` means
+/// the editor's command runs.
+fn act_on_focus(id: &str, window: &mut gpui::Window, cx: &mut App) -> bool {
+    if !is_edit_item(id) {
         return false;
     }
-    let Some(input) = nv_widgets::TextInput::focused(window, cx) else {
+    if let Some(input) = nv_widgets::TextInput::focused(window, cx) {
+        input.update(cx, |i, cx| match id {
+            "undo" => i.undo(cx),
+            "redo" => i.redo(cx),
+            "editor.action.clipboardCutAction" => i.cut(cx),
+            "editor.action.clipboardCopyAction" => i.copy(cx),
+            "editor.action.clipboardPasteAction" => i.paste(cx),
+            _ => i.select_all(cx),
+        });
+        return true;
+    }
+    let Some(Some(root)) = window.root::<crate::Workbench>() else {
         return false;
     };
-    input.update(cx, |i, cx| match id {
-        "undo" => i.undo(cx),
-        "redo" => i.redo(cx),
-        "editor.action.clipboardCutAction" => i.cut(cx),
-        "editor.action.clipboardCopyAction" => i.copy(cx),
-        "editor.action.clipboardPasteAction" => i.paste(cx),
-        _ => i.select_all(cx),
-    });
-    true
+    let wb = root.read(cx);
+    if wb.terminals.focused(cx).is_some() {
+        let command = match id {
+            "editor.action.clipboardCopyAction" => Some("workbench.action.terminal.copySelection"),
+            "editor.action.clipboardPasteAction" => Some("workbench.action.terminal.paste"),
+            "editor.action.selectAll" => Some("workbench.action.terminal.selectAll"),
+            // A terminal has no undo history and cannot be cut from.
+            _ => None,
+        };
+        if let Some(command) = command {
+            dispatch_command(command, &Args::none(), window, cx);
+        }
+        return true;
+    }
+    !wb.focused_view(cx)
+        .is_some_and(|view| view.read(cx).contains_focus())
 }
 
 /// Deferred: gpui delivers menu actions from inside the active window's update
@@ -319,7 +347,7 @@ fn run(id: &'static str, cx: &mut App) {
         let window = cx.try_global::<ActiveWorkbench>().map(|a| a.window);
         let ran = window.is_some_and(|w| {
             w.update(cx, |_, window, cx| {
-                if !act_on_focused_input(id, window, cx) {
+                if !act_on_focus(id, window, cx) {
                     dispatch_command(id, &Args::none(), window, cx);
                 }
             })

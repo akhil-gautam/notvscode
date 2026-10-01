@@ -318,3 +318,130 @@ fn the_secondary_side_bar_title_is_a_chat_tab_like_the_panels(cx: &mut TestAppCo
     h.click(cx, "aux-tab-label-chat");
     assert!(h.context_true(cx, "inChatInput"));
 }
+
+/// X3-I1: the palette and Quick Open give the focus back to the chat input they were opened
+/// from, not to the editor behind.
+#[gpui::test]
+fn the_palette_gives_the_focus_back_to_the_chat_input(cx: &mut TestAppContext) {
+    let h = support::setup_chat(cx, |_| support::steps(json!([])));
+    let file = h.file("a.txt", "text\n");
+    h.open(cx, &file);
+    cx.simulate_keystrokes(h.any, "ctrl-cmd-i");
+    cx.simulate_input(h.any, "draft");
+    assert!(h.context_true(cx, "inChatInput"));
+    for open in ["cmd-shift-p", "cmd-p"] {
+        cx.simulate_keystrokes(h.any, open);
+        assert!(h.context_true(cx, "inQuickOpen"), "{open}");
+        cx.simulate_keystrokes(h.any, "escape");
+        assert!(!h.context_true(cx, "inQuickOpen"));
+        assert!(h.context_true(cx, "inChatInput"), "{open}: the chat input");
+    }
+    // Typing goes on in the prompt, not into the file.
+    cx.simulate_input(h.any, "!");
+    assert_eq!(h.text(cx), "text\n");
+    h.panel(cx).read_with(cx, |p, cx| {
+        assert_eq!(p.input().read(cx).text(), "draft!");
+    });
+}
+
+/// X3-I2: hiding the secondary side bar (command or close button) moves the keyboard out of
+/// the chat, as VS Code's `focusPanelOrEditor()` does, and the chat's context keys clear;
+/// showing it again puts the cursor in the chat input.
+#[gpui::test]
+fn hiding_the_secondary_side_bar_moves_the_focus_to_the_editor(cx: &mut TestAppContext) {
+    let h = support::setup_chat(cx, |_| support::steps(json!([])));
+    let file = h.file("a.txt", "text\n");
+    h.open(cx, &file);
+    for close in [false, true] {
+        cx.simulate_keystrokes(h.any, "ctrl-cmd-i");
+        cx.simulate_input(h.any, "draft");
+        assert!(h.context_true(cx, "inChatInput"));
+        if close {
+            h.click(cx, "aux-close");
+        } else {
+            cx.simulate_keystrokes(h.any, "alt-cmd-b");
+        }
+        assert!(!h.window.update(cx, |wb, _, _| wb.aux_visible).unwrap());
+        assert!(!h.context_true(cx, "inChat") && !h.context_true(cx, "inChatInput"));
+        assert!(
+            h.context_true(cx, "editorTextFocus"),
+            "the editor has the focus"
+        );
+        // The keys of the chat do nothing; the editor's and the workbench's do.
+        assert_eq!(h.resolves(cx, "enter"), None);
+        assert_eq!(
+            h.resolves(cx, "cmd-n").as_deref(),
+            Some("workbench.action.files.newUntitledFile")
+        );
+        assert_ne!(
+            h.resolves(cx, "cmd-enter").as_deref(),
+            Some("chatEditing.acceptAllFiles")
+        );
+        // Showing it again puts the cursor in the input.
+        cx.simulate_keystrokes(h.any, "alt-cmd-b");
+        assert!(h.window.update(cx, |wb, _, _| wb.aux_visible).unwrap());
+        assert!(
+            h.context_true(cx, "inChatInput"),
+            "shown with the cursor in the input"
+        );
+        h.panel(cx).update(cx, |p, cx| {
+            p.input().update(cx, |i, cx| i.set_text("", cx));
+        });
+    }
+}
+
+/// X3-I2: with edits waiting for review, Cmd+Enter after hiding the chat is not Keep.
+#[gpui::test]
+fn cmd_enter_after_hiding_the_chat_does_not_keep_the_agents_edits(cx: &mut TestAppContext) {
+    let (h, _file) = edited(cx);
+    assert!(h.context_true(cx, "inChatInput"));
+    cx.simulate_keystrokes(h.any, "alt-cmd-b");
+    assert!(
+        !h.context_true(cx, "hasUndecidedChatEditingResource")
+            || !h.context_true(cx, "inChatInput")
+    );
+    assert_ne!(
+        h.resolves(cx, "cmd-enter").as_deref(),
+        Some("chatEditing.acceptAllFiles")
+    );
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    cx.run_until_parked();
+    let panel = h.panel(cx);
+    assert_eq!(
+        panel.read_with(cx, |p, _| pending(p)),
+        1,
+        "nothing was kept"
+    );
+}
+
+/// X3-M2: an IME that declines Enter while it composes in the chat input (or any text
+/// input) must not make the interceptor send the half-composed message: the composition
+/// owns the key, as it does in editors and terminals.
+#[gpui::test]
+fn enter_during_an_ime_composition_in_the_chat_input_does_not_send(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let h = support::setup_chat(cx, |_| {
+        support::steps(json!([{"do": "text", "text": "Hi there"}]))
+    });
+    cx.simulate_keystrokes(h.any, "ctrl-cmd-i");
+    cx.simulate_input(h.any, "hello ");
+    let input = h.panel(cx).read_with(cx, |p, _| p.input().clone());
+    h.window
+        .update(cx, |_, window, cx| {
+            input.update(cx, |i, cx| {
+                i.replace_and_mark_text_in_range(None, "k", None, window, cx)
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "hello k");
+    // The IME declines Enter and the app gets it.
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    h.panel(cx).read_with(cx, |p, cx| {
+        assert_eq!(p.thread().user_messages().count(), 0, "nothing was sent");
+        // (The test platform types the key's own text over the composition; what matters is
+        // that the draft was not sent.)
+        assert!(p.input().read(cx).text().starts_with("hello "));
+    });
+}

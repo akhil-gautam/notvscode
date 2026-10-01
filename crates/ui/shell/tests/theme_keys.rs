@@ -100,6 +100,7 @@ fn every_theme_key_used_by_the_ui_is_in_the_color_registry(cx: &mut TestAppConte
 
     let mut files = Vec::new();
     for krate in [
+        "agent_panel",
         "app",
         "editor_view",
         "icons",

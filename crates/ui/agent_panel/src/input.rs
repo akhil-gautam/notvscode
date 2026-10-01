@@ -231,6 +231,11 @@ fn utf16_len(s: &str) -> usize {
 }
 
 impl ChatInput {
+    /// An IME composition is under way (marked text): it owns the keys until it ends.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     pub fn new(
         placeholder: impl Into<SharedString>,
         style: ChatInputStyle,
@@ -332,7 +337,8 @@ impl ChatInput {
     fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let m = ks.modifiers;
-        if m.function {
+        // The IME owns the keys of a composition (an Enter it declined included).
+        if m.function || self.marked.is_some() {
             return;
         }
         let (cmd, alt, shift, ctrl) = (m.platform, m.alt, m.shift, m.control);

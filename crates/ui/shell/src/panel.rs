@@ -11,7 +11,8 @@ use crate::{
     workbench::Workbench,
 };
 use gpui::{
-    AnyElement, Context, Div, MouseButton, SharedString, Stateful, Window, div, prelude::*, px,
+    AnyElement, Context, Div, Focusable, MouseButton, SharedString, Stateful, Window, div,
+    prelude::*, px,
 };
 use nv_command::Registry;
 use nv_icons::{Icon, icon};
@@ -283,11 +284,33 @@ impl Workbench {
     /// a quick pick is up: it owns the keyboard.) The hidden view no longer sees keys.
     pub fn hide_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_visible = false;
+        self.focus_panel_or_editor(window, cx);
+        cx.notify();
+    }
+
+    /// VS Code `focusPanelOrEditor()`, run after a part is hidden (`this.hasFocus(panel)`
+    /// keeps the focus there, else the editor gets it). Not while a quick pick or context
+    /// menu is up: it owns the keyboard.
+    fn focus_panel_or_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !(self.panel_visible && self.panel_focused)
             && self.quick.is_none()
             && self.context_menu.is_none()
         {
             self.focus_active_editor(window, cx);
+        }
+    }
+
+    /// VS Code `setAuxiliaryBarHidden`: hiding the secondary side bar runs
+    /// `focusPanelOrEditor()` (its chat input is no longer drawn, so nothing may keep the
+    /// keyboard or the chat's context keys); showing it from the toggle focuses its chat
+    /// input (`openViewContainer(2, id, focus)`).
+    pub fn set_aux_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.aux_visible = visible;
+        if visible {
+            let input = self.agent_panel.read(cx).input().focus_handle(cx);
+            window.focus(&input, cx);
+        } else {
+            self.focus_panel_or_editor(window, cx);
         }
         cx.notify();
     }

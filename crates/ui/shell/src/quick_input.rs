@@ -187,6 +187,13 @@ impl Workbench {
     /// side bar's views and the panel while they are showing. Anything else (an editor,
     /// possibly of a tab closed meanwhile) falls back to the active editor.
     fn restorable_focus(&self, handle: &gpui::FocusHandle, cx: &App) -> bool {
+        // The chat input (and the chat view around it) while the secondary side bar shows.
+        if self.aux_visible {
+            let chat = self.agent_panel.read(cx);
+            if *handle == chat.input().focus_handle(cx) || *handle == chat.focus_handle(cx) {
+                return true;
+            }
+        }
         if self.panel_visible
             && (*handle == self.panel_focus
                 || self

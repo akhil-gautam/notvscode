@@ -816,3 +816,80 @@ fn settings_and_kill_all_reach_every_terminal(cx: &mut TestAppContext) {
     run(&h, cx, "workbench.action.terminal.killAll");
     assert_eq!(count(&h, cx), (0, 0));
 }
+
+/// X3-I3: the native Edit menu acts on what has the focus, as the keys do: with the terminal
+/// focused, Paste goes to the shell, Copy copies its selection and Select All selects its
+/// screen; the open file behind is not touched. With the focus in neither an editor nor a
+/// text input, they do nothing.
+#[gpui::test]
+fn the_edit_menu_acts_on_the_focused_terminal(cx: &mut TestAppContext) {
+    use nv_shell::menus::RunCommand;
+    let h = setup(cx);
+    let p = h.file("a.txt", "file text\n");
+    h.open(cx, &p);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    assert!(active_focused(&h, cx));
+    with_terminal(&h, cx, |t| t.feed(b"hello\r\n$ "));
+    let menu = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update(|cx| cx.dispatch_action(&RunCommand(id)));
+        cx.run_until_parked();
+    };
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("echo 1".into()));
+    menu(cx, "editor.action.clipboardPasteAction");
+    assert_eq!(written(&h, cx), b"echo 1", "the shell got the paste");
+    assert_eq!(h.text(cx), "file text\n", "the open file did not");
+    menu(cx, "editor.action.selectAll");
+    assert!(h.context_true(cx, "terminalTextSelected"));
+    menu(cx, "editor.action.clipboardCopyAction");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("hello\n$")
+    );
+    // Undo, Redo and Cut mean nothing to a terminal; the file stays as it is.
+    for id in ["undo", "redo", "editor.action.clipboardCutAction"] {
+        menu(cx, id);
+    }
+    assert_eq!(h.text(cx), "file text\n");
+    assert!(!h.edited(cx));
+    // Focus in the Explorer (not an editor, not a text input): the menu does nothing.
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("stray".into()));
+    menu(cx, "editor.action.clipboardPasteAction");
+    assert_eq!(h.text(cx), "file text\n");
+    assert!(!h.edited(cx));
+}
+
+/// X3-M1: Ctrl+Cmd+Left/Right belong to the terminal's pane resize while it has the focus
+/// (VS Code's `resizePaneLeft/Right`); the unimplemented command must not let the global
+/// "move editor into group" binding underneath run instead.
+#[gpui::test]
+fn ctrl_cmd_arrows_in_the_terminal_do_not_move_the_editor_tab(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a\n");
+    let b = h.file("b.txt", "b\n");
+    h.open(cx, &a);
+    h.open(cx, &b);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    assert!(active_focused(&h, cx));
+    let layout = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| (wb.groups.len(), wb.groups.active_index()))
+            .unwrap()
+    };
+    let before = layout(cx);
+    for key in ["ctrl-cmd-right", "ctrl-cmd-left"] {
+        cx.simulate_keystrokes(h.any, key);
+        cx.run_until_parked();
+        assert_eq!(layout(cx), before, "{key} moved the active editor");
+    }
+    // With an editor focused, the same keys still move it.
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_active_editor(window, cx))
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "ctrl-cmd-right");
+    cx.run_until_parked();
+    assert_ne!(layout(cx), before);
+}
