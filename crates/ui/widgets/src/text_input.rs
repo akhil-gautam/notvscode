@@ -57,8 +57,34 @@ pub struct TextInput {
     /// Before each edit, oldest first; a run of typed characters is one step.
     undo_stack: Vec<Snapshot>,
     redo_stack: Vec<Snapshot>,
-    /// Where the typed run in progress ends: the next typed character continues it there.
-    typing_end: Option<usize>,
+    /// The edit run in progress: the next edit of the same kind continues it (one undo step).
+    run: Run,
+    /// The state from before the composition in progress; it is the undo step when the
+    /// composition commits, and dropped when it is cancelled.
+    composition_origin: Option<Snapshot>,
+}
+
+/// What the last edit was, so the next one can join it in one undo step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Run {
+    None,
+    /// Typed characters; the next one continues it at this offset.
+    Typing(usize),
+    /// Backspaces; the caret is at this offset, the next one deletes before it.
+    Backspace(usize),
+    /// Forward deletes; the caret stays at this offset.
+    Delete(usize),
+}
+
+/// How an edit relates to the run before it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+    /// Typing, or whatever replaces the selection: joins a typed run if it is one character.
+    Typed,
+    /// Always its own step (paste, cut, replacing a selection).
+    Own,
+    Backspace,
+    Delete,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -82,7 +108,8 @@ impl TextInput {
             is_selecting: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
-            typing_end: None,
+            run: Run::None,
+            composition_origin: None,
         }
     }
 
@@ -121,9 +148,10 @@ impl TextInput {
         self.selected_range = end..end;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.composition_origin = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
-        self.typing_end = None;
+        self.run = Run::None;
         cx.emit(TextInputEvent::Changed);
         cx.notify();
     }
@@ -163,14 +191,14 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.typing_end = None;
+        self.run = Run::None;
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         cx.notify();
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.typing_end = None;
+        self.run = Run::None;
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -207,10 +235,14 @@ impl TextInput {
 
     /// Remember the state before an edit for Undo.
     fn push_undo(&mut self) {
+        self.push_snapshot(self.snapshot());
+    }
+
+    fn push_snapshot(&mut self, snapshot: Snapshot) {
         if self.undo_stack.len() == HISTORY_LIMIT {
             self.undo_stack.remove(0);
         }
-        self.undo_stack.push(self.snapshot());
+        self.undo_stack.push(snapshot);
         self.redo_stack.clear();
     }
 
@@ -219,7 +251,7 @@ impl TextInput {
         self.selected_range = snapshot.selected_range;
         self.selection_reversed = false;
         self.marked_range = None;
-        self.typing_end = None;
+        self.run = Run::None;
         cx.emit(TextInputEvent::Changed);
         cx.notify();
     }
@@ -253,31 +285,63 @@ impl TextInput {
     pub fn cut(&mut self, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
             self.copy(cx);
-            self.replace_selection("", cx);
+            self.edit(None, "", EditKind::Own, cx);
         }
     }
 
     /// Replace the selection with the clipboard's text.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-            self.replace_selection(&text, cx);
+            self.edit(None, &text, EditKind::Own, cx);
         }
     }
 
     fn replace_selection(&mut self, new_text: &str, cx: &mut Context<Self>) {
-        let range = self
-            .marked_range
-            .clone()
-            .unwrap_or(self.selected_range.clone());
+        self.edit(None, new_text, EditKind::Typed, cx);
+    }
+
+    /// Replace `range` (the composition, else the selection) with `new_text`.
+    fn edit(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        kind: EditKind,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range.unwrap_or_else(|| {
+            self.marked_range
+                .clone()
+                .unwrap_or(self.selected_range.clone())
+        });
         // Single-line input: fold every kind of line break into one space.
         let new_text = new_text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        let origin = self.composition_origin.take();
         if range.is_empty() && new_text.is_empty() {
             self.marked_range = None;
             return;
         }
-        let typing =
-            self.marked_range.is_none() && range.is_empty() && new_text.chars().count() == 1;
-        if !(typing && self.typing_end == Some(range.start)) {
+        let one_char = new_text.chars().count() == 1;
+        let (joins, next_run) = match kind {
+            EditKind::Typed => {
+                let typing = self.marked_range.is_none() && range.is_empty() && one_char;
+                let end = range.start + new_text.len();
+                (
+                    typing && self.run == Run::Typing(range.start),
+                    if typing { Run::Typing(end) } else { Run::None },
+                )
+            }
+            EditKind::Own => (false, Run::None),
+            EditKind::Backspace => (
+                self.run == Run::Backspace(range.end),
+                Run::Backspace(range.start),
+            ),
+            EditKind::Delete => (
+                self.run == Run::Delete(range.start),
+                Run::Delete(range.start),
+            ),
+        };
+        // A composition's step is the state from before it started.
+        if origin.is_none() && !joins {
             self.push_undo();
         }
         self.redo_stack.clear();
@@ -288,13 +352,53 @@ impl TextInput {
             &self.content[range.end..]
         )
         .into();
+        if let Some(origin) = origin
+            && origin.content != self.content
+        {
+            self.push_snapshot(origin);
+        }
         let end = range.start + new_text.len();
         self.selected_range = end..end;
         self.selection_reversed = false;
         self.marked_range = None;
-        self.typing_end = typing.then_some(end);
+        self.run = next_run;
         cx.emit(TextInputEvent::Changed);
         cx.notify();
+    }
+
+    /// Delete the grapheme before (`forward == false`) or after the caret, or the selection.
+    /// Whether there was anything to delete.
+    fn delete(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        if !self.selected_range.is_empty() {
+            self.edit(None, "", EditKind::Own, cx);
+            return true;
+        }
+        let at = self.cursor_offset();
+        let other = if forward {
+            self.next_boundary(at)
+        } else {
+            self.previous_boundary(at)
+        };
+        if other == at {
+            return false;
+        }
+        let range = at.min(other)..at.max(other);
+        let kind = if forward {
+            EditKind::Delete
+        } else {
+            EditKind::Backspace
+        };
+        self.edit(Some(range), "", kind, cx);
+        true
+    }
+
+    /// The composition is over: its start state becomes an undo step unless nothing changed.
+    fn finish_composition(&mut self) {
+        if let Some(origin) = self.composition_origin.take()
+            && origin.content != self.content
+        {
+            self.push_snapshot(origin);
+        }
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -303,24 +407,14 @@ impl TextInput {
         let plain = !m.control && !m.alt && !m.platform && !m.function;
         match (ks.key.as_str(), m.platform, m.shift) {
             ("backspace", false, _) if plain => {
-                if self.selected_range.is_empty() {
-                    let prev = self.previous_boundary(self.cursor_offset());
-                    if prev == self.cursor_offset() {
-                        return;
-                    }
-                    self.select_to(prev, cx);
+                if !self.delete(false, cx) {
+                    return;
                 }
-                self.replace_selection("", cx);
             }
             ("delete", false, _) if plain => {
-                if self.selected_range.is_empty() {
-                    let next = self.next_boundary(self.cursor_offset());
-                    if next == self.cursor_offset() {
-                        return;
-                    }
-                    self.select_to(next, cx);
+                if !self.delete(true, cx) {
+                    return;
                 }
-                self.replace_selection("", cx);
             }
             ("left", false, false) if plain => {
                 let to = if self.selected_range.is_empty() {
@@ -502,6 +596,7 @@ impl EntityInputHandler for TextInput {
 
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
         self.marked_range = None;
+        self.finish_composition();
     }
 
     fn replace_text_in_range(
@@ -531,10 +626,10 @@ impl EntityInputHandler for TextInput {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
-        if self.marked_range.is_none() {
-            self.push_undo();
+        if self.marked_range.is_none() && self.composition_origin.is_none() {
+            self.composition_origin = Some(self.snapshot());
         }
-        self.typing_end = None;
+        self.run = Run::None;
         self.content = format!(
             "{}{}{}",
             &self.content[..range.start],
@@ -561,6 +656,10 @@ impl EntityInputHandler for TextInput {
         let end = snap_to_char_boundary(&self.content, selected.end.min(len)).max(start);
         self.selected_range = start..end;
         self.selection_reversed = false;
+        if self.marked_range.is_none() {
+            // Emptied: the composition was cancelled (or ended with its text deleted).
+            self.finish_composition();
+        }
         cx.emit(TextInputEvent::Changed);
         cx.notify();
     }

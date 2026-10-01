@@ -293,3 +293,159 @@ fn a_right_click_without_a_hook_does_nothing(cx: &mut TestAppContext) {
     );
     assert_eq!(text(&input, cx), "abc");
 }
+
+fn compose(
+    window: &gpui::WindowHandle<Host>,
+    input: &Entity<TextInput>,
+    cx: &mut TestAppContext,
+    f: impl FnOnce(&mut TextInput, &mut Window, &mut Context<TextInput>),
+) {
+    window
+        .update(cx, |_, window, cx| {
+            input.update(cx, |i, cx| f(i, window, cx))
+        })
+        .unwrap();
+}
+
+/// A composition (marked text through its commit) is one undo step: one undo restores the
+/// text from before it, with none of the half-composed text left behind.
+#[gpui::test]
+fn an_ime_composition_is_one_undo_step(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "ab");
+    // CJK: pinyin is marked and grows, then the candidate replaces it.
+    compose(&window, &input, cx, |i, w, cx| {
+        i.replace_and_mark_text_in_range(None, "n", None, w, cx);
+        i.replace_and_mark_text_in_range(None, "ni", None, w, cx);
+        i.replace_text_in_range(None, "你", w, cx);
+    });
+    assert_eq!(text(&input, cx), "ab你");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "ab", "no half-composed text is left");
+    input.update(cx, |i, cx| i.redo(cx));
+    assert_eq!(text(&input, cx), "ab你");
+    // A dead key: option-e marks an accent, the next e commits "é".
+    compose(&window, &input, cx, |i, w, cx| {
+        i.replace_and_mark_text_in_range(None, "´", None, w, cx);
+        i.replace_text_in_range(None, "é", w, cx);
+    });
+    assert_eq!(text(&input, cx), "ab你é");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "ab你");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "ab");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "", "the first typed run is the next step");
+}
+
+/// A composition that is cancelled (the marked text is emptied) is not an undo step.
+#[gpui::test]
+fn a_cancelled_composition_leaves_no_undo_step(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "a");
+    compose(&window, &input, cx, |i, w, cx| {
+        i.replace_and_mark_text_in_range(None, "x", None, w, cx);
+        i.replace_and_mark_text_in_range(None, "", None, w, cx);
+    });
+    assert_eq!(text(&input, cx), "a");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "", "one undo takes back the typed `a`");
+}
+
+/// Undoing a Backspace puts the character back with the caret after it (not selected), and
+/// a run of Backspaces is one step.
+#[gpui::test]
+fn undo_of_backspace_leaves_a_caret_and_a_run_of_backspaces_is_one_step(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "abcdef");
+    cx.simulate_keystrokes(any, "backspace backspace backspace");
+    assert_eq!(text(&input, cx), "abc");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "abcdef");
+    assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 6..6);
+    // Typing after the undo replaces nothing.
+    cx.simulate_input(any, "!");
+    assert_eq!(text(&input, cx), "abcdef!");
+}
+
+#[gpui::test]
+fn a_run_of_forward_deletes_is_one_step_and_typing_ends_it(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "abcdef");
+    cx.simulate_keystrokes(any, "home delete delete");
+    assert_eq!(text(&input, cx), "cdef");
+    cx.simulate_input(any, "X");
+    cx.simulate_keystrokes(any, "delete");
+    assert_eq!(text(&input, cx), "Xdef");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(
+        text(&input, cx),
+        "Xcdef",
+        "the delete after typing is its own step"
+    );
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "cdef");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "abcdef");
+    assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 0..0);
+}
+
+/// A paste is always its own step, even one character long after a typed run.
+#[gpui::test]
+fn a_paste_is_its_own_undo_step(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "x");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("y".into()));
+    input.update(cx, |i, cx| i.paste(cx));
+    cx.simulate_input(any, "z");
+    assert_eq!(text(&input, cx), "xyz");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "xy");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "x");
+}
+
+/// The caret is a byte offset: undo, redo, cut, paste and the Backspace history keep it on
+/// character boundaries with two, three and four byte characters.
+#[gpui::test]
+fn multi_byte_text_survives_cut_paste_and_undo(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "é日😀");
+    assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 9..9);
+    cx.simulate_keystrokes(any, "backspace");
+    assert_eq!(text(&input, cx), "é日");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "é日😀");
+    assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 9..9);
+    // Cut the middle character, paste it at the front, undo both.
+    input.update(cx, |i, cx| i.select_range(2..5, cx));
+    input.update(cx, |i, cx| i.cut(cx));
+    assert_eq!(text(&input, cx), "é😀");
+    input.update(cx, |i, cx| {
+        i.select_range(0..0, cx);
+        i.paste(cx)
+    });
+    assert_eq!(text(&input, cx), "日é😀");
+    assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 3..3);
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "é😀");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "é日😀");
+    assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 2..5);
+    input.update(cx, |i, cx| i.redo(cx));
+    input.update(cx, |i, cx| i.redo(cx));
+    assert_eq!(text(&input, cx), "日é😀");
+    // Forward delete takes the whole emoji; its undo returns the caret before it.
+    cx.simulate_keystrokes(any, "end left delete");
+    assert_eq!(text(&input, cx), "日é");
+    cx.simulate_keystrokes(any, "left");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "日é😀");
+    assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 5..5);
+}
