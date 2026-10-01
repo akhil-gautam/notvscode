@@ -1,9 +1,10 @@
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
-    IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection,
-    UnderlineStyle, Window, div, fill, point, prelude::*, px, relative, size,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, Hsla, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ShapedLine, SharedString,
+    Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point, prelude::*, px,
+    relative, size,
 };
 use std::{ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
@@ -53,6 +54,8 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    /// How far the text is scrolled left, so the caret stays inside the box.
+    scroll_x: Pixels,
     is_selecting: bool,
     /// Before each edit, oldest first; a run of typed characters is one step.
     undo_stack: Vec<Snapshot>,
@@ -105,6 +108,7 @@ impl TextInput {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
+            scroll_x: px(0.),
             is_selecting: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -498,6 +502,16 @@ impl TextInput {
         }
     }
 
+    /// (scroll, the caret's x inside the box, the box's width), pixels. For tests.
+    #[doc(hidden)]
+    pub fn scroll_probe(&self) -> (f32, f32, f32) {
+        let width = self.last_bounds.map_or(0., |b| f32::from(b.size.width));
+        let caret = self.last_layout.as_ref().map_or(0., |l| {
+            f32::from(l.x_for_index(self.cursor_offset()) - self.scroll_x)
+        });
+        (f32::from(self.scroll_x), caret, width)
+    }
+
     /// The text offset under `position`. For tests.
     #[doc(hidden)]
     pub fn pointer_offset(&self, position: Point<Pixels>) -> usize {
@@ -517,7 +531,7 @@ impl TextInput {
         // text may have changed since, so the offset is made to fit the text as it is now.
         snap_to_char_boundary(
             &self.content,
-            line.closest_index_for_x(position.x - bounds.left()),
+            line.closest_index_for_x(position.x - bounds.left() + self.scroll_x),
         )
     }
 
@@ -685,8 +699,14 @@ impl EntityInputHandler for TextInput {
         let line = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
-            point(bounds.left() + line.x_for_index(range.start), bounds.top()),
-            point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),
+            point(
+                bounds.left() + line.x_for_index(range.start) - self.scroll_x,
+                bounds.top(),
+            ),
+            point(
+                bounds.left() + line.x_for_index(range.end) - self.scroll_x,
+                bounds.bottom(),
+            ),
         ))
     }
 
@@ -701,7 +721,7 @@ impl EntityInputHandler for TextInput {
         }
         let local = self.last_bounds?.localize(&point)?;
         let line = self.last_layout.as_ref()?;
-        let ix = line.index_for_x(local.x)?;
+        let ix = line.index_for_x(local.x + self.scroll_x)?;
         Some(self.offset_to_utf16(ix))
     }
 }
@@ -712,6 +732,7 @@ struct TextElement {
 
 struct Prepaint {
     line: Option<ShapedLine>,
+    scroll_x: Pixels,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
 }
@@ -803,12 +824,28 @@ impl Element for TextElement {
             .shape_line(text, font_size, &runs, None);
         let sel = input.selected_range.clone();
         let cursor_x = line.x_for_index(input.cursor_offset());
+        // Scrolled just far enough that the caret is inside the box (a pixel of room for it).
+        let room = px(2.);
+        let mut scroll_x = input.scroll_x;
+        if cursor_x - scroll_x > bounds.size.width - room {
+            scroll_x = cursor_x - bounds.size.width + room;
+        }
+        if cursor_x < scroll_x {
+            scroll_x = cursor_x;
+        }
+        let end = (line.width + room - bounds.size.width).max(px(0.));
+        let scroll_x = if input.content.is_empty() {
+            px(0.)
+        } else {
+            scroll_x.max(px(0.)).min(end)
+        };
+        let left = bounds.left() - scroll_x;
         let (selection, cursor) = if sel.is_empty() || input.content.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_x, bounds.top()),
+                        point(left + cursor_x, bounds.top()),
                         size(px(1.5), bounds.size.height),
                     ),
                     st.cursor,
@@ -818,8 +855,8 @@ impl Element for TextElement {
             (
                 Some(fill(
                     Bounds::from_corners(
-                        point(bounds.left() + line.x_for_index(sel.start), bounds.top()),
-                        point(bounds.left() + line.x_for_index(sel.end), bounds.bottom()),
+                        point(left + line.x_for_index(sel.start), bounds.top()),
+                        point(left + line.x_for_index(sel.end), bounds.bottom()),
                     ),
                     st.selection,
                 )),
@@ -828,6 +865,7 @@ impl Element for TextElement {
         };
         Prepaint {
             line: Some(line),
+            scroll_x,
             cursor,
             selection,
         }
@@ -849,27 +887,33 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if let Some(sel) = prepaint.selection.take() {
-            window.paint_quad(sel);
-        }
+        let scroll_x = prepaint.scroll_x;
         let line = prepaint.line.take().unwrap();
-        line.paint(
-            bounds.origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        )
-        .ok();
-        if focus_handle.is_focused(window)
-            && let Some(cursor) = prepaint.cursor.take()
-        {
-            window.paint_quad(cursor);
-        }
+        // Text and caret are clipped to the box: scrolled text never paints over what is
+        // beside the input.
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some(sel) = prepaint.selection.take() {
+                window.paint_quad(sel);
+            }
+            line.paint(
+                point(bounds.origin.x - scroll_x, bounds.origin.y),
+                window.line_height(),
+                gpui::TextAlign::Left,
+                None,
+                window,
+                cx,
+            )
+            .ok();
+            if focus_handle.is_focused(window)
+                && let Some(cursor) = prepaint.cursor.take()
+            {
+                window.paint_quad(cursor);
+            }
+        });
         self.input.update(cx, |input, _| {
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
+            input.scroll_x = scroll_x;
         });
     }
 }

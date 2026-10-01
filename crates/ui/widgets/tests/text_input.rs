@@ -545,3 +545,59 @@ fn an_undo_during_a_composition_leaves_no_stale_step(cx: &mut TestAppContext) {
     input.update(cx, |i, cx| i.undo(cx));
     assert_eq!(text(&input, cx), "", "undo takes back the `q`, not more");
 }
+
+struct NarrowHost {
+    input: Entity<TextInput>,
+}
+
+impl Render for NarrowHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(gpui::px(120.)).child(self.input.clone())
+    }
+}
+
+fn narrow(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TextInput>) {
+    let window = cx.add_window(|window, cx| {
+        let input = cx.new(|cx| TextInput::new("Type…", style(), cx));
+        window.focus(&input.focus_handle(cx), cx);
+        NarrowHost { input }
+    });
+    let input = window.update(cx, |h, _, _| h.input.clone()).unwrap();
+    (window.into(), input)
+}
+
+/// A query longer than the box scrolls: the caret stays inside the box while typing, Home
+/// scrolls back to the start and End to the caret again.
+#[gpui::test]
+fn a_long_text_scrolls_to_keep_the_caret_visible(cx: &mut TestAppContext) {
+    let (any, input) = narrow(cx);
+    cx.simulate_input(any, "the quick brown fox jumps over the lazy dog");
+    let (scroll, caret, width) = input.read_with(cx, |i, _| i.scroll_probe());
+    assert!(scroll > 0., "scrolled: {scroll}");
+    assert!(
+        caret >= 0. && caret <= width,
+        "caret {caret} inside the {width}px box"
+    );
+    cx.simulate_keystrokes(any, "home");
+    let (scroll, caret, _) = input.read_with(cx, |i, _| i.scroll_probe());
+    assert_eq!(scroll, 0.);
+    assert_eq!(caret, 0.);
+    cx.simulate_keystrokes(any, "end");
+    let (scroll, caret, width) = input.read_with(cx, |i, _| i.scroll_probe());
+    assert!(scroll > 0.);
+    assert!(caret >= 0. && caret <= width);
+}
+
+/// A click in a scrolled input lands on the character under the pointer, not under the
+/// unscrolled text.
+#[gpui::test]
+fn a_click_in_a_scrolled_input_maps_through_the_scroll(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px};
+    let (any, input) = narrow(cx);
+    cx.simulate_input(any, "the quick brown fox jumps over the lazy dog");
+    let vcx = &mut VisualTestContext::from_window(any, cx);
+    vcx.simulate_mouse_down(point(px(8.), px(10.)), MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(point(px(8.), px(10.)), MouseButton::Left, Modifiers::none());
+    let at = input.read_with(cx, |i, _| i.selected_range().start);
+    assert!(at > 10, "the left edge shows text from the middle: {at}");
+}
