@@ -145,6 +145,27 @@ impl Editor {
         last
     }
 
+    /// Layout position `y` as a (fractional) display row, for views that draw display rows
+    /// only (the minimap); inside a zone it is the end of the row above.
+    pub fn display_scroll(&self, y: f32) -> f32 {
+        if self.zones.is_empty() {
+            return y;
+        }
+        let row = self.row_at_layout(y);
+        row as f32 + (y - self.layout_row(row)).clamp(0.0, 1.0)
+    }
+
+    /// The layout position of (fractional) display row `d`; the inverse of
+    /// [`Editor::display_scroll`].
+    pub fn layout_scroll(&self, d: f32) -> f32 {
+        if self.zones.is_empty() {
+            return d;
+        }
+        let last = self.display_row_count().saturating_sub(1);
+        let row = (d.max(0.0).floor() as u32).min(last);
+        self.layout_row(row) + (d - row as f32)
+    }
+
     /// Whether any zone is showing.
     pub fn has_zones(&self) -> bool {
         !self.zones.is_empty()

@@ -1318,7 +1318,7 @@ impl EditorView {
         let Some(l) = &self.layout else { return };
         let Some(mm) = l.plan.minimap else { return };
         let row = mm.scroll_for_slider_top(&l.metrics, top);
-        self.update_editor(cx, |ed| ed.set_scroll_row(row));
+        self.update_editor(cx, |ed| ed.set_scroll_row(ed.layout_scroll(row)));
     }
 
     /// A press on the minimap: on the slider it starts a drag; elsewhere it centres that
@@ -1337,7 +1337,7 @@ impl EditorView {
         let Some(l) = &self.layout else { return };
         let viewport = l.metrics.height / l.metrics.line_height;
         let row = (mm.row_at(y) - viewport / 2.0).floor();
-        self.update_editor(cx, |ed| ed.set_scroll_row(row));
+        self.update_editor(cx, |ed| ed.set_scroll_row(ed.layout_scroll(row)));
         self.minimap_drag = Some(mm.slider_height / 2.0);
         cx.notify();
     }

@@ -771,7 +771,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     let sels = editor.selections().ranges();
     let minimap = state
         .minimap_max_column
-        .map(|max| MinimapLayout::new(m, text_x, total, scroll, max));
+        .map(|max| MinimapLayout::new(m, text_x, total, editor.display_scroll(scroll), max));
     // Whole-line highlights stop at the minimap.
     let content_right = minimap.map_or(m.width, |mm| mm.x);
     // Each line's buffer range (to its end, not just its rendered part), looked up once.

@@ -131,7 +131,7 @@ impl EntityInputHandler for EditorView {
         } else {
             shaped.width()
         };
-        let y = (row as f32 - l.scroll_row) * l.metrics.line_height;
+        let y = (self.editor.layout_row(row) - l.scroll_row) * l.metrics.line_height;
         Some(Bounds::new(
             point(
                 l.bounds.origin.x + px(l.text_x - l.scroll_x) + x0,

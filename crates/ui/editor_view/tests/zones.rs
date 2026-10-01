@@ -1,8 +1,9 @@
 //! View zones in the RenderPlan and zone widgets in an EditorView (7.2px chars, 18px rows,
 //! text from x 66).
 use gpui::{
-    Context, Entity, Focusable, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    Pixels, Point, Render, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px,
+    Context, Entity, EntityInputHandler, Focusable, IntoElement, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent,
+    TestAppContext, VisualTestContext, Window, div, point, prelude::*, px,
 };
 use nv_editor::testing::{editor, marked};
 use nv_editor_view::{
@@ -155,4 +156,63 @@ fn a_zone_arrow_points_at_its_column_and_follows_edits() {
     // Typing before it moves it on: column 4, 66 + round(28.8).
     let after = snapshot(&mut ed);
     assert!(after.contains("arrow=95.0"), "{after}");
+}
+
+#[gpui::test]
+fn the_ime_candidate_window_sits_below_a_zone_above_its_line(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "ab\ncd|");
+    let probe = cx.update(|_, cx| cx.new(|_| Probe));
+    view.update(cx, |v, cx| {
+        v.add_zone_widget(0, 2.0, probe.into(), None, cx)
+    });
+    cx.run_until_parked();
+    // "cd" is row 1, below the two zone rows: y 54.
+    let bounds = view.update_in(cx, |v, window, cx| {
+        v.bounds_for_range(3..4, Default::default(), window, cx)
+    });
+    assert_eq!(bounds.expect("laid out").origin.y, px(54.0));
+}
+
+#[gpui::test]
+fn the_wheel_over_a_zone_still_scrolls_the_editor(cx: &mut TestAppContext) {
+    let body: String = (0..200).map(|i| format!("{i}\n")).collect();
+    let (view, cx) = open(cx, &format!("|{body}"));
+    let probe = cx.update(|_, cx| cx.new(|_| Probe));
+    view.update(cx, |v, cx| {
+        v.add_zone_widget(0, 3.0, probe.into(), None, cx)
+    });
+    cx.run_until_parked();
+    // The zone covers y 18..72; a click there stays on the zone.
+    click(cx, point(px(100.0), px(30.0)));
+    assert_eq!(
+        view.read_with(cx, |v, _| marked(v.editor()).chars().next()),
+        Some('|')
+    );
+    cx.simulate_event(ScrollWheelEvent {
+        position: point(px(100.0), px(30.0)),
+        delta: ScrollDelta::Lines(point(0., -3.)),
+        ..Default::default()
+    });
+    assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), 3.0);
+}
+
+#[gpui::test]
+fn a_zone_added_before_the_first_layout_renders(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let style = EditorStyle {
+            minimap: None,
+            ..EditorStyle::from_theme(&Theme::dark_2026())
+        };
+        let mut view = EditorView::new(editor("|ab\ncd\nef"), style, window, cx);
+        let probe = cx.new(|_| Probe);
+        view.add_zone_widget(0, 2.0, probe.into(), None, cx);
+        view
+    });
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("zone-probe").is_some(), "the zone renders");
 }

@@ -91,7 +91,8 @@ impl EditorView {
                         .top(px(y))
                         .w(px(width))
                         .h(px(h))
-                        .occlude()
+                        // Clicks stay on the zone; the wheel still scrolls the editor.
+                        .block_mouse_except_scroll()
                         .child(view.clone())
                         .into_any_element()
                 })

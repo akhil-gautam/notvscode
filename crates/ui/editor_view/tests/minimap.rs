@@ -181,3 +181,29 @@ fn a_minimap_scroll_step_builds_two_rows_inside_the_frame_budget() {
     }
     let _ = (step, full);
 }
+
+#[test]
+fn a_zone_does_not_shift_the_slider() {
+    let body: String = (0..60).map(|i| format!("{i}\n")).collect();
+    let mut ed = editor(&format!("|{body}"));
+    ed.set_viewport_rows(30);
+    ed.add_zone(0, 10.0);
+    // Layout row 11 is where display row 1 starts: the slider is 1 row down, not 11.
+    ed.set_scroll_row(11.0);
+    let m = metrics(800.0, 540.0);
+    let lines = ed.display_lines(0..40);
+    let state = ViewState {
+        minimap_max_column: Some(120),
+        ..ViewState::default()
+    };
+    let plan = build_plan(&ed, &lines, &m, &MonoMeasure(7.2), &state);
+    assert_eq!(plan.minimap.expect("on").slider_top, MINIMAP_LINE_HEIGHT);
+    // And back: dragging the slider there scrolls to the same layout row.
+    assert_eq!(ed.layout_scroll(ed.display_scroll(11.0)), 11.0);
+    assert_eq!(ed.layout_scroll(1.0), 11.0);
+    assert_eq!(
+        ed.display_scroll(5.0),
+        0.0 + 1.0,
+        "inside the zone: the row above's end"
+    );
+}

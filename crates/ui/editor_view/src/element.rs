@@ -281,7 +281,7 @@ impl Element for EditorElement {
             let minimap_max_column = style.minimap.as_ref().map(|m| m.max_column);
             if let Some(max) = minimap_max_column {
                 let text_x = metrics.text_x(total);
-                let scroll = view.editor.scroll_row();
+                let scroll = view.editor.display_scroll(view.editor.scroll_row());
                 metrics.minimap_width =
                     plan::MinimapLayout::new(&metrics, text_x, total, scroll, max).width;
             }
@@ -453,6 +453,8 @@ impl Element for EditorElement {
             {
                 cx.notify();
             }
+            // Zone widgets wait for the first layout: draw once more to show them.
+            let first = view.layout.is_none() && !view.zone_views.is_empty();
             view.layout = Some(LayoutSnapshot {
                 bounds,
                 metrics,
@@ -464,6 +466,9 @@ impl Element for EditorElement {
                 plan: plan.clone(),
                 minimap: (minimap_key, minimap.clone()),
             });
+            if first {
+                cx.notify();
+            }
 
             let now = cx.background_executor().now();
             let scroll = ScrollState {
