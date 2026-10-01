@@ -635,6 +635,32 @@ impl Workbench {
         self.close(target.group, doc, window, cx);
     }
 
+    /// A middle click on a tab: it closes, unless it is pinned and
+    /// `workbench.editor.preventPinnedEditorClose` is `mouse`, `keyboardAndMouse` (the
+    /// default) or not a value of the enum.
+    pub(crate) fn close_tab_with_mouse(
+        &mut self,
+        group: usize,
+        doc: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(g) = self.groups.groups().get(group) else {
+            return;
+        };
+        let pinned = g.index_of(doc).is_some_and(|i| g.is_sticky(i));
+        let blocked = !matches!(
+            self.settings
+                .value(concat!("workbench.editor.", "preventPinnedEditorClose"))
+                .as_ref()
+                .and_then(|v| v.as_str()),
+            Some("keyboard" | "never")
+        );
+        if !(pinned && blocked) {
+            self.close(group, doc, window, cx);
+        }
+    }
+
     /// `workbench.editor.preventPinnedEditorClose` blocks the keyboard: `keyboard`,
     /// `keyboardAndMouse`, and any value outside the enum (VS Code's default is
     /// `keyboardAndMouse`). Only `mouse` and `never` let the keyboard close a pinned tab.

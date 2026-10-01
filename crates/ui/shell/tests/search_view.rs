@@ -805,3 +805,91 @@ fn the_search_on_type_delay_is_a_setting(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!results(&h, cx).is_empty());
 }
+
+#[gpui::test]
+fn enter_in_the_replace_input_does_not_search_again(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    let before = results(&h, cx);
+    assert!(!before.is_empty());
+    // A change on disk shows only if the search runs again.
+    std::fs::write(ws.join("notes.md"), "nothing\n").unwrap();
+    h.click(cx, "search-toggle-replace");
+    h.window
+        .update(cx, |wb, window, cx| {
+            let replace = wb.search.as_ref().unwrap().replace.clone();
+            window.focus(&gpui::Focusable::focus_handle(&replace, cx), cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(results(&h, cx), before, "Enter in Replace is not a search");
+    // Enter in the query input still searches.
+    h.window
+        .update(cx, |wb, window, cx| {
+            let q = wb.search.as_ref().unwrap().query.clone();
+            window.focus(&gpui::Focusable::focus_handle(&q, cx), cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_ne!(results(&h, cx), before);
+}
+
+#[gpui::test]
+fn switching_folders_searches_the_new_folder(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    assert_eq!(results(&h, cx).len(), 5);
+    let other = h.dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("only.txt"), "one needle\n").unwrap();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(other, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        results(&h, cx),
+        ["only.txt (1)", "  1: needle"],
+        "the old folder's rows are gone"
+    );
+}
+
+#[gpui::test]
+fn a_click_on_a_row_of_an_edited_editor_searches_again_instead_of_selecting_a_stale_span(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    h.click(cx, "search-row-2");
+    cx.run_until_parked();
+    insert_at_start(&h, cx, "notes.md", "XXXXXXXXXXXXXXXXXXXX ");
+    h.click(cx, "search-row-2");
+    cx.run_until_parked();
+    let rows = results(&h, cx);
+    assert_eq!(rows[0], "notes.md (2)");
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb
+                .search
+                .as_ref()
+                .unwrap()
+                .results
+                .iter()
+                .find(|f| f.path.ends_with("notes.md"))
+                .map(|f| f.matches[0].text.clone()))
+            .unwrap()
+            .unwrap(),
+        "XXXXXXXXXXXXXXXXXXXX Needle in a haystack, needle again",
+        "the results reflect the edited text"
+    );
+}

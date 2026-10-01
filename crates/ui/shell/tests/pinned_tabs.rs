@@ -584,3 +584,29 @@ fn a_dirty_pinned_tab_shows_the_pin_under_the_pointer(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(h.bounds(cx, "tab-pinned-dirty-glyph-0").is_some());
 }
+
+/// Middle-click on a tab closes it (VS Code's `auxclick`); a pinned tab stays unless
+/// `workbench.editor.preventPinnedEditorClose` lets the mouse close it.
+#[gpui::test]
+fn middle_click_closes_a_tab_but_not_a_pinned_one(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    three(&h, cx);
+    let middle = |h: &Harness, cx: &mut TestAppContext, selector: &'static str| {
+        let at = h.bounds(cx, selector).unwrap().center();
+        let mut vcx = VisualTestContext::from_window(h.any, cx);
+        vcx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+        vcx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+        vcx.run_until_parked();
+    };
+    middle(&h, cx, "tab-1");
+    assert_eq!(tabs(&h, cx), ["a.txt", "c.txt"]);
+    run(&h, cx, "workbench.action.firstEditorInGroup");
+    run(&h, cx, "workbench.action.pinEditor");
+    assert_eq!(tabs(&h, cx), ["^a.txt", "c.txt"]);
+    middle(&h, cx, "tab-0");
+    assert_eq!(
+        tabs(&h, cx),
+        ["^a.txt", "c.txt"],
+        "pinned: the mouse cannot close it"
+    );
+}

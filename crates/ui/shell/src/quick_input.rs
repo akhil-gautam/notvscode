@@ -39,6 +39,8 @@ pub struct RecentEntry {
 pub struct QuickInput {
     pub picker: Entity<QuickPick>,
     pub kind: QuickKind,
+    /// What had the focus when the quick input opened (kept across a replacing one).
+    restore_focus: Option<gpui::FocusHandle>,
     _subscription: Subscription,
 }
 
@@ -111,6 +113,10 @@ impl Workbench {
     ) {
         self.restore_access_preview(cx);
         self.restore_theme(cx);
+        let restore_focus = match self.quick.as_ref() {
+            Some(q) => q.restore_focus.clone(),
+            None => window.focused(cx),
+        };
         let style = quick_pick_style(cx);
         let placeholder = placeholder.to_string();
         let picker = cx.new(|cx| QuickPick::new(placeholder, style, window, cx));
@@ -128,6 +134,7 @@ impl Workbench {
         self.quick = Some(QuickInput {
             picker,
             kind,
+            restore_focus,
             _subscription: subscription,
         });
         self.context.set_bool("inQuickOpen", true);
@@ -142,17 +149,53 @@ impl Workbench {
         self.close_quick(window, cx);
     }
 
-    /// Close the quick input; focus goes back to the active editor.
+    /// Close the quick input; focus goes back to what had it before (the active editor if
+    /// that is gone).
     pub fn close_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quick.take().is_none() {
+        let Some(quick) = self.quick.take() else {
             return;
-        }
+        };
         self.context.set_bool("inQuickOpen", false);
-        match self.active_view() {
-            Some(view) => window.focus(&view.focus_handle(cx), cx),
-            None => window.focus(&self.focus_handle, cx),
+        let previous = quick.restore_focus.filter(|h| !h.is_focused(window));
+        match (previous, self.active_view()) {
+            (Some(handle), _) if self.restorable_focus(&handle, cx) => window.focus(&handle, cx),
+            (_, Some(view)) => window.focus(&view.focus_handle(cx), cx),
+            _ => window.focus(&self.focus_handle, cx),
         }
         cx.notify();
+    }
+
+    /// Whether `handle` is one of the long-lived places focus can come back to: the
+    /// side bar's views while they are showing. Anything else (an editor, possibly of a
+    /// tab closed meanwhile) falls back to the active editor.
+    fn restorable_focus(&self, handle: &gpui::FocusHandle, cx: &App) -> bool {
+        if !self.sidebar_visible {
+            return false;
+        }
+        match self.sidebar_view {
+            crate::search_view::SidebarView::Explorer => *handle == self.explorer_focus,
+            crate::search_view::SidebarView::Search => self.search.as_ref().is_some_and(|s| {
+                *handle == s.query.focus_handle(cx) || *handle == s.replace.focus_handle(cx)
+            }),
+        }
+    }
+
+    /// The picker lost the focus to a click elsewhere: close it and leave the focus where
+    /// the click put it. Only when nothing has it does the usual restore apply.
+    fn close_quick_after_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus_moved = window.focused(cx).is_some_and(|h| {
+            self.quick
+                .as_ref()
+                .is_none_or(|q| h != q.picker.focus_handle(cx))
+        });
+        if focus_moved {
+            if self.quick.take().is_some() {
+                self.context.set_bool("inQuickOpen", false);
+                cx.notify();
+            }
+        } else {
+            self.close_quick(window, cx);
+        }
     }
 
     pub fn accept_quick(&mut self, cx: &mut Context<Self>) {
@@ -172,7 +215,11 @@ impl Workbench {
             QuickPickEvent::ActiveChanged(None) => {}
             // The input's own menu has the focus for a moment.
             QuickPickEvent::Dismissed if self.input_menu_open() => {}
-            QuickPickEvent::Dismissed => self.dismiss_quick(window, cx),
+            QuickPickEvent::Dismissed => {
+                self.restore_access_preview(cx);
+                self.restore_theme(cx);
+                self.close_quick_after_blur(window, cx);
+            }
         }
     }
 

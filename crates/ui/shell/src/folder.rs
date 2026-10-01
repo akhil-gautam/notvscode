@@ -376,6 +376,7 @@ impl Workbench {
     fn on_folder_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rebuild_file_index(window, cx);
         self.reset_explorer(window, cx);
+        self.search_again_in_new_folder(cx);
         cx.notify();
     }
 }

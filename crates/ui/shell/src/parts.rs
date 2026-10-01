@@ -349,7 +349,14 @@ impl Workbench {
             .flex_none()
             .h(px(l::TITLE_BAR_HEIGHT))
             .w_full()
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                // A double click does what the system says for a title bar (zoom or minimize).
+                if ev.click_count >= 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            })
             .child(
                 div()
                     .size_full()
@@ -761,6 +768,15 @@ impl Workbench {
                             MouseButton::Right,
                             cx.listener(move |wb, ev: &MouseDownEvent, window, cx| {
                                 wb.show_tab_context_menu(gi, ix, ev.position, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        // Middle click closes the tab (`auxclick`), unless the setting keeps
+                        // a pinned one open.
+                        .on_mouse_up(
+                            MouseButton::Middle,
+                            cx.listener(move |wb, _: &gpui::MouseUpEvent, window, cx| {
+                                wb.close_tab_with_mouse(gi, id, window, cx);
                                 cx.stop_propagation();
                             }),
                         )

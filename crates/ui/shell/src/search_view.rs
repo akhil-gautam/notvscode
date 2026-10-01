@@ -442,6 +442,18 @@ impl Workbench {
         .detach();
     }
 
+    /// The workspace folder changed: the rows shown belong to the old one, so drop them and
+    /// look again in the new one.
+    pub(crate) fn search_again_in_new_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = &mut self.search else { return };
+        s.results.clear();
+        s.results_query = None;
+        s.results_versions.clear();
+        s.summary = None;
+        s.collapsed.clear();
+        self.run_search(cx);
+    }
+
     /// Search now (Enter, a toggle, Refresh).
     pub fn run_search(&mut self, cx: &mut Context<Self>) {
         let folder = self.folder.clone();
@@ -600,6 +612,21 @@ impl Workbench {
             f(s);
             self.run_search(cx);
         }
+    }
+
+    /// Whether an open editor of `path` was edited since the results were found: one that
+    /// was open then by its version, one opened since by being unsaved.
+    fn search_row_edited(&self, path: &std::path::Path, cx: &App) -> bool {
+        let Some(s) = &self.search else { return false };
+        self.documents
+            .iter()
+            .filter(|d| d.path.as_deref() == Some(path))
+            .any(
+                |d| match s.results_versions.iter().find(|(id, _)| *id == d.id) {
+                    Some((_, version)) => d.view.read(cx).editor().version() != *version,
+                    None => d.is_dirty(cx),
+                },
+            )
     }
 
     /// Whether the results shown are not what the query in the view finds now: the query
@@ -923,6 +950,15 @@ impl Workbench {
             ResultRow::Match(fi, li, ri) => {
                 s.selected = Some((fi, Some((li, ri))));
                 let Some(f) = s.results.get(fi) else { return };
+                // The row's offsets are those of the text searched: an editor edited
+                // since would select the wrong span, so look again instead.
+                let path = f.path.clone();
+                if self.search_row_edited(&path, cx) {
+                    self.run_search(cx);
+                    return;
+                }
+                let Some(s) = &mut self.search else { return };
+                let Some(f) = s.results.get(fi) else { return };
                 let Some(m) = f.matches.get(li) else { return };
                 let Some(range) = m.ranges.get(ri).cloned() else {
                     return;
@@ -1115,10 +1151,17 @@ impl Workbench {
         ctx.set_bool("isEditableItem", row.is_some());
     }
 
-    fn on_search_input_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+    /// Enter in the query, include or exclude input searches; in Replace it does not.
+    fn on_search_input_key(&mut self, ev: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         if ev.keystroke.key == "enter" && !ev.keystroke.modifiers.modified() {
             cx.stop_propagation();
-            self.run_search(cx);
+            let in_replace = self
+                .search
+                .as_ref()
+                .is_some_and(|s| s.replace.focus_handle(cx).is_focused(window));
+            if !in_replace {
+                self.run_search(cx);
+            }
         }
     }
 
@@ -1336,9 +1379,9 @@ impl Workbench {
                     .ml(px(l::SEARCH_REPLACE_TOGGLE_WIDTH + 2.))
                     .flex()
                     .flex_col()
-                    .on_key_down(
-                        cx.listener(|wb, ev: &KeyDownEvent, _, cx| wb.on_search_input_key(ev, cx)),
-                    )
+                    .on_key_down(cx.listener(|wb, ev: &KeyDownEvent, window, cx| {
+                        wb.on_search_input_key(ev, window, cx)
+                    }))
                     .child(div().flex().child(search_row))
                     .children(replace_row)
                     .child(

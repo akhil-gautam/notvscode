@@ -355,3 +355,47 @@ fn deactivating_the_window_closes_the_palette(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(!in_quick_open(cx, h.window));
 }
+
+#[gpui::test]
+fn escape_gives_focus_back_to_what_had_it(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let p = h.file("a.txt", "a");
+    h.open(cx, &p);
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_explorer(window, cx))
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    assert!(in_quick_open(cx, h.window));
+    cx.simulate_keystrokes(h.any, "escape");
+    assert!(!in_quick_open(cx, h.window));
+    let explorer = h
+        .window
+        .update(cx, |wb, window, _| wb.explorer_focus.is_focused(window))
+        .unwrap();
+    assert!(
+        explorer,
+        "the explorer had the focus before, not the editor"
+    );
+}
+
+#[gpui::test]
+fn clicking_away_does_not_steal_focus_from_the_click_target(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let p = h.file("a.txt", "a");
+    h.open(cx, &p);
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    assert!(in_quick_open(cx, h.window));
+    h.window
+        .update(cx, |wb, window, cx| {
+            // What a click on the explorer does: focus moves there, the picker blurs.
+            window.focus(&wb.explorer_focus, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!in_quick_open(cx, h.window));
+    let explorer = h
+        .window
+        .update(cx, |wb, window, _| wb.explorer_focus.is_focused(window))
+        .unwrap();
+    assert!(explorer, "the click target keeps the focus");
+}
