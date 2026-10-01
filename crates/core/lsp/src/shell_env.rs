@@ -1,36 +1,45 @@
 //! The login shell's environment. An app started from the Dock gets launchd's short `PATH`,
 //! so language servers installed by the user's profile (nvm, pyenv, Homebrew shims) would
 //! not be found. As VS Code's `resolveShellEnv` does, the environment is read once, at
-//! startup, from `$SHELL -ilc` between two markers (profiles print banners), with a 10 s
+//! startup, from `$SHELL -i -l -c` between two markers (profiles print banners), with a 10 s
 //! limit; if that fails the current environment is used.
+//!
+//! The read itself is `nv_shell_env`'s, shared with the terminals: one capture in the
+//! background that never blocks startup, bounded by its deadline however the profile
+//! behaves, whose process group is killed when it fails.
+use nv_shell_env::Probe;
 use std::{
-    io::Read,
-    os::unix::process::CommandExt,
+    collections::BTreeMap,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// Variable names and values, as the login shell has them.
 pub type Env = Vec<(String, String)>;
 
 /// Printed around the environment so a profile's own output is told apart from it.
-pub const MARKER: &str = "NV_LOGIN_ENV_5d1c0b9e";
+pub use nv_shell_env::MARK as MARKER;
 
 /// VS Code gives the shell ten seconds.
-pub const TIMEOUT: Duration = Duration::from_secs(10);
+pub use nv_shell_env::SHELL_ENV_TIMEOUT as TIMEOUT;
 
 /// One read of the login environment: started on a thread of its own, waited for only by
 /// whoever needs the result.
 pub struct LoginEnv {
     shell: PathBuf,
     timeout: Duration,
-    cell: OnceLock<Option<Env>>,
+    /// Where the read ends up: the app's one read ([`nv_shell_env::global`]) for the
+    /// [`global`] one, a read of its own otherwise.
+    probe: Arc<Probe>,
+    shared: bool,
     started: AtomicBool,
+    /// `probe`'s environment as pairs, made once it is read.
+    pairs: OnceLock<Option<Env>>,
 }
 
 impl std::fmt::Debug for LoginEnv {
@@ -51,11 +60,17 @@ impl Eq for LoginEnv {}
 
 impl LoginEnv {
     pub fn new(shell: PathBuf, timeout: Duration) -> Arc<Self> {
+        Self::over(shell, timeout, Arc::new(Probe::default()), false)
+    }
+
+    fn over(shell: PathBuf, timeout: Duration, probe: Arc<Probe>, shared: bool) -> Arc<Self> {
         Arc::new(LoginEnv {
             shell,
             timeout,
-            cell: OnceLock::new(),
+            probe,
+            shared,
             started: AtomicBool::new(false),
+            pairs: OnceLock::new(),
         })
     }
 
@@ -64,39 +79,52 @@ impl LoginEnv {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }
-        let this = self.clone();
-        std::thread::spawn(move || {
-            this.wait();
-        });
+        if self.shared {
+            // The terminals' read is this one: whoever starts first names the shell.
+            nv_shell_env::start(|| Some(self.shell.to_string_lossy().into_owned()));
+        } else {
+            let (shell, timeout) = (self.shell.clone(), self.timeout);
+            nv_shell_env::read_into(&self.probe, move || nv_shell_env::resolve(&shell, timeout));
+        }
     }
 
-    /// The environment, waiting for the read if it is still running (or running it here if
-    /// nobody started it). `None`: the shell did not answer; use the current environment.
-    pub fn wait(&self) -> Option<&Env> {
-        self.cell
-            .get_or_init(|| resolve(&self.shell, self.timeout))
-            .as_ref()
+    /// The environment, waiting for the read (it ends by its deadline at the latest),
+    /// starting it first if nobody did. `None`: the shell did not answer; use the current
+    /// environment.
+    pub fn wait(self: &Arc<Self>) -> Option<&Env> {
+        self.start();
+        self.probe.wait();
+        self.captured()
     }
 
     /// Whether the read is over, whatever it found.
     pub fn finished(&self) -> bool {
-        self.cell.get().is_some()
+        !self.probe.pending()
     }
 
     /// The environment if the read is over and found one, without waiting.
     pub fn captured(&self) -> Option<&Env> {
-        self.cell.get().and_then(Option::as_ref)
+        if !self.finished() {
+            return None;
+        }
+        self.pairs
+            .get_or_init(|| self.probe.env().map(pairs))
+            .as_ref()
     }
 }
 
-/// The app's one read, of `$SHELL`.
+fn pairs(env: &BTreeMap<String, String>) -> Env {
+    env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+/// The app's one read, of `$SHELL` (else the user's login shell), shared with the terminals.
 pub fn global() -> &'static Arc<LoginEnv> {
     static GLOBAL: OnceLock<Arc<LoginEnv>> = OnceLock::new();
     GLOBAL.get_or_init(|| {
-        let shell = std::env::var_os("SHELL")
+        let shell = nv_shell_env::system_shell()
             .map(PathBuf::from)
             .unwrap_or_else(|| "/bin/zsh".into());
-        LoginEnv::new(shell, TIMEOUT)
+        LoginEnv::over(shell, TIMEOUT, nv_shell_env::global().clone(), true)
     })
 }
 
@@ -117,69 +145,14 @@ pub fn captured() -> Option<&'static Env> {
     global().captured()
 }
 
-/// Run `shell -ilc` and read the environment it prints between the markers. `None` when the
-/// shell cannot run, fails, prints no markers, or takes longer than `timeout`.
+/// Run `shell` as a login shell and read the environment it prints between the markers.
+/// `None` when the shell cannot run, fails, prints no environment, or takes longer than
+/// `timeout` (then it is killed with everything it started).
 pub fn resolve(shell: &Path, timeout: Duration) -> Option<Env> {
-    let script = format!("printf '%s' {MARKER}; /usr/bin/env -0; printf '%s' {MARKER}");
-    let mut child = Command::new(shell)
-        .arg("-ilc")
-        .arg(script)
-        .env("NV_RESOLVING_ENVIRONMENT", "1")
-        // A group of its own: a terminal's job control cannot stop an interactive shell.
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let _ = stdout.read_to_end(&mut out);
-        out
-    });
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            // Too slow: the reader may be held open by the shell's children, so it is left.
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
-    let out = reader.join().ok()?;
-    if !status.success() {
-        return None;
-    }
-    parse(&out)
-}
-
-/// The NUL-separated `NAME=value` records between the first and the last marker.
-fn parse(output: &[u8]) -> Option<Env> {
-    let text = String::from_utf8_lossy(output);
-    let start = text.find(MARKER)? + MARKER.len();
-    let end = text.rfind(MARKER)?;
-    let body = text.get(start..end)?;
-    let env: Env = body
-        .split('\0')
-        .filter_map(|record| {
-            let (name, value) = record.split_once('=')?;
-            // The capture's own variable, and what only describes the shell that ran: the
-            // working directory (servers get theirs), its nesting level and last command.
-            let skipped = matches!(
-                name,
-                "NV_RESOLVING_ENVIRONMENT" | "PWD" | "OLDPWD" | "SHLVL" | "_"
-            );
-            (!name.is_empty() && !skipped).then(|| (name.to_string(), value.to_string()))
-        })
-        .collect();
-    (!env.is_empty()).then_some(env)
+    nv_shell_env::resolve(shell, timeout)
+        .ok()
+        .filter(|env| !env.is_empty())
+        .map(|env| pairs(&env))
 }
 
 /// The process for `command` in `root`, in `env` when there is a login environment and

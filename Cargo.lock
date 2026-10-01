@@ -3972,6 +3972,7 @@ dependencies = [
  "futures",
  "lsp-types 0.97.0",
  "nv_fake_lsp",
+ "nv_shell_env",
  "nv_text",
  "proptest 1.11.0",
  "serde",
@@ -4087,6 +4088,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_shell_env"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "nv_syntax"
 version = "0.1.0"
 dependencies = [
@@ -4112,6 +4123,7 @@ dependencies = [
  "futures",
  "libc",
  "nv_settings",
+ "nv_shell_env",
  "nv_theme",
  "regex",
  "tempfile",

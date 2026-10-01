@@ -84,10 +84,7 @@ impl LaunchContext {
 
 /// `$SHELL`, else the user's login shell.
 pub(crate) fn system_shell() -> Option<String> {
-    std::env::var_os("SHELL")
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string_lossy().into_owned())
-        .or_else(crate::process::login_shell)
+    nv_shell_env::system_shell()
 }
 
 /// VS Code's `terminal.integrated.defaultProfile.osx` when it names an available profile,

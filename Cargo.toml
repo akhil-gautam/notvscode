@@ -77,6 +77,7 @@ nv_workspace = { path = "crates/core/workspace" }
 nv_jsonrpc = { path = "crates/core/jsonrpc" }
 nv_process = { path = "crates/core/process" }
 nv_terminal = { path = "crates/core/terminal" }
+nv_shell_env = { path = "crates/core/shell_env" }
 nv_scm = { path = "crates/core/scm" }
 nv_keymap = { path = "crates/core/keymap" }
 nv_review = { path = "crates/core/review" }
