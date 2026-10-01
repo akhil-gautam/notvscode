@@ -1,7 +1,7 @@
 //! The bottom panel: tabs, each view's toggle command, Hide Panel and maximize.
 mod support;
 
-use gpui::{TestAppContext, px};
+use gpui::{Focusable, TestAppContext, px};
 use nv_shell::panel::PanelView;
 use support::{Harness, setup};
 
@@ -85,6 +85,83 @@ fn problems_says_there_are_none(cx: &mut TestAppContext) {
     let h = setup(cx);
     cx.simulate_keystrokes(h.any, "shift-cmd-m");
     cx.run_until_parked();
+    let message = h.window.update(cx, |wb, _, _| wb.panel_message()).unwrap();
+    assert_eq!(
+        message,
+        Some("No problems have been detected in the workspace.")
+    );
+    // `.markers-panel-container .message-box-container{line-height:22px;padding-left:20px}`
     let body = h.bounds(cx, "panel-body").unwrap();
-    assert!(body.size.height > px(100.));
+    let drawn = h.bounds(cx, "panel-message").expect("the message is drawn");
+    assert_eq!(drawn.origin, body.origin);
+    assert_eq!(drawn.size.height, px(22.));
+    h.click(cx, "panel-tab-ports");
+    let message = h.window.update(cx, |wb, _, _| wb.panel_message()).unwrap();
+    assert_eq!(
+        message,
+        Some("No forwarded ports. Forward a port to access your running services locally.")
+    );
+    h.click(cx, "panel-tab-output");
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.panel_message()).unwrap(),
+        None
+    );
+    assert!(h.bounds(cx, "panel-message").is_none());
+}
+
+#[gpui::test]
+fn a_view_command_focuses_a_shown_panel_before_hiding_it(cx: &mut TestAppContext) {
+    // VS Code's panel view-container toggle: `!isViewContainerVisible || !hasFocus(panel)`
+    // opens and focuses it, otherwise it closes.
+    let h = setup(cx);
+    let p = h.file("a.txt", "x\n");
+    h.open(cx, &p);
+    let focus = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, window, cx| {
+                let editor = wb
+                    .active_view()
+                    .is_some_and(|v| v.focus_handle(cx).is_focused(window));
+                (wb.panel_focus.contains_focused(window, cx), editor)
+            })
+            .unwrap()
+    };
+    let key = |cx: &mut TestAppContext, k: &str| {
+        cx.simulate_keystrokes(h.any, k);
+        cx.run_until_parked();
+    };
+    assert_eq!(focus(cx), (false, true));
+    key(cx, "ctrl-`");
+    assert_eq!(state(&h, cx), (true, PanelView::Terminal, false));
+    assert_eq!(focus(cx), (true, false), "opening focuses the panel");
+    key(cx, "ctrl-`");
+    assert!(!state(&h, cx).0, "shown and focused: it closes");
+    assert_eq!(
+        focus(cx),
+        (false, true),
+        "and the editor gets the focus back"
+    );
+    key(cx, "ctrl-`");
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_active_editor(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    key(cx, "ctrl-`");
+    assert_eq!(state(&h, cx), (true, PanelView::Terminal, false));
+    assert_eq!(
+        focus(cx),
+        (true, false),
+        "shown, focus elsewhere: it focuses"
+    );
+    // Another view's command, panel focused: that view shows.
+    key(cx, "shift-cmd-u");
+    assert_eq!(state(&h, cx), (true, PanelView::Output, false));
+    assert_eq!(focus(cx), (true, false));
+    // Hide Panel with the focus in it focuses the editor too.
+    key(cx, "cmd-j");
+    assert!(!state(&h, cx).0);
+    assert_eq!(focus(cx), (false, true));
+    key(cx, "cmd-j");
+    assert_eq!(state(&h, cx), (true, PanelView::Output, false));
+    assert_eq!(focus(cx), (true, false), "Toggle Panel opens it focused");
 }

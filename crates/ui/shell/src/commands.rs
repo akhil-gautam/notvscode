@@ -42,10 +42,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
             "View",
         ),
         Rc::new(|_, _window, cx| {
-            Workbench::update_active(cx, |wb, _, cx| {
-                wb.panel_visible = !wb.panel_visible;
-                cx.notify();
-            })
+            Workbench::update_active(cx, |wb, window, cx| wb.toggle_panel(window, cx))
         }),
     )
     .expect("unique");

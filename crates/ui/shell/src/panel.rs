@@ -1,7 +1,8 @@
 //! The bottom panel: VS Code's tabs (Problems, Output, Debug Console, Terminal, Ports),
 //! the active one underlined, and the Maximize/Restore and Hide Panel actions. Each view's
-//! open command toggles it (`Toggle Terminal`, Ctrl+`). The views' own content (a real
-//! terminal, output channels, the debug REPL) is not implemented yet.
+//! open command (`Toggle Terminal`, Ctrl+`) shows and focuses it, or hides the panel when
+//! it shows that view and has the focus. The views' own content (a real terminal, output
+//! channels, the debug REPL) is not implemented yet.
 use crate::{
     globals::{AppHandler, ThemeExt},
     layout::{self as l, ShellColors},
@@ -9,7 +10,7 @@ use crate::{
     theme_ext::{color, hsla_of},
     workbench::Workbench,
 };
-use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, MouseButton, SharedString, Window, div, prelude::*, px};
 use nv_command::Registry;
 use nv_icons::{Icon, icon};
 use std::rc::Rc;
@@ -92,16 +93,51 @@ pub const PANEL_VIEW_KEYS: [&str; 4] = [
 ];
 
 impl Workbench {
-    /// A view's open command: show the panel on that view, or hide the panel when it
-    /// already shows it.
-    pub fn toggle_panel_view(&mut self, view: PanelView, cx: &mut Context<Self>) {
-        if self.panel_visible && self.panel_view == view {
-            self.panel_visible = false;
+    /// A view's open command (VS Code's panel view-container toggle): show and focus the
+    /// panel on that view, unless it already shows it and has the focus, which hides it.
+    pub fn toggle_panel_view(
+        &mut self,
+        view: PanelView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.panel_visible && self.panel_view == view;
+        if shown && self.panel_focus.contains_focused(window, cx) {
+            self.hide_panel(window, cx);
         } else {
-            self.panel_visible = true;
             self.panel_view = view;
+            self.show_panel(window, cx);
         }
+    }
+
+    /// `workbench.action.togglePanel`.
+    pub fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel_visible {
+            self.hide_panel(window, cx);
+        } else {
+            self.show_panel(window, cx);
+        }
+    }
+
+    /// VS Code `setPanelHidden(false)`: the panel opens its view focused.
+    pub fn show_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_visible = true;
+        window.focus(&self.panel_focus, cx);
         cx.notify();
+    }
+
+    /// VS Code `setPanelHidden(true)` (Hide Panel): the active editor gets the focus.
+    pub fn hide_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_visible = false;
+        self.focus_active_editor(window, cx);
+        cx.notify();
+    }
+
+    /// What the shown view says while it is empty.
+    pub fn panel_message(&self) -> Option<&'static str> {
+        self.panel_visible
+            .then(|| self.panel_view.message())
+            .flatten()
     }
 
     /// `workbench.action.toggleMaximizedPanel`: the panel takes the editor area, or gives
@@ -212,13 +248,21 @@ impl Workbench {
             .min_h_0()
             .children(self.panel_view.message().map(|m| {
                 div()
+                    .debug_selector(|| "panel-message".into())
                     .pl(px(l::PANEL_MESSAGE_PADDING))
                     .line_height(px(l::LIST_ROW_HEIGHT))
                     .text_color(color(t, "foreground"))
                     .child(m)
             }));
+        let focus = self.panel_focus.clone();
         div()
             .debug_selector(|| "panel-card".into())
+            .track_focus(&self.panel_focus)
+            // A press anywhere in the panel focuses it, as in VS Code.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, _, window, cx| window.focus(&focus, cx)),
+            )
             .when(self.panel_maximized, |d| d.flex_1().min_h_0())
             .when(!self.panel_maximized, |d| {
                 d.flex_none().h(px(l::PANEL_HEIGHT))
@@ -258,10 +302,7 @@ pub fn register_panel_commands(reg: &mut Registry<AppHandler>) {
         reg,
         "workbench.action.closePanel",
         "Hide Panel",
-        |wb, _, cx| {
-            wb.panel_visible = false;
-            cx.notify();
-        },
+        |wb, window, cx| wb.hide_panel(window, cx),
     );
     register(
         reg,
@@ -271,8 +312,8 @@ pub fn register_panel_commands(reg: &mut Registry<AppHandler>) {
     );
     for view in PanelView::ALL {
         if let Some((id, title)) = view.command() {
-            register(reg, id, title, move |wb, _, cx| {
-                wb.toggle_panel_view(view, cx)
+            register(reg, id, title, move |wb, window, cx| {
+                wb.toggle_panel_view(view, window, cx)
             });
         }
     }

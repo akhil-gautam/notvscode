@@ -45,6 +45,8 @@ pub struct Workbench {
     pub panel_view: crate::panel::PanelView,
     /// The panel fills the editor area.
     pub panel_maximized: bool,
+    /// Focus inside the panel (VS Code's `workbench.parts.panel` focus).
+    pub panel_focus: FocusHandle,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
     pub aux_visible: bool,
     /// Open documents, each shown in one editor group.
@@ -197,6 +199,7 @@ impl Workbench {
             panel_visible: false,
             panel_view: Default::default(),
             panel_maximized: false,
+            panel_focus: cx.focus_handle(),
             aux_visible: true,
             documents: Vec::new(),
             mru: Vec::new(),
