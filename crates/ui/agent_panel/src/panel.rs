@@ -190,6 +190,9 @@ pub struct AgentPanel {
     preparing: Option<Preparing>,
     /// Worktree preparations started, numbering them.
     preparations: u64,
+    /// A preparation stopped before its worktree was made: (generation, thread id). Sending
+    /// again in that chat waits for it instead of asking git for the same branch twice.
+    stopped_preparation: Option<(u64, String)>,
     /// Why the worktree could not be made, shown once the chat starts without it.
     worktree_warning: Option<PanelNotice>,
     pub(crate) page: Page,
@@ -266,6 +269,7 @@ impl AgentPanel {
             worktrees_checked: false,
             preparing: None,
             preparations: 0,
+            stopped_preparation: None,
             worktree_warning: None,
             page: Page::Chat,
             scroll: ScrollHandle::new(),
@@ -507,6 +511,7 @@ impl AgentPanel {
     /// the input.
     fn unprepare(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.preparing.take() {
+            self.stopped_preparation = Some((p.generation, self.thread().id.clone()));
             let text = match self.queued.take() {
                 Some(q) => format!("{}\n\n{q}", p.text),
                 None => p.text,
@@ -573,6 +578,7 @@ impl AgentPanel {
         // A new chat's worktree being made is for the chat this replaces; its message stays
         // in the input.
         self.unprepare(cx);
+        self.stopped_preparation = None;
         self.worktree_warning = None;
         // A chat saved mid-turn (the app quit, an older build) cannot continue that turn:
         // it ended, as a stop would have ended it. The next session saves this.
@@ -739,7 +745,10 @@ impl AgentPanel {
         {
             let thread = thread.clone();
             let text = self.input.update(cx, |i, cx| i.take(cx));
-            self.prepare_worktree(thread, text, cx);
+            match self.stopped_preparation.take_if(|(_, id)| *id == thread.id) {
+                Some((generation, _)) => self.wait_for_worktree(generation, text, cx),
+                None => self.prepare_worktree(thread, text, cx),
+            }
             return false;
         }
         let warning = self.worktree_warning.take();
@@ -771,12 +780,19 @@ impl AgentPanel {
         }
     }
 
-    fn prepare_worktree(&mut self, mut thread: Thread, text: String, cx: &mut Context<Self>) {
-        self.preparations += 1;
-        let generation = self.preparations;
+    /// Send `text` once preparation `generation`'s worktree is made.
+    fn wait_for_worktree(&mut self, generation: u64, text: String, cx: &mut Context<Self>) {
         self.preparing = Some(Preparing { generation, text });
         self.page = Page::Chat;
         self.scroll.scroll_to_bottom();
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
+    fn prepare_worktree(&mut self, mut thread: Thread, text: String, cx: &mut Context<Self>) {
+        self.preparations += 1;
+        let generation = self.preparations;
+        self.wait_for_worktree(generation, text, cx);
         let task = cx.background_spawn(async move {
             let result = nv_agent_host::create_worktree(&mut thread)
                 .map(|_| ())
@@ -790,8 +806,6 @@ impl AgentPanel {
             });
         })
         .detach();
-        cx.emit(AgentPanelEvent::ContextChanged);
-        cx.notify();
     }
 
     /// Preparation `generation`'s worktree is made (or could not be): start the chat and
@@ -805,6 +819,8 @@ impl AgentPanel {
     ) {
         let Some(p) = self.preparing.take_if(|p| p.generation == generation) else {
             // Its chat was replaced, or the user stopped it: nothing will work there.
+            self.stopped_preparation
+                .take_if(|(stopped, _)| *stopped == generation);
             if result.is_ok() {
                 cx.background_spawn(async move {
                     if let Err(e) = nv_agent_host::remove_worktree(&thread) {

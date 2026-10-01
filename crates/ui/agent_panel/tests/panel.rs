@@ -678,3 +678,31 @@ fn what_waits_for_the_worktree_comes_back_when_the_chat_stops_or_goes(cx: &mut T
     h.cx.run_until_parked();
     assert_eq!(h.read(|p, _| p.thread().user_messages().count()), 0);
 }
+
+#[gpui::test]
+fn sending_again_after_stop_waits_for_the_same_worktree(cx: &mut TestAppContext) {
+    let mut h = repo_panel_set_to_a_worktree(cx);
+    let panel = h.panel.clone();
+    h.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.input()
+                .clone()
+                .update(cx, |i, cx| i.set_text("hello", cx));
+            p.submit(cx);
+            p.cancel(cx);
+            // The same chat, so the same branch: a second `git worktree add` would fail.
+            p.submit(cx);
+        })
+    });
+    h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
+    h.cx.run_until_parked();
+    let sent: Vec<String> = h.read(|p, _| p.thread().user_messages().map(String::from).collect());
+    assert_eq!(sent, ["hello"]);
+    assert!(h.read(|p, _| p.thread().worktree.is_some()), "isolated");
+    assert!(
+        h.read(|p, _| p.notices().is_empty()),
+        "{:?}",
+        h.read(|p, _| p.notices().to_vec())
+    );
+    assert_eq!(worktrees(&h), 2);
+}
