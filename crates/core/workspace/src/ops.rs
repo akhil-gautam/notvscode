@@ -410,7 +410,65 @@ pub fn is_cross_device(err: &io::Error) -> bool {
 /// that cannot be copied (a FIFO, socket or device) is not moved at all: deleting the
 /// source would delete that too, so the copy is removed and the source stays.
 pub fn move_across_devices(from: &Path, to: &Path) -> Result<(), OpError> {
+    move_across_devices_with(from, to, &|| {})
+}
+
+/// What an entry looked like when [`snapshot`] saw it: if any of it differs later, someone
+/// wrote to the source while it was being copied.
+#[derive(Debug, PartialEq, Eq)]
+struct Seen {
+    kind: u8,
+    len: u64,
+    mtime: Option<std::time::SystemTime>,
+    dev: u64,
+    ino: u64,
+}
+
+/// Every entry at and under `path` with what identifies it (type, size, modification time,
+/// device and inode), in name order.
+fn snapshot(path: &Path, out: &mut Vec<(PathBuf, Seen)>) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    let kind = if meta.is_dir() {
+        0
+    } else if meta.is_symlink() {
+        1
+    } else {
+        2
+    };
+    out.push((
+        path.to_path_buf(),
+        Seen {
+            kind,
+            len: meta.len(),
+            mtime: meta.modified().ok(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+        },
+    ));
+    if meta.is_dir() {
+        let mut names: Vec<_> = std::fs::read_dir(path)?
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<io::Result<_>>()?;
+        names.sort();
+        for name in names {
+            snapshot(&path.join(name), out)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`move_across_devices`] with `after_copy` run once the copy is made and before the
+/// source is looked at again, so a test can write to the source in that gap.
+#[doc(hidden)]
+pub fn move_across_devices_with(
+    from: &Path,
+    to: &Path,
+    after_copy: &dyn Fn(),
+) -> Result<(), OpError> {
     let meta = std::fs::symlink_metadata(from).map_err(io_err(from))?;
+    let mut before = Vec::new();
+    snapshot(from, &mut before).map_err(io_err(from))?;
     let mut skipped = Vec::new();
     match copy_entry(from, to, &meta, &mut skipped) {
         Ok(()) => {}
@@ -428,6 +486,15 @@ pub fn move_across_devices(from: &Path, to: &Path) -> Result<(), OpError> {
     if let Some(first) = skipped.first() {
         let _ = remove_entry(to);
         return Err(io_err(first)(io::Error::from(io::ErrorKind::Unsupported)));
+    }
+    after_copy();
+    // Deleting the source deletes whatever was written to it since the copy read it (a save
+    // of an open editor, say). If anything differs, keep it and the copy, and say so.
+    let mut after = Vec::new();
+    if snapshot(from, &mut after).is_err() || after != before {
+        return Err(io_err(from)(io::Error::other(
+            "it changed while it was being moved, so both copies were kept",
+        )));
     }
     remove_entry(from)
 }

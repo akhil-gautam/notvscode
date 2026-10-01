@@ -24,8 +24,8 @@ pub use groups::{EditorGroups, Group, GroupId, MIN_GROUP_FRACTION, OpenMode, Tab
 pub use names::{compare_file_names, compare_file_names_default, compare_paths, tildify};
 pub use ops::{
     NameProblem, OpError, Severity, copy_into, create_file, create_folder, delete_permanently,
-    increment_file_name, is_cross_device, move_across_devices, move_into, move_into_via,
-    move_to_trash, rename, validate_name,
+    increment_file_name, is_cross_device, move_across_devices, move_across_devices_with, move_into,
+    move_into_via, move_to_trash, rename, validate_name,
 };
 pub use storage::{MAX_EDITOR_HISTORY, MAX_RECENT, Storage};
 pub use tree::{DirEntryInfo, EntryKind, FileTree, Row, listing_lookup_count, read_dir_entries};

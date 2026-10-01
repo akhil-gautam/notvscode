@@ -497,3 +497,45 @@ fn a_failed_cross_device_move_leaves_the_source_and_the_replaced_entry() {
     );
     assert!(!dir.join("dst/src/a.txt").exists());
 }
+
+/// A save that lands on the source while it is being copied would be deleted with it: the
+/// move notices the source changed, keeps it and the copy, and reports an error.
+#[test]
+fn a_cross_device_move_keeps_both_when_the_source_changed_during_the_copy() {
+    let (_d, dir) = tmp();
+    std::fs::create_dir_all(dir.join("from/sub")).unwrap();
+    std::fs::write(dir.join("from/sub/a.txt"), "a").unwrap();
+    std::fs::create_dir_all(dir.join("to")).unwrap();
+    let edit = || std::fs::write(dir.join("from/sub/a.txt"), "edited").unwrap();
+    let err =
+        nv_workspace::move_across_devices_with(&dir.join("from"), &dir.join("to/from"), &edit)
+            .unwrap_err();
+    assert!(matches!(err, nv_workspace::OpError::Io { .. }), "{err:?}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("from/sub/a.txt")).unwrap(),
+        "edited",
+        "the edit is not deleted"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("to/from/sub/a.txt")).unwrap(),
+        "a",
+        "the copy stays"
+    );
+}
+
+/// Same for a file replaced by a write-and-rename (what a save does): same size, new inode.
+#[test]
+fn a_cross_device_move_keeps_both_when_the_source_was_replaced_during_the_copy() {
+    let (_d, dir) = tmp();
+    std::fs::create_dir_all(dir.join("to")).unwrap();
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    let replace = || {
+        std::fs::write(dir.join("tmp"), "b").unwrap();
+        std::fs::rename(dir.join("tmp"), dir.join("a.txt")).unwrap();
+    };
+    let result =
+        nv_workspace::move_across_devices_with(&dir.join("a.txt"), &dir.join("to/a.txt"), &replace);
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "b");
+    assert_eq!(std::fs::read_to_string(dir.join("to/a.txt")).unwrap(), "a");
+}
