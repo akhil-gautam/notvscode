@@ -93,7 +93,8 @@ fn normalize_key(k: &str) -> String {
 
 impl KeyChord {
     /// VS Code's macOS UI label: modifier glyphs in the order ⌃⇧⌥⌘, then the key as VS Code
-    /// prints it (`KeyCodeUtils.toString`, arrows as ←↑→↓): `shift+cmd+p` → `⇧⌘P`.
+    /// prints it (`KeyCodeUtils.toString`: arrows as ←↑→↓, the others by name, so Backspace, Enter and
+    /// Escape stay words, Delete is `Del`): `shift+cmd+p` → `⇧⌘P`.
     pub fn mac_label(&self) -> String {
         let mut s = String::new();
         for (on, glyph) in [
@@ -113,6 +114,31 @@ impl KeyChord {
             "down" => "↓".to_string(),
             "pageup" => "PageUp".to_string(),
             "pagedown" => "PageDown".to_string(),
+            // `KeyCodeUtils.toString` names that are not just the key capitalised.
+            "delete" => "Del".to_string(),
+            "pause" | "pausebreak" => "PauseBreak".to_string(),
+            "capslock" => "CapsLock".to_string(),
+            "scrolllock" => "ScrollLock".to_string(),
+            "numlock" => "NumLock".to_string(),
+            "contextmenu" => "ContextMenu".to_string(),
+            "audiovolumemute" => "AudioVolumeMute".to_string(),
+            "audiovolumeup" => "AudioVolumeUp".to_string(),
+            "audiovolumedown" => "AudioVolumeDown".to_string(),
+            "mediatracknext" => "MediaTrackNext".to_string(),
+            "mediatrackprevious" => "MediaTrackPrevious".to_string(),
+            k if k.starts_with("numpad") => {
+                let rest = k["numpad".len()..].trim_start_matches('_');
+                let mut chars = rest.chars();
+                let rest: String = chars
+                    .next()
+                    .map(|c| c.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default();
+                if rest.chars().all(|c| c.is_ascii_digit()) {
+                    format!("NumPad{rest}")
+                } else {
+                    format!("NumPad_{rest}")
+                }
+            }
             k if k.len() > 1
                 && k.starts_with('f')
                 && k[1..].bytes().all(|b| b.is_ascii_digit()) =>

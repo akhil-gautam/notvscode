@@ -87,6 +87,9 @@ pub struct SearchView {
     pub searching: bool,
     pub(crate) focus: FocusHandle,
     pub(crate) focused: bool,
+    /// The results list itself has the focus (not one of the view's inputs): the result keys
+    /// (`fileMatchOrMatchFocus`, ...) hold only then.
+    results_focused: bool,
     scroll: UniformListScrollHandle,
     epoch: u64,
     cancel: Arc<AtomicBool>,
@@ -253,6 +256,18 @@ impl Workbench {
             }
             cx.notify();
         }));
+        subs.push(cx.on_focus(&focus, window, |wb, _, cx| {
+            if let Some(s) = &mut wb.search {
+                s.results_focused = true;
+            }
+            cx.notify();
+        }));
+        subs.push(cx.on_blur(&focus, window, |wb, _, cx| {
+            if let Some(s) = &mut wb.search {
+                s.results_focused = false;
+            }
+            cx.notify();
+        }));
         self.search = Some(SearchView {
             query,
             replace,
@@ -277,6 +292,7 @@ impl Workbench {
             searching: false,
             focus,
             focused: false,
+            results_focused: false,
             scroll: UniformListScrollHandle::new(),
             epoch: 0,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -844,6 +860,18 @@ impl Workbench {
             visible && s.is_some_and(|s| s.replace_visible),
         );
         ctx.set_bool("hasSearchResult", s.is_some_and(|s| !s.results.is_empty()));
+        // The focused result row, as VS Code's `Constants.SearchContext` keys name it.
+        let row = s
+            .filter(|s| visible && s.results_focused)
+            .and_then(|s| s.selected);
+        let file = row.is_some_and(|(_, m)| m.is_none());
+        let found = row.is_some_and(|(_, m)| m.is_some());
+        ctx.set_bool("fileMatchFocus", file);
+        ctx.set_bool("matchFocus", found);
+        ctx.set_bool("fileMatchOrMatchFocus", file || found);
+        ctx.set_bool("fileMatchOrFolderMatchFocus", file);
+        ctx.set_bool("fileMatchOrFolderMatchWithResourceFocus", file);
+        ctx.set_bool("isEditableItem", row.is_some());
     }
 
     fn on_search_input_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {

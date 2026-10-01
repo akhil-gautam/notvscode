@@ -668,3 +668,63 @@ fn find_in_folder_limits_the_search_to_the_folder(cx: &mut TestAppContext) {
     assert_eq!(view, nv_shell::search_view::SidebarView::Search);
     assert_eq!(include, "./src");
 }
+
+#[gpui::test]
+fn the_search_result_keybindings_work_while_the_results_have_the_focus(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    searched(&h, cx);
+    // Clicking the match under main.rs selects it and focuses the list.
+    h.click(cx, "search-row-4");
+    assert!(h.context_true(cx, "fileMatchOrMatchFocus"));
+    assert!(h.context_true(cx, "matchFocus"));
+    assert!(!h.context_true(cx, "fileMatchFocus"));
+    cx.simulate_keystrokes(h.any, "cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()),
+        Some("2,9:     let needle = 1;".to_string())
+    );
+    cx.simulate_keystrokes(h.any, "cmd-backspace");
+    cx.run_until_parked();
+    assert_eq!(result_rows(&h, cx), ["notes.md", "  1", "  1"]);
+}
+
+#[gpui::test]
+fn the_search_result_keys_are_off_while_an_input_has_the_focus(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    searched(&h, cx);
+    h.click(cx, "search-row-4");
+    // Back into the query box.
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "searchViewletFocus"));
+    assert!(!h.context_true(cx, "fileMatchOrMatchFocus"));
+    cx.simulate_keystrokes(h.any, "cmd-backspace");
+    cx.run_until_parked();
+    assert_eq!(
+        result_rows(&h, cx).len(),
+        5,
+        "cmd-backspace edits the query, it does not dismiss a result"
+    );
+}
+
+#[gpui::test]
+fn shift_alt_f_in_the_explorer_finds_in_the_selected_folder(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    h.click(cx, "explorer-row-1");
+    cx.simulate_keystrokes(h.any, "shift-alt-f");
+    cx.run_until_parked();
+    let include = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.search
+                .as_ref()
+                .unwrap()
+                .include
+                .read(cx)
+                .text()
+                .to_string()
+        })
+        .unwrap();
+    assert_eq!(include, "./src");
+}

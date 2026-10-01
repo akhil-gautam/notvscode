@@ -411,10 +411,6 @@ pub const MENU_CONTEXT_KEYS: &[&str] = &[
     "config.workbench.editor.enablePreview",
     "activeEditorIsNotPreview",
     "splitEditorsVertically",
-    "fileMatchFocus",
-    "matchFocus",
-    "fileMatchOrMatchFocus",
-    "fileMatchOrFolderMatchWithResourceFocus",
 ];
 
 /// VS Code sorts groups with `localeCompare`: punctuation before digits before letters,

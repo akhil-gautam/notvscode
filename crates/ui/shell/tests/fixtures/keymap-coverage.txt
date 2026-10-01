@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
 # commands: 167 implemented, 836 deferred
-# when keys: 40 implemented, 395 deferred
+# when keys: 46 implemented, 389 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -1019,15 +1019,21 @@ when-implemented explorerResourceIsRoot
 when-implemented explorerResourceMoveableToTrash
 when-implemented explorerResourceReadonly
 when-implemented explorerViewletFocus
+when-implemented fileMatchFocus
+when-implemented fileMatchOrFolderMatchFocus
+when-implemented fileMatchOrFolderMatchWithResourceFocus
+when-implemented fileMatchOrMatchFocus
 when-implemented filesExplorerFocus
 when-implemented findInputFocussed
 when-implemented findWidgetVisible
 when-implemented foldersViewVisible
 when-implemented hasSearchResult
 when-implemented inQuickOpen
+when-implemented isEditableItem
 when-implemented isMacNative
 when-implemented listFocus
 when-implemented listHasSelectionOrFocus
+when-implemented matchFocus
 when-implemented multipleEditorGroups
 when-implemented openFolderWorkspaceSupport
 when-implemented replaceActive
@@ -1198,10 +1204,6 @@ when-deferred explorerViewletCompressedFocus
 when-deferred explorerViewletCompressedLastFocus
 when-deferred expressionSelected
 when-deferred false
-when-deferred fileMatchFocus
-when-deferred fileMatchOrFolderMatchFocus
-when-deferred fileMatchOrFolderMatchWithResourceFocus
-when-deferred fileMatchOrMatchFocus
 when-deferred firstMatchFocus
 when-deferred focusedSessionIsAttach
 when-deferred focusedView
@@ -1273,7 +1275,6 @@ when-deferred isAuxiliaryWindow
 when-deferred isAuxiliaryWindowFocusedContext
 when-deferred isCompositeNotebook
 when-deferred isDevelopment
-when-deferred isEditableItem
 when-deferred isEmbeddedDiffEditor
 when-deferred isIOS
 when-deferred isInDiffEditor
@@ -1294,7 +1295,6 @@ when-deferred listSupportsFind
 when-deferred listSupportsMultiselect
 when-deferred markdownEditorFocus
 when-deferred markersNavigationVisible
-when-deferred matchFocus
 when-deferred messageVisible
 when-deferred mostRecentReplEditor
 when-deferred navigableContainerFocused
