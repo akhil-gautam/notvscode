@@ -561,17 +561,34 @@ impl Workbench {
                     // A pinned tab shows the pin where the close button is (VS Code's
                     // Unpin Editor action, `pinned` / `pinned-dirty`); the button unpins.
                     .when(pinned, |d| {
+                        // `.sticky.dirty .action-label:not(:hover)`: the pointer on the
+                        // button turns `pinned-dirty` into the plain pin.
+                        let dirty_pin = dirty && self.pin_hover != Some(doc);
                         d.child(glyph(
-                            if dirty {
+                            if dirty_pin {
                                 Icon::PinnedDirty
                             } else {
                                 Icon::Pinned
                             },
-                            selector("tab-pin-glyph"),
+                            selector(if dirty_pin {
+                                "tab-pinned-dirty-glyph"
+                            } else {
+                                "tab-pin-glyph"
+                            }),
                             1.,
                             1.,
                         ))
                     })
+                    .on_hover(cx.listener(move |wb, hovered: &bool, _, cx| {
+                        if *hovered {
+                            wb.pin_hover = Some(doc);
+                        } else if wb.pin_hover == Some(doc) {
+                            wb.pin_hover = None;
+                        } else {
+                            return;
+                        }
+                        cx.notify();
+                    }))
                     .when(!pinned, |d| {
                         d.child(glyph(
                             Icon::CircleFilled,

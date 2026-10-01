@@ -196,6 +196,7 @@ impl Workbench {
         }
         keys.set_bool("panelPinnedMany", self.pinned_panel_views() > 1);
         keys.set_bool("panelTabMenu", tab.is_some());
+        keys.set_bool("panelTabPinned", tab.is_some_and(|v| self.panel_pinned(v)));
         let anchor = tab
             .and_then(|v| self.panel_tab_bounds.borrow().get(v.key()).copied())
             .map(|b| Rect::new(b.center().x.as_f32(), b.bottom().as_f32(), 2., 2.))

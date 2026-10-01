@@ -1030,6 +1030,64 @@ fn the_last_shown_view_cannot_be_hidden(cx: &mut TestAppContext) {
     assert!(entries.contains(&"✓ Terminal~".to_string()), "{entries:?}");
 }
 
+/// `CompositeBar.showContextMenu`: the tab's row reads `Hide '{0}'` while the view is pinned
+/// (off when it is the last pinned one) and `Keep '{0}'`, always on, when it is not.
+#[gpui::test]
+fn the_tab_menu_of_an_unpinned_active_view_offers_keep(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    show_panel(&h, cx);
+    right_click_selector(&h, cx, "panel-tab-terminal");
+    cx.simulate_keystrokes(h.any, "down enter"); // Hide 'Terminal'; its tab stays while active
+    cx.run_until_parked();
+    right_click_selector(&h, cx, "panel-tab-terminal");
+    let entries = menu(&h, cx).expect("a menu opened");
+    assert_eq!(entries[0], "Keep 'Terminal'");
+    assert!(entries.contains(&"Terminal".to_string()), "{entries:?}");
+    // The other tabs still offer Hide, on.
+    cx.simulate_keystrokes(h.any, "escape");
+    right_click_selector(&h, cx, "panel-tab-output");
+    assert_eq!(menu(&h, cx).unwrap()[0], "Hide 'Output'");
+    cx.simulate_keystrokes(h.any, "escape");
+    // Keep pins it again.
+    right_click_selector(&h, cx, "panel-tab-terminal");
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb
+                .panel_pinned(nv_shell::panel::PanelView::Terminal))
+            .unwrap()
+    );
+    h.click(cx, "panel-tab-output");
+    assert_eq!(panel_tabs(&h, cx).len(), 5, "still shown: it is pinned");
+}
+
+/// With one pinned view left, an unpinned tab that is shown still offers Keep, and the
+/// pinned one's Hide is off.
+#[gpui::test]
+fn keep_stays_on_when_one_view_is_pinned(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    show_panel(&h, cx);
+    for key in ["problems", "output", "debug-console", "ports"] {
+        right_click_selector(&h, cx, format!("panel-tab-{key}").leak());
+        cx.simulate_keystrokes(h.any, "down enter");
+        cx.run_until_parked();
+    }
+    h.click(cx, "panel-tab-terminal");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.toggle_panel_view(nv_shell::panel::PanelView::Ports, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // Ports is shown but unpinned.
+    right_click_selector(&h, cx, "panel-tab-ports");
+    assert_eq!(menu(&h, cx).unwrap()[0], "Keep 'Ports'");
+    cx.simulate_keystrokes(h.any, "escape");
+    right_click_selector(&h, cx, "panel-tab-terminal");
+    assert_eq!(menu(&h, cx).unwrap()[0], "Hide 'Terminal'~");
+}
+
 #[gpui::test]
 fn hiding_the_active_view_keeps_its_tab_until_another_is_chosen(cx: &mut TestAppContext) {
     let h = setup(cx);

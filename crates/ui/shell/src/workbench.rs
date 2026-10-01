@@ -114,6 +114,8 @@ pub struct Workbench {
     pub(crate) explorer_clipboard: Option<crate::explorer_clipboard::ExplorerClipboard>,
     /// The next editor to open does not take focus (a single click in the tree).
     pub(crate) preserve_focus: bool,
+    /// The tab whose pin button the pointer is on (a dirty pinned tab shows the plain pin).
+    pub(crate) pin_hover: Option<DocId>,
     /// The active editor the tree last revealed: `explorer.autoReveal` follows changes of
     /// the active editor, not every focus of it.
     pub(crate) revealed_editor: Option<(DocId, PathBuf)>,
@@ -285,6 +287,7 @@ impl Workbench {
             explorer_hovered: false,
             explorer_clipboard: None,
             preserve_focus: false,
+            pin_hover: None,
             revealed_editor: None,
             sidebar_view: Default::default(),
             search: None,

@@ -293,3 +293,212 @@ fn split_right_from_a_tab_moves_that_editor_and_leaves_the_source_group_s_active
         .unwrap();
     assert_eq!(source_active.as_deref(), Some("c.txt"));
 }
+
+/// The tabs of group `g` in order, `^` before a pinned one.
+fn group_tabs(h: &Harness, cx: &mut TestAppContext, g: usize) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let group = &wb.groups.groups()[g];
+            group
+                .tabs()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| {
+                    let name = wb.doc(t.doc)?.file_name();
+                    Some(format!(
+                        "{}{name}",
+                        if group.is_sticky(i) { "^" } else { "" }
+                    ))
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+fn doc_named(h: &Harness, cx: &mut TestAppContext, name: &str) -> nv_shell::documents::DocId {
+    let name = name.to_string();
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.documents
+                .iter()
+                .find(|d| d.file_name() == name)
+                .map(|d| d.id)
+                .unwrap()
+        })
+        .unwrap()
+}
+
+/// `closeAllEditors` has `excludeSticky`: pinned tabs stay, and the one question lists only
+/// the unpinned editors that have unsaved changes.
+#[gpui::test]
+fn close_all_editors_leaves_pinned_tabs_open_and_asks_only_about_the_others(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    three(&h, cx);
+    cx.simulate_input(h.any, "x"); // c.txt is dirty
+    run(&h, cx, "workbench.action.pinEditor");
+    h.click(cx, "tab-2"); // b.txt
+    cx.simulate_input(h.any, "y"); // dirty too
+    run(&h, cx, "workbench.action.closeAllEditors");
+    let (message, _) = cx.pending_prompt().expect("one question");
+    assert_eq!(
+        message, "Do you want to save the changes you made to b.txt?",
+        "pinned c.txt is not asked about"
+    );
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert_eq!(tabs(&h, cx), ["^c.txt"]);
+    assert!(h.edited(cx), "the pinned editor kept its unsaved text");
+}
+
+/// The same across groups, with nothing pinned: everything closes.
+#[gpui::test]
+fn close_all_editors_without_pinned_tabs_closes_every_group(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    three(&h, cx);
+    run(&h, cx, "workbench.action.moveEditorToRightGroup");
+    run(&h, cx, "workbench.action.closeAllEditors");
+    assert_eq!(h.window.update(cx, |wb, _, _| wb.groups.len()).unwrap(), 1);
+    assert_eq!(h.tabs(cx), 0);
+}
+
+/// Dropping a tab on the pinned region pins it; dropping a pinned tab outside unpins it
+/// (`EditorGroupModel.moveEditor`).
+#[gpui::test]
+fn dragging_a_tab_across_the_pinned_boundary_pins_or_unpins_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    three(&h, cx);
+    run(&h, cx, "workbench.action.pinEditor"); // c
+    assert_eq!(tabs(&h, cx), ["^c.txt", "a.txt", "b.txt"]);
+    let b = doc_named(&h, cx, "b.txt");
+    h.window
+        .update(cx, |wb, window, cx| wb.drop_tab(b, 0, Some(0), window, cx))
+        .unwrap();
+    assert_eq!(tabs(&h, cx), ["^b.txt", "^c.txt", "a.txt"]);
+    // Out to the end: unpinned.
+    h.window
+        .update(cx, |wb, window, cx| wb.drop_tab(b, 0, None, window, cx))
+        .unwrap();
+    assert_eq!(tabs(&h, cx), ["^c.txt", "a.txt", "b.txt"]);
+    // Within the unpinned ones nothing changes.
+    let a = doc_named(&h, cx, "a.txt");
+    h.window
+        .update(cx, |wb, window, cx| wb.drop_tab(a, 0, None, window, cx))
+        .unwrap();
+    assert_eq!(tabs(&h, cx), ["^c.txt", "b.txt", "a.txt"]);
+}
+
+/// A pinned tab moved to another group stays pinned there.
+#[gpui::test]
+fn a_pinned_tab_moved_to_another_group_stays_pinned(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    three(&h, cx);
+    run(&h, cx, "workbench.action.pinEditor"); // c
+    run(&h, cx, "workbench.action.moveEditorToRightGroup");
+    assert_eq!(group_tabs(&h, cx, 0), ["a.txt", "b.txt"]);
+    assert_eq!(group_tabs(&h, cx, 1), ["^c.txt"]);
+    // And back, in front of a tab that was pinned already.
+    run(&h, cx, "workbench.action.moveEditorToLeftGroup");
+    assert_eq!(group_tabs(&h, cx, 0), ["^c.txt", "a.txt", "b.txt"]);
+    // Splitting a pinned tab off keeps its pin.
+    let c = doc_named(&h, cx, "c.txt");
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::globals::dispatch_command(
+                "workbench.action.splitEditor",
+                &nv_shell::groups::target_args(0, c),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(group_tabs(&h, cx, 1), ["^c.txt"]);
+}
+
+/// Cmd+W on a pinned tab does not close it (`workbench.editor.preventPinnedEditorClose`,
+/// default "keyboardAndMouse"): the first unpinned editor is shown instead.
+#[gpui::test]
+fn cmd_w_on_a_pinned_tab_shows_the_first_unpinned_editor_instead(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    three(&h, cx);
+    run(&h, cx, "workbench.action.pinEditor"); // c, active
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    cx.run_until_parked();
+    assert_eq!(tabs(&h, cx), ["^c.txt", "a.txt", "b.txt"]);
+    assert_eq!(h.title(cx), "a.txt");
+    // An unpinned tab closes as ever.
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    cx.run_until_parked();
+    assert_eq!(tabs(&h, cx), ["^c.txt", "b.txt"]);
+    // With only pinned tabs left nothing closes.
+    run(&h, cx, "workbench.action.closeOtherEditors");
+    h.click(cx, "tab-0");
+    run(&h, cx, "workbench.action.closeEditorsInGroup");
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    cx.run_until_parked();
+    assert_eq!(tabs(&h, cx), ["^c.txt"]);
+}
+
+/// From the tab menu (the command gets the tab) and with the setting off, a pinned tab
+/// closes.
+#[gpui::test]
+fn a_pinned_tab_closes_from_its_menu_or_when_the_setting_is_never(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    three(&h, cx);
+    run(&h, cx, "workbench.action.pinEditor"); // c
+    let c = doc_named(&h, cx, "c.txt");
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::globals::dispatch_command(
+                "workbench.action.closeActiveEditor",
+                &nv_shell::groups::target_args(0, c),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(tabs(&h, cx), ["a.txt", "b.txt"]);
+    run(&h, cx, "workbench.action.pinEditor"); // b? the active one
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(
+                    r#"{"workbench.editor.preventPinnedEditorClose": "never"}"#,
+                ))
+                .unwrap()
+        })
+        .unwrap();
+    let before = tabs(&h, cx).len();
+    cx.simulate_keystrokes(h.any, "cmd-w");
+    cx.run_until_parked();
+    assert_eq!(tabs(&h, cx).len(), before - 1);
+}
+
+/// `.sticky.dirty .action-label:not(:hover)` shows `pinned-dirty`; under the pointer it is
+/// the plain pin.
+#[gpui::test]
+fn a_dirty_pinned_tab_shows_the_pin_under_the_pointer(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    three(&h, cx);
+    cx.simulate_input(h.any, "x");
+    run(&h, cx, "workbench.action.pinEditor");
+    assert!(h.bounds(cx, "tab-pinned-dirty-glyph-0").is_some());
+    assert!(h.bounds(cx, "tab-pin-glyph-0").is_none());
+    let b = h.bounds(cx, "tab-close-0").expect("drawn");
+    let vcx = &mut VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    vcx.run_until_parked();
+    assert!(h.bounds(cx, "tab-pin-glyph-0").is_some());
+    assert!(h.bounds(cx, "tab-pinned-dirty-glyph-0").is_none());
+    let vcx = &mut VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(
+        gpui::point(gpui::px(900.), gpui::px(500.)),
+        None,
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    assert!(h.bounds(cx, "tab-pinned-dirty-glyph-0").is_some());
+}

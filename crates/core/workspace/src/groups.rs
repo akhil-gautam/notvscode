@@ -129,27 +129,37 @@ impl<D: Copy + PartialEq + Debug> Group<D> {
     /// opened pinned); a new tab goes right of the active tab, and a preview open closes
     /// the old preview tab wherever it is. Returns the doc a preview replaced.
     fn open(&mut self, doc: D, mode: OpenMode) -> Option<D> {
-        self.open_at(doc, mode, None)
+        self.open_at(doc, mode, None, false)
     }
 
     /// [`Group::open`] with a new tab at `index` (`None`: right of the active tab), the
-    /// index counted before a replaced preview closes.
-    fn open_at(&mut self, doc: D, mode: OpenMode, index: Option<usize>) -> Option<D> {
+    /// index counted before a replaced preview closes. As in `openEditor`, a tab opened
+    /// `sticky`, or at an index inside the pinned region, is pinned (and so permanent) and
+    /// goes no further right than the end of that region; any other goes right of it.
+    fn open_at(&mut self, doc: D, mode: OpenMode, index: Option<usize>, sticky: bool) -> Option<D> {
+        let make_sticky = sticky || index.is_some_and(|i| self.is_sticky(i));
         if let Some(i) = self.index_of(doc) {
-            if mode == OpenMode::Pinned {
+            if mode == OpenMode::Pinned || make_sticky {
                 self.tabs[i].preview = false;
             }
             self.set_active(i);
+            if make_sticky {
+                self.stick(doc);
+            }
             return None;
         }
+        let mode = if make_sticky { OpenMode::Pinned } else { mode };
         let tab = Tab {
             doc,
             preview: mode == OpenMode::Preview,
         };
-        let mut at = index
-            .unwrap_or_else(|| self.active.map_or(self.tabs.len(), |a| a + 1))
-            .max(self.sticky)
-            .min(self.tabs.len());
+        let wanted = index.unwrap_or_else(|| self.active.map_or(self.tabs.len(), |a| a + 1));
+        let mut at = if make_sticky {
+            wanted.min(self.sticky)
+        } else {
+            wanted.max(self.sticky)
+        }
+        .min(self.tabs.len());
         let mut replaced = None;
         if mode == OpenMode::Preview
             && let Some(p) = self.preview_index()
@@ -163,6 +173,9 @@ impl<D: Copy + PartialEq + Debug> Group<D> {
             replaced = Some(old);
         }
         self.tabs.insert(at, tab);
+        if make_sticky {
+            self.sticky += 1;
+        }
         self.set_active(at);
         replaced
     }
@@ -511,7 +524,9 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         false
     }
 
-    /// Drag a tab within its group.
+    /// Drag a tab within its group to `to`, its place afterwards (`EditorGroupModel.moveEditor`):
+    /// a tab dragged into the pinned region is pinned, and a pinned one dragged out of it is
+    /// unpinned.
     pub fn move_tab(&mut self, group: usize, from: usize, to: usize) {
         let Some(g) = self.group_mut(group) else {
             return;
@@ -519,27 +534,39 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         if from >= g.tabs.len() {
             return;
         }
-        // A pinned tab stays in the pinned region, any other outside it.
-        let to = if g.is_sticky(from) {
-            to.min(g.sticky - 1)
-        } else {
-            to.max(g.sticky)
-        };
+        let to = to.min(g.tabs.len() - 1);
+        if to == from {
+            return;
+        }
+        // VS Code unpins only past the region's end (`to > sticky`), which leaves a pinned
+        // tab dropped exactly on its first unpinned slot outside the region yet counted in
+        // it; here that slot unpins it.
+        if g.is_sticky(from) {
+            if to >= g.sticky {
+                g.sticky -= 1;
+            }
+        } else if to <= g.sticky {
+            g.sticky += 1;
+        }
         g.move_tab_raw(from, to);
     }
 
     /// Drag a tab to another group (at `index`), or `workbench.action.moveEditorToNextGroup`.
     /// The doc moves, becomes active there, and an emptied source group closes. It arrives
-    /// pinned, as VS Code's `doMoveEditorAcrossGroups` opens it (`pinned: true`, "always pin
-    /// moved editor"), so the target's preview stays.
+    /// permanent, as VS Code's `doMoveEditorAcrossGroups` opens it (`pinned: true`, "always
+    /// pin moved editor"), so the target's preview stays; a pinned tab arrives pinned too.
     pub fn move_to_group(&mut self, doc: D, from: usize, to: usize, index: Option<usize>) {
         if from == to || from >= self.groups.len() || to >= self.groups.len() {
             return;
         }
+        // A pinned tab stays pinned (`doMoveOrCopyEditorAcrossGroups`: `sticky: isSticky`).
+        let sticky = self.groups[from]
+            .index_of(doc)
+            .is_some_and(|i| self.groups[from].is_sticky(i));
         if !self.groups[from].close(doc) {
             return;
         }
-        self.groups[to].open_at(doc, OpenMode::Pinned, index);
+        self.groups[to].open_at(doc, OpenMode::Pinned, index, sticky);
         self.set_active_group(to);
         if self.groups[from].is_empty() && self.groups.len() > 1 {
             self.remove_group(from);

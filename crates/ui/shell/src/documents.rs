@@ -1031,10 +1031,23 @@ impl Workbench {
         cx: &mut Context<Self>,
         proceed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.confirm_dirty_in(None, window, cx, proceed);
+    }
+
+    /// [`Workbench::confirm_dirty`] over the documents in `scope` only (all of them when
+    /// `None`): closing some editors asks about those, not about the ones that stay.
+    pub(crate) fn confirm_dirty_in(
+        &mut self,
+        scope: Option<Vec<DocId>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        proceed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let in_scope = move |id: DocId| scope.as_ref().is_none_or(|s| s.contains(&id));
         let dirty: Vec<(DocId, String)> = self
             .documents
             .iter()
-            .filter(|d| d.is_dirty(cx))
+            .filter(|d| in_scope(d.id) && d.is_dirty(cx))
             .map(|d| (d.id, d.file_name()))
             .collect();
         if dirty.is_empty() {
@@ -1067,8 +1080,12 @@ impl Workbench {
                             return;
                         }
                     }
-                    update_workbench(&this, cx, |wb, window, cx| {
-                        if !wb.has_dirty(cx) {
+                    update_workbench(&this, cx, move |wb, window, cx| {
+                        let unsaved = wb
+                            .documents
+                            .iter()
+                            .any(|d| in_scope(d.id) && d.is_dirty(cx));
+                        if !unsaved {
                             proceed(wb, window, cx);
                         }
                     })

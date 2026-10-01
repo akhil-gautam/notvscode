@@ -462,22 +462,60 @@ fn pinning_keeps_the_active_tab_and_makes_a_preview_permanent() {
     assert_eq!(g.groups()[0].active_index(), Some(0));
 }
 
+/// `EditorGroupModel.moveEditor`: a tab dragged into the pinned region is pinned, and a
+/// pinned tab dragged out of it is unpinned.
 #[test]
-fn a_tab_never_lands_among_the_pinned_ones_unless_it_is_pinned() {
+fn a_tab_dragged_into_the_pinned_region_is_pinned_and_one_dragged_out_is_unpinned() {
+    let mut g = abc();
+    g.open('d', Pinned, None);
+    g.stick(0, 'c');
+    g.stick(0, 'b');
+    assert_eq!(sticky_row(&g, 0), "^c ^b a d");
+    // d to the front: pinned.
+    g.move_tab(0, 3, 0);
+    assert_eq!(sticky_row(&g, 0), "^d ^c ^b a");
+    assert_eq!(g.groups()[0].sticky_count(), 3);
+    // A pinned tab moved within the region stays pinned.
+    g.move_tab(0, 0, 2);
+    assert_eq!(sticky_row(&g, 0), "^c ^b ^d a");
+    // Out of it: unpinned.
+    g.move_tab(0, 0, 3);
+    assert_eq!(sticky_row(&g, 0), "^b ^d a c");
+    assert_eq!(g.groups()[0].sticky_count(), 2);
+    // An unpinned tab moved within the unpinned ones stays unpinned.
+    g.move_tab(0, 2, 3);
+    assert_eq!(sticky_row(&g, 0), "^b ^d c a");
+    // Dropped on the first unpinned slot it joins the pinned tabs, at the end of them.
+    g.move_tab(0, 3, 2);
+    assert_eq!(sticky_row(&g, 0), "^b ^d ^a c");
+}
+
+/// A tab dropped from another group on a pinned slot is pinned, on any other it is not;
+/// a pinned tab keeps its pin when it moves to another group.
+#[test]
+fn a_tab_dropped_on_a_pinned_slot_is_pinned_and_a_moved_pinned_tab_stays_pinned() {
     let mut g = abc();
     g.stick(0, 'c');
     g.stick(0, 'b');
-    // Dragging a to the front stops after the pinned region.
-    g.move_tab(0, 2, 0);
-    assert_eq!(sticky_row(&g, 0), "^c ^b a");
-    // Dragging a pinned tab out of the region stops at its end.
-    g.move_tab(0, 0, 2);
-    assert_eq!(sticky_row(&g, 0), "^b ^c a");
-    // A tab dropped from another group at index 0 lands after the pinned ones.
     g.focus_group(1);
     g.open('d', Pinned, None);
+    g.open('e', Pinned, None);
+    g.open('f', Pinned, None);
+    // Index 0 is a pinned slot.
     g.move_to_group('d', 1, 0, Some(0));
-    assert_eq!(sticky_row(&g, 0), "^b ^c d a");
+    assert_eq!(sticky_row(&g, 0), "^d ^c ^b a");
+    // The first unpinned slot is not.
+    g.move_to_group('e', 1, 0, Some(3));
+    assert_eq!(sticky_row(&g, 0), "^d ^c ^b e a");
+    // No index (Move to Next Group, Move Left/Right): a pinned tab stays pinned, at the end
+    // of the pinned region; an unpinned one is placed as usual.
+    g.stick(0, 'e');
+    g.move_to_group('e', 0, 1, None);
+    assert_eq!(sticky_row(&g, 1), "^e f");
+    g.move_to_group('d', 0, 1, None);
+    assert_eq!(sticky_row(&g, 1), "^e ^d f");
+    g.move_to_group('a', 0, 1, None);
+    assert_eq!(sticky_row(&g, 1), "^e ^d a f");
 }
 
 #[test]

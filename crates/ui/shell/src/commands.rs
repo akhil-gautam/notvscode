@@ -1,6 +1,6 @@
 use crate::{globals::AppHandler, workbench::Workbench};
 use gpui::App;
-use nv_command::{CommandId, CommandMeta, Registry};
+use nv_command::{Args, CommandId, CommandMeta, Registry};
 use std::rc::Rc;
 
 /// A workbench method a command runs.
@@ -347,13 +347,18 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
         )
         .expect("unique");
     }
-    crate::groups::register_targeted(
-        reg,
+    reg.register(
         meta("workbench.action.closeActiveEditor", "Close Editor", "View"),
-        |wb, target, window, cx| {
-            if let Some(id) = target.doc {
-                wb.close(target.group, id, window, cx);
-            }
-        },
-    );
+        Rc::new(|args: &Args, _window, cx| {
+            let args = args.clone();
+            Workbench::update_active(cx, move |wb, window, cx| {
+                // The keyboard (no tab named) may be kept from closing a pinned tab.
+                let keyboard = args.get::<usize>("group").is_none();
+                if let Some(target) = wb.editor_target(&args) {
+                    wb.close_editor_command(target, keyboard, window, cx);
+                }
+            })
+        }),
+    )
+    .expect("unique");
 }

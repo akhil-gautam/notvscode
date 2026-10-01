@@ -572,15 +572,24 @@ impl Workbench {
         self.close_docs(group, docs, window, cx);
     }
 
-    /// `workbench.action.closeAllEditors`: one confirmation lists every dirty editor of every
-    /// group ([`Workbench::confirm_dirty`], VS Code `AbstractCloseAllAction`); Cancel closes
+    /// `workbench.action.closeAllEditors` (`excludeSticky`): the pinned tabs stay; one
+    /// confirmation lists every dirty editor of the others, in every group
+    /// ([`Workbench::confirm_dirty`], VS Code `AbstractCloseAllAction`); Cancel closes
     /// nothing.
     pub fn close_all_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_all_editors_then(window, cx, |_, _, _| {});
+        let ids: Vec<DocId> = (0..self.groups.len())
+            .flat_map(|g| self.unpinned_docs(g))
+            .collect();
+        self.confirm_dirty_in(Some(ids.clone()), window, cx, move |wb, window, cx| {
+            for id in ids {
+                wb.forget_document(id);
+            }
+            wb.focus_active_editor(window, cx);
+        });
     }
 
-    /// Close every editor after one dirty confirmation, then run `closed`; neither happens
-    /// when the user cancels or a save fails.
+    /// Close every editor, pinned or not, after one dirty confirmation, then run `closed`;
+    /// neither happens when the user cancels or a save fails.
     pub(crate) fn close_all_editors_then(
         &mut self,
         window: &mut Window,
@@ -595,6 +604,53 @@ impl Workbench {
             wb.focus_active_editor(window, cx);
             closed(wb, window, cx);
         });
+    }
+
+    /// `workbench.action.closeActiveEditor`. With `workbench.editor.preventPinnedEditorClose`
+    /// `keyboard` or `keyboardAndMouse` (the default) the keyboard does not close a pinned
+    /// tab: the first unpinned editor of the group, else of any group, is shown instead.
+    pub(crate) fn close_editor_command(
+        &mut self,
+        target: Target,
+        keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = target.doc else { return };
+        let pinned = self.groups.groups()[target.group]
+            .index_of(doc)
+            .is_some_and(|i| self.groups.groups()[target.group].is_sticky(i));
+        if keyboard && pinned && self.keyboard_cannot_close_pinned() {
+            let first_unpinned = self
+                .unpinned_docs(target.group)
+                .first()
+                .map(|d| (target.group, *d))
+                .or_else(|| {
+                    (0..self.groups.len())
+                        .flat_map(|g| self.unpinned_docs(g).into_iter().map(move |d| (g, d)))
+                        .next()
+                });
+            if let Some((group, doc)) = first_unpinned
+                && let Some(tab) = self.groups.groups()[group].index_of(doc)
+            {
+                self.activate(group, tab, window, cx);
+            }
+            return;
+        }
+        self.close(target.group, doc, window, cx);
+    }
+
+    /// `workbench.editor.preventPinnedEditorClose` is `keyboard` or `keyboardAndMouse`.
+    fn keyboard_cannot_close_pinned(&self) -> bool {
+        match self
+            .settings
+            .value(concat!("workbench.editor.", "preventPinnedEditorClose"))
+            .as_ref()
+            .and_then(|v| v.as_str())
+        {
+            Some("keyboard" | "keyboardAndMouse") | None => true,
+            Some(_) => false,
+        }
     }
 
     pub fn open_editor_at_index(

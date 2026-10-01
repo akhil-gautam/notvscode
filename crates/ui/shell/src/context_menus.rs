@@ -560,8 +560,17 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "Hide '{0}'",
         "1_tab",
         1.,
-        "panelTabMenu",
+        "panelTabMenu && panelTabPinned",
         "panelPinnedMany",
+    ),
+    cmd(
+        PANEL_TITLE_CONTEXT,
+        "show.toggleCompositePinned",
+        "Keep '{0}'",
+        "1_tab",
+        1.,
+        "panelTabMenu && !panelTabPinned",
+        "",
     ),
     toggle(
         PANEL_TITLE_CONTEXT,
@@ -624,6 +633,7 @@ pub const MENU_ITEMS: &[MenuItem] = &[
 pub const MENU_CONTEXT_KEYS: &[&str] = &[
     "panelTabMenu",
     "panelPinnedMany",
+    "panelTabPinned",
     "panelPinned.problems",
     "panelPinned.output",
     "panelPinned.debugConsole",
