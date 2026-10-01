@@ -34,6 +34,10 @@ use std::{
 /// before it is killed (vscode-languageclient's stop timeout).
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long quitting waits for the servers to stop: the extension host's deactivation
+/// race (`Promise.race([timeout(5e3), deactivateAll])` in `ExtensionHostMain.terminate`).
+pub const QUIT_WAIT: Duration = Duration::from_secs(5);
+
 /// How many [`LanguageServer::stop`] threads are still running.
 static STOPPING: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
 

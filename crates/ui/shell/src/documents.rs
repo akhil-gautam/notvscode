@@ -345,12 +345,18 @@ pub fn quit(cx: &mut App) {
     quit_windows(windows, cx);
 }
 
-/// Quit once the language servers have had [`nv_lsp::STOP_TIMEOUT`] to shut down; the
-/// window's own stops started when it closed.
+/// Quit once the language servers have had [`nv_lsp::QUIT_WAIT`] to shut down; the
+/// windows' own stops started when they closed.
 fn finish_quit(cx: &mut App) {
+    finish_quit_with(cx, |cx| cx.quit());
+}
+
+/// [`finish_quit`] with `quit` in place of ending the app (tests cannot end theirs).
+#[doc(hidden)]
+pub fn finish_quit_with(cx: &mut App, quit: impl FnOnce(&mut App)) {
     crate::folder::flush_storage(cx);
-    nv_lsp::wait_for_stops(nv_lsp::STOP_TIMEOUT);
-    cx.quit();
+    nv_lsp::wait_for_stops(nv_lsp::QUIT_WAIT);
+    quit(cx);
 }
 
 fn quit_windows(mut windows: Vec<WindowHandle<Workbench>>, cx: &mut App) {

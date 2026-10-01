@@ -24,7 +24,7 @@
 //! (formatting replaces the whole document), `--no-document-formatting` (range formatting
 //! only), `--format-delay MS` (formatting answers late), `--delay METHOD MS` (that method
 //! answers late), `--include-current` (completions list the word being typed), `--extra-actions N`
-//! (N more rewrites among the code actions), `--die-on-init` (exit when `initialize` arrives), `--lf-edits` (whole-document formatting uses `\n`), `--never-answer METHOD` (that method's
+//! (N more rewrites among the code actions), `--die-on-init` (exit when `initialize` arrives), `--shutdown-delay MS` (`shutdown` answers late), `--lf-edits` (whole-document formatting uses `\n`), `--never-answer METHOD` (that method's
 //! requests are never answered), `--lazy-symbols` (workspace symbols without ranges, to resolve), `--log-requests METHOD` (each request of that method is logged with its `context`).
 
 // lsp-types keys `WorkspaceEdit::changes` by `Uri`, whose hash and equality are its string
@@ -88,6 +88,8 @@ pub struct Options {
     pub bad_delta: bool,
     /// `--die-on-init`: exits (code 1) when `initialize` arrives, without a reply.
     pub die_on_init: bool,
+    /// `--shutdown-delay MS`: `shutdown` is answered after this long.
+    pub shutdown_delay_ms: u64,
     /// `--lf-edits`: whole-document formatting is written with `\n` line endings, as gopls
     /// and pyright do whatever the file uses.
     pub lf_edits: bool,
@@ -115,6 +117,9 @@ impl Options {
                 "--lazy-symbols" => o.lazy_symbols = true,
                 "--bad-delta" => o.bad_delta = true,
                 "--die-on-init" => o.die_on_init = true,
+                "--shutdown-delay" => {
+                    o.shutdown_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
+                }
                 "--lf-edits" => o.lf_edits = true,
                 "--never-answer" => o.never.extend(it.next().map(str::to_string)),
                 "--log-requests" => o.logged.extend(it.next().map(str::to_string)),
@@ -455,6 +460,9 @@ impl<W: Write> Server<W> {
             return Ok(Flow::Continue);
         }
         if method == "shutdown" {
+            if self.options.shutdown_delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(self.options.shutdown_delay_ms));
+            }
             self.shut_down = true;
             self.reply(id, Value::Null)?;
             return Ok(Flow::Continue);

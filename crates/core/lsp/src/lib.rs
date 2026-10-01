@@ -22,7 +22,7 @@ pub mod sync;
 pub mod uri;
 
 pub use client::{
-    ExitInfo, LanguageServer, Reply, RequestError, STOP_TIMEOUT, ServerEvent, ServerId,
+    ExitInfo, LanguageServer, QUIT_WAIT, Reply, RequestError, STOP_TIMEOUT, ServerEvent, ServerId,
     ServerRequest, StartOptions, wait_for_stops,
 };
 pub use completion::{CompletionModel, Match, Suggestion};

@@ -12,6 +12,29 @@ use support::fake::{
     active_id, apply_edit, counts, ready, server_log, server_text, set_text, setup, until,
 };
 
+/// Closing the window stops its servers in the background; the quit waits for them, so a
+/// slow shutdown is not cut off by the process ending.
+#[gpui::test]
+fn quitting_waits_for_the_servers_of_a_closed_window_to_stop(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--shutdown-delay", "800"]);
+    let p = h.file("a.rs", "x\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    let started = std::time::Instant::now();
+    let quit = std::cell::Cell::new(false);
+    cx.update(|cx| nv_shell::documents::finish_quit_with(cx, |_| quit.set(true)));
+    assert!(quit.get());
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(600),
+        "quit did not wait: {:?}",
+        started.elapsed()
+    );
+}
+
 #[gpui::test]
 fn changed_settings_are_announced_to_the_servers(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);

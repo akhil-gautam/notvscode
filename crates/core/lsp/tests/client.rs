@@ -192,13 +192,35 @@ fn stop_shuts_the_server_down() {
     assert_eq!(info.error, None);
 }
 
+/// The wait is for the stop to finish: it cannot return at once while a slow server is
+/// still shutting down.
 #[test]
-fn waiting_for_stops_returns_once_the_server_has_exited() {
-    let (server, rx) = start(&[]);
+fn waiting_for_stops_waits_for_a_slow_shutdown() {
+    let (server, rx) = start(&["--shutdown-delay", "800"]);
     initialized(&rx);
     server.stop();
-    assert!(nv_lsp::wait_for_stops(std::time::Duration::from_secs(10)));
+    let started = std::time::Instant::now();
+    assert!(nv_lsp::wait_for_stops(std::time::Duration::from_secs(20)));
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(600),
+        "returned after {:?}, before the server had shut down",
+        started.elapsed()
+    );
     wait_for(&rx, "exit", |e| matches!(e, ServerEvent::Exited(_)));
+}
+
+/// A server that never finishes does not hold the quit past the limit.
+#[test]
+fn waiting_for_stops_gives_up_at_its_limit() {
+    let (server, rx) = start(&["--shutdown-delay", "1500"]);
+    initialized(&rx);
+    server.stop();
+    let started = std::time::Instant::now();
+    assert!(!nv_lsp::wait_for_stops(std::time::Duration::from_millis(
+        100
+    )));
+    assert!(started.elapsed() < std::time::Duration::from_millis(1000));
+    assert!(nv_lsp::wait_for_stops(std::time::Duration::from_secs(20)));
 }
 
 #[test]
