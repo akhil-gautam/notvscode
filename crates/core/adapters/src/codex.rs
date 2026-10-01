@@ -259,8 +259,14 @@ impl Bridge {
             .map_err(|e| RpcError::internal(format!("cannot start Codex: {e}")))?;
         let stderr = StderrTail::default();
         stderr.follow(transport.stderr);
-        let mut child = transport.child;
+        let child = Arc::new(Mutex::new(transport.child));
         let (codex, codex_rx) = Peer::from_streams(transport.reader, transport.writer);
+        // Stopped with the app from launch on, not only once the start has succeeded.
+        let starting: Arc<dyn Process> = Arc::new(Starting {
+            child: child.clone(),
+            codex: codex.clone(),
+        });
+        self.processes.add(Arc::downgrade(&starting));
         // Read Codex from the start: what it sends before answering (notifications) would
         // otherwise fill the peer's bounded event channel and hold back the responses the
         // start waits for. Until the session reads them, they queue here; once it has
@@ -278,9 +284,9 @@ impl Bridge {
                     }
                 }
             });
-        let fail = |what: String, child: &mut Option<nv_process::GroupChild>| {
+        let fail = |what: String| {
             // Kill and reap: nothing else will wait for this process.
-            if let Some(c) = child.as_mut() {
+            if let Some(c) = lock(&child).as_mut() {
                 c.kill_and_wait();
             }
             stderr.settle(Duration::from_millis(500));
@@ -288,15 +294,15 @@ impl Bridge {
         };
         let client_info = json!({"clientInfo": {"name": "notvscode", "title": "notvscode", "version": env!("CARGO_PKG_VERSION")}});
         if let Err(e) = call(&codex, "initialize", client_info, START_TIMEOUT) {
-            return Err(fail(e, &mut child));
+            return Err(fail(e));
         }
         codex.notify("initialized", Value::Null);
         let opened = match call(&codex, method, thread_params, START_TIMEOUT) {
             Ok(v) => v,
-            Err(e) => return Err(fail(e, &mut child)),
+            Err(e) => return Err(fail(e)),
         };
         let Some(id) = opened["thread"]["id"].as_str().map(str::to_string) else {
-            return Err(fail("no thread id".to_string(), &mut child));
+            return Err(fail("no thread id".to_string()));
         };
         // The picker lists what the account can use; a failure leaves just the current model.
         let listed = call(&codex, "model/list", json!({}), REQUEST_TIMEOUT).unwrap_or_default();
@@ -322,7 +328,7 @@ impl Bridge {
             id: id.clone(),
             acp: self.peer.clone(),
             codex,
-            child: Mutex::new(child),
+            child,
             stderr,
             alive: AtomicBool::new(true),
             turn: Mutex::new(Turn::default()),
@@ -376,7 +382,7 @@ struct Session {
     id: String,
     acp: Peer,
     codex: Peer,
-    child: Mutex<Option<nv_process::GroupChild>>,
+    child: Arc<Mutex<Option<nv_process::GroupChild>>>,
     stderr: StderrTail,
     alive: AtomicBool,
     turn: Mutex<Turn>,
@@ -930,6 +936,22 @@ fn user_input(block: &ContentBlock) -> Option<Value> {
 }
 
 impl Process for Session {
+    fn close_input(&self) {
+        self.codex.shutdown();
+    }
+
+    fn child(&self) -> &Mutex<Option<nv_process::GroupChild>> {
+        &self.child
+    }
+}
+
+/// A Codex being started, before its session exists: stopped with the app as one.
+struct Starting {
+    child: Arc<Mutex<Option<nv_process::GroupChild>>>,
+    codex: Peer,
+}
+
+impl Process for Starting {
     fn close_input(&self) {
         self.codex.shutdown();
     }

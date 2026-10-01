@@ -46,6 +46,8 @@ struct FakeCodex {
     chatter: usize,
     /// Run [`common::lingering_cli`] as the process, writing its child's pid here.
     lingering: Option<std::path::PathBuf>,
+    /// Never answer `initialize` (a start that hangs).
+    mute: bool,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -110,6 +112,7 @@ impl FakeCodex {
                 continue;
             };
             match method {
+                "initialize" if self.mute => {}
                 "initialize" => {
                     for _ in 0..self.chatter {
                         send(&mut out, &note("account/rateLimits/updated", json!({})));
@@ -763,5 +766,29 @@ fn quitting_stops_codex_and_what_it_started() {
     assert!(
         common::gone(started, Duration::from_millis(500)),
         "what Codex started outlived the quit"
+    );
+}
+
+#[test]
+fn quitting_while_codex_starts_stops_it_too() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("pid");
+    let fake = FakeCodex {
+        lingering: Some(file.clone()),
+        mute: true,
+        ..FakeCodex::default()
+    };
+    let mut client = Client::stopping(codex::start(Arc::new(fake.clone())).unwrap());
+    client.wait(client.acp.initialize()).unwrap();
+    // Codex is launched, and its start waits for an answer that never comes.
+    let _ = client.acp.new_session(Path::new("/work/demo"));
+    let started = common::pid_in(&file);
+    client
+        .acp
+        .peer()
+        .shutdown_blocking(Duration::from_millis(300));
+    assert!(
+        common::gone(started, Duration::from_millis(500)),
+        "a Codex still starting outlived the quit"
     );
 }
