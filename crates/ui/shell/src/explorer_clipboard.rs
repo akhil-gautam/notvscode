@@ -110,6 +110,9 @@ impl Workbench {
         if to.is_file() {
             self.preserve_focus = true;
             self.open_path(to, window, cx);
+            // `focus_active_editor` took it; had the open stopped short, it must not outlive
+            // this paste and swallow the next editor's focus.
+            self.preserve_focus = false;
         }
     }
 
@@ -139,10 +142,8 @@ impl Workbench {
             self.groups.move_to_group(doc, from, side, None);
             self.focus_active_editor(window, cx);
         }
-        // A group made for a file that did not open is not kept.
-        if self.groups.groups().get(side).is_some_and(|g| g.is_empty()) {
-            self.groups.close_group(side);
-        }
+        // The file has its tab in `side` already (its text arrives later), and a load that
+        // fails closes the tab and, as for any editor, the group: nothing is left empty.
         cx.notify();
     }
 }

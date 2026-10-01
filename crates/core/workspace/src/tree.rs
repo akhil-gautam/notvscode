@@ -86,6 +86,8 @@ pub struct FileTree {
     gitignore: GitIgnore,
     hide_ignored: bool,
     selected: Option<PathBuf>,
+    /// Counts changes of the selection, so a cache keyed on it can tell a re-selection.
+    selection_epoch: u64,
 }
 
 fn sort_entries(nodes: &BTreeMap<PathBuf, Node>, a: &Path, b: &Path) -> Ordering {
@@ -120,6 +122,7 @@ impl FileTree {
             gitignore,
             hide_ignored,
             selected: None,
+            selection_epoch: 0,
         }
     }
 
@@ -217,7 +220,7 @@ impl FileTree {
             && !self.nodes.contains_key(sel)
         {
             // The root is never selectable: a delete of `selected()` must not reach it.
-            self.selected = (dir != self.root).then(|| dir.to_path_buf());
+            self.set_selected((dir != self.root).then(|| dir.to_path_buf()));
         }
     }
 
@@ -431,14 +434,24 @@ impl FileTree {
         self.selected.as_deref()
     }
 
+    /// Changes whenever the selection is set (even to the same path).
+    pub fn selection_epoch(&self) -> u64 {
+        self.selection_epoch
+    }
+
+    fn set_selected(&mut self, path: Option<PathBuf>) {
+        self.selected = path;
+        self.selection_epoch += 1;
+    }
+
     pub fn select(&mut self, path: &Path) {
         if self.nodes.contains_key(path) && path != self.root {
-            self.selected = Some(path.to_path_buf());
+            self.set_selected(Some(path.to_path_buf()));
         }
     }
 
     pub fn clear_selection(&mut self) {
-        self.selected = None;
+        self.set_selected(None);
     }
 
     fn selected_index(&self, rows: &[Row]) -> Option<usize> {
@@ -448,7 +461,7 @@ impl FileTree {
 
     fn select_row(&mut self, rows: &[Row], ix: usize) {
         if let Some(r) = rows.get(ix) {
-            self.selected = Some(r.path.clone());
+            self.set_selected(Some(r.path.clone()));
         }
     }
 
@@ -512,7 +525,7 @@ impl FileTree {
         }
         let first = self.rows().into_iter().skip_while(|r| r.path != sel).nth(1);
         if let Some(r) = first.filter(|r| r.path.parent() == Some(sel.as_path())) {
-            self.selected = Some(r.path);
+            self.set_selected(Some(r.path));
         }
         None
     }
@@ -530,7 +543,7 @@ impl FileTree {
             && parent != self.root
             && self.nodes.contains_key(parent)
         {
-            self.selected = Some(parent.to_path_buf());
+            self.set_selected(Some(parent.to_path_buf()));
         }
     }
 

@@ -26,6 +26,7 @@ use nv_workspace::{EntryKind, ExcludeSet, FileTree, GitIgnore, OpenMode, read_di
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -173,6 +174,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.read_only_cache.take();
         let dirs = self
             .explorer
             .as_mut()
@@ -254,6 +256,21 @@ impl Workbench {
         }
     }
 
+    /// [`is_read_only`] of the selection, looked up once: the context keys are rebuilt on every
+    /// keystroke. A different selection or a change on disk asks again.
+    fn selection_read_only(&self, epoch: u64, path: &Path) -> bool {
+        let mut cache = self.read_only_cache.borrow_mut();
+        if let Some((cached_epoch, cached, read_only)) = &*cache
+            && *cached_epoch == epoch
+            && cached == path
+        {
+            return *read_only;
+        }
+        let read_only = is_read_only(path);
+        *cache = Some((epoch, path.to_path_buf(), read_only));
+        read_only
+    }
+
     /// The explorer's `when` keys for the current focus and selection.
     pub(crate) fn write_explorer_context(&self, ctx: &mut ContextKeys) {
         let focused = self.explorer_focused;
@@ -283,7 +300,7 @@ impl Workbench {
         ctx.set_bool("explorerResourceIsRoot", false);
         ctx.set_bool(
             "explorerResourceReadonly",
-            selected.is_some_and(|(_, p)| is_read_only(p)),
+            selected.is_some_and(|(t, p)| self.selection_read_only(t.selection_epoch(), p)),
         );
         ctx.set_bool("explorerResourceMoveableToTrash", true);
         ctx.set_bool("viewContainer.workbench.view.explorer.enabled", true);
@@ -1064,13 +1081,36 @@ pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
     );
 }
 
-/// VS Code's `stat.readonly`: the owner may not write the entry. (A name that cannot be
-/// read is not called read-only; the operation will say what is wrong.)
-pub(crate) fn is_read_only(path: &Path) -> bool {
+/// How many times a path's writability was looked up on disk. For tests.
+static READ_ONLY_CHECKS: AtomicUsize = AtomicUsize::new(0);
+
+#[doc(hidden)]
+pub fn read_only_checks() -> usize {
+    READ_ONLY_CHECKS.load(Ordering::Relaxed)
+}
+
+/// `explorerResourceReadonly`: this user may not write the entry. VS Code reads the owner bit
+/// (`stat.permissions`), which says nothing about what this user can do (a folder root owns,
+/// an ACL, a read-only volume), so ask the system, as `write_atomic` does: EACCES and EROFS
+/// count, and EPERM (an immutable flag, a sandbox) is a refusal too. (A name that cannot be looked at is not called read-only; the operation will
+/// say what is wrong.)
+#[doc(hidden)]
+pub fn is_read_only(path: &Path) -> bool {
+    READ_ONLY_CHECKS.fetch_add(1, Ordering::Relaxed);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o200 == 0)
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: `c` is a NUL-terminated path that outlives the call.
+        if unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0 {
+            return false;
+        }
+        matches!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EACCES | libc::EROFS | libc::EPERM)
+        )
     }
     #[cfg(not(unix))]
     {

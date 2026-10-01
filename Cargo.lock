@@ -3579,6 +3579,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "gpui",
+ "libc",
  "nv_command",
  "nv_editor",
  "nv_editor_view",

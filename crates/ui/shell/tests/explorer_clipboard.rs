@@ -476,6 +476,40 @@ fn open_to_the_side_of_a_vanished_file_leaves_no_empty_group(cx: &mut TestAppCon
     assert_eq!(groups, 1);
 }
 
+/// The file gets its tab in the side group the moment the command runs (the text arrives
+/// later), so the group is never empty, not even for an instant, whether the command made it
+/// or it was there already; a load that fails closes the tab and, as for any editor, the
+/// group (`closeEmptyGroups`). That is why `explorer_open_to_side` needs no check for a group
+/// left empty by a failed open: none can be.
+#[gpui::test]
+fn open_to_the_side_never_leaves_a_group_empty(cx: &mut TestAppContext) {
+    fn tabs_per_group(wb: &nv_shell::Workbench) -> Vec<usize> {
+        wb.groups.groups().iter().map(|g| g.tabs().len()).collect()
+    }
+    for existing in [false, true] {
+        let h = setup(cx);
+        let ws = workspace(&h, cx);
+        let gone = ws.join("A.txt");
+        std::fs::remove_file(&gone).unwrap(); // still in the tree
+        if existing {
+            // An empty group right of the active one (Cmd+2), then back to the first.
+            keys(&h, cx, "cmd-2");
+            keys(&h, cx, "cmd-1");
+            let groups = h.window.update(cx, |wb, _, _| tabs_per_group(wb)).unwrap();
+            assert_eq!(groups, [0, 0]);
+        }
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.explorer_open_to_side(Some(gone.clone()), window, cx);
+                assert_eq!(tabs_per_group(wb), [0, 1], "existing: {existing}");
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let groups = h.window.update(cx, |wb, _, _| tabs_per_group(wb)).unwrap();
+        assert_eq!(groups, [0], "the failed load closed its tab and group");
+    }
+}
+
 /// Pasting into a folder that cannot be written (the command run anyway) fails with the
 /// system's message and leaves nothing behind, for a copy and for a cut.
 #[cfg(unix)]
@@ -510,4 +544,68 @@ fn pasting_into_a_read_only_folder_fails_and_leaves_nothing(cx: &mut TestAppCont
     std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(ws.join("A.txt").is_file());
     assert_eq!(std::fs::read_dir(ws.join("docs")).unwrap().count(), 1);
+}
+
+/// `explorerResourceReadonly` is what this user can do, not the owner bit: a folder another
+/// user owns (`/usr`: root, 0755, owner bit set) is read-only for them, a 0555 one is, and a
+/// writable one is not.
+#[cfg(unix)]
+#[test]
+fn read_only_means_the_user_cannot_write_it() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root can write anywhere
+    }
+    let usr = std::path::Path::new("/usr");
+    assert_ne!(
+        std::fs::metadata(usr).unwrap().permissions().mode() & 0o200,
+        0,
+        "the probe needs a folder whose owner bit is set"
+    );
+    assert!(nv_shell::explorer::is_read_only(usr));
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("d");
+    std::fs::create_dir(&d).unwrap();
+    assert!(!nv_shell::explorer::is_read_only(&d));
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o555)).unwrap();
+    assert!(nv_shell::explorer::is_read_only(&d));
+    // The owner's class decides for the owner: group write does not help them.
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o070)).unwrap();
+    assert!(nv_shell::explorer::is_read_only(&d));
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A name that is not there is not called read-only: the operation will say what is wrong.
+    assert!(!nv_shell::explorer::is_read_only(&d.join("gone")));
+}
+
+/// The context keys are rebuilt on every keystroke; the selection is stat'ed once, and again
+/// after the folder changed on disk.
+#[cfg(unix)]
+#[gpui::test]
+fn the_read_only_check_is_cached_per_selection_until_the_disk_changes(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.click(cx, "explorer-row-0"); // docs/
+    let before = nv_shell::explorer::read_only_checks();
+    for _ in 0..5 {
+        assert!(!h.context_true(cx, "explorerResourceReadonly"));
+    }
+    assert!(
+        nv_shell::explorer::read_only_checks() - before <= 1,
+        "{} stats",
+        nv_shell::explorer::read_only_checks() - before
+    );
+    // The disk changes: the watcher's batch invalidates the answer.
+    std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let changed = vec![ws.join("docs")];
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&changed, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let readonly = h.context_true(cx, "explorerResourceReadonly");
+    std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(readonly, "the cached answer outlived a change on disk");
 }
