@@ -698,12 +698,9 @@ fn a_choice_tabstop_lists_its_options_and_picking_replaces_the_text(cx: &mut Tes
     assert_eq!(labels(&h, cx), ["alpha", "beta", "gamma"]);
     keys(&h, cx, "down");
     keys(&h, cx, "enter");
-    assert_eq!(h.text(cx), "pick beta then x\n");
-    // The picked option is the text; the list does not come back for the same tabstop.
-    assert_eq!(state(&h, cx), None);
-    assert!(h.context_true(cx, "inSnippetMode"));
-    keys(&h, cx, "tab");
+    // The pick runs `jumpToNextSnippetPlaceholder`: the cursor is at the next tabstop.
     assert_eq!(marked(&h, cx), "pick beta then «x|»\n");
+    assert!(h.context_true(cx, "inSnippetMode"));
     assert!(!h.context_true(cx, "inSnippetChoice"));
     assert_eq!(state(&h, cx), None);
     // Back to the choice, it lists again.
@@ -712,6 +709,23 @@ fn a_choice_tabstop_lists_its_options_and_picking_replaces_the_text(cx: &mut Tes
     keys(&h, cx, "escape");
     assert_eq!(state(&h, cx), None);
     assert!(h.context_true(cx, "inSnippetMode"));
+}
+
+/// The options are filtered by `{placeholder}_{option}`, so the first letter of another
+/// option typed over the selection narrows the list to it.
+#[gpui::test]
+fn typing_over_a_choice_narrows_the_options(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "cho\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 3);
+    keys(&h, cx, "enter");
+    assert_eq!(labels(&h, cx), ["alpha", "beta", "gamma"]);
+    typed(&h, cx, "g");
+    assert_eq!(labels(&h, cx), ["gamma"]);
+    keys(&h, cx, "enter");
+    assert_eq!(marked(&h, cx), "pick gamma then «x|»\n");
 }
 
 /// The details panel's `(detail, docs)` while it shows.

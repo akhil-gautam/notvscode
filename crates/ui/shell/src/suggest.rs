@@ -888,8 +888,7 @@ impl Workbench {
     }
 
     /// List the `options` of a choice over `range`, the placeholder (`ChoiceCompletionItem`s
-    /// sorted as given; each is filtered by the placeholder's text plus its own, so all
-    /// show whatever the placeholder holds).
+    /// sorted as given).
     fn suggest_show_choice(
         &mut self,
         id: DocId,
@@ -905,6 +904,10 @@ impl Workbench {
         let rope = editor.rope().clone();
         let head = editor.selections().primary().head;
         let current = rope.slice(range.clone()).to_string();
+        // The bundle (`ChoiceCompletionItem`): when the placeholder holds one of the options,
+        // each is filtered as `{placeholder}_{option}` (the `_` makes the option's first
+        // letter a word start); otherwise by its label.
+        let is_option = options.contains(&current);
         let lsp_range = nv_lsp::to_range(&rope, range.clone());
         let items: Vec<Suggestion> = options
             .iter()
@@ -915,7 +918,7 @@ impl Workbench {
                         label: option.clone(),
                         kind: Some(CompletionItemKind::VALUE),
                         sort_text: Some("a".repeat(i + 1)),
-                        filter_text: Some(format!("{current}{option}")),
+                        filter_text: is_option.then(|| format!("{current}_{option}")),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                             range: lsp_range,
                             new_text: option.clone(),

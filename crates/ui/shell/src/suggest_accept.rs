@@ -218,6 +218,10 @@ impl Workbench {
                     let at = range.start + suggestion.text.len();
                     e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(at)));
                     e.push_undo_stop();
+                    // Every choice item carries `jumpToNextSnippetPlaceholder`.
+                    if let Err(err) = e.snippet_next() {
+                        tracing::warn!(%err, "cannot move to the next placeholder");
+                    }
                     return Some((at, e.version()));
                 }
                 // `getOverwriteInfo`: from the item's start to the cursor, and from the
