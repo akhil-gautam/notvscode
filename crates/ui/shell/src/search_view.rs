@@ -98,20 +98,6 @@ pub struct SearchView {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Commands VS Code gives no Command Palette entry (menu and keybinding only).
-pub const HIDDEN_SEARCH_COMMANDS: [&str; 10] = [
-    "search.action.remove",
-    "search.action.replace",
-    "search.action.replaceAllInFile",
-    "search.action.copyMatch",
-    "search.action.copyPath",
-    "search.action.copyAll",
-    "search.action.excludeFileTypeFromSearch",
-    "search.action.includeFileTypeInSearch",
-    "search.action.revealInSideBar",
-    "filesExplorer.findInFolder",
-];
-
 /// What a Replace All confirmation was asked about: the results shown, the query that
 /// found them and the replacement.
 struct ReplaceAll {

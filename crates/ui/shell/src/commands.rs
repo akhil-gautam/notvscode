@@ -108,7 +108,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
         (
             "workbench.action.showCommands",
             "Show All Commands",
-            Some("Help"),
+            None,
             ">",
         ),
         ("workbench.action.quickOpen", "Go to File...", None, ""),
@@ -151,11 +151,11 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     )
     .expect("unique");
     reg.register(
-        meta(
-            "workbench.action.quickOpenSelectNext",
-            "Select Next in Quick Open",
-            "Quick Open",
-        ),
+        CommandMeta {
+            id: CommandId("workbench.action.quickOpenSelectNext"),
+            title: "Select Next in Quick Open",
+            category: None,
+        },
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |wb, _, cx| {
                 if let Some(q) = &wb.quick {
@@ -166,11 +166,11 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     )
     .expect("unique");
     reg.register(
-        meta(
-            "workbench.action.quickOpenSelectPrevious",
-            "Select Previous in Quick Open",
-            "Quick Open",
-        ),
+        CommandMeta {
+            id: CommandId("workbench.action.quickOpenSelectPrevious"),
+            title: "Select Previous in Quick Open",
+            category: None,
+        },
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |wb, _, cx| {
                 if let Some(q) = &wb.quick {
@@ -255,36 +255,41 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
         }),
     )
     .expect("unique");
-    let folder_commands: [(&str, &str, WorkbenchFn); 5] = [
+    let folder_commands: [(&str, &str, &str, WorkbenchFn); 5] = [
         (
             "workbench.action.files.openFileFolder",
             "Open...",
+            "File",
             Workbench::open_file_folder_dialog,
         ),
         (
             "workbench.action.files.openFolder",
             "Open Folder...",
+            "File",
             Workbench::open_folder_dialog,
         ),
         (
             "workbench.action.closeFolder",
-            "Close Folder",
+            "Close Workspace",
+            "Workspaces",
             Workbench::close_folder,
         ),
         (
             "workbench.action.openRecent",
             "Open Recent...",
+            "File",
             Workbench::open_recent,
         ),
         (
             "workbench.action.clearRecentFiles",
             "Clear Recently Opened...",
+            "File",
             Workbench::clear_recent,
         ),
     ];
-    for (id, title, f) in folder_commands {
+    for (id, title, category, f) in folder_commands {
         reg.register(
-            meta(id, title, "File"),
+            meta(id, title, category),
             Rc::new(move |_, _window, cx| Workbench::update_active(cx, f)),
         )
         .expect("unique");
@@ -324,7 +329,11 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
     )
     .expect("unique");
     reg.register(
-        meta("workbench.action.files.saveAll", "Save All", "File"),
+        CommandMeta {
+            id: CommandId("workbench.action.files.saveAll"),
+            title: "Save All",
+            category: None,
+        },
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |wb, window, cx| wb.save_all(window, cx))
         }),

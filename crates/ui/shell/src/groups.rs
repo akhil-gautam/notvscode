@@ -12,27 +12,6 @@ pub const GROUP_ORDINALS: [&str; 8] = [
     "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth",
 ];
 
-/// Commands VS Code registers without a Command Palette entry (keybinding-only).
-pub const HIDDEN_GROUP_COMMANDS: [&str; 17] = [
-    "workbench.action.focusSecondEditorGroup",
-    "workbench.action.focusThirdEditorGroup",
-    "workbench.action.focusFourthEditorGroup",
-    "workbench.action.focusFifthEditorGroup",
-    "workbench.action.focusSixthEditorGroup",
-    "workbench.action.focusSeventhEditorGroup",
-    "workbench.action.focusEighthEditorGroup",
-    "workbench.action.closeGroup",
-    "workbench.action.openEditorAtIndex1",
-    "workbench.action.openEditorAtIndex2",
-    "workbench.action.openEditorAtIndex3",
-    "workbench.action.openEditorAtIndex4",
-    "workbench.action.openEditorAtIndex5",
-    "workbench.action.openEditorAtIndex6",
-    "workbench.action.openEditorAtIndex7",
-    "workbench.action.openEditorAtIndex8",
-    "workbench.action.openEditorAtIndex9",
-];
-
 /// Group context keys the keymap reads (`cmd+w` closes an empty group).
 pub fn write_group_context(wb: &Workbench, ctx: &mut ContextKeys) {
     // VS Code `editorIsOpen`: some group shows an editor.
@@ -169,7 +148,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
         reg,
         meta(
             "workbench.action.moveEditorToLeftGroup",
-            "Move Editor into Left Editor Group",
+            "Move Editor into Left Group",
             "View",
         ),
         |wb, target, w, cx| wb.move_target_sideways(target, false, w, cx),
@@ -178,7 +157,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
         reg,
         meta(
             "workbench.action.moveEditorToRightGroup",
-            "Move Editor into Right Editor Group",
+            "Move Editor into Right Group",
             "View",
         ),
         |wb, target, w, cx| wb.move_target_sideways(target, true, w, cx),

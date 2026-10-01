@@ -18,6 +18,7 @@ pub mod keys;
 pub mod labels;
 pub mod layout;
 pub mod menus;
+pub mod palette_commands;
 pub mod panel;
 pub mod parts;
 pub mod path_commands;

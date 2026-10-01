@@ -640,9 +640,6 @@ fn register(
     .expect("unique");
 }
 
-/// Keybinding-only file commands (no palette entry in VS Code).
-pub const HIDDEN_FILE_COMMANDS: [&str; 3] = ["renameFile", "moveFileToTrash", "deleteFile"];
-
 pub fn register_file_op_commands(reg: &mut Registry<AppHandler>) {
     // The Explorer's menu names the folder it was opened on (`{"path": ...}`); the title
     // bar button and the palette go by the selection.

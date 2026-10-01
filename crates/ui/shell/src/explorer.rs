@@ -37,24 +37,6 @@ pub const OPEN_FOLDER_BUTTON: &str = "Open Folder";
 /// How long disk events must be quiet before the tree re-reads folders.
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
 
-/// `list.*` and explorer plumbing: bound to keys, never listed in the command palette.
-pub const HIDDEN_EXPLORER_COMMANDS: [&str; 14] = [
-    "list.focusDown",
-    "list.focusUp",
-    "list.focusFirst",
-    "list.focusLast",
-    "list.focusPageDown",
-    "list.focusPageUp",
-    "list.expand",
-    "list.collapse",
-    "list.collapseAll",
-    "list.toggleExpand",
-    "list.select",
-    "list.clear",
-    "explorer.openAndPassFocus",
-    "filesExplorer.openFilePreserveFocus",
-];
-
 /// A row of the tree list.
 #[derive(Clone, Debug)]
 enum ViewRow {

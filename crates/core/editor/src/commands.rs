@@ -267,7 +267,7 @@ pub const COMMANDS: &[EditorCommand] = &[
     ),
     cmd(
         "editor.action.addSelectionToNextFindMatch",
-        "Add Selection To Next Find Match",
+        "Add Selection to Next Find Match",
         FindMatch,
         multi::add_selection_to_next_find_match,
     ),

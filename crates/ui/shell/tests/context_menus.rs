@@ -1782,62 +1782,6 @@ fn path_shortcuts_in_the_search_results_act_on_the_selected_result(cx: &mut Test
     );
 }
 
-#[gpui::test]
-fn search_and_explorer_menu_commands_are_not_in_the_command_palette(cx: &mut TestAppContext) {
-    let h = setup(cx);
-    cx.simulate_keystrokes(h.any, "shift-cmd-p");
-    cx.run_until_parked();
-    let labels: Vec<String> = h
-        .window
-        .update(cx, |wb, _, cx| {
-            wb.quick
-                .as_ref()
-                .map(|q| {
-                    q.picker
-                        .read(cx)
-                        .items()
-                        .iter()
-                        .map(|i| i.label.clone())
-                        .collect()
-                })
-                .unwrap_or_default()
-        })
-        .unwrap();
-    assert!(!labels.is_empty(), "the palette lists commands");
-    // Every id the app hides, by the label its command would have in the palette. Two
-    // commands can share a title (`Search: Replace All` is also the whole search's), so a
-    // label may appear as often as commands that are not hidden carry it, and no more.
-    let hidden = nv_shell::search_view::HIDDEN_SEARCH_COMMANDS;
-    let (titles, visible_titles): (Vec<(&str, String)>, Vec<String>) = h
-        .window
-        .update(cx, |_, _, cx| {
-            let reg = &cx.global::<nv_shell::globals::Commands>().0;
-            let titles = hidden
-                .into_iter()
-                .map(|id| {
-                    let entry = reg
-                        .get(id)
-                        .unwrap_or_else(|| panic!("{id} is not a registered command"));
-                    (id, entry.meta.display_title())
-                })
-                .collect();
-            let visible = reg
-                .iter()
-                .filter(|e| !hidden.contains(&e.meta.id.0))
-                .map(|e| e.meta.display_title())
-                .collect();
-            (titles, visible)
-        })
-        .unwrap();
-    assert!(titles.len() >= 10, "{titles:?}");
-    let count = |all: &[String], label: &String| all.iter().filter(|l| *l == label).count();
-    let leaked: Vec<&(&str, String)> = titles
-        .iter()
-        .filter(|(_, label)| count(&labels, label) > count(&visible_titles, label))
-        .collect();
-    assert!(leaked.is_empty(), "{leaked:?}");
-}
-
 /// A folder the owner cannot write: Paste, New File, Cut and Rename are greyed
 /// (`explorerResourceReadonly`, from the real permissions); a writable one has them on.
 #[cfg(unix)]

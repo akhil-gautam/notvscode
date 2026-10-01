@@ -190,12 +190,3 @@ pub fn register_clipboard_commands(reg: &mut Registry<AppHandler>) {
     )
     .expect("unique");
 }
-
-/// Keybinding-only commands (no palette entry in VS Code).
-pub const HIDDEN_CLIPBOARD_COMMANDS: [&str; 5] = [
-    "filesExplorer.cut",
-    "filesExplorer.copy",
-    "filesExplorer.paste",
-    "filesExplorer.cancelCut",
-    "explorer.openToSide",
-];

@@ -73,24 +73,21 @@ fn register(
     .expect("unique");
 }
 
-/// Commands VS Code gives no Command Palette entry (menu-only).
-pub const HIDDEN_PATH_COMMANDS: [&str; 4] = [
-    "copyFilePath",
-    "copyRelativeFilePath",
-    "revealFileInOS",
-    "revealInExplorer",
-];
-
 pub fn register_path_commands(reg: &mut Registry<AppHandler>) {
-    register(reg, "copyFilePath", "Copy Path", |_, path, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(
-            path.to_string_lossy().into_owned(),
-        ));
-    });
+    register(
+        reg,
+        "copyFilePath",
+        "Copy Path of Active File",
+        |_, path, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                path.to_string_lossy().into_owned(),
+            ));
+        },
+    );
     register(
         reg,
         "copyRelativeFilePath",
-        "Copy Relative Path",
+        "Copy Relative Path of Active File",
         |wb, path, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(wb.relative_path(&path)));
         },

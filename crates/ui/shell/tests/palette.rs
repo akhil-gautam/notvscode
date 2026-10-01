@@ -148,7 +148,9 @@ fn moving_focus_out_of_the_palette_closes_it(cx: &mut TestAppContext) {
 fn plumbing_commands_are_hidden_and_keybindings_use_glyphs(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
-    cx.simulate_input(h.any, "Select Next in Quick Open");
+    // VS Code gives Close Quick Open and Accept Selected Quick Open Item no palette entry
+    // (its Select Next / Select Previous are listed, uncategorised).
+    cx.simulate_input(h.any, "Close Quick Open");
     assert_eq!(
         palette_state(cx, h.window).unwrap().0,
         ["No matching commands"]
@@ -157,7 +159,7 @@ fn plumbing_commands_are_hidden_and_keybindings_use_glyphs(cx: &mut TestAppConte
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
     cx.simulate_input(h.any, "Show All Commands");
     let (labels, _, keybinding, _) = palette_state(cx, h.window).unwrap();
-    assert_eq!(labels, ["Help: Show All Commands"]);
+    assert_eq!(labels, ["Show All Commands"]);
     assert_eq!(keybinding.as_deref(), Some("⇧⌘P"));
 }
 
@@ -292,8 +294,8 @@ fn matches_are_highlighted_and_keybindings_drawn_as_caps(cx: &mut TestAppContext
                 .clone()
         })
         .unwrap();
-    // "Help: Show All Commands".
-    assert_eq!(highlights, vec![6..14; 1]);
+    // "Show All Commands" (no category in VS Code).
+    assert_eq!(highlights, vec![0..8; 1]);
     // ⇧ ⌘ P: three 18pt caps.
     let keys = h.bounds(cx, "palette-row-0-keys").unwrap();
     assert_eq!(keys.size.height.as_f32(), 18.0);

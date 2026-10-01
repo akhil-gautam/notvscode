@@ -403,15 +403,6 @@ impl Workbench {
     }
 }
 
-/// Quick-input plumbing commands. VS Code registers them without a command palette entry, so
-/// they are dispatchable (by keybinding) but never listed.
-pub const HIDDEN_FROM_PALETTE: [&str; 4] = [
-    "workbench.action.closeQuickOpen",
-    "workbench.action.quickOpenSelectNext",
-    "workbench.action.quickOpenSelectPrevious",
-    "workbench.action.acceptSelectedQuickOpenItem",
-];
-
 impl Workbench {
     /// How many tab strip scroll positions are kept. For tests.
     #[doc(hidden)]

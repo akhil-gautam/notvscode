@@ -8,7 +8,7 @@ use crate::{
     globals::{Commands, KeymapGlobal, ThemeExt, dispatch_command},
     quick_input::{QuickKind, byte_ranges, file_glyph},
     theme_ext::color,
-    workbench::{CommandHistory, HIDDEN_FROM_PALETTE, Workbench},
+    workbench::{CommandHistory, Workbench},
 };
 use gpui::{App, Context, Window};
 use nv_icons::Icon;
@@ -140,7 +140,8 @@ impl Workbench {
             AccessMode::Commands => {
                 // Key caps as VS Code's `lookupKeybinding` shows them: in this window's context.
                 let ctx = self.context(cx);
-                command_items(rest, &ctx, cx)
+                let text_editor = self.groups.active_group().active_index().is_some();
+                command_items(rest, &ctx, text_editor, cx)
             }
             AccessMode::Line => self.line_items(rest, cx),
             AccessMode::Symbols => self.symbol_items(rest, cx),
@@ -574,27 +575,26 @@ fn command_history(ids: &[&'static str], cx: &App) -> Vec<&'static str> {
     history
 }
 
+/// Whether VS Code's Command Palette lists `id`: its menu entries always, the actions of the
+/// focused text editor only while one is open.
+fn palette_lists(id: &str, text_editor: bool) -> bool {
+    use crate::palette_commands::{Source, get, shown_by_vs_code};
+    shown_by_vs_code(id) && (text_editor || get(id).is_none_or(|c| c.source != Source::Editor))
+}
+
 /// `>`: every palette command ranked like VS Code's (recently used, commonly used, then
 /// the rest), with keybindings.
 fn command_items(
     query: &str,
     ctx: &ContextKeys,
+    text_editor: bool,
     cx: &App,
 ) -> (Vec<QuickPickItem>, Vec<AccessRow>, Option<usize>) {
     let commands = &cx.global::<Commands>().0;
     let keymap = &cx.global::<KeymapGlobal>().keymap;
     let palette_items: Vec<PaletteItem> = commands
         .iter()
-        .filter(|e| {
-            !HIDDEN_FROM_PALETTE.contains(&e.meta.id.0)
-                && !crate::groups::HIDDEN_GROUP_COMMANDS.contains(&e.meta.id.0)
-                && !crate::explorer::HIDDEN_EXPLORER_COMMANDS.contains(&e.meta.id.0)
-                && !crate::explorer_ops::HIDDEN_FILE_COMMANDS.contains(&e.meta.id.0)
-                && !crate::path_commands::HIDDEN_PATH_COMMANDS.contains(&e.meta.id.0)
-                && !crate::explorer_clipboard::HIDDEN_CLIPBOARD_COMMANDS.contains(&e.meta.id.0)
-                && !crate::panel::is_hidden_panel_command(e.meta.id.0)
-                && !crate::search_view::HIDDEN_SEARCH_COMMANDS.contains(&e.meta.id.0)
-        })
+        .filter(|e| palette_lists(e.meta.id.0, text_editor))
         .map(|e| PaletteItem {
             id: e.meta.id.0,
             label: e.meta.display_title(),

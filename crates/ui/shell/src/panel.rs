@@ -116,11 +116,6 @@ impl PanelView {
 }
 
 /// The `${viewId}.active` keys: the panel views exist (their commands' preconditions).
-/// Commands the tab bar's menu runs, which VS Code gives no palette entry.
-pub fn is_hidden_panel_command(id: &str) -> bool {
-    id == "show.toggleCompositePinned" || PanelView::ALL.iter().any(|v| v.container_id() == id)
-}
-
 pub const PANEL_VIEW_KEYS: [&str; 4] = [
     "workbench.panel.markers.view.active",
     "workbench.panel.output.active",
