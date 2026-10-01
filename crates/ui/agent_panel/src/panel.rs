@@ -503,6 +503,18 @@ impl AgentPanel {
         });
     }
 
+    /// Drop the worktree preparation, if any: its message, and any queued after it, go back to
+    /// the input.
+    fn unprepare(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.preparing.take() {
+            let text = match self.queued.take() {
+                Some(q) => format!("{}\n\n{q}", p.text),
+                None => p.text,
+            };
+            self.restore_input(text, cx);
+        }
+    }
+
     /// The agent stopped with a message still queued: it goes back to the input.
     fn unqueue(&mut self, text: String, cx: &mut Context<Self>) {
         self.restore_input(text, cx);
@@ -532,12 +544,10 @@ impl AgentPanel {
 
     /// `workbench.action.chat.cancel`.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        // Stopped before it was sent: the message goes back to the input, and the worktree
+        // is removed once made.
+        self.unprepare(cx);
         self.queued = None;
-        if let Some(p) = self.preparing.take() {
-            // Stopped before it was sent: the message goes back to the input, and the
-            // worktree is removed once made.
-            self.restore_input(p.text, cx);
-        }
         if let Some(s) = self.session_mut() {
             s.cancel();
         }
@@ -560,8 +570,9 @@ impl AgentPanel {
     /// Make `thread` the conversation, stopping the agent on the current one.
     pub(crate) fn show_thread(&mut self, mut thread: Thread, cx: &mut Context<Self>) {
         self.stop_session();
-        // A new chat's worktree being made is for the chat this replaces.
-        self.preparing = None;
+        // A new chat's worktree being made is for the chat this replaces; its message stays
+        // in the input.
+        self.unprepare(cx);
         self.worktree_warning = None;
         // A chat saved mid-turn (the app quit, an older build) cannot continue that turn:
         // it ended, as a stop would have ended it. The next session saves this.

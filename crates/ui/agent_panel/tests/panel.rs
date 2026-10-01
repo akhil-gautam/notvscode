@@ -637,3 +637,44 @@ fn a_message_queued_while_the_agent_fails_to_start_comes_back(cx: &mut TestAppCo
         })
     }));
 }
+
+#[gpui::test]
+fn what_waits_for_the_worktree_comes_back_when_the_chat_stops_or_goes(cx: &mut TestAppContext) {
+    let mut h = repo_panel_set_to_a_worktree(cx);
+    let panel = h.panel.clone();
+    let plain = h
+        .dir
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("plain");
+    std::fs::create_dir(&plain).expect("mkdir");
+    // Stop with a follow-up queued: both come back.
+    h.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.input()
+                .clone()
+                .update(cx, |i, cx| i.set_text("hello", cx));
+            p.submit(cx);
+            p.input()
+                .clone()
+                .update(cx, |i, cx| i.set_text("and more", cx));
+            p.queue_message(cx);
+            p.cancel(cx);
+        })
+    });
+    assert_eq!(h.input_text(), "hello\n\nand more");
+    // The chat goes (here, to another folder) while its message waits: it stays in the input.
+    h.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.input()
+                .clone()
+                .update(cx, |i, cx| i.set_text("again", cx));
+            p.submit(cx);
+            p.set_cwd(plain.clone(), cx);
+        })
+    });
+    assert_eq!(h.input_text(), "again");
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|p, _| p.thread().user_messages().count()), 0);
+}
