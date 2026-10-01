@@ -390,7 +390,7 @@ impl Workbench {
                 let from_key = crate::documents::entry_key(from);
                 let before = crate::explorer_ops::stamp_documents(self.begin_move(from, &from_key));
                 if let Err(e) = std::fs::rename(from, to) {
-                    self.end_move_of(&before, window, cx);
+                    self.end_move_of(from, &before, window, cx);
                     return Err(fail(from, e));
                 }
                 self.repoint_documents(from, &from_key, to, &before, window, cx);

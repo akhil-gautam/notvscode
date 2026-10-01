@@ -935,3 +935,55 @@ fn a_click_on_a_row_of_an_edited_editor_searches_again_instead_of_selecting_a_st
         "the results reflect the edited text"
     );
 }
+
+/// A file whose path is in the middle of an Explorer move is not written by Replace All
+/// (the write could land at the old name, or in a copy the move deletes): it is skipped
+/// with a message, the others are replaced.
+#[gpui::test]
+fn replace_all_skips_a_file_that_is_being_moved(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    h.click(cx, "search-toggle-replace");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let r = wb.search.as_ref().unwrap().replace.clone();
+            r.update(cx, |i, cx| i.set_text("pin", cx));
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    // The move of src/ begins while the question is up.
+    let src = ws.join("src");
+    let key = src.canonicalize().unwrap();
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&src, &key))
+        .unwrap();
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(ws.join("src/main.rs")).unwrap(),
+        "fn main() {\n    let needle = 1;\n}\n",
+        "the file in the moving folder was not written"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("notes.md")).unwrap(),
+        "pin in a haystack, pin again\n"
+    );
+    let error = h
+        .window
+        .update(cx, |wb, _, _| wb.search.as_ref()?.error.clone())
+        .unwrap();
+    assert_eq!(
+        error.as_deref(),
+        Some("'main.rs' is being moved, so it was not changed.")
+    );
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.end_move_for_test(&src, &before, window, cx)
+        })
+        .unwrap();
+}

@@ -953,7 +953,7 @@ fn a_save_dropped_for_a_move_that_failed_runs_again(cx: &mut TestAppContext) {
     // The move fails: the file stays, the document is not repointed.
     h.window
         .update(cx, |wb, window, cx| {
-            wb.end_move_for_test(&before, window, cx)
+            wb.end_move_for_test(&a, &before, window, cx)
         })
         .unwrap();
     cx.run_until_parked();
@@ -1076,7 +1076,7 @@ fn a_save_requested_during_a_failed_move_runs_at_the_old_path(cx: &mut TestAppCo
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
     h.window
         .update(cx, |wb, window, cx| {
-            wb.end_move_for_test(&before, window, cx)
+            wb.end_move_for_test(&a, &before, window, cx)
         })
         .unwrap();
     cx.run_until_parked();

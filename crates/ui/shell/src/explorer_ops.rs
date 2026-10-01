@@ -295,8 +295,6 @@ impl Workbench {
                 if let (Some(from), Some(from_key)) = (&from, &from_key) {
                     self.repoint_documents(from, from_key, &to, &before, window, cx);
                     self.sync_editor_state(window, cx);
-                } else {
-                    self.end_move_of(&before, window, cx);
                 }
                 // Names with `/` create folders on the way: the parent's listing shows the
                 // first one, and the reveal loads the rest.
@@ -315,22 +313,38 @@ impl Workbench {
                 }
             }
             Err(err) => {
-                self.end_move_of(&before, window, cx);
+                if let EditKind::Rename { path } = &edit.kind {
+                    self.end_move_of(path, &before, window, cx);
+                }
                 self.show_op_error(err, window, cx);
             }
         }
         cx.notify();
     }
 
-    /// The move that `before` was taken for did not happen: the saves it held back run.
+    /// The move of `from` that `before` was taken for did not happen: the saves it held back
+    /// run, and the entry is free again.
     pub(crate) fn end_move_of(
         &mut self,
+        from: &Path,
         before: &[(crate::documents::DocId, Option<nv_fs::DiskStamp>)],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.release_moving_entry(from);
         let ids: Vec<_> = before.iter().map(|(id, _)| *id).collect();
         self.end_move(&ids, window, cx);
+    }
+
+    fn release_moving_entry(&mut self, from: &Path) {
+        if let Some(at) = self.moving_entries.iter().position(|p| p == from) {
+            self.moving_entries.remove(at);
+        }
+    }
+
+    /// Whether an Explorer rename or move of `path`, or of a folder above it, is under way.
+    pub(crate) fn is_moving(&self, path: &Path) -> bool {
+        self.moving_entries.iter().any(|m| path.starts_with(m))
     }
 
     pub(crate) fn show_op_error(
@@ -386,11 +400,12 @@ impl Workbench {
     #[doc(hidden)]
     pub fn end_move_for_test(
         &mut self,
+        from: &Path,
         before: &[(crate::documents::DocId, Option<nv_fs::DiskStamp>)],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.end_move_of(before, window, cx);
+        self.end_move_of(from, before, window, cx);
     }
 
     /// What a move does first, for tests: stops the writes of the documents at `from` and
@@ -413,6 +428,7 @@ impl Workbench {
         from: &Path,
         from_key: &Path,
     ) -> Vec<(crate::documents::DocId, Option<PathBuf>)> {
+        self.moving_entries.push(from.to_path_buf());
         let mut at = Vec::new();
         for doc in &mut self.documents {
             if doc.path_after_move(from, from_key, from).is_none() {
@@ -435,6 +451,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.release_moving_entry(from);
         // Quick Open's history follows the file.
         if let Some(folder) = self.folder.clone() {
             crate::folder::update_storage(cx, |s| s.rename_editor_history(&folder, from, to));
@@ -668,12 +685,12 @@ impl Workbench {
             };
             let conflict = update_workbench(&this, cx, |wb, window, cx| {
                 if wb.explorer_root().as_deref() != Some(workspace.as_path()) {
-                    wb.end_move_of(&before, window, cx);
+                    wb.end_move_of(&from, &before, window, cx);
                     return None;
                 }
                 if moved.is_err() {
                     // Nothing moved: the saves held back for it run, before any question.
-                    wb.end_move_of(&before, window, cx);
+                    wb.end_move_of(&from, &before, window, cx);
                 }
                 match moved {
                     Ok(to) => {
@@ -761,7 +778,7 @@ impl Workbench {
             };
             update_workbench(&this, cx, |wb, window, cx| {
                 if wb.explorer_root().as_deref() != Some(workspace.as_path()) {
-                    wb.end_move_of(&before, window, cx);
+                    wb.end_move_of(&from, &before, window, cx);
                     return;
                 }
                 match moved {
@@ -787,7 +804,7 @@ impl Workbench {
                         }
                     }
                     Err(err) => {
-                        wb.end_move_of(&before, window, cx);
+                        wb.end_move_of(&from, &before, window, cx);
                         wb.show_op_error(err, window, cx);
                     }
                 }

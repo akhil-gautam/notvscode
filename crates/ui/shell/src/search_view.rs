@@ -909,6 +909,15 @@ impl Workbench {
                 // Closed since: nothing on disk to replace in.
                 continue;
             }
+            if self.is_moving(&f.path) {
+                // Being renamed or moved: writing it now could land at the old name, or in
+                // a copy the move is about to delete.
+                done.failed = Some(format!(
+                    "'{}' is being moved, so it was not changed.",
+                    crate::folder::folder_name(&f.path)
+                ));
+                continue;
+            }
             disk.push(f.clone());
         }
         // The edit was ours: the results are not stale because of it.
