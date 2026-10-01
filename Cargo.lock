@@ -3793,6 +3793,7 @@ version = "0.1.0"
 dependencies = [
  "nv_jsonc",
  "nv_process",
+ "nv_shell_env",
  "serde",
  "serde_json",
  "tempfile",

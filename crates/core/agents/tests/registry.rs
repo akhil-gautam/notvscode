@@ -234,7 +234,7 @@ mod unix {
         let shell = script(
             dir.path(),
             "noisy-shell",
-            "echo 'Welcome!'; PATH=/custom/bin:/usr/bin; export PATH; shift; eval \"$1\"; echo bye",
+            "echo 'Welcome!'; PATH=/custom/bin:/usr/bin; export PATH; shift 3; eval \"$1\"; echo bye",
         );
         warm(&shell);
         assert_eq!(
@@ -246,6 +246,61 @@ mod unix {
         let started = Instant::now();
         assert_eq!(login_shell_path(&hung, Duration::from_secs(2)), None);
         assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    /// Whether any process of the group led by `leader` is alive.
+    fn group_alive(leader: u32) -> bool {
+        Command::new("kill")
+            .args(["-0", "--", &format!("-{leader}")])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// The agent CLI search follows the login shell's `PATH` with the shared capture's
+    /// deadline: a shell that hangs, or that exits with a job holding its output, ends the
+    /// search at the deadline, which falls back to this process's `PATH`, and nothing of
+    /// the shell's process group is left.
+    #[test]
+    fn a_login_shell_that_never_answers_ends_the_search_by_its_deadline() {
+        let process_path = std::env::var_os("PATH").expect("PATH");
+        let first = std::env::split_paths(&process_path)
+            .next()
+            .expect("a PATH entry");
+        for (name, body) in [
+            ("hangs", "sleep 100 &\nsleep 100"),
+            ("holds-stdout", "sleep 100 &\nexit 0"),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let pid = dir.path().join("pid");
+            let shell = script(
+                dir.path(),
+                name,
+                &format!("echo $$ > '{}'\n{body}", pid.display()),
+            );
+            let started = Instant::now();
+            let search = SearchPath::detect_from(&shell, Duration::from_secs(3));
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{name}: {:?}",
+                started.elapsed()
+            );
+            assert!(search.dirs.contains(&first), "{name}: {:?}", search.dirs);
+            assert!(
+                !search.dirs.iter().any(|d| d.starts_with("/custom")),
+                "{name}"
+            );
+            let leader: u32 = fs::read_to_string(&pid)
+                .expect("the shell ran")
+                .trim()
+                .parse()
+                .expect("pid");
+            let until = Instant::now() + Duration::from_secs(10);
+            while group_alive(leader) {
+                assert!(Instant::now() < until, "{name}: the group is alive");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     #[test]

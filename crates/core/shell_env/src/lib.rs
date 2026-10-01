@@ -139,6 +139,26 @@ impl Probe {
         }
     }
 
+    /// [`Probe::wait`], for at most `timeout`: `None` if the read is still running then.
+    pub fn wait_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Option<&Result<BTreeMap<String, String>, ShellEnvError>> {
+        let deadline = Instant::now() + timeout;
+        let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(result) = self.result.get() {
+                return Some(result);
+            }
+            let left = deadline.checked_duration_since(Instant::now())?;
+            done = self
+                .finished
+                .wait_timeout(done, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
     /// The environment it read, unless it failed or read none.
     pub fn env(&self) -> Option<&BTreeMap<String, String>> {
         self.result
@@ -502,6 +522,22 @@ mod tests {
             scan = scanner.feed(&[b'x'; 8192]);
         }
         assert_eq!(scan, Scan::TooLarge);
+    }
+
+    #[test]
+    fn a_wait_with_a_timeout_gives_up_on_a_pending_read_and_sees_a_finished_one() {
+        let probe = Arc::new(Probe::default());
+        let started = Instant::now();
+        assert!(probe.wait_timeout(Duration::from_millis(50)).is_none());
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        let waiter = {
+            let probe = probe.clone();
+            std::thread::spawn(move || probe.wait_timeout(Duration::from_secs(30)).cloned())
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        probe.finish(Ok(BTreeMap::new()));
+        assert_eq!(waiter.join().unwrap(), Some(Ok(BTreeMap::new())));
+        assert!(probe.wait_timeout(Duration::ZERO).is_some());
     }
 
     #[test]
