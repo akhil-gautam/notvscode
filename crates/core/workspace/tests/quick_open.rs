@@ -370,3 +370,67 @@ fn vanished_paths_leave_the_index_without_a_full_scan() {
     assert_eq!(left, ["gone2/c.rs"]);
     assert!(!ix.files().any(|f| f == "d7/f7.rs"));
 }
+
+/// A watcher batch is planned off the main thread and applied as a diff. Paths the exclude
+/// rules drop are never stat-ed: `npm install` reports tens of thousands under
+/// `node_modules`.
+#[test]
+fn a_planned_batch_does_not_stat_excluded_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(&root, "a.rs");
+    let never = AtomicBool::new(false);
+    let mut ix = FileIndex::build(&root, default_excludes(), true, &never);
+    let mut rules = ix.take_rules().expect("rules");
+    let noise: Vec<PathBuf> = (0..20_000)
+        .map(|i| root.join(format!("node_modules/p{}/f{i}.js", i % 300)))
+        .collect();
+    let before = nv_workspace::sync_stat_count();
+    let plan = rules.plan(&noise);
+    assert_eq!(nv_workspace::sync_stat_count(), before, "stats");
+    assert!(!plan.rebuild);
+    ix.restore_rules(rules);
+    ix.apply_plan(plan);
+    assert_eq!(rels(&ix), ["a.rs"]);
+}
+
+/// A new folder is walked with the exclude rules pruning it, not walked whole and then
+/// filtered.
+#[test]
+fn a_new_folder_is_walked_under_the_exclude_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let never = AtomicBool::new(false);
+    let mut ix = FileIndex::build(&root, default_excludes(), true, &never);
+    write(&root, "pkg/lib.rs");
+    write(&root, "pkg/node_modules/dep/index.js");
+    let mut rules = ix.take_rules().unwrap();
+    let before = nv_workspace::sync_stat_count();
+    let plan = rules.plan(&[root.join("pkg")]);
+    // The folder itself, nothing inside node_modules.
+    assert_eq!(nv_workspace::sync_stat_count() - before, 1);
+    ix.restore_rules(rules);
+    ix.apply_plan(plan);
+    assert_eq!(rels(&ix), ["pkg/lib.rs"]);
+}
+
+/// A changed ignore file re-filters the whole index: files it now ignores leave, files it
+/// stopped ignoring join.
+#[test]
+fn an_ignore_file_change_asks_for_a_refilter() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(&root, "a.rs");
+    write(&root, "b.tmp");
+    std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
+    let never = AtomicBool::new(false);
+    let mut ix = FileIndex::build(&root, default_excludes(), true, &never);
+    assert_eq!(rels(&ix), [".gitignore", "a.rs"]);
+    std::fs::write(root.join(".gitignore"), "a.rs\n").unwrap();
+    let mut rules = ix.take_rules().unwrap();
+    let plan = rules.plan(&[root.join(".gitignore")]);
+    assert!(plan.rebuild);
+    ix.restore_rules(rules);
+    let fresh = FileIndex::build(&root, default_excludes(), true, &never);
+    assert_eq!(rels(&fresh), [".gitignore", "b.tmp"]);
+}

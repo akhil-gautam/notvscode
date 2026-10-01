@@ -54,6 +54,18 @@ fn defaults_are_vs_code_macos_defaults() {
     );
     assert!(s.search.use_ignore_files);
     assert!(!s.explorer.exclude_git_ignore);
+    // VS Code's `files.watcherExclude` default (1.140.0).
+    assert_eq!(
+        globs(&s.files.watcher_exclude),
+        [
+            "*/.git/objects/**",
+            "*/.git/subtree-cache/**",
+            "*/.hg/store/**",
+            ".git/objects/**",
+            ".git/subtree-cache/**",
+            ".hg/store/**"
+        ]
+    );
 }
 
 #[test]

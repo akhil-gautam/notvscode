@@ -111,6 +111,8 @@ pub struct FilesSettings {
     pub eol: Eol,
     /// Patterns, in no meaningful order.
     pub exclude: Vec<(String, ExcludeValue)>,
+    /// `files.watcherExclude`: changes under these are not reported by the watcher.
+    pub watcher_exclude: Vec<(String, ExcludeValue)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -316,6 +318,7 @@ impl Settings {
                 &[("\n", Eol::Lf), ("\r\n", Eol::CrLf), ("auto", Eol::Auto)],
             ),
             exclude: r.excludes("files.exclude"),
+            watcher_exclude: r.excludes("files.watcherExclude"),
         };
         let search = SearchSettings {
             exclude: r.excludes("search.exclude"),

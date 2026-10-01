@@ -282,3 +282,116 @@ fn line_and_symbol_modes_need_an_editor(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(h.any, "shift-cmd-o");
     assert_eq!(labels(&h, cx), ["No editor symbols"]);
 }
+
+fn indexed(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    let mut files = h
+        .window
+        .update(cx, |wb, _, _| wb.indexed_files())
+        .unwrap()
+        .unwrap_or_default();
+    files.sort();
+    files
+}
+
+fn changed(h: &Harness, cx: &mut TestAppContext, paths: Vec<std::path::PathBuf>) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&paths, false, window, cx)
+        })
+        .unwrap();
+}
+
+/// A watcher batch costs the UI thread no disk access: the paths are planned on the
+/// background executor and the index is updated from the diff. `npm install` reports tens
+/// of thousands of paths at once. Measured as a count of stats, not wall time.
+#[gpui::test]
+fn a_big_watcher_batch_costs_the_ui_thread_no_stats(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::write(ws.join("src/fresh.rs"), "").unwrap();
+    let mut batch: Vec<std::path::PathBuf> = (0..20_000)
+        .map(|i| ws.join(format!("src/gen{}/f{i}.rs", i % 200)))
+        .collect();
+    batch.push(ws.join("src/fresh.rs"));
+    let before = nv_workspace::sync_stat_count();
+    changed(&h, cx, batch);
+    assert_eq!(nv_workspace::sync_stat_count(), before, "UI thread stats");
+    cx.run_until_parked();
+    assert!(indexed(&h, cx).contains(&"src/fresh.rs".to_string()));
+}
+
+/// Paths reported while the index is being built are kept and applied after it, not lost.
+#[gpui::test]
+fn changes_reported_while_the_index_builds_are_applied_after(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    // The build in flight: its index has not arrived.
+    let built = h
+        .window
+        .update(cx, |wb, _, _| wb.take_built_file_index())
+        .unwrap()
+        .expect("built");
+    std::fs::write(ws.join("src/late.rs"), "").unwrap();
+    std::fs::remove_file(ws.join("src/lib.rs")).unwrap();
+    changed(&h, cx, vec![ws.join("src/late.rs"), ws.join("src/lib.rs")]);
+    cx.run_until_parked();
+    assert!(indexed(&h, cx).is_empty(), "still building");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.install_file_index(built, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let files = indexed(&h, cx);
+    assert!(files.contains(&"src/late.rs".to_string()), "{files:?}");
+    assert!(!files.contains(&"src/lib.rs".to_string()), "{files:?}");
+}
+
+/// A changed `.gitignore` re-filters the index: files it ignores leave, files it stopped
+/// ignoring join.
+#[gpui::test]
+fn a_gitignore_change_refilters_the_index(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    assert!(indexed(&h, cx).contains(&"README.md".to_string()));
+    std::fs::write(ws.join(".gitignore"), "README.md\n").unwrap();
+    changed(&h, cx, vec![ws.join(".gitignore")]);
+    cx.run_until_parked();
+    let files = indexed(&h, cx);
+    assert!(!files.contains(&"README.md".to_string()), "{files:?}");
+    assert!(files.contains(&"target/out.rs".to_string()), "{files:?}");
+}
+
+/// `files.watcherExclude` drops matching paths from a batch before anything looks at them.
+#[gpui::test]
+fn watcher_excluded_paths_are_ignored(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::create_dir_all(ws.join(".vscode")).unwrap();
+    std::fs::write(
+        ws.join(".vscode/settings.json"),
+        r#"{ "files.watcherExclude": { "**/skipped/**": true } }"#,
+    )
+    .unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.reload_workspace_settings(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    std::fs::create_dir_all(ws.join("src/skipped")).unwrap();
+    std::fs::write(ws.join("src/skipped/x.rs"), "").unwrap();
+    std::fs::write(ws.join("src/kept.rs"), "").unwrap();
+    changed(
+        &h,
+        cx,
+        vec![ws.join("src/skipped/x.rs"), ws.join("src/kept.rs")],
+    );
+    cx.run_until_parked();
+    let files = indexed(&h, cx);
+    assert!(files.contains(&"src/kept.rs".to_string()), "{files:?}");
+    assert!(
+        !files.contains(&"src/skipped/x.rs".to_string()),
+        "{files:?}"
+    );
+}

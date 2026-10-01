@@ -294,7 +294,7 @@ impl Workbench {
                 self.load_dir(parent, window, cx);
                 // Quick Open's index learns the new name now, not when the watcher fires.
                 let changed: Vec<PathBuf> = from.iter().cloned().chain([to.clone()]).collect();
-                self.update_file_index(&changed);
+                self.update_file_index(&changed, window, cx);
                 let new_file = matches!(edit.kind, EditKind::New { folder: false, .. });
                 if new_file {
                     self.open_path(to, window, cx);

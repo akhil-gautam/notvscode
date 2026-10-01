@@ -174,6 +174,25 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.read_only_cache.take();
+        // `files.watcherExclude`: nothing looks at these (a rescan names no paths).
+        let watched: Vec<PathBuf>;
+        let paths = match self.folder.as_deref() {
+            Some(root) if !paths.is_empty() => {
+                let exclude = ExcludeSet::new(&self.settings.settings().files.watcher_exclude);
+                watched = paths
+                    .iter()
+                    .filter(|p| {
+                        p.strip_prefix(root).map_or(true, |rel| {
+                            !exclude
+                                .is_excluded(&rel.to_string_lossy().replace('\\', "/"), &|_| false)
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                &watched[..]
+            }
+            _ => paths,
+        };
         let dirs = self
             .explorer
             .as_mut()
@@ -185,7 +204,7 @@ impl Workbench {
         if rescan {
             self.rebuild_file_index(window, cx);
         } else {
-            self.update_file_index(paths);
+            self.update_file_index(paths, window, cx);
         }
         // Open documents follow their files.
         self.check_documents_on_disk((!rescan).then_some(paths), window, cx);

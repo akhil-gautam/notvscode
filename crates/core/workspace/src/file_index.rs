@@ -25,8 +25,49 @@ pub struct FileIndex {
     root: PathBuf,
     /// Root-relative, '/'-separated.
     files: BTreeSet<String>,
+    /// `None` while a [`ChangePlan`] is being computed with them elsewhere.
+    rules: Option<IndexRules>,
+}
+
+/// What decides which paths belong in the index: the exclude globs and the ignore files.
+/// Planning a watcher batch needs them (and the disk), applying it does not, so they can
+/// travel to a background thread and back.
+pub struct IndexRules {
+    root: PathBuf,
     exclude: ExcludeSet,
     gitignore: Option<GitIgnore>,
+}
+
+/// One step of a [`ChangePlan`].
+#[derive(Debug)]
+enum IndexOp {
+    /// A path and everything under it leaves.
+    Remove(String),
+    /// Root-relative files join.
+    Add(Vec<String>),
+}
+
+/// The index change a watcher batch amounts to, computed without touching the index.
+#[derive(Debug, Default)]
+pub struct ChangePlan {
+    ops: Vec<IndexOp>,
+    /// An ignore file changed: what it ignores changed with it, so the index is rebuilt.
+    pub rebuild: bool,
+}
+
+thread_local! {
+    static SYNC_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Stats made by [`IndexRules::plan`] on this thread so far. Tests bound the work a thread
+/// does (the UI thread must make none) by this count rather than by wall time.
+pub fn sync_stat_count() -> usize {
+    SYNC_STATS.with(std::cell::Cell::get)
+}
+
+fn stat(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    SYNC_STATS.with(|c| c.set(c.get() + 1));
+    std::fs::metadata(path)
 }
 
 /// One Quick Open row: VS Code shows `label` (the file name) and `description` (its folder
@@ -198,8 +239,11 @@ impl FileIndex {
         let mut index = FileIndex {
             root: root.to_path_buf(),
             files: BTreeSet::new(),
-            gitignore: use_ignore_files.then(|| GitIgnore::new(root, true)),
-            exclude,
+            rules: Some(IndexRules {
+                root: root.to_path_buf(),
+                gitignore: use_ignore_files.then(|| GitIgnore::new(root, true)),
+                exclude,
+            }),
         };
         let rel_of = |p: &Path, root: &Path| -> Option<String> {
             Some(
@@ -209,7 +253,11 @@ impl FileIndex {
                     .replace('\\', "/"),
             )
         };
-        let exclude = index.exclude.clone();
+        let exclude = index
+            .rules
+            .as_ref()
+            .map(|r| r.exclude.clone())
+            .unwrap_or_default();
         let filter_root = root.to_path_buf();
         let walker = ignore::WalkBuilder::new(root)
             .hidden(false)
@@ -250,8 +298,11 @@ impl FileIndex {
         FileIndex {
             root: root.to_path_buf(),
             files: files.into_iter().collect(),
-            exclude: ExcludeSet::default(),
-            gitignore: None,
+            rules: Some(IndexRules {
+                root: root.to_path_buf(),
+                exclude: ExcludeSet::default(),
+                gitignore: None,
+            }),
         }
     }
 
@@ -272,72 +323,35 @@ impl FileIndex {
         self.files.iter().map(String::as_str)
     }
 
-    fn admits(&mut self, path: &Path, is_dir: bool) -> bool {
-        let Ok(rel) = path.strip_prefix(&self.root) else {
-            return false;
-        };
-        let rel = rel.to_string_lossy().replace('\\', "/");
-        let dir = path.parent().map(Path::to_path_buf);
-        let excluded = rel
-            .split('/')
-            .scan(String::new(), |acc, part| {
-                if !acc.is_empty() {
-                    acc.push('/');
-                }
-                acc.push_str(part);
-                Some(acc.clone())
-            })
-            .any(|prefix| {
-                self.exclude.is_excluded(&prefix, &|name| {
-                    dir.as_ref().is_some_and(|d| d.join(name).exists())
-                })
-            });
-        if excluded {
-            return false;
-        }
-        match &mut self.gitignore {
-            Some(gi) => !gi.is_ignored(path, is_dir),
-            None => true,
+    /// The rules, to plan a batch with elsewhere. `None` while they are out already.
+    pub fn take_rules(&mut self) -> Option<IndexRules> {
+        self.rules.take()
+    }
+
+    pub fn restore_rules(&mut self, rules: IndexRules) {
+        self.rules = Some(rules);
+    }
+
+    /// Apply a planned batch: set operations only, no disk access.
+    pub fn apply_plan(&mut self, plan: ChangePlan) {
+        for op in plan.ops {
+            match op {
+                IndexOp::Remove(rel) => self.remove_tree(&rel),
+                IndexOp::Add(files) => self.files.extend(files),
+            }
         }
     }
 
-    /// Update from a watcher batch: vanished paths (and everything under them) leave, new
-    /// files join, new folders are walked.
+    /// Update from a watcher batch in place (plan, then apply): vanished paths (and
+    /// everything under them) leave, new files join, new folders are walked. A changed
+    /// ignore file is not re-filtered here; see [`ChangePlan::rebuild`].
     pub fn apply_changes(&mut self, changed: &[PathBuf]) {
-        for path in changed {
-            let Ok(rel) = path.strip_prefix(&self.root) else {
-                continue;
-            };
-            let rel = rel.to_string_lossy().replace('\\', "/");
-            if path.file_name().is_some_and(|n| n == ".gitignore")
-                && let (Some(gi), Some(dir)) = (&mut self.gitignore, path.parent())
-            {
-                gi.invalidate(dir);
-            }
-            match std::fs::metadata(path) {
-                Ok(m) if m.is_file() => {
-                    if self.admits(path, false) {
-                        self.files.insert(rel);
-                    } else {
-                        self.files.remove(&rel);
-                    }
-                }
-                Ok(m) if m.is_dir() => {
-                    if !self.admits(path, true) {
-                        continue;
-                    }
-                    let found: Vec<PathBuf> = walk_files(path);
-                    for f in found {
-                        if self.admits(&f, false)
-                            && let Ok(r) = f.strip_prefix(&self.root)
-                        {
-                            self.files.insert(r.to_string_lossy().replace('\\', "/"));
-                        }
-                    }
-                }
-                _ => self.remove_tree(&rel),
-            }
-        }
+        let Some(mut rules) = self.rules.take() else {
+            return;
+        };
+        let plan = rules.plan(changed);
+        self.rules = Some(rules);
+        self.apply_plan(plan);
     }
 
     /// Drop `rel` and everything under it: a range of the sorted set, not a scan.
@@ -540,14 +554,120 @@ fn file_item(full: &str, prefix_len: usize) -> ScoredItem<'_> {
     }
 }
 
-fn walk_files(dir: &Path) -> Vec<PathBuf> {
+impl IndexRules {
+    fn rel(&self, path: &Path) -> Option<String> {
+        Some(
+            path.strip_prefix(&self.root)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/"),
+        )
+    }
+
+    /// Whether the exclude globs drop `rel` or a folder above it. Reads the disk only for a
+    /// glob with a sibling clause.
+    fn excluded(&self, path: &Path, rel: &str) -> bool {
+        if self.exclude.is_empty() {
+            return false;
+        }
+        let dir = path.parent().map(Path::to_path_buf);
+        rel.split('/')
+            .scan(String::new(), |acc, part| {
+                if !acc.is_empty() {
+                    acc.push('/');
+                }
+                acc.push_str(part);
+                Some(acc.clone())
+            })
+            .any(|prefix| {
+                self.exclude.is_excluded(&prefix, &|name| {
+                    dir.as_ref().is_some_and(|d| d.join(name).exists())
+                })
+            })
+    }
+
+    fn admits(&mut self, path: &Path, rel: &str, is_dir: bool) -> bool {
+        if self.excluded(path, rel) {
+            return false;
+        }
+        match &mut self.gitignore {
+            Some(gi) => !gi.is_ignored(path, is_dir),
+            None => true,
+        }
+    }
+
+    /// What `changed` (a watcher batch) does to the index. Excluded paths are dropped
+    /// before any disk access; a new folder is walked with the exclude rules pruning it.
+    pub fn plan(&mut self, changed: &[PathBuf]) -> ChangePlan {
+        let mut plan = ChangePlan::default();
+        for path in changed {
+            let Some(rel) = self.rel(path) else {
+                continue;
+            };
+            if rel.is_empty() {
+                continue;
+            }
+            let ignore_file = path
+                .file_name()
+                .is_some_and(|n| n == ".gitignore" || n == ".ignore");
+            if ignore_file && let (Some(gi), Some(dir)) = (&mut self.gitignore, path.parent()) {
+                gi.invalidate(dir);
+                plan.rebuild = true;
+            }
+            if self.excluded(path, &rel) {
+                continue;
+            }
+            match stat(path) {
+                Ok(m) if m.is_file() => {
+                    if self.admits(path, &rel, false) {
+                        plan.ops.push(IndexOp::Add(vec![rel]));
+                    } else {
+                        plan.ops.push(IndexOp::Remove(rel));
+                    }
+                }
+                Ok(m) if m.is_dir() => {
+                    if !self.admits(path, &rel, true) {
+                        continue;
+                    }
+                    let mut found = Vec::new();
+                    for f in walk_files(path, &self.exclude, &self.root) {
+                        if let Some(r) = self.rel(&f)
+                            && self.admits(&f, &r, false)
+                        {
+                            found.push(r);
+                        }
+                    }
+                    plan.ops.push(IndexOp::Add(found));
+                }
+                _ => plan.ops.push(IndexOp::Remove(rel)),
+            }
+        }
+        plan
+    }
+}
+
+/// The files under `dir`, not entering folders the exclude rules drop.
+fn walk_files(dir: &Path, exclude: &ExcludeSet, root: &Path) -> Vec<PathBuf> {
+    let exclude = exclude.clone();
+    let root = root.to_path_buf();
     ignore::WalkBuilder::new(dir)
         .standard_filters(false)
         .follow_links(true)
+        .filter_entry(move |e| {
+            let Ok(rel) = e.path().strip_prefix(&root) else {
+                return true;
+            };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            let parent = e.path().parent().map(Path::to_path_buf);
+            !exclude.is_excluded(&rel, &|name| {
+                parent.as_ref().is_some_and(|d| d.join(name).exists())
+            })
+        })
         .build()
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
         .map(|e| e.into_path())
+        .take(MAX_INDEXED_FILES)
         .collect()
 }
 

@@ -99,6 +99,14 @@ impl Layer {
                 "**/.DS_Store": true,
                 "**/Thumbs.db": true
             },
+            "files.watcherExclude": {
+                ".git/objects/**": true,
+                ".git/subtree-cache/**": true,
+                ".hg/store/**": true,
+                "*/.git/objects/**": true,
+                "*/.git/subtree-cache/**": true,
+                "*/.hg/store/**": true
+            },
             "search.exclude": {
                 "**/node_modules": true,
                 "**/bower_components": true,

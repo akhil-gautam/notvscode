@@ -93,6 +93,11 @@ pub struct PendingGoto {
 pub struct FileIndexState {
     pub index: Option<FileIndex>,
     cancel: Arc<AtomicBool>,
+    /// Watcher paths that arrived while the index was building or a batch was being
+    /// planned; applied once it is free again.
+    pending: Vec<PathBuf>,
+    /// A batch is being planned on the background executor (the index's rules are out).
+    applying: bool,
 }
 
 impl Drop for FileIndexState {
@@ -495,6 +500,8 @@ impl Workbench {
         self.file_index = Some(FileIndexState {
             index: None,
             cancel: cancel.clone(),
+            pending: Vec::new(),
+            applying: false,
         });
         let settings = self.settings.settings();
         let exclude =
@@ -506,17 +513,13 @@ impl Workbench {
             .spawn(async move { FileIndex::build(&root, exclude, use_ignore_files, &flag) });
         cx.spawn_in(window, async move |this, cx| {
             let index = task.await;
-            update_workbench(&this, cx, |wb, _, cx| {
-                if let Some(state) = &mut wb.file_index
-                    && Arc::ptr_eq(&state.cancel, &cancel)
-                {
-                    state.index = Some(index);
-                    if let Some(q) = &wb.quick
-                        && matches!(q.kind, QuickKind::Access(_))
-                    {
-                        let query = q.picker.read(cx).query(cx);
-                        wb.refresh_quick(query, cx);
-                    }
+            update_workbench(&this, cx, |wb, window, cx| {
+                let current = wb
+                    .file_index
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(&s.cancel, &cancel));
+                if current {
+                    wb.install_file_index(index, window, cx);
                 }
             })
             .await;
@@ -524,11 +527,95 @@ impl Workbench {
         .detach();
     }
 
-    /// Keep the file index in step with the disk (a watcher batch of changed paths).
-    pub fn update_file_index(&mut self, changed: &[PathBuf]) {
-        if let Some(index) = self.file_index.as_mut().and_then(|s| s.index.as_mut()) {
-            index.apply_changes(changed);
+    /// Take the built index out, leaving the state as while a build is running (so tests can
+    /// report changes "during the build").
+    pub fn take_built_file_index(&mut self) -> Option<FileIndex> {
+        self.file_index.as_mut()?.index.take()
+    }
+
+    /// The finished build becomes the index; changes reported meanwhile are applied to it.
+    pub fn install_file_index(
+        &mut self,
+        index: FileIndex,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = &mut self.file_index else {
+            return;
+        };
+        state.index = Some(index);
+        if let Some(q) = &self.quick
+            && matches!(q.kind, QuickKind::Access(_))
+        {
+            let query = q.picker.read(cx).query(cx);
+            self.refresh_quick(query, cx);
         }
+        self.apply_pending_file_changes(window, cx);
+    }
+
+    /// Keep the file index in step with the disk (a watcher batch of changed paths). The
+    /// disk is read on the background executor; the UI thread applies the resulting diff.
+    pub fn update_file_index(
+        &mut self,
+        changed: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = &mut self.file_index else {
+            return;
+        };
+        state.pending.extend_from_slice(changed);
+        self.apply_pending_file_changes(window, cx);
+    }
+
+    /// Plan the queued paths in the background unless the index is still building or busy
+    /// with an earlier batch (it asks again when done).
+    fn apply_pending_file_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = &mut self.file_index else {
+            return;
+        };
+        if state.applying || state.pending.is_empty() {
+            return;
+        }
+        let Some(rules) = state.index.as_mut().and_then(FileIndex::take_rules) else {
+            return;
+        };
+        state.applying = true;
+        let batch = std::mem::take(&mut state.pending);
+        let cancel = state.cancel.clone();
+        let task = cx.background_executor().spawn(async move {
+            let mut rules = rules;
+            let plan = rules.plan(&batch);
+            (rules, plan)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (rules, plan) = task.await;
+            update_workbench(&this, cx, |wb, window, cx| {
+                let Some(state) = &mut wb.file_index else {
+                    return;
+                };
+                if !Arc::ptr_eq(&state.cancel, &cancel) {
+                    return;
+                }
+                state.applying = false;
+                if plan.rebuild {
+                    // An ignore file changed: what it ignores is not known from the diff.
+                    let pending = std::mem::take(&mut state.pending);
+                    wb.rebuild_file_index(window, cx);
+                    if let Some(state) = &mut wb.file_index {
+                        state.pending = pending;
+                    }
+                    return;
+                }
+                if let Some(index) = &mut state.index {
+                    index.restore_rules(rules);
+                    index.apply_plan(plan);
+                }
+                wb.apply_pending_file_changes(window, cx);
+            })
+            .await;
+        })
+        .detach();
     }
 
     /// The indexed files, root-relative (`None` while indexing or without a folder).

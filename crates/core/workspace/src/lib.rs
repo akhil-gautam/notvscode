@@ -16,8 +16,8 @@ mod tree;
 
 pub use exclude::ExcludeSet;
 pub use file_index::{
-    FileIndex, FileMatch, MAX_FILE_RESULTS, MAX_INDEXED_FILES, QuickOpenQuery, QuickOpenResults,
-    parse_quick_open_query,
+    ChangePlan, FileIndex, FileMatch, IndexRules, MAX_FILE_RESULTS, MAX_INDEXED_FILES,
+    QuickOpenQuery, QuickOpenResults, parse_quick_open_query, sync_stat_count,
 };
 pub use gitignore::GitIgnore;
 pub use groups::{EditorGroups, Group, GroupId, MIN_GROUP_FRACTION, OpenMode, Tab};
