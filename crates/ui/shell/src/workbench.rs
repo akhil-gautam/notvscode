@@ -228,7 +228,9 @@ impl Workbench {
             }),
             // VS Code's picker closes when the focus leaves it.
             cx.on_focus_out(&picker_focus, window, |wb: &mut Self, _, window, cx| {
-                wb.close_breadcrumb_picker(false, window, cx);
+                if !wb.input_menu_open() {
+                    wb.close_breadcrumb_picker(false, window, cx);
+                }
             }),
             cx.on_focus(&explorer_focus, window, |wb: &mut Self, _, cx| {
                 wb.explorer_focused = true;

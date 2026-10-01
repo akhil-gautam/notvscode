@@ -544,6 +544,21 @@ impl Focusable for ContextMenu {
     }
 }
 
+/// Whether an open menu uses `keystroke` itself (the arrows, Home/End and Page keys, Enter and
+/// Space, Escape): the host's keybindings must leave those to it. `ActionBar` does the same in
+/// VS Code, where every other key goes on to the keybinding service as usual. Keep in step
+/// with the match in `ContextMenu::key_down`.
+pub fn handles_keystroke(keystroke: &gpui::Keystroke) -> bool {
+    let m = keystroke.modifiers;
+    let plain = !(m.control || m.platform || m.alt || m.function);
+    match keystroke.key.as_str() {
+        "down" | "up" => !m.platform && !m.control && !m.alt,
+        "home" | "pageup" | "end" | "pagedown" => true,
+        "enter" | "space" | "right" | "left" | "escape" => plain,
+        _ => false,
+    }
+}
+
 impl ContextMenu {
     /// A menu of `entries` anchored at `anchor` (window coordinates). Separators and empty
     /// submenus are tidied away; the caller focuses [`Focusable::focus_handle`].
@@ -722,7 +737,8 @@ impl ContextMenu {
             "escape" if plain && !self.nav.close_submenu() => {
                 cx.emit(ContextMenuEvent::Dismiss);
             }
-            // Anything else does nothing, and does not reach what is under the menu.
+            // Anything else does nothing, and does not reach what is under the menu (the
+            // host's keybindings still see it first).
             _ => {}
         }
         cx.stop_propagation();

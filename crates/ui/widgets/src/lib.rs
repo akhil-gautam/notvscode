@@ -2,4 +2,4 @@
 pub mod busy;
 pub mod context_menu;
 pub mod text_input;
-pub use text_input::{TextInput, TextInputEvent, TextInputStyle};
+pub use text_input::{TextInput, TextInputEvent, TextInputMenuHook, TextInputStyle};

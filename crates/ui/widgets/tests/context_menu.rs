@@ -446,3 +446,48 @@ fn a_key_that_does_nothing_in_the_menu_does_not_reach_what_is_under_it(cx: &mut 
     cx.simulate_keystrokes(any(window), "cmd-w");
     assert!(!KEY_REACHED_HOST.with(|r| r.get()));
 }
+
+/// The keys the menu uses itself, which the host's keybindings leave to it; every other key
+/// (a shortcut) is the host's.
+#[test]
+fn the_menu_claims_its_navigation_keys_and_no_shortcuts() {
+    use gpui::Keystroke;
+    use nv_widgets::context_menu::handles_keystroke;
+    for used in [
+        "down",
+        "up",
+        "home",
+        "end",
+        "pageup",
+        "pagedown",
+        "enter",
+        "space",
+        "left",
+        "right",
+        "escape",
+        "shift-down",
+    ] {
+        assert!(
+            handles_keystroke(&Keystroke::parse(used).unwrap()),
+            "{used}"
+        );
+    }
+    for shortcut in [
+        "cmd-w",
+        "cmd-q",
+        "cmd-b",
+        "cmd-shift-p",
+        "cmd-down",
+        "alt-down",
+        "cmd-enter",
+        "ctrl-left",
+        "a",
+        "tab",
+        "f1",
+    ] {
+        assert!(
+            !handles_keystroke(&Keystroke::parse(shortcut).unwrap()),
+            "{shortcut}"
+        );
+    }
+}

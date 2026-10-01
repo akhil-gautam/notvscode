@@ -1188,18 +1188,50 @@ fn hide_panel_from_the_menu_hides_the_panel(cx: &mut TestAppContext) {
 
 // ---- Wave G3: robustness ----
 
+/// VS Code's menu uses only its own keys (the arrows, Enter, Escape, ...); a shortcut goes
+/// on to the keybinding service as ever.
 #[gpui::test]
-fn a_shortcut_does_not_act_under_an_open_menu(cx: &mut TestAppContext) {
+fn shortcuts_keep_working_while_a_menu_is_open(cx: &mut TestAppContext) {
     let h = setup(cx);
     two_tabs(&h, cx);
     right_click_selector(&h, cx, "tab-0");
+    let sidebar = |h: &Harness, cx: &mut TestAppContext| {
+        h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap()
+    };
+    assert!(sidebar(&h, cx));
+    cx.simulate_keystrokes(h.any, "cmd-b");
+    cx.run_until_parked();
+    assert!(!sidebar(&h, cx), "cmd-b toggled the sidebar");
+    assert!(open(&h, cx), "and the menu is still there");
+    // The menu still has the keys of its own.
+    cx.simulate_keystrokes(h.any, "down down");
+    cx.simulate_keystrokes(h.any, "escape");
+    assert!(!open(&h, cx));
+}
+
+/// Cmd+W is a shortcut like any other: it closes the active editor, and when that is the
+/// tab the menu is about, the menu goes with it.
+#[gpui::test]
+fn cmd_w_with_a_tab_menu_open_closes_the_active_editor_and_that_menu(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    two_tabs(&h, cx);
+    right_click_selector(&h, cx, "tab-1"); // b.txt is the active one
     cx.simulate_keystrokes(h.any, "cmd-w");
     cx.run_until_parked();
-    assert_eq!(
-        tab_names(&h, cx),
-        ["a.txt", "b.txt"],
-        "cmd-w is the menu's, not the tab's"
-    );
+    assert_eq!(tab_names(&h, cx), ["a.txt"]);
+    assert!(!open(&h, cx), "its target is gone");
+}
+
+/// A key the menu does not use never lands in the editor under it.
+#[gpui::test]
+fn a_typed_key_does_not_reach_the_editor_under_a_menu(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a_file(&h, cx, "hello\n");
+    let at = editor_click_point(&h, cx);
+    right_click(&h, cx, at);
+    assert!(open(&h, cx));
+    cx.simulate_keystrokes(h.any, "x y z");
+    assert_eq!(h.text(cx), "hello\n");
     assert!(open(&h, cx));
 }
 
@@ -1350,12 +1382,12 @@ fn every_menu_colour_the_theme_defines_is_found(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_right_click_on_the_explorer_with_no_folder_opens_no_menu(cx: &mut TestAppContext) {
     let h = setup(cx);
-    let sidebar = h
-        .bounds(cx, "sidebar")
-        .or_else(|| h.bounds(cx, "explorer-tree"));
-    if let Some(b) = sidebar {
-        right_click(&h, cx, b.center());
-    }
+    let pane = h
+        .bounds(cx, "explorer")
+        .expect("the no-folder Explorer is drawn");
+    right_click(&h, cx, point(pane.center().x, pane.bottom() - px(20.)));
+    assert!(!open(&h, cx));
+    right_click_selector(&h, cx, "explorer-folder-header");
     assert!(!open(&h, cx));
 }
 
@@ -1387,8 +1419,92 @@ fn an_empty_folder_gets_the_root_menu(cx: &mut TestAppContext) {
     );
 }
 
+/// `TextInputActionsProvider`: Undo, Redo | Cut, Copy, Paste | Select All, VS Code's labels
+/// and keybindings, nothing disabled.
+const INPUT_MENU: [&str; 8] = [
+    "Undo ⌘Z",
+    "Redo ⇧⌘Z",
+    "|",
+    "Cut ⌘X",
+    "Copy ⌘C",
+    "Paste ⌘V",
+    "|",
+    "Select All ⌘A",
+];
+
+fn input_text(h: &Harness, cx: &mut TestAppContext) -> String {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.search
+                .as_ref()
+                .unwrap()
+                .query
+                .read(cx)
+                .text()
+                .to_string()
+        })
+        .unwrap()
+}
+
+/// Presses Down `n` times in the open menu and Enter.
+fn pick(h: &Harness, cx: &mut TestAppContext, n: usize) {
+    for _ in 0..n {
+        cx.simulate_keystrokes(h.any, "down");
+    }
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+}
+
 #[gpui::test]
-fn right_clicking_the_inline_edit_box_opens_no_explorer_menu(cx: &mut TestAppContext) {
+fn a_search_input_has_vs_codes_text_input_menu_and_its_entries_act_on_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "hello world");
+    right_click_selector(&h, cx, "search-input");
+    assert_eq!(menu(&h, cx).expect("a menu opened"), INPUT_MENU);
+    // Select All, then Cut: the text goes to the clipboard.
+    pick(&h, cx, 6);
+    assert!(!open(&h, cx));
+    right_click_selector(&h, cx, "search-input");
+    pick(&h, cx, 3); // Undo, Redo, Cut
+    assert_eq!(input_text(&h, cx), "");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("hello world")
+    );
+    // Paste puts it back; Undo takes it away again; Redo returns it.
+    right_click_selector(&h, cx, "search-input");
+    pick(&h, cx, 5);
+    assert_eq!(input_text(&h, cx), "hello world");
+    right_click_selector(&h, cx, "search-input");
+    pick(&h, cx, 1);
+    assert_eq!(input_text(&h, cx), "");
+    right_click_selector(&h, cx, "search-input");
+    pick(&h, cx, 2);
+    assert_eq!(input_text(&h, cx), "hello world");
+    // Copy leaves the text.
+    right_click_selector(&h, cx, "search-input");
+    pick(&h, cx, 4);
+    assert_eq!(input_text(&h, cx), "hello world");
+}
+
+#[gpui::test]
+fn the_menu_returns_the_focus_to_the_input_it_was_opened_on(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "abc");
+    right_click_selector(&h, cx, "search-input");
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.simulate_input(h.any, "def");
+    assert_eq!(input_text(&h, cx), "abcdef");
+}
+
+#[gpui::test]
+fn the_explorer_inline_edit_box_gets_the_text_input_menu_and_keeps_editing(
+    cx: &mut TestAppContext,
+) {
     let h = setup(cx);
     let ws = workspace(&h, cx);
     right_click_selector(&h, cx, "explorer-row-1");
@@ -1396,11 +1512,79 @@ fn right_clicking_the_inline_edit_box_opens_no_explorer_menu(cx: &mut TestAppCon
     cx.run_until_parked();
     cx.simulate_input(h.any, "half");
     right_click_selector(&h, cx, "explorer-edit");
-    assert!(!open(&h, cx), "the text box is not the tree");
+    assert_eq!(
+        menu(&h, cx).expect("the text input's menu, not the Explorer's"),
+        INPUT_MENU
+    );
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.simulate_keystrokes(h.any, "end");
     cx.simulate_input(h.any, "-done.rs");
     cx.simulate_keystrokes(h.any, "enter");
     cx.run_until_parked();
     assert!(ws.join("src/half-done.rs").exists(), "the edit went on");
+}
+
+#[gpui::test]
+fn the_command_palette_input_gets_the_text_input_menu_and_stays_open(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-p");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "zoom");
+    right_click_selector(&h, cx, "palette-input");
+    assert_eq!(menu(&h, cx).expect("a menu opened"), INPUT_MENU);
+    pick(&h, cx, 6); // Select All
+    right_click_selector(&h, cx, "palette-input");
+    pick(&h, cx, 3); // Cut
+    assert!(
+        h.bounds(cx, "palette-input").is_some(),
+        "the palette is still open"
+    );
+    cx.simulate_input(h.any, "view");
+    right_click_selector(&h, cx, "palette-input");
+    pick(&h, cx, 5); // Paste
+    let text = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.quick.as_ref().map(|q| q.picker.read(cx).query(cx))
+        })
+        .unwrap();
+    assert_eq!(text.as_deref(), Some("view>zoom"));
+}
+
+#[gpui::test]
+fn the_find_widget_inputs_get_the_text_input_menu(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a_file(&h, cx, "hello world\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "wor");
+    right_click_selector(&h, cx, "find-input");
+    assert_eq!(menu(&h, cx).expect("a menu opened"), INPUT_MENU);
+    cx.simulate_keystrokes(h.any, "escape");
+    // The Replace input too (Cmd+Alt+F opens it).
+    cx.simulate_keystrokes(h.any, "alt-cmd-f");
+    cx.run_until_parked();
+    right_click_selector(&h, cx, "replace-input");
+    assert_eq!(menu(&h, cx).expect("a menu opened"), INPUT_MENU);
+}
+
+#[gpui::test]
+fn the_input_menu_closes_when_its_input_goes_away(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let _ws = workspace(&h, cx);
+    right_click_selector(&h, cx, "explorer-row-1");
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    right_click_selector(&h, cx, "explorer-edit");
+    assert!(open(&h, cx));
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.explorer.as_mut().unwrap().edit = None;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!open(&h, cx), "the edit box is gone, so is its menu");
 }
 
 #[gpui::test]
@@ -1421,7 +1605,12 @@ fn right_clicking_blank_search_space_offers_copy_all_when_there_are_results(
     searched(&h, cx);
     let view = h.bounds(cx, "search-view").expect("drawn");
     right_click(&h, cx, point(view.center().x, view.bottom() - px(20.)));
-    assert_eq!(menu(&h, cx).expect("a menu opened"), ["Copy All"]);
+    // `search.action.remove` has no `when` in `MenuId.SearchContext`; with no result row
+    // focused (the tree's focus keys are reset) the menu is Dismiss and Copy All.
+    assert_eq!(
+        menu(&h, cx).expect("a menu opened"),
+        ["Dismiss ⌘Backspace", "|", "Copy All"]
+    );
 }
 
 #[gpui::test]
@@ -1433,7 +1622,125 @@ fn a_right_click_elsewhere_while_a_menu_is_open_reaches_what_is_under_it(cx: &mu
     right_click_selector(&h, cx, "tab-1");
     let entries = menu(&h, cx).expect("the second tab's menu");
     assert_eq!(entries[0], "Close ⌘W");
-    assert_eq!(entries.last().map(String::as_str), Some("Split & Move >"));
+    // The two tabs' menus have the same entries: what shows which one is open is what Close
+    // closes. It is the second tab's, a.txt stays.
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    assert_eq!(tab_names(&h, cx), ["a.txt"]);
+}
+
+/// A surface with no menu of its own: the press closes the menu and goes there, which opens
+/// nothing.
+#[gpui::test]
+fn a_right_click_on_a_surface_without_a_menu_only_closes_the_open_menu(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    two_tabs(&h, cx);
+    right_click_selector(&h, cx, "tab-0");
+    assert!(open(&h, cx));
+    right_click_selector(&h, cx, "status-bar");
+    assert!(!open(&h, cx), "closed, and the status bar has no menu");
+    assert_eq!(tab_names(&h, cx), ["a.txt", "b.txt"]);
+}
+
+/// A press waiting to replay belongs to the menu that took it: opening another menu first
+/// drops it, so it cannot fire later at an old position.
+#[gpui::test]
+fn a_menu_opening_drops_a_press_waiting_to_replay(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    two_tabs(&h, cx);
+    let press = gpui::MouseDownEvent {
+        button: MouseButton::Right,
+        position: point(px(300.), px(300.)),
+        modifiers: Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    };
+    h.window
+        .update(cx, |wb, _, _| wb.queue_replay_press(press))
+        .unwrap();
+    assert!(h.window.update(cx, |wb, _, _| wb.replay_pending()).unwrap());
+    right_click_selector(&h, cx, "tab-0");
+    assert!(open(&h, cx));
+    assert!(!h.window.update(cx, |wb, _, _| wb.replay_pending()).unwrap());
+}
+
+/// While a menu is open nothing outside it hovers: the pointer on a dirty pinned tab's
+/// button does not swap its glyph until the menu is gone.
+#[gpui::test]
+fn hover_outside_an_open_menu_is_blocked(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a_file(&h, cx, "hello\n");
+    cx.simulate_input(h.any, "x");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.pinEditor", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(h.bounds(cx, "tab-pinned-dirty-glyph-0").is_some());
+    let at = editor_click_point(&h, cx);
+    right_click(&h, cx, at);
+    assert!(open(&h, cx));
+    let button = h.bounds(cx, "tab-close-0").expect("drawn").center();
+    let away = point(px(700.), px(500.));
+    let vcx = &mut VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(away, None, Modifiers::none());
+    vcx.simulate_mouse_move(button, None, Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        h.bounds(cx, "tab-pinned-dirty-glyph-0").is_some(),
+        "no hover under the block"
+    );
+    // Once the menu is gone the same pointer position hovers.
+    cx.simulate_keystrokes(h.any, "escape");
+    let vcx = &mut VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(away, None, Modifiers::none());
+    vcx.simulate_mouse_move(button, None, Modifiers::none());
+    vcx.run_until_parked();
+    assert!(h.bounds(cx, "tab-pin-glyph-0").is_some());
+}
+
+/// The wheel outside an open menu scrolls nothing; it does once the menu is gone.
+#[gpui::test]
+fn the_wheel_outside_an_open_menu_scrolls_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = h.dir.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    for i in 0..200 {
+        std::fs::write(ws.join(format!("f{i:03}.txt")), "").unwrap();
+    }
+    let dir = ws.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let first = h.bounds(cx, "explorer-row-0").expect("drawn");
+    right_click_selector(&h, cx, "explorer-row-0");
+    assert!(open(&h, cx));
+    let tree = h.bounds(cx, "explorer-tree").expect("drawn");
+    let wheel = |h: &Harness, cx: &mut TestAppContext| {
+        let vcx = &mut VisualTestContext::from_window(h.any, cx);
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: point(tree.center().x, tree.bottom() - px(30.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-300.))),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        vcx.run_until_parked();
+    };
+    wheel(&h, cx);
+    assert_eq!(
+        h.bounds(cx, "explorer-row-0"),
+        Some(first),
+        "nothing scrolled under the menu"
+    );
+    cx.simulate_keystrokes(h.any, "escape");
+    wheel(&h, cx);
+    assert_ne!(
+        h.bounds(cx, "explorer-row-0"),
+        Some(first),
+        "it scrolls now"
+    );
 }
 
 #[gpui::test]
@@ -1497,22 +1804,36 @@ fn search_and_explorer_menu_commands_are_not_in_the_command_palette(cx: &mut Tes
         })
         .unwrap();
     assert!(!labels.is_empty(), "the palette lists commands");
-    let hidden = [
-        "Dismiss",
-        "Copy Match",
-        "Exclude File Type from Search",
-        "Include File Type from Search",
-        "Reveal in Explorer View",
-        "Find in Folder...",
-        "Copy All",
-    ];
-    let leaked: Vec<&String> = labels
-        .iter()
-        .filter(|l| {
-            hidden
+    // Every id the app hides, by the label its command would have in the palette. Two
+    // commands can share a title (`Search: Replace All` is also the whole search's), so a
+    // label may appear as often as commands that are not hidden carry it, and no more.
+    let hidden = nv_shell::search_view::HIDDEN_SEARCH_COMMANDS;
+    let (titles, visible_titles): (Vec<(&str, String)>, Vec<String>) = h
+        .window
+        .update(cx, |_, _, cx| {
+            let reg = &cx.global::<nv_shell::globals::Commands>().0;
+            let titles = hidden
+                .into_iter()
+                .map(|id| {
+                    let entry = reg
+                        .get(id)
+                        .unwrap_or_else(|| panic!("{id} is not a registered command"));
+                    (id, entry.meta.display_title())
+                })
+                .collect();
+            let visible = reg
                 .iter()
-                .any(|h| l.as_str() == *h || l.ends_with(&format!(": {h}")))
+                .filter(|e| !hidden.contains(&e.meta.id.0))
+                .map(|e| e.meta.display_title())
+                .collect();
+            (titles, visible)
         })
+        .unwrap();
+    assert!(titles.len() >= 10, "{titles:?}");
+    let count = |all: &[String], label: &String| all.iter().filter(|l| *l == label).count();
+    let leaked: Vec<&(&str, String)> = titles
+        .iter()
+        .filter(|(_, label)| count(&labels, label) > count(&visible_titles, label))
         .collect();
     assert!(leaked.is_empty(), "{leaked:?}");
 }

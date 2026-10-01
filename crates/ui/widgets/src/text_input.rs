@@ -5,8 +5,29 @@ use gpui::{
     PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection,
     UnderlineStyle, Window, div, fill, point, prelude::*, px, relative, size,
 };
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
+
+/// Opens the input's context menu (Undo, Redo, Cut, Copy, Paste, Select All): the host
+/// installs this once, and every [`TextInput`] calls it on a right click, with the input and
+/// the pointer. Without it an input has no context menu.
+#[derive(Clone)]
+pub struct TextInputMenuHook(pub Rc<MenuHookFn>);
+
+/// What a [`TextInputMenuHook`] runs: the input, the pointer, the window.
+pub type MenuHookFn = dyn Fn(Entity<TextInput>, Point<Pixels>, &mut Window, &mut App);
+
+impl gpui::Global for TextInputMenuHook {}
+
+/// What Undo returns to: the text and selection before an edit.
+#[derive(Clone, Debug, PartialEq)]
+struct Snapshot {
+    content: SharedString,
+    selected_range: Range<usize>,
+}
+
+/// Undo steps kept.
+const HISTORY_LIMIT: usize = 200;
 
 #[derive(Clone, Copy, Debug)]
 pub struct TextInputStyle {
@@ -33,6 +54,11 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// Before each edit, oldest first; a run of typed characters is one step.
+    undo_stack: Vec<Snapshot>,
+    redo_stack: Vec<Snapshot>,
+    /// Where the typed run in progress ends: the next typed character continues it there.
+    typing_end: Option<usize>,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -54,6 +80,9 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            typing_end: None,
         }
     }
 
@@ -92,6 +121,9 @@ impl TextInput {
         self.selected_range = end..end;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.typing_end = None;
         cx.emit(TextInputEvent::Changed);
         cx.notify();
     }
@@ -131,12 +163,14 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.typing_end = None;
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         cx.notify();
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.typing_end = None;
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -164,6 +198,72 @@ impl TextInput {
             .unwrap_or(self.content.len())
     }
 
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            content: self.content.clone(),
+            selected_range: self.selected_range.clone(),
+        }
+    }
+
+    /// Remember the state before an edit for Undo.
+    fn push_undo(&mut self) {
+        if self.undo_stack.len() == HISTORY_LIMIT {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(self.snapshot());
+        self.redo_stack.clear();
+    }
+
+    fn restore(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        self.content = snapshot.content;
+        self.selected_range = snapshot.selected_range;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.typing_end = None;
+        cx.emit(TextInputEvent::Changed);
+        cx.notify();
+    }
+
+    /// Undo the last edit (a run of typed characters is one edit).
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(before) = self.undo_stack.pop() {
+            self.redo_stack.push(self.snapshot());
+            self.restore(before, cx);
+        }
+    }
+
+    /// Redo what [`TextInput::undo`] took back.
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(after) = self.redo_stack.pop() {
+            self.undo_stack.push(self.snapshot());
+            self.restore(after, cx);
+        }
+    }
+
+    /// Copy the selection to the clipboard.
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        if !self.selected_range.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                self.content[self.selected_range.clone()].to_string(),
+            ));
+        }
+    }
+
+    /// Cut the selection to the clipboard.
+    pub fn cut(&mut self, cx: &mut Context<Self>) {
+        if !self.selected_range.is_empty() {
+            self.copy(cx);
+            self.replace_selection("", cx);
+        }
+    }
+
+    /// Replace the selection with the clipboard's text.
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+            self.replace_selection(&text, cx);
+        }
+    }
+
     fn replace_selection(&mut self, new_text: &str, cx: &mut Context<Self>) {
         let range = self
             .marked_range
@@ -175,6 +275,12 @@ impl TextInput {
             self.marked_range = None;
             return;
         }
+        let typing =
+            self.marked_range.is_none() && range.is_empty() && new_text.chars().count() == 1;
+        if !(typing && self.typing_end == Some(range.start)) {
+            self.push_undo();
+        }
+        self.redo_stack.clear();
         self.content = format!(
             "{}{}{}",
             &self.content[..range.start],
@@ -186,6 +292,7 @@ impl TextInput {
         self.selected_range = end..end;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.typing_end = typing.then_some(end);
         cx.emit(TextInputEvent::Changed);
         cx.notify();
     }
@@ -243,26 +350,11 @@ impl TextInput {
                 self.move_to(0, cx);
                 self.select_to(self.content.len(), cx);
             }
-            ("c", true, false) => {
-                if !self.selected_range.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        self.content[self.selected_range.clone()].to_string(),
-                    ));
-                }
-            }
-            ("x", true, false) => {
-                if !self.selected_range.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        self.content[self.selected_range.clone()].to_string(),
-                    ));
-                    self.replace_selection("", cx);
-                }
-            }
-            ("v", true, false) => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    self.replace_selection(&text, cx);
-                }
-            }
+            ("c", true, false) => self.copy(cx),
+            ("x", true, false) => self.cut(cx),
+            ("v", true, false) => self.paste(cx),
+            ("z", true, false) => self.undo(cx),
+            ("z", true, true) => self.redo(cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -275,6 +367,28 @@ impl TextInput {
             self.select_to(ix, cx)
         } else {
             self.move_to(ix, cx)
+        }
+    }
+
+    /// A right click: the input takes the focus (and the caret when the click is outside the
+    /// selection), then the host's menu opens. The press goes no further, so what holds the
+    /// input (the Explorer, an editor group) shows no menu of its own.
+    fn on_right_mouse_down(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        let ix = self.index_for_mouse_position(ev.position);
+        if !(self.selected_range.start..=self.selected_range.end).contains(&ix)
+            || self.selected_range.is_empty()
+        {
+            self.move_to(ix, cx);
+        }
+        cx.stop_propagation();
+        if let Some(hook) = cx.try_global::<TextInputMenuHook>().cloned() {
+            (hook.0)(cx.entity(), ev.position, window, cx);
         }
     }
 
@@ -421,6 +535,10 @@ impl EntityInputHandler for TextInput {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        if self.marked_range.is_none() {
+            self.push_undo();
+        }
+        self.typing_end = None;
         self.content = format!(
             "{}{}{}",
             &self.content[..range.start],
@@ -664,6 +782,7 @@ impl Render for TextInput {
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

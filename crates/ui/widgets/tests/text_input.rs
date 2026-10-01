@@ -140,3 +140,133 @@ fn line_breaks_become_spaces(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(text(&input, cx), "a b c d");
 }
+
+#[gpui::test]
+fn undo_takes_back_a_typed_run_and_redo_returns_it(cx: &mut TestAppContext) {
+    let (window, input, changed) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "hello");
+    cx.simulate_keystrokes(any, "space");
+    cx.simulate_input(any, "world");
+    // Nothing happens before any edit.
+    input.update(cx, |i, cx| i.redo(cx));
+    assert_eq!(text(&input, cx), "hello world");
+    // A cursor move ends the run: the next typing is another step.
+    cx.simulate_keystrokes(any, "left left");
+    cx.simulate_input(any, "X");
+    assert_eq!(text(&input, cx), "hello worXld");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "hello world");
+    assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 9..9);
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "", "nothing is left to undo");
+    let before = changed.get();
+    input.update(cx, |i, cx| i.redo(cx));
+    assert_eq!(text(&input, cx), "hello world");
+    assert_eq!(changed.get(), before + 1);
+    input.update(cx, |i, cx| i.redo(cx));
+    assert_eq!(text(&input, cx), "hello worXld");
+    // A new edit drops what could be redone.
+    input.update(cx, |i, cx| i.undo(cx));
+    cx.simulate_input(any, "Y");
+    input.update(cx, |i, cx| i.redo(cx));
+    assert_eq!(text(&input, cx), "hello worYld");
+}
+
+#[gpui::test]
+fn cmd_z_and_shift_cmd_z_undo_and_redo(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "abc");
+    cx.simulate_keystrokes(any, "cmd-z");
+    assert_eq!(text(&input, cx), "");
+    cx.simulate_keystrokes(any, "shift-cmd-z");
+    assert_eq!(text(&input, cx), "abc");
+}
+
+#[gpui::test]
+fn set_text_forgets_the_history(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "abc");
+    input.update(cx, |i, cx| i.set_text("seed", cx));
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "seed");
+}
+
+#[gpui::test]
+fn cut_copy_and_paste_use_the_clipboard(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "hello world");
+    input.update(cx, |i, cx| i.select_range(0..5, cx));
+    input.update(cx, |i, cx| i.copy(cx));
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("hello")
+    );
+    input.update(cx, |i, cx| i.cut(cx));
+    assert_eq!(text(&input, cx), " world");
+    input.update(cx, |i, cx| {
+        i.select_range(6..6, cx);
+        i.paste(cx)
+    });
+    assert_eq!(text(&input, cx), " worldhello");
+    // Copy and cut with nothing selected leave the clipboard and the text alone.
+    input.update(cx, |i, cx| {
+        i.select_range(0..0, cx);
+        i.cut(cx)
+    });
+    assert_eq!(text(&input, cx), " worldhello");
+}
+
+/// A right click focuses the input, puts the caret under the pointer unless it is inside
+/// the selection, calls the host's menu hook with the input and the pointer, and goes no
+/// further.
+#[gpui::test]
+fn a_right_click_calls_the_menu_hook_and_stops_there(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px};
+    use nv_widgets::TextInputMenuHook;
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    cx.update(|cx| {
+        cx.set_global(TextInputMenuHook(Rc::new(move |input, at, _, _| {
+            seen.borrow_mut().push((input.entity_id(), at));
+        })))
+    });
+    cx.simulate_input(any, "hello world");
+    input.update(cx, |i, cx| i.select_range(0..5, cx));
+    let at = point(px(8.), px(10.));
+    let vcx = &mut VisualTestContext::from_window(any, cx);
+    vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    assert_eq!(calls.borrow().as_slice(), [(input.entity_id(), at)]);
+    // The click was at the start, on the selection's edge: the selection stays.
+    assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 0..5);
+    // Outside the selection the caret moves there.
+    let far = point(px(400.), px(10.));
+    let vcx = &mut VisualTestContext::from_window(any, cx);
+    vcx.simulate_mouse_down(far, MouseButton::Right, Modifiers::none());
+    assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 11..11);
+    assert_eq!(calls.borrow().len(), 2);
+}
+
+/// Without a host hook a right click does nothing (and nothing panics).
+#[gpui::test]
+fn a_right_click_without_a_hook_does_nothing(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px};
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "abc");
+    let vcx = &mut VisualTestContext::from_window(any, cx);
+    vcx.simulate_mouse_down(
+        point(px(400.), px(10.)),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+    assert_eq!(text(&input, cx), "abc");
+}

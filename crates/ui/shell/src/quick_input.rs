@@ -170,6 +170,8 @@ impl Workbench {
                 self.preview_theme_row(row, cx);
             }
             QuickPickEvent::ActiveChanged(None) => {}
+            // The input's own menu has the focus for a moment.
+            QuickPickEvent::Dismissed if self.input_menu_open() => {}
             QuickPickEvent::Dismissed => self.dismiss_quick(window, cx),
         }
     }

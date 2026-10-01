@@ -611,6 +611,7 @@ impl Render for QuickPick {
                     .pb(px(HEADER_PADDING.1))
                     .child(
                         div()
+                            .debug_selector(|| "palette-input".to_string())
                             .rounded(px(INPUT_RADIUS))
                             .border_1()
                             .border_color(st.input_border)

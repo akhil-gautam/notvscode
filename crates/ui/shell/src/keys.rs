@@ -143,10 +143,14 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
             if composing {
                 return;
             }
-            // An open context menu takes every key (and swallows those it has no use for),
-            // so a shortcut cannot act on what is under it.
+            // An open context menu uses the keys of its own (the arrows, Enter, Escape, ...);
+            // the others are shortcuts as ever (VS Code's menu leaves them to the
+            // keybinding service), with the menu, not the editor, holding the focus.
             if root.read(cx).context_menu_open() {
-                return;
+                if nv_widgets::context_menu::handles_keystroke(&ev.keystroke) {
+                    return;
+                }
+                root.update(cx, |wb, cx| wb.refocus_context_menu(window, cx));
             }
             cx.set_global(ActiveWorkbench {
                 window: window.window_handle(),

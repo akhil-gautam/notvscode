@@ -21,7 +21,10 @@ use crate::{
 use gpui::{App, AppContext, Context, FocusHandle, Focusable, Subscription, Window};
 use nv_command::{Args, Registry};
 use nv_keymap::{ContextKeys, Keymap, WhenExpr, mac_label};
-use nv_widgets::context_menu::{ContextMenu, ContextMenuEvent, Entry, MenuStyle, Rect};
+use nv_widgets::{
+    TextInput,
+    context_menu::{ContextMenu, ContextMenuEvent, Entry, MenuStyle, Rect},
+};
 use std::cmp::Ordering;
 
 /// A VS Code `MenuId`.
@@ -40,6 +43,8 @@ pub const EDITOR_SPLIT_MOVE_SUBMENU: MenuId = MenuId("EditorSplitMoveSubmenu");
 pub const SEARCH_CONTEXT: MenuId = MenuId("SearchContext");
 /// The panel's tab bar.
 pub const PANEL_TITLE_CONTEXT: MenuId = MenuId("PanelTitleContext");
+/// A single-line text input (VS Code's `TextInputActionsProvider`).
+pub const TEXT_INPUT_CONTEXT: MenuId = MenuId("TextInputContext");
 
 /// What a menu row is.
 #[derive(Clone, Copy, Debug)]
@@ -494,7 +499,7 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "Dismiss",
         "search",
         2.,
-        "fileMatchOrMatchFocus",
+        "",
         "",
     ),
     cmd(
@@ -616,6 +621,47 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         5.,
         "panelPinned.ports",
         "!panelPinned.ports || panelPinnedMany",
+    ),
+    // `VYi` in the bundle: Undo, Redo | Cut, Copy, Paste | Select All, all always on. The
+    // commands are the ones VS Code names (its labels look their keybindings up by id); they
+    // run on the input, not the editor (see `OpenMenu::input`).
+    cmd(TEXT_INPUT_CONTEXT, "undo", "Undo", "1_undo", 1., "", ""),
+    cmd(TEXT_INPUT_CONTEXT, "redo", "Redo", "1_undo", 2., "", ""),
+    cmd(
+        TEXT_INPUT_CONTEXT,
+        "editor.action.clipboardCutAction",
+        "Cut",
+        "2_clipboard",
+        1.,
+        "",
+        "",
+    ),
+    cmd(
+        TEXT_INPUT_CONTEXT,
+        "editor.action.clipboardCopyAction",
+        "Copy",
+        "2_clipboard",
+        2.,
+        "",
+        "",
+    ),
+    cmd(
+        TEXT_INPUT_CONTEXT,
+        "editor.action.clipboardPasteAction",
+        "Paste",
+        "2_clipboard",
+        3.,
+        "",
+        "",
+    ),
+    cmd(
+        TEXT_INPUT_CONTEXT,
+        "editor.action.selectAll",
+        "Select All",
+        "3_select",
+        1.,
+        "",
+        "",
     ),
     cmd(
         PANEL_TITLE_CONTEXT,
@@ -773,6 +819,8 @@ pub(crate) enum MenuTarget {
     Results(u64),
     /// The panel, while it is shown.
     Panel,
+    /// A text input, while it exists.
+    Input(gpui::WeakEntity<TextInput>),
 }
 
 /// What opens a context menu.
@@ -796,6 +844,8 @@ pub struct OpenMenu {
     /// The context VS Code's `getActionsContext`/`menuActionOptions.arg` gives the commands.
     args: Args,
     target: MenuTarget,
+    /// The commands of a text input's menu run on this input, not on the editor.
+    input: Option<gpui::WeakEntity<TextInput>>,
     return_focus: Option<FocusHandle>,
     restore: Restore,
     _subscription: Subscription,
@@ -815,6 +865,25 @@ fn menu_style(cx: &App) -> MenuStyle {
         border: color(t, "menu.border"),
         disabled_foreground: color(t, "disabledForeground"),
     }
+}
+
+/// Runs a text-input menu command on `input`.
+fn run_input_command(
+    command: &str,
+    input: &gpui::WeakEntity<TextInput>,
+    _window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(input) = input.upgrade() else { return };
+    input.update(cx, |input, cx| match command {
+        "undo" => input.undo(cx),
+        "redo" => input.redo(cx),
+        "editor.action.clipboardCutAction" => input.cut(cx),
+        "editor.action.clipboardCopyAction" => input.copy(cx),
+        "editor.action.clipboardPasteAction" => input.paste(cx),
+        "editor.action.selectAll" => input.select_all(cx),
+        _ => {}
+    });
 }
 
 /// The anchor VS Code gives a mouse event: a 2×2 box at the pointer.
@@ -839,6 +908,8 @@ impl Workbench {
             label_arg,
             target,
         } = request;
+        // A press waiting to be replayed belongs to the menu that took it, not to this one.
+        self.replay_press = None;
         let ctx = ContextKeys::layered(&[&self.context(cx), &keys]);
         let mut entries = build_menu(
             MENU_ITEMS,
@@ -861,18 +932,26 @@ impl Workbench {
         }
         let style = menu_style(cx);
         let widget = cx.new(|cx| ContextMenu::new(entries, anchor, style, window, cx));
-        window.focus(&widget.focus_handle(cx), cx);
         let subscription = cx.subscribe_in(&widget, window, |wb, _, ev, window, cx| {
             wb.on_context_menu_event(ev.clone(), window, cx)
         });
+        let input = match &target {
+            MenuTarget::Input(input) => Some(input.clone()),
+            _ => None,
+        };
+        let menu_focus = widget.focus_handle(cx);
         self.context_menu = Some(OpenMenu {
             menu: widget,
             args,
             target,
+            input,
             return_focus,
             restore,
             _subscription: subscription,
         });
+        // After the menu is recorded: what the input's host does when it loses the focus
+        // (the Explorer's edit box commits, the palette closes) waits for the menu.
+        window.focus(&menu_focus, cx);
         cx.notify();
     }
 
@@ -906,6 +985,7 @@ impl Workbench {
                 .as_ref()
                 .is_some_and(|s| s.results_generation() == *generation),
             MenuTarget::Panel => self.panel_visible,
+            MenuTarget::Input(input) => input.upgrade().is_some(),
         }
     }
 
@@ -943,12 +1023,42 @@ impl Workbench {
                 cx.notify();
             }
             ContextMenuEvent::Activate(command) => {
+                let input = self.context_menu.as_ref().and_then(|m| m.input.clone());
                 // The focus goes back first (VS Code hides the menu, then runs the action).
                 if let Some(args) = self.close_context_menu(window, cx) {
-                    dispatch_command(&command, &args, window, cx);
+                    match input {
+                        Some(input) => run_input_command(&command, &input, window, cx),
+                        None => {
+                            dispatch_command(&command, &args, window, cx);
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /// The menu of text input `input` for a right click at `position` (VS Code's
+    /// `TextInputActionsProvider`): Undo, Redo, Cut, Copy, Paste, Select All, on the input.
+    pub(crate) fn show_text_input_menu(
+        &mut self,
+        input: gpui::Entity<TextInput>,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_context_menu(
+            MenuRequest {
+                menu: TEXT_INPUT_CONTEXT,
+                keys: ContextKeys::new(),
+                args: Args::none(),
+                anchor: pointer_anchor(position),
+                restore: Restore::Previous,
+                label_arg: None,
+                target: MenuTarget::Input(input.downgrade()),
+            },
+            window,
+            cx,
+        );
     }
 
     /// The editor's menu (`MenuId.EditorContext`) for a right click at `position` in the
@@ -1097,6 +1207,37 @@ impl Workbench {
             window,
             cx,
         );
+    }
+
+    /// A text input's menu is open: the input's host keeps what it shows although the focus
+    /// has moved to the menu (it comes back when the menu closes).
+    pub(crate) fn input_menu_open(&self) -> bool {
+        self.context_menu
+            .as_ref()
+            .is_some_and(|m| m.input.is_some())
+    }
+
+    /// Gives the open menu the focus if something else has it, so a key never lands in what
+    /// is under the menu.
+    pub(crate) fn refocus_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = &self.context_menu {
+            let focus = open.menu.focus_handle(cx);
+            if !focus.contains_focused(window, cx) {
+                window.focus(&focus, cx);
+            }
+        }
+    }
+
+    /// Whether a press taken by a closed menu waits to be replayed on what is under it.
+    #[doc(hidden)]
+    pub fn replay_pending(&self) -> bool {
+        self.replay_press.is_some()
+    }
+
+    /// Queue `press` as a menu's outside press would. For tests.
+    #[doc(hidden)]
+    pub fn queue_replay_press(&mut self, press: gpui::MouseDownEvent) {
+        self.replay_press = Some(press);
     }
 
     /// Whether a context menu is open.

@@ -115,6 +115,14 @@ pub fn init(cx: &mut App) {
         tracing::warn!(%err, "seti file icon font not registered");
     }
     settings::warm_font_names(cx);
+    // Every text input's right click shows the menu of the workbench that is active.
+    cx.set_global(nv_widgets::TextInputMenuHook(std::rc::Rc::new(
+        |input, at, _window, cx| {
+            Workbench::update_active(cx, move |wb, window, cx| {
+                wb.show_text_input_menu(input, at, window, cx)
+            })
+        },
+    )));
 
     let mut ctx = ContextKeys::new();
     ctx.set_bool("isMac", true);

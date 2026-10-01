@@ -171,7 +171,10 @@ impl Workbench {
         });
         // Focus leaving the box commits a valid name and cancels otherwise, like VS Code.
         let blurred = cx.on_blur(&input.focus_handle(cx), window, |wb, window, cx| {
-            wb.finish_edit(true, window, cx);
+            // The box's own menu has the focus for a moment.
+            if !wb.input_menu_open() {
+                wb.finish_edit(true, window, cx);
+            }
         });
         window.focus(&input.focus_handle(cx), cx);
         if let Some(e) = &mut self.explorer {
