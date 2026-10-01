@@ -205,15 +205,75 @@ impl Document {
         self.path.is_some() && !self.new_file && !self.conflict
     }
 
-    /// The document moves to `path`: the write in flight must not put the file back at
-    /// its old path, and a queued save goes to the new one.
-    pub(crate) fn retarget_saves(&mut self, path: &Path) {
-        if let Some(running) = &self.saves.running {
+    /// The path this document has once `from` (or the entry that `from_key` identified
+    /// before it moved) is at `to`; `None` when the document is not at or under it.
+    pub(crate) fn path_after_move(
+        &self,
+        from: &Path,
+        from_key: &Path,
+        to: &Path,
+    ) -> Option<PathBuf> {
+        let by_path = self.path.as_deref().and_then(|p| p.strip_prefix(from).ok());
+        let by_key = || {
+            self.key
+                .as_deref()
+                .and_then(|k| k.strip_prefix(from_key).ok())
+        };
+        let rest = by_path.or_else(by_key)?;
+        Some(if rest.as_os_str().is_empty() {
+            to.to_path_buf()
+        } else {
+            to.join(rest)
+        })
+    }
+
+    /// Whether the write in flight puts the document's own file back: it targets the
+    /// document's path or something under the entry that moves. A Save As to some other
+    /// file the user chose is not touched by the move.
+    fn running_save_follows_file(&self, from: &Path) -> bool {
+        self.saves
+            .running
+            .as_ref()
+            .is_some_and(|r| Some(&r.path) == self.path.as_ref() || r.path.starts_with(from))
+    }
+
+    /// The file this document saves to is about to move: the write in flight must not
+    /// replace it, or put it back at its old path. Called before the file moves.
+    pub(crate) fn abandon_saves_for_move(&mut self, from: &Path) {
+        if self.running_save_follows_file(from)
+            && let Some(running) = &self.saves.running
+        {
             running.abandon.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// The document moved from `old_path` to `path` (`from` moved to `to`): a write in
+    /// flight at the old place is dropped, and a queued save of the file goes to the new
+    /// path. A queued Save As to some other file the user chose keeps its target.
+    pub(crate) fn retarget_saves(
+        &mut self,
+        old_path: Option<&Path>,
+        from: &Path,
+        to: &Path,
+        path: &Path,
+    ) {
+        self.abandon_saves_for_move(from);
         if let Some(queued) = &mut self.saves.queued {
-            queued.path = path.to_path_buf();
+            if Some(queued.path.as_path()) == old_path {
+                queued.path = path.to_path_buf();
+            } else if let Ok(rest) = queued.path.strip_prefix(from) {
+                queued.path = to.join(rest);
+            }
         }
+    }
+
+    /// The write in flight was dropped by a move. For tests.
+    #[doc(hidden)]
+    pub fn save_abandoned(&self) -> bool {
+        self.saves
+            .running
+            .as_ref()
+            .is_some_and(|r| r.abandon.load(Ordering::SeqCst))
     }
 
     /// The stamp of the file as this document last read or wrote it. For tests.
@@ -1180,10 +1240,19 @@ impl Workbench {
             return;
         }
         let ok = result.is_ok();
+        // Set when a write dropped for a move that did not happen starts over.
+        let mut restart = None;
         match result {
             // Renamed before the file was replaced: nothing was written, the document is
-            // still dirty at its new path.
-            Err(FsError::Abandoned(_)) => {}
+            // still dirty at its new path. When the document was not repointed and its file
+            // is still there, the rename or move failed: the save was only held up.
+            Err(FsError::Abandoned(_)) => {
+                restart = self.doc(id).and_then(|d| {
+                    let r = d.saves.running.as_ref()?;
+                    (d.path == r.started_at && std::fs::symlink_metadata(&r.path).is_ok())
+                        .then(|| r.path.clone())
+                });
+            }
             Ok((path, key, stamp)) => {
                 if Some(&path) == crate::settings::user_settings_file(cx).as_ref() {
                     crate::settings::reload_user_settings(cx);
@@ -1200,11 +1269,10 @@ impl Workbench {
                     let d = &mut self.documents[ix];
                     // Renamed or moved while the write ran: the document keeps its new
                     // path (the write finished at the old one).
-                    let renamed = d
-                        .saves
-                        .running
-                        .as_ref()
-                        .is_some_and(|r| r.started_at != d.path);
+                    // A Save As to another file the user chose is no rename of this one.
+                    let renamed = d.saves.running.as_ref().is_some_and(|r| {
+                        r.started_at != d.path && r.started_at.as_ref() == Some(&path)
+                    });
                     // The text went to a path the document no longer has, or into the
                     // renamed file at an unknown moment: the document stays dirty, and the
                     // next save writes it to its new path.
@@ -1252,7 +1320,19 @@ impl Workbench {
         let saves = &mut self.documents[ix].saves;
         let running = saves.running.take();
         let queued = saves.queued.take();
-        for done in running.into_iter().flat_map(|r| r.waiters) {
+        let mut waiting = running.map(|r| r.waiters).unwrap_or_default();
+        if let Some(path) = restart {
+            // The queued save, when there is one, is the later request and carries the
+            // text: it runs, answering both.
+            let (path, extra) = match queued {
+                Some(q) => (q.path, q.waiters),
+                None => (path, Vec::new()),
+            };
+            waiting.extend(extra);
+            self.start_write(id, path, waiting, false, window, cx);
+            return;
+        }
+        for done in waiting {
             done.send(ok);
         }
         if let Some(q) = queued {

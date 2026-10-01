@@ -183,11 +183,15 @@ fn the_stamp_is_the_new_files_after_save_as_and_rename(cx: &mut TestAppContext) 
     cx.run_until_parked();
     let c = h.dir.join("c.txt");
     let b_key = b.canonicalize().unwrap();
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&b, &b_key))
+        .unwrap();
     std::fs::rename(&b, &c).unwrap();
     let (from, to) = (b.clone(), c.clone());
     h.window
         .update(cx, |wb, _, cx| {
-            wb.repoint_documents_for_test(&from, &b_key, &to, cx)
+            wb.repoint_documents_for_test(&from, &b_key, &to, &before, cx)
         })
         .unwrap();
     cx.run_until_parked();
@@ -254,6 +258,10 @@ fn a_move_to_another_volume_does_not_make_the_next_save_conflict(cx: &mut TestAp
     h.open(cx, &a);
     let b = h.dir.join("b.txt");
     let a_key = a.canonicalize().unwrap();
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &a_key))
+        .unwrap();
     // Copy then delete gives the file a new modification time.
     std::fs::copy(&a, &b).unwrap();
     let later = std::time::SystemTime::now() + Duration::from_secs(30);
@@ -267,7 +275,7 @@ fn a_move_to_another_volume_does_not_make_the_next_save_conflict(cx: &mut TestAp
     let (from, to) = (a.clone(), b.clone());
     h.window
         .update(cx, |wb, _, cx| {
-            wb.repoint_documents_for_test(&from, &a_key, &to, cx)
+            wb.repoint_documents_for_test(&from, &a_key, &to, &before, cx)
         })
         .unwrap();
     cx.run_until_parked();
@@ -276,6 +284,39 @@ fn a_move_to_another_volume_does_not_make_the_next_save_conflict(cx: &mut TestAp
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt(), "no false 'newer' prompt");
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "xone\n");
+}
+
+/// The move re-stamps only a document that was current: a file someone else changed before it
+/// moved is still newer than what the document read, and saving it asks.
+#[gpui::test]
+fn an_external_edit_before_a_move_still_conflicts_after_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "one\n");
+    h.open(cx, &a);
+    let b = h.dir.join("b.txt");
+    let a_key = a.canonicalize().unwrap();
+    cx.simulate_input(h.any, "mine ");
+    // Another program writes the file; nobody noticed before the move.
+    external_write(&a, "theirs, changed outside\n");
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &a_key))
+        .unwrap();
+    std::fs::rename(&a, &b).unwrap();
+    let (from, to) = (a.clone(), b.clone());
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.repoint_documents_for_test(&from, &a_key, &to, &before, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "the save asks about their edit");
+    assert_eq!(
+        std::fs::read_to_string(&b).unwrap(),
+        "theirs, changed outside\n"
+    );
 }
 
 #[gpui::test]

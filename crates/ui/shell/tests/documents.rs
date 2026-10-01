@@ -848,10 +848,14 @@ fn a_rename_during_a_save_keeps_the_new_path(cx: &mut TestAppContext) {
         }
         assert!(cx.executor().tick(), "never started");
     }
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &a_key))
+        .unwrap();
     std::fs::rename(&a, &b).unwrap();
     h.window
         .update(cx, |wb, _, cx| {
-            wb.repoint_documents_for_test(&a, &a_key, &b, cx)
+            wb.repoint_documents_for_test(&a, &a_key, &b, &before, cx)
         })
         .unwrap();
     cx.run_until_parked();
@@ -879,5 +883,122 @@ fn a_rename_during_a_save_keeps_the_new_path(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "1a");
     assert!(!a.exists());
+    assert!(!h.edited(cx));
+}
+
+/// Starts the active document's save and ticks until its write is in flight.
+fn start_save_and_wait(h: &support::Harness, cx: &mut TestAppContext) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| ed.input_text(None, "1"))
+            })
+            .unwrap();
+            wb.save_active(window, cx);
+        })
+        .unwrap();
+    for _ in 0..1_000 {
+        let flying = h
+            .window
+            .update(cx, |wb, _, _| {
+                wb.active_document().unwrap().save_in_flight()
+            })
+            .unwrap();
+        if flying {
+            return;
+        }
+        assert!(cx.executor().tick(), "never started");
+    }
+    panic!("the save never started");
+}
+
+/// The write in flight is dropped when the move begins, while the file is still where it was:
+/// dropping it after the rename leaves a window in which it replaces the file at the old path.
+#[gpui::test]
+fn a_save_in_flight_is_dropped_before_the_file_moves(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    let a_key = a.canonicalize().unwrap();
+    start_save_and_wait(&h, cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            assert!(!wb.active_document().unwrap().save_abandoned());
+            wb.begin_move_for_test(&a, &a_key);
+            assert!(wb.active_document().unwrap().save_abandoned());
+        })
+        .unwrap();
+    assert!(a.exists(), "the file has not moved yet");
+}
+
+/// A rename or move that fails after the write was dropped does not lose the save: it runs
+/// again, at the path the document still has.
+#[gpui::test]
+fn a_save_dropped_for_a_move_that_failed_runs_again(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    let a_key = a.canonicalize().unwrap();
+    start_save_and_wait(&h, cx);
+    h.window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &a_key))
+        .unwrap();
+    // The move fails: the file stays, the document is not repointed.
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "1a");
+    assert!(!h.edited(cx), "the save went through");
+}
+
+/// A Save As to a file the user chose is not the file that moves: the write in flight is not
+/// dropped, and the document ends up at the file it was saved as.
+#[gpui::test]
+fn a_save_as_in_flight_survives_a_rename_of_the_old_file(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    let b = a.with_file_name("b.txt");
+    let c = a.with_file_name("c.txt");
+    h.open(cx, &a);
+    let a_key = a.canonicalize().unwrap();
+    cx.simulate_input(h.any, "1");
+    cx.simulate_keystrokes(h.any, "cmd-shift-s");
+    let chosen = b.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    for _ in 0..1_000 {
+        let flying = h
+            .window
+            .update(cx, |wb, _, _| {
+                wb.active_document().unwrap().save_in_flight()
+            })
+            .unwrap();
+        if flying {
+            break;
+        }
+        assert!(cx.executor().tick(), "never started");
+    }
+    let before = h
+        .window
+        .update(cx, |wb, _, _| {
+            let before = wb.begin_move_for_test(&a, &a_key);
+            assert!(
+                !wb.active_document().unwrap().save_abandoned(),
+                "b is not the entry that moves"
+            );
+            before
+        })
+        .unwrap();
+    std::fs::rename(&a, &c).unwrap();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.repoint_documents_for_test(&a, &a_key, &c, &before, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "1a");
+    let path = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().path.clone())
+        .unwrap();
+    assert_eq!(path, Some(b), "the document is the file it was saved as");
     assert!(!h.edited(cx));
 }

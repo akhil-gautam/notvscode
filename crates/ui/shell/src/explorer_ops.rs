@@ -264,6 +264,15 @@ impl Workbench {
             EditKind::Rename { path } => Some(crate::documents::entry_key(path)),
             EditKind::New { .. } => None,
         };
+        // Writes of the documents at the entry stop now, before the file moves, and what the
+        // documents knew of their files is compared with the files as they are.
+        let before = match &edit.kind {
+            EditKind::Rename { path } => {
+                let key = from_key.as_deref().unwrap_or(path);
+                stamp_documents(self.begin_move(path, key))
+            }
+            EditKind::New { .. } => Vec::new(),
+        };
         let result = match &edit.kind {
             EditKind::New { parent, folder } => {
                 let r = if *folder {
@@ -284,7 +293,7 @@ impl Workbench {
         match result {
             Ok((parent, from, to)) => {
                 if let (Some(from), Some(from_key)) = (&from, &from_key) {
-                    self.repoint_documents(from, from_key, &to, cx);
+                    self.repoint_documents(from, from_key, &to, &before, cx);
                     self.sync_editor_state(window, cx);
                 }
                 // Names with `/` create folders on the way: the parent's listing shows the
@@ -349,9 +358,43 @@ impl Workbench {
         from: &Path,
         from_key: &Path,
         to: &Path,
+        before: &[(crate::documents::DocId, Option<nv_fs::DiskStamp>)],
         cx: &mut Context<Self>,
     ) {
-        self.repoint_documents(from, from_key, to, cx);
+        self.repoint_documents(from, from_key, to, before, cx);
+    }
+
+    /// What a move does first, for tests: stops the writes of the documents at `from` and
+    /// reads their files' stamps, as they are right before the file moves.
+    #[doc(hidden)]
+    pub fn begin_move_for_test(
+        &mut self,
+        from: &Path,
+        from_key: &Path,
+    ) -> Vec<(crate::documents::DocId, Option<nv_fs::DiskStamp>)> {
+        stamp_documents(self.begin_move(from, from_key))
+    }
+
+    /// The entry at `from` is about to move: a write in flight for a document there must
+    /// not replace the file or put it back at its old path, so it is dropped now, before the
+    /// file changes places. Returns the documents there that know their file's stamp, with
+    /// the path to read it from.
+    fn begin_move(
+        &mut self,
+        from: &Path,
+        from_key: &Path,
+    ) -> Vec<(crate::documents::DocId, PathBuf)> {
+        let mut known = Vec::new();
+        for doc in &mut self.documents {
+            if doc.path_after_move(from, from_key, from).is_none() {
+                continue;
+            }
+            doc.abandon_saves_for_move(from);
+            if let (Some(path), Some(_)) = (&doc.path, doc.disk) {
+                known.push((doc.id, path.clone()));
+            }
+        }
+        known
     }
 
     fn repoint_documents(
@@ -359,6 +402,7 @@ impl Workbench {
         from: &Path,
         from_key: &Path,
         to: &Path,
+        before: &[(crate::documents::DocId, Option<nv_fs::DiskStamp>)],
         cx: &mut Context<Self>,
     ) {
         // Quick Open's history follows the file.
@@ -367,54 +411,48 @@ impl Workbench {
         }
         let mut moved = Vec::new();
         for doc in &mut self.documents {
-            let by_path = doc.path.as_deref().and_then(|p| p.strip_prefix(from).ok());
-            let by_key = || {
-                doc.key
-                    .as_deref()
-                    .and_then(|k| k.strip_prefix(from_key).ok())
-            };
-            let Some(rest) = by_path.or_else(by_key).map(Path::to_path_buf) else {
+            let Some(path) = doc.path_after_move(from, from_key, to) else {
                 continue;
-            };
-            let path = if rest.as_os_str().is_empty() {
-                to.to_path_buf()
-            } else {
-                to.join(rest)
             };
             if doc.key.is_some() {
                 doc.key = Some(dedupe_key(&path));
             }
             // A write in flight must not put the file back where it was.
-            doc.retarget_saves(&path);
+            doc.retarget_saves(doc.path.clone().as_deref(), from, to, &path);
             doc.path = Some(path);
             moved.push(doc.id);
         }
         // A move across volumes copies the file, which gives it a new modification time:
         // take its stamp again, or the first save would find the file "newer".
-        let restamp: Vec<(crate::documents::DocId, PathBuf)> = moved
+        // Only a document whose stamp was the file's stamp just before the move: a file
+        // someone else changed before it moved is still newer than what the document read,
+        // and its save asks.
+        let restamp: Vec<(crate::documents::DocId, PathBuf, nv_fs::DiskStamp)> = moved
             .iter()
             .filter_map(|id| {
                 let d = self.doc(*id)?;
-                d.disk?;
-                Some((*id, d.path.clone()?))
+                let known = d.disk?;
+                let current = before.iter().find(|(b, _)| b == id)?.1;
+                (current == Some(known)).then_some((*id, d.path.clone()?, known))
             })
             .collect();
         if !restamp.is_empty() {
             let task = cx.background_executor().spawn(async move {
                 restamp
                     .into_iter()
-                    .map(|(id, path)| {
+                    .map(|(id, path, known)| {
                         let stamp = nv_fs::stamp(&path);
-                        (id, path, stamp)
+                        (id, path, known, stamp)
                     })
                     .collect::<Vec<_>>()
             });
             cx.spawn(async move |this, cx| {
                 let stamps = task.await;
                 this.update(cx, |wb, _| {
-                    for (id, path, stamp) in stamps {
+                    for (id, path, known, stamp) in stamps {
                         if let Some(d) = wb.doc_mut(id)
                             && d.path.as_ref() == Some(&path)
+                            && d.disk == Some(known)
                             && stamp.is_some()
                         {
                             d.disk = stamp;
@@ -574,17 +612,22 @@ impl Workbench {
             {
                 return;
             }
-            let Some(workspace) = update_workbench(&this, cx, |wb, _, _| wb.explorer_root())
-                .await
-                .flatten()
-            else {
+            let from_key = crate::documents::entry_key(&from);
+            let Some((workspace, pending)) = update_workbench(&this, cx, |wb, _, _| {
+                let root = wb.explorer_root()?;
+                Some((root, wb.begin_move(&from, &from_key)))
+            })
+            .await
+            .flatten() else {
                 return;
             };
-            let from_key = crate::documents::entry_key(&from);
-            let moved = {
+            let (moved, before) = {
                 let (from, target, root) = (from.clone(), target.clone(), workspace.clone());
                 cx.background_executor()
-                    .spawn(async move { nv_workspace::move_into(&from, &target, false, &root) })
+                    .spawn(async move {
+                        let before = stamp_documents(pending);
+                        (nv_workspace::move_into(&from, &target, false, &root), before)
+                    })
                     .await
             };
             let conflict = update_workbench(&this, cx, |wb, window, cx| {
@@ -593,7 +636,17 @@ impl Workbench {
                 }
                 match moved {
                     Ok(to) => {
-                        wb.after_move(&from, &from_key, &target, to.clone(), window, cx);
+                        wb.after_move(
+                            MovedFrom {
+                                path: &from,
+                                key: &from_key,
+                                before: &before,
+                            },
+                            &target,
+                            to.clone(),
+                            window,
+                            cx,
+                        );
                         if pasted {
                             wb.open_pasted(to, window, cx);
                         }
@@ -639,7 +692,8 @@ impl Workbench {
             if replace.await != Ok(0) {
                 return;
             }
-            let Some((replaced, workspace)) = update_workbench(&this, cx, |wb, _, cx| {
+            let from_key = crate::documents::entry_key(&from);
+            let Some((replaced, workspace, pending)) = update_workbench(&this, cx, |wb, _, cx| {
                 let workspace = wb.explorer_root()?;
                 let replaced = from
                     .file_name()
@@ -649,17 +703,19 @@ impl Workbench {
                 let unwarned = replaced.iter().any(|id| {
                     !warned.contains(id) && wb.doc(*id).is_some_and(|d| d.is_dirty(cx))
                 });
-                (!unwarned).then_some((replaced, workspace))
+                (!unwarned).then(|| (replaced, workspace, wb.begin_move(&from, &from_key)))
             })
             .await
             .flatten() else {
                 return;
             };
-            let from_key = crate::documents::entry_key(&from);
-            let moved = {
+            let (moved, before) = {
                 let (from, target, root) = (from.clone(), target.clone(), workspace.clone());
                 cx.background_executor()
-                    .spawn(async move { nv_workspace::move_into(&from, &target, true, &root) })
+                    .spawn(async move {
+                        let before = stamp_documents(pending);
+                        (nv_workspace::move_into(&from, &target, true, &root), before)
+                    })
                     .await
             };
             update_workbench(&this, cx, |wb, window, cx| {
@@ -673,7 +729,17 @@ impl Workbench {
                         for id in replaced {
                             wb.forget_document(id);
                         }
-                        wb.after_move(&from, &from_key, &target, to.clone(), window, cx);
+                        wb.after_move(
+                            MovedFrom {
+                                path: &from,
+                                key: &from_key,
+                                before: &before,
+                            },
+                            &target,
+                            to.clone(),
+                            window,
+                            cx,
+                        );
                         if pasted {
                             wb.open_pasted(to, window, cx);
                         }
@@ -717,13 +783,17 @@ impl Workbench {
 
     fn after_move(
         &mut self,
-        from: &Path,
-        from_key: &Path,
+        source: MovedFrom<'_>,
         target: &Path,
         to: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let MovedFrom {
+            path: from,
+            key: from_key,
+            before,
+        } = source;
         // A moved cut is pasted.
         if self
             .explorer_clipboard
@@ -732,7 +802,7 @@ impl Workbench {
         {
             self.explorer_clipboard = None;
         }
-        self.repoint_documents(from, from_key, &to, cx);
+        self.repoint_documents(from, from_key, &to, before, cx);
         self.sync_editor_state(window, cx);
         if let Some(e) = &mut self.explorer {
             e.tree.expand(target);
@@ -800,4 +870,23 @@ fn dirty_message(verb: &str, name: &str, is_dir: bool, dirty: usize) -> String {
             "You are {verb} a folder {name} with unsaved changes in {n} files. Do you want to continue?"
         ),
     }
+}
+
+/// What each document in `known` knows of its file is only current if the file has not
+/// changed since: the stamp each file has right now, read before the file moves.
+fn stamp_documents(
+    known: Vec<(crate::documents::DocId, PathBuf)>,
+) -> Vec<(crate::documents::DocId, Option<nv_fs::DiskStamp>)> {
+    known
+        .into_iter()
+        .map(|(id, path)| (id, nv_fs::stamp(&path)))
+        .collect()
+}
+
+/// The entry a move came from: its path, its identity from before it moved, and the stamps
+/// the documents there were compared with.
+struct MovedFrom<'a> {
+    path: &'a Path,
+    key: &'a Path,
+    before: &'a [(crate::documents::DocId, Option<nv_fs::DiskStamp>)],
 }
