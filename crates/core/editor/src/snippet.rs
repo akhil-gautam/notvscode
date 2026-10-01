@@ -6,7 +6,7 @@ use regex::{Regex, RegexBuilder};
 use std::collections::{HashMap, HashSet};
 
 /// How deep placeholders and variables nest before the snippet is inserted as plain text:
-/// the parser and the tree walkers recurse once per level.
+/// the parser and the tree walkers recurse once per level. Mirroring copies count too.
 pub const MAX_NESTING: usize = 100;
 /// The most markers (text, placeholders, variables) mirroring may expand a snippet to, and
 /// the longest snippet or expanded text, in bytes; past them it is plain text. A server's
@@ -268,6 +268,17 @@ impl Marker {
     }
 }
 
+/// How many placeholders and variables nest in the deepest place of `ms`.
+fn depth_of(ms: &[Marker]) -> usize {
+    ms.iter()
+        .map(|m| match m {
+            Marker::Text(_) => 0,
+            _ => 1 + depth_of(m.children()),
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// [`Marker::weight`] of each of `ms`, summed.
 fn weight_of(ms: &[Marker]) -> (usize, usize) {
     ms.iter().fold((0, 0), |(n, b), m| {
@@ -388,15 +399,6 @@ impl Snippet {
 
     /// How many placeholders and variables nest in the deepest place.
     pub fn depth(&self) -> usize {
-        fn depth_of(ms: &[Marker]) -> usize {
-            ms.iter()
-                .map(|m| match m {
-                    Marker::Text(_) => 0,
-                    _ => 1 + depth_of(m.children()),
-                })
-                .max()
-                .unwrap_or(0)
-        }
         depth_of(&self.children)
     }
 
@@ -454,6 +456,7 @@ impl Snippet {
             d: &HashMap<u32, Default>,
             expanding: &mut HashSet<u32>,
             budget: &mut Budget,
+            depth: usize,
         ) {
             for m in ms {
                 if budget.spent() {
@@ -475,6 +478,12 @@ impl Snippet {
                                 if let Some(n) = n.as_mut() {
                                     *n += count(&p.children);
                                 }
+                                // A copy deepens the tree, and every walker (and the drop)
+                                // recurses once per level: no deeper than the parser allows.
+                                if depth + 1 + depth_of(children) > MAX_NESTING {
+                                    budget.markers = 0;
+                                    return;
+                                }
                                 // Checked before the copy is made.
                                 let (markers, bytes) = weight_of(children);
                                 let bytes = bytes + choice_weight(choice);
@@ -484,13 +493,15 @@ impl Snippet {
                                 p.children = children.clone();
                                 p.choice = choice.clone();
                                 expanding.insert(p.index);
-                                fill(&mut p.children, &mut None, d, expanding, budget);
+                                fill(&mut p.children, &mut None, d, expanding, budget, depth + 1);
                                 expanding.remove(&p.index);
                             }
-                            _ => fill(&mut p.children, n, d, expanding, budget),
+                            _ => fill(&mut p.children, n, d, expanding, budget, depth + 1),
                         }
                     }
-                    Marker::Variable(v) => fill(&mut v.children, n, d, expanding, budget),
+                    Marker::Variable(v) => {
+                        fill(&mut v.children, n, d, expanding, budget, depth + 1)
+                    }
                     Marker::Text(_) => {}
                 }
             }
@@ -513,6 +524,7 @@ impl Snippet {
             &defaults,
             &mut HashSet::new(),
             &mut budget,
+            0,
         );
         !budget.spent()
     }
