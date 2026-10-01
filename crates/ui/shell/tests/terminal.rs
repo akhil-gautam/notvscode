@@ -338,55 +338,123 @@ fn launch_env(h: &Harness, cx: &mut TestAppContext) -> BTreeMap<String, String> 
         .unwrap()
 }
 
-#[gpui::test]
-fn a_terminal_waits_for_the_login_shells_environment(cx: &mut TestAppContext) {
-    // The app reads it at launch, so the first terminal usually asks before it is read.
-    let h = setup(cx);
+fn waiting(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window
+        .update(cx, |wb, _, _| wb.terminals.active().unwrap().waiting)
+        .unwrap()
+}
+
+fn panel_visible(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap()
+}
+
+/// A login shell's environment being read, as `enable_pty` starts one at launch.
+fn reading(cx: &mut TestAppContext) -> Arc<Probe> {
     let probe = Arc::new(Probe::default());
     cx.update(|cx| nv_shell::terminal_panel::use_shell_env(probe.clone(), cx));
-    run(&h, cx, "workbench.action.terminal.new");
-    assert_eq!(count(&h, cx), (0, 0));
-    assert_eq!(
-        h.window.update(cx, |wb, _, _| wb.panel_view).unwrap(),
-        PanelView::Terminal
-    );
-    // Showing the view again does not ask for a second one.
-    run(&h, cx, "workbench.action.terminal.focus");
+    probe
+}
+
+fn land(probe: &Probe, cx: &mut TestAppContext) {
     probe.finish(Ok(BTreeMap::from([(
         "FROM_LOGIN_SHELL".to_string(),
         "yes".to_string(),
     )])));
     cx.executor().advance_clock(Duration::from_millis(100));
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_terminal_waits_for_the_login_shells_environment(cx: &mut TestAppContext) {
+    // The app reads it at launch, so the first terminal usually asks before it is read.
+    // As in VS Code the terminal shows and takes focus at once, and what is typed meanwhile
+    // goes to its shell when that starts.
+    let h = setup(cx);
+    let probe = reading(cx);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
     assert_eq!(count(&h, cx), (1, 1));
+    assert!(waiting(&h, cx));
+    assert!(active_focused(&h, cx));
+    assert_eq!(launch_env(&h, cx).get("FROM_LOGIN_SHELL"), None);
+    cx.simulate_input(h.any, "ls");
+    cx.run_until_parked();
+    // Showing the view again does not ask for a second one.
+    run(&h, cx, "workbench.action.terminal.focus");
+    land(&probe, cx);
+    assert_eq!(count(&h, cx), (1, 1));
+    assert!(!waiting(&h, cx));
+    assert!(active_focused(&h, cx));
     assert_eq!(
         launch_env(&h, cx)
             .get("FROM_LOGIN_SHELL")
             .map(String::as_str),
         Some("yes")
     );
+    assert_eq!(written(&h, cx), b"ls");
     // Once it is read, a terminal starts at once.
     run(&h, cx, "workbench.action.terminal.new");
     assert_eq!(count(&h, cx), (2, 2));
+    assert!(!waiting(&h, cx));
+}
+
+#[gpui::test]
+fn a_waiting_terminal_leaves_the_panel_and_focus_as_the_user_left_them(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let p = h.file("a.txt", "x\n");
+    h.open(cx, &p);
+    let probe = reading(cx);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    // The user hides the panel while the shell waits: it stays hidden when the shell starts.
+    cx.simulate_keystrokes(h.any, "cmd-j");
+    cx.run_until_parked();
+    assert!(!panel_visible(&h, cx));
+    land(&probe, cx);
+    assert!(!panel_visible(&h, cx));
+    assert!(!active_focused(&h, cx));
+    assert_eq!(count(&h, cx), (1, 1));
+    assert!(!waiting(&h, cx));
+}
+
+#[gpui::test]
+fn a_terminal_closed_while_it_waits_never_starts(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let probe = reading(cx);
+    run(&h, cx, "workbench.action.terminal.new");
+    run(&h, cx, "workbench.action.terminal.kill");
+    assert_eq!(count(&h, cx), (0, 0));
+    land(&probe, cx);
+    assert_eq!(count(&h, cx), (0, 0));
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.status_message()).unwrap(),
+        None
+    );
+    // Nor does one whose window closed.
+    let probe = Arc::new(Probe::default());
+    cx.update(|cx| nv_shell::terminal_panel::use_shell_env(probe.clone(), cx));
+    run(&h, cx, "workbench.action.terminal.new");
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    land(&probe, cx);
+    assert!(h.window.update(cx, |_, _, _| ()).is_err());
 }
 
 #[gpui::test]
 fn a_terminal_waits_for_the_login_shells_environment_up_to_its_timeout(cx: &mut TestAppContext) {
     let h = setup(cx);
-    let probe = Arc::new(Probe::default());
-    cx.update(|cx| nv_shell::terminal_panel::use_shell_env(probe.clone(), cx));
+    let probe = reading(cx);
     run(&h, cx, "workbench.action.terminal.new");
     cx.executor()
         .advance_clock(SHELL_ENV_TIMEOUT - Duration::from_millis(100));
     cx.run_until_parked();
-    assert_eq!(count(&h, cx), (0, 0));
+    assert!(waiting(&h, cx));
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
-    assert_eq!(
-        count(&h, cx),
-        (1, 1),
-        "it starts with the app's environment"
-    );
+    assert!(!waiting(&h, cx), "it starts with the app's environment");
+    assert_eq!(count(&h, cx), (1, 1));
     // A read that fails says why (VS Code's notification).
     probe.finish(Err(ShellEnvError::Timeout));
     cx.executor().advance_clock(Duration::from_millis(100));
@@ -401,6 +469,24 @@ fn a_terminal_waits_for_the_login_shells_environment_up_to_its_timeout(cx: &mut 
              your shell configuration and restart."
         )
     );
+}
+
+#[gpui::test]
+fn real_shells_wait_for_the_login_shells_environment(cx: &mut TestAppContext) {
+    // `enable_pty`'s wiring: real shells, and the read it started is the one terminals
+    // wait for.
+    let h = setup(cx);
+    let probe = Arc::new(Probe::default());
+    cx.update(|cx| nv_shell::terminal_panel::enable_pty_with(Some(probe.clone()), cx));
+    assert_eq!(
+        cx.update(|cx| *cx.global::<nv_shell::terminal_panel::TerminalBackend>()),
+        nv_shell::terminal_panel::TerminalBackend::Pty
+    );
+    run(&h, cx, "workbench.action.terminal.new");
+    assert!(waiting(&h, cx), "no shell starts before the read lands");
+    // Never landing it: the shell would be a real one.
+    run(&h, cx, "workbench.action.terminal.kill");
+    assert_eq!(count(&h, cx), (0, 0));
 }
 
 fn active_id(h: &Harness, cx: &mut TestAppContext) -> Option<u32> {

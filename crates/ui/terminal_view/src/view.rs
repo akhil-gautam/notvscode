@@ -265,6 +265,20 @@ impl TerminalView {
         &self.terminal
     }
 
+    /// Give a terminal shown before its process started (a test terminal, which records
+    /// what is typed) that process's terminal: what was typed meanwhile is sent to it, as
+    /// VS Code queues input until the process is ready.
+    pub fn start_process(&mut self, mut terminal: Terminal, cx: &mut Context<Self>) {
+        let typed = self.terminal.take_written();
+        terminal.set_palette(self.style.palette.clone());
+        terminal.set_focused(self.focused);
+        terminal.resize(self.terminal.size());
+        self.terminal = terminal;
+        self.terminal.write(typed);
+        self.start_pump(cx);
+        self.output_changed(cx);
+    }
+
     /// Change the terminal (tests feed a test terminal through this); repaints.
     pub fn update_terminal<R>(
         &mut self,

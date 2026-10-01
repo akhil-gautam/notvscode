@@ -38,8 +38,14 @@ impl Global for TerminalBackend {}
 /// Start real shells from now on, and read the login shell's environment for them in the
 /// background (an app started from the Dock lacks it).
 pub fn enable_pty(cx: &mut App) {
+    enable_pty_with(shell_env::resolve_in_background(), cx);
+}
+
+/// [`enable_pty`] with `probe` as its read of the login shell's environment (`None`: there
+/// is none to wait for).
+pub fn enable_pty_with(probe: Option<Arc<Probe>>, cx: &mut App) {
     cx.set_global(TerminalBackend::Pty);
-    if let Some(probe) = shell_env::resolve_in_background() {
+    if let Some(probe) = probe {
         use_shell_env(probe, cx);
     }
 }
@@ -84,6 +90,8 @@ pub struct TerminalInstance {
     pub launch: Launch,
     /// When it was launched (the executor's clock).
     started: std::time::Instant,
+    /// Shown, its shell waiting for the login shell's environment.
+    pub waiting: bool,
     _subscription: Subscription,
 }
 
@@ -120,8 +128,6 @@ pub struct Terminals {
     next_id: u32,
     /// A terminal was created in this window (`terminalHasBeenCreated`).
     pub created: bool,
-    /// Terminals asked for that wait for the login shell's environment.
-    pub waiting: usize,
 }
 
 impl Terminals {
@@ -161,6 +167,11 @@ impl Terminals {
         self.groups[g].instances.get(i)
     }
 
+    fn get_mut(&mut self, id: u32) -> Option<&mut TerminalInstance> {
+        let (g, i) = self.position(id)?;
+        self.groups[g].instances.get_mut(i)
+    }
+
     /// The terminal whose view has focus (in an active window).
     pub fn focused(&self, cx: &App) -> Option<&TerminalInstance> {
         self.all().find(|t| t.view.read(cx).is_focused())
@@ -186,76 +197,99 @@ impl Workbench {
     /// Start a terminal with the default profile in the workspace folder, as a new group or
     /// (with `split`) beside the active terminal, and focus it. A shell that cannot start
     /// shows VS Code's `launchFail` message. While the login shell's environment is being
-    /// read it starts once that is done (`None` now), with the terminal view shown.
+    /// read the terminal shows at once and its shell starts once that is done (VS Code
+    /// awaits `getResolvedShellEnv` in the process launch), at most [`SHELL_ENV_TIMEOUT`]
+    /// later; what is typed meanwhile goes to the shell.
     pub fn create_terminal(
         &mut self,
         split: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u32> {
-        let Some(probe) = cx
+        let probe = cx
             .try_global::<ShellEnvProbe>()
             .map(|p| p.0.clone())
-            .filter(|p| p.pending())
-        else {
-            return self.start_terminal(split, window, cx);
-        };
-        self.terminals.waiting += 1;
-        self.panel_visible = true;
-        self.panel_view = PanelView::Terminal;
-        cx.spawn_in(window, async move |this, cx| {
-            let executor = cx.background_executor().clone();
-            let deadline = executor.now() + SHELL_ENV_TIMEOUT;
-            while probe.pending() && executor.now() < deadline {
-                executor.timer(SHELL_ENV_POLL).await;
+            .filter(|p| p.pending());
+        let (launch, home) = self.terminal_launch(cx);
+        let options = TerminalOptions::from_settings(&self.settings.settings().terminal);
+        let terminal = if probe.is_some() {
+            Terminal::new_test(INITIAL_SIZE, options)
+        } else {
+            match self.spawn_shell(&launch, INITIAL_SIZE, options, cx) {
+                Ok(t) => t,
+                Err(err) => {
+                    self.show_error(format!("The terminal process failed to launch: {err}."));
+                    cx.notify();
+                    return None;
+                }
             }
-            crate::documents::update_workbench(&this, cx, |wb, window, cx| {
-                wb.terminals.waiting -= 1;
-                let split = split && !wb.terminals.is_empty();
-                wb.start_terminal(split, window, cx);
+        };
+        let id = self.add_terminal(terminal, launch, home, split, window, cx);
+        if let Some(probe) = probe {
+            if let Some(t) = self.terminals.get_mut(id) {
+                t.waiting = true;
+            }
+            cx.spawn_in(window, async move |this, cx| {
+                let executor = cx.background_executor().clone();
+                let deadline = executor.now() + SHELL_ENV_TIMEOUT;
+                while probe.pending() && executor.now() < deadline {
+                    executor.timer(SHELL_ENV_POLL).await;
+                }
+                crate::documents::update_workbench(&this, cx, |wb, window, cx| {
+                    wb.start_waiting_terminal(id, window, cx)
+                })
+                .await;
             })
-            .await;
-        })
-        .detach();
-        cx.notify();
-        None
+            .detach();
+        }
+        Some(id)
     }
 
-    fn start_terminal(
-        &mut self,
-        split: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<u32> {
-        let settings = self.settings.settings();
+    /// The launch for a new terminal, from the login shell's environment when it has been
+    /// read, and the home folder links resolve `~` against.
+    fn terminal_launch(&self, cx: &App) -> (Launch, Option<std::path::PathBuf>) {
         let env = match cx.try_global::<ShellEnvProbe>() {
             Some(probe) => probe.0.env().cloned(),
             None => shell_env::resolved().cloned(),
         };
         let ctx = LaunchContext::with_env(self.folder.clone(), env!("CARGO_PKG_VERSION"), env);
-        let launch = default_launch(&settings.terminal, &ctx);
-        let options = TerminalOptions::from_settings(&settings.terminal);
-        let terminal = match cx
+        (
+            default_launch(&self.settings.settings().terminal, &ctx),
+            ctx.home,
+        )
+    }
+
+    fn spawn_shell(
+        &self,
+        launch: &Launch,
+        size: TerminalSize,
+        options: TerminalOptions,
+        cx: &App,
+    ) -> Result<Terminal, nv_terminal::SpawnError> {
+        match cx
             .try_global::<TerminalBackend>()
             .copied()
             .unwrap_or_default()
         {
-            TerminalBackend::Pty => Terminal::spawn(&launch, INITIAL_SIZE, options),
-            TerminalBackend::Test => Ok(Terminal::new_test(INITIAL_SIZE, options)),
-        };
-        let terminal = match terminal {
-            Ok(t) => t,
-            Err(err) => {
-                self.show_error(format!("The terminal process failed to launch: {err}."));
-                cx.notify();
-                return None;
-            }
-        };
-        let style = crate::settings::terminal_style(settings, cx);
+            TerminalBackend::Pty => Terminal::spawn(launch, size, options),
+            TerminalBackend::Test => Ok(Terminal::new_test(size, options)),
+        }
+    }
+
+    /// Show `terminal` as a new group or (with `split`) beside the active terminal, and
+    /// focus it.
+    fn add_terminal(
+        &mut self,
+        terminal: Terminal,
+        launch: Launch,
+        home: Option<std::path::PathBuf>,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u32 {
+        let style = crate::settings::terminal_style(self.settings.settings(), cx);
         let view = cx.new(|cx| TerminalView::new(terminal, style, window, cx));
-        view.update(cx, |v, _| {
-            v.set_link_roots(launch.cwd.clone(), ctx.home.clone())
-        });
+        view.update(cx, |v, _| v.set_link_roots(launch.cwd.clone(), home));
         let id = self.terminals.next_id;
         self.terminals.next_id += 1;
         let subscription = cx.subscribe_in(&view, window, move |wb, _, ev, window, cx| {
@@ -266,6 +300,7 @@ impl Workbench {
             view: view.clone(),
             launch,
             started: cx.background_executor().now(),
+            waiting: false,
             _subscription: subscription,
         };
         let group = self.terminals.active_group;
@@ -287,7 +322,37 @@ impl Workbench {
         self.panel_view = PanelView::Terminal;
         window.focus(&view.focus_handle(cx), cx);
         cx.notify();
-        Some(id)
+        id
+    }
+
+    /// The login shell's environment is read (or the wait is over): terminal `id`, if it is
+    /// still open, starts its shell from it. The panel and focus stay as they are.
+    fn start_waiting_terminal(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.terminals.get(id).map(|t| t.view.clone()) else {
+            return;
+        };
+        let (launch, home) = self.terminal_launch(cx);
+        let options = TerminalOptions::from_settings(&self.settings.settings().terminal);
+        let size = view.read(cx).terminal().size();
+        match self.spawn_shell(&launch, size, options, cx) {
+            Ok(terminal) => {
+                view.update(cx, |v, cx| {
+                    v.set_link_roots(launch.cwd.clone(), home);
+                    v.start_process(terminal, cx);
+                });
+                let now = cx.background_executor().now();
+                if let Some(t) = self.terminals.get_mut(id) {
+                    t.launch = launch;
+                    t.started = now;
+                    t.waiting = false;
+                }
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_error(format!("The terminal process failed to launch: {err}."));
+                self.kill_terminal(id, window, cx);
+            }
+        }
     }
 
     fn on_terminal_event(
@@ -393,7 +458,7 @@ impl Workbench {
     pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel_visible = true;
         self.panel_view = PanelView::Terminal;
-        if self.terminals.is_empty() && self.terminals.waiting == 0 {
+        if self.terminals.is_empty() {
             self.create_terminal(false, window, cx);
         } else {
             self.focus_active_terminal(window, cx);
