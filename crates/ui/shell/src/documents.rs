@@ -1319,6 +1319,20 @@ pub(crate) fn dedupe_key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The identity of the Explorer entry at `path` itself, comparable with [`dedupe_key`]s:
+/// resolved like one, except that a symlink stays the link (only its folders are resolved),
+/// so deleting or moving a link never stands for its target. An entry that is gone (just
+/// moved away) is its resolved folder and its name.
+pub(crate) fn entry_key(path: &Path) -> PathBuf {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if !m.file_type().is_symlink() => dedupe_key(path),
+        _ => match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => dedupe_key(parent).join(name),
+            _ => path.to_path_buf(),
+        },
+    }
+}
+
 /// `this.update_in` for work that finishes later (a load, a write, a prompt's answer) and
 /// must not be lost. AppKit runs the main queue inside nested run loops (an activation, a
 /// window animation) while gpui is updating the app, and an update from a task fails then

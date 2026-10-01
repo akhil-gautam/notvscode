@@ -277,12 +277,21 @@ impl Workbench {
         window.focus(&self.explorer_focus, cx);
     }
 
-    /// Open documents at or under `from` now live under `to` (and take its name). Their
-    /// identity moves too, so a file created later at the old name opens on its own.
+    /// Open documents at or under `from` (which was just moved) now live under `to` (and
+    /// take its name): by their path, or by the resolved identity of their file, so an
+    /// editor opened through a symlink or in another letter case follows too. Their identity
+    /// moves as well, so a file created later at the old name opens on its own.
     fn repoint_documents(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        let from_key = crate::documents::entry_key(from);
         let mut moved = Vec::new();
         for doc in &mut self.documents {
-            let Some(rest) = doc.path.as_deref().and_then(|p| p.strip_prefix(from).ok()) else {
+            let by_path = doc.path.as_deref().and_then(|p| p.strip_prefix(from).ok());
+            let by_key = || {
+                doc.key
+                    .as_deref()
+                    .and_then(|k| k.strip_prefix(&from_key).ok())
+            };
+            let Some(rest) = by_path.or_else(by_key).map(Path::to_path_buf) else {
                 continue;
             };
             let path = if rest.as_os_str().is_empty() {
@@ -475,9 +484,10 @@ impl Workbench {
 
     /// Open documents of the file or folder at `path` (while it exists): by their path, or
     /// by the resolved identity of their file, so an editor opened through a symlink or in
-    /// another letter case (on a case-insensitive volume) counts too.
+    /// another letter case (on a case-insensitive volume) counts too. A symlink entry is
+    /// the link, not its target: editors open on the target are not under it.
     fn documents_under(&self, path: &Path) -> Vec<DocId> {
-        let key = crate::documents::dedupe_key(path);
+        let key = crate::documents::entry_key(path);
         self.documents
             .iter()
             .filter(|d| {

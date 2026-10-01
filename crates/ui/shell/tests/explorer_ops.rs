@@ -501,3 +501,101 @@ fn replace_and_delete_find_editors_by_the_file_they_show(cx: &mut TestAppContext
         "one editor for the file"
     );
 }
+
+/// A symlink entry is the link, not the file it points to: deleting it, or replacing it
+/// with a drop, leaves the editors open on its target (and their unsaved text) alone.
+#[gpui::test]
+fn deleting_or_replacing_a_symlink_keeps_the_editors_of_its_target(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::os::unix::fs::symlink(ws.join("docs/guide.md"), ws.join("link.md")).unwrap();
+    std::os::unix::fs::symlink(ws.join("A.txt"), ws.join("docs/b.txt")).unwrap();
+    run(&h, cx, "workbench.files.action.refreshFilesExplorer");
+    h.open(cx, &ws.join("docs/guide.md"));
+    cx.simulate_input(h.any, "x");
+    h.open(cx, &ws.join("A.txt"));
+    cx.simulate_input(h.any, "y");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "link.md");
+    cx.simulate_keystrokes(h.any, "alt-cmd-backspace");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "Are you sure you want to permanently delete 'link.md'?".to_string(),
+            "This action is irreversible!".to_string()
+        )),
+        "no unsaved changes are deleted"
+    );
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    assert!(std::fs::symlink_metadata(ws.join("link.md")).is_err());
+    assert!(ws.join("docs/guide.md").is_file());
+    // b.txt onto docs/, replacing the link docs/b.txt (to A.txt).
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    let rows = tree(&h, cx);
+    let b = rows.iter().rposition(|r| r == "b.txt").unwrap();
+    let docs = rows.iter().position(|r| r == "docs/").unwrap();
+    let from: &'static str = format!("explorer-row-{b}").leak();
+    let to: &'static str = format!("explorer-row-{docs}").leak();
+    drag_row(&h, cx, from, to);
+    cx.simulate_prompt_answer("Move");
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(ws.join("docs/b.txt")).unwrap(), "b");
+    assert_eq!(std::fs::read_to_string(ws.join("A.txt")).unwrap(), "a");
+    assert_eq!(
+        documents(&h, cx, &ws),
+        [
+            ("docs/guide.md".to_string(), true, "x# guide\n".to_string()),
+            ("A.txt".to_string(), true, "ya".to_string()),
+        ],
+        "both target editors stay, unsaved"
+    );
+}
+
+/// A rename or move takes along the editors of the moved file however their path was
+/// spelled: through a symlink, or in another letter case on a case-insensitive volume.
+#[gpui::test]
+fn a_rename_moves_editors_opened_through_a_symlink_or_another_case(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    let alias = h.dir.join("alias");
+    std::os::unix::fs::symlink(ws.join("docs"), &alias).unwrap();
+    h.open(cx, &alias.join("guide.md"));
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "docs");
+    cx.simulate_keystrokes(h.any, "enter");
+    assert_eq!(edit_text(&h, cx).map(|e| e.0).as_deref(), Some("docs"));
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "manual");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert!(ws.join("manual/guide.md").is_file());
+    assert_eq!(
+        documents(&h, cx, &ws),
+        [(
+            "manual/guide.md".to_string(),
+            true,
+            "x# guide\n".to_string()
+        )],
+        "the editor opened through the link follows the folder"
+    );
+    if !ws.join("B.TXT").exists() {
+        return; // a case-sensitive volume: `B.TXT` is another file
+    }
+    h.open(cx, &ws.join("B.TXT"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "b.txt");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "c.txt");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert!(ws.join("c.txt").is_file());
+    let docs = documents(&h, cx, &ws);
+    assert_eq!(docs[1], ("c.txt".to_string(), false, "b".to_string()));
+    assert_eq!(h.title(cx), "c.txt — ws");
+}
