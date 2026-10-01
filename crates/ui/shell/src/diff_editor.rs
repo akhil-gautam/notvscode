@@ -613,13 +613,14 @@ impl Workbench {
     }
 
     /// `toggle.diff.renderSideBySide`: every diff tab inline or side by side (VS Code writes
-    /// `diffEditor.renderSideBySide`; here it lasts the session). A single version is a
-    /// plain editor, which it leaves alone.
+    /// `diffEditor.renderSideBySide`; here it lasts the session). The modified pane keeps
+    /// its cursor and scroll on the same text, as VS Code keeps its editor; a single
+    /// version is a plain editor, which it leaves alone.
     pub fn toggle_diff_inline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.diff_side_by_side = Some(!self.diff_side_by_side());
         for (change, editor) in self.diff_editors() {
             if !editor.read(cx).single {
-                self.show_panes(&editor, &change.file, false, cx);
+                self.show_panes(&editor, &change.file, true, cx);
             }
         }
         self.focus_active_editor(window, cx);

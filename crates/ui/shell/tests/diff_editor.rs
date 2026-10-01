@@ -266,6 +266,36 @@ fn toggle_inline_view_shows_one_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn toggle_inline_view_keeps_the_cursor_on_its_text(cx: &mut TestAppContext) {
+    // VS Code keeps the modified editor, its model and cursor, across the toggle.
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h.click(cx, "scm-row-3");
+    let pane = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+            d.editor.read(cx).modified.clone()
+        })
+        .unwrap();
+    h.window
+        .update(cx, |_, _, cx| {
+            pane.update(cx, |v, cx| v.update_editor(cx, |e| e.go_to_offset(2)))
+        })
+        .unwrap();
+    run(&h, cx, "toggle.diff.renderSideBySide");
+    assert_eq!(diff(&h, cx).2, "one\ntwo\n");
+    assert_eq!(
+        view_state(&h, cx, false).0.primary().head,
+        6,
+        "still in \"two\""
+    );
+    run(&h, cx, "toggle.diff.renderSideBySide");
+    assert_eq!(diff(&h, cx).2, "two\n");
+    assert_eq!(view_state(&h, cx, false).0.primary().head, 2);
+}
+
+#[gpui::test]
 fn toggle_inline_view_leaves_a_single_version_alone(cx: &mut TestAppContext) {
     // A deleted file's tab is a plain editor: VS Code's toggle does not touch it.
     let h = setup(cx);
