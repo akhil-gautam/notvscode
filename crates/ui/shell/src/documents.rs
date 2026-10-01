@@ -311,6 +311,15 @@ impl Document {
         self.disk
     }
 
+    /// The editor holds edits that were not read from or written to the file. Unlike
+    /// [`Document::is_dirty`] it does not count a new file (opened for a path that does not
+    /// exist) as edited before anyone has typed in it.
+    pub fn has_unsaved_edits(&self, cx: &App) -> bool {
+        !self.loading
+            && self.diff.is_none()
+            && self.view.read(cx).editor().alternative_version() != self.saved_version
+    }
+
     pub fn is_dirty(&self, cx: &App) -> bool {
         let ed = self.view.read(cx).editor();
         if self.loading || self.diff.is_some() {
@@ -1080,6 +1089,89 @@ impl Workbench {
         })
     }
 
+    /// Whether an agent may write document `id`'s file through its editor: not while a save
+    /// or an Explorer move of the file is under way, and not when the file changed on disk
+    /// since the document read or wrote it (the editor's text is not what the agent saw).
+    /// `Err` says why not.
+    pub(crate) fn check_agent_write(&self, id: DocId) -> Result<(), String> {
+        let Some(doc) = self.doc(id) else {
+            return Err("the file is not open".to_string());
+        };
+        let name = doc.file_name();
+        let moving = doc.saves.moving > 0
+            || [doc.path.as_deref(), doc.key.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|p| self.is_moving(p));
+        if moving || doc.save_in_flight() || doc.save_queued() {
+            return Err(format!("{name} is being saved or moved; try again"));
+        }
+        if let (Some(path), false) = (&doc.path, doc.new_file)
+            && let Some(now) = nv_fs::stamp(path)
+            && Some(now) != doc.disk
+        {
+            return Err(format!(
+                "{name} changed on disk since it was opened; read it again"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Write document `id` right now after an agent's edit to its editor, the way a save
+    /// does: the file must still be as the document last read or wrote it, the stamp it
+    /// leaves is the document's, and the servers hear of the save. The edit stays in the
+    /// editor if the write fails (the document is then dirty, with the error in the status
+    /// bar), as VS Code keeps agent edits in the model when the save fails.
+    pub(crate) fn save_agent_edit(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let Some(ix) = self.index_of(id) else { return };
+        let doc = &self.documents[ix];
+        let Some(path) = doc.path.clone() else { return };
+        let ed = doc.view.read(cx).editor();
+        let (rope, version) = (ed.rope().clone(), ed.alternative_version());
+        match nv_fs::save_checked(&path, &rope, &doc.meta, doc.disk) {
+            Ok(stamp) => {
+                let d = &mut self.documents[ix];
+                d.saved_version = version;
+                d.disk = stamp;
+                d.conflict = false;
+                d.changed_on_disk = false;
+                d.new_file = false;
+                self.clear_message(&MessageSource::Save(id));
+                self.lsp_saved(id, cx);
+                if Some(&path) == crate::settings::user_settings_file(cx).as_ref() {
+                    cx.defer(crate::settings::reload_user_settings);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "saving an agent edit failed");
+                self.message = Some(StatusMessage {
+                    text: err.to_string(),
+                    source: MessageSource::Save(id),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// Document `id`'s editor now holds what was read from its file (`meta`, `stamp`), the
+    /// agent having changed it on disk: the document is clean at that text.
+    pub(crate) fn adopt_disk_text(
+        &mut self,
+        id: DocId,
+        version: u64,
+        meta: FileMeta,
+        stamp: Option<nv_fs::DiskStamp>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(d) = self.doc_mut(id) else { return };
+        d.saved_version = version;
+        d.meta = meta;
+        d.disk = stamp;
+        d.conflict = false;
+        d.changed_on_disk = false;
+        cx.notify();
+    }
+
     /// VS Code `doSave` through the document's `SaveSequentializer`: a save of the text
     /// already being written to the same path joins that write; while another is being
     /// written, this one queues after it and snapshots the text when it runs. Resolves to
@@ -1274,6 +1366,17 @@ impl Workbench {
             .await;
         })
         .detach();
+    }
+
+    /// Revert document `id` to its file, as the conflict dialog's Revert does. For tests.
+    #[doc(hidden)]
+    pub fn revert_document_for_test(
+        &mut self,
+        id: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reload_document(id, true, window, cx);
     }
 
     /// [`reload_document`](Self::reload_document)'s result arriving. For tests, with the

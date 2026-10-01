@@ -88,6 +88,10 @@ pub trait Documents {
     fn open_text(&self, path: &Path, cx: &App) -> Option<String>;
     /// Apply `edits` to the open document for `path`, and save it.
     fn edit_open(&self, path: &Path, edits: &[TextEdit], cx: &mut App) -> Result<(), String>;
+    /// The open editor for `path` has unsaved changes.
+    fn is_dirty(&self, _path: &Path, _cx: &App) -> bool {
+        false
+    }
     /// These files changed on disk: reload their editors.
     fn reload(&self, paths: &[PathBuf], cx: &mut App);
     /// Show `path` in an editor, at `line` (1-based) when given.
@@ -124,6 +128,9 @@ impl HostDelegate for Delegate<'_> {
     }
     fn edit_open(&mut self, path: &Path, edits: &[TextEdit]) -> Result<(), String> {
         self.docs.edit_open(path, edits, self.cx)
+    }
+    fn is_dirty(&mut self, path: &Path) -> bool {
+        self.docs.is_dirty(path, self.cx)
     }
 }
 

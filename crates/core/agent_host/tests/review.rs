@@ -17,6 +17,7 @@ use std::{
 #[derive(Default)]
 struct Docs {
     open: HashMap<PathBuf, String>,
+    dirty: Vec<PathBuf>,
 }
 
 impl HostDelegate for Docs {
@@ -27,6 +28,9 @@ impl HostDelegate for Docs {
         let text = self.open.get_mut(path).ok_or("not open")?;
         *text = apply_text_edits(text, edits)?;
         fs::write(path, text.as_bytes()).map_err(|e| e.to_string())
+    }
+    fn is_dirty(&mut self, path: &Path) -> bool {
+        self.dirty.iter().any(|p| p == path)
     }
 }
 
@@ -41,10 +45,48 @@ struct Harness {
 impl Harness {
     /// A session whose one turn runs `steps` in a directory holding `files`.
     fn new(files: &[(&str, &str)], steps: impl Fn(&Path) -> serde_json::Value) -> Harness {
+        Self::build(files, steps, false)
+    }
+
+    /// [`Harness::new`] in a git repository, so the changes the agent makes on disk with its
+    /// own tools are found at the end of the turn.
+    fn in_repo(files: &[(&str, &str)], steps: impl Fn(&Path) -> serde_json::Value) -> Harness {
+        Self::build(files, steps, true)
+    }
+
+    fn build(
+        files: &[(&str, &str)],
+        steps: impl Fn(&Path) -> serde_json::Value,
+        repo: bool,
+    ) -> Harness {
         let dir = tempfile::tempdir().expect("tempdir");
         let cwd = dir.path().canonicalize().expect("canonical");
         for (name, text) in files {
             fs::write(cwd.join(name), text).expect("write");
+        }
+        if repo {
+            for args in [
+                &["init", "-q"][..],
+                &["add", "-A"],
+                &[
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@example.com",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "init",
+                ],
+            ] {
+                let out = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&cwd)
+                    .args(args)
+                    .output()
+                    .expect("git");
+                assert!(out.status.success(), "git {args:?}");
+            }
         }
         let script = Script {
             turns: vec![Turn {
@@ -146,6 +188,47 @@ fn undo_in_an_open_editor_is_an_edit_of_the_document() {
     assert!(changed.is_empty(), "the editor did it: nothing to reload");
     assert_eq!(h.docs.open[&a], BEFORE);
     assert_eq!(h.read("a.txt"), BEFORE);
+}
+
+/// An editor with the user's unsaved typing is not the agent's text: a decision does not read
+/// it as the file's current text, and an undo does not touch it (X1-I4).
+#[test]
+fn a_dirty_editor_is_not_read_as_the_agents_text_and_is_not_undone() {
+    let mut h = Harness::in_repo(
+        &[("a.txt", BEFORE)],
+        |cwd| json!([{"do": "disk", "path": cwd.join("a.txt"), "content": AFTER}]),
+    );
+    let a = h.path("a.txt");
+    // Open with the user's typing on the first line; the agent's own tool rewrites the disk.
+    h.docs.open.insert(a.clone(), format!("typed {BEFORE}"));
+    h.docs.dirty.push(a.clone());
+    h.turn();
+    h.until(|s| !s.review().is_empty());
+    let err = h
+        .session
+        .review_decision(ReviewDecision::UndoFile(a.clone()), &mut h.docs)
+        .expect_err("refused");
+    assert!(err.contains("unsaved changes"), "{err}");
+    assert_eq!(
+        h.docs.open[&a],
+        format!("typed {BEFORE}"),
+        "the editor is as it was"
+    );
+    assert_eq!(h.read("a.txt"), AFTER, "nothing was written");
+    let file = h.session.review().file(&a).expect("still to review");
+    assert_eq!(file.baseline.as_deref(), Some(BEFORE));
+    assert_eq!(
+        file.current.as_deref(),
+        Some(AFTER),
+        "the agent's text, not the editor's"
+    );
+    // Saved, it is clean: the same undo now puts the file back.
+    h.docs.dirty.clear();
+    h.docs.open.insert(a.clone(), AFTER.into());
+    h.session
+        .review_decision(ReviewDecision::UndoFile(a.clone()), &mut h.docs)
+        .expect("undo");
+    assert_eq!(h.docs.open[&a], BEFORE);
 }
 
 #[test]

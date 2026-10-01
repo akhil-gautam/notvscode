@@ -8,8 +8,15 @@ pub trait HostDelegate {
     fn open_text(&mut self, path: &Path) -> Option<String>;
 
     /// Apply `edits` (byte ranges into [`HostDelegate::open_text`]) to the open document for
-    /// `path` as one undo step, then save it.
+    /// `path` as one undo step, and save it unless it has unsaved changes of the user's.
     fn edit_open(&mut self, path: &Path, edits: &[TextEdit]) -> Result<(), String>;
+
+    /// The open document for `path` has changes that are not saved. Its text is the user's
+    /// as much as the agent's: a review decision never reads it as the agent's, and never
+    /// edits it.
+    fn is_dirty(&mut self, _path: &Path) -> bool {
+        false
+    }
 }
 
 /// No editors: every file is read and written on disk.

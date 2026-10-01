@@ -47,6 +47,15 @@ pub fn setup(cx: &mut TestAppContext, args: &[&str]) -> Harness {
     h
 }
 
+/// The fake server and the fake agent (running in the temp directory on `script`).
+pub fn setup_chat(
+    cx: &mut TestAppContext,
+    script: impl FnOnce(&Path) -> nv_fake_agent::Script,
+) -> Harness {
+    let config = fake_config(&[]);
+    super::setup_chat_with(cx, script, move |cx| cx.set_global(config))
+}
+
 /// Run the app until `done` holds (the server works on other threads meanwhile).
 pub fn until(
     cx: &mut TestAppContext,

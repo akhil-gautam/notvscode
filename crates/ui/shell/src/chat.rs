@@ -184,6 +184,17 @@ impl Documents for WorkbenchDocuments {
         Some(wb.read(cx).documents[ix].view.read(cx).editor().text())
     }
 
+    fn is_dirty(&self, path: &Path, cx: &App) -> bool {
+        self.find(path, cx)
+            .is_some_and(|(wb, ix)| wb.read(cx).documents[ix].has_unsaved_edits(cx))
+    }
+
+    /// The agent's edit goes into the editor as one undo step. VS Code saves the model
+    /// afterwards (`textFileService.save(uri,{reason:2,skipSaveParticipants:!0})` in the chat
+    /// editing entry's `acceptAgentEdits`); here that save is the document's own: checked
+    /// against the file's stamp, leaving its new stamp, and announced to the language
+    /// servers. A document with unsaved changes of the user's is not written (their typing
+    /// would reach the disk unasked): it keeps the edit, dirty, for the user or auto save.
     fn edit_open(&self, path: &Path, edits: &[TextEdit], cx: &mut App) -> Result<(), String> {
         let (wb, ix) = self
             .find(path, cx)
@@ -193,32 +204,36 @@ impl Documents for WorkbenchDocuments {
             if doc.meta.read_only {
                 return Err(format!("{} is read-only", doc.file_name()));
             }
-            let (view, meta) = (doc.view.clone(), doc.meta.clone());
-            let path = doc.path.clone().unwrap_or_else(|| path.to_path_buf());
+            let (id, view) = (doc.id, doc.view.clone());
+            let dirty = doc.has_unsaved_edits(cx);
+            if !dirty {
+                wb.check_agent_write(id)?;
+            }
             view.update(cx, |v, cx| v.update_editor(cx, |ed| ed.apply_edits(edits)))
                 .map_err(|e| e.to_string())?;
-            let (rope, version) = {
-                let ed = view.read(cx).editor();
-                (ed.rope().clone(), ed.alternative_version())
-            };
-            nv_fs::save(&path, &rope, &meta).map_err(|e| e.to_string())?;
-            wb.documents[ix].saved_version = version;
+            if !dirty {
+                wb.save_agent_edit(id, cx);
+            }
             cx.notify();
             Ok(())
         })
     }
 
+    /// Files the agent changed on disk take their new text in clean editors, as edits to
+    /// the editor they have (one undo step, and the language servers keep hearing of it).
     fn reload(&self, paths: &[PathBuf], cx: &mut App) {
         for path in paths {
             let Some((wb, ix)) = self.find(path, cx) else {
                 continue;
             };
             let doc = &wb.read(cx).documents[ix];
-            // An editor with unsaved changes keeps them, as VS Code does.
-            if doc.is_dirty(cx) {
+            // An editor with unsaved changes keeps them, as VS Code does; plan 3's disk
+            // check reports the conflict when the user saves. A read-only one cannot take
+            // edits: the same check reloads it.
+            if doc.is_dirty(cx) || doc.meta.read_only || doc.new_file {
                 continue;
             }
-            let view = doc.view.clone();
+            let (id, view) = (doc.id, doc.view.clone());
             let loaded = match nv_fs::load(path) {
                 Ok(l) => l,
                 Err(err) => {
@@ -235,11 +250,7 @@ impl Documents for WorkbenchDocuments {
             });
             match result {
                 Ok(version) => wb.update(cx, |wb, cx| {
-                    if let Some(d) = wb.documents.get_mut(ix) {
-                        d.saved_version = version;
-                        d.meta = loaded.meta;
-                    }
-                    cx.notify();
+                    wb.adopt_disk_text(id, version, loaded.meta, loaded.stamp, cx)
                 }),
                 Err(err) => tracing::warn!(%err, "reload after an agent change"),
             }

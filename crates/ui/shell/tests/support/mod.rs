@@ -46,6 +46,16 @@ pub fn setup_chat(cx: &mut TestAppContext, script: impl FnOnce(&Path) -> Script)
     start(cx, Some(script), |_| {})
 }
 
+/// [`setup_chat`], with `configure` run after `init` and before the window opens.
+pub fn setup_chat_with(
+    cx: &mut TestAppContext,
+    script: impl FnOnce(&Path) -> Script,
+    configure: impl FnOnce(&mut gpui::App),
+) -> Harness {
+    cx.executor().allow_parking();
+    start(cx, Some(script), configure)
+}
+
 fn start(
     cx: &mut TestAppContext,
     script: Option<impl FnOnce(&Path) -> Script>,

@@ -40,7 +40,8 @@ pub fn apply_text_edits(text: &str, edits: &[TextEdit]) -> Result<String, String
     Ok(out)
 }
 
-/// The text the user sees for `path`: its open editor, else the disk (`None`: no file).
+/// The text the user sees for `path`: its open editor (clean, so the file's), else the disk
+/// (`None`: no file).
 fn visible_text(path: &Path, docs: &mut dyn HostDelegate) -> Option<String> {
     docs.open_text(path)
         .or_else(|| std::fs::read_to_string(path).ok())
@@ -49,6 +50,16 @@ fn visible_text(path: &Path, docs: &mut dyn HostDelegate) -> Option<String> {
 /// Carry out `action`. Returns the path when the file changed on disk (not through an editor).
 fn apply(action: ReviewAction, docs: &mut dyn HostDelegate) -> Result<Option<PathBuf>, String> {
     let fail = |path: &Path, e: String| format!("{}: {e}", path.display());
+    // The document holds the user's unsaved typing along with the agent's text, and the
+    // hunks are ranges into the agent's: VS Code undoes in the model and saves only when
+    // `allEditsAreFromUs`; here nothing is written or edited until the user has saved or
+    // reverted, so their typing is never undone with the agent's change.
+    if docs.is_dirty(action.path()) {
+        return Err(fail(
+            action.path(),
+            "it has unsaved changes; save or revert it first".to_string(),
+        ));
+    }
     match action {
         ReviewAction::Edit { path, edits } => {
             if docs.open_text(&path).is_some() {
@@ -100,6 +111,11 @@ impl AgentSession {
             }
         };
         for path in &paths {
+            // The record is the agent's text; an editor with unsaved changes is the user's
+            // text on top of it, and is never read as the agent's.
+            if docs.is_dirty(path) {
+                continue;
+            }
             let text = visible_text(path, docs);
             self.review_mut().sync_current(path, text);
         }
