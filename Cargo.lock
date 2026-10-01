@@ -3644,6 +3644,7 @@ name = "nv_widgets"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "nv_icons",
  "unicode-segmentation",
 ]
 

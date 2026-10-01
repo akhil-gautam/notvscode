@@ -1,0 +1,327 @@
+//! The context menu widget: keyboard, pointer and dismissal, driven through gpui's test
+//! platform.
+use gpui::{
+    AnyWindowHandle, Context, Entity, Focusable, Modifiers, MouseButton, Render, TestAppContext,
+    VisualTestContext, Window, div, point, prelude::*, px,
+};
+use nv_widgets::context_menu::{
+    ContextMenu, ContextMenuEvent, Entry, MOUSE_UP_ARM_DELAY, MenuStyle, Rect, SUBMENU_CLOSE_DELAY,
+    SUBMENU_OPEN_DELAY,
+};
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+struct Host {
+    menu: Entity<ContextMenu>,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.menu.clone())
+    }
+}
+
+fn style() -> MenuStyle {
+    MenuStyle {
+        font_family: ".SystemUIFont".into(),
+        background: gpui::black(),
+        foreground: gpui::white(),
+        selection_background: gpui::blue(),
+        selection_foreground: gpui::white(),
+        selection_border: gpui::red(),
+        separator: gpui::opaque_grey(0.5, 1.),
+        border: gpui::opaque_grey(0.3, 1.),
+        disabled_foreground: gpui::opaque_grey(0.5, 1.),
+    }
+}
+
+fn entries() -> Vec<Entry> {
+    vec![
+        Entry::item("cut", "Cut").with_keybinding("⌘X"),
+        Entry::item("copy", "Copy").with_keybinding("⌘C"),
+        Entry::Separator,
+        Entry::item("paste", "Paste").disabled(),
+        Entry::item("palette", "Command Palette..."),
+        Entry::submenu(
+            "More",
+            vec![Entry::item("one", "One"), Entry::item("two", "Two")],
+        ),
+    ]
+}
+
+type Events = Rc<RefCell<Vec<ContextMenuEvent>>>;
+
+fn open(
+    cx: &mut TestAppContext,
+    anchor: Rect,
+) -> (gpui::WindowHandle<Host>, Entity<ContextMenu>, Events) {
+    let events: Events = Rc::default();
+    let sink = events.clone();
+    let window = cx.add_window(move |window, cx| {
+        let menu = cx.new(|cx| ContextMenu::new(entries(), anchor, style(), window, cx));
+        cx.subscribe(&menu, move |_: &mut Host, _, ev: &ContextMenuEvent, _| {
+            sink.borrow_mut().push(ev.clone())
+        })
+        .detach();
+        window.focus(&menu.focus_handle(cx), cx);
+        Host { menu }
+    });
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    let menu = window.update(cx, |h, _, _| h.menu.clone()).unwrap();
+    (window, menu, events)
+}
+
+fn any(window: gpui::WindowHandle<Host>) -> AnyWindowHandle {
+    window.into()
+}
+
+fn bounds(
+    cx: &mut TestAppContext,
+    window: gpui::WindowHandle<Host>,
+    selector: &'static str,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    let mut vcx = VisualTestContext::from_window(any(window), cx);
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    vcx.debug_bounds(selector)
+}
+
+fn wait(cx: &mut TestAppContext, d: Duration) {
+    cx.executor().advance_clock(d);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_menu_opens_below_and_to_the_right_of_the_pointer(cx: &mut TestAppContext) {
+    let (window, _, _) = open(cx, Rect::new(100., 80., 2., 2.));
+    let b = bounds(cx, window, "context-menu-0").expect("drawn");
+    assert_eq!(f32::from(b.origin.x), 100.);
+    assert_eq!(f32::from(b.origin.y), 82.);
+}
+
+#[gpui::test]
+fn a_menu_opened_near_the_corner_stays_inside_the_window(cx: &mut TestAppContext) {
+    let (window, _, _) = open(cx, Rect::new(0., 0., 2., 2.));
+    let viewport = window.update(cx, |_, w, _| w.viewport_size()).unwrap();
+    let (x, y) = (
+        f32::from(viewport.width) - 6.,
+        f32::from(viewport.height) - 6.,
+    );
+    window
+        .update(cx, |h, window, cx| {
+            let menu = cx.new(|cx| {
+                ContextMenu::new(entries(), Rect::new(x, y, 2., 2.), style(), window, cx)
+            });
+            window.focus(&menu.focus_handle(cx), cx);
+            h.menu = menu;
+        })
+        .unwrap();
+    let b = bounds(cx, window, "context-menu-0").expect("drawn");
+    assert!(f32::from(b.right()) <= f32::from(viewport.width));
+    assert!(f32::from(b.bottom()) <= f32::from(viewport.height));
+    assert!(f32::from(b.origin.x) >= 0. && f32::from(b.origin.y) >= 0.);
+}
+
+#[gpui::test]
+fn down_skips_separators_and_disabled_items_and_enter_runs_the_item(cx: &mut TestAppContext) {
+    let (window, menu, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    cx.simulate_keystrokes(any(window), "down down down");
+    assert_eq!(
+        menu.read_with(cx, |m, _| m.nav().focused(0)),
+        Some(4),
+        "Cut, Copy, then past the separator and disabled Paste"
+    );
+    cx.simulate_keystrokes(any(window), "enter");
+    assert_eq!(
+        *events.borrow(),
+        vec![ContextMenuEvent::Activate("palette".into())]
+    );
+}
+
+#[gpui::test]
+fn home_end_and_up_move_the_focus(cx: &mut TestAppContext) {
+    let (window, menu, _) = open(cx, Rect::new(100., 80., 2., 2.));
+    let focused = |cx: &mut TestAppContext| menu.read_with(cx, |m, _| m.nav().focused(0));
+    cx.simulate_keystrokes(any(window), "end");
+    assert_eq!(focused(cx), Some(5));
+    cx.simulate_keystrokes(any(window), "home");
+    assert_eq!(focused(cx), Some(0));
+    cx.simulate_keystrokes(any(window), "up");
+    assert_eq!(focused(cx), Some(5), "up from the first wraps to the last");
+}
+
+#[gpui::test]
+fn space_runs_the_item_too(cx: &mut TestAppContext) {
+    let (window, _, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    cx.simulate_keystrokes(any(window), "down space");
+    assert_eq!(
+        *events.borrow(),
+        vec![ContextMenuEvent::Activate("cut".into())]
+    );
+}
+
+#[gpui::test]
+fn typing_a_letter_jumps_to_the_matching_item(cx: &mut TestAppContext) {
+    let (window, menu, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    cx.simulate_keystrokes(any(window), "c");
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().focused(0)), Some(0));
+    cx.simulate_keystrokes(any(window), "c");
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().focused(0)), Some(1));
+    cx.simulate_keystrokes(any(window), "c");
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().focused(0)), Some(4));
+    assert!(events.borrow().is_empty(), "jumping does not run anything");
+}
+
+#[gpui::test]
+fn right_opens_the_submenu_left_closes_it_and_escape_closes_only_the_submenu(
+    cx: &mut TestAppContext,
+) {
+    let (window, menu, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    cx.simulate_keystrokes(any(window), "end right");
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().depth()), 2);
+    assert!(bounds(cx, window, "context-menu-1").is_some());
+    let sub = bounds(cx, window, "context-menu-1").unwrap();
+    let parent = bounds(cx, window, "context-menu-0").unwrap();
+    assert!(
+        f32::from(sub.origin.x) >= f32::from(parent.right()) - 2.,
+        "to the right of its parent"
+    );
+    cx.simulate_keystrokes(any(window), "down enter");
+    assert_eq!(
+        *events.borrow(),
+        vec![ContextMenuEvent::Activate("two".into())]
+    );
+
+    let (window, menu, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    cx.simulate_keystrokes(any(window), "end right left");
+    assert_eq!(
+        menu.read_with(cx, |m, _| m.nav().depth()),
+        1,
+        "left closes it"
+    );
+    cx.simulate_keystrokes(any(window), "right escape");
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().depth()), 1);
+    assert!(events.borrow().is_empty(), "escape closed the submenu only");
+    cx.simulate_keystrokes(any(window), "escape");
+    assert_eq!(*events.borrow(), vec![ContextMenuEvent::Dismiss]);
+}
+
+#[gpui::test]
+fn a_click_outside_dismisses_and_a_left_click_is_swallowed(cx: &mut TestAppContext) {
+    let (window, _, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    bounds(cx, window, "context-menu-0").expect("drawn");
+    let mut vcx = VisualTestContext::from_window(any(window), cx);
+    vcx.simulate_click(point(px(700.), px(500.)), Modifiers::none());
+    assert_eq!(*events.borrow(), vec![ContextMenuEvent::Dismiss]);
+}
+
+#[gpui::test]
+fn a_right_click_outside_dismisses_too(cx: &mut TestAppContext) {
+    let (window, _, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    bounds(cx, window, "context-menu-0").expect("drawn");
+    let mut vcx = VisualTestContext::from_window(any(window), cx);
+    vcx.simulate_mouse_down(
+        point(px(700.), px(500.)),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+    assert_eq!(*events.borrow(), vec![ContextMenuEvent::Dismiss]);
+}
+
+#[gpui::test]
+fn a_press_inside_the_menu_does_not_dismiss(cx: &mut TestAppContext) {
+    let (window, _, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    let b = bounds(cx, window, "context-menu-0").expect("drawn");
+    let mut vcx = VisualTestContext::from_window(any(window), cx);
+    vcx.simulate_mouse_down(
+        point(b.origin.x + px(2.), b.origin.y + px(2.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    assert!(events.borrow().is_empty());
+}
+
+#[gpui::test]
+fn clicking_an_item_runs_it_once_the_menu_takes_clicks(cx: &mut TestAppContext) {
+    let (window, _, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    let item = bounds(cx, window, "context-menu-item-0-1").expect("Copy drawn");
+    {
+        let mut vcx = VisualTestContext::from_window(any(window), cx);
+        vcx.simulate_click(item.center(), Modifiers::none());
+    }
+    assert!(
+        events.borrow().is_empty(),
+        "the release of the click that opened the menu must not run an item"
+    );
+    wait(cx, MOUSE_UP_ARM_DELAY + Duration::from_millis(1));
+    let mut vcx = VisualTestContext::from_window(any(window), cx);
+    vcx.simulate_click(item.center(), Modifiers::none());
+    assert_eq!(
+        *events.borrow(),
+        vec![ContextMenuEvent::Activate("copy".into())]
+    );
+}
+
+#[gpui::test]
+fn a_disabled_item_cannot_be_clicked(cx: &mut TestAppContext) {
+    let (window, _, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    wait(cx, MOUSE_UP_ARM_DELAY + Duration::from_millis(1));
+    let item = bounds(cx, window, "context-menu-item-0-3").expect("Paste drawn");
+    let mut vcx = VisualTestContext::from_window(any(window), cx);
+    vcx.simulate_click(item.center(), Modifiers::none());
+    assert!(events.borrow().is_empty());
+}
+
+#[gpui::test]
+fn hovering_selects_an_item_and_a_submenu_opens_after_a_pause(cx: &mut TestAppContext) {
+    let (window, menu, _) = open(cx, Rect::new(100., 80., 2., 2.));
+    let more = bounds(cx, window, "context-menu-item-0-5").expect("More drawn");
+    {
+        let mut vcx = VisualTestContext::from_window(any(window), cx);
+        vcx.simulate_mouse_move(
+            point(more.center().x - px(5.), more.center().y),
+            None,
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_move(more.center(), None, Modifiers::none());
+    }
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().focused(0)), Some(5));
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().depth()), 1, "not yet");
+    wait(cx, SUBMENU_OPEN_DELAY + Duration::from_millis(1));
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().depth()), 2);
+    assert_eq!(
+        menu.read_with(cx, |m, _| m.nav().focused(1)),
+        None,
+        "opened by the pointer: nothing selected in it"
+    );
+}
+
+#[gpui::test]
+fn moving_to_another_item_closes_the_submenu_after_a_pause(cx: &mut TestAppContext) {
+    let (window, menu, _) = open(cx, Rect::new(100., 80., 2., 2.));
+    cx.simulate_keystrokes(any(window), "end right");
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().depth()), 2);
+    let copy = bounds(cx, window, "context-menu-item-0-1").expect("Copy drawn");
+    {
+        let mut vcx = VisualTestContext::from_window(any(window), cx);
+        vcx.simulate_mouse_move(
+            point(copy.center().x - px(4.), copy.center().y),
+            None,
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_move(copy.center(), None, Modifiers::none());
+    }
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().depth()), 2);
+    wait(cx, SUBMENU_CLOSE_DELAY + Duration::from_millis(1));
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().depth()), 1);
+}
+
+#[gpui::test]
+fn losing_the_focus_dismisses_the_menu(cx: &mut TestAppContext) {
+    let (window, _, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    window.update(cx, |_, window, cx| window.blur(cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(*events.borrow(), vec![ContextMenuEvent::Dismiss]);
+}
