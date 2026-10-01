@@ -166,16 +166,21 @@ impl Workbench {
     }
 
     /// Whether `handle` is one of the long-lived places focus can come back to: the
-    /// side bar's views while they are showing. Anything else (an editor, possibly of a
-    /// tab closed meanwhile) falls back to the active editor.
+    /// side bar's views and the panel while they are showing. Anything else (an editor,
+    /// possibly of a tab closed meanwhile) falls back to the active editor.
     fn restorable_focus(&self, handle: &gpui::FocusHandle, cx: &App) -> bool {
+        if self.panel_visible && *handle == self.panel_focus {
+            return true;
+        }
         if !self.sidebar_visible {
             return false;
         }
         match self.sidebar_view {
             crate::search_view::SidebarView::Explorer => *handle == self.explorer_focus,
             crate::search_view::SidebarView::Search => self.search.as_ref().is_some_and(|s| {
-                *handle == s.query.focus_handle(cx) || *handle == s.replace.focus_handle(cx)
+                [&s.query, &s.replace, &s.include, &s.exclude]
+                    .iter()
+                    .any(|input| *handle == input.focus_handle(cx))
             }),
         }
     }

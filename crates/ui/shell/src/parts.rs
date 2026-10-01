@@ -623,6 +623,22 @@ impl Workbench {
             )
     }
 
+    /// The style of tab `ix` of group `gi`: its colours follow whether it is the group's
+    /// active tab and whether the group is the active one, and nothing else (not keyboard
+    /// focus, not the window being active).
+    fn tab_style_of(&self, gi: usize, ix: usize, cx: &gpui::App) -> TabStyle {
+        let active = self.groups.groups()[gi].active_index() == Some(ix);
+        TabStyle::resolve(cx.theme(), active, gi == self.groups.active_index())
+    }
+
+    /// The styles [`render_tabs`](Self::render_tabs) gives group `gi`'s tabs. For tests.
+    #[doc(hidden)]
+    pub fn tab_styles(&self, gi: usize, cx: &gpui::App) -> Vec<TabStyle> {
+        (0..self.groups.groups()[gi].tabs().len())
+            .map(|ix| self.tab_style_of(gi, ix, cx))
+            .collect()
+    }
+
     /// Group `gi`'s tabs as VS Code's connected tabs: the active tab has the editor's
     /// surface, rounded top corners and shoulders curving into the strip; the others are
     /// strip-coloured with no separators (`--modern-ui-editor-tab-border: transparent`).
@@ -638,7 +654,6 @@ impl Workbench {
         let drop_border = color(t, "tab.dragAndDropBorder");
         let drop_at = self.tab_drop_line(gi, cx);
         let n_tabs = group.tabs().len();
-        let group_active = gi == self.groups.active_index();
         let descriptions = self.tab_descriptions(gi);
         let tabs: Vec<_> = group
             .tabs()
@@ -649,7 +664,7 @@ impl Workbench {
                 let doc = self.doc(tab.doc)?;
                 let id = doc.id;
                 let active = group.active_index() == Some(ix);
-                let st = TabStyle::resolve(t, active, group_active);
+                let st = self.tab_style_of(gi, ix, cx);
                 let shoulder = |left: bool| {
                     let r = px(l::TAB_SHOULDER_RADIUS);
                     div()

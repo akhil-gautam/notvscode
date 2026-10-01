@@ -50,7 +50,21 @@ fn same_name_tabs_get_descriptions() {
 fn tildify_writes_home_as_tilde() {
     let home = Some(Path::new("/Users/me"));
     assert_eq!(tildify(Path::new("/Users/me/p/a"), home), "~/p/a");
-    assert_eq!(tildify(Path::new("/Users/me"), home), "~");
+    // The bundle's `W5`: only `home/` becomes `~/`; the home directory itself is unchanged.
+    assert_eq!(tildify(Path::new("/Users/me"), home), "/Users/me");
+    assert_eq!(tildify(Path::new("/Users/me/"), home), "~/");
+    assert_eq!(tildify(Path::new(""), home), "");
+    assert_eq!(
+        tildify(Path::new("/Users/me/p"), Some(Path::new("/Users/me/"))),
+        "~/p"
+    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            tildify(Path::new("/users/ME/p"), home),
+            "~/p",
+            "macOS ignores case"
+        );
+    }
     assert_eq!(tildify(Path::new("/Users/meow/a"), home), "/Users/meow/a");
     assert_eq!(tildify(Path::new("/tmp"), None), "/tmp");
 }

@@ -399,3 +399,23 @@ fn clicking_away_does_not_steal_focus_from_the_click_target(cx: &mut TestAppCont
         .unwrap();
     assert!(explorer, "the click target keeps the focus");
 }
+
+#[gpui::test]
+fn escape_gives_focus_back_to_the_panel(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let p = h.file("a.txt", "a");
+    h.open(cx, &p);
+    cx.simulate_keystrokes(h.any, "cmd-j");
+    cx.run_until_parked();
+    let focused = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, window, _| wb.panel_focus.is_focused(window))
+            .unwrap()
+    };
+    assert!(focused(cx), "the panel has the focus after it opens");
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    assert!(in_quick_open(cx, h.window));
+    cx.simulate_keystrokes(h.any, "escape");
+    assert!(!in_quick_open(cx, h.window));
+    assert!(focused(cx), "back in the panel, not the editor");
+}

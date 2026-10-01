@@ -171,11 +171,28 @@ pub fn compare_file_names_default(a: &str, b: &str) -> Ordering {
         .then_with(|| a.cmp(b))
 }
 
-/// VS Code `tildify`: `path` with the home directory written as `~`.
+/// VS Code's `tildify` (`W5` in the bundle): `path` with the home directory and the
+/// separator after it written as `~/`. A path that is the home directory itself, with no
+/// trailing separator, stays as it is. macOS compares case-insensitively, like the bundle.
 pub fn tildify(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
-    match home.and_then(|h| path.strip_prefix(h).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
+    let text = path.to_string_lossy();
+    let Some(home) = home.map(|h| h.to_string_lossy()) else {
+        return text.into_owned();
+    };
+    if text.is_empty() || home.is_empty() {
+        return text.into_owned();
+    }
+    let prefix = format!("{}/", home.trim_end_matches('/'));
+    let starts = text.get(..prefix.len()).is_some_and(|head| {
+        if cfg!(target_os = "macos") {
+            head.to_lowercase() == prefix.to_lowercase()
+        } else {
+            head == prefix
+        }
+    });
+    if starts {
+        format!("~/{}", &text[prefix.len()..])
+    } else {
+        text.into_owned()
     }
 }
