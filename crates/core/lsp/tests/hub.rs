@@ -233,6 +233,33 @@ fn files_outside_the_workspace_get_a_server_rooted_at_their_folder() {
     );
 }
 
+/// A server that exits before `initialize` completes is reported with its last stderr
+/// line (the spec's "{name} failed to start: {last stderr line}").
+#[test]
+fn a_server_that_dies_during_initialize_reports_its_last_stderr_line() {
+    let mut hub = hub(&[
+        "--stderr",
+        "error: Unknown binary 'fake' in toolchain",
+        "--die-on-init",
+    ]);
+    let p = path("a.fake");
+    hub.open(&p, "fake", &Rope::from_str("x"));
+    let events = pump(&mut hub, "the failure", |_, events| {
+        events.iter().any(|e| matches!(e, HubEvent::Failed { .. }))
+    });
+    let message = events
+        .iter()
+        .find_map(|e| match e {
+            HubEvent::Failed { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        message,
+        "Fake failed to start: error: Unknown binary 'fake' in toolchain"
+    );
+}
+
 #[test]
 fn a_missing_server_is_reported_once() {
     let mut hub = LspHub::new(HubConfig {

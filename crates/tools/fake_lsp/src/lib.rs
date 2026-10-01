@@ -24,7 +24,7 @@
 //! (formatting replaces the whole document), `--no-document-formatting` (range formatting
 //! only), `--format-delay MS` (formatting answers late), `--delay METHOD MS` (that method
 //! answers late), `--include-current` (completions list the word being typed), `--extra-actions N`
-//! (N more rewrites among the code actions), `--never-answer METHOD` (that method's
+//! (N more rewrites among the code actions), `--die-on-init` (exit when `initialize` arrives), `--never-answer METHOD` (that method's
 //! requests are never answered), `--lazy-symbols` (workspace symbols without ranges, to resolve).
 
 // lsp-types keys `WorkspaceEdit::changes` by `Uri`, whose hash and equality are its string
@@ -83,6 +83,8 @@ pub struct Options {
     /// `--bad-delta`: a semantic tokens delta names tokens that are not there, and the full
     /// request that follows is answered a few seconds late.
     pub bad_delta: bool,
+    /// `--die-on-init`: exits (code 1) when `initialize` arrives, without a reply.
+    pub die_on_init: bool,
 }
 
 impl Options {
@@ -106,6 +108,7 @@ impl Options {
                 "--include-current" => o.include_current = true,
                 "--lazy-symbols" => o.lazy_symbols = true,
                 "--bad-delta" => o.bad_delta = true,
+                "--die-on-init" => o.die_on_init = true,
                 "--never-answer" => o.never.extend(it.next().map(str::to_string)),
                 "--extra-actions" => {
                     o.extra_actions = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
@@ -428,6 +431,9 @@ impl<W: Write> Server<W> {
 
     fn on_request(&mut self, method: &str, id: &Value, params: Value) -> io::Result<Flow> {
         if method == "initialize" {
+            if self.options.die_on_init {
+                return Ok(Flow::Exit(1));
+            }
             if self.options.init_delay_ms > 0 {
                 std::thread::sleep(Duration::from_millis(self.options.init_delay_ms));
             }

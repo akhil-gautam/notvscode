@@ -543,3 +543,41 @@ fn replies_that_beat_the_first_poll_are_not_lost() {
         }
     }
 }
+
+/// A process that closes its output and stays alive is killed after the stop timeout, and
+/// the end of the connection is reported (`reap` locked the child twice and hung).
+#[test]
+fn a_server_that_closes_stdout_but_stays_alive_is_killed_and_reported() {
+    use std::process::{Command, Stdio};
+    let launcher = |_: &nv_lsp::ServerCommand, _: &std::path::Path| {
+        Command::new("sh")
+            .args(["-c", "exec 1>&-; sleep 60"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map(Transport::Process)
+    };
+    let (tx, rx) = async_channel::unbounded();
+    let options = StartOptions {
+        name: "lingering".into(),
+        root: PathBuf::from("/ws"),
+        initialization_options: None,
+    };
+    let started = std::time::Instant::now();
+    let _server =
+        LanguageServer::start(ServerId(3), &fake_command(&[]), options, &launcher, tx).unwrap();
+    let ServerEvent::Exited(info) =
+        wait_for(&rx, "exited", |e| matches!(e, ServerEvent::Exited(_)))
+    else {
+        unreachable!()
+    };
+    assert!(!info.requested);
+    // Killed by the reaper, not exited by itself: no exit code.
+    assert_eq!(info.code, None);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
+}

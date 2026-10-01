@@ -291,6 +291,9 @@ impl LanguageServer {
                                 .notify::<Note<Initialized>>(lsp_types::InitializedParams {});
                             ServerEvent::Initialized(Box::new(result))
                         }
+                        // The process went away: `Exited` follows with its stderr, which
+                        // is the reason worth showing.
+                        Err(RequestError::Stopped) => return,
                         Err(err) => ServerEvent::InitializeFailed(err.to_string()),
                     };
                     let _ = handshake_events.try_send((id, event));
@@ -472,7 +475,10 @@ fn missing_pipe() -> std::io::Error {
 fn reap(child: &Mutex<std::process::Child>) -> Option<i32> {
     let deadline = Instant::now() + STOP_TIMEOUT;
     loop {
-        match lock(child).try_wait() {
+        // Its own statement: a guard held by the `match` scrutinee would still be alive in
+        // the arm that locks the child again, and the arm would wait for itself.
+        let status = lock(child).try_wait();
+        match status {
             Ok(Some(status)) => return status.code(),
             Ok(None) if Instant::now() < deadline => {}
             Ok(None) => {
