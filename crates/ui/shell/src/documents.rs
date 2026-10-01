@@ -1285,20 +1285,31 @@ impl Workbench {
             .copied()
             .filter(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
             .collect();
-        self.confirm_close(gid, ids, asking, window, cx);
+        self.confirm_close(gid, ids, asking, Vec::new(), window, cx);
     }
 
     /// `ids` close in group `gid` once every document of `asking` that is still unsaved has
-    /// been answered for.
+    /// been answered for. `declined` are those answered "Don't Save". A tab that is
+    /// unsaved by then and was not answered for (edited during a slow save, say) is asked
+    /// about too: nothing closes with an edit nobody agreed to lose.
     fn confirm_close(
         &mut self,
         gid: GroupId,
         ids: Vec<DocId>,
         mut asking: Vec<DocId>,
+        declined: Vec<DocId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         asking.retain(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)));
+        if asking.is_empty() {
+            asking = ids
+                .iter()
+                .copied()
+                .filter(|id| !declined.contains(id))
+                .filter(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
+                .collect();
+        }
         let Some(group) = self.groups.index_of_group(gid) else {
             self.focus_active_editor(window, cx);
             return;
@@ -1337,10 +1348,13 @@ impl Workbench {
             let Ok(choice) = answer.await else { return };
             let ids_after = ids.clone();
             let asking_after = asking.clone();
+            let declined_after = declined.clone();
             let saved = update_workbench(&this, cx, move |wb, window, cx| match choice {
                 0 => Some(wb.save_document(first, false, window, cx)),
                 1 => {
-                    wb.confirm_close(gid, ids, asking, window, cx);
+                    let mut declined = declined;
+                    declined.push(first);
+                    wb.confirm_close(gid, ids, asking, declined, window, cx);
                     None
                 }
                 _ => {
@@ -1353,7 +1367,7 @@ impl Workbench {
             let saved = saved.await;
             update_workbench(&this, cx, move |wb, window, cx| {
                 if saved && wb.doc(first).is_some_and(|d| !d.is_dirty(cx)) {
-                    wb.confirm_close(gid, ids_after, asking_after, window, cx);
+                    wb.confirm_close(gid, ids_after, asking_after, declined_after, window, cx);
                 } else {
                     wb.focus_active_editor(window, cx);
                 }

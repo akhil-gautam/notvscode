@@ -477,9 +477,8 @@ fn a_group_closing_mid_drag_does_not_panic_the_sash(cx: &mut TestAppContext) {
     vcx.run_until_parked();
 }
 
-fn ask(h: &Harness, cx: &mut TestAppContext) -> String {
+fn ask(cx: &mut TestAppContext) -> String {
     let (message, _) = cx.pending_prompt().expect("a prompt");
-    let _ = h;
     message
         .trim_start_matches("Do you want to save the changes you made to ")
         .trim_end_matches('?')
@@ -509,10 +508,10 @@ fn close_others_asks_most_recently_used_first_and_a_cancel_closes_nothing(cx: &m
     };
     close_others(cx);
     // Used last to first: c, b, d (tab order would be b, c, d).
-    assert_eq!(ask(&h, cx), "c.txt");
+    assert_eq!(ask(cx), "c.txt");
     cx.simulate_prompt_answer("Don't Save");
     cx.run_until_parked();
-    assert_eq!(ask(&h, cx), "b.txt");
+    assert_eq!(ask(cx), "b.txt");
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
@@ -521,6 +520,17 @@ fn close_others_asks_most_recently_used_first_and_a_cancel_closes_nothing(cx: &m
         ">[a.txt *b.txt c.txt d.txt]",
         "Cancel on the second question closes nothing (the editor asked about is shown)"
     );
+    // The tab answered "Don't Save" keeps its edit when a later question is cancelled.
+    let kept = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.documents
+                .iter()
+                .find(|d| d.file_name() == "c.txt")
+                .map(|d| (d.view.read(cx).editor().text(), d.is_dirty(cx)))
+        })
+        .unwrap();
+    assert_eq!(kept, Some(("xc.txt".to_string(), true)));
     // The questions moved the order; use them as the user did, a last.
     keys(&h, cx, "ctrl-4");
     keys(&h, cx, "ctrl-2");
@@ -528,9 +538,60 @@ fn close_others_asks_most_recently_used_first_and_a_cancel_closes_nothing(cx: &m
     keys(&h, cx, "ctrl-1");
     close_others(cx);
     for expected in ["c.txt", "b.txt", "d.txt"] {
-        assert_eq!(ask(&h, cx), expected);
+        assert_eq!(ask(cx), expected);
         cx.simulate_prompt_answer("Don't Save");
         cx.run_until_parked();
     }
     assert_eq!(show(&h, cx), ">[*a.txt]");
+}
+
+/// A tab that was clean when the close began and is edited while an earlier tab's save runs
+/// is asked about, not closed with its edit.
+#[gpui::test]
+fn a_tab_edited_during_a_slow_save_is_asked_about_not_closed(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    keys(&h, cx, "ctrl-1");
+    cx.simulate_input(h.any, "x"); // a is unsaved, b is clean
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.closeEditorsInGroup", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(ask(cx), "a.txt");
+    cx.simulate_prompt_answer("Save");
+    // Until a's write is running, nothing else happens.
+    for _ in 0..1_000 {
+        let flying = h
+            .window
+            .update(cx, |wb, _, _| {
+                wb.documents
+                    .iter()
+                    .any(|d| d.file_name() == "a.txt" && d.save_in_flight())
+            })
+            .unwrap();
+        if flying {
+            break;
+        }
+        assert!(cx.executor().tick(), "the save never started");
+    }
+    // The user types into b meanwhile.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb
+                .documents
+                .iter()
+                .find(|d| d.file_name() == "b.txt")
+                .map(|d| d.view.clone())
+                .unwrap();
+            view.update(cx, |v, cx| v.update_editor(cx, |e| e.input_text(None, "y")))
+                .ok();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(ask(cx), "b.txt", "b has an edit nobody agreed to lose");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(h.tabs(cx), 2, "Cancel keeps both tabs");
 }
