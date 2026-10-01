@@ -570,6 +570,21 @@ impl Workbench {
         }
     }
 
+    /// Document `id` closed (its editor, and the hints in it, go with it).
+    pub(crate) fn parameter_hints_document_closed(&mut self, id: DocId) {
+        let s = &mut self.parameter_hints;
+        if s.doc == Some(id) {
+            s.epoch += 1;
+            s.task = None;
+            s.pending = None;
+            s.waiting = false;
+            s.requesting = false;
+            s.active = None;
+            s.doc = None;
+            s.shown = None;
+        }
+    }
+
     /// `showNextParameterHint` (1) and `showPrevParameterHint` (-1).
     pub fn parameter_hints_step(&mut self, delta: i32, _: &mut Window, cx: &mut Context<Self>) {
         let Some(help) = &mut self.parameter_hints.active else {

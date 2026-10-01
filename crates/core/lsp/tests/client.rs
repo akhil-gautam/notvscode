@@ -202,6 +202,21 @@ fn waiting_for_stops_returns_once_the_server_has_exited() {
 }
 
 #[test]
+fn a_huge_stderr_line_is_cut_in_the_log() {
+    let long = "e".repeat(200_000);
+    let (server, rx) = start(&["--stderr", &long]);
+    initialized(&rx);
+    let line = log_has(&server, "eeee");
+    assert!(
+        line.len() + 4 <= nv_lsp::client::LOG_LINE_BYTES + 8,
+        "{} bytes",
+        line.len() + 4
+    );
+    // The lines after it are still read.
+    server.stop();
+}
+
+#[test]
 fn junk_from_the_server_does_not_end_the_connection() {
     use nv_fake_lsp::{read_message, write_message};
     let (stdin_r, stdin_w) = std::io::pipe().unwrap();

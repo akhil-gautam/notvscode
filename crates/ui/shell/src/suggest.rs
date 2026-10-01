@@ -800,6 +800,15 @@ impl Workbench {
         }
     }
 
+    /// Document `id` closed (its editor, and the widget in it, go with it).
+    pub(crate) fn suggest_document_closed(&mut self, id: DocId) {
+        if self.suggest.as_ref().is_some_and(|s| s.doc == id) {
+            self.suggest = None;
+            self.suggest_task = None;
+            self.suggest_epoch += 1;
+        }
+    }
+
     /// The editor of document `id` changed (`SuggestModel._onCursorChange` and
     /// `_onNewContext`).
     pub(crate) fn suggest_changed(

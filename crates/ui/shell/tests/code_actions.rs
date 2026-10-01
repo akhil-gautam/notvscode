@@ -220,6 +220,42 @@ fn a_lazy_edit_is_resolved_and_source_actions_run_their_command(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn an_action_whose_edit_fails_says_so(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    open(&h, cx, "let broken = 1;\n", 0);
+    cursor_at(&h, cx, 5);
+    open_list(&h, cx);
+    assert_eq!(focused(&h, cx).as_deref(), Some("Fix 'broken'"));
+    keys(&h, cx, "enter");
+    until(cx, "the message", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.status_message())
+            .unwrap()
+            .is_some()
+    });
+    assert_eq!(h.text(cx), "let broken = 1;\n", "nothing changed");
+}
+
+/// A document that closes takes its open list, light bulb and other sessions with it.
+#[gpui::test]
+fn closing_a_document_closes_its_action_list(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    open(&h, cx, "let ok  = 2;\n", 0);
+    open_list(&h, cx);
+    let id = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().id)
+        .unwrap();
+    keys(&h, cx, "cmd-w");
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.doc(id).is_none())
+            .unwrap()
+    );
+    assert_eq!(rows(&h, cx), None);
+}
+
+#[gpui::test]
 fn the_light_bulb_shows_where_the_cursor_rests_on_actions(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     open(&h, cx, "let error = 1;\n\nlet ok  = 2;\nx\n", 1);

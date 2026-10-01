@@ -55,6 +55,11 @@ fn valid_part(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// What may follow the `:`: the bundle takes any text after the last one (`c++`, `c#`).
+fn valid_language(s: &str) -> bool {
+    !s.is_empty() && !s.contains(['.', ':']) && !s.chars().any(char::is_whitespace)
+}
+
 impl Selector {
     pub(crate) fn parse(s: &str) -> Option<Selector> {
         let (rest, language) = match s.split_once(':') {
@@ -66,7 +71,7 @@ impl Selector {
         let modifiers: Vec<&str> = parts.collect();
         if !(token_type == "*" || valid_part(token_type))
             || !modifiers.iter().all(|m| valid_part(m))
-            || language.is_some_and(|l| !valid_part(l))
+            || language.is_some_and(|l| !valid_language(l))
         {
             return None;
         }

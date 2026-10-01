@@ -196,18 +196,7 @@ impl Workbench {
         let inserted = view.update(cx, |v, cx| {
             v.update_editor(cx, |e| {
                 if let Some(c) = commit {
-                    let len = c.len_utf8();
-                    let removals: Vec<nv_text::TextEdit> = e
-                        .selections()
-                        .ranges()
-                        .iter()
-                        .filter(|r| r.head >= len)
-                        .map(|r| nv_text::TextEdit {
-                            range: r.head - len..r.head,
-                            new_text: String::new(),
-                        })
-                        .collect();
-                    let _ = e.apply_edits(&removals);
+                    take_back_typed(e, c);
                 }
                 // A snippet choice replaces what the placeholder holds (its selection, or
                 // what was typed over it) as an edit of that placeholder: the snippet goes on.
@@ -506,4 +495,40 @@ impl Workbench {
         })
         .detach();
     }
+}
+
+/// The commit character was typed before the item was accepted; the text should read as
+/// if it had not been (VS Code intercepts it before it is inserted). Its typing, auto-closed
+/// partner included, is undone when that was a step of its own, so the history holds no
+/// state with it; otherwise just the character is removed.
+fn take_back_typed(e: &mut nv_editor::Editor, c: char) {
+    let len = c.len_utf8();
+    let line_prefix = |e: &nv_editor::Editor| {
+        let rope = e.rope();
+        let head = e.selections().primary().head;
+        let start = rope.line_to_byte(rope.byte_to_line(head));
+        (head, rope.slice(start..head).into_owned())
+    };
+    let (head, before) = line_prefix(e);
+    let single = e.selections().len() == 1;
+    if single && head >= len && before.ends_with(c) {
+        let wanted = before[..before.len() - len].to_string();
+        let _ = e.run("undo", &nv_command::Args::none());
+        let (now, after) = line_prefix(e);
+        if now == head - len && after == wanted {
+            return;
+        }
+        let _ = e.run("redo", &nv_command::Args::none());
+    }
+    let removals: Vec<nv_text::TextEdit> = e
+        .selections()
+        .ranges()
+        .iter()
+        .filter(|r| r.head >= len)
+        .map(|r| nv_text::TextEdit {
+            range: r.head - len..r.head,
+            new_text: String::new(),
+        })
+        .collect();
+    let _ = e.apply_edits(&removals);
 }

@@ -100,3 +100,27 @@ fn semantic_highlighting_and_rules_come_through_includes() {
     assert!(!off.semantic_highlighting());
     assert_eq!(off.skipped_entries(), 3);
 }
+
+/// The bundle takes whatever follows the last `:` as the language, so `c++` and `c#` are
+/// selectors like any other.
+#[test]
+fn a_selector_may_name_a_language_like_c_plus_plus_or_c_sharp() {
+    let t = theme(
+        r##"{
+            "semanticHighlighting": true,
+            "semanticTokenColors": {
+                "function:c++": "#111111",
+                "class:c#": "#222222"
+            }
+        }"##,
+    );
+    assert_eq!(
+        hex(t.semantic_style("function", &[], "c++")).as_deref(),
+        Some("#111111")
+    );
+    assert_eq!(
+        hex(t.semantic_style("class", &[], "c#")).as_deref(),
+        Some("#222222")
+    );
+    assert_eq!(hex(t.semantic_style("function", &[], "rust")), None);
+}

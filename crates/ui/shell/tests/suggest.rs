@@ -177,6 +177,24 @@ fn a_trigger_character_asks_with_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn closing_the_document_ends_the_session(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\nlet apricot = 2;\nap\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 34);
+    keys(&h, cx, "ctrl-space");
+    until(cx, "the suggestions", |cx| open(&h, cx));
+    keys(&h, cx, "cmd-w");
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.suggest_widget().is_none())
+            .unwrap()
+    );
+    assert!(!h.context_true(cx, "suggestWidgetVisible"));
+}
+
+#[gpui::test]
 fn leaving_the_line_or_the_editor_closes_it(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     let p = h.file("a.rs", "let apple = 1;\nap\n");
@@ -269,6 +287,31 @@ fn a_commit_character_accepts_then_is_typed(cx: &mut TestAppContext) {
     typed(&h, cx, "l(");
     assert_eq!(marked(&h, cx), "let v = 1;\nv.len(|)\n");
     assert_eq!(state(&h, cx), None);
+}
+
+/// VS Code never inserts the commit character before the item: undoing the accept
+/// gives the text as it was typed, without the character.
+#[gpui::test]
+fn undoing_a_commit_character_accept_leaves_no_state_with_the_character(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let v = 1;\n\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 11);
+    typed(&h, cx, "v.");
+    until(cx, "the methods", |cx| open(&h, cx));
+    typed(&h, cx, "l(");
+    assert_eq!(h.text(cx), "let v = 1;\nv.len()\n");
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        keys(&h, cx, "cmd-z");
+        seen.push(h.text(cx));
+    }
+    assert_eq!(
+        seen,
+        ["let v = 1;\nv.len\n", "let v = 1;\nv.l\n"],
+        "the typed `(`, then the accept"
+    );
 }
 
 #[gpui::test]

@@ -635,6 +635,26 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Document `id` closed (its editor, and the list and bulb in it, go with it).
+    pub(crate) fn code_action_document_closed(&mut self, id: DocId) {
+        let state = &mut self.code_actions;
+        let mut closed = false;
+        if state.menu.as_ref().is_some_and(|m| m.doc == id) {
+            state.menu = None;
+            closed = true;
+        }
+        if state.bulb.as_ref().is_some_and(|b| b.doc == id) {
+            state.bulb = None;
+            closed = true;
+        }
+        if closed {
+            state.epoch += 1;
+            state.auto_epoch += 1;
+            state.invoke_task = None;
+            state.auto_task = None;
+        }
+    }
+
     /// `hideCodeActionWidget`.
     pub fn code_action_hide_menu(&mut self, cx: &mut Context<Self>) {
         if let Some(m) = self.code_actions.menu.take() {
@@ -709,11 +729,20 @@ impl Workbench {
             .request::<CodeActionResolveRequest>(action.clone());
         cx.spawn_in(window, async move |this, cx| {
             let mut action = action;
+            let mut failed = None;
             match request.await {
                 Ok(resolved) => action.edit = resolved.edit,
-                Err(err) => tracing::warn!(%err, "code action resolve failed"),
+                Err(err) => {
+                    tracing::warn!(%err, "code action resolve failed");
+                    failed = Some(format!("{}: {err}", action.title));
+                }
             }
             update_workbench(&this, cx, move |wb, window, cx| {
+                if let Some(message) = failed {
+                    wb.show_error(message);
+                    cx.notify();
+                    return;
+                }
                 wb.code_action_finish(id, action, window, cx);
             })
             .await;
@@ -740,7 +769,11 @@ impl Workbench {
         self.apply_workspace_edit(
             edit,
             Box::new(move |wb, result, window, cx| match result {
-                Err(err) => tracing::warn!(%err, title, "code action edit failed"),
+                Err(err) => {
+                    tracing::warn!(%err, title, "code action edit failed");
+                    wb.show_error(format!("{title}: {err}"));
+                    cx.notify();
+                }
                 Ok(()) => {
                     if let Some(command) = &command {
                         wb.suggest_run_command(id, command, window, cx);

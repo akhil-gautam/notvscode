@@ -314,6 +314,13 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Document `id` closed (its editor, and the box in it, go with it).
+    pub(crate) fn rename_document_closed(&mut self, id: DocId) {
+        if self.rename.as_ref().is_some_and(|s| s.doc == id) {
+            self.rename = None;
+        }
+    }
+
     /// `cancelRenameInput` (`focus`: back to the editor).
     pub fn rename_cancel(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.rename.take() else { return };

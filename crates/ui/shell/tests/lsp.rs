@@ -13,6 +13,31 @@ use support::fake::{
 };
 
 #[gpui::test]
+fn changed_settings_are_announced_to_the_servers(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "x\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    let announced = |h: &support::Harness, cx: &mut TestAppContext| {
+        server_log(h, cx)
+            .iter()
+            .filter(|l| l.as_str() == "didChangeConfiguration")
+            .count()
+    };
+    assert_eq!(announced(&h, cx), 0);
+    let settings = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{ "editor.fontSize": 14 }"#).unwrap();
+    let path = settings.clone();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    until(cx, "the notification", |cx| announced(&h, cx) == 1);
+    // The same text again changes nothing.
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert_eq!(announced(&h, cx), 1);
+}
+
+#[gpui::test]
 fn diagnostics_squiggle_the_editor_and_count_in_the_status_bar(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     let p = h.file("a.rs", "let error = warning;\n");

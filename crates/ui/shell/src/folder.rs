@@ -331,6 +331,7 @@ impl Workbench {
             Ok(()) => {
                 self.clear_message(&MessageSource::WorkspaceSettings);
                 self.apply_settings(window, cx);
+                self.lsp_settings_changed();
             }
             Err(err) => {
                 tracing::warn!(%err, "workspace settings not applied");
@@ -348,6 +349,7 @@ impl Workbench {
         }
         self.clear_message(&MessageSource::WorkspaceSettings);
         self.apply_settings(window, cx);
+        self.lsp_settings_changed();
     }
 
     /// The folder's settings file cannot be read or parsed: the previous settings stay, and

@@ -74,6 +74,10 @@ pub fn wait_for_stops(timeout: Duration) -> bool {
 pub const STDERR_TAIL_BYTES: usize = 8 * 1024;
 /// Lines of log (`window/logMessage` and stderr) a server keeps for [`LanguageServer::log`].
 pub const LOG_LINES: usize = 1000;
+/// How long a line of that log may be; the rest of a longer one is dropped.
+pub const LOG_LINE_BYTES: usize = 8 * 1024;
+/// How much of a stderr line is read; a little more than is kept.
+const STDERR_LINE_READ: usize = LOG_LINE_BYTES + 16;
 /// How long a request may go unanswered before it is given up on and the server is told to
 /// cancel it. VS Code's language client has no limit; this only keeps a server that never
 /// answers from leaving a feature waiting for good.
@@ -210,7 +214,15 @@ impl RouterState {
 struct Log(Arc<Mutex<VecDeque<String>>>);
 
 impl Log {
-    fn push(&self, line: String) {
+    fn push(&self, mut line: String) {
+        if line.len() > LOG_LINE_BYTES {
+            let mut cut = LOG_LINE_BYTES;
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            line.truncate(cut);
+            line.push_str("...");
+        }
         let mut log = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if log.len() == LOG_LINES {
             log.pop_front();
@@ -591,9 +603,25 @@ fn spawn_stderr_reader(
             let mut line = Vec::new();
             loop {
                 line.clear();
-                match reader.read_until(b'\n', &mut line) {
+                // A line longer than the cap is read in part and the rest skipped, so a
+                // server that never ends a line cannot grow this without bound.
+                let read = (&mut reader)
+                    .take(STDERR_LINE_READ as u64)
+                    .read_until(b'\n', &mut line);
+                match read {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {}
+                }
+                if line.last() != Some(&b'\n') && line.len() >= STDERR_LINE_READ {
+                    let mut skipped = Vec::new();
+                    loop {
+                        skipped.clear();
+                        match (&mut reader).take(8192).read_until(b'\n', &mut skipped) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) if skipped.last() == Some(&b'\n') => break,
+                            Ok(_) => {}
+                        }
+                    }
                 }
                 let text = String::from_utf8_lossy(&line).into_owned();
                 tracing::debug!(server = %name, line = %text.trim_end(), "language server stderr");

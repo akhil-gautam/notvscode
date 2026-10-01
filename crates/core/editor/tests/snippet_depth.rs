@@ -1,6 +1,8 @@
 //! Mirroring can nest copies inside copies: `${1:$2}${2:$3}...` is flat as written and
 //! thousands of levels deep once expanded. The tree walkers recurse once per level, so the
 //! depth is capped. Own test binary: a stack overflow aborts the process.
+// `insert_snippet` takes one range per cursor: `&[0..0]` is one cursor.
+#![allow(clippy::single_range_in_vec_init)]
 use nv_editor::snippet::{MAX_NESTING, Snippet};
 
 fn chain(links: usize) -> String {
@@ -66,4 +68,28 @@ fn a_chain_within_the_cap_still_expands() {
     let s = Snippet::parse(&t, false);
     assert!(s.depth() <= MAX_NESTING);
     assert!(!s.spans().is_empty(), "still a snippet");
+}
+
+/// Moving over placeholders whose text was deleted skips each in turn; thousands of them
+/// must not take a stack frame apiece.
+#[test]
+fn skipping_thousands_of_collapsed_placeholders_takes_no_stack() {
+    use nv_editor::testing::editor;
+    use nv_text::TextEdit;
+    let ok = on_stack(256 * 1024, || {
+        let n = 3000;
+        let template: String = (1..=n).map(|i| format!("${{{i}:x}}")).collect::<String>() + "$0";
+        let mut ed = editor("|");
+        ed.insert_snippet(&template, &[0..0], &|_| None).unwrap();
+        // Everything but the first placeholder's text goes; the cursor stays in the first.
+        ed.apply_edits(&[TextEdit {
+            range: 1..n,
+            new_text: String::new(),
+        }])
+        .unwrap();
+        ed.snippet_next().unwrap();
+        // Every placeholder up to `$0` was skipped, and the snippet ended there.
+        !ed.in_snippet_mode() && ed.rope().len_bytes() == 1
+    });
+    assert!(ok);
 }

@@ -272,6 +272,21 @@ impl Workbench {
         self.lsp_drain(cx);
     }
 
+    /// `workspace/didChangeConfiguration` to every running server (as vscode-languageclient
+    /// does when a setting changes): those that pull ask `workspace/configuration` again.
+    pub(crate) fn lsp_settings_changed(&self) {
+        let Some(lsp) = &self.lsp else { return };
+        for server in lsp.hub.servers() {
+            server
+                .server
+                .notify::<lsp::notification::DidChangeConfiguration>(
+                    lsp::DidChangeConfigurationParams {
+                        settings: Default::default(),
+                    },
+                );
+        }
+    }
+
     /// A document closed.
     pub(crate) fn lsp_closed(&mut self, id: DocId) {
         if self.marker_nav.as_ref().is_some_and(|s| s.doc == id) {
@@ -281,6 +296,10 @@ impl Workbench {
             self.peek = None;
         }
         self.semantic_tokens_closed(id);
+        self.suggest_document_closed(id);
+        self.rename_document_closed(id);
+        self.parameter_hints_document_closed(id);
+        self.code_action_document_closed(id);
         let Some(lsp) = &mut self.lsp else { return };
         if let Some(path) = lsp.open.remove(&id) {
             lsp.hub.close(&path);

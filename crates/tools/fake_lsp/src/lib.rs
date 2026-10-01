@@ -334,6 +334,10 @@ impl<W: Write> Server<W> {
 
     fn on_notification(&mut self, method: &str, params: Value) -> io::Result<Flow> {
         match method {
+            "workspace/didChangeConfiguration" => {
+                self.log("didChangeConfiguration".to_string())?;
+                return Ok(Flow::Continue);
+            }
             "initialized" => {
                 self.request(
                     "workspace/configuration",
@@ -1335,6 +1339,27 @@ fn code_actions(uri: &str, text: &str, params: &Value, extra: usize) -> Vec<Code
             title: "Extract 'lazy'".into(),
             kind: Some(CodeActionKind::REFACTOR_EXTRACT),
             data: Some(json!({"uri": uri, "range": range_of(text, r)})),
+            ..Default::default()
+        }));
+    }
+    // On the word `broken`, a quick fix whose edits overlap, which the client refuses.
+    if let Ok(range) = serde_json::from_value::<Range>(params["range"].clone())
+        && let Some((w, r)) = word_at(text, range.start)
+        && w == "broken"
+    {
+        let edit = TextEdit {
+            range: range_of(text, r),
+            new_text: "fixed".into(),
+        };
+        let mut changes = HashMap::new();
+        changes.insert(uri_parsed.clone(), vec![edit.clone(), edit]);
+        out.push(CodeActionOrCommand::CodeAction(CodeAction {
+            title: "Fix 'broken'".into(),
+            kind: Some(CodeActionKind::QUICKFIX),
+            edit: Some(WorkspaceEdit {
+                changes: Some(changes),
+                ..Default::default()
+            }),
             ..Default::default()
         }));
     }

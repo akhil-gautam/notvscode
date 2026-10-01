@@ -312,6 +312,7 @@ pub fn reload_user_settings(cx: &mut App) {
             tracing::warn!(%err, "user settings not applied");
         }
         wb.apply_settings(window, cx);
+        wb.lsp_settings_changed();
     });
 }
 

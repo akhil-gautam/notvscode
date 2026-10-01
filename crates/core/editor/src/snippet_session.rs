@@ -245,8 +245,16 @@ impl Editor {
     /// previous) index's; one whose text was deleted is skipped. At the last index,
     /// snippet mode ends.
     fn snippet_move(&mut self, fwd: Option<bool>) -> Result<(), EditorError> {
+        // One step per placeholder skipped: thousands of collapsed ones must not nest.
+        while self.snippet_step(fwd)? {}
+        Ok(())
+    }
+
+    /// One move of [`Self::snippet_move`]; whether the placeholder it reached is to be
+    /// skipped, so the next step follows.
+    fn snippet_step(&mut self, fwd: Option<bool>) -> Result<bool, EditorError> {
         let Some(mut s) = self.snippet.take() else {
-            return Ok(());
+            return Ok(false);
         };
         if let (Some(_), Some(cur)) = (fwd, s.current) {
             let mut edits: Vec<(Range<usize>, String)> = s.groups[cur]
@@ -309,12 +317,12 @@ impl Editor {
         let at_last = next == last;
         self.snippet = Some(s);
         if could_skip && !at_last {
-            return self.snippet_move(fwd);
+            return Ok(true);
         }
         if at_last {
             self.snippet = None;
         }
-        Ok(())
+        Ok(false)
     }
 
     /// End snippet mode when a selection left the placeholders.
