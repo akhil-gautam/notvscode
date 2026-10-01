@@ -341,6 +341,58 @@ fn a_body_that_is_not_json_rpc_is_skipped() {
     survives(b"Content-Length: 2\r\n\r\n[]".to_vec());
 }
 
+/// A server's error reply with JSON escapes in its message resolves the request at once
+/// (it was dropped as undecodable, and the request waited out its timeout).
+#[test]
+fn an_error_reply_with_escapes_resolves_the_request() {
+    use nv_fake_lsp::{read_message, write_message};
+    let (stdin_r, stdin_w) = std::io::pipe().unwrap();
+    let (stdout_r, mut stdout_w) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let mut input = std::io::BufReader::new(stdin_r);
+        while let Ok(Some(msg)) = read_message(&mut input) {
+            let id = msg.get("id").cloned();
+            let reply = match msg["method"].as_str() {
+                Some("initialize") => {
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"capabilities": {}}})
+                }
+                Some("fake/documentText") => json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32603, "message": "bad \"x\"\nC:\\dir\\f.rs \u{e9}"}}),
+                _ => continue,
+            };
+            write_message(&mut stdout_w, &reply).unwrap();
+        }
+    });
+    let launcher = move |_: &nv_lsp::ServerCommand, _: &std::path::Path| {
+        Ok(Transport::Streams {
+            reader: Box::new(stdout_r.try_clone()?),
+            writer: Box::new(stdin_w.try_clone()?),
+            stderr: None,
+        })
+    };
+    let (tx, rx) = async_channel::unbounded();
+    let options = StartOptions {
+        name: "escapes".into(),
+        root: PathBuf::from("/ws"),
+        initialization_options: None,
+    };
+    let server =
+        LanguageServer::start(ServerId(9), &fake_command(&[]), options, &launcher, tx).unwrap();
+    initialized(&rx);
+    let request = server.request::<DocumentText>(json!({"uri": "file:///x"}));
+    let answer = block_on(async {
+        futures::select_biased! {
+            r = futures::FutureExt::fuse(request) => Some(r),
+            () = futures::FutureExt::fuse(async_io_sleep()) => None,
+        }
+    });
+    let err = answer.expect("answered, not timed out").unwrap_err();
+    assert!(
+        format!("{err:?}").contains("C:\\\\dir") || format!("{err}").contains("C:\\dir"),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn a_panic_in_the_connection_still_reports_exited() {
     struct Panics;

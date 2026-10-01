@@ -101,6 +101,9 @@ impl<R: Read> Resync<R> {
     fn seek_header(&mut self) -> std::io::Result<bool> {
         let mut dropped = 0usize;
         loop {
+            // No rewind offset is live while scanning for a header, and a stream with none
+            // in it must not be kept whole.
+            self.compact();
             if let Some(at) = find_header(self.unread()) {
                 dropped += at;
                 self.pos += at;
@@ -257,6 +260,7 @@ fn parse_header_block(block: &[u8]) -> Option<usize> {
 fn is_message(body: &[u8]) -> bool {
     use serde::{Deserialize, Deserializer};
     use serde_json::value::RawValue;
+    use std::borrow::Cow;
 
     /// A field kept as its raw text; unlike `Option`, `null` is a value.
     fn raw<'de, D: Deserializer<'de>>(d: D) -> Result<Option<&'de RawValue>, D::Error> {
@@ -265,7 +269,8 @@ fn is_message(body: &[u8]) -> bool {
 
     #[derive(Deserialize)]
     struct Probe<'a> {
-        jsonrpc: Option<&'a str>,
+        #[serde(borrow)]
+        jsonrpc: Option<Cow<'a, str>>,
         #[serde(borrow, default, deserialize_with = "raw")]
         id: Option<&'a RawValue>,
         #[serde(borrow, default, deserialize_with = "raw")]
@@ -280,14 +285,17 @@ fn is_message(body: &[u8]) -> bool {
         // `i32`, as lsp-types has them.
         #[allow(dead_code)]
         code: i32,
+        // Borrowed unless it holds escapes (quotes, newlines and paths are common in real
+        // messages), which a `&str` cannot be.
+        #[serde(borrow)]
         #[allow(dead_code)]
-        message: &'a str,
+        message: Cow<'a, str>,
     }
 
     let Ok(m) = serde_json::from_slice::<Probe>(body) else {
         return false;
     };
-    if m.jsonrpc != Some("2.0") {
+    if m.jsonrpc.as_deref() != Some("2.0") {
         return false;
     }
     // An `i32` or a string (lsp-types' `NumberOrString`).
@@ -433,6 +441,111 @@ mod tests {
         // A good frame, then a cut one.
         let input = [frame(A), whole[..whole.len() - 2].to_vec()].concat();
         assert_eq!(read_dribbled(input, &[5]), frame(A));
+    }
+
+    #[test]
+    fn an_error_reply_with_json_escapes_is_a_message() {
+        // Servers put quotes, newlines and Windows paths in their error messages.
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "error": {"code": -32603, "message": "bad \"x\"\nC:\\dir\\f.rs \u{e9}\u{1F600}"},
+        })
+        .to_string();
+        assert!(body.contains("\\n"), "the message really is escaped");
+        assert!(is_message(body.as_bytes()));
+        assert_eq!(read_dribbled(frame(&body), &[7]), frame(&body));
+    }
+
+    /// Endless junk with a good frame at the end, made as it is read.
+    struct Junk {
+        left: usize,
+        tail: Vec<u8>,
+    }
+
+    impl Read for Junk {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.left == 0 {
+                let n = buf.len().min(self.tail.len());
+                buf[..n].copy_from_slice(&self.tail[..n]);
+                self.tail.drain(..n);
+                return Ok(n);
+            }
+            let n = buf.len().min(self.left).min(1000);
+            for (i, b) in buf[..n].iter_mut().enumerate() {
+                *b = if i % 80 == 79 { b'\n' } else { b'j' };
+            }
+            self.left -= n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_junk_does_not_pile_up_in_the_buffer() {
+        let mut r = Resync::new(
+            Junk {
+                left: 64 * 1024 * 1024,
+                tail: frame(A),
+            },
+            "t",
+        );
+        let mut buf = [0u8; 4096];
+        let n = r.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], &frame(A)[..n]);
+        assert!(
+            r.input.capacity() < 256 * 1024,
+            "the buffer grew to {}",
+            r.input.capacity()
+        );
+    }
+
+    #[test]
+    fn a_run_of_bad_frames_does_not_pile_up_in_the_buffer() {
+        // Each bad frame is a complete header and body that is not a message.
+        let bad = frame(r#"{"not":"rpc"}"#);
+        let mut input = Vec::new();
+        while input.len() < 8 * 1024 * 1024 {
+            input.extend(&bad);
+        }
+        input.extend(frame(A));
+        let mut r = Resync::new(std::io::Cursor::new(input), "t");
+        let mut out = Vec::<u8>::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = r.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend(&buf[..n]);
+        }
+        assert_eq!(out, frame(A));
+        assert!(
+            r.input.capacity() < 256 * 1024,
+            "the buffer grew to {}",
+            r.input.capacity()
+        );
+    }
+
+    #[test]
+    fn the_buffers_of_a_big_frame_are_released() {
+        let input = [frame(&big(3 * 1024 * 1024)), frame(A), frame(B)].concat();
+        let mut r = Resync::new(std::io::Cursor::new(input), "t");
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut seen = 0;
+        // The big frame, whole.
+        while seen < frame(&big(3 * 1024 * 1024)).len() {
+            seen += r.read(&mut buf).unwrap();
+        }
+        assert!(r.input.capacity() > PEAK && r.out.capacity() > PEAK);
+        // The next frames: the peak is let go.
+        let n = r.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], &frame(A)[..]);
+        assert!(r.out.capacity() <= PEAK, "out kept {}", r.out.capacity());
+        assert!(
+            r.input.capacity() <= PEAK,
+            "input kept {}",
+            r.input.capacity()
+        );
     }
 
     #[test]
