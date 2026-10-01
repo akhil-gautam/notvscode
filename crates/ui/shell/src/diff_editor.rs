@@ -373,6 +373,8 @@ impl Workbench {
     ) {
         let single = diff.read(cx).single;
         let inline = !single && !self.diff_side_by_side();
+        // Back to side by side, the original pane takes the modified one's scroll.
+        let align = !single && !inline && diff.read(cx).inline;
         let laid = diff.read(cx).laid.clone();
         let at = diff.read(cx).modified.read(cx).scroll_position();
         let panes = if single {
@@ -411,7 +413,7 @@ impl Workbench {
             });
         }
         if moved.is_empty() {
-            set_inline(diff, inline, cx);
+            set_inline(diff, inline, align, cx);
             return;
         }
         let texts: Vec<(String, String)> = moved
@@ -447,7 +449,7 @@ impl Workbench {
                         show_pane_style(v, style, decorations, cx);
                     });
                 }
-                set_inline(&diff, inline, cx);
+                set_inline(&diff, inline, align, cx);
             });
         })
         .detach();
@@ -758,10 +760,15 @@ fn show_pane_style(
     v.set_decorations(decorations, cx);
 }
 
-/// The panes now show inline or side by side; they are in sync as they stand.
-fn set_inline(diff: &Entity<DiffEditor>, inline: bool, cx: &mut App) {
+/// The panes now show inline or side by side; they are in sync as they stand, or (with
+/// `align`) once the original pane is scrolled to the modified one, as `sync_scroll` does.
+fn set_inline(diff: &Entity<DiffEditor>, inline: bool, align: bool, cx: &mut App) {
     diff.update(cx, |d, cx| {
         d.inline = inline;
+        if align {
+            let at = d.modified.read(cx).scroll_position();
+            d.original.update(cx, |v, cx| v.set_scroll_position(at, cx));
+        }
         d.seen = [
             d.original.read(cx).scroll_position(),
             d.modified.read(cx).scroll_position(),
@@ -772,7 +779,7 @@ fn set_inline(diff: &Entity<DiffEditor>, inline: bool, cx: &mut App) {
 
 /// Where offset `p` of `old` lands in `new` through `edits` (whole-line edits): an
 /// unchanged line moves with the edits above it; a position on a replaced line stays on
-/// the same row of the replacement, its column clamped to that row (a row the replacement
+/// the same row of the replacement, its (character) column clamped to that row (a row the replacement
 /// lacks goes to the line after it).
 fn map_offset(
     old: &str,
@@ -788,17 +795,21 @@ fn map_offset(
         if p < o.end {
             let block = &old[o.start..p];
             let row = block.matches('\n').count();
-            let column = p - (o.start + block.rfind('\n').map_or(0, |i| i + 1));
+            // The column in characters, so a replacement of other widths keeps the same
+            // character column.
+            let column = block[block.rfind('\n').map_or(0, |i| i + 1)..]
+                .chars()
+                .count();
             let mut start = m.start;
             for (r, line) in new[m.clone()].split_inclusive('\n').enumerate() {
                 if r == row {
                     let body = line.strip_suffix('\n').unwrap_or(line);
                     let body = body.strip_suffix('\r').unwrap_or(body);
-                    let mut at = start + column.min(body.len());
-                    while !new.is_char_boundary(at) {
-                        at -= 1;
-                    }
-                    return at;
+                    let width = body
+                        .char_indices()
+                        .nth(column)
+                        .map_or(body.len(), |(i, _)| i);
+                    return start + width;
                 }
                 start += line.len();
             }
@@ -807,4 +818,81 @@ fn map_offset(
         delta = m.end as isize - o.end as isize;
     }
     (p as isize + delta).clamp(0, new.len() as isize) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where `old`'s offset `p` lands in `new`.
+    fn mapped(old: &str, new: &str, p: usize) -> usize {
+        map_offset(old, new, &diff::line_edits(old, new), p)
+    }
+
+    #[test]
+    fn a_multi_row_block_maps_row_by_row() {
+        let old = "a\nold one\nold two\nz\n";
+        let new = "a\nnew1\nnew2\nnew3\nz\n";
+        // Column 5 of the block's second row, clamped to "new2".
+        let p = old.find("old two").unwrap() + 5;
+        assert_eq!(mapped(old, new, p), new.find("new2").unwrap() + 4);
+        // Column 1 of the first row stays at column 1.
+        let p = old.find("old one").unwrap() + 1;
+        assert_eq!(mapped(old, new, p), new.find("new1").unwrap() + 1);
+        // A row the replacement lacks goes to the line after it.
+        let old = "a\nb1\nb2\nb3\nz\n";
+        let new = "a\nc1\nz\n";
+        let p = old.find("b3").unwrap() + 1;
+        assert_eq!(mapped(old, new, p), new.find('z').unwrap());
+        // Lines below move with the edit.
+        let p = old.find('z').unwrap() + 1;
+        assert_eq!(mapped(old, new, p), new.find('z').unwrap() + 1);
+    }
+
+    #[test]
+    fn a_deleted_block_maps_to_the_line_after_it() {
+        let old = "a\nb\nc\nd\n";
+        let new = "a\nd\n";
+        let after = new.find('d').unwrap();
+        assert_eq!(mapped(old, new, old.find('b').unwrap()), after);
+        assert_eq!(mapped(old, new, old.find('c').unwrap() + 1), after);
+        // Above it stays, below it moves up.
+        assert_eq!(mapped(old, new, 1), 1);
+        assert_eq!(mapped(old, new, old.find('d').unwrap() + 1), after + 1);
+    }
+
+    #[test]
+    fn crlf_lines_clamp_before_the_line_ending() {
+        let old = "a\r\nold line\r\nz\r\n";
+        let new = "a\r\nnew\r\nz\r\n";
+        let end_of_old = old.find("old line").unwrap() + "old line".len();
+        assert_eq!(
+            mapped(old, new, end_of_old),
+            new.find("new").unwrap() + 3,
+            "before the \\r, not after it"
+        );
+        assert_eq!(
+            mapped(old, new, old.find("old").unwrap() + 2),
+            new.find("new").unwrap() + 2
+        );
+    }
+
+    #[test]
+    fn the_column_counts_characters() {
+        // After two characters, whatever their width in bytes.
+        let old = "x\néé tail\ny\n";
+        let new = "x\nab cdef\ny\n";
+        let p = old.find("é").unwrap() + "éé".len();
+        assert_eq!(mapped(old, new, p), new.find("ab").unwrap() + 2);
+        let old = "x\nab cd\ny\n";
+        let new = "x\n日本語\ny\n";
+        let p = old.find("ab").unwrap() + 2;
+        assert_eq!(mapped(old, new, p), new.find('日').unwrap() + "日本".len());
+        // Past the end of a shorter line: its end, on a character boundary.
+        let p = old.find("cd").unwrap() + 2;
+        assert_eq!(
+            mapped(old, new, p),
+            new.find('日').unwrap() + "日本語".len()
+        );
+    }
 }

@@ -296,6 +296,90 @@ fn toggle_inline_view_keeps_the_cursor_on_its_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn toggling_back_to_side_by_side_realigns_the_panes(cx: &mut TestAppContext) {
+    // One line replaced by five: the inline view scrolls in rows the side-by-side panes do
+    // not have. Back side by side the original follows the modified pane.
+    let h = setup(cx);
+    init_repo(&h.dir);
+    let body: String = (0..80).map(|i| format!("line {i}\n")).collect();
+    h.file("f.txt", &body);
+    commit_all(&h.dir, "first");
+    let five: String = (0..5).map(|i| format!("new {i}\n")).collect();
+    h.file("f.txt", &body.replacen("line 20\n", &five, 1));
+    open_folder(&h, cx, &h.dir);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    h.click(cx, "scm-row-1");
+    let scroll_to = |row: f32, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+                let modified = d.editor.read(cx).modified.clone();
+                modified.update(cx, |v, cx| v.set_scroll_position((row, 0.0), cx));
+            })
+            .unwrap();
+        h.window
+            .update(cx, |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+    };
+    scroll_to(30.0, cx);
+    assert_eq!(scroll_rows(&h, cx), [30.0, 30.0]);
+    run(&h, cx, "toggle.diff.renderSideBySide");
+    scroll_to(45.0, cx);
+    run(&h, cx, "toggle.diff.renderSideBySide");
+    let [original, modified] = scroll_rows(&h, cx);
+    // Inline row 45 is row 44 of the modified text (the removed line was above it).
+    assert_eq!(modified, 44.0, "the modified pane kept its place");
+    assert_eq!(original, modified, "the panes are aligned");
+}
+
+#[gpui::test]
+fn a_toggle_found_after_a_newer_one_is_dropped(cx: &mut TestAppContext) {
+    // The edit that maps a pane is found in the background: toggling again before it lands
+    // leaves the last toggle's view, not the first one's.
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h.click(cx, "scm-row-3");
+    let pane = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+            d.editor.read(cx).modified.clone()
+        })
+        .unwrap();
+    h.window
+        .update(cx, |_, _, cx| {
+            pane.update(cx, |v, cx| v.update_editor(cx, |e| e.go_to_offset(2)))
+        })
+        .unwrap();
+    let toggle = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.run_command("toggle.diff.renderSideBySide", window, cx)
+            })
+            .unwrap()
+    };
+    // Twice: side by side again, as it was, with its cursor on the same text.
+    toggle(cx);
+    toggle(cx);
+    cx.run_until_parked();
+    assert!(h.bounds(cx, "diff-original").is_some());
+    let (_, original, modified) = diff(&h, cx);
+    assert_eq!((original.as_str(), modified.as_str()), ("one\n", "two\n"));
+    assert_eq!(view_state(&h, cx, false).0.primary().head, 2);
+    assert_eq!(scroll_rows(&h, cx), [0.0, 0.0]);
+    // Three times: inline, the cursor in "two" of the inline text.
+    toggle(cx);
+    toggle(cx);
+    toggle(cx);
+    cx.run_until_parked();
+    assert!(h.bounds(cx, "diff-original").is_none());
+    assert_eq!(diff(&h, cx).2, "one\ntwo\n");
+    assert_eq!(view_state(&h, cx, false).0.primary().head, 6);
+}
+
+#[gpui::test]
 fn toggle_inline_view_leaves_a_single_version_alone(cx: &mut TestAppContext) {
     // A deleted file's tab is a plain editor: VS Code's toggle does not touch it.
     let h = setup(cx);
