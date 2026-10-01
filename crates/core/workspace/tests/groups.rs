@@ -76,11 +76,11 @@ fn a_preview_open_replaces_an_inactive_preview_right_of_the_active_tab() {
     assert_eq!(show(&g), ">[a *~y b]");
     // A preview further right comes back next to the active tab.
     g.open('c', Pinned, None);
-    g.activate(0, 3);
+    g.activate(0, 2);
+    assert_eq!(g.open('q', Preview, None), Some('y'));
     g.activate(0, 0);
-    g.move_tab(0, 1, 2);
-    assert_eq!(show(&g), ">[*a c ~y b]");
-    assert_eq!(g.open('z', Preview, None), Some('y'));
+    assert_eq!(show(&g), ">[*a c ~q b]");
+    assert_eq!(g.open('z', Preview, None), Some('q'));
     assert_eq!(show(&g), ">[a *~z c b]");
     // The replaced preview leaves the MRU: closing the active tab goes back to `a`.
     g.close(0, 'z');
@@ -485,9 +485,81 @@ fn a_tab_dragged_into_the_pinned_region_is_pinned_and_one_dragged_out_is_unpinne
     // An unpinned tab moved within the unpinned ones stays unpinned.
     g.move_tab(0, 2, 3);
     assert_eq!(sticky_row(&g, 0), "^b ^d c a");
-    // Dropped on the first unpinned slot it joins the pinned tabs, at the end of them.
+    // Dropped on the first unpinned slot it stays unpinned (VS Code's `sticky` is the index of
+    // the last pinned tab, so only a slot inside the region pins).
     g.move_tab(0, 3, 2);
-    assert_eq!(sticky_row(&g, 0), "^b ^d ^a c");
+    assert_eq!(sticky_row(&g, 0), "^b ^d a c");
+    assert_eq!(g.groups()[0].sticky_count(), 2);
+    // Dropped on the last pinned slot it is pinned.
+    g.move_tab(0, 2, 1);
+    assert_eq!(sticky_row(&g, 0), "^b ^a ^d c");
+    assert_eq!(g.groups()[0].sticky_count(), 3);
+}
+
+/// The unpinned tab one right of the region, moved left onto the region's first unpinned slot
+/// (Move Editor Left), stays unpinned; a pinned tab moved right onto it is unpinned.
+#[test]
+fn moving_onto_the_first_unpinned_slot_changes_no_pin() {
+    let mut g = abc();
+    g.open('d', Pinned, None);
+    g.stick(0, 'b');
+    g.stick(0, 'a');
+    assert_eq!(sticky_row(&g, 0), "^b ^a c d");
+    g.move_tab(0, 3, 2);
+    assert_eq!(sticky_row(&g, 0), "^b ^a d c");
+    assert_eq!(g.groups()[0].sticky_count(), 2);
+    g.move_tab(0, 1, 2);
+    assert_eq!(sticky_row(&g, 0), "^b d a c");
+    assert_eq!(g.groups()[0].sticky_count(), 1);
+}
+
+/// `doMoveEditorInsideGroup` pins the moved editor: a preview tab dragged into the pinned
+/// region (or anywhere in its group) is permanent, and the next preview open leaves it alone.
+#[test]
+fn a_moved_preview_tab_is_pinned_for_good() {
+    let mut g = EditorGroups::new();
+    g.open('a', Pinned, None);
+    g.open('b', Pinned, None);
+    g.stick(0, 'a');
+    g.open('p', Preview, None);
+    assert_eq!(show(&g), ">[a b *~p]");
+    g.move_tab(0, 2, 0);
+    assert_eq!(sticky_row(&g, 0), "^p ^a b");
+    assert!(g.groups()[0].tabs().iter().all(|t| !t.preview));
+    assert_eq!(g.groups()[0].sticky_count(), 2);
+    // A preview open now adds a tab; the pinned one survives and the region is unchanged.
+    assert_eq!(g.open('q', Preview, None), None);
+    assert_eq!(g.groups()[0].sticky_count(), 2);
+    let docs: Vec<char> = g.groups()[0].tabs().iter().map(|t| t.doc).collect();
+    assert!(docs.contains(&'p') && docs.contains(&'q'), "{docs:?}");
+    assert!(g.groups()[0].is_sticky(g.groups()[0].index_of('p').unwrap()));
+    // Moved within the unpinned tabs, a preview tab is permanent too.
+    g.open('r', Preview, None);
+    let r = g.groups()[0].index_of('r').unwrap();
+    let first_unpinned = g.groups()[0].sticky_count();
+    g.move_tab(
+        0,
+        r,
+        if r == first_unpinned {
+            r + 1
+        } else {
+            first_unpinned
+        },
+    );
+    assert!(g.groups()[0].tabs().iter().all(|t| !t.preview));
+}
+
+/// A preview open never closes a pinned tab, even one wrongly marked preview, and keeps
+/// `sticky` equal to the pinned tabs.
+#[test]
+fn a_preview_open_never_closes_a_pinned_tab() {
+    let mut g = EditorGroups::new();
+    g.open('a', Pinned, None);
+    g.open('p', Preview, None);
+    g.stick(0, 'a');
+    g.open('q', Preview, None);
+    assert_eq!(g.groups()[0].sticky_count(), 1);
+    assert!(g.groups()[0].is_sticky(g.groups()[0].index_of('a').unwrap()));
 }
 
 /// A tab dropped from another group on a pinned slot is pinned, on any other it is not;

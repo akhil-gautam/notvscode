@@ -108,7 +108,11 @@ impl<D: Copy + PartialEq + Debug> Group<D> {
         self.index_of(doc).is_some()
     }
     pub fn preview_index(&self) -> Option<usize> {
-        self.tabs.iter().position(|t| t.preview)
+        // A pinned tab is permanent: whatever marks it preview, a preview open leaves it be.
+        self.tabs
+            .iter()
+            .enumerate()
+            .position(|(i, t)| t.preview && !self.is_sticky(i))
     }
     /// Most recently active first.
     pub fn mru(&self) -> &[D] {
@@ -526,7 +530,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
 
     /// Drag a tab within its group to `to`, its place afterwards (`EditorGroupModel.moveEditor`):
     /// a tab dragged into the pinned region is pinned, and a pinned one dragged out of it is
-    /// unpinned.
+    /// unpinned. A moved preview tab becomes permanent.
     pub fn move_tab(&mut self, group: usize, from: usize, to: usize) {
         let Some(g) = self.group_mut(group) else {
             return;
@@ -538,16 +542,19 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         if to == from {
             return;
         }
-        // VS Code unpins only past the region's end (`to > sticky`), which leaves a pinned
-        // tab dropped exactly on its first unpinned slot outside the region yet counted in
-        // it; here that slot unpins it.
+        // `sticky` is the index of the last pinned tab in VS Code (`isSticky(i) = i <= sticky`),
+        // so in counts a slot pins only when it is inside the region (`to < sticky`) and
+        // unpins when it is past it (`to >= sticky`): landing on the first unpinned slot
+        // changes nothing.
         if g.is_sticky(from) {
             if to >= g.sticky {
                 g.sticky -= 1;
             }
-        } else if to <= g.sticky {
+        } else if to < g.sticky {
             g.sticky += 1;
         }
+        // `doMoveEditorInsideGroup` pins the moved editor: it is permanent from here on.
+        g.tabs[from].preview = false;
         g.move_tab_raw(from, to);
     }
 
