@@ -174,6 +174,15 @@ pub struct HoverSettings {
     pub above: bool,
 }
 
+/// `editor.acceptSuggestionOnEnter`: Enter accepts the suggestion, never, or (`Smart`) only
+/// when that changes the text of an automatic suggestion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcceptOnEnter {
+    On,
+    Smart,
+    Off,
+}
+
 /// IntelliSense: `editor.quickSuggestions` and the settings around the suggest widget.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SuggestSettings {
@@ -188,8 +197,8 @@ pub struct SuggestSettings {
     pub on_trigger_characters: bool,
     /// `editor.acceptSuggestionOnCommitCharacter`.
     pub accept_on_commit_character: bool,
-    /// `editor.acceptSuggestionOnEnter` is `on` or `smart`.
-    pub accept_on_enter: bool,
+    /// `editor.acceptSuggestionOnEnter`.
+    pub accept_on_enter: AcceptOnEnter,
     /// `editor.suggest.insertMode` is `replace`.
     pub replace: bool,
     /// `editor.suggest.filterGraceful`.
@@ -386,7 +395,11 @@ fn suggest_settings(r: &mut Reader) -> SuggestSettings {
         accept_on_commit_character: r.bool("editor.acceptSuggestionOnCommitCharacter"),
         accept_on_enter: r.one_of(
             "editor.acceptSuggestionOnEnter",
-            &[("on", true), ("smart", true), ("off", false)],
+            &[
+                ("on", AcceptOnEnter::On),
+                ("smart", AcceptOnEnter::Smart),
+                ("off", AcceptOnEnter::Off),
+            ],
         ),
         replace: r.one_of(
             "editor.suggest.insertMode",

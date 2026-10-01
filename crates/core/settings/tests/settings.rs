@@ -57,7 +57,11 @@ fn defaults_are_vs_code_macos_defaults() {
         s.editor.semantic_highlighting,
         nv_settings::SemanticHighlighting::ConfiguredByTheme
     );
-    assert!(q.on_trigger_characters && q.accept_on_enter && !q.replace);
+    assert!(
+        q.on_trigger_characters
+            && q.accept_on_enter == nv_settings::AcceptOnEnter::On
+            && !q.replace
+    );
     assert!(q.accept_on_commit_character);
     assert!(q.filter_graceful && q.match_on_word_start_only);
     assert_eq!(s.workbench.color_theme, "Dark 2026");
@@ -414,4 +418,22 @@ fn reveal_debounce_and_preview_settings_are_typed() {
         .set_user(Some(r#"{"explorer.autoReveal": "sometimes"}"#))
         .unwrap();
     assert_eq!(store.settings().explorer.auto_reveal, AutoReveal::On);
+}
+
+#[test]
+fn accept_suggestion_on_enter_keeps_smart_apart_from_on() {
+    use nv_settings::AcceptOnEnter;
+    let mut store = SettingsStore::new();
+    for (value, expected) in [
+        ("on", AcceptOnEnter::On),
+        ("smart", AcceptOnEnter::Smart),
+        ("off", AcceptOnEnter::Off),
+    ] {
+        store
+            .set_user(Some(&format!(
+                r#"{{"editor.acceptSuggestionOnEnter": "{value}"}}"#
+            )))
+            .unwrap();
+        assert_eq!(store.settings().editor.suggest.accept_on_enter, expected);
+    }
 }

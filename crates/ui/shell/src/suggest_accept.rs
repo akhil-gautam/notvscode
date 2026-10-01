@@ -219,7 +219,7 @@ impl Workbench {
                 let primary = e.selections().primary_index();
                 let ranges = overwrite_ranges(e.rope(), &cursors, primary, before, after);
                 let len_before = e.rope().len_bytes();
-                if let Err(err) = e.insert_snippet(&template, &ranges, &variables) {
+                if let Err(err) = e.insert_snippet_joined(&template, &ranges, &variables) {
                     tracing::warn!(%err, "completion not inserted");
                     return None;
                 }

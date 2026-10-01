@@ -299,3 +299,28 @@ fn a_huge_snippet_is_plain_text() {
     let t = format!("${{1:{}}}", "a".repeat(2 * 1024 * 1024));
     assert_eq!(Snippet::parse(&t, true).text(), t);
 }
+
+#[test]
+fn a_joined_snippet_undoes_with_the_edits_before_it() {
+    let mut ed = editor("ab|");
+    ed.push_undo_stop();
+    ed.apply_edits(&[nv_text::TextEdit {
+        range: 0..0,
+        new_text: "use x;\n".into(),
+    }])
+    .unwrap();
+    ed.insert_snippet_joined("cd", &[9..9], &|_| None).unwrap();
+    assert_eq!(ed.rope().to_string(), "use x;\nabcd");
+    exec(&mut ed, "undo");
+    assert_eq!(ed.rope().to_string(), "ab");
+}
+
+#[test]
+fn a_joined_snippet_after_an_undo_stop_alone_is_its_own_step() {
+    let mut ed = editor("ab|");
+    type_into(&mut ed, "x");
+    ed.push_undo_stop();
+    ed.insert_snippet_joined("cd", &[3..3], &|_| None).unwrap();
+    exec(&mut ed, "undo");
+    assert_eq!(ed.rope().to_string(), "abx");
+}

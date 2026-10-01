@@ -51,6 +51,28 @@ impl Editor {
         ranges: &[Range<usize>],
         resolve: &dyn Fn(&str) -> Option<String>,
     ) -> Result<(), EditorError> {
+        self.insert_snippet_in(template, ranges, resolve, true)
+    }
+
+    /// [`Editor::insert_snippet`] without undo stops around it (`undoStopBefore: false,
+    /// undoStopAfter: false`): it joins the undo step the caller opened with
+    /// [`Editor::push_undo_stop`] and the edits since.
+    pub fn insert_snippet_joined(
+        &mut self,
+        template: &str,
+        ranges: &[Range<usize>],
+        resolve: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(), EditorError> {
+        self.insert_snippet_in(template, ranges, resolve, false)
+    }
+
+    fn insert_snippet_in(
+        &mut self,
+        template: &str,
+        ranges: &[Range<usize>],
+        resolve: &dyn Fn(&str) -> Option<String>,
+        stops: bool,
+    ) -> Result<(), EditorError> {
         if self.options.read_only || ranges.is_empty() {
             return Ok(());
         }
@@ -121,11 +143,20 @@ impl Editor {
                 })
                 .collect()
         };
-        self.buffer.break_undo_group();
-        self.edit_then_select(&edits, UndoGroup::Break, |_, _| {
+        if stops {
+            self.buffer.break_undo_group();
+        }
+        let group = if stops {
+            UndoGroup::Break
+        } else {
+            UndoGroup::Join
+        };
+        self.edit_then_select(&edits, group, |_, _| {
             Selections::from_ranges(ends.iter().map(|&e| SelRange::cursor(e)).collect(), 0)
         })?;
-        self.buffer.break_undo_group();
+        if stops {
+            self.buffer.break_undo_group();
+        }
         if tabstops.is_empty() {
             return Ok(());
         }

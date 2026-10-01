@@ -442,20 +442,19 @@ fn line_suffix(editor: &Editor, offset: usize) -> usize {
         .saturating_sub(offset)
 }
 
-/// `suggestionMakesTextEdit`: accepting changes the text (it is not already the word
-/// before the cursor).
-fn makes_text_edit(s: &Suggestion, editor: &Editor) -> bool {
+/// `suggestionMakesTextEdit`: true, except that with `editor.acceptSuggestionOnEnter:
+/// "smart"`, in an automatic session, an item that is a plain insertion with no additional
+/// edits and is already the word before the cursor makes none (Enter then types a newline).
+fn makes_text_edit(s: &Suggestion, editor: &Editor, smart_auto: bool) -> bool {
+    if !smart_auto || s.is_snippet || s.item.additional_text_edits.is_some() {
+        return true;
+    }
     let head = editor.selections().primary().head;
-    let text = if s.is_snippet {
-        nv_editor::snippet::Snippet::parse(&s.text, false).text()
-    } else {
-        s.text.clone()
-    };
     let rope = editor.rope();
     if s.insert.start > head || head > rope.len_bytes() || !rope.is_boundary(s.insert.start) {
         return true;
     }
-    rope.slice(s.insert.start..head) != text.as_str()
+    rope.slice(s.insert.start..head) != s.text.as_str()
 }
 
 fn leading_whitespace(editor: &Editor, offset: usize) -> String {
@@ -933,18 +932,6 @@ impl Workbench {
         keys.set_bool("suggestWidgetVisible", visible);
         keys.set_bool("suggestWidgetMultipleSuggestions", visible && count > 1);
         keys.set_bool("suggestWidgetHasFocusedSuggestion", focused);
-        let makes_edit = self
-            .suggest
-            .as_ref()
-            .filter(|s| s.doc == id)
-            .is_some_and(|s| {
-                let editor = s.view.read(cx).editor();
-                s.widget
-                    .read(cx)
-                    .selected_suggestion()
-                    .is_some_and(|x| makes_text_edit(x, editor))
-            });
-        keys.set_bool("suggestionMakesTextEdit", focused && makes_edit);
         let accept_on_enter = self
             .doc(id)
             .map(|d| {
@@ -954,8 +941,24 @@ impl Workbench {
                     .suggest
                     .accept_on_enter
             })
-            .unwrap_or(true);
-        keys.set_bool("acceptSuggestionOnEnter", accept_on_enter);
+            .unwrap_or(nv_settings::AcceptOnEnter::On);
+        let makes_edit = self
+            .suggest
+            .as_ref()
+            .filter(|s| s.doc == id)
+            .is_some_and(|s| {
+                let editor = s.view.read(cx).editor();
+                let smart_auto = accept_on_enter == nv_settings::AcceptOnEnter::Smart && s.auto;
+                s.widget
+                    .read(cx)
+                    .selected_suggestion()
+                    .is_some_and(|x| makes_text_edit(x, editor, smart_auto))
+            });
+        keys.set_bool("suggestionMakesTextEdit", focused && makes_edit);
+        keys.set_bool(
+            "acceptSuggestionOnEnter",
+            accept_on_enter != nv_settings::AcceptOnEnter::Off,
+        );
     }
 }
 

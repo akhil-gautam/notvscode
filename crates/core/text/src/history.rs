@@ -15,6 +15,9 @@ pub enum UndoGroup {
     /// Join the newest group whatever the edit kind or elapsed time (IME composition updates
     /// and their commit), unless a break was requested or this edit inserts a line break.
     Merge,
+    /// Join the newest group whatever the edit kind or line breaks, unless a break was
+    /// requested (a snippet inserted in the same step as the edits before it).
+    Join,
     /// Caller-declared typing: groups like `Auto` but counts as an insert whatever its ops,
     /// so typing over a selection (delete + insert) joins the typing that follows.
     Typing,
@@ -127,6 +130,7 @@ impl History {
         let can_group = match group {
             UndoGroup::Break => false,
             UndoGroup::Merge => !self.force_break && !line_break && !self.undo.is_empty(),
+            UndoGroup::Join => !self.force_break && !self.undo.is_empty(),
             UndoGroup::Auto | UndoGroup::Typing | UndoGroup::Deleting => {
                 !self.force_break
                     && kind != EditKind::Mixed

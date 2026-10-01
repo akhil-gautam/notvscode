@@ -23,7 +23,7 @@
 //! contains WORD), `--init-delay MS`, `--stderr TEXT` (printed at start), `--format-whole`
 //! (formatting replaces the whole document), `--no-document-formatting` (range formatting
 //! only), `--format-delay MS` (formatting answers late), `--delay METHOD MS` (that method
-//! answers late).
+//! answers late), `--include-current` (completions list the word being typed).
 
 // lsp-types keys `WorkspaceEdit::changes` by `Uri`, whose hash and equality are its string
 // (fluent-uri's interior cell is a parse cache).
@@ -68,6 +68,8 @@ pub struct Options {
     pub scan_siblings: bool,
     /// `--delay METHOD MS`: answers that method late (repeatable).
     pub delays: Vec<(String, u64)>,
+    /// Completions also list the word being typed.
+    pub include_current: bool,
 }
 
 impl Options {
@@ -88,6 +90,7 @@ impl Options {
                 "--format-whole" => o.format_whole = true,
                 "--no-document-formatting" => o.no_document_formatting = true,
                 "--scan-siblings" => o.scan_siblings = true,
+                "--include-current" => o.include_current = true,
                 "--delay" => {
                     let method = it.next().map(str::to_string);
                     let ms = it.next().and_then(|v| v.parse().ok());
@@ -752,7 +755,10 @@ impl<W: Write> Server<W> {
         let mut seen: Vec<String> = Vec::new();
         for doc in self.docs.values() {
             for (w, _) in words(&doc.text) {
-                if KEYWORDS.contains(&w.as_str()) || seen.contains(&w) || current == Some(&w) {
+                if KEYWORDS.contains(&w.as_str())
+                    || seen.contains(&w)
+                    || (current == Some(&w) && !self.options.include_current)
+                {
                     continue;
                 }
                 seen.push(w.clone());

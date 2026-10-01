@@ -320,6 +320,148 @@ fn every_cursor_after_the_same_word_gets_the_item(cx: &mut TestAppContext) {
     assert_eq!(h.text(cx), "let apple = 1;\napple\napple\nxyapple\n");
 }
 
+fn accept_on_enter(h: &Harness, cx: &mut TestAppContext, value: &str) {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(&format!(
+                    r#"{{ "editor.acceptSuggestionOnEnter": "{value}" }}"#
+                )))
+                .unwrap()
+        })
+        .unwrap();
+}
+
+/// Type `word` on the second line, so the quick (automatic) suggestions list it.
+fn type_the_word(h: &Harness, cx: &mut TestAppContext, word: &str) {
+    cursor_at(h, cx, 15);
+    typed(h, cx, word);
+    quick(h, cx);
+    assert!(open(h, cx), "the list shows");
+}
+
+#[gpui::test]
+fn enter_accepts_an_exactly_typed_word_by_default(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--include-current"]);
+    let p = h.file("a.rs", "let apple = 1;\n\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    type_the_word(&h, cx, "apple");
+    assert!(h.context_true(cx, "suggestionMakesTextEdit"));
+    keys(&h, cx, "enter");
+    // Accepted: the list closed and no newline was typed.
+    assert_eq!(marked(&h, cx), "let apple = 1;\napple|\n");
+    assert_eq!(state(&h, cx), None);
+}
+
+#[gpui::test]
+fn smart_enter_types_a_newline_after_an_exactly_typed_word_in_an_automatic_list(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx, &["--include-current"]);
+    let p = h.file("a.rs", "let apple = 1;\n\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    accept_on_enter(&h, cx, "smart");
+    type_the_word(&h, cx, "apple");
+    assert!(!h.context_true(cx, "suggestionMakesTextEdit"));
+    assert!(h.context_true(cx, "acceptSuggestionOnEnter"));
+    keys(&h, cx, "enter");
+    assert_eq!(marked(&h, cx), "let apple = 1;\napple\n|\n");
+}
+
+#[gpui::test]
+fn smart_enter_still_accepts_an_exactly_typed_word_in_a_manual_list(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--include-current"]);
+    let p = h.file("a.rs", "let apple = 1;\napple\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    accept_on_enter(&h, cx, "smart");
+    suggest_at(&h, cx, 20);
+    assert!(h.context_true(cx, "suggestionMakesTextEdit"), "explicit");
+    keys(&h, cx, "enter");
+    assert_eq!(marked(&h, cx), "let apple = 1;\napple|\n");
+    assert_eq!(state(&h, cx), None);
+}
+
+#[gpui::test]
+fn off_leaves_enter_alone(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\nap\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    accept_on_enter(&h, cx, "off");
+    suggest_at(&h, cx, 17);
+    assert!(!h.context_true(cx, "acceptSuggestionOnEnter"));
+}
+
+#[gpui::test]
+fn an_import_item_typed_in_full_keeps_its_import(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "Imported\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 8);
+    keys(&h, cx, "enter");
+    until(cx, "the import", |cx| {
+        h.text(cx) == "use imported;\nImported\n"
+    });
+}
+
+#[gpui::test]
+fn smart_enter_keeps_the_import_of_a_fully_typed_item(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    accept_on_enter(&h, cx, "smart");
+    cursor_at(&h, cx, 0);
+    typed(&h, cx, "Imported");
+    quick(&h, cx);
+    until(cx, "the item resolved", |cx| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.suggest_widget().and_then(|w| {
+                    w.read(cx)
+                        .selected_suggestion()
+                        .map(|s| s.item.additional_text_edits.is_some())
+                })
+            })
+            .unwrap()
+            == Some(true)
+    });
+    cx.run_until_parked();
+    // It has additional edits, so it makes a text edit even though the word is typed.
+    assert!(h.context_true(cx, "suggestionMakesTextEdit"));
+    keys(&h, cx, "enter");
+    assert_eq!(h.text(cx), "use imported;\nImported\n");
+}
+
+#[gpui::test]
+fn an_accept_with_additional_edits_is_one_undo_step(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "Impo\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 4);
+    until(cx, "the item resolved", |cx| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.suggest_widget().and_then(|w| {
+                    w.read(cx)
+                        .selected_suggestion()
+                        .map(|s| s.item.additional_text_edits.is_some())
+                })
+            })
+            .unwrap()
+            == Some(true)
+    });
+    keys(&h, cx, "enter");
+    assert_eq!(h.text(cx), "use imported;\nImported\n");
+    keys(&h, cx, "cmd-z");
+    assert_eq!(h.text(cx), "Impo\n");
+}
+
 #[test]
 fn snippet_variables_name_the_file_the_folder_and_the_clipboard() {
     let vars = nv_shell::suggest_accept::snippet_variables(
