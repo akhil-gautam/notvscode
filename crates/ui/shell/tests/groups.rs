@@ -476,3 +476,61 @@ fn a_group_closing_mid_drag_does_not_panic_the_sash(cx: &mut TestAppContext) {
     vcx.simulate_mouse_up(sash, gpui::MouseButton::Left, Modifiers::none());
     vcx.run_until_parked();
 }
+
+fn ask(h: &Harness, cx: &mut TestAppContext) -> String {
+    let (message, _) = cx.pending_prompt().expect("a prompt");
+    let _ = h;
+    message
+        .trim_start_matches("Do you want to save the changes you made to ")
+        .trim_end_matches('?')
+        .to_string()
+}
+
+/// Close Others asks about the unsaved editors most recently used first (VS Code's
+/// `MOST_RECENTLY_ACTIVE`), and a Cancel on any of them closes nothing, tabs already
+/// answered included.
+#[gpui::test]
+fn close_others_asks_most_recently_used_first_and_a_cancel_closes_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt", "d.txt"]);
+    cx.simulate_input(h.any, "x"); // d
+    keys(&h, cx, "ctrl-2");
+    cx.simulate_input(h.any, "x"); // b
+    keys(&h, cx, "ctrl-3");
+    cx.simulate_input(h.any, "x"); // c
+    keys(&h, cx, "ctrl-1");
+    let close_others = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.run_command("workbench.action.closeOtherEditors", window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    close_others(cx);
+    // Used last to first: c, b, d (tab order would be b, c, d).
+    assert_eq!(ask(&h, cx), "c.txt");
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert_eq!(ask(&h, cx), "b.txt");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(
+        show(&h, cx),
+        ">[a.txt *b.txt c.txt d.txt]",
+        "Cancel on the second question closes nothing (the editor asked about is shown)"
+    );
+    // The questions moved the order; use them as the user did, a last.
+    keys(&h, cx, "ctrl-4");
+    keys(&h, cx, "ctrl-2");
+    keys(&h, cx, "ctrl-3");
+    keys(&h, cx, "ctrl-1");
+    close_others(cx);
+    for expected in ["c.txt", "b.txt", "d.txt"] {
+        assert_eq!(ask(&h, cx), expected);
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+    }
+    assert_eq!(show(&h, cx), ">[*a.txt]");
+}

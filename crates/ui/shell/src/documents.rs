@@ -1247,9 +1247,11 @@ impl Workbench {
         self.close_docs(group, vec![id], window, cx);
     }
 
-    /// Close tabs of `group`. Each dirty one asks first, before any tab closes, like VS Code:
-    /// Save closes after a successful save, Don't Save closes, Cancel keeps it and stops
-    /// closing the rest. Text typed while the save is writing keeps the tab open.
+    /// Close tabs of `group`. Each dirty one asks first, in the order of `ids`, and nothing
+    /// closes until every question is answered, like VS Code: Save saves it at once,
+    /// Don't Save lets it close with the rest, Cancel on any of them keeps every tab open
+    /// (an earlier Save stays saved). Text typed while a save is writing keeps the tabs
+    /// open too.
     pub fn close_docs(
         &mut self,
         group: usize,
@@ -1260,20 +1262,37 @@ impl Workbench {
         let Some(gid) = self.groups.groups().get(group).map(|g| g.id) else {
             return;
         };
-        // The unsaved ones are asked about before anything closes: Cancel leaves every tab.
-        let Some(at) = ids
+        let asking: Vec<DocId> = ids
             .iter()
-            .position(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
-        else {
+            .copied()
+            .filter(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
+            .collect();
+        self.confirm_close(gid, ids, asking, window, cx);
+    }
+
+    /// `ids` close in group `gid` once every document of `asking` that is still unsaved has
+    /// been answered for.
+    fn confirm_close(
+        &mut self,
+        gid: GroupId,
+        ids: Vec<DocId>,
+        mut asking: Vec<DocId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        asking.retain(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)));
+        let Some(group) = self.groups.index_of_group(gid) else {
+            self.focus_active_editor(window, cx);
+            return;
+        };
+        if asking.is_empty() {
             for id in ids {
                 self.remove_from_group(gid, id);
             }
             self.focus_active_editor(window, cx);
             return;
-        };
-        let first = ids[at];
-        let mut rest = ids;
-        rest.remove(at);
+        }
+        let first = asking.remove(0);
         // VS Code shows the editor it asks about (`doHandleCloseConfirmation`).
         if let Some(tab) = self
             .groups
@@ -1298,11 +1317,12 @@ impl Workbench {
         self.focus_active_editor(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else { return };
-            let saved = update_workbench(&this, cx, |wb, window, cx| match choice {
+            let ids_after = ids.clone();
+            let asking_after = asking.clone();
+            let saved = update_workbench(&this, cx, move |wb, window, cx| match choice {
                 0 => Some(wb.save_document(first, false, window, cx)),
                 1 => {
-                    wb.remove_from_group(gid, first);
-                    wb.close_rest(gid, rest.clone(), window, cx);
+                    wb.confirm_close(gid, ids, asking, window, cx);
                     None
                 }
                 _ => {
@@ -1313,10 +1333,9 @@ impl Workbench {
             .await;
             let Some(Some(saved)) = saved else { return };
             let saved = saved.await;
-            update_workbench(&this, cx, |wb, window, cx| {
+            update_workbench(&this, cx, move |wb, window, cx| {
                 if saved && wb.doc(first).is_some_and(|d| !d.is_dirty(cx)) {
-                    wb.remove_from_group(gid, first);
-                    wb.close_rest(gid, rest, window, cx);
+                    wb.confirm_close(gid, ids_after, asking_after, window, cx);
                 } else {
                     wb.focus_active_editor(window, cx);
                 }
@@ -1324,20 +1343,6 @@ impl Workbench {
             .await;
         })
         .detach();
-    }
-
-    /// Go on closing `rest` in group `gid` after a dirty prompt (the group may have closed).
-    fn close_rest(
-        &mut self,
-        gid: GroupId,
-        rest: Vec<DocId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.groups.index_of_group(gid) {
-            Some(group) => self.close_docs(group, rest, window, cx),
-            None => self.focus_active_editor(window, cx),
-        }
     }
 
     fn remove_from_group(&mut self, gid: GroupId, id: DocId) {

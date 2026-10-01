@@ -308,6 +308,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
         ),
         |wb, target, w, cx| {
             let docs = wb.unpinned_docs(target.group);
+            let docs = wb.most_recently_used(target.group, docs);
             wb.close_docs(target.group, docs, w, cx)
         },
     );
@@ -324,6 +325,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
                 .into_iter()
                 .filter(|d| wb.doc(*d).is_some_and(|doc| !doc.is_dirty(cx)))
                 .collect();
+            let docs = wb.most_recently_used(target.group, docs);
             wb.close_docs(target.group, docs, w, cx)
         },
     );
@@ -343,6 +345,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
                 .into_iter()
                 .filter(|d| *d != keep)
                 .collect();
+            let docs = wb.most_recently_used(target.group, docs);
             wb.close_docs(target.group, docs, w, cx)
         },
     );
@@ -480,6 +483,20 @@ impl Workbench {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// `docs` of `group` most recently active first, the order VS Code asks about unsaved
+    /// editors in for Close Others, Close All and Close Saved (`doGetEditorsToClose` uses
+    /// `MOST_RECENTLY_ACTIVE`; only Close to the Right goes by position). Tabs the group
+    /// never activated come last, in tab order.
+    fn most_recently_used(&self, group: usize, docs: Vec<DocId>) -> Vec<DocId> {
+        let Some(g) = self.groups.groups().get(group) else {
+            return docs;
+        };
+        let mut docs = docs;
+        // `sort_by_key` is stable: the tab order breaks ties.
+        docs.sort_by_key(|d| g.mru().iter().position(|m| m == d).unwrap_or(usize::MAX));
+        docs
     }
 
     /// Split with the tab `target`'s editor: right of its group, or left. The group it
