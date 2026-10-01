@@ -166,3 +166,37 @@ fn f12_on_the_definition_itself_goes_to_its_references(cx: &mut TestAppContext) 
     until(cx, "the use", |cx| marked(&h, cx) == "fn foo\n|foo\n");
     assert!(!is_open(&h, cx));
 }
+
+#[gpui::test]
+fn the_preview_of_a_file_that_is_not_open_fills_in_when_it_is_read(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--scan-siblings"]);
+    let a = h.file("a.rs", "fn foo\nfoo\n");
+    h.file("b.rs", "use foo\n");
+    let big = h.file("c.rs", "foo\n");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&big)
+        .unwrap()
+        .set_len(nv_shell::peek::MAX_PREVIEW_BYTES + 1)
+        .unwrap();
+    h.open(cx, &a);
+    ready(&h, cx);
+    cursor_at(&h, cx, 8);
+    keys(&h, cx, "shift-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    let (meta, rows, selected, _) = peek(&h, cx);
+    assert_eq!(meta, "References (4)");
+    assert_eq!(rows.len(), 7, "three files and their locations");
+    assert_eq!(selected, Some(1));
+    // b.rs's location: its text comes from a background read.
+    keys(&h, cx, "down");
+    until(cx, "b.rs in the preview", |cx| {
+        peek(&h, cx).3 == "use |foo\n"
+    });
+    // c.rs is over the size a preview reads: its location is listed with nothing to show.
+    keys(&h, cx, "down");
+    cx.run_until_parked();
+    let (_, _, selected, preview) = peek(&h, cx);
+    assert_eq!(selected, Some(3));
+    assert!(!preview.contains("foo"), "no preview of a huge file");
+}

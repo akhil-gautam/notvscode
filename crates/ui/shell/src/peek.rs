@@ -32,6 +32,20 @@ const ROW_HEIGHT: f32 = 23.0;
 /// The preview's share of the width (`layoutData.ratio`).
 const PREVIEW_RATIO: f32 = 0.7;
 
+/// The largest file read for a preview; a bigger one has none.
+pub const MAX_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
+
+/// A file's text, read for a preview: `None` when it is missing, unreadable, not text or
+/// over [`MAX_PREVIEW_BYTES`]. Blocks on the disk, so only from a background task.
+pub(crate) fn read_preview_text(path: &Path) -> Option<Rope> {
+    if std::fs::metadata(path).ok()?.len() > MAX_PREVIEW_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|t| Rope::from_str(&t))
+}
+
 /// A file's text for the preview and the list, and its language.
 #[derive(Clone)]
 pub struct Source {
@@ -141,6 +155,22 @@ impl PeekWidget {
 
     pub fn model(&self) -> &ReferencesModel {
         &self.model
+    }
+
+    /// A file's text arrived (it was not open): its rows and, if it is the one previewed,
+    /// the preview show it.
+    pub fn set_source_text(&mut self, path: &Path, rope: Rope, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get_mut(path) else {
+            return;
+        };
+        source.rope = rope;
+        if self.preview_path.as_deref() == Some(path) {
+            self.preview_path = None;
+            if let Some(selected) = self.selected {
+                self.select(selected, cx);
+            }
+        }
+        cx.notify();
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -660,8 +690,9 @@ impl Workbench {
         let Some(doc) = self.doc(id) else { return };
         let view = doc.view.clone();
         let Some(path) = doc.path.clone() else { return };
-        // Each file's text: an open editor's, else the file's.
+        // Each file's text: an open editor's; the others arrive from the disk below.
         let mut sources = HashMap::new();
+        let mut unopened = Vec::new();
         for (p, _) in model.groups() {
             let open = self
                 .documents
@@ -671,15 +702,13 @@ impl Workbench {
                     let e = d.view.read(cx).editor();
                     e.rope().clone()
                 });
-            let rope = open.unwrap_or_else(|| {
-                std::fs::read_to_string(p)
-                    .map(|t| Rope::from_str(&t))
-                    .unwrap_or_default()
-            });
+            if open.is_none() {
+                unopened.push(p.to_path_buf());
+            }
             sources.insert(
                 p.to_path_buf(),
                 Source {
-                    rope,
+                    rope: open.unwrap_or_default(),
                     language: self.languages.for_path(p),
                 },
             );
@@ -754,6 +783,21 @@ impl Workbench {
                 w.select(n, cx);
             }
         });
+        // The files that are not open are read in the background; the rows fill in.
+        for path in unopened {
+            let weak = widget.downgrade();
+            cx.spawn_in(window, async move |_, cx| {
+                let reading = path.clone();
+                let rope = cx
+                    .background_spawn(async move { read_preview_text(&reading) })
+                    .await;
+                if let Some(rope) = rope {
+                    weak.update(cx, |w, cx| w.set_source_text(&path, rope, cx))
+                        .ok();
+                }
+            })
+            .detach();
+        }
         // `focusOnReferenceTree`.
         let focus = widget.read(cx).focus_handle.clone();
         window.focus(&focus, cx);

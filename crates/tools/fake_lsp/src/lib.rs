@@ -62,6 +62,9 @@ pub struct Options {
     pub format_whole: bool,
     pub no_document_formatting: bool,
     pub format_delay_ms: u64,
+    /// References also lists the occurrences in the files next to the open documents that
+    /// are not open themselves (a real server indexes the workspace).
+    pub scan_siblings: bool,
 }
 
 impl Options {
@@ -81,6 +84,7 @@ impl Options {
                 "--stderr" => o.stderr = it.next().map(str::to_string),
                 "--format-whole" => o.format_whole = true,
                 "--no-document-formatting" => o.no_document_formatting = true,
+                "--scan-siblings" => o.scan_siblings = true,
                 "--format-delay" => {
                     o.format_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
                 }
@@ -812,6 +816,41 @@ impl<W: Write> Server<W> {
                 }
             }
         }
+        if self.options.scan_siblings {
+            let mut dirs: Vec<std::path::PathBuf> = self
+                .docs
+                .keys()
+                .filter_map(|u| u.strip_prefix("file://"))
+                .filter_map(|p| {
+                    std::path::Path::new(&percent_decode(p))
+                        .parent()
+                        .map(Into::into)
+                })
+                .collect();
+            dirs.sort();
+            dirs.dedup();
+            let mut files: Vec<std::path::PathBuf> = dirs
+                .iter()
+                .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .collect();
+            files.sort();
+            for path in files {
+                let uri = file_uri(&path);
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                if self.docs.contains_key(&uri) {
+                    continue;
+                }
+                for (w, r) in words(&text) {
+                    if w == word {
+                        out.push(location(&uri, &text, r));
+                    }
+                }
+            }
+        }
         out
     }
 
@@ -852,6 +891,39 @@ fn js<T: serde::Serialize>(value: &T) -> Value {
 fn is_subsequence(needle: &str, hay: &str) -> bool {
     let mut it = hay.chars();
     needle.chars().all(|c| it.any(|h| h == c))
+}
+
+/// `file://` plus the path, percent-encoded like `URI.file().toString()`.
+fn file_uri(path: &std::path::Path) -> String {
+    let mut out = String::from("file://");
+    for b in path.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn location(uri: &str, text: &str, r: std::ops::Range<usize>) -> Location {

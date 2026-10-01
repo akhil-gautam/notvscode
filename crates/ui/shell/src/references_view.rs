@@ -26,7 +26,6 @@ use nv_lsp::lsp::{
     request::{GotoImplementation, References},
 };
 use nv_lsp::{ReferencesModel, RequestError};
-use nv_text::Rope;
 use std::{collections::HashSet, ops::Range, path::PathBuf};
 
 /// `tree.message` without results.
@@ -270,31 +269,30 @@ impl Workbench {
                 ReferencesModel::default()
             }
         };
-        // Each location's line: an open editor's text, else the file's.
-        let mut ropes: std::collections::HashMap<PathBuf, Rope> = Default::default();
-        for (p, _) in model.groups() {
+        // Each location's line: an open editor's text now; the other files are read in the
+        // background and their lines fill in (the rows show at once).
+        let mut previews: Vec<(String, Range<usize>)> =
+            vec![(String::new(), 0..0); model.references.len()];
+        let mut unopened: Vec<(PathBuf, Vec<(usize, lsp::Range)>)> = Vec::new();
+        for group in model.group_ranges() {
+            let path = model.references[group.start].path.clone();
             let open = self
                 .documents
                 .iter()
-                .find(|d| !d.loading && d.path.as_deref() == Some(p))
+                .find(|d| !d.loading && d.path.as_deref() == Some(path.as_path()))
                 .map(|d| d.view.read(cx).editor().rope().clone());
-            let rope = open.unwrap_or_else(|| {
-                std::fs::read_to_string(p)
-                    .map(|t| Rope::from_str(&t))
-                    .unwrap_or_default()
-            });
-            ropes.insert(p.to_path_buf(), rope);
+            match open {
+                Some(rope) => {
+                    for i in group {
+                        previews[i] = crate::peek::preview_text(&rope, &model.references[i].range);
+                    }
+                }
+                None => unopened.push((
+                    path,
+                    group.map(|i| (i, model.references[i].range)).collect(),
+                )),
+            }
         }
-        let previews = model
-            .references
-            .iter()
-            .map(|r| {
-                ropes
-                    .get(&r.path)
-                    .map(|rope| crate::peek::preview_text(rope, &r.range))
-                    .unwrap_or_default()
-            })
-            .collect();
         let Some(view) = self.references.as_mut() else {
             return;
         };
@@ -310,6 +308,35 @@ impl Workbench {
             view.select(RefRow::Reference(n));
         }
         cx.notify();
+        for (path, locations) in unopened {
+            cx.spawn(async move |this, cx| {
+                let lines = cx
+                    .background_spawn(async move {
+                        let rope = crate::peek::read_preview_text(&path)?;
+                        Some(
+                            locations
+                                .into_iter()
+                                .map(|(i, range)| (i, crate::peek::preview_text(&rope, &range)))
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .await;
+                let Some(lines) = lines else { return };
+                this.update(cx, |wb, cx| {
+                    let Some(view) = wb.references.as_mut().filter(|v| v.epoch == epoch) else {
+                        return;
+                    };
+                    for (i, preview) in lines {
+                        if let Some(slot) = view.previews.get_mut(i) {
+                            *slot = preview;
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// `references-view.tree.focus`: the side bar shows the view, focused.

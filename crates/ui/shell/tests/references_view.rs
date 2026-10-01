@@ -199,3 +199,39 @@ fn find_all_implementations_titles_the_view_and_empty_says_no_results(cx: &mut T
     });
     assert_eq!(view(&h, cx).0, "References");
 }
+
+fn label(h: &Harness, cx: &mut TestAppContext, row: RefRow) -> String {
+    h.window
+        .update(cx, |wb, _, _| wb.references_view().unwrap().label(row))
+        .unwrap()
+}
+
+#[gpui::test]
+fn files_that_are_not_open_fill_in_their_previews_when_read_in_the_background(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx, &["--scan-siblings"]);
+    let a = h.file("a.rs", "fn foo\nfoo\n");
+    h.file("b.rs", "use foo\n");
+    // Over the size a preview reads: its location is listed, without a line.
+    let big = h.file("big.rs", "foo\n");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&big)
+        .unwrap()
+        .set_len(nv_shell::peek::MAX_PREVIEW_BYTES + 1)
+        .unwrap();
+    h.open(cx, &a);
+    ready(&h, cx);
+    cursor_at(&h, cx, 8);
+    keys(&h, cx, "shift-alt-f12");
+    until(cx, "the result", |cx| has_message(&h, cx));
+    let (_, message, _, _) = view(&h, cx);
+    assert_eq!(message.as_deref(), Some("4 results in 3 files"));
+    // The open file's lines are there at once; b.rs's arrive once it is read.
+    assert_eq!(label(&h, cx, RefRow::Reference(0)), "fn foo");
+    until(cx, "b.rs's line", |cx| {
+        label(&h, cx, RefRow::Reference(2)) == "use foo"
+    });
+    assert_eq!(label(&h, cx, RefRow::Reference(3)), "");
+}
