@@ -256,7 +256,6 @@ fn cmd_hover_asks_once_per_word_and_a_server_without_it_clears_the_link(cx: &mut
     for col in 6..11 {
         move_to(col, cx);
     }
-    eprintln!("{:?}", support::fake::server_log(&h, cx));
     until(cx, "the request", |cx| definitions(cx) >= 1);
     assert_eq!(definitions(cx), 1);
     assert_eq!(link(&h, cx), None);
@@ -266,4 +265,48 @@ fn cmd_hover_asks_once_per_word_and_a_server_without_it_clears_the_link(cx: &mut
     until(cx, "the link", |cx| link(&h, cx).is_some());
     move_to(8, cx);
     until(cx, "the link to go", |cx| link(&h, cx).is_none());
+}
+
+#[gpui::test]
+fn a_different_word_in_the_same_place_is_looked_up_again(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let value = 1\nvalue plain\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    let definitions = |cx: &mut TestAppContext| {
+        support::fake::server_log(&h, cx)
+            .iter()
+            .filter(|l| l.starts_with("textDocument/definition"))
+            .count()
+    };
+    let hover = |col: usize, cx: &mut TestAppContext| {
+        let at = text_point(&h, cx, 1, col);
+        let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+        vcx.simulate_event(MouseMoveEvent {
+            position: at,
+            pressed_button: None,
+            modifiers: Modifiers::command(),
+        });
+        cx.run_until_parked();
+    };
+    hover(2, cx);
+    until(cx, "the first lookup", |cx| definitions(cx) == 1);
+    // The same range now holds another word of the same length.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: 14..19,
+                        new_text: "other".into(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    hover(3, cx);
+    until(cx, "the second lookup", |cx| definitions(cx) == 2);
 }

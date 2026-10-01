@@ -191,3 +191,33 @@ fn the_widget_follows_its_problem_when_lines_are_inserted_above(cx: &mut TestApp
     assert!(moved(cx));
     assert_eq!(content.message, "found error");
 }
+
+#[gpui::test]
+fn deleting_the_problems_line_keeps_the_navigator_working(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "ok\nerror\nwarning\n");
+    h.open(cx, &p);
+    until(cx, "diagnostics", |cx| counts(&h, cx).total() == 2);
+    keys(&h, cx, "alt-f8");
+    assert_eq!(title(&h, cx), "a.rs 1 of 2 problems | found error");
+    // The line with the problem goes; the widget's place (a decoration, as in VS Code)
+    // collapses onto the next line.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: 3..9,
+                        new_text: String::new(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    until(cx, "the error to go", |cx| counts(&h, cx).errors == 0);
+    cx.run_until_parked();
+    assert!(widget(&h, cx).is_some(), "the widget is not lost");
+    keys(&h, cx, "alt-f8");
+    assert_eq!(title(&h, cx), "a.rs 1 of 1 problem | found warning");
+}

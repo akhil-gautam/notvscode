@@ -288,14 +288,15 @@ fn a_flood_of_diagnostics_is_capped_like_the_extension_host_does() {
     let count = |s: Severity| markers.iter().filter(|m| m.severity == s).count();
     assert_eq!(count(Severity::Error), 700);
     assert_eq!(count(Severity::Hint), 0);
-    // The note is a warning with the text VS Code uses, at the last kept diagnostic.
+    // The note is an info (`severity: 2` in the extension host's raw marker is
+    // `MarkerSeverity.Info`) with the text VS Code uses, at the last kept diagnostic.
     let note = markers
         .iter()
         .find(|m| m.message.starts_with("Not showing"))
         .expect("a note");
     assert_eq!(note.message, "Not showing 700 further errors and warnings.");
-    assert_eq!(note.severity, Severity::Warning);
-    assert_eq!(count(Severity::Warning), 301);
+    assert_eq!(note.severity, Severity::Info);
+    assert_eq!(count(Severity::Warning), 300);
     // A file under the cap is untouched.
     store.set(&p("small.rs"), "1", &all[..10]);
     assert_eq!(store.markers(&p("small.rs")).len(), 10);

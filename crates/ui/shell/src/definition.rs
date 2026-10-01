@@ -372,14 +372,24 @@ impl Workbench {
             view.update(cx, |v, cx| v.set_link(None, cx));
             return;
         };
-        // VS Code asks once per word under the pointer (`currentWordAtPosition`), whatever
-        // the answer was.
-        if self.link_word.as_ref() == Some(&(id, word.clone())) {
+        // VS Code asks once per word under the pointer (`currentWordAtPosition`, which holds
+        // the word's text), whatever the answer was.
+        let text = view
+            .read(cx)
+            .editor()
+            .rope()
+            .slice(word.clone())
+            .into_owned();
+        if self
+            .link_word
+            .as_ref()
+            .is_some_and(|(d, w, t)| (*d, w, t) == (id, &word, &text))
+        {
             return;
         }
         self.link_request += 1;
         self.link_task = None;
-        self.link_word = Some((id, word.clone()));
+        self.link_word = Some((id, word.clone(), text));
         // No answer for the new word, from whatever cause, removes the old word's link.
         let Some((origin, request)) = self.location_request(GotoKind::Definition, id, offset, cx)
         else {

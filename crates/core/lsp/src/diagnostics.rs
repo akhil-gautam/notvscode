@@ -120,7 +120,7 @@ pub fn pack_number(n: usize) -> String {
 pub const MAX_MARKERS_PER_FILE: usize = 1000;
 
 /// `diagnostics` as markers, at most [`MAX_MARKERS_PER_FILE`]: errors first, then warnings,
-/// infos and hints, each in the order sent; the rest is summed up in a warning at the last
+/// infos and hints, each in the order sent; the rest is summed up in an info at the last
 /// kept marker ("Not showing {0} further errors and warnings.").
 fn capped_markers(path: &Path, owner: &str, diagnostics: &[lsp_types::Diagnostic]) -> Vec<Marker> {
     let mut markers: Vec<Marker> = diagnostics
@@ -137,7 +137,7 @@ fn capped_markers(path: &Path, owner: &str, diagnostics: &[lsp_types::Diagnostic
     let last = &markers[MAX_MARKERS_PER_FILE - 1];
     let note = lsp_types::Diagnostic {
         range: last.range,
-        severity: Some(DiagnosticSeverity::WARNING),
+        severity: Some(DiagnosticSeverity::INFORMATION),
         message: format!("Not showing {dropped} further errors and warnings."),
         ..Default::default()
     };
