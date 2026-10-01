@@ -391,6 +391,12 @@ impl AgentPanel {
         }
     }
 
+    /// How many worktree preparations this panel has started: a message sent again after a
+    /// stop waits for the one under way instead of starting another.
+    pub fn worktree_preparations(&self) -> u64 {
+        self.preparations
+    }
+
     pub fn notices(&self) -> &[PanelNotice] {
         &self.notices
     }

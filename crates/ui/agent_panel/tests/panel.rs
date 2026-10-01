@@ -732,4 +732,6 @@ fn sending_again_after_stop_waits_for_the_same_worktree(cx: &mut TestAppContext)
         h.read(|p, _| p.notices().to_vec())
     );
     assert_eq!(worktrees(&h), 2);
+    // One preparation served both sends: it does not depend on a second one failing.
+    assert_eq!(h.read(|p, _| p.worktree_preparations()), 1);
 }
