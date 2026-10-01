@@ -95,6 +95,32 @@ pub fn get(id: &str) -> Option<&'static VsCodeCommand> {
 /// view container (VS Code's `~remote.forwardedPorts` is the remote "Open..." action).
 pub const NOT_VS_CODES_COMMAND: [&str; 1] = ["~remote.forwardedPorts"];
 
+/// Commands whose palette entry has a `precondition` (VS Code lists an entry only while it
+/// holds): the symbol navigation actions, until the language server provides them.
+pub const REQUIRES_CONTEXT: [(&str, &str); 6] = [
+    (
+        "editor.action.revealDefinition",
+        "editorHasDefinitionProvider",
+    ),
+    (
+        "editor.action.peekDefinition",
+        "editorHasDefinitionProvider",
+    ),
+    (
+        "editor.action.goToImplementation",
+        "editorHasImplementationProvider",
+    ),
+    (
+        "editor.action.peekImplementation",
+        "editorHasImplementationProvider",
+    ),
+    ("editor.action.goToReferences", "editorHasReferenceProvider"),
+    (
+        "editor.action.referenceSearch.trigger",
+        "editorHasReferenceProvider",
+    ),
+];
+
 /// Whether VS Code can list `id` in the Command Palette.
 pub fn shown_by_vs_code(id: &str) -> bool {
     lists(table(), id)

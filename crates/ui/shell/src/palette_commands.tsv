@@ -101,9 +101,13 @@ editor.action.formatDocument.none		Format Document	editor	conditional
 editor.action.formatSelection		Format Selection	editor	conditional
 editor.action.formatSelection.multiple		Format Selection With...	editor	conditional
 editor.action.goToBottomHover		Go To Bottom Hover	editor	conditional
+editor.action.goToImplementation		Go to Implementations	menu	conditional
+editor.action.goToLocation		Go to Any Symbol	menu	conditional
 editor.action.goToMatchFindAction		Go to Match...	editor	conditional
+editor.action.goToReferences		Go to References	menu	conditional
 editor.action.goToSelectionAnchor		Go to Selection Anchor	editor	conditional
 editor.action.goToTopHover		Go To Top Hover	editor	conditional
+editor.action.goToTypeDefinition		Go to Type Definition	menu	conditional
 editor.action.hideColorPicker		Hide the Color Picker	editor	conditional
 editor.action.hideHover		Hide Hover	editor	always
 editor.action.inPlaceReplace.down		Replace with Next Value	editor	conditional
@@ -161,12 +165,17 @@ editor.action.pageDownHover		Page Down Hover	editor	conditional
 editor.action.pageUpHover		Page Up Hover	editor	conditional
 editor.action.pasteAs		Paste As...	editor	conditional
 editor.action.pasteAsText		Paste as Text	editor	conditional
+editor.action.peekDeclaration		Peek Declaration	menu	conditional
+editor.action.peekDefinition		Peek Definition	menu	conditional
+editor.action.peekImplementation		Peek Implementations	menu	conditional
+editor.action.peekTypeDefinition		Peek Type Definition	menu	conditional
 editor.action.previousCommentedRangeAction	Comments	Go to Previous Commented Range	menu	conditional
 editor.action.previousCommentingRange	Comments	Go to Previous Commenting Range	menu	conditional
 editor.action.previousMatchFindAction		Find Previous	editor	always
 editor.action.previousSelectionMatchFindAction		Find Previous Selection	editor	always
 editor.action.quickFix		Quick Fix...	menu	conditional
 editor.action.refactor		Refactor...	editor	conditional
+editor.action.referenceSearch.trigger		Peek References	menu	conditional
 editor.action.reindentlines		Reindent Lines	editor	conditional
 editor.action.reindentselectedlines		Reindent Selected Lines	editor	conditional
 editor.action.removeBrackets		Remove Brackets	editor	always
@@ -174,6 +183,9 @@ editor.action.removeCommentLine		Remove Line Comment	editor	conditional
 editor.action.removeDuplicateLines		Delete Duplicate Lines	editor	conditional
 editor.action.rename		Rename Symbol	editor	conditional
 editor.action.resetSuggestSize		Reset Suggest Widget Size	editor	always
+editor.action.revealDeclaration		Go to Declaration	menu	conditional
+editor.action.revealDefinition		Go to Definition	menu	conditional
+editor.action.revealDefinitionAside		Open Definition to the Side	menu	conditional
 editor.action.reverseLines		Reverse lines	editor	conditional
 editor.action.scrollDownHover		Scroll Down Hover	editor	conditional
 editor.action.scrollLeftHover		Scroll Left Hover	editor	conditional
@@ -386,8 +398,12 @@ testing.coverageFilterToTest	Test	Filter Coverage by Test	menu	conditional
 testing.coverageToggleToolbar	Test	Show Test Coverage Toolbar	menu	conditional
 testing.goToNextMessage	Test	Go to Next Test Failure	menu	always
 testing.goToPreviousMessage	Test	Go to Previous Test Failure	menu	always
+testing.goToRelatedCode	Test	Go to Related Code	menu	conditional
+testing.goToRelatedTest	Test	Go to Related Test	menu	conditional
 testing.openCoverage	Test	Open Coverage	menu	conditional
 testing.openOutputPeek	Test	Peek Output	menu	conditional
+testing.peekRelatedCode	Test	Peek Related Code	menu	conditional
+testing.peekRelatedTest	Test	Peek Related Test	menu	conditional
 testing.showMostRecentOutput	Test	Show Output	menu	conditional
 testing.toggleCoverageInExplorer	Test	Toggle Coverage in Explorer	menu	conditional
 testing.toggleInlineCoverage	Test	Toggle Inline Coverage	menu	conditional

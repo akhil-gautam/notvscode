@@ -204,6 +204,12 @@ fn every_implemented_command_vs_code_lists_is_listed(cx: &mut TestAppContext) {
         .keys()
         .filter(|id| fixture.get(id.as_str()).is_some_and(|r| !r.hidden))
         .filter(|id| !nv_shell::palette_commands::NOT_VS_CODES_COMMAND.contains(&id.as_str()))
+        // Listed only while a language server provides them (tests/palette.rs checks that).
+        .filter(|id| {
+            !nv_shell::palette_commands::REQUIRES_CONTEXT
+                .iter()
+                .any(|(gated, _)| gated == id)
+        })
         .filter(|id| !listed.contains(*id))
         .collect();
     assert!(missing.is_empty(), "{missing:#?}");
@@ -291,4 +297,29 @@ fn the_path_commands_run_from_the_palette_on_the_active_file(cx: &mut TestAppCon
         cx.read_from_clipboard().and_then(|c| c.text()),
         Some(p.to_string_lossy().into_owned())
     );
+}
+
+/// The symbol navigation actions are Action2s whose base class turns `f1` on for them
+/// (`SymbolNavigationAction._patchConfig`), so VS Code's palette lists them under their
+/// titles while a provider exists. A reader that only looks for a literal `f1: true` misses
+/// them (the generator once did).
+#[test]
+fn the_fixture_has_the_symbol_navigation_actions() {
+    let fixture = fixture();
+    for (id, label) in [
+        ("editor.action.revealDefinition", "Go to Definition"),
+        ("editor.action.revealDeclaration", "Go to Declaration"),
+        ("editor.action.goToTypeDefinition", "Go to Type Definition"),
+        ("editor.action.goToImplementation", "Go to Implementations"),
+        ("editor.action.goToReferences", "Go to References"),
+        ("editor.action.peekDefinition", "Peek Definition"),
+        ("editor.action.peekImplementation", "Peek Implementations"),
+        ("editor.action.referenceSearch.trigger", "Peek References"),
+        ("editor.action.rename", "Rename Symbol"),
+    ] {
+        let row = fixture
+            .get(id)
+            .unwrap_or_else(|| panic!("{id} is not in the fixture"));
+        assert_eq!((&row.label[..], row.hidden), (label, false), "{id}");
+    }
 }

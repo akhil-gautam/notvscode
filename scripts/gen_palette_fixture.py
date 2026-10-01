@@ -9,7 +9,9 @@ The Command Palette ("Show All Commands") of VS Code 1.140.0 lists two sources
     their bare label, no category.
   * `getGlobalCommandPicks`: every enabled entry of `MenuId.CommandPalette`, shown as
     "Category: Title" (`d(20743, null, category, title)`). Entries get there through
-      - Action2 with `f1: true` (the menu `when` is the action's `precondition`),
+      - Action2 with `f1: true` (the menu `when` is the action's `precondition`), also when a
+        base class adds it to the config of its subclasses (Go to Definition, Peek Definition,
+        Go to References, ...: `SymbolNavigationAction._patchConfig`),
       - Action2 `menu: {id: MenuId.CommandPalette, when}` (or an array containing it),
       - `MenuRegistry.appendMenuItem(MenuId.CommandPalette, {command, when})`,
       - a `MultiCommand`/`new QB({id, precondition, menuOpts: [{menuId: MenuId.CommandPalette,
@@ -744,6 +746,45 @@ class Bundle:
                 self.with_bindings(at, lambda: self.emit_action(d, at, items, add, f1=True))
             except Unresolved as e:
                 self.warnings.append(f"f1 {s[at:at+80]!r}: {e}")
+
+        # 1b. A base class that turns `f1` on for the config its subclasses pass up (the symbol
+        # navigation actions: Go to Definition and the like, `static _patchConfig(o)
+        # {let e={...o,f1:!0}`): every leaf class's own `super(..., {id, title, ...})`.
+        for m in re.finditer(r"\{\.\.\.[\w$]+,f1:!0\}", s):
+            base = None
+            for c in self.CLASS.finditer(s, max(0, m.start() - 6000), m.start()):
+                base = c
+            if not base:
+                self.warnings.append(f"f1 patch at {m.start()}: no enclosing class")
+                continue
+            names = {base.group(1) or base.group(2)}
+            classes = list(self.CLASS.finditer(s))
+            changed = True
+            while changed:
+                changed = False
+                for c in classes:
+                    name = c.group(1) or c.group(2)
+                    if name and c.group(3) in names and name not in names:
+                        names.add(name)
+                        changed = True
+            for c in classes:
+                if c.group(3) not in names:
+                    continue
+                k = s.find("super(", c.end(), c.end() + 4000)
+                if k < 0:
+                    continue
+                try:
+                    args, _ = self.p.args(k + 5)
+                except (Unresolved, IndexError, ValueError):
+                    continue
+                for arg in args:
+                    if arg[0] != "obj" or "id" not in arg[1] or "title" not in arg[1]:
+                        continue
+                    d = dict(arg[1], f1=("bool", True))
+                    try:
+                        self.with_bindings(k, lambda: self.emit_action(d, k, items, add, f1=True))
+                    except Unresolved as e:
+                        self.warnings.append(f"f1 patch {s[k:k+80]!r}: {e}")
 
         # 2. Action2 with menu: {id: MenuId.CommandPalette}
         for m in re.finditer(r"id:N\.CommandPalette", s):

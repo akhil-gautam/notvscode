@@ -731,7 +731,10 @@ fn command_items(
     let palette_items: Vec<PaletteItem> = commands
         .iter()
         .filter(|e| {
-            palette_lists(e.meta.id.0, text_editor)
+            (palette_lists(e.meta.id.0, text_editor)
+                && crate::palette_commands::REQUIRES_CONTEXT
+                    .iter()
+                    .all(|(id, key)| *id != e.meta.id.0 || ctx.is_true(key)))
                 || EXTENSION_PALETTE_WHEN
                     .iter()
                     .any(|(id, key)| *id == e.meta.id.0 && ctx.is_true(key))

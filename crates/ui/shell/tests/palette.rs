@@ -501,12 +501,10 @@ fn navigation_commands_wait_for_their_provider(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(message, None);
-    // VS Code 1.140.0 gives these actions no Command Palette entry (no `f1`), so the palette
-    // (which lists what its bundle lists) does not show them even once the server answers.
     support::fake::ready(&h, cx);
     let labels = labels_for(cx, &h, "go to definition");
     assert!(
-        labels.iter().all(|l| !gated.contains(&l.as_str())),
-        "{labels:?}"
+        labels.iter().any(|l| l == "Go to Definition"),
+        "listed once the server can answer: {labels:?}"
     );
 }
