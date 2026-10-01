@@ -798,6 +798,38 @@ fn the_picker_stays_open_while_its_find_inputs_menu_is_up(cx: &mut TestAppContex
     assert!(picker_rows(&h, cx).is_none());
 }
 
+/// A shortcut under the find input's menu that moves the focus away closes the picker as a
+/// normal focus-out would (it was held back while the menu had the focus).
+#[gpui::test]
+fn a_focus_moving_shortcut_under_the_find_inputs_menu_closes_the_picker(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    h.click(cx, "breadcrumb-0-1");
+    keys(&h, cx, "alt-cmd-f");
+    let at = h
+        .bounds(cx, "breadcrumb-picker-find-input")
+        .unwrap()
+        .center();
+    {
+        let vcx = &mut gpui::VisualTestContext::from_window(h.any, cx);
+        vcx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        vcx.run_until_parked();
+    }
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.context_menu_open())
+            .unwrap()
+    );
+    keys(&h, cx, "cmd-1"); // Focus the first editor group
+    assert!(
+        !h.window
+            .update(cx, |wb, _, _| wb.context_menu_open())
+            .unwrap()
+    );
+    assert!(picker_rows(&h, cx).is_none(), "the picker closed");
+}
+
 #[test]
 fn the_picker_draws_its_focused_row_as_the_list_focus_not_a_selection() {
     let rgba = |c: Option<nv_theme::Rgba>| c.map(nv_shell::theme_ext::hsla_of);

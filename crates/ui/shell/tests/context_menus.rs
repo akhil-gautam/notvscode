@@ -2,7 +2,9 @@
 //! panel's, shown with VS Code's entries in VS Code's order.
 mod support;
 
-use gpui::{Modifiers, MouseButton, Point, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Focusable, Modifiers, MouseButton, Point, TestAppContext, VisualTestContext, point, px,
+};
 use nv_widgets::context_menu::Entry;
 use support::{Harness, setup};
 
@@ -1602,7 +1604,8 @@ fn the_find_widget_inputs_get_the_text_input_menu(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_input_menu_closes_when_its_input_goes_away(cx: &mut TestAppContext) {
     let h = setup(cx);
-    let _ws = workspace(&h, cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("b.txt"));
     right_click_selector(&h, cx, "explorer-row-1");
     cx.simulate_keystrokes(h.any, "down enter");
     cx.run_until_parked();
@@ -1616,6 +1619,37 @@ fn the_input_menu_closes_when_its_input_goes_away(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     assert!(!open(&h, cx), "the edit box is gone, so is its menu");
+    // The focus went to a live target, not to the dropped box: the editor takes the keys.
+    cx.simulate_input(h.any, "Z");
+    assert!(h.text(cx).starts_with('Z'), "{:?}", h.text(cx));
+}
+
+/// A key the menu does not use moves the focus off the menu inside one dispatch: the next
+/// thing is to hand it back, so the key goes to the menu, not to what is under it.
+#[gpui::test]
+fn a_shortcut_under_a_menu_whose_focus_was_lost_takes_it_back(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a_file(&h, cx, "hello\n");
+    let at = editor_click_point(&h, cx);
+    right_click(&h, cx, at);
+    assert!(open(&h, cx));
+    let had_it = h
+        .any
+        .update(cx, |root, window, cx| {
+            let wb = root.downcast::<nv_shell::Workbench>().ok().unwrap();
+            // Something else has the focus right now (its focus-out has not run yet).
+            let editor = wb.read(cx).active_view().unwrap().focus_handle(cx);
+            window.focus(&editor, cx);
+            let ev = gpui::KeystrokeEvent {
+                keystroke: gpui::Keystroke::parse("x").unwrap(),
+                action: None,
+                context_stack: Vec::new(),
+            };
+            nv_shell::keys::handle_keystroke(&ev, window, cx);
+            wb.read(cx).context_menu_focused(window, cx)
+        })
+        .unwrap();
+    assert!(had_it, "the menu holds the focus again");
 }
 
 #[gpui::test]
@@ -1686,13 +1720,20 @@ fn a_menu_opening_drops_a_press_waiting_to_replay(cx: &mut TestAppContext) {
         click_count: 1,
         first_mouse: false,
     };
+    // Queue the press and open the menu in one update: no frame is drawn in between, which
+    // would hand the press over to its replay before the menu opens.
     h.window
-        .update(cx, |wb, _, _| wb.queue_replay_press(press))
+        .update(cx, |wb, window, cx| {
+            wb.queue_replay_press(press);
+            assert!(wb.replay_pending());
+            wb.show_tab_context_menu(0, 0, point(px(40.), px(40.)), window, cx);
+        })
         .unwrap();
-    assert!(h.window.update(cx, |wb, _, _| wb.replay_pending()).unwrap());
-    right_click_selector(&h, cx, "tab-0");
     assert!(open(&h, cx));
     assert!(!h.window.update(cx, |wb, _, _| wb.replay_pending()).unwrap());
+    // Nothing replays once the frame is drawn: the menu is still the only thing open.
+    cx.run_until_parked();
+    assert!(open(&h, cx));
 }
 
 /// While a menu is open nothing outside it hovers: the pointer on a dirty pinned tab's
@@ -1839,4 +1880,88 @@ fn the_explorer_menu_of_a_read_only_folder_greys_paste(cx: &mut TestAppContext) 
             "{greyed}: {entries:?}"
         );
     }
+}
+
+/// The input's own window shows its menu, not the window that was active last.
+#[gpui::test]
+fn a_text_input_menu_opens_in_the_window_of_the_input(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-p");
+    cx.run_until_parked();
+    // Another window takes over as the active workbench (a keystroke there does).
+    let other = cx.add_window(nv_shell::Workbench::new);
+    cx.simulate_keystrokes(other.into(), "cmd-b");
+    right_click_selector(&h, cx, "palette-input");
+    assert!(open(&h, cx), "the menu opened over the input it is about");
+    assert!(
+        !other.update(cx, |wb, _, _| wb.context_menu_open()).unwrap(),
+        "and not in the other window"
+    );
+}
+
+/// A shortcut under an input's menu that moves the focus elsewhere: what the input's host
+/// does on blur runs when the menu is gone (it was held back while the menu had the focus).
+#[gpui::test]
+fn a_focus_moving_shortcut_under_the_explorer_edit_menu_commits_the_name(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("b.txt"));
+    right_click_selector(&h, cx, "explorer-row-1");
+    cx.simulate_keystrokes(h.any, "down enter"); // New File... in src/
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "half.rs");
+    right_click_selector(&h, cx, "explorer-edit");
+    assert!(open(&h, cx));
+    cx.simulate_keystrokes(h.any, "cmd-1"); // Focus the first editor group
+    cx.run_until_parked();
+    assert!(!open(&h, cx));
+    assert!(
+        ws.join("src/half.rs").exists(),
+        "the blur committed the name"
+    );
+    let editing = h
+        .window
+        .update(cx, |wb, _, _| wb.explorer.as_ref().unwrap().edit.is_some())
+        .unwrap();
+    assert!(!editing, "the box is closed");
+}
+
+#[gpui::test]
+fn a_focus_moving_shortcut_under_the_explorer_edit_menu_cancels_an_invalid_name(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("b.txt"));
+    right_click_selector(&h, cx, "explorer-row-1");
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "main.rs"); // exists in src/
+    right_click_selector(&h, cx, "explorer-edit");
+    cx.simulate_keystrokes(h.any, "cmd-1");
+    cx.run_until_parked();
+    let editing = h
+        .window
+        .update(cx, |wb, _, _| wb.explorer.as_ref().unwrap().edit.is_some())
+        .unwrap();
+    assert!(!editing, "a name that is not valid is dropped");
+}
+
+#[gpui::test]
+fn a_focus_moving_shortcut_under_the_palette_input_menu_closes_the_palette(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    open_a_file(&h, cx, "hello\n");
+    cx.simulate_keystrokes(h.any, "shift-cmd-p");
+    cx.run_until_parked();
+    right_click_selector(&h, cx, "palette-input");
+    assert!(open(&h, cx));
+    cx.simulate_keystrokes(h.any, "cmd-1");
+    cx.run_until_parked();
+    assert!(!open(&h, cx));
+    assert!(
+        h.bounds(cx, "palette-input").is_none(),
+        "the palette closed as it does on any blur"
+    );
 }

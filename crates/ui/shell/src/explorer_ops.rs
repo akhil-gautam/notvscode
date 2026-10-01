@@ -233,7 +233,12 @@ impl Workbench {
     }
 
     /// End the inline edit; `commit` creates or renames when the name is acceptable.
-    fn finish_edit(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn finish_edit(
+        &mut self,
+        commit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(explorer) = self.explorer.as_mut() else {
             return;
         };

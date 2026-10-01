@@ -116,12 +116,15 @@ pub fn init(cx: &mut App) {
         tracing::warn!(%err, "seti file icon font not registered");
     }
     settings::warm_font_names(cx);
-    // Every text input's right click shows the menu of the workbench that is active.
+    // A text input's right click shows the menu in the window of that input.
     cx.set_global(nv_widgets::TextInputMenuHook(std::rc::Rc::new(
-        |input, at, _window, cx| {
-            Workbench::update_active(cx, move |wb, window, cx| {
-                wb.show_text_input_menu(input, at, window, cx)
-            })
+        |input, at, window, cx| {
+            // After the input's own handler, which holds the input while it runs.
+            window.defer(cx, move |window, cx| {
+                if let Some(Some(wb)) = window.root::<Workbench>() {
+                    wb.update(cx, |wb, cx| wb.show_text_input_menu(input, at, window, cx));
+                }
+            });
         },
     )));
 

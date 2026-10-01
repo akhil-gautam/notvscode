@@ -278,6 +278,33 @@ fn a_pointer_above_or_below_the_text_line_points_at_its_x(cx: &mut TestAppContex
     }
 }
 
+/// The caret from a right click is a byte offset on a character boundary, whatever the
+/// width of the characters before it.
+#[gpui::test]
+fn a_right_click_in_multi_byte_text_lands_on_a_character_boundary(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px};
+    let text = "é日😀aé日😀";
+    for x in (0..120).step_by(5) {
+        let (window, input, _) = host(cx);
+        let any: AnyWindowHandle = window.into();
+        cx.simulate_input(any, text);
+        let vcx = &mut VisualTestContext::from_window(any, cx);
+        vcx.simulate_mouse_down(
+            point(px(x as f32), px(10.)),
+            MouseButton::Right,
+            Modifiers::none(),
+        );
+        let caret = input.read_with(cx, |i, _| i.selected_range());
+        assert!(
+            caret.is_empty() && text.is_char_boundary(caret.start),
+            "x {x}: {caret:?}"
+        );
+        // The edits that follow do not panic on the multi-byte text.
+        cx.simulate_keystrokes(any, "backspace");
+        cx.simulate_input(any, "ü");
+    }
+}
+
 /// Without a host hook a right click does nothing (and nothing panics).
 #[gpui::test]
 fn a_right_click_without_a_hook_does_nothing(cx: &mut TestAppContext) {

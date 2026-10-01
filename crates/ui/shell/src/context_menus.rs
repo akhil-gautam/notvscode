@@ -997,14 +997,59 @@ impl Workbench {
     fn close_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Args> {
         let open = self.context_menu.take()?;
         let had_focus = open.menu.focus_handle(cx).contains_focused(window, cx);
+        let input = open.input.as_ref().and_then(|i| i.upgrade());
         if had_focus {
             match (open.restore, open.return_focus) {
                 (Restore::ActiveEditor, _) | (_, None) => self.focus_active_editor(window, cx),
+                // The input the menu was about may be gone: never focus its dead handle.
+                (Restore::Previous, _) if open.input.is_some() && input.is_none() => {
+                    self.focus_active_editor(window, cx)
+                }
                 (Restore::Previous, Some(handle)) => window.focus(&handle, cx),
             }
         }
+        if let Some(input) = input {
+            self.replay_input_blur(&input, window, cx);
+        }
         cx.notify();
         Some(open.args)
+    }
+
+    /// The input's host did nothing when the input lost the focus to its menu. If the focus
+    /// is not back on the input now (a shortcut under the menu moved it), do what a normal
+    /// blur does: the Explorer's edit box commits or cancels, the palette and the breadcrumb
+    /// picker close. The focus stays where the shortcut put it.
+    fn replay_input_blur(
+        &mut self,
+        input: &gpui::Entity<TextInput>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if input.focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        let focus = window.focused(cx);
+        let edit_box = self
+            .explorer
+            .as_ref()
+            .and_then(|e| e.edit.as_ref())
+            .is_some_and(|e| e.input == *input);
+        if edit_box {
+            self.finish_edit(true, window, cx);
+        }
+        if self
+            .quick
+            .as_ref()
+            .is_some_and(|q| !q.picker.focus_handle(cx).contains_focused(window, cx))
+        {
+            self.dismiss_quick(window, cx);
+        }
+        if self.breadcrumb_picker.is_some() && !self.picker_focus.contains_focused(window, cx) {
+            self.close_breadcrumb_picker(false, window, cx);
+        }
+        if let Some(focus) = focus {
+            window.focus(&focus, cx);
+        }
     }
 
     fn on_context_menu_event(
@@ -1101,7 +1146,8 @@ impl Workbench {
     /// The tab menu (`MenuId.EditorTitleContext`) for a right click at `position` on tab `tab`
     /// of group `group`. As in VS Code the tab is not activated: the menu acts on it
     /// (`getActionsContext: { groupId, editorIndex }`) and its context keys describe it.
-    pub(crate) fn show_tab_context_menu(
+    #[doc(hidden)]
+    pub fn show_tab_context_menu(
         &mut self,
         group: usize,
         tab: usize,
@@ -1226,6 +1272,14 @@ impl Workbench {
                 window.focus(&focus, cx);
             }
         }
+    }
+
+    /// Whether the open menu holds the focus.
+    #[doc(hidden)]
+    pub fn context_menu_focused(&self, window: &Window, cx: &App) -> bool {
+        self.context_menu
+            .as_ref()
+            .is_some_and(|m| m.menu.focus_handle(cx).contains_focused(window, cx))
     }
 
     /// Whether a press taken by a closed menu waits to be replayed on what is under it.
