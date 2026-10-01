@@ -18,7 +18,7 @@ pub use content_widget::{ContentWidget, LineBox, Placement, WidgetPlacement};
 pub use element::EditorElement;
 pub use plan::WordHighlight;
 pub use style::{
-    BracketStyle, DiffStyle, EditorStyle, FindStyle, MessageStyle, MinimapStyle, SemanticPaint,
-    TokenPaint,
+    BracketStyle, DiffStyle, EditorStyle, FindStyle, GuideStyle, MessageStyle, MinimapStyle,
+    SemanticPaint, TokenPaint,
 };
 pub use view::{CONTEXT_KEYS, EditorEvent, EditorView};

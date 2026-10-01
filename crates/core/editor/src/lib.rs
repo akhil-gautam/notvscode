@@ -8,6 +8,7 @@ mod editing;
 mod editor;
 pub mod find;
 mod goto;
+pub mod guides;
 mod history;
 pub mod indentation;
 mod input;

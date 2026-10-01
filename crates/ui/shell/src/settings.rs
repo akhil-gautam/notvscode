@@ -397,6 +397,9 @@ pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
     let brackets = &settings.editor.bracket_pair_colorization;
     style.brackets.enabled = brackets.enabled;
     style.brackets.independent_color_pool = brackets.independent_color_pool_per_bracket_type;
+    let guides = &settings.editor.guides;
+    style.guides.indentation = guides.indentation;
+    style.guides.highlight_active = guides.highlight_active_indentation;
     let minimap = &settings.editor.minimap;
     style.minimap = style
         .minimap

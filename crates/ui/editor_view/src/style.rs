@@ -78,6 +78,7 @@ pub struct EditorStyle {
     pub snippet_tabstop_border: Option<Hsla>,
     pub snippet_final_border: Option<Hsla>,
     pub brackets: BracketStyle,
+    pub guides: GuideStyle,
 }
 
 /// Bracket pair colourization: `editor.bracketPairColorization.*` and the
@@ -121,6 +122,45 @@ impl BracketStyle {
             }
             nv_editor::BracketClass::Unexpected => self.unexpected,
         }
+    }
+}
+
+/// Indent guides: `editor.guides.*` and the `editorIndentGuide.*` colours.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuideStyle {
+    /// `editor.guides.indentation`.
+    pub indentation: bool,
+    /// `editor.guides.highlightActiveIndentation`.
+    pub highlight_active: bool,
+    /// The theme's `editorIndentGuide.background1..6` and `activeBackground1..6`, as
+    /// (guide, active guide) pairs of which both are defined and not transparent, in order:
+    /// VS Code cycles through only those pairs.
+    pub colors: Vec<(Hsla, Hsla)>,
+}
+
+impl GuideStyle {
+    pub fn from_theme(theme: &Theme) -> Self {
+        let opaque = |key: String| theme.color(&key).filter(|c| c.a > 0.0).map(hsla);
+        let colors = (1..=6)
+            .filter_map(|n| {
+                Some((
+                    opaque(format!("editorIndentGuide.background{n}"))?,
+                    opaque(format!("editorIndentGuide.activeBackground{n}"))?,
+                ))
+            })
+            .collect();
+        Self {
+            indentation: true,
+            highlight_active: true,
+            colors,
+        }
+    }
+
+    /// The colour of the guide with `level` (`lvl-N`, N below 30, cycling through the pairs).
+    /// `None` (no rule) when the theme defines no pair.
+    pub fn color(&self, level: u8, active: bool) -> Option<Hsla> {
+        let (guide, highlighted) = *self.colors.get(level as usize % self.colors.len().max(1))?;
+        Some(if active { highlighted } else { guide })
     }
 }
 
@@ -430,6 +470,7 @@ impl EditorStyle {
                 .color("editor.snippetFinalTabstopHighlightBorder")
                 .map(hsla),
             brackets: BracketStyle::from_theme(theme),
+            guides: GuideStyle::from_theme(theme),
         }
     }
 
@@ -451,6 +492,7 @@ impl EditorStyle {
             WordHighlightStrong => Some(self.word_highlight_strong),
             WordHighlightText => Some(self.word_highlight_text),
             SnippetTabstop | SnippetFinalTabstop => None,
+            IndentGuide { level, active } => self.guides.color(level, active),
             Cursor => Some(self.cursor),
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),
             Line(crate::plan::LineKind::Inserted) => Some(self.diff.inserted_line),

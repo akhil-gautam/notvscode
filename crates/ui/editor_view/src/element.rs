@@ -271,6 +271,10 @@ impl Element for EditorElement {
                 let run = plain_run(&style, 1, style.foreground);
                 shape(window, &style, "0".into(), &[run]).width()
             });
+            let space_width = *view.space_width.get_or_insert_with(|| {
+                let run = plain_run(&style, 1, style.foreground);
+                shape(window, &style, " ".into(), &[run]).width()
+            });
             let mut metrics = Metrics {
                 line_height: style.line_height.as_f32(),
                 digit_width: digit_width.as_f32(),
@@ -410,6 +414,11 @@ impl Element for EditorElement {
                 highlights: view.highlights.clone(),
                 word_highlights: view.word_highlights.clone(),
                 brackets: brackets.clone(),
+                guides: plan::GuideOptions {
+                    indentation: style.guides.indentation,
+                    highlight_active: style.guides.highlight_active,
+                    space_width: space_width.as_f32(),
+                },
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
             let plan = Rc::new(plan::build_plan(
@@ -622,6 +631,7 @@ impl Element for EditorElement {
                     RectKind::CurrentLine
                         | RectKind::Selection
                         | RectKind::SelectionCutout
+                        | RectKind::IndentGuide { .. }
                         | RectKind::RangeHighlight
                         | RectKind::FindScope
                         | RectKind::Text(_)

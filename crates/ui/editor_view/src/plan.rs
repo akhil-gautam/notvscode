@@ -379,7 +379,25 @@ pub struct ViewState {
     pub word_highlights: Vec<(Range<usize>, WordHighlight)>,
     /// The brackets to colour (`Editor::bracket_marks` over the rows), sorted, buffer bytes.
     pub brackets: Rc<[BracketMark]>,
+    /// Indent guides. Off by default: the view turns them on from the settings.
+    pub guides: GuideOptions,
 }
+
+/// What the plan needs to draw the indent guides (`editor.guides.indentation` and
+/// `editor.guides.highlightActiveIndentation`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GuideOptions {
+    /// `editor.guides.indentation`.
+    pub indentation: bool,
+    /// `editor.guides.highlightActiveIndentation`.
+    pub highlight_active: bool,
+    /// The advance of a space as shaped: a guide is one indent size of them apart.
+    pub space_width: f32,
+}
+
+/// Guides drawn on one row at most (a line with thousands of tabs): they are cut at the
+/// right edge anyway, this is for a space width near zero.
+const MAX_GUIDES_PER_ROW: u32 = 512;
 
 /// An occurrence highlight's kind (LSP `DocumentHighlightKind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -468,6 +486,13 @@ pub enum RectKind {
     SnippetTabstop,
     /// The final tabstop (`finish-snippet-placeholder`).
     SnippetFinalTabstop,
+    /// An indent guide: 1px wide. `level` is the guide's index on its row (VS Code's
+    /// `lvl-N`, the colour pair cycles on it) and `active` is the one `getActiveIndentGuide`
+    /// picked.
+    IndentGuide {
+        level: u8,
+        active: bool,
+    },
     Cursor,
     ScrollbarThumb,
     HorizontalScrollbarThumb,
@@ -858,6 +883,64 @@ struct SelRow {
 /// Lay out one frame. `lines` are consecutive display rows (as `Editor::display_lines`
 /// returns them): the viewport's, optionally with a row on each side ([`rows_to_shape`]) so
 /// selection corners know their neighbours. Only rows in the viewport are planned.
+/// The indent guides of the rows in `lines` that are in view: `getLinesIndentGuides` for the
+/// count on each row and `getActiveIndentGuide` for the one to highlight, at one indent size
+/// (the tab size) of space advances apart from the first at the text's left.
+#[allow(clippy::too_many_arguments)]
+fn indent_guide_rects(
+    editor: &Editor,
+    lines: &[&DisplayLine],
+    state: &ViewState,
+    m: &Metrics,
+    origin_x: f32,
+    content_right: f32,
+    y_of: &dyn Fn(u32) -> f32,
+    rects: &mut Vec<Rect>,
+) {
+    let shown: Vec<(&DisplayLine, usize)> = lines
+        .iter()
+        .filter(|l| {
+            let y = y_of(l.row);
+            y < m.height && y + m.line_height > 0.0
+        })
+        .filter_map(|l| l.buffer_row.map(|r| (*l, r as usize)))
+        .collect();
+    let (Some(&(_, first)), Some(&(_, last))) = (shown.first(), shown.last()) else {
+        return;
+    };
+    let rows: Vec<usize> = shown.iter().map(|&(_, r)| r).collect();
+    let counts = editor.indent_guides(&rows);
+    // The guide of the primary cursor's line, looked for over the rows shown and one more.
+    let active = state.guides.highlight_active.then(|| {
+        let line = editor
+            .rope()
+            .byte_to_line(editor.selections().primary().head);
+        let past = (last + 1).min(editor.rope().len_lines().saturating_sub(1));
+        editor.active_indent_guide(line, first, past)
+    });
+    let step = editor.options.tab_size as f32 * state.guides.space_width;
+    for (&(l, row), &count) in shown.iter().zip(&counts) {
+        for b in 1..=count.min(MAX_GUIDES_PER_ROW) {
+            let x = origin_x + (b - 1) as f32 * step;
+            if x >= content_right {
+                break;
+            }
+            let is_active =
+                active.is_some_and(|a| a.start_line <= row && row <= a.end_line && a.indent == b);
+            rects.push(Rect::new(
+                RectKind::IndentGuide {
+                    level: ((b - 1) % 30) as u8,
+                    active: is_active,
+                },
+                x,
+                y_of(l.row),
+                1.0,
+                m.line_height,
+            ));
+        }
+    }
+}
+
 pub fn build_plan<L: Borrow<DisplayLine>>(
     editor: &Editor,
     lines: &[L],
@@ -1082,6 +1165,19 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         }
     }
     rects.append(&mut mains);
+    // Indent guides (VS Code `IndentGuidesOverlay`), after the selections.
+    if state.guides.indentation && state.guides.space_width > 0.0 {
+        indent_guide_rects(
+            editor,
+            lines,
+            state,
+            m,
+            origin_x,
+            content_right,
+            &y_of,
+            &mut rects,
+        );
+    }
     // Find decorations paint over the selections (VS Code's `DecorationsOverlay` comes after
     // `SelectionsOverlay`): a range highlight's and the Find in Selection scope's whole
     // lines, then each match clipped to its rows (a matched line break adds a half-width
