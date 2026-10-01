@@ -120,7 +120,8 @@ impl Layer {
             "diffEditor.renderSideBySide": true,
             "diffEditor.ignoreTrimWhitespace": true,
             "git.enableSmartCommit": false,
-            "git.suggestSmartCommit": true
+            "git.suggestSmartCommit": true,
+            "git.showReferenceDetails": true
         });
         // Language defaults: the workbench's `registerDefaultConfigurations` and the
         // built-in extensions' `configurationDefaults` (1.139.1), merged per language.

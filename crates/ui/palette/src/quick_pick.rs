@@ -454,12 +454,18 @@ impl QuickPick {
                         description
                             .flex()
                             .items_center()
-                            .children(parts.iter().map(|part| {
+                            .children(parts.iter().enumerate().map(|(i, part)| {
                                 match part {
                                     DetailPart::Text(t) => div().flex_none().child(t.clone()),
+                                    // A codicon is `16px/1`, as on the detail line.
                                     DetailPart::Glyph(g) => div()
+                                        .debug_selector(move || {
+                                            format!("palette-row-{row}-description-glyph-{i}")
+                                        })
                                         .flex_none()
                                         .font_family(g.font_family.clone())
+                                        .text_size(px(g.size.max(DETAIL_ICON_SIZE)))
+                                        .line_height(px(DETAIL_ICON_SIZE))
                                         .text_color(g.color.unwrap_or(st.description))
                                         .child(g.character.to_string()),
                                 }

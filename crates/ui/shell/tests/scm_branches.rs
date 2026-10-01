@@ -215,9 +215,51 @@ fn branch_rows_show_how_far_they_are_from_their_upstream(cx: &mut TestAppContext
         .collect::<Vec<_>>();
     assert_eq!(parts, ["0↓ 1↑", "<eb8a>", "2 days ago"]);
     assert_eq!(rows[3].1, "0↓ 1↑ 2 days ago");
+    // The codicon is 16px, as VS Code's `.codicon` and the detail line's.
+    let dot = h.bounds(cx, "palette-row-3-description-glyph-1").unwrap();
+    assert_eq!(dot.size.height, gpui::px(16.));
     // `base` has no upstream: the date alone, in plain text.
     assert_eq!(rows[4].0, "base");
     assert_eq!(rows[4].1, "3 days ago");
+}
+
+#[gpui::test]
+fn without_reference_details_rows_show_the_commit(cx: &mut TestAppContext) {
+    // `git.showReferenceDetails: false`: VS Code reads no commit details, so no date,
+    // detail line or upstream counts; the short hash instead.
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_ago(&h.dir, "first", 4 * 86_400);
+    git(&h.dir, &["branch", "base"]);
+    h.file("a.txt", "two\n");
+    commit_ago(&h.dir, "second", 2 * 86_400);
+    git(&h.dir, &["branch", "-q", "--set-upstream-to=base", "main"]);
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(r#"{ "git.showReferenceDetails": false }"#))
+                .unwrap()
+        })
+        .unwrap();
+    open_folder(&h, cx, &h.dir);
+    let short = git(&h.dir, &["rev-parse", "HEAD"]).trim()[..7].to_string();
+    run(&h, cx, "git.checkout");
+    let (_, rows) = picker(&h, cx);
+    assert_eq!(
+        (rows[3].0.as_str(), rows[3].1.as_str()),
+        ("main", short.as_str())
+    );
+    let rich = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let p = wb.quick.as_ref().unwrap().picker.read(cx);
+            p.items()
+                .iter()
+                .any(|i| i.detail.is_some() || i.description_parts.is_some())
+        })
+        .unwrap();
+    assert!(!rich);
 }
 
 #[gpui::test]

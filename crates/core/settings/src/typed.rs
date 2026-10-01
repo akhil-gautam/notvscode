@@ -153,6 +153,9 @@ pub struct GitSettings {
     pub enable_smart_commit: bool,
     /// `git.suggestSmartCommit`: with nothing staged, ask; off, do nothing.
     pub suggest_smart_commit: bool,
+    /// `git.showReferenceDetails`: ref pickers show each commit's date, author and subject,
+    /// and a branch's upstream counts.
+    pub show_reference_details: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -376,6 +379,7 @@ impl Settings {
         let git = GitSettings {
             enable_smart_commit: r.bool("git.enableSmartCommit"),
             suggest_smart_commit: r.bool("git.suggestSmartCommit"),
+            show_reference_details: r.bool("git.showReferenceDetails"),
         };
         Settings {
             editor,

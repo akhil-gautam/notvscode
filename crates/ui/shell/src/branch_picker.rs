@@ -306,7 +306,15 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let refs = task.await;
             update_workbench(&this, cx, |wb, window, cx| match refs {
-                Ok((refs, head)) => {
+                Ok((mut refs, head)) => {
+                    // VS Code reads the details (and the upstream counts) only with
+                    // `git.showReferenceDetails`.
+                    if !wb.settings.settings().git.show_reference_details {
+                        for r in &mut refs {
+                            r.details = None;
+                            r.upstream = None;
+                        }
+                    }
                     let placeholder = match purpose {
                         PickPurpose::Checkout => CHECKOUT_PLACEHOLDER,
                         PickPurpose::Detached => DETACHED_PLACEHOLDER,
