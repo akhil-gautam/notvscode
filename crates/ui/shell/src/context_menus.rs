@@ -452,6 +452,24 @@ pub const MENU_ITEMS: &[MenuItem] = &[
     // MenuId.SearchContext
     cmd(
         SEARCH_CONTEXT,
+        "search.action.replace",
+        "Replace",
+        "search",
+        1.,
+        "replaceActive && matchFocus && isEditableItem",
+        "",
+    ),
+    cmd(
+        SEARCH_CONTEXT,
+        "search.action.replaceAllInFile",
+        "Replace All",
+        "search",
+        1.,
+        "replaceActive && fileMatchFocus && isEditableItem",
+        "",
+    ),
+    cmd(
+        SEARCH_CONTEXT,
         "search.action.remove",
         "Dismiss",
         "search",

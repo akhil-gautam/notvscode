@@ -54,8 +54,47 @@ fn with_pattern(list: &str, glob: &str) -> String {
     format!("{list}, {glob}")
 }
 
+/// `line` with only its match `ri`, for replacing that one.
+pub(super) fn line_with_only(line: &LineMatch, ri: usize) -> Option<LineMatch> {
+    Some(LineMatch {
+        line: line.line,
+        text: line.text.clone(),
+        ranges: vec![line.ranges.get(ri)?.clone()],
+        preview_ranges: line.preview_ranges.get(ri).cloned().into_iter().collect(),
+        tails: line.tails.get(ri).cloned().into_iter().collect(),
+    })
+}
+
 impl SearchView {
-    fn selected_row(&self) -> Option<ResultRow> {
+    /// Match `ri` of line `li` of file `fi` was replaced by `with`: the matches after it on
+    /// the line move by the change of length. False when the replacement changes the lines
+    /// (the results need a new search then).
+    pub(super) fn shift_after_replace(
+        &mut self,
+        fi: usize,
+        li: usize,
+        ri: usize,
+        with: &str,
+    ) -> bool {
+        let Some(line) = self.results.get_mut(fi).and_then(|f| f.matches.get_mut(li)) else {
+            return true;
+        };
+        let Some(old) = line.ranges.get(ri).cloned() else {
+            return true;
+        };
+        let spans_lines = line.tails.get(ri).is_some_and(|t| !t.is_empty());
+        if spans_lines || with.contains(['\n', '\r']) {
+            return false;
+        }
+        let delta = with.len() as isize - old.len() as isize;
+        for r in line.ranges.iter_mut().skip(ri + 1) {
+            let shift = |at: usize| at.saturating_add_signed(delta);
+            *r = shift(r.start)..shift(r.end);
+        }
+        true
+    }
+
+    pub(super) fn selected_row(&self) -> Option<ResultRow> {
         match self.selected? {
             (fi, None) => Some(ResultRow::File(fi)),
             (fi, Some((li, ri))) => Some(ResultRow::Match(fi, li, ri)),
@@ -72,7 +111,7 @@ impl SearchView {
 
     /// `search.action.remove`: the selected match or file leaves the results (and so Replace
     /// All); the row now at its place is selected.
-    fn dismiss_selected(&mut self) {
+    pub(super) fn dismiss_selected(&mut self) {
         let rows = self.rows();
         let Some(row) = self.selected_row() else {
             return;
@@ -174,6 +213,7 @@ impl Workbench {
         keys.set_bool("fileMatchFocus", file);
         keys.set_bool("matchFocus", !file);
         keys.set_bool("fileMatchOrMatchFocus", true);
+        keys.set_bool("isEditableItem", true);
         keys.set_bool("fileMatchOrFolderMatchWithResourceFocus", file);
         self.show_context_menu(
             MenuRequest {
@@ -264,6 +304,20 @@ pub(super) fn register_menu_commands(reg: &mut nv_command::Registry<crate::globa
                 cx.notify();
             }
         },
+    );
+    register(
+        reg,
+        "search.action.replace",
+        "Replace",
+        Some("Search"),
+        |wb, _, cx| wb.replace_selected(cx),
+    );
+    register(
+        reg,
+        "search.action.replaceAllInFile",
+        "Replace All",
+        Some("Search"),
+        |wb, _, cx| wb.replace_selected(cx),
     );
     register(
         reg,

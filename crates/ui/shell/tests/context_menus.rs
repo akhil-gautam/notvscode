@@ -790,3 +790,118 @@ fn open_to_the_side_from_the_explorer_menu_opens_in_a_new_group(cx: &mut TestApp
     assert_eq!(groups, [1, 1]);
     assert_eq!(h.title(cx), "b.txt — ws");
 }
+
+/// Opens the Replace row and types the replacement.
+fn replace_with(h: &Harness, cx: &mut TestAppContext, text: &'static str) {
+    h.click(cx, "search-toggle-replace");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let input = wb.search.as_ref().unwrap().replace.clone();
+            input.update(cx, |i, cx| i.set_text(text, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn read(ws: &std::path::Path, file: &str) -> String {
+    std::fs::read_to_string(ws.join(file)).unwrap()
+}
+
+#[gpui::test]
+fn replace_replaces_the_selected_match_and_moves_to_the_next(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = searched(&h, cx);
+    replace_with(&h, cx, "XXXX");
+    // Rows: notes.md, two matches, main.rs, one match.
+    h.click(cx, "search-row-1");
+    assert!(h.context_true(cx, "replaceActive"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-1");
+    cx.run_until_parked();
+    // Clicking the match opened notes.md: the unsaved buffer takes the edit.
+    assert_eq!(h.text(cx), "XXXX in a haystack, needle again\n");
+    assert_eq!(
+        read(&ws, "notes.md"),
+        "Needle in a haystack, needle again\n"
+    );
+    assert_eq!(
+        read(&ws, "src/main.rs"),
+        "fn main() {\n    let needle = 1;\n}\n"
+    );
+    assert_eq!(
+        result_rows(&h, cx),
+        ["notes.md", "  1", "main.rs", "  2"],
+        "the replaced match leaves the results"
+    );
+    // The match now selected is the second on that line, which the first one moved.
+    cx.simulate_keystrokes(h.any, "shift-cmd-1");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "XXXX in a haystack, XXXX again\n");
+    assert_eq!(result_rows(&h, cx), ["main.rs", "  2"]);
+}
+
+#[gpui::test]
+fn replace_all_in_a_file_replaces_its_matches_only(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = searched(&h, cx);
+    replace_with(&h, cx, "X");
+    h.click(cx, "search-row-0"); // the notes.md row
+    cx.simulate_keystrokes(h.any, "shift-cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(read(&ws, "notes.md"), "X in a haystack, X again\n");
+    assert_eq!(
+        read(&ws, "src/main.rs"),
+        "fn main() {\n    let needle = 1;\n}\n"
+    );
+    assert_eq!(result_rows(&h, cx), ["main.rs", "  2"]);
+}
+
+#[gpui::test]
+fn replace_edits_an_open_editors_buffer_not_the_file(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = searched(&h, cx);
+    h.open(cx, &ws.join("src/main.rs"));
+    // Opening the file moved the focus; the search is the same.
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    replace_with(&h, cx, "X");
+    h.click(cx, "search-row-4");
+    cx.simulate_keystrokes(h.any, "shift-cmd-1");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "fn main() {\n    let X = 1;\n}\n");
+    assert!(h.edited(cx));
+    assert_eq!(
+        read(&ws, "src/main.rs"),
+        "fn main() {\n    let needle = 1;\n}\n"
+    );
+}
+
+#[gpui::test]
+fn the_replace_keys_do_nothing_while_replace_is_closed(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = searched(&h, cx);
+    h.click(cx, "search-row-4");
+    assert!(!h.context_true(cx, "replaceActive"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-1");
+    cx.run_until_parked();
+    assert_eq!(
+        read(&ws, "src/main.rs"),
+        "fn main() {\n    let needle = 1;\n}\n"
+    );
+    assert_eq!(result_rows(&h, cx).len(), 5);
+}
+
+#[gpui::test]
+fn the_search_menu_offers_replace_when_replace_is_open(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = searched(&h, cx);
+    replace_with(&h, cx, "X");
+    right_click_selector(&h, cx, "search-row-0");
+    let entries = menu(&h, cx).unwrap();
+    assert_eq!(&entries[..2], ["Replace All ⇧⌘1", "Dismiss ⌘Backspace"]);
+    cx.simulate_keystrokes(h.any, "escape");
+    right_click_selector(&h, cx, "search-row-4");
+    let entries = menu(&h, cx).unwrap();
+    assert_eq!(&entries[..2], ["Replace ⇧⌘1", "Dismiss ⌘Backspace"]);
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    assert_eq!(read(&ws, "src/main.rs"), "fn main() {\n    let X = 1;\n}\n");
+}

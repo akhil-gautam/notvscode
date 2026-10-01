@@ -107,6 +107,16 @@ struct ReplaceAll {
     preserve_case: bool,
 }
 
+/// What a replace did.
+#[derive(Default)]
+struct Replaced {
+    replaced: usize,
+    files: usize,
+    failed: Option<String>,
+    /// The first replacement text made.
+    first_with: Option<String>,
+}
+
 /// Flips one of the search options.
 type SearchToggle = fn(&mut SearchView);
 
@@ -568,9 +578,87 @@ impl Workbench {
     /// Replace the confirmed matches of `job`: in an open editor's buffer (one undo step),
     /// else on disk. A match that has moved or changed since is left alone.
     fn do_replace_all(&mut self, job: ReplaceAll, cx: &mut Context<Self>) {
-        let Ok(re) = search::compile(&job.query) else {
+        let Some(done) = self.apply_replace(&job, cx) else {
             return;
         };
+        if let Some(s) = &mut self.search {
+            s.results.clear();
+            s.results_query = None;
+            s.summary = None;
+            s.selected = None;
+            s.notice = Some(replace_messages(done.replaced, done.files, &job.with).1);
+            s.error = done.failed;
+        }
+        cx.notify();
+    }
+
+    /// `search.action.replace` (a match) / `search.action.replaceAllInFile` (a file row):
+    /// replace the selected result, which then leaves the results and the next row is
+    /// selected. Like Replace All, results that are stale are searched again first and
+    /// nothing is replaced while a search runs. VS Code asks nothing here.
+    pub fn replace_selected(&mut self, cx: &mut Context<Self>) {
+        let stale = self.search_results_stale(cx);
+        let Some(s) = &self.search else { return };
+        if !s.replace_visible || s.searching {
+            return;
+        }
+        if stale {
+            self.run_search(cx);
+            return;
+        }
+        let (Some(query), Some(row)) = (s.results_query.clone(), s.selected_row()) else {
+            return;
+        };
+        let (files, single) = match row {
+            ResultRow::File(fi) => (s.results.get(fi).cloned().into_iter().collect(), None),
+            ResultRow::Match(fi, li, ri) => {
+                let Some(file) = s.results.get(fi) else {
+                    return;
+                };
+                let Some(line) = file
+                    .matches
+                    .get(li)
+                    .and_then(|l| menu::line_with_only(l, ri))
+                else {
+                    return;
+                };
+                (
+                    vec![FileResult {
+                        path: file.path.clone(),
+                        matches: vec![line],
+                    }],
+                    Some((fi, li, ri)),
+                )
+            }
+        };
+        let job = ReplaceAll {
+            query,
+            files,
+            untitled: s.untitled.clone(),
+            with: s.replace.read(cx).text().to_string(),
+            preserve_case: s.preserve_case,
+        };
+        let Some(done) = self.apply_replace(&job, cx) else {
+            return;
+        };
+        let Some(s) = &mut self.search else { return };
+        s.error = done.failed;
+        let simple = match (single, &done.first_with) {
+            (Some((fi, li, ri)), Some(with)) => s.shift_after_replace(fi, li, ri, with),
+            _ => true,
+        };
+        s.dismiss_selected();
+        // A replacement that changes the lines moves the matches after it: search again.
+        if !simple {
+            self.run_search(cx);
+        }
+        cx.notify();
+    }
+
+    /// Replace the confirmed matches of `job` and report what was done. `None` when the
+    /// query no longer compiles.
+    fn apply_replace(&mut self, job: &ReplaceAll, cx: &mut Context<Self>) -> Option<Replaced> {
+        let re = search::compile(&job.query).ok()?;
         let edits_for = |text: &str, f: &FileResult| {
             search::confirmed_captures(text, &re, &f.matches).map(|found| {
                 found
@@ -583,8 +671,8 @@ impl Workbench {
                     .collect::<Vec<_>>()
             })
         };
-        let (mut replaced, mut files) = (0, 0);
-        let mut failed = None;
+        let mut done = Replaced::default();
+        let mut edited = Vec::new();
         for f in &job.files {
             let untitled = job.untitled.get(&f.path).copied();
             let key = f.path.canonicalize().ok();
@@ -598,7 +686,7 @@ impl Workbench {
                 let edits = match edits_for(&text, f) {
                     Ok(edits) => edits,
                     Err(err) => {
-                        failed = Some(err.to_string());
+                        done.failed = Some(err.to_string());
                         continue;
                     }
                 };
@@ -610,10 +698,12 @@ impl Workbench {
                 });
                 match applied {
                     Ok(()) => {
-                        replaced += edits.len();
-                        files += 1;
+                        done.replaced += edits.len();
+                        done.files += 1;
+                        done.first_with.get_or_insert_with(|| edits[0].1.clone());
+                        edited.push(doc.id);
                     }
-                    Err(err) => failed = Some(err.to_string()),
+                    Err(err) => done.failed = Some(err.to_string()),
                 }
                 continue;
             }
@@ -627,34 +717,41 @@ impl Workbench {
                     let text = loaded.rope.to_string();
                     let edits = edits_for(&text, f).map_err(|e| e.to_string())?;
                     if edits.is_empty() {
-                        return Ok(0);
+                        return Ok(None);
                     }
                     let out = apply_edits(&text, &edits);
                     nv_fs::save(&f.path, &nv_text::Rope::from_str(&out), &loaded.meta)
-                        .map(|_| edits.len())
+                        .map(|_| Some((edits.len(), edits[0].1.clone())))
                         .map_err(|e| e.to_string())
                 });
             match result {
-                Ok(0) => {}
-                Ok(n) => {
-                    replaced += n;
-                    files += 1;
+                Ok(None) => {}
+                Ok(Some((n, first))) => {
+                    done.replaced += n;
+                    done.files += 1;
+                    done.first_with.get_or_insert(first);
                 }
                 Err(err) => {
                     tracing::warn!(path = %f.path.display(), %err, "replace failed");
-                    failed = Some(err);
+                    done.failed = Some(err);
                 }
             }
         }
+        // The edit was ours: the results are not stale because of it.
+        let versions: Vec<(DocId, u64)> = edited
+            .iter()
+            .filter_map(|id| Some((*id, self.doc(*id)?.view.read(cx).editor().version())))
+            .collect();
         if let Some(s) = &mut self.search {
-            s.results.clear();
-            s.results_query = None;
-            s.summary = None;
-            s.selected = None;
-            s.notice = Some(replace_messages(replaced, files, &job.with).1);
-            s.error = failed;
+            for (id, version) in versions {
+                for (known, v) in &mut s.results_versions {
+                    if *known == id {
+                        *v = version;
+                    }
+                }
+            }
         }
-        cx.notify();
+        Some(done)
     }
 
     /// Open a result: a match selects its text (preview, focus stays in the view unless
