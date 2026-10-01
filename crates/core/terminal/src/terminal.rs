@@ -509,15 +509,15 @@ impl std::fmt::Debug for Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        // The I/O thread drops the PTY, which hangs up the shell (SIGHUP) and reaps it.
+        // The I/O thread drops the PTY, which hangs up the shell (SIGHUP) and reaps it. A
+        // shell that ignores SIGHUP is not reaped: the wait blocks that thread, which leaks
+        // with the PTY until the shell exits (accepted).
         if let Backend::Pty { sender, .. } = &self.backend {
             let _ = sender.send(Msg::Shutdown);
         }
     }
 }
 
-/// `program` if it is a path to a file, else its first match on `path` (VS Code
-/// `findExecutable`).
 /// VS Code `findExecutable`: a program with a folder is taken as it is (relative ones from
 /// `cwd`), one without is looked up on `path`.
 pub(crate) fn find_executable(

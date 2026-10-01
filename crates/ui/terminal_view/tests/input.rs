@@ -198,6 +198,28 @@ fn the_wheel_scrolls_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn ctrl_or_alt_makes_a_wheel_sent_to_the_program_fast(cx: &mut TestAppContext) {
+    // xterm.js `_applyScrollModifier`: on the alternate screen a one-line notch is damped
+    // to nothing, and alt or ctrl multiplies it by the fast sensitivity.
+    let (view, cx) = open(cx);
+    feed(&view, cx, b"\x1b[?1049h");
+    let at = cell(&view, cx, 1, 1);
+    let notch = |modifiers: Modifiers, cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollWheelEvent {
+            position: at,
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            modifiers,
+            ..Default::default()
+        });
+        written(&view, cx)
+    };
+    assert_eq!(notch(Modifiers::default(), cx), b"");
+    for modifiers in [Modifiers::control(), Modifiers::alt()] {
+        assert_eq!(notch(modifiers, cx), b"\x1b[A", "{modifiers:?}");
+    }
+}
+
+#[gpui::test]
 fn the_slider_hides_after_the_wheel_stops(cx: &mut TestAppContext) {
     let (view, cx) = open(cx);
     let lines: String = (0..100).map(|i| format!("{i}\r\n")).collect();

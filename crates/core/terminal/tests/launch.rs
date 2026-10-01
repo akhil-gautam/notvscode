@@ -171,6 +171,8 @@ fn the_folder_setting_expands_variables() {
         cwd("${nope}", &c),
         Some(PathBuf::from("/work/space/${nope}"))
     );
+    // So is an unclosed one.
+    assert_eq!(cwd("a/${b", &c), Some(PathBuf::from("/work/space/a/${b")));
     // Without a folder `${workspaceFolder}` cannot resolve, so the folder is home.
     c.workspace = None;
     assert_eq!(
@@ -256,6 +258,10 @@ fn the_current_context_reads_this_process() {
     assert!(c.system_shell.is_some_and(|s| s.starts_with('/')));
 }
 
+/// A timeout for a probe that should finish: macOS can take seconds to first run a new
+/// script while it assesses it, more with several at once.
+const SLOW: Duration = Duration::from_secs(20);
+
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -265,35 +271,102 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
 
 #[test]
 fn the_login_shells_environment_is_read_with_a_timeout() {
+    use nv_terminal::shell_env::{ShellEnvError, resolve};
     let dir = tempfile::tempdir().unwrap();
-    // A "login shell" whose rc file prints noise and sets variables, then runs `-c`.
+    // A "login shell" whose rc file prints noise and sets variables, then runs `-i -l -c`'s
+    // command. It knows it is the probe (VS Code's `VSCODE_RESOLVING_ENVIRONMENT`).
     let shell = script(
         dir.path(),
         "rcsh",
-        "echo 'welcome to rcsh'\nexport FROM_RC=yes\nexport PATH=\"/opt/fake/bin:$PATH\"\nexec /bin/sh -c \"$2\"",
+        "echo 'welcome to rcsh'\n[ \"$VSCODE_RESOLVING_ENVIRONMENT\" = 1 ] && export PROBED=yes\n\
+         export FROM_RC=yes XDG_RUNTIME_DIR=/run/x\nexport PATH=\"/opt/fake/bin:$PATH\"\n\
+         [ \"$1 $2 $3\" = '-i -l -c' ] && exec /bin/sh -c \"$4\"",
     );
-    let env = nv_terminal::shell_env::resolve(&shell, Duration::from_secs(10)).unwrap();
+    let env = resolve(&shell, SLOW).unwrap();
     assert_eq!(env.get("FROM_RC").map(String::as_str), Some("yes"));
+    assert_eq!(env.get("PROBED").map(String::as_str), Some("yes"));
     assert!(env["PATH"].starts_with("/opt/fake/bin:"), "{}", env["PATH"]);
-    assert!(!env.contains_key("SHLVL") && !env.contains_key("PWD"));
+    for dropped in [
+        "SHLVL",
+        "PWD",
+        "VSCODE_RESOLVING_ENVIRONMENT",
+        "XDG_RUNTIME_DIR",
+    ] {
+        assert!(!env.contains_key(dropped), "{dropped}");
+    }
     // One that hangs is given up on, and killed.
     let hang = script(dir.path(), "hangsh", "sleep 30");
     let started = Instant::now();
     assert_eq!(
-        nv_terminal::shell_env::resolve(&hang, Duration::from_millis(300)),
-        None
+        resolve(&hang, Duration::from_millis(300)),
+        Err(ShellEnvError::Timeout)
     );
     assert!(started.elapsed() < Duration::from_secs(5));
-    // One that is not there, or prints nothing.
+    // One that is not there, that fails, or that prints nothing (VS Code: `{}`).
+    assert!(matches!(
+        resolve(Path::new("/nope/sh"), Duration::from_secs(1)),
+        Err(ShellEnvError::Failed(_))
+    ));
+    let failing = script(dir.path(), "failsh", "exit 3");
     assert_eq!(
-        nv_terminal::shell_env::resolve(Path::new("/nope/sh"), Duration::from_secs(1)),
-        None
+        resolve(&failing, SLOW),
+        Err(ShellEnvError::Exit {
+            code: Some(3),
+            signal: None
+        })
+    );
+    // One whose job holds its output open after it exits.
+    let held = script(dir.path(), "heldsh", "sleep 30 &\nexit 3");
+    assert_eq!(
+        resolve(&held, SLOW),
+        Err(ShellEnvError::Exit {
+            code: Some(3),
+            signal: None
+        })
     );
     let quiet = script(dir.path(), "quietsh", "exit 0");
-    assert_eq!(
-        nv_terminal::shell_env::resolve(&quiet, Duration::from_secs(5)),
-        None
+    assert_eq!(resolve(&quiet, SLOW), Ok(BTreeMap::new()));
+}
+
+#[test]
+fn the_probe_is_killed_once_the_environment_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let pids = dir.path().join("pids");
+    // The shell prints the environment and lingers, with a job of its own.
+    let shell = script(
+        dir.path(),
+        "lingersh",
+        &format!(
+            "sleep 30 &\necho $$ $! > '{}'\nexec /bin/sh -c \"$4; sleep 30\"",
+            pids.display()
+        ),
     );
+    let started = Instant::now();
+    assert!(nv_terminal::shell_env::resolve(&shell, SLOW).is_ok());
+    assert!(started.elapsed() < Duration::from_secs(25));
+    let text = std::fs::read_to_string(&pids).unwrap();
+    for pid in text.split_whitespace() {
+        let pid: libc::pid_t = pid.parse().unwrap();
+        let gone = (0..200).any(|_| {
+            // SAFETY: signal 0 only checks that the process exists.
+            let gone = unsafe { libc::kill(pid, 0) } != 0;
+            if !gone {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            gone
+        });
+        assert!(gone, "{pid} still runs");
+    }
+}
+
+#[test]
+fn csh_and_tcsh_are_probed_with_their_own_flags() {
+    // VS Code runs csh and tcsh with `-ic`: tcsh rejects `-l` with other flags.
+    for shell in ["/bin/tcsh", "/bin/csh"] {
+        let env = nv_terminal::shell_env::resolve(Path::new(shell), SLOW)
+            .unwrap_or_else(|err| panic!("{shell}: {err}"));
+        assert!(env.contains_key("PATH"), "{shell}: {env:?}");
+    }
 }
 
 #[test]

@@ -278,10 +278,10 @@ impl Terminal {
     }
 
     /// A page up or down: the rows less one, so a line stays in view (xterm.js
-    /// `scrollPages`).
+    /// `scrollPages`; a one-row terminal does not move).
     pub fn scroll_page(&mut self, up: bool) {
         self.with_term_mut(|term| {
-            let page = (term.screen_lines() as i32 - 1).max(1);
+            let page = term.screen_lines() as i32 - 1;
             term.scroll_display(Scroll::Delta(if up { page } else { -page }))
         });
     }

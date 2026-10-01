@@ -63,8 +63,20 @@ fn the_grid_fits_the_pane(cx: &mut TestAppContext) {
             h,
         );
         let size = v.terminal().size();
-        assert!(cols > 10 && rows > 3, "{cols}x{rows}");
         assert_eq!((size.cols, size.rows), (cols, rows));
+        // In numbers: the test window is 1920 × 1080 points at 2×. Less 20 + 10 points
+        // of padding and scrollbar, 1890 / 7.2 makes 262 columns; less 8 + 8 points of
+        // padding, 1064 points of 16-point lines (32 device pixels) make 66 rows.
+        assert_eq!(
+            (
+                bounds.size.width.as_f32(),
+                bounds.size.height.as_f32(),
+                g.scale
+            ),
+            (1920.0, 1080.0, 2.0)
+        );
+        assert_eq!(g.char_height, 32);
+        assert_eq!((size.cols, size.rows), (262, 66));
         assert_eq!(size.cell_width, g.cell_width_pt());
     });
 }

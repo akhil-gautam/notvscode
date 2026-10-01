@@ -85,6 +85,15 @@ fn points_outside_the_grid_are_clamped() {
 }
 
 #[test]
+fn a_one_row_terminal_pages_nothing() {
+    // xterm.js `scrollPages`: rows less one.
+    let mut t = term(10, 1);
+    t.feed(b"1\r\n2\r\n3");
+    t.scroll_page(true);
+    assert_eq!(t.display_offset(), 0);
+}
+
+#[test]
 fn select_all_includes_scrollback() {
     let mut t = term(10, 2);
     t.feed(b"1\r\n2\r\n3\r\n4");

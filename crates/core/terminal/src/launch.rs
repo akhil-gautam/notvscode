@@ -215,10 +215,10 @@ fn resolve_variables(value: &str, ctx: &LaunchContext) -> Option<String> {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
     while let Some(start) = rest.find("${") {
-        out.push_str(&rest[..start]);
         let Some(len) = rest[start..].find('}') else {
             break;
         };
+        out.push_str(&rest[..start]);
         let name = &rest[start + 2..start + len];
         let whole = &rest[start..=start + len];
         rest = &rest[start + len + 1..];

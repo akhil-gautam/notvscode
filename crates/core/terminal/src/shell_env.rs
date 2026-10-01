@@ -1,16 +1,16 @@
 //! The login shell's environment (VS Code `getResolvedShellEnv`). An app started from the
 //! Dock inherits launchd's minimal environment (`PATH=/usr/bin:/bin:/usr/sbin:/sbin`), which
 //! misses Homebrew's shells and everything the user's rc files set up. It is read once, off
-//! the UI thread, by running the login shell (`-ilc`) with a timeout, and terminals start
-//! from it (profile detection included).
+//! the UI thread, by running the login shell interactively with a timeout, and terminals
+//! start from it (profile detection included).
 use std::{
     collections::BTreeMap,
     io::Read,
-    os::unix::process::CommandExt,
+    os::unix::process::{CommandExt, ExitStatusExt},
     path::Path,
-    process::{Command, Stdio},
-    sync::OnceLock,
-    time::Duration,
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{OnceLock, mpsc::RecvTimeoutError},
+    time::{Duration, Instant},
 };
 
 /// VS Code's `application.shellEnvironmentResolutionTimeout` default.
@@ -18,10 +18,81 @@ pub const SHELL_ENV_TIMEOUT: Duration = Duration::from_secs(10);
 
 const MARK: &str = "__NOTVSCODE_SHELL_ENV__";
 
-/// Variables that describe the probe itself, not the user's environment.
-const DROPPED: [&str; 5] = ["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"];
+/// How often the probe looks at the shell while it waits.
+const POLL: Duration = Duration::from_millis(10);
 
-static RESOLVED: OnceLock<Option<BTreeMap<String, String>>> = OnceLock::new();
+/// How long the probe reads on after the shell exits.
+const EXIT_GRACE: Duration = Duration::from_millis(500);
+
+/// The most environment the probe reads; past it the read fails.
+const ENV_CAP: usize = 4 << 20;
+
+/// Variables that describe the probe itself, not the user's environment.
+const DROPPED: [&str; 7] = [
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "_",
+    "__CF_USER_TEXT_ENCODING",
+    "VSCODE_RESOLVING_ENVIRONMENT",
+    "XDG_RUNTIME_DIR",
+];
+
+/// Why the login shell's environment could not be read, in VS Code's words.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ShellEnvError {
+    /// It ran past the timeout (and was killed).
+    #[error(
+        "Unable to resolve your shell environment in a reasonable time. Please review your \
+         shell configuration and restart."
+    )]
+    Timeout,
+    /// It exited, with this code or signal, before printing the environment.
+    #[error(
+        "Unable to resolve your shell environment: Unexpected exit code from spawned shell \
+         (code {}, signal {})",
+        code_name(.code),
+        signal_name(.signal)
+    )]
+    Exit {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+    /// It could not be started, or printed more than the probe reads.
+    #[error("Unable to resolve your shell environment: {0}")]
+    Failed(String),
+}
+
+/// Node's `code` in an exit message: the number, or `null`.
+fn code_name(code: &Option<i32>) -> String {
+    code.map_or("null".to_string(), |c| c.to_string())
+}
+
+/// Node's `signal` in an exit message: its name, or `null`.
+fn signal_name(signal: &Option<i32>) -> String {
+    let Some(signal) = *signal else {
+        return "null".to_string();
+    };
+    let name = match signal {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGTRAP => "SIGTRAP",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGALRM => "SIGALRM",
+        libc::SIGTERM => "SIGTERM",
+        _ => return signal.to_string(),
+    };
+    name.to_string()
+}
+
+static RESOLVED: OnceLock<Result<BTreeMap<String, String>, ShellEnvError>> = OnceLock::new();
 
 /// Start reading the login shell's environment on a background thread, unless this process
 /// was started from a terminal and so already has it (VS Code skips it when launched from
@@ -36,68 +107,290 @@ pub fn resolve_in_background() {
     };
     std::thread::spawn(move || {
         let env = resolve(Path::new(&shell), SHELL_ENV_TIMEOUT);
-        if env.is_none() {
-            tracing::warn!(%shell, "the login shell's environment could not be read");
+        if let Err(err) = &env {
+            tracing::warn!(%shell, %err, "the login shell's environment could not be read");
         }
         let _ = RESOLVED.set(env);
     });
 }
 
-/// The login shell's environment, once [`resolve_in_background`] has read it.
+/// The login shell's environment, once [`resolve_in_background`] has read one.
 pub fn resolved() -> Option<&'static BTreeMap<String, String>> {
-    RESOLVED.get().and_then(Option::as_ref)
+    RESOLVED
+        .get()
+        .and_then(|r| r.as_ref().ok())
+        .filter(|env| !env.is_empty())
 }
 
-/// Run `shell -ilc` and read the environment its rc files leave, between markers so their
-/// output is ignored; `None` when it fails or runs past `timeout` (it is then killed, with
-/// everything it started).
-pub fn resolve(shell: &Path, timeout: Duration) -> Option<BTreeMap<String, String>> {
-    let mut cmd = Command::new(shell);
-    cmd.arg("-ilc")
-        .arg(format!("printf '{MARK}'; /usr/bin/env -0; printf '{MARK}'"))
+/// Run `shell` as an interactive login shell with `VSCODE_RESOLVING_ENVIRONMENT=1`, and read
+/// the environment its rc files leave, between markers so their output is ignored. The
+/// shell is killed, with everything it started, once the environment is read or when it
+/// runs past `timeout`. A shell that exits cleanly without printing one leaves an empty
+/// environment, as in VS Code.
+pub fn resolve(shell: &Path, timeout: Duration) -> Result<BTreeMap<String, String>, ShellEnvError> {
+    let deadline = Instant::now() + timeout;
+    let mut child = Command::new(shell)
+        .args(probe_args(shell))
+        .env("VSCODE_RESOLVING_ENVIRONMENT", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0);
-    let mut child = cmd.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
+        .process_group(0)
+        .spawn()
+        .map_err(|err| ShellEnvError::Failed(err.to_string()))?;
+    let Some(mut stdout) = child.stdout.take() else {
+        kill(&mut child);
+        return Err(ShellEnvError::Failed(
+            "its output cannot be read".to_string(),
+        ));
+    };
     // Read up to the closing marker rather than to end of file: something the rc files
     // start in the background can keep the pipe open after the shell exits.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
+        let mut scanner = Scanner::default();
         let mut chunk = [0u8; 8192];
-        while let Ok(n @ 1..) = stdout.read(&mut chunk) {
-            buf.extend_from_slice(&chunk[..n]);
-            if marks(&buf) >= 2 {
-                break;
+        let scan = loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break Scan::Ended,
+                Ok(n) => match scanner.feed(&chunk[..n]) {
+                    Scan::More => {}
+                    done => break done,
+                },
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break Scan::Ended,
+            }
+        };
+        let _ = tx.send(scan);
+    });
+    let mut exited_at = None;
+    let scan = loop {
+        match rx.recv_timeout(POLL) {
+            Ok(scan) => break scan,
+            Err(RecvTimeoutError::Disconnected) => break Scan::Ended,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            kill(&mut child);
+            return Err(ShellEnvError::Timeout);
+        }
+        // Once the shell exits its output ends, unless something holds the pipe open: a
+        // job it started, or a process another thread forked while the pipe was new.
+        match exited_at {
+            None if has_exited(&child) => exited_at = Some(now),
+            Some(at) if now - at > EXIT_GRACE => break Scan::Ended,
+            _ => {}
+        }
+    };
+    match scan {
+        Scan::Env(bytes) => {
+            let exited = has_exited(&child);
+            match kill(&mut child) {
+                Some(status) if exited && !status.success() => Err(exit_error(status)),
+                _ => Ok(parse(&bytes)),
             }
         }
-        let _ = tx.send(buf);
-    });
-    let Ok(out) = rx.recv_timeout(timeout) else {
-        // SAFETY: `killpg` only sends a signal to the group `process_group(0)` made.
-        unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
-        let _ = child.wait();
-        return None;
+        Scan::TooLarge => {
+            kill(&mut child);
+            Err(ShellEnvError::Failed(format!(
+                "the environment is over {} MiB",
+                ENV_CAP >> 20
+            )))
+        }
+        Scan::Ended | Scan::More => {
+            // The output ended before the environment: how the shell exits says why.
+            while !has_exited(&child) {
+                if Instant::now() >= deadline {
+                    kill(&mut child);
+                    return Err(ShellEnvError::Timeout);
+                }
+                std::thread::sleep(POLL);
+            }
+            match kill(&mut child) {
+                Some(status) if !status.success() => Err(exit_error(status)),
+                _ => Ok(BTreeMap::new()),
+            }
+        }
+    }
+}
+
+fn exit_error(status: ExitStatus) -> ShellEnvError {
+    ShellEnvError::Exit {
+        code: status.code(),
+        signal: status.signal(),
+    }
+}
+
+/// The shell has exited. It is left unreaped, so its id still names its group.
+fn has_exited(child: &Child) -> bool {
+    // SAFETY: an all-zero `siginfo_t` is valid, and `waitid` only fills it in; `WNOWAIT`
+    // leaves the shell to be reaped by `kill`.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let found = libc::waitid(
+            libc::P_PID,
+            child.id() as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        );
+        found == 0 && info.si_pid != 0
+    }
+}
+
+/// End the probe's process group, then reap the shell: how it exited.
+fn kill(child: &mut Child) -> Option<ExitStatus> {
+    // SAFETY: `killpg` only sends a signal to the group `process_group(0)` made; the shell
+    // is not reaped yet, so its id still names that group.
+    unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+    child.wait().ok()
+}
+
+/// The probe's flags and command for `shell` (VS Code `getUnixShellEnvironment`): csh and
+/// tcsh take `-ic`, PowerShell `-Login -Command`, every other shell `-i -l -c`. PowerShell
+/// and nu hand the printing to `/bin/sh`, which inherits their environment.
+fn probe_args(shell: &Path) -> Vec<String> {
+    let print = format!("printf {MARK}; /usr/bin/env -0; printf {MARK}");
+    let name = shell
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let (flags, command): (&[&str], String) = match &*name {
+        "pwsh" | "pwsh-preview" | "powershell" | "powershell-preview" => {
+            (&["-Login", "-Command"], format!("& /bin/sh -c '{print}'"))
+        }
+        "nu" => (&["-i", "-l", "-c"], format!("^/bin/sh -c '{print}'")),
+        "tcsh" | "csh" => (&["-ic"], print),
+        _ => (&["-i", "-l", "-c"], print),
     };
-    // Reap the shell without waiting on it here.
-    std::thread::spawn(move || child.wait());
-    let text = String::from_utf8_lossy(&out);
-    let start = text.find(MARK)? + MARK.len();
-    let len = text[start..].find(MARK)?;
-    let env: BTreeMap<String, String> = text[start..start + len]
+    flags
+        .iter()
+        .map(|f| f.to_string())
+        .chain([command])
+        .collect()
+}
+
+/// `env -0` output as variables, without the probe's own.
+fn parse(bytes: &[u8]) -> BTreeMap<String, String> {
+    String::from_utf8_lossy(bytes)
         .split('\0')
         .filter_map(|entry| entry.split_once('='))
         .filter(|(name, _)| !name.is_empty() && !DROPPED.contains(name))
         .map(|(name, value)| (name.to_string(), value.to_string()))
-        .collect();
-    (!env.is_empty()).then_some(env)
+        .collect()
 }
 
-/// How many markers `buf` holds.
-fn marks(buf: &[u8]) -> usize {
-    buf.windows(MARK.len())
-        .filter(|w| *w == MARK.as_bytes())
-        .count()
+#[derive(Debug, PartialEq, Eq)]
+enum Scan {
+    More,
+    /// What was between the markers.
+    Env(Vec<u8>),
+    TooLarge,
+    /// The output closed first.
+    Ended,
+}
+
+/// Finds the environment between the two markers as the probe's output arrives, holding
+/// only the end of the output before the first marker (where a marker may be cut off) and
+/// at most [`ENV_CAP`] bytes after it.
+#[derive(Default)]
+struct Scanner {
+    opened: bool,
+    buf: Vec<u8>,
+    /// Where in `buf` a marker can still start.
+    from: usize,
+}
+
+impl Scanner {
+    fn feed(&mut self, chunk: &[u8]) -> Scan {
+        self.buf.extend_from_slice(chunk);
+        while let Some(at) = self.buf[self.from..]
+            .windows(MARK.len())
+            .position(|w| w == MARK.as_bytes())
+            .map(|i| self.from + i)
+        {
+            if self.opened {
+                self.buf.truncate(at);
+                return Scan::Env(std::mem::take(&mut self.buf));
+            }
+            self.opened = true;
+            self.buf.drain(..at + MARK.len());
+            self.from = 0;
+        }
+        let keep = MARK.len() - 1;
+        if !self.opened && self.buf.len() > keep {
+            self.buf.drain(..self.buf.len() - keep);
+        }
+        if self.buf.len() > ENV_CAP {
+            return Scan::TooLarge;
+        }
+        self.from = self.buf.len().saturating_sub(keep);
+        Scan::More
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markers_are_found_however_the_output_is_cut() {
+        let out = format!("noise {MARK}A=1\0B=x=y\0{MARK} more noise");
+        for size in 1..=out.len() {
+            let mut scanner = Scanner::default();
+            let scan = out
+                .as_bytes()
+                .chunks(size)
+                .map(|c| scanner.feed(c))
+                .find(|s| *s != Scan::More);
+            assert_eq!(scan, Some(Scan::Env(b"A=1\0B=x=y\0".to_vec())), "{size}");
+            assert!(scanner.buf.is_empty());
+        }
+    }
+
+    #[test]
+    fn output_before_the_environment_is_not_kept_and_the_environment_is_capped() {
+        let mut scanner = Scanner::default();
+        for _ in 0..1000 {
+            assert_eq!(scanner.feed(&[b'x'; 8192]), Scan::More);
+            assert!(scanner.buf.len() < MARK.len());
+        }
+        assert_eq!(scanner.feed(MARK.as_bytes()), Scan::More);
+        let mut scan = Scan::More;
+        for _ in 0..=ENV_CAP / 8192 {
+            scan = scanner.feed(&[b'x'; 8192]);
+        }
+        assert_eq!(scan, Scan::TooLarge);
+    }
+
+    #[test]
+    fn each_shell_gets_vs_codes_flags() {
+        let flags = |shell: &str| {
+            let mut args = probe_args(Path::new(shell));
+            args.pop();
+            args
+        };
+        assert_eq!(flags("/bin/zsh"), ["-i", "-l", "-c"]);
+        assert_eq!(flags("/opt/homebrew/bin/fish"), ["-i", "-l", "-c"]);
+        assert_eq!(flags("/bin/tcsh"), ["-ic"]);
+        assert_eq!(flags("/bin/csh"), ["-ic"]);
+        assert_eq!(flags("/usr/local/bin/pwsh"), ["-Login", "-Command"]);
+        assert_eq!(flags("/usr/local/bin/pwsh-preview"), ["-Login", "-Command"]);
+        assert_eq!(flags("/opt/homebrew/bin/nu"), ["-i", "-l", "-c"]);
+        let pwsh = probe_args(Path::new("pwsh"));
+        assert!(pwsh[2].starts_with("& /bin/sh -c '"), "{}", pwsh[2]);
+        let nu = probe_args(Path::new("nu"));
+        assert!(nu[3].starts_with("^/bin/sh -c '"), "{}", nu[3]);
+    }
+
+    #[test]
+    fn errors_read_as_vs_codes() {
+        let exit = |code, signal| ShellEnvError::Exit { code, signal }.to_string();
+        assert_eq!(
+            exit(Some(3), None),
+            "Unable to resolve your shell environment: Unexpected exit code from spawned \
+             shell (code 3, signal null)"
+        );
+        assert!(exit(None, Some(libc::SIGTERM)).ends_with("(code null, signal SIGTERM)"));
+    }
 }
