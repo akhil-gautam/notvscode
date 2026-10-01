@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate crates/ui/shell/tests/fixtures/vscode-command-palette.tsv from the VS Code bundle.
+"""Generate crates/ui/shell/src/palette_commands.tsv from the VS Code bundle.
 
 The Command Palette ("Show All Commands") of VS Code 1.140.0 lists two sources
 (`AbstractCommandsQuickAccessProvider`, `Q$` in the minified bundle):
@@ -11,7 +11,9 @@ The Command Palette ("Show All Commands") of VS Code 1.140.0 lists two sources
     "Category: Title" (`d(20743, null, category, title)`). Entries get there through
       - Action2 with `f1: true` (the menu `when` is the action's `precondition`),
       - Action2 `menu: {id: MenuId.CommandPalette, when}` (or an array containing it),
-      - `MenuRegistry.appendMenuItem(MenuId.CommandPalette, {command, when})`.
+      - `MenuRegistry.appendMenuItem(MenuId.CommandPalette, {command, when})`,
+      - a `MultiCommand`/`new QB({id, precondition, menuOpts: [{menuId: MenuId.CommandPalette,
+        title, when}, ...]})` (Undo, Redo, Select All, Cut, Copy, Paste, the accessibility help).
     A `when` / `precondition` that is statically `false` hides the entry for good.
 
 Commands that are only keybindings or only registered with `CommandsRegistry` (Cursor Left, Type,
@@ -767,6 +769,19 @@ class Bundle:
             except (Unresolved, KeyError) as e:
                 self.warnings.append(f"appendMenuItem {s[at:at+100]!r}: {e}")
 
+        # 3a. `new QB({id, precondition, menuOpts: [{menuId: N.CommandPalette, title, when}]})`
+        # (undo, redo, select all, the clipboard commands, accessibility help).
+        for m in re.finditer(r"menuId:N\.CommandPalette", s):
+            found = self.enclosing(m.start(), lambda d: "id" in d and "menuOpts" in d)
+            if not found:
+                self.warnings.append(f"menuOpts at {m.start()}: no enclosing object")
+                continue
+            node, at = found
+            try:
+                self.with_bindings(at, lambda: self.emit_menu_opts(node[1], at, add))
+            except (Unresolved, KeyError) as e:
+                self.warnings.append(f"menuOpts {s[at:at+80]!r}: {e}")
+
         # 3b. Open-view actions of view containers and views (`openCommandActionDescriptor`):
         # "View: Show X" for the side bar, "View: Toggle X" for the panel and auxiliary bar.
         for m in re.finditer(r"openCommandActionDescriptor:\{", s):
@@ -899,6 +914,21 @@ class Bundle:
         when = d.get("when")
         hidden = self.static_false(when, at) or self.static_false(pre, at)
         add(cid, cat, title, "menu", when is not None or pre is not None, hidden, at)
+
+    def emit_menu_opts(self, d, at, add):
+        """`{id, precondition, menuOpts: [{menuId, title, when}, ...]}`: each palette entry."""
+        cid = self.strict(d["id"], at, "id")
+        pre = d.get("precondition")
+        opts = d["menuOpts"]
+        for opt in opts[1] if opts[0] == "arr" else [opts]:
+            if opt[0] != "obj" or opt[1].get("menuId") != ("mem", ("id", "N"), "CommandPalette"):
+                continue
+            o = opt[1]
+            title = self.strict(o["title"], at, "title")
+            when = o.get("when")
+            hidden = self.static_false(when, at) or self.static_false(pre, at)
+            cond = (when is not None) or (pre is not None and pre != ("undef",))
+            add(cid, "", title, "menu", cond, hidden, at)
 
     def emit_editor(self, d, at, add):
         cid = self.strict(d["id"], at, "id")

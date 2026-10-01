@@ -56,8 +56,10 @@ diffEditor.collapseAllUnchangedRegions	Diff Editor	Collapse All Unchanged Region
 diffEditor.revert	Diff Editor	Revert	menu	conditional
 diffEditor.showAllUnchangedRegions	Diff Editor	Show All Unchanged Regions	menu	conditional
 diffEditor.switchSide	Diff Editor	Switch Side	menu	conditional
+editor.action.accessibilityHelp		Open Accessibility Help	menu	always
 editor.action.accessibleDiffViewer.next	Accessible Diff Viewer	Go to Next Difference	menu	conditional
 editor.action.accessibleDiffViewer.prev	Accessible Diff Viewer	Go to Previous Difference	menu	conditional
+editor.action.accessibleView		Open Accessible View	menu	always
 editor.action.addCommentLine		Add Line Comment	editor	conditional
 editor.action.addCursorsToBottom		Add Cursors to Bottom	editor	always
 editor.action.addCursorsToTop		Add Cursors to Top	editor	always
@@ -69,7 +71,10 @@ editor.action.blockComment		Toggle Block Comment	editor	conditional
 editor.action.cancelSelectionAnchor		Cancel Selection Anchor	editor	conditional
 editor.action.changeAll		Change All Occurrences	editor	conditional
 editor.action.changeTabDisplaySize		Change Tab Display Size	editor	always
+editor.action.clipboardCopyAction		Copy	menu	always
 editor.action.clipboardCopyWithSyntaxHighlightingAction		Copy with Syntax Highlighting	editor	always
+editor.action.clipboardCutAction		Cut	menu	always
+editor.action.clipboardPasteAction		Paste	menu	always
 editor.action.commentLine		Toggle Line Comment	editor	conditional
 editor.action.copyLinesDownAction		Copy Line Down	editor	conditional
 editor.action.copyLinesUpAction		Copy Line Up	editor	conditional
@@ -174,6 +179,7 @@ editor.action.scrollDownHover		Scroll Down Hover	editor	conditional
 editor.action.scrollLeftHover		Scroll Left Hover	editor	conditional
 editor.action.scrollRightHover		Scroll Right Hover	editor	conditional
 editor.action.scrollUpHover		Scroll Up Hover	editor	conditional
+editor.action.selectAll		Select All	menu	always
 editor.action.selectFromAnchorToCursor		Select from Anchor to Cursor	editor	conditional
 editor.action.selectHighlights		Select All Occurrences of Find Match	editor	always
 editor.action.selectToBracket		Select to Bracket	editor	always
@@ -330,6 +336,7 @@ perfview.show	Developer	Startup Performance	menu	always
 planReviewFeedback.action.clearAll	Chat	Clear	menu	conditional
 problems.action.showMultilineMessage	Problems	Show message in multiple lines	menu	conditional
 problems.action.showSinglelineMessage	Problems	Show message in single line	menu	conditional
+redo		Redo	menu	always
 remote.tunnel.closeCommandPalette		Open...	menu	conditional
 remote.tunnel.copyAddressCommandPalette		Copy Forwarded Port Address	menu	conditional
 remote.tunnel.forwardCommandPalette		Open...	menu	conditional
@@ -392,6 +399,7 @@ toggleSearchEditorContextLines	Search Editor	Toggle Context Lines	menu	condition
 toggleSearchEditorRegex	Search Editor	Toggle Use Regular Expression	menu	conditional
 toggleSearchEditorWholeWord	Search Editor	Toggle Match Whole Word	menu	conditional
 tree.toggleStickyScroll	View	Toggle Tree Sticky Scroll	menu	always
+undo		Undo	menu	always
 update.checkForUpdate	Code	Check for Updates...	menu	conditional
 update.downloadUpdate	Code	Download Update	menu	conditional
 update.installUpdate	Code	Install Update	menu	conditional

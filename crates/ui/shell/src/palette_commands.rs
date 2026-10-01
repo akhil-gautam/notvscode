@@ -45,36 +45,41 @@ impl VsCodeCommand {
 
 const TSV: &str = include_str!("palette_commands.tsv");
 
-fn table() -> &'static HashMap<&'static str, VsCodeCommand> {
-    static TABLE: OnceLock<HashMap<&'static str, VsCodeCommand>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        TSV.lines()
-            .filter(|l| !l.starts_with('#') && !l.is_empty())
-            .filter_map(|l| {
-                let mut f = l.split('\t');
-                let (id, category, title) = (f.next()?, f.next()?, f.next()?);
-                let source = match f.next()? {
-                    "editor" => Source::Editor,
-                    _ => Source::Menu,
-                };
-                let state = match f.next()? {
-                    "hidden" => State::Hidden,
-                    "conditional" => State::Conditional,
-                    _ => State::Always,
-                };
-                Some((
+type Table = HashMap<&'static str, VsCodeCommand>;
+
+/// The rows of a fixture: `id, category, title, source, state` separated by tabs.
+fn parse(tsv: &'static str) -> Table {
+    tsv.lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let (id, category, title) = (f.next()?, f.next()?, f.next()?);
+            let source = match f.next()? {
+                "editor" => Source::Editor,
+                _ => Source::Menu,
+            };
+            let state = match f.next()? {
+                "hidden" => State::Hidden,
+                "conditional" => State::Conditional,
+                _ => State::Always,
+            };
+            Some((
+                id,
+                VsCodeCommand {
                     id,
-                    VsCodeCommand {
-                        id,
-                        category,
-                        title,
-                        source,
-                        state,
-                    },
-                ))
-            })
-            .collect()
-    })
+                    category,
+                    title,
+                    source,
+                    state,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn table() -> &'static Table {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE.get_or_init(|| parse(TSV))
 }
 
 /// Every command in the fixture, listed or hidden.
@@ -92,5 +97,43 @@ pub const NOT_VS_CODES_COMMAND: [&str; 1] = ["~remote.forwardedPorts"];
 
 /// Whether VS Code can list `id` in the Command Palette.
 pub fn shown_by_vs_code(id: &str) -> bool {
-    !NOT_VS_CODES_COMMAND.contains(&id) && get(id).is_some_and(|c| c.state != State::Hidden)
+    lists(table(), id)
+}
+
+fn lists(table: &Table, id: &str) -> bool {
+    !NOT_VS_CODES_COMMAND.contains(&id) && table.get(id).is_some_and(|c| c.state != State::Hidden)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No row of 1.140.0 is hidden, so the path is checked on a table of its own: a row that
+    /// VS Code registers with a statically false `when` is never listed.
+    #[test]
+    fn a_hidden_row_is_never_listed() {
+        let t = parse(
+            "# comment\n\
+             always_cmd\tCat\tAlways\tmenu\talways\n\
+             when_cmd\t\tConditional\tmenu\tconditional\n\
+             off_cmd\tCat\tOff\tmenu\thidden\n\
+             editor_cmd\t\tFormat\teditor\tconditional\n\
+             broken\n",
+        );
+        assert_eq!(t.len(), 4, "a short line is skipped");
+        assert!(lists(&t, "always_cmd"));
+        assert!(lists(&t, "when_cmd"), "a `when` is not evaluated");
+        assert!(!lists(&t, "off_cmd"));
+        assert!(!lists(&t, "not_there"));
+        assert_eq!(t["off_cmd"].state, State::Hidden);
+        assert_eq!(t["editor_cmd"].source, Source::Editor);
+        assert_eq!(t["always_cmd"].label(), "Cat: Always");
+        assert_eq!(t["when_cmd"].label(), "Conditional");
+    }
+
+    #[test]
+    fn an_id_the_app_borrows_is_not_vs_codes_but_undo_is() {
+        assert!(!shown_by_vs_code("~remote.forwardedPorts"));
+        assert!(shown_by_vs_code("undo"));
+    }
 }

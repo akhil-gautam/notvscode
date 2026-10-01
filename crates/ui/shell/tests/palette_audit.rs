@@ -1,8 +1,10 @@
 //! The Command Palette lists exactly the commands VS Code 1.140.0 lists, under its labels.
 //! The reference is `src/palette_commands.tsv`, generated from VS Code's bundle by
 //! `scripts/gen_palette_fixture.py` (Action2 `f1`, `MenuId.CommandPalette` entries, and the
-//! focused editor's actions). This file reads that TSV itself, apart from the app's own copy
-//! of it, so a wrong filter cannot vouch for itself.
+//! focused editor's actions, and `menuOpts` palette entries). This file reads that TSV itself,
+//! apart from the app's own copy of it, so a wrong filter cannot vouch for itself; and
+//! `vs_code_lists_these_by_hand` does not read it at all, so a registration form the
+//! generator misses cannot hide a command from both.
 mod support;
 
 use gpui::TestAppContext;
@@ -106,11 +108,69 @@ fn the_fixture_covers_the_bundle() {
         ("copyFilePath", "File: Copy Path of Active File"),
         ("revealFileInOS", "File: Reveal in Finder"),
         ("workbench.view.explorer", "View: Show Explorer"),
+        ("undo", "Undo"),
+        ("redo", "Redo"),
+        ("editor.action.selectAll", "Select All"),
+        ("editor.action.clipboardPasteAction", "Paste"),
     ] {
         let row = f
             .get(id)
             .unwrap_or_else(|| panic!("{id} is not in the fixture"));
         assert_eq!(row.label, label, "{id}");
+    }
+}
+
+/// What VS Code 1.140.0's palette shows, written down by hand from the running editor (not
+/// from the bundle or the TSV). Whichever of them the app implements is listed; the first
+/// three it must implement.
+const VS_CODE_LISTS_THESE: &[(&str, &str)] = &[
+    ("undo", "Undo"),
+    ("redo", "Redo"),
+    ("editor.action.selectAll", "Select All"),
+    ("workbench.action.files.save", "File: Save"),
+    ("workbench.action.files.saveAll", "Save All"),
+    ("workbench.action.showCommands", "Show All Commands"),
+    (
+        "workbench.action.togglePanel",
+        "View: Toggle Panel Visibility",
+    ),
+    ("workbench.action.closeActiveEditor", "View: Close Editor"),
+    ("workbench.action.gotoLine", "Go to Line/Column..."),
+    ("editor.action.formatDocument", "Format Document"),
+    ("editor.action.commentLine", "Toggle Line Comment"),
+    ("copyFilePath", "File: Copy Path of Active File"),
+    ("revealFileInOS", "File: Reveal in Finder"),
+];
+
+/// Independent of the TSV: the palette shows what a person sees in VS Code. Undo, Redo and
+/// Select All come from a registration form (`menuOpts`) a reader of the bundle can miss.
+#[gpui::test]
+fn vs_code_lists_these_by_hand(cx: &mut TestAppContext) {
+    let registered = registered(cx);
+    let rows = palette(cx, true);
+    for (n, (id, label)) in VS_CODE_LISTS_THESE.iter().enumerate() {
+        if n < 3 {
+            assert!(registered.contains_key(*id), "{id} is implemented");
+        } else if !registered.contains_key(*id) {
+            continue;
+        }
+        assert!(
+            rows.iter().any(|(i, l)| i == id && l == label),
+            "{id} ({label:?}) is not in the palette"
+        );
+    }
+    // Cut, Copy and Paste are listed too, once the app has them as commands.
+    for (id, label) in [
+        ("editor.action.clipboardCutAction", "Cut"),
+        ("editor.action.clipboardCopyAction", "Copy"),
+        ("editor.action.clipboardPasteAction", "Paste"),
+    ] {
+        if registered.contains_key(id) {
+            assert!(
+                rows.iter().any(|(i, l)| i == id && l == label),
+                "{id} ({label:?}) is not in the palette"
+            );
+        }
     }
 }
 
