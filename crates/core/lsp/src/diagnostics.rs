@@ -116,6 +116,35 @@ pub fn pack_number(n: usize) -> String {
     }
 }
 
+/// How many diagnostics of one file an owner keeps (`ExtHostDiagnostics._maxDiagnosticsPerFile`).
+pub const MAX_MARKERS_PER_FILE: usize = 1000;
+
+/// `diagnostics` as markers, at most [`MAX_MARKERS_PER_FILE`]: errors first, then warnings,
+/// infos and hints, each in the order sent; the rest is summed up in a warning at the last
+/// kept marker ("Not showing {0} further errors and warnings.").
+fn capped_markers(path: &Path, owner: &str, diagnostics: &[lsp_types::Diagnostic]) -> Vec<Marker> {
+    let mut markers: Vec<Marker> = diagnostics
+        .iter()
+        .filter_map(|d| Marker::from_lsp(path, owner, d))
+        .collect();
+    if markers.len() <= MAX_MARKERS_PER_FILE {
+        return markers;
+    }
+    let dropped = markers.len() - MAX_MARKERS_PER_FILE;
+    // Stable: the order sent is kept within a severity.
+    markers.sort_by_key(|m| std::cmp::Reverse(m.severity));
+    markers.truncate(MAX_MARKERS_PER_FILE);
+    let last = &markers[MAX_MARKERS_PER_FILE - 1];
+    let note = lsp_types::Diagnostic {
+        range: last.range,
+        severity: Some(DiagnosticSeverity::WARNING),
+        message: format!("Not showing {dropped} further errors and warnings."),
+        ..Default::default()
+    };
+    markers.extend(Marker::from_lsp(path, owner, &note));
+    markers
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DiagnosticStore {
     data: BTreeMap<PathBuf, BTreeMap<String, Vec<Marker>>>,
@@ -128,12 +157,18 @@ impl DiagnosticStore {
         self.version
     }
 
-    /// `owner`'s diagnostics for `path` are now `diagnostics` (none removes them).
+    /// `owner`'s diagnostics for `path` are now `diagnostics` (none removes them). More than
+    /// [`MAX_MARKERS_PER_FILE`] keep the most severe and add a note, as VS Code's extension
+    /// host does. Nothing changes (and the version stays) when the markers are the same.
     pub fn set(&mut self, path: &Path, owner: &str, diagnostics: &[lsp_types::Diagnostic]) {
-        let markers: Vec<Marker> = diagnostics
-            .iter()
-            .filter_map(|d| Marker::from_lsp(path, owner, d))
-            .collect();
+        let markers = capped_markers(path, owner, diagnostics);
+        let same = match self.data.get(path).and_then(|f| f.get(owner)) {
+            Some(old) => *old == markers,
+            None => markers.is_empty(),
+        };
+        if same {
+            return;
+        }
         let file = self.data.entry(path.to_path_buf()).or_default();
         if markers.is_empty() {
             file.remove(owner);

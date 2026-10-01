@@ -12,9 +12,11 @@ use gpui::{
 use nv_icons::{Icon, icon};
 use nv_lsp::{Marker, Severity, lsp};
 use std::{
+    cell::{Cell, RefCell},
     collections::HashSet,
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 /// The Problems view's state.
@@ -24,6 +26,27 @@ pub struct ProblemsView {
     /// The selected row: a file, or one of its markers.
     pub selected: Option<(PathBuf, Option<usize>)>,
     scroll: UniformListScrollHandle,
+    cache: RefCell<Option<ProblemsCache>>,
+    /// How often the files' markers were sorted (they are again only when the store's
+    /// version changes).
+    pub sorts: Cell<u32>,
+}
+
+/// A file with problems and its markers in Problems order, hints left out.
+#[derive(Debug)]
+pub struct ProblemFile {
+    pub path: PathBuf,
+    pub markers: Vec<Marker>,
+}
+
+/// The sorted files, and the rows they make with the current folds, for one version of the
+/// diagnostics store.
+struct ProblemsCache {
+    version: u64,
+    files: Rc<Vec<ProblemFile>>,
+    /// The folds `rows` were made for; `None` until they are.
+    rows_for: Option<HashSet<PathBuf>>,
+    rows: Rc<Vec<ProblemRow>>,
 }
 
 /// One row of the tree.
@@ -53,28 +76,58 @@ pub(crate) fn severity_icon(s: Severity) -> (Icon, &'static str) {
 }
 
 impl Workbench {
-    /// The Problems tree's rows, collapsed files without their markers.
-    pub fn problem_rows(&self) -> Vec<ProblemRow> {
+    /// The sorted files and the rows, from the cache when the diagnostics and the folds are
+    /// as they were.
+    fn problems_cache(&self) -> (Rc<Vec<ProblemFile>>, Rc<Vec<ProblemRow>>) {
         let Some(store) = self.diagnostics() else {
-            return Vec::new();
+            return (Rc::default(), Rc::default());
         };
-        let mut rows = Vec::new();
-        for (path, markers) in store.problem_files() {
-            rows.push(ProblemRow::File(path.to_path_buf()));
-            if !self.problems.collapsed.contains(path) {
-                rows.extend((0..markers.len()).map(|i| ProblemRow::Marker(path.to_path_buf(), i)));
-            }
+        let view = &self.problems;
+        let mut cache = view.cache.borrow_mut();
+        let version = store.version();
+        if cache.as_ref().is_none_or(|c| c.version != version) {
+            view.sorts.set(view.sorts.get() + 1);
+            let files = store
+                .problem_files()
+                .into_iter()
+                .map(|(path, markers)| ProblemFile {
+                    path: path.to_path_buf(),
+                    markers: markers.into_iter().cloned().collect(),
+                })
+                .collect();
+            *cache = Some(ProblemsCache {
+                version,
+                files: Rc::new(files),
+                rows_for: None,
+                rows: Rc::default(),
+            });
         }
-        rows
+        let c = cache.as_mut().expect("built above");
+        if c.rows_for.as_ref() != Some(&view.collapsed) {
+            let mut rows = Vec::new();
+            for file in c.files.iter() {
+                rows.push(ProblemRow::File(file.path.clone()));
+                if !view.collapsed.contains(&file.path) {
+                    rows.extend(
+                        (0..file.markers.len()).map(|i| ProblemRow::Marker(file.path.clone(), i)),
+                    );
+                }
+            }
+            c.rows = Rc::new(rows);
+            c.rows_for = Some(view.collapsed.clone());
+        }
+        (c.files.clone(), c.rows.clone())
     }
 
-    fn problem_marker(&self, path: &Path, index: usize) -> Option<&Marker> {
-        let store = self.diagnostics()?;
-        store
-            .markers(path)
-            .into_iter()
-            .filter(|m| m.severity != Severity::Hint)
-            .nth(index)
+    /// The Problems tree's rows, collapsed files without their markers.
+    pub fn problem_rows(&self) -> Vec<ProblemRow> {
+        self.problems_cache().1.to_vec()
+    }
+
+    fn problem_marker(&self, path: &Path, index: usize) -> Option<Marker> {
+        let (files, _) = self.problems_cache();
+        let file = files.iter().find(|f| f.path == path)?;
+        file.markers.get(index).cloned()
     }
 
     /// A click on a row: a file row toggles, a marker row opens its file at the problem.
@@ -104,13 +157,13 @@ impl Workbench {
     }
 
     pub(crate) fn render_problems(&self, cx: &Context<Self>) -> AnyElement {
-        let rows = self.problem_rows();
+        let (_, rows) = self.problems_cache();
+        let count = rows.len();
         uniform_list(
             "problems",
-            rows.len(),
+            count,
             cx.processor(
                 move |wb: &mut Workbench, range: Range<usize>, _window, cx| {
-                    let rows = wb.problem_rows();
                     range
                         .filter_map(|ix| Some(wb.render_problem_row(ix, rows.get(ix)?.clone(), cx)))
                         .collect()
@@ -161,14 +214,11 @@ impl Workbench {
         match row {
             ProblemRow::File(path) => {
                 let count = self
-                    .diagnostics()
-                    .map(|s| {
-                        s.markers(&path)
-                            .iter()
-                            .filter(|m| m.severity != Severity::Hint)
-                            .count()
-                    })
-                    .unwrap_or(0);
+                    .problems_cache()
+                    .0
+                    .iter()
+                    .find(|f| f.path == path)
+                    .map_or(0, |f| f.markers.len());
                 let collapsed = self.problems.collapsed.contains(&path);
                 let dir = path
                     .parent()

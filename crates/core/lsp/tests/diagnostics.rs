@@ -274,3 +274,45 @@ fn find_returns_the_marker_containing_a_position_from_the_file_on() {
         "b-err"
     );
 }
+
+#[test]
+fn a_flood_of_diagnostics_is_capped_like_the_extension_host_does() {
+    let mut store = DiagnosticStore::default();
+    // 600 hints first, then 700 errors and 400 warnings: the errors and warnings win.
+    let mut all: Vec<lsp::Diagnostic> = (0..600).map(|i| diag(i, 0, 1, H, "hint")).collect();
+    all.extend((0..700).map(|i| diag(i, 0, 1, E, "error")));
+    all.extend((0..400).map(|i| diag(i, 2, 3, W, "warning")));
+    store.set(&p("big.rs"), "1", &all);
+    let markers = store.markers(&p("big.rs"));
+    assert_eq!(markers.len(), 1001, "1000 kept and a note");
+    let count = |s: Severity| markers.iter().filter(|m| m.severity == s).count();
+    assert_eq!(count(Severity::Error), 700);
+    assert_eq!(count(Severity::Hint), 0);
+    // The note is a warning with the text VS Code uses, at the last kept diagnostic.
+    let note = markers
+        .iter()
+        .find(|m| m.message.starts_with("Not showing"))
+        .expect("a note");
+    assert_eq!(note.message, "Not showing 700 further errors and warnings.");
+    assert_eq!(note.severity, Severity::Warning);
+    assert_eq!(count(Severity::Warning), 301);
+    // A file under the cap is untouched.
+    store.set(&p("small.rs"), "1", &all[..10]);
+    assert_eq!(store.markers(&p("small.rs")).len(), 10);
+}
+
+#[test]
+fn republishing_the_same_diagnostics_is_not_a_change() {
+    let mut store = DiagnosticStore::default();
+    let d = [diag(0, 0, 1, E, "e")];
+    store.set(&p("a.rs"), "1", &d);
+    let v = store.version();
+    store.set(&p("a.rs"), "1", &d);
+    assert_eq!(store.version(), v);
+    store.set(&p("a.rs"), "1", &[diag(0, 0, 2, E, "e")]);
+    assert!(store.version() > v);
+    // Clearing nothing is not a change either.
+    let v = store.version();
+    store.set(&p("zz.rs"), "1", &[]);
+    assert_eq!(store.version(), v);
+}

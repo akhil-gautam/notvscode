@@ -25,7 +25,8 @@ pub use client::{
 };
 pub use completion::{CompletionModel, Match, Suggestion};
 pub use diagnostics::{
-    Counts, DiagnosticStore, Marker, MarkerNav, Related, Selected, Severity, pack_number,
+    Counts, DiagnosticStore, MAX_MARKERS_PER_FILE, Marker, MarkerNav, Related, Selected, Severity,
+    pack_number,
 };
 pub use edit::{
     DocumentEdits, EditError, apply_text_edits, text_edits, workspace_edit_documents,

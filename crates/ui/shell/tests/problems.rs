@@ -70,3 +70,59 @@ fn positions_read_like_vs_code() {
     let r = Range::new(Position::new(0, 4), Position::new(0, 9));
     assert_eq!(line_col(&r), "[Ln 1, Col 5]");
 }
+
+#[gpui::test]
+fn the_view_sorts_once_per_change_of_the_diagnostics(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "an error\n");
+    h.open(cx, &a);
+    until(cx, "diagnostics", |cx| counts(&h, cx).total() == 1);
+    let sorts = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                // Every way the view reads its rows, several times over.
+                for _ in 0..5 {
+                    let rows = wb.problem_rows();
+                    assert_eq!(rows.len(), 2);
+                }
+                wb.problems.sorts.get()
+            })
+            .unwrap()
+    };
+    let first = sorts(cx);
+    assert_eq!(sorts(cx), first, "the same diagnostics sort again");
+    // Folding a file changes the rows, not the sorted files.
+    h.click(cx, "status-problems");
+    h.click(cx, "problem-row-0");
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.problem_rows().len())
+            .unwrap(),
+        1
+    );
+    assert_eq!(sorts_now(&h, cx), first);
+    // New diagnostics do.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: 0..0,
+                        new_text: "error ".into(),
+                    }])
+                    .unwrap()
+                })
+            })
+        })
+        .unwrap();
+    until(cx, "new diagnostics", |cx| sorts_now(&h, cx) > first);
+}
+
+fn sorts_now(h: &support::Harness, cx: &mut TestAppContext) -> u32 {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.problem_rows();
+            wb.problems.sorts.get()
+        })
+        .unwrap()
+}
