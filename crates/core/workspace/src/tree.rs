@@ -337,18 +337,47 @@ impl FileTree {
             if n.excluded {
                 continue;
             }
-            out.push(Row {
-                path: kid.clone(),
-                name: n.name.clone(),
-                depth,
-                kind: n.kind,
-                expanded: n.kind == EntryKind::Dir && n.expanded,
-                loading: n.kind == EntryKind::Dir && n.expanded && n.children.is_none(),
-                ignored: n.ignored,
-                is_symlink: n.is_symlink,
-            });
+            out.push(Self::row(kid, n, depth));
             if n.kind == EntryKind::Dir && n.expanded {
                 self.push_rows(kid, depth + 1, out);
+            }
+        }
+    }
+
+    fn row(path: &Path, n: &Node, depth: usize) -> Row {
+        Row {
+            path: path.to_path_buf(),
+            name: n.name.clone(),
+            depth,
+            kind: n.kind,
+            expanded: n.kind == EntryKind::Dir && n.expanded,
+            loading: n.kind == EntryKind::Dir && n.expanded && n.children.is_none(),
+            ignored: n.ignored,
+            is_symlink: n.is_symlink,
+        }
+    }
+
+    /// Every loaded row, the children of collapsed folders too, depth first, each with
+    /// whether it is visible (its ancestors are all expanded): what a tree's find filter
+    /// runs over. Excluded entries are skipped.
+    pub fn loaded_rows(&self) -> Vec<(Row, bool)> {
+        let mut out = Vec::new();
+        self.push_loaded_rows(&self.root, 0, true, &mut out);
+        out
+    }
+
+    fn push_loaded_rows(&self, dir: &Path, depth: usize, shown: bool, out: &mut Vec<(Row, bool)>) {
+        let Some(kids) = self.nodes.get(dir).and_then(|n| n.children.as_ref()) else {
+            return;
+        };
+        for kid in kids {
+            let n = &self.nodes[kid];
+            if n.excluded {
+                continue;
+            }
+            out.push((Self::row(kid, n, depth), shown));
+            if n.kind == EntryKind::Dir {
+                self.push_loaded_rows(kid, depth + 1, shown && n.expanded, out);
             }
         }
     }

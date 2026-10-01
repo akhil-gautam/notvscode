@@ -206,11 +206,14 @@ impl Workbench {
                 wb.picker_focused = true;
                 cx.notify();
             }),
-            // VS Code's picker closes when the focus leaves it.
-            cx.on_blur(&picker_focus, window, |wb: &mut Self, window, cx| {
+            // The tree's focus (its find input can have it instead).
+            cx.on_blur(&picker_focus, window, |wb: &mut Self, _, cx| {
                 wb.picker_focused = false;
-                wb.close_breadcrumb_picker(false, window, cx);
                 cx.notify();
+            }),
+            // VS Code's picker closes when the focus leaves it.
+            cx.on_focus_out(&picker_focus, window, |wb: &mut Self, _, window, cx| {
+                wb.close_breadcrumb_picker(false, window, cx);
             }),
             cx.on_focus(&explorer_focus, window, |wb: &mut Self, _, cx| {
                 wb.explorer_focused = true;

@@ -1097,7 +1097,7 @@ impl Render for Workbench {
         let aux = self.aux_visible.then(|| self.render_aux_card(&c, cx));
         let status = self.render_status_bar(&c, cx);
         let palette = self.quick.as_ref().map(|q| q.picker.clone());
-        let picker = self.render_breadcrumb_picker(cx);
+        let picker = self.render_breadcrumb_picker(window, cx);
         div()
             .id("workbench")
             .track_focus(&self.focus_handle)

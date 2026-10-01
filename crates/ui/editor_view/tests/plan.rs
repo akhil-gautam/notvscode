@@ -347,3 +347,30 @@ fn find_matches_scope_and_current_match_are_painted_over_selections() {
     );
     assert!(snap.contains("CurrentFindMatch x="), "{snap}");
 }
+
+#[test]
+fn a_range_highlight_paints_its_whole_lines_under_the_find_decorations() {
+    // The outline preview's `rangeHighlight` decoration (`isWholeLine`).
+    let mut ed = editor("|ab\ncd\nef");
+    let state = ViewState {
+        range_highlight: Some(1..4),
+        find_matches: std::iter::once(0..2).collect(),
+        ..focused()
+    };
+    let snap = plan(&mut ed, &state).snapshot();
+    let kinds: Vec<&str> = snap
+        .lines()
+        .filter_map(|l| l.split(' ').next())
+        .filter(|k| k.starts_with("RangeHighlight") || k.starts_with("Find"))
+        .collect();
+    assert_eq!(
+        kinds,
+        ["RangeHighlight", "RangeHighlight", "FindMatch"],
+        "{snap}"
+    );
+    let rows: Vec<&str> = snap
+        .lines()
+        .filter(|l| l.starts_with("RangeHighlight"))
+        .collect();
+    assert!(rows[1].contains("y=18"), "the second line: {snap}");
+}

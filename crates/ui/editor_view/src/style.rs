@@ -28,6 +28,8 @@ pub struct EditorStyle {
     pub selection: Hsla,
     /// `editor.inactiveSelectionBackground` (`.monaco-editor .selected-text`).
     pub inactive_selection: Hsla,
+    /// `editor.rangeHighlightBackground`.
+    pub range_highlight: Hsla,
     pub cursor: Hsla,
     pub line_number: Hsla,
     pub active_line_number: Hsla,
@@ -180,6 +182,7 @@ impl EditorStyle {
                 .map(hsla),
             selection: color("editor.selectionBackground"),
             inactive_selection: color("editor.inactiveSelectionBackground"),
+            range_highlight: color("editor.rangeHighlightBackground"),
             cursor: theme
                 .color("editorCursor.foreground")
                 .map(hsla)
@@ -215,6 +218,7 @@ impl EditorStyle {
             Selection if focused => Some(self.selection),
             Selection => Some(self.inactive_selection),
             SelectionCutout => Some(self.background),
+            RangeHighlight => Some(self.range_highlight),
             FindScope => Some(self.find.range_highlight),
             FindMatch => Some(self.find.match_highlight),
             CurrentFindMatch => Some(self.find.match_background),

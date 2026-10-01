@@ -890,6 +890,21 @@ impl Editor {
         }
     }
 
+    /// `revealRangeInCenterIfOutsideViewport`: a range taller than the viewport goes to its
+    /// top, one outside it is centred, one inside it stays.
+    pub fn reveal_range_center_if_outside(&mut self, range: Range<usize>) {
+        let len = self.rope().len_bytes();
+        let start = self.display_point(range.start.min(len)).row as f32;
+        let end = self.display_point(range.end.min(len)).row as f32 + 1.0;
+        let rows = self.viewport_rows() as f32;
+        let top = self.scroll_row();
+        if end - start > rows {
+            self.set_scroll_row(start);
+        } else if start < top || end > top + rows {
+            self.set_scroll_row(((start + end) / 2.0 - rows / 2.0).max(0.0));
+        }
+    }
+
     /// Scroll so `offset`'s row sits mid-viewport (`revealRangeInCenter`).
     pub fn reveal_offset_center(&mut self, offset: usize) {
         let row = self.display_point(offset).row as f32;

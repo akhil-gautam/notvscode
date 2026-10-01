@@ -301,6 +301,8 @@ pub struct ViewState {
     pub find_matches: Vec<Range<usize>>,
     pub current_match: Option<Range<usize>>,
     pub find_scope: Vec<Range<usize>>,
+    /// A `rangeHighlight` over whole lines (the breadcrumb picker's symbol preview).
+    pub range_highlight: Option<Range<usize>>,
     /// `editor.minimap.maxColumn` with the minimap on.
     pub minimap_max_column: Option<u32>,
 }
@@ -312,6 +314,8 @@ pub enum RectKind {
     /// Editor background over a selection piece, rounded the other way: the inner corner
     /// where two rows of a selection meet (VS Code's `monaco-editor-background` piece).
     SelectionCutout,
+    /// `rangeHighlight`: whole lines of a previewed range.
+    RangeHighlight,
     /// `findScope`: whole lines of the Find in Selection scope.
     FindScope,
     /// `findMatch`.
@@ -659,13 +663,17 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     }
     rects.append(&mut mains);
     // Find decorations paint over the selections (VS Code's `DecorationsOverlay` comes after
-    // `SelectionsOverlay`): the Find in Selection scope's whole lines, then each match
-    // clipped to its rows (a matched line break adds a half-width sliver).
-    for scope in &state.find_scope {
+    // `SelectionsOverlay`): a range highlight's and the Find in Selection scope's whole
+    // lines, then each match clipped to its rows (a matched line break adds a half-width
+    // sliver).
+    let whole_lines = (state.range_highlight.iter())
+        .map(|r| (RectKind::RangeHighlight, r))
+        .chain(state.find_scope.iter().map(|r| (RectKind::FindScope, r)));
+    for (kind, scope) in whole_lines {
         for (ix, l) in lines.iter().enumerate() {
             if in_view(l.row) && scope.start <= ends[ix] && scope.end >= l.buffer_start {
                 rects.push(Rect::new(
-                    RectKind::FindScope,
+                    kind,
                     text_x,
                     y_of(l.row),
                     (content_right - text_x).max(0.0),

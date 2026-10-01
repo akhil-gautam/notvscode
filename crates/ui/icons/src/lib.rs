@@ -103,6 +103,8 @@ icons! {
     ChevronLeft = "chevron-left", 0xEAB5;
     ClearAll = "clear-all", 0xEABF;
     Filter = "filter", 0xEAF1;
+    ListFilter = "list-filter", 0xEB83;
+    SearchFuzzy = "search-fuzzy", 0xEC0D;
     ListTree = "list-tree", 0xEB86;
     ListFlat = "list-flat", 0xEB84;
     ExpandAll = "expand-all", 0xEB95;

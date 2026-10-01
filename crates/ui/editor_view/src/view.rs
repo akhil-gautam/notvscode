@@ -166,6 +166,8 @@ pub struct EditorView {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) style: EditorStyle,
     pub(crate) marked: Option<Range<usize>>,
+    /// Whole lines highlighted for a preview (`rangeHighlight`).
+    pub(crate) range_highlight: Option<Range<usize>>,
     pub(crate) layout: Option<LayoutSnapshot>,
     /// How many frames built their rows (the others reused the last frame's).
     pub(crate) row_builds: usize,
@@ -244,6 +246,7 @@ impl EditorView {
             minimap_drag: None,
             style,
             marked: None,
+            range_highlight: None,
             layout: None,
             cache: LineLayoutCache::new(),
             digit_width: None,
@@ -347,6 +350,19 @@ impl EditorView {
     }
 
     /// Horizontal scroll offset of the text, pixels.
+    /// Highlight the whole lines of `range` (VS Code's `rangeHighlight` decoration, as the
+    /// outline's symbol preview adds it), or clear the highlight.
+    pub fn set_range_highlight(&mut self, range: Option<Range<usize>>, cx: &mut Context<Self>) {
+        if self.range_highlight != range {
+            self.range_highlight = range;
+            cx.notify();
+        }
+    }
+
+    pub fn range_highlight(&self) -> Option<Range<usize>> {
+        self.range_highlight.clone()
+    }
+
     pub fn scroll_x(&self) -> f32 {
         self.scroll_x
     }

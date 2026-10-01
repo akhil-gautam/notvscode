@@ -99,7 +99,7 @@ impl Workbench {
                 .and_then(|g| g.active_doc())
                 != Some(p.doc)
         }) {
-            self.breadcrumb_picker = None;
+            self.take_breadcrumb_picker(false, cx);
         }
         let mut stale = Vec::new();
         for id in visible {

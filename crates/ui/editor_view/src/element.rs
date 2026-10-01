@@ -256,6 +256,7 @@ impl Element for EditorElement {
                 find_matches,
                 current_match,
                 find_scope,
+                range_highlight: view.range_highlight.clone(),
                 minimap_max_column,
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
@@ -435,6 +436,7 @@ impl Element for EditorElement {
                     RectKind::CurrentLine
                         | RectKind::Selection
                         | RectKind::SelectionCutout
+                        | RectKind::RangeHighlight
                         | RectKind::FindScope
                         | RectKind::FindMatch
                         | RectKind::CurrentFindMatch

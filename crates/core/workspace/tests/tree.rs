@@ -466,3 +466,36 @@ fn a_deleted_entry_passes_the_selection_on_outside_its_subtree() {
     t.select_after_deleting(&root().join("only.txt"));
     assert_eq!(t.selected(), None);
 }
+
+#[test]
+fn loaded_rows_include_collapsed_folders_children() {
+    // A tree's find filter runs over every loaded node, collapsed or not.
+    let mut t = tree();
+    t.set_children(&root(), entries(&["a/", "b/", "z.txt"]));
+    t.expand(&root().join("a"));
+    t.set_children(&root().join("a"), entries(&["inner.rs"]));
+    t.collapse(&root().join("a"));
+    t.expand(&root().join("b"));
+    let rows: Vec<(String, usize, bool)> = t
+        .loaded_rows()
+        .into_iter()
+        .map(|(r, shown)| (r.name, r.depth, shown))
+        .collect();
+    let s = |n: &str, d, v| (n.to_string(), d, v);
+    assert_eq!(
+        rows,
+        [
+            s("a", 0, true),
+            s("inner.rs", 1, false),
+            s("b", 0, true),
+            s("z.txt", 0, true)
+        ]
+    );
+    let shown: Vec<_> = t
+        .loaded_rows()
+        .into_iter()
+        .filter(|r| r.1)
+        .map(|r| r.0)
+        .collect();
+    assert_eq!(shown, t.rows());
+}

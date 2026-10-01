@@ -3,6 +3,7 @@
 //! search, and the editor groups with their tabs. No UI dependencies.
 mod exclude;
 mod file_index;
+pub mod filters;
 pub mod fuzzy;
 mod gitignore;
 mod groups;
