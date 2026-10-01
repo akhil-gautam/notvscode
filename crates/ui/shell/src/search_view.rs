@@ -1016,8 +1016,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if self.sidebar_visible && self.sidebar_view == view {
-            self.sidebar_visible = false;
-            cx.notify();
+            self.hide_sidebar(window, cx);
             return;
         }
         match view {

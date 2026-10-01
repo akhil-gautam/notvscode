@@ -454,3 +454,38 @@ fn keystrokes_and_frames_do_not_rebuild_the_explorer_rows(cx: &mut TestAppContex
     }
     assert_eq!(builds(&h, cx), before);
 }
+
+/// Hiding the side bar while focus is inside it gives the focus to the editor, as VS Code's
+/// `setPartHidden` does (`focusPanelOrEditor`): keys no longer reach the hidden view.
+#[gpui::test]
+fn hiding_the_sidebar_moves_focus_to_the_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("b.txt"));
+    cx.run_until_parked();
+    for (focus_keys, key) in [
+        ("shift-cmd-e", "listFocus"),
+        ("shift-cmd-f", "searchViewletFocus"),
+    ] {
+        cx.simulate_keystrokes(h.any, focus_keys);
+        cx.run_until_parked();
+        assert!(h.context_true(cx, key), "{key} before");
+        cx.simulate_keystrokes(h.any, "cmd-b");
+        cx.run_until_parked();
+        assert!(!h.context_true(cx, key), "{key} after");
+        assert!(
+            h.context_true(cx, "editorTextFocus"),
+            "{key}: editor focused"
+        );
+        cx.simulate_keystrokes(h.any, "cmd-b");
+    }
+    // The activity bar's second click on the shown view hides it the same way.
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.run_until_parked();
+    h.click(cx, "activity-files");
+    cx.run_until_parked();
+    let vis = h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap();
+    assert!(!vis, "sidebar hidden");
+    assert!(!h.context_true(cx, "listFocus"));
+    assert!(h.context_true(cx, "editorTextFocus"));
+}

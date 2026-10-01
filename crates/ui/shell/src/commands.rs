@@ -30,9 +30,13 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
             "View",
         ),
         Rc::new(|_, _window, cx| {
-            Workbench::update_active(cx, |wb, _, cx| {
-                wb.sidebar_visible = !wb.sidebar_visible;
-                cx.notify();
+            Workbench::update_active(cx, |wb, window, cx| {
+                if wb.sidebar_visible {
+                    wb.hide_sidebar(window, cx);
+                } else {
+                    wb.sidebar_visible = true;
+                    cx.notify();
+                }
             })
         }),
     )

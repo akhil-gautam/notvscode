@@ -234,6 +234,20 @@ impl Workbench {
         cx.notify();
     }
 
+    /// VS Code `setPartHidden(true, SIDEBAR_PART)`: the side bar goes and `focusPanelOrEditor`
+    /// puts the focus in the editor, or leaves it in the panel when that has it. (Not while
+    /// a quick pick is up: it owns the keyboard.) The hidden view no longer sees keys.
+    pub fn hide_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_visible = false;
+        if !(self.panel_visible && self.panel_focused)
+            && self.quick.is_none()
+            && self.context_menu.is_none()
+        {
+            self.focus_active_editor(window, cx);
+        }
+        cx.notify();
+    }
+
     /// What the shown view says while it is empty.
     pub fn panel_message(&self) -> Option<&'static str> {
         self.panel_visible
