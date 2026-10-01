@@ -34,7 +34,9 @@ pub use edit::{
     workspace_edit_changes, workspace_edit_documents, workspace_edit_files,
 };
 pub use fuzzy::{FuzzyOptions, FuzzyScore};
-pub use hub::{Document, HubConfig, HubEvent, LspHub, MAX_RESTARTS, RESTART_WINDOW, ServerRef};
+pub use hub::{
+    Document, HubConfig, HubEvent, LspHub, MAX_RESTARTS, MAX_SYNC_BYTES, RESTART_WINDOW, ServerRef,
+};
 pub use launch::{Launcher, ProcessLauncher, ServerCommand, Transport};
 pub use locations::{Reference, ReferencesModel};
 pub use lsp_types as lsp;

@@ -467,3 +467,27 @@ fn restart_all_replaces_every_server() {
     assert_eq!(server_text(&hub, &p).as_deref(), Some("x"));
     assert_eq!(hub.running().len(), 1);
 }
+
+#[test]
+fn a_document_over_the_sync_limit_is_never_opened_in_a_server() {
+    let mut hub = hub(&[]);
+    let small = path("small.fake");
+    let big = path("big.fake");
+    // VS Code's `isTooLargeForSyncing`: past 50 MiB the extension host never hears of it.
+    let text = Rope::from_str(&"a".repeat(nv_lsp::MAX_SYNC_BYTES + 1));
+    assert!(!hub.open(&big, "fake", &text));
+    assert!(hub.open(&small, "fake", &Rope::from_str("small")));
+    ready(&mut hub, &small);
+    assert!(hub.server_for(&big).is_none());
+    assert_eq!(server_text(&hub, &small).as_deref(), Some("small"));
+    let server = hub.server_for(&small).expect("server runs").server;
+    let uri = nv_lsp::path_to_uri(&big);
+    let heard = futures::executor::block_on(
+        server.request::<common::DocumentText>(serde_json::json!({ "uri": uri.as_str() })),
+    )
+    .expect("fake answers");
+    assert_eq!(heard, None);
+    // A document at the limit is still synced.
+    let edge = path("edge.fake");
+    assert!(hub.open(&edge, "fake", &Rope::from_str("x")));
+}

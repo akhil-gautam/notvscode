@@ -382,3 +382,39 @@ fn same_position_inserts_keep_their_order_in_unopened_files_too(cx: &mut TestApp
         .unwrap();
     assert_eq!(text, "ABx\n");
 }
+
+#[gpui::test]
+fn a_file_over_the_sync_limit_is_never_sent_to_the_server(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let small = h.file("small.rs", "small\n");
+    let line = "let value = 0;\n";
+    let big = h.file(
+        "big.rs",
+        &line.repeat(nv_lsp::MAX_SYNC_BYTES / line.len() + 2),
+    );
+    h.open(cx, &small);
+    ready(&h, cx);
+    h.open(cx, &big);
+    until(cx, "the big file to load", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.active_document().is_some_and(|d| !d.loading)
+            })
+            .unwrap()
+    });
+    let id = active_id(&h, cx);
+    // Typing in it is not sent anywhere, and its edits are not collected for a server.
+    set_text(&h, cx, "x");
+    let (server, tracked) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let tracked = wb.doc(id).unwrap().view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| ed.take_changes().len())
+            });
+            (wb.server_for(id).is_some(), tracked)
+        })
+        .unwrap();
+    assert!(!server, "no server for a file this large");
+    assert_eq!(tracked, 0);
+    assert_eq!(h.text(cx), "x");
+}

@@ -26,6 +26,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The largest document a server is told about: VS Code's `_MODEL_SYNC_LIMIT` (50 MiB),
+/// past which `isTooLargeForSyncing` keeps the model from the extension host. It is decided
+/// when the document opens, so such a document is never copied for a server either.
+pub const MAX_SYNC_BYTES: usize = 50 * 1024 * 1024;
+
 /// vscode-languageclient's default error handler restarts a crashed server this many times
 /// ...
 pub const MAX_RESTARTS: usize = 4;
@@ -272,8 +277,13 @@ impl LspHub {
         std::mem::take(&mut self.events)
     }
 
-    /// A document opened in `language` (a VS Code language id).
-    pub fn open(&mut self, path: &Path, language: &str, text: &Rope) {
+    /// A document opened in `language` (a VS Code language id). Returns whether the servers
+    /// will hear of it: one over [`MAX_SYNC_BYTES`] never is.
+    pub fn open(&mut self, path: &Path, language: &str, text: &Rope) -> bool {
+        if text.len_bytes() > MAX_SYNC_BYTES {
+            self.close(path);
+            return false;
+        }
         if self.documents.contains_key(path) {
             self.close(path);
         }
@@ -288,6 +298,7 @@ impl LspHub {
         };
         self.documents.insert(path.to_path_buf(), doc);
         self.send_open(path);
+        true
     }
 
     /// The document was edited: `changes` in order, ending at `text_after`.

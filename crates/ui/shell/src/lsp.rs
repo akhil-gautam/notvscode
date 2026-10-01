@@ -176,6 +176,13 @@ impl Workbench {
         let (Some(path), false) = (doc.path.clone(), doc.loading) else {
             return;
         };
+        // Too large to sync: no server hears of it, and its edits are not tracked or copied.
+        if doc.view.read(cx).editor().rope().len_bytes() > nv_lsp::MAX_SYNC_BYTES {
+            if let Some(old) = lsp.open.remove(&id) {
+                lsp.hub.close(&old);
+            }
+            return;
+        }
         let (language, rope) = doc.view.update(cx, |v, cx| {
             let language = language_id(&path, v.editor());
             v.update_editor(cx, |ed| {
