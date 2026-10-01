@@ -16,8 +16,8 @@ use crate::{
     workbench::Workbench,
 };
 use gpui::{
-    AnyElement, BoxShadow, Context, Entity, FontWeight, Hsla, MouseButton, Render, WeakEntity,
-    Window, div, font, point, prelude::*, px, rgba,
+    AnyElement, BoxShadow, Context, Entity, FontWeight, Hsla, MouseButton, Render, ScrollHandle,
+    WeakEntity, Window, div, font, point, prelude::*, px, rgba,
 };
 use nv_editor_view::{ContentWidget, EditorView, Placement};
 use nv_icons::{Icon, icon};
@@ -61,6 +61,10 @@ pub struct CodeActionWidget {
     items: Vec<MenuItem>,
     /// The focused row: always an action.
     focused: usize,
+    /// The list scrolls to keep the focused row in view (`List.reveal`).
+    scroll: ScrollHandle,
+    /// The most height it takes: the room on the roomier side of the line.
+    max_height: f32,
     workbench: WeakEntity<Workbench>,
 }
 
@@ -103,6 +107,7 @@ impl CodeActionWidget {
             ix = (ix + delta).rem_euclid(n);
             if matches!(self.items[ix as usize], MenuItem::Action { .. }) {
                 self.focused = ix as usize;
+                self.scroll.scroll_to_item(self.focused);
                 return;
             }
         }
@@ -129,6 +134,8 @@ impl CodeActionWidget {
         match self.items[row] {
             MenuItem::Header(g) => base
                 .when(row > 0, |d| d.mt(px(2.)))
+                // A click on a header does nothing (and not the editor's either).
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .text_color(color(t, "descriptionForeground"))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(11.))
@@ -147,9 +154,11 @@ impl CodeActionWidget {
                     _ => color(t, "menu.foreground"),
                 };
                 let workbench = self.workbench.clone();
+                let disabled = self.actions[index].disabled.is_some();
                 base.debug_selector(move || format!("action-row-{row}"))
                     .gap(px(6.))
-                    .cursor_pointer()
+                    .when(!disabled, |d| d.cursor_pointer())
+                    .when(disabled, |d| d.opacity(0.4))
                     .rounded(px(ROW_RADIUS))
                     .text_color(foreground)
                     .when(focused, |d| d.bg(color(t, "list.hoverBackground")))
@@ -204,6 +213,8 @@ impl Render for CodeActionWidget {
             .flex_col()
             .min_w(px(MIN_WIDTH))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .max_h(px(self.max_height))
             .p(px(PADDING))
             .border_1()
             .border_color(color(t, "editorHoverWidget.border"))
@@ -377,6 +388,7 @@ impl Workbench {
                 if wb.code_actions.epoch != epoch
                     || editor.version() != version
                     || editor.selections().primary().head != head
+                    || !doc.view.read(cx).is_focused()
                 {
                     return;
                 }
@@ -454,6 +466,9 @@ impl Workbench {
                 partial_result_params: Default::default(),
             });
         let filter = filter.clone();
+        // An explicit Refactor... or Source Action... also lists what the server cannot
+        // offer here, with its reason (`includeDisabledActions`).
+        let keep_disabled = invoked && filter.include.is_some();
         Some(async move {
             let reply = match request.await {
                 Ok(reply) => reply.unwrap_or_default(),
@@ -467,7 +482,7 @@ impl Workbench {
             let mut actions: Vec<CodeAction> = reply
                 .into_iter()
                 .map(normalize)
-                .filter(|a| filter.allows(a) && a.disabled.is_none())
+                .filter(|a| filter.allows(a) && (keep_disabled || a.disabled.is_none()))
                 .collect();
             sort_actions(&mut actions);
             actions
@@ -491,16 +506,30 @@ impl Workbench {
                 .editor
                 .code_action_headers
         };
+        // The disabled ones only show when nothing else does.
+        let actions = if actions.iter().any(|a| a.disabled.is_none()) {
+            actions
+                .into_iter()
+                .filter(|a| a.disabled.is_none())
+                .collect()
+        } else {
+            actions
+        };
         let items = menu_items(&actions, headers);
         let focused = items
             .iter()
             .position(|i| matches!(i, MenuItem::Action { .. }))
             .unwrap_or(0);
         let workbench = cx.entity().downgrade();
+        let max_height = view.read(cx).line_box(offset).map_or(10_000.0, |b| {
+            (b.editor_height - b.bottom).max(b.top).max(ROW_HEIGHT)
+        });
         let widget = cx.new(|_| CodeActionWidget {
             actions,
             items,
             focused,
+            scroll: ScrollHandle::new(),
+            max_height,
             workbench,
         });
         view.update(cx, |v, cx| {
@@ -568,7 +597,9 @@ impl Workbench {
             return;
         };
         let (id, action) = (m.doc, m.widget.read(cx).action_at(row));
-        let Some(action) = action else { return };
+        let Some(action) = action.filter(|a| a.disabled.is_none()) else {
+            return;
+        };
         self.code_action_hide_menu(cx);
         self.code_action_apply(id, action, window, cx);
     }
@@ -588,7 +619,8 @@ impl Workbench {
                 Some(CodeActionProviderCapability::Options(o)) if o.resolve_provider == Some(true)
             )
         });
-        if action.edit.is_some() || !resolves {
+        if action.edit.is_some() || !resolves || (action.data.is_none() && action.command.is_some())
+        {
             self.code_action_finish(id, action, window, cx);
             return;
         }
@@ -649,7 +681,11 @@ impl Workbench {
         if edited {
             self.code_action_hide_bulb(cx);
         }
-        self.code_action_schedule(id, window, cx);
+        // Only the focused editor has a light bulb: an edit made to another document (a
+        // rename, a format) leaves the focused editor's pending trigger alone.
+        if self.doc(id).is_some_and(|d| d.view.read(cx).is_focused()) {
+            self.code_action_schedule(id, window, cx);
+        }
     }
 
     /// The problems changed: the focused editor's light bulb is worked out again.
@@ -706,7 +742,7 @@ impl Workbench {
             return;
         };
         let view = doc.view.clone();
-        let (lightbulb, head, version, enclosed) = {
+        let (lightbulb, head, version, enclosed, read_only) = {
             let v = view.read(cx);
             let editor = v.editor();
             let setting = self
@@ -726,9 +762,11 @@ impl Workbench {
                 sel.head,
                 editor.version(),
                 sel.is_empty() && whitespace_enclosed(text, column),
+                editor.options.read_only,
             )
         };
         if lightbulb == Lightbulb::Off
+            || read_only
             || (lightbulb == Lightbulb::OnCode && enclosed)
             || !view.read(cx).is_focused()
         {

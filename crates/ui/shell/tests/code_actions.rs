@@ -211,6 +211,12 @@ fn a_lazy_edit_is_resolved_and_source_actions_run_their_command(cx: &mut TestApp
     until(cx, "the command's edit", |cx| {
         h.text(cx) == "// applied\nlet extracted = 1;\n"
     });
+    // Only the lazy edit was resolved: a bare command has nothing to resolve.
+    let resolved: Vec<String> = support::fake::server_log(&h, cx)
+        .into_iter()
+        .filter(|l| l.starts_with("codeAction/resolve"))
+        .collect();
+    assert_eq!(resolved, ["codeAction/resolve \"Extract 'lazy'\""]);
 }
 
 #[gpui::test]
@@ -267,4 +273,85 @@ fn a_crowded_line_puts_the_bulb_in_the_gutter(cx: &mut TestAppContext) {
     cx.simulate_input(h.any, "z");
     cx.run_until_parked();
     assert_eq!(bulb(&h, cx), None);
+}
+
+/// The list is cut to the room beside the line, so with more rows than fit, the keys
+/// scroll the focused row into view (`List.reveal`).
+#[gpui::test]
+fn the_focused_row_scrolls_into_view(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--extra-actions", "60"]);
+    open(&h, cx, "let error = 1;\n", 1);
+    cursor_at(&h, cx, 6);
+    open_list(&h, cx);
+    let widget = h.bounds(cx, "action-widget").unwrap();
+    // 60 rows of 24px do not fit in the window.
+    assert!(widget.size.height < gpui::px(60.0 * 24.0), "{widget:?}");
+    // Up from the first row wraps to the last.
+    keys(&h, cx, "up");
+    assert_eq!(focused(&h, cx).as_deref(), Some("Uppercase 'error'"));
+    let widget = h.bounds(cx, "action-widget").unwrap();
+    let last = h.bounds(cx, "action-row-63").unwrap();
+    assert!(
+        last.bottom() <= widget.bottom() && last.top() >= widget.top(),
+        "{last:?} is outside {widget:?}"
+    );
+    // And back to the top.
+    keys(&h, cx, "down");
+    let first = h.bounds(cx, "action-row-1").unwrap();
+    let widget = h.bounds(cx, "action-widget").unwrap();
+    assert!(first.top() >= widget.top(), "{first:?} above {widget:?}");
+}
+
+fn refactor(h: &Harness, cx: &mut TestAppContext) {
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::dispatch_command(
+                "editor.action.refactor",
+                &nv_command::Args::none(),
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    until(cx, "the refactorings", |cx| rows(h, cx).is_some());
+}
+
+/// A refactoring the server cannot offer is listed, greyed, when nothing else is; it does
+/// nothing when chosen (`includeDisabledActions`).
+#[gpui::test]
+fn disabled_refactorings_are_listed_when_nothing_else_is_and_cannot_be_chosen(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx, &[]);
+    open(&h, cx, "let stuck = 1;\n", 0);
+    cursor_at(&h, cx, 5);
+    refactor(&h, cx);
+    assert_eq!(rows(&h, cx).unwrap(), ["# Extract", "Extract 'stuck'"]);
+    keys(&h, cx, "enter");
+    assert!(rows(&h, cx).is_some(), "still listed");
+    assert_eq!(h.text(cx), "let stuck = 1;\n");
+    h.click(cx, "action-row-1");
+    assert!(rows(&h, cx).is_some(), "a click does nothing either");
+}
+
+/// A click on a group header does not reach the editor (which would move the cursor
+/// behind the list and close it).
+#[gpui::test]
+fn a_click_on_a_header_does_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    open(&h, cx, "let error = 1;\n", 1);
+    cursor_at(&h, cx, 6);
+    open_list(&h, cx);
+    let header = h.bounds(cx, "action-widget").unwrap();
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    // The first row is the header, at the top of the list under its padding.
+    vcx.simulate_click(
+        gpui::point(
+            header.origin.x + gpui::px(40.0),
+            header.origin.y + gpui::px(10.0),
+        ),
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    assert!(rows(&h, cx).is_some(), "the list stays");
 }

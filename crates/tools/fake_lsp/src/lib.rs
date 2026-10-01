@@ -23,7 +23,8 @@
 //! contains WORD), `--init-delay MS`, `--stderr TEXT` (printed at start), `--format-whole`
 //! (formatting replaces the whole document), `--no-document-formatting` (range formatting
 //! only), `--format-delay MS` (formatting answers late), `--delay METHOD MS` (that method
-//! answers late), `--include-current` (completions list the word being typed).
+//! answers late), `--include-current` (completions list the word being typed), `--extra-actions N`
+//! (N more rewrites among the code actions).
 
 // lsp-types keys `WorkspaceEdit::changes` by `Uri`, whose hash and equality are its string
 // (fluent-uri's interior cell is a parse cache).
@@ -70,6 +71,8 @@ pub struct Options {
     pub delays: Vec<(String, u64)>,
     /// Completions also list the word being typed.
     pub include_current: bool,
+    /// `--extra-actions N`: code actions also list N more rewrites ("Extra 1"...).
+    pub extra_actions: usize,
 }
 
 impl Options {
@@ -91,6 +94,9 @@ impl Options {
                 "--no-document-formatting" => o.no_document_formatting = true,
                 "--scan-siblings" => o.scan_siblings = true,
                 "--include-current" => o.include_current = true,
+                "--extra-actions" => {
+                    o.extra_actions = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
+                }
                 "--delay" => {
                     let method = it.next().map(str::to_string);
                     let ms = it.next().and_then(|v| v.parse().ok());
@@ -428,7 +434,10 @@ impl<W: Write> Server<W> {
             "workspace/executeCommand" => {
                 return self.execute_command(id, params);
             }
-            "codeAction/resolve" => resolve_code_action(&params),
+            "codeAction/resolve" => {
+                let _ = self.log(format!("{method} {}", params["title"]));
+                resolve_code_action(&params)
+            }
             _ if self.options.bare => {
                 self.reply_error(id, -32601, &format!("unhandled method {method}"))?;
                 return Ok(Flow::Continue);
@@ -695,7 +704,12 @@ impl<W: Write> Server<W> {
                 let range: Option<Range> = serde_json::from_value(params["range"].clone()).ok();
                 js(&format_edits(&text, range))
             }
-            "textDocument/codeAction" => js(&code_actions(&uri, &text, params)),
+            "textDocument/codeAction" => js(&code_actions(
+                &uri,
+                &text,
+                params,
+                self.options.extra_actions,
+            )),
             "textDocument/semanticTokens/full" | "textDocument/semanticTokens/full/delta" => {
                 let _ = self.log(format!("{method} {}", params["previousResultId"]));
                 self.result_id += 1;
@@ -1139,11 +1153,31 @@ fn format_edits(text: &str, range: Option<Range>) -> Vec<TextEdit> {
     out
 }
 
-fn code_actions(uri: &str, text: &str, params: &Value) -> Vec<CodeActionOrCommand> {
+fn code_actions(uri: &str, text: &str, params: &Value, extra: usize) -> Vec<CodeActionOrCommand> {
     let mut out = Vec::new();
+    for i in 1..=extra {
+        out.push(CodeActionOrCommand::CodeAction(CodeAction {
+            title: format!("Extra {i}"),
+            kind: Some(CodeActionKind::REFACTOR_REWRITE),
+            ..Default::default()
+        }));
+    }
     let diags: Vec<Diagnostic> =
         serde_json::from_value(params["context"]["diagnostics"].clone()).unwrap_or_default();
     let uri_parsed = Uri::from_str(uri).expect("the client's URI parses");
+    // On the word `stuck`, the only refactoring is one the server cannot offer here.
+    if let Ok(range) = serde_json::from_value::<Range>(params["range"].clone())
+        && word_at(text, range.start).is_some_and(|(w, _)| w == "stuck")
+    {
+        return vec![CodeActionOrCommand::CodeAction(CodeAction {
+            title: "Extract 'stuck'".into(),
+            kind: Some(CodeActionKind::REFACTOR_EXTRACT),
+            disabled: Some(lsp_types::CodeActionDisabled {
+                reason: "Nothing to extract".into(),
+            }),
+            ..Default::default()
+        })];
+    }
     for d in diags
         .iter()
         .filter(|d| d.code == Some(NumberOrString::String("error".into())))
