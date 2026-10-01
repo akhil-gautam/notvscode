@@ -250,3 +250,52 @@ fn any_text_parses_without_panicking() {
         ed.insert_snippet(&t, &[0..0], &|_| None).unwrap();
     }
 }
+
+#[test]
+fn absurd_nesting_is_inserted_as_plain_text_instead_of_overflowing_the_stack() {
+    let n = 200_000;
+    let t = format!("{}x{}", "${1:".repeat(n), "}".repeat(n));
+    let s = Snippet::parse(&t, true);
+    assert_eq!(s.text(), t, "the raw text, not a tree");
+    assert!(s.spans().is_empty());
+    let mut ed = editor("|");
+    ed.insert_snippet(&t, &[0..0], &|_| None).unwrap();
+    assert_eq!(ed.rope().to_string(), t);
+    // Variables nest the same way.
+    let t = format!("{}x{}", "${A:".repeat(n), "}".repeat(n));
+    assert_eq!(Snippet::parse(&t, false).text(), t);
+}
+
+#[test]
+fn nesting_within_the_cap_still_parses() {
+    let n = 50;
+    let open: String = (1..=n).map(|i| format!("${{{i}:")).collect();
+    let t = format!("{open}x{}", "}".repeat(n));
+    let s = Snippet::parse(&t, false);
+    assert_eq!(s.text(), "x");
+    assert_eq!(s.spans().len(), n);
+}
+
+#[test]
+fn a_doubling_mirror_chain_is_plain_text() {
+    // Each level mirrors the one before twice: 2^40 markers if expanded.
+    let mut t = String::from("${1:x}");
+    for i in 2..=40 {
+        let before = i - 1;
+        t.push_str(&format!("${{{i}:${before}${before}}}"));
+    }
+    let s = Snippet::parse(&t, true);
+    assert_eq!(s.text(), t);
+    let mut ed = editor("|");
+    ed.insert_snippet(&t, &[0..0], &|_| None).unwrap();
+    assert_eq!(ed.rope().to_string(), t);
+    // A modest chain still expands.
+    let small = "${1:ab}${2:$1$1}${3:$2$2}";
+    assert_eq!(Snippet::parse(small, false).text(), "ab".repeat(1 + 2 + 4));
+}
+
+#[test]
+fn a_huge_snippet_is_plain_text() {
+    let t = format!("${{1:{}}}", "a".repeat(2 * 1024 * 1024));
+    assert_eq!(Snippet::parse(&t, true).text(), t);
+}

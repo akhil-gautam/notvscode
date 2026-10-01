@@ -5,6 +5,15 @@
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 
+/// How deep placeholders and variables nest before the snippet is inserted as plain text:
+/// the parser and the tree walkers recurse once per level.
+pub const MAX_NESTING: usize = 100;
+/// The most markers (text, placeholders, variables) mirroring may expand a snippet to, and
+/// the longest snippet or expanded text, in bytes; past them it is plain text. A server's
+/// snippet can mirror itself exponentially.
+pub const MAX_MARKERS: usize = 20_000;
+pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Marker {
     Text(String),
@@ -219,10 +228,21 @@ impl Snippet {
     /// `SnippetParser.parse(value, insertFinalTabstop)`: with `insert_final_tabstop`, a
     /// snippet with placeholders but no `$0` gets one at its end.
     pub fn parse(value: &str, insert_final_tabstop: bool) -> Snippet {
+        let plain = || Snippet {
+            children: vec![Marker::Text(value.to_string())],
+        };
+        if value.len() > MAX_TEXT_BYTES {
+            return plain();
+        }
         let mut p = Parser::new(value);
         let mut snippet = Snippet::default();
         while p.parse(&mut snippet.children) {}
-        snippet.fill_placeholder_defaults();
+        if p.overflow || !snippet.fill_placeholder_defaults() {
+            return plain();
+        }
+        if snippet.text().len() > MAX_TEXT_BYTES {
+            return plain();
+        }
         if insert_final_tabstop
             && !snippet.spans().is_empty()
             && !snippet.spans().iter().any(|s| s.index == 0)
@@ -239,7 +259,8 @@ impl Snippet {
 
     /// The first placeholder of an index with text (or options) gives them to the others
     /// of that index, nested ones included (an index is not expanded inside itself).
-    fn fill_placeholder_defaults(&mut self) {
+    /// `false` when the expansion grows past [`MAX_MARKERS`].
+    fn fill_placeholder_defaults(&mut self) -> bool {
         type Default = (usize, Vec<Marker>, Option<Vec<String>>);
         fn collect(ms: &[Marker], n: &mut usize, d: &mut HashMap<u32, Default>) {
             for m in ms {
@@ -260,8 +281,12 @@ impl Snippet {
             n: &mut Option<usize>,
             d: &HashMap<u32, Default>,
             expanding: &mut HashSet<u32>,
+            budget: &mut usize,
         ) {
             for m in ms {
+                if *budget == 0 {
+                    return;
+                }
                 match m {
                     Marker::Placeholder(p) => {
                         // Placeholders of the original tree are counted; clones are not.
@@ -278,16 +303,22 @@ impl Snippet {
                                 if let Some(n) = n.as_mut() {
                                     *n += count(&p.children);
                                 }
+                                let size = size(children);
+                                if size > *budget {
+                                    *budget = 0;
+                                    return;
+                                }
+                                *budget -= size;
                                 p.children = children.clone();
                                 p.choice = choice.clone();
                                 expanding.insert(p.index);
-                                fill(&mut p.children, &mut None, d, expanding);
+                                fill(&mut p.children, &mut None, d, expanding, budget);
                                 expanding.remove(&p.index);
                             }
-                            _ => fill(&mut p.children, n, d, expanding),
+                            _ => fill(&mut p.children, n, d, expanding, budget),
                         }
                     }
-                    Marker::Variable(v) => fill(&mut v.children, n, d, expanding),
+                    Marker::Variable(v) => fill(&mut v.children, n, d, expanding, budget),
                     Marker::Text(_) => {}
                 }
             }
@@ -297,14 +328,21 @@ impl Snippet {
                 .map(|m| usize::from(matches!(m, Marker::Placeholder(_))) + count(m.children()))
                 .sum()
         }
+        /// Markers in `ms`, nested ones included.
+        fn size(ms: &[Marker]) -> usize {
+            ms.iter().map(|m| 1 + size(m.children())).sum()
+        }
         let mut defaults = HashMap::new();
         collect(&self.children, &mut 0, &mut defaults);
+        let mut budget = MAX_MARKERS.saturating_sub(size(&self.children));
         fill(
             &mut self.children,
             &mut Some(0),
             &defaults,
             &mut HashSet::new(),
+            &mut budget,
         );
+        budget > 0
     }
 
     /// Replace each variable the resolver knows by its value (transformed); the others keep
@@ -453,6 +491,10 @@ struct Parser<'a> {
     value: &'a str,
     pos: usize,
     token: Token,
+    /// How many `parse` calls are open (placeholders and variables nested), and whether
+    /// they went past [`MAX_NESTING`].
+    depth: usize,
+    overflow: bool,
 }
 
 fn special(b: u8) -> Option<Kind> {
@@ -486,6 +528,8 @@ impl<'a> Parser<'a> {
                 pos: 0,
                 len: 0,
             },
+            depth: 0,
+            overflow: false,
         };
         p.token = p.next();
         p
@@ -588,6 +632,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse(&mut self, out: &mut Vec<Marker>) -> bool {
+        if self.overflow || self.depth >= MAX_NESTING {
+            self.overflow = true;
+            return false;
+        }
+        self.depth += 1;
+        let parsed = self.parse_element(out);
+        self.depth -= 1;
+        parsed
+    }
+
+    fn parse_element(&mut self, out: &mut Vec<Marker>) -> bool {
         self.parse_escaped(out)
             || self.parse_tabstop_or_variable_name(out)
             || self.parse_complex_placeholder(out)
