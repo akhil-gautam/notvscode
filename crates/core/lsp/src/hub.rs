@@ -543,10 +543,25 @@ impl LspHub {
                 {
                     new.crashes = crashes;
                 }
+                let mut language = None;
                 for doc in self.documents.values_mut() {
                     if doc.server == Some(id) {
                         doc.server = new_id;
+                        language.get_or_insert_with(|| doc.language.clone());
                     }
+                }
+                // The program is gone since it started: as good as missing.
+                if new_id.is_none()
+                    && !self
+                        .failed
+                        .contains(&(instance.spec, instance.root.clone()))
+                    && self.missing.insert(instance.spec)
+                    && let Some(language) = language
+                {
+                    self.events.push(HubEvent::Missing {
+                        language,
+                        server: name,
+                    });
                 }
             }
         }

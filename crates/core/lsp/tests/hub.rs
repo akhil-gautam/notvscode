@@ -278,6 +278,52 @@ fn a_program_that_vanished_after_the_search_counts_as_missing() {
     );
 }
 
+#[test]
+fn a_restart_whose_program_vanished_is_reported_missing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // The first launch works; the program is gone by the time of the restart.
+    let launches = Arc::new(AtomicUsize::new(0));
+    let seen = launches.clone();
+    let mut hub = LspHub::new(HubConfig {
+        registry: Registry {
+            specs: vec![ServerSpec::new(
+                "Fake",
+                &["fake"],
+                &[("nv-fake-lsp", &["--crash-on", "boom"])],
+            )],
+        },
+        search: SearchPath::Verbatim,
+        launcher: Arc::new(
+            move |command: &nv_lsp::ServerCommand,
+                  root: &Path|
+                  -> std::io::Result<nv_lsp::Transport> {
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    common::fake_launcher(command, root)
+                } else {
+                    Err(std::io::ErrorKind::NotFound.into())
+                }
+            },
+        ),
+    });
+    hub.set_workspace(Some(PathBuf::from("/ws")));
+    let p = path("a.fake");
+    let text = Rope::from_str("fine");
+    hub.open(&p, "fake", &text);
+    ready(&mut hub, &p);
+    let (cs, after) = edit(&text, 4..4, " boom");
+    hub.change(&p, &[cs], &after);
+    let events = pump(&mut hub, "the report", |_, evs| {
+        evs.iter().any(|e| matches!(e, HubEvent::Missing { .. }))
+    });
+    assert!(
+        events.iter().any(|e| matches!(e,
+            HubEvent::Missing { language, server } if language == "fake" && server == "Fake")),
+        "{events:?}"
+    );
+    assert!(hub.running().is_empty());
+    assert_eq!(launches.load(Ordering::SeqCst), 2);
+}
+
 fn count_exits(ev: &nv_lsp::ServerEvent, exits: &Cell<u32>) {
     if matches!(ev, nv_lsp::ServerEvent::Exited(_)) {
         exits.set(exits.get() + 1);
