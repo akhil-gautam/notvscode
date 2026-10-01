@@ -181,6 +181,9 @@ pub struct Workbench {
     pub(crate) suggest: Option<crate::suggest::SuggestSession>,
     /// Numbers completion requests: a reply for an older one is dropped.
     pub(crate) suggest_epoch: u64,
+    /// The snippet choice whose options were listed last: the document and where its
+    /// placeholder starts. It lists once, not again after one is picked.
+    pub(crate) choice_listed: Option<(DocId, usize)>,
     /// The completion request in flight: dropping it cancels the request at the server.
     pub(crate) suggest_task: Option<gpui::Task<()>>,
     /// Resolves of the suggest widget's items in flight, by (session epoch, item index);
@@ -398,6 +401,7 @@ impl Workbench {
             references: None,
             suggest: None,
             suggest_epoch: 0,
+            choice_listed: None,
             suggest_task: None,
             suggest_resolving: std::collections::HashMap::new(),
             hover: Default::default(),

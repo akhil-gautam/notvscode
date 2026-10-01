@@ -490,6 +490,8 @@ pub(crate) struct SuggestSession {
     pub suffix: usize,
     pub auto: bool,
     pub epoch: u64,
+    /// The options of a snippet choice (no server was asked).
+    pub choice: bool,
 }
 
 impl Workbench {
@@ -585,6 +587,7 @@ impl Workbench {
             suffix,
             auto,
             epoch,
+            choice: false,
         };
         // A session already showing keeps its widget until the reply replaces it.
         match self.suggest.take() {
@@ -758,6 +761,9 @@ impl Workbench {
         if s.doc != id {
             return;
         }
+        if s.choice {
+            return self.suggest_refilter(cx);
+        }
         let editor = s.view.read(cx).editor();
         let head = editor.selections().primary().head;
         let rope = editor.rope();
@@ -793,6 +799,112 @@ impl Workbench {
             self.suggest_request(id, auto, Trigger::Incomplete, window, cx);
             return;
         }
+        self.suggest_refilter(cx);
+    }
+
+    /// The cursor of document `id` moved or its text changed: a snippet choice tabstop
+    /// lists its options (`SnippetController2._handleChoice`), and leaving it closes them.
+    pub(crate) fn suggest_choice_changed(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let Some(view) = self.doc(id).map(|d| d.view.clone()) else {
+            return;
+        };
+        let choice = view.read(cx).editor().snippet_choice();
+        let showing = self
+            .suggest
+            .as_ref()
+            .is_some_and(|s| s.doc == id && s.choice);
+        let Some((options, range)) = choice else {
+            self.choice_listed = None;
+            if showing {
+                self.suggest_cancel(cx);
+            }
+            return;
+        };
+        if self.choice_listed == Some((id, range.start)) {
+            return;
+        }
+        self.choice_listed = Some((id, range.start));
+        self.suggest_show_choice(id, &options, range, cx);
+    }
+
+    /// List the `options` of a choice over `range`, the placeholder (`ChoiceCompletionItem`s
+    /// sorted as given; each is filtered by the placeholder's text plus its own, so all
+    /// show whatever the placeholder holds).
+    fn suggest_show_choice(
+        &mut self,
+        id: DocId,
+        options: &[String],
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        use nv_lsp::lsp::{CompletionItem, CompletionItemKind, CompletionTextEdit, TextEdit};
+        let Some(view) = self.doc(id).map(|d| d.view.clone()) else {
+            return;
+        };
+        let editor = view.read(cx).editor();
+        let rope = editor.rope().clone();
+        let head = editor.selections().primary().head;
+        let current = rope.slice(range.clone()).to_string();
+        let lsp_range = nv_lsp::to_range(&rope, range.clone());
+        let items: Vec<Suggestion> = options
+            .iter()
+            .enumerate()
+            .filter_map(|(i, option)| {
+                Suggestion::from_lsp(
+                    CompletionItem {
+                        label: option.clone(),
+                        kind: Some(CompletionItemKind::VALUE),
+                        sort_text: Some("a".repeat(i + 1)),
+                        filter_text: Some(format!("{current}{option}")),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range: lsp_range,
+                            new_text: option.clone(),
+                        })),
+                        ..Default::default()
+                    },
+                    &rope,
+                    head,
+                    range.clone(),
+                )
+            })
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let language = editor.language().id;
+        let settings = self.settings.for_language(language).editor.suggest;
+        let fuzzy = FuzzyOptions {
+            first_match_can_be_weak: !settings.match_on_word_start_only,
+            ..FuzzyOptions::default()
+        };
+        let mut model = CompletionModel::new(items, false, fuzzy);
+        model.graceful = settings.filter_graceful;
+        let mut widget = SuggestWidget::new(view.read(cx), cx.entity().downgrade());
+        widget.model = Some(model);
+        let (line, indentation, suffix) = (
+            rope.byte_to_line(head),
+            leading_whitespace(view.read(cx).editor(), head),
+            line_suffix(view.read(cx).editor(), head),
+        );
+        self.suggest_epoch += 1;
+        if let Some(old) = self.suggest.take() {
+            old.view
+                .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));
+        }
+        self.suggest_task = None;
+        self.suggest = Some(SuggestSession {
+            doc: id,
+            widget: cx.new(|_| widget),
+            view,
+            cursor: head,
+            word_start: range.start,
+            line,
+            indentation,
+            suffix,
+            auto: true,
+            epoch: self.suggest_epoch,
+            choice: true,
+        });
         self.suggest_refilter(cx);
     }
 

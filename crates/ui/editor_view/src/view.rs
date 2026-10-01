@@ -717,6 +717,7 @@ impl EditorView {
         ctx.set_bool("messageVisible", self.message.is_some());
         let snippet = self.editor.in_snippet_mode();
         ctx.set_bool("inSnippetMode", snippet);
+        ctx.set_bool("inSnippetChoice", self.editor.snippet_choice().is_some());
         ctx.set_bool("hasNextTabstop", snippet);
         ctx.set_bool("hasPrevTabstop", self.editor.has_prev_tabstop());
     }

@@ -901,6 +901,14 @@ impl<W: Write> Server<W> {
             insert_text_format: Some(InsertTextFormat::SNIPPET),
             ..Default::default()
         });
+        // A snippet with a choice tabstop, then a plain one.
+        items.push(CompletionItem {
+            label: "choicesnip".into(),
+            kind: Some(CompletionItemKind::SNIPPET),
+            insert_text: Some("pick ${1|alpha,beta,gamma|} then ${2:x}$0".into()),
+            insert_text_format: Some(InsertTextFormat::SNIPPET),
+            ..Default::default()
+        });
         CompletionList {
             is_incomplete: false,
             items,

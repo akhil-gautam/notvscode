@@ -639,3 +639,34 @@ fn typing_after_a_pure_insertion_accept_is_its_own_undo_step(cx: &mut TestAppCon
     keys(&h, cx, "cmd-z");
     assert_eq!(h.text(cx), "let apple = 1;\n\n", "and the next the item");
 }
+
+#[gpui::test]
+fn a_choice_tabstop_lists_its_options_and_picking_replaces_the_text(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "chsn\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 4);
+    assert_eq!(labels(&h, cx), ["choicesnip"]);
+    keys(&h, cx, "enter");
+    // The first tabstop is a choice: its options are offered over the selected first one.
+    assert_eq!(h.text(cx), "pick alpha then x\n");
+    assert!(h.context_true(cx, "inSnippetChoice"));
+    assert_eq!(labels(&h, cx), ["alpha", "beta", "gamma"]);
+    keys(&h, cx, "down");
+    keys(&h, cx, "enter");
+    assert_eq!(h.text(cx), "pick beta then x\n");
+    // The picked option is the text; the list does not come back for the same tabstop.
+    assert_eq!(state(&h, cx), None);
+    assert!(h.context_true(cx, "inSnippetMode"));
+    keys(&h, cx, "tab");
+    assert_eq!(marked(&h, cx), "pick beta then «x|»\n");
+    assert!(!h.context_true(cx, "inSnippetChoice"));
+    assert_eq!(state(&h, cx), None);
+    // Back to the choice, it lists again.
+    keys(&h, cx, "shift-tab");
+    assert_eq!(labels(&h, cx), ["alpha", "beta", "gamma"]);
+    keys(&h, cx, "escape");
+    assert_eq!(state(&h, cx), None);
+    assert!(h.context_true(cx, "inSnippetMode"));
+}

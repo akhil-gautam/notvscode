@@ -1820,6 +1820,7 @@ impl Workbench {
             self.hover_hide(cx);
             self.lsp_changed(id, cx);
             self.suggest_changed(id, window, cx);
+            self.suggest_choice_changed(id, cx);
             self.parameter_hints_changed(id, window, cx);
             self.code_action_changed(id, window, cx);
             self.word_highlight_changed(id, window, cx);

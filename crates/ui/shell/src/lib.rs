@@ -77,7 +77,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 103] = [
+pub const CONTEXT_KEYS: [&str; 104] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -170,6 +170,7 @@ pub const CONTEXT_KEYS: [&str; 103] = [
     "reference-list.hasResult",
     "references-view.canNavigate",
     "inSnippetMode",
+    "inSnippetChoice",
     "hasNextTabstop",
     "hasPrevTabstop",
     "suggestWidgetVisible",

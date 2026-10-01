@@ -211,6 +211,28 @@ impl Workbench {
                         .collect();
                     let _ = e.apply_edits(&removals);
                 }
+                // A snippet choice replaces what the placeholder holds (its selection, or
+                // what was typed over it) as an edit of that placeholder: the snippet goes on.
+                if session.choice {
+                    let selection = e.selections().primary();
+                    let range = if selection.is_empty() {
+                        suggestion.insert.start.min(selection.head)..selection.head
+                    } else {
+                        selection.range()
+                    };
+                    let edit = nv_text::TextEdit {
+                        range: range.clone(),
+                        new_text: suggestion.text.clone(),
+                    };
+                    e.push_undo_stop();
+                    if e.apply_edits(&[edit]).is_err() {
+                        return None;
+                    }
+                    let at = range.start + suggestion.text.len();
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(at)));
+                    e.push_undo_stop();
+                    return Some((at, e.version()));
+                }
                 // `getOverwriteInfo`: from the item's start to the cursor, and from the
                 // cursor to its insert (or replace) end plus what typing added after it.
                 let head = e.selections().primary().head;
