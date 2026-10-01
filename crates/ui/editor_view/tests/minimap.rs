@@ -126,6 +126,7 @@ fn a_minimap_scroll_step_builds_two_rows_inside_the_frame_budget() {
     // Each frame: the rows shown, the rows the cache built so far, and the ranges it asked
     // the editor to highlight.
     let mut frame = |scroll: f32| {
+        let shown = MinimapLayout::new(&m, 66.0, total, scroll, 120).rows(&m, total);
         let mm = MinimapLayout::new(&m, 66.0, total, scroll, 120);
         let key = MinimapRowsKey {
             version: ed.version(),
@@ -138,24 +139,29 @@ fn a_minimap_scroll_step_builds_two_rows_inside_the_frame_budget() {
             ed.column_runs(r, mm.columns())
         });
         assert!(rows.iter().all(|r| !r.is_empty()), "every row has text");
-        (rows.len(), cache.built(), asked)
+        assert_eq!(rows.len(), shown.len());
+        (shown, cache.built(), asked)
     };
     let t = Instant::now();
-    let (shown, first, asked) = frame(1000.0);
+    let (mut shown, first, asked) = frame(1000.0);
     let full = t.elapsed();
-    assert_eq!(first, shown);
+    assert_eq!(first, shown.len());
     assert_eq!(asked.len(), 1, "one highlight pass for the whole minimap");
     let steps = 200;
     let (mut built, mut moved) = (first, 0);
     let t = Instant::now();
     for s in 1..=steps {
-        let (_, now, asked) = frame(1000.0 + s as f32);
-        // Rows the step brings in, in at most one range of at most two rows.
+        let (now_shown, now, asked) = frame(1000.0 + s as f32);
+        // Exactly the rows the step brings into view (a 1px step: one row or none), in
+        // at most one range.
         let fresh = now - built;
+        let came_in = now_shown.clone().filter(|r| !shown.contains(r)).count();
+        assert_eq!(fresh, came_in, "step {s}");
         assert!(fresh <= 2, "step {s} built {fresh} rows");
         assert!(asked.len() <= 1 && asked.iter().all(|r| r.len() == fresh));
         moved += fresh;
         built = now;
+        shown = now_shown;
     }
     let step = t.elapsed() / steps;
     assert!(moved > 0, "the steps scroll new rows in");
