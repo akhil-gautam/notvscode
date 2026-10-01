@@ -231,6 +231,37 @@ fn a_dirty_editor_is_not_read_as_the_agents_text_and_is_not_undone() {
     assert_eq!(h.docs.open[&a], BEFORE);
 }
 
+/// X1-M4: a file the user moved after the agent changed it is not recreated at its old name
+/// by Undo, nor taken for a file the agent deleted.
+#[test]
+fn undo_of_a_file_the_user_moved_is_refused() {
+    let mut h = Harness::new(
+        &[("a.txt", BEFORE)],
+        |cwd| json!([{"do": "write", "path": cwd.join("a.txt"), "content": AFTER}]),
+    );
+    h.turn();
+    let (a, moved) = (h.path("a.txt"), h.path("moved.txt"));
+    fs::rename(&a, &moved).expect("rename");
+    let err = h
+        .session
+        .review_decision(ReviewDecision::UndoAll, &mut h.docs)
+        .expect_err("refused");
+    assert!(err.contains("moved or deleted"), "{err}");
+    assert!(!a.exists(), "the old name is not recreated");
+    assert_eq!(fs::read_to_string(&moved).expect("read"), AFTER);
+    let file = h.session.review().file(&a).expect("still to review");
+    assert_eq!(
+        file.current.as_deref(),
+        Some(AFTER),
+        "not taken for a deletion"
+    );
+    // Keep still settles it.
+    h.session
+        .review_decision(ReviewDecision::KeepAll, &mut h.docs)
+        .expect("keep");
+    assert!(h.session.review().is_empty());
+}
+
 #[test]
 fn undo_all_deletes_created_files_and_keep_all_settles_everything() {
     let mut h = Harness::new(&[("a.txt", BEFORE)], |cwd| {

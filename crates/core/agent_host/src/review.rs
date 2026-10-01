@@ -110,6 +110,7 @@ impl AgentSession {
                 self.review().files.iter().map(|f| f.path.clone()).collect()
             }
         };
+        let mut gone = Vec::new();
         for path in &paths {
             // The record is the agent's text; an editor with unsaved changes is the user's
             // text on top of it, and is never read as the agent's.
@@ -117,6 +118,17 @@ impl AgentSession {
                 continue;
             }
             let text = visible_text(path, docs);
+            // Gone from where the agent left it, though the agent did not delete it: the
+            // user moved or deleted it since. Not taken for the agent's deletion (Undo
+            // would put the old name back next to the moved file).
+            let left_a_file = self.review().file(path).is_some_and(|f| match &f.opaque {
+                Some(o) => o.after.is_some(),
+                None => f.current.is_some(),
+            });
+            if left_a_file && text.is_none() && !path.exists() {
+                gone.push(path.clone());
+                continue;
+            }
             self.review_mut().sync_current(path, text);
         }
         let review = self.review_mut();
@@ -142,7 +154,15 @@ impl AgentSession {
         let mut errors = Vec::new();
         for action in actions {
             let path = action.path().to_path_buf();
-            match apply(action, docs) {
+            let applied = if gone.contains(&path) {
+                Err(format!(
+                    "{}: the file was moved or deleted since the agent changed it",
+                    path.display()
+                ))
+            } else {
+                apply(action, docs)
+            };
+            match applied {
                 Ok(Some(path)) => changed.push(path),
                 Ok(None) => {}
                 Err(e) => {
