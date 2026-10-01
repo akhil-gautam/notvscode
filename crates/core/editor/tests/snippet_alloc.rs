@@ -1,6 +1,8 @@
 //! A snippet that mirrors a large placeholder many times is refused before the copies are
 //! made, not after: the peak memory of parsing it stays small. Own test binary, so the
 //! counting allocator sees nothing else.
+// `insert_snippet` takes one range per cursor: `&[0..0]` is one cursor.
+#![allow(clippy::single_range_in_vec_init)]
 use nv_editor::snippet::Snippet;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
@@ -102,19 +104,21 @@ fn mirrors_of_a_default_holding_a_big_choice_are_refused_before_they_are_copied(
 }
 
 /// Parses `value` and returns the peak extra memory in bytes.
-fn peak_of(value: &str) -> (usize, Snippet) {
+fn peak_of(value: &str) -> (usize, Snippet, std::time::Duration) {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let before = LIVE.load(Ordering::Relaxed);
     PEAK.store(before, Ordering::Relaxed);
+    let start = std::time::Instant::now();
     let s = Snippet::parse(value, true);
-    (PEAK.load(Ordering::Relaxed) - before, s)
+    let took = start.elapsed();
+    (PEAK.load(Ordering::Relaxed) - before, s, took)
 }
 
 /// A variable's name is copied with the default that holds it.
 #[test]
 fn mirrors_of_a_default_holding_a_long_variable_name_are_refused_before_they_are_copied() {
     let value = format!("${{1:${}}}{}", "A".repeat(500_000), "$1".repeat(4000));
-    let (peak, _) = peak_of(&value);
+    let (peak, _, _) = peak_of(&value);
     assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
 }
 
@@ -126,7 +130,7 @@ fn mirrors_of_a_default_holding_a_big_transform_are_refused_before_they_are_copi
         format!("${{1:${{2/(a)/{big}/}}}}{}", "$1".repeat(4000)),
         format!("${{1:${{TM_X/(a)/{big}/}}}}{}", "$1".repeat(4000)),
     ] {
-        let (peak, _) = peak_of(&value);
+        let (peak, _, _) = peak_of(&value);
         assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
     }
 }
@@ -141,7 +145,7 @@ fn collecting_defaults_of_a_deeply_nested_snippet_is_bounded() {
         value = format!("${{{i}:{value}}}");
     }
     assert!(value.len() < nv_editor::snippet::MAX_TEXT_BYTES);
-    let (peak, s) = peak_of(&value);
+    let (peak, s, _) = peak_of(&value);
     assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
     assert!(s.text().len() <= nv_editor::snippet::MAX_TEXT_BYTES);
 }
@@ -151,10 +155,46 @@ fn collecting_defaults_of_a_deeply_nested_snippet_is_bounded() {
 #[test]
 fn a_huge_pattern_is_refused_before_it_is_parsed() {
     let value = format!("${{1/{}/x/}}", r"\w".repeat(500_000));
-    let start = std::time::Instant::now();
-    let (peak, s) = peak_of(&value);
-    let took = start.elapsed();
-    assert_eq!(s.text(), value, "plain text");
+    let (peak, s, took) = peak_of(&value);
+    assert!(s.text() == value, "plain text");
     assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+}
+
+/// Running a transform appends its format once per match: matches x format length. Leaving
+/// the placeholder is refused, and the text stays, when the result would not fit.
+#[test]
+fn a_transform_that_would_grow_past_the_cap_is_refused_when_the_placeholder_is_left() {
+    use nv_editor::testing::{editor, exec};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let a = "a".repeat(4096);
+    // 4,096 matches x 900 KB of format: 3.7 GB if it ran.
+    let template = format!("${{1:{a}}}${{1/(?s)./{}/g}}$0", "b".repeat(900_000));
+    let mut ed = editor("|");
+    ed.insert_snippet(&template, &[0..0], &|_| None).unwrap();
+    let before = ed.rope().to_string();
+    let live = LIVE.load(Ordering::Relaxed);
+    PEAK.store(live, Ordering::Relaxed);
+    exec(&mut ed, "jumpToNextSnippetPlaceholder");
+    let peak = PEAK.load(Ordering::Relaxed) - live;
+    assert!(ed.rope().to_string() == before, "the text stays as it was");
+    assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
+}
+
+/// Every variable node keeps its own copy of the resolved value; the copies are counted.
+#[test]
+fn resolved_variable_values_are_charged_like_any_other_text() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Snippet::parse(&"$TM_SELECTED_TEXT".repeat(5000), true);
+    let selected = "s".repeat(100_000);
+    let live = LIVE.load(Ordering::Relaxed);
+    PEAK.store(live, Ordering::Relaxed);
+    s.resolve_variables(&|name| (name == "TM_SELECTED_TEXT").then(|| selected.clone()));
+    let peak = PEAK.load(Ordering::Relaxed) - live;
+    assert!(
+        s.text().len() <= nv_editor::snippet::MAX_TEXT_BYTES,
+        "{}",
+        s.text().len()
+    );
+    assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
 }

@@ -100,8 +100,10 @@ impl FormatPart {
             return String::new();
         };
         let words = || {
-            let re = Regex::new("(?i)[a-z0-9]+").expect("valid");
-            re.find_iter(value)
+            static WORDS: std::sync::LazyLock<Regex> =
+                std::sync::LazyLock::new(|| Regex::new("(?i)[a-z0-9]+").expect("valid"));
+            WORDS
+                .find_iter(value)
                 .map(|m| m.as_str().to_string())
                 .collect::<Vec<_>>()
         };
@@ -143,18 +145,38 @@ impl FormatPart {
 
 impl Transform {
     /// `Transform.resolve`: the regex's matches in `value` replaced by the format; without
-    /// a match, a format with an else branch still runs.
+    /// a match, a format with an else branch still runs. The result is at most
+    /// [`MAX_TEXT_BYTES`]: past that the transform fails and `value` stays as it was.
     pub fn resolve(&self, value: &str) -> String {
-        let replace = |groups: &[Option<&str>]| -> String {
-            self.format
-                .iter()
-                .map(|p| match p {
-                    FormatPart::Text(t) => t.clone(),
-                    FormatPart::Group { index, .. } => {
-                        p.resolve(groups.get(*index).copied().flatten().unwrap_or(""))
+        self.resolve_within(value, MAX_TEXT_BYTES)
+            .unwrap_or_else(|| value.to_string())
+    }
+
+    /// [`Transform::resolve`], failing (`None`) once the result would pass `limit` bytes.
+    /// The format runs once per match, so the output is matches x format: it is checked
+    /// part by part, before a part is appended, and the work stops at the first excess.
+    pub fn resolve_within(&self, value: &str, limit: usize) -> Option<String> {
+        // Appends the format for one match's groups; false when it does not fit.
+        let append = |out: &mut String, groups: &[Option<&str>]| -> bool {
+            for part in &self.format {
+                match part {
+                    FormatPart::Text(t) => {
+                        if out.len() + t.len() > limit {
+                            return false;
+                        }
+                        out.push_str(t);
                     }
-                })
-                .collect()
+                    FormatPart::Group { index, .. } => {
+                        let group =
+                            part.resolve(groups.get(*index).copied().flatten().unwrap_or(""));
+                        if out.len() + group.len() > limit {
+                            return false;
+                        }
+                        out.push_str(&group);
+                    }
+                }
+            }
+            true
         };
         let mut matched = false;
         let mut out = String::new();
@@ -162,13 +184,21 @@ impl Transform {
         for caps in self.regex.captures_iter(value) {
             let m = caps.get(0).expect("group 0");
             matched = true;
+            if out.len() + (m.start() - last) > limit {
+                return None;
+            }
             out.push_str(&value[last..m.start()]);
             let groups: Vec<Option<&str>> = caps.iter().map(|g| g.map(|g| g.as_str())).collect();
-            out.push_str(&replace(&groups));
+            if !append(&mut out, &groups) {
+                return None;
+            }
             last = m.end();
             if !self.global {
                 break;
             }
+        }
+        if out.len() + (value.len() - last) > limit {
+            return None;
         }
         out.push_str(&value[last..]);
         let has_else = self
@@ -176,9 +206,10 @@ impl Transform {
             .iter()
             .any(|p| matches!(p, FormatPart::Group { else_value: Some(e), .. } if !e.is_empty()));
         if !matched && has_else {
-            return replace(&[]);
+            let mut replaced = String::new();
+            return append(&mut replaced, &[]).then_some(replaced);
         }
-        out
+        Some(out)
     }
 }
 
@@ -355,6 +386,20 @@ impl Snippet {
         snippet
     }
 
+    /// How many placeholders and variables nest in the deepest place.
+    pub fn depth(&self) -> usize {
+        fn depth_of(ms: &[Marker]) -> usize {
+            ms.iter()
+                .map(|m| match m {
+                    Marker::Text(_) => 0,
+                    _ => 1 + depth_of(m.children()),
+                })
+                .max()
+                .unwrap_or(0)
+        }
+        depth_of(&self.children)
+    }
+
     /// The first placeholder of an index with text (or options) gives them to the others
     /// of that index, nested ones included (an index is not expanded inside itself).
     /// `false` when the expansion grows past [`MAX_MARKERS`].
@@ -473,28 +518,55 @@ impl Snippet {
     }
 
     /// Replace each variable the resolver knows by its value (transformed); the others keep
-    /// their default text.
+    /// their default text. Every value kept is a copy, so they are counted: once the
+    /// snippet's text would pass [`MAX_TEXT_BYTES`] the resolver is not asked again, and
+    /// the variables left keep their defaults, as unknown ones do.
     pub fn resolve_variables(&mut self, resolve: &dyn Fn(&str) -> Option<String>) {
-        fn walk(ms: &mut [Marker], resolve: &dyn Fn(&str) -> Option<String>) {
+        /// The bytes the snippet's text may still grow by.
+        struct Room(usize);
+        fn walk(ms: &mut [Marker], resolve: &dyn Fn(&str) -> Option<String>, room: &mut Room) {
             for m in ms {
                 match m {
                     Marker::Variable(v) => {
+                        if room.0 == 0 {
+                            walk(&mut v.children, resolve, room);
+                            continue;
+                        }
+                        // The default is dropped when a value replaces it.
+                        let freed = weight_of(&v.children).1;
                         let value = resolve(&v.name);
                         let value = match &v.transform {
-                            Some(t) => Some(t.resolve(&value.unwrap_or_default())),
+                            // A transform that does not fit leaves the value as it was.
+                            Some(t) => {
+                                let value = value.unwrap_or_default();
+                                Some(t.resolve_within(&value, room.0 + freed).unwrap_or(value))
+                            }
                             None => value,
                         };
                         match value {
-                            Some(value) => v.children = vec![Marker::Text(value)],
-                            None => walk(&mut v.children, resolve),
+                            Some(value) if value.len() <= room.0 + freed => {
+                                room.0 = room.0 + freed - value.len();
+                                v.children = vec![Marker::Text(value)];
+                            }
+                            // Too much: this and every later variable keep their defaults.
+                            Some(_) => {
+                                room.0 = 0;
+                                walk(&mut v.children, resolve, room);
+                            }
+                            None => walk(&mut v.children, resolve, room),
                         }
                     }
-                    Marker::Placeholder(p) => walk(&mut p.children, resolve),
+                    Marker::Placeholder(p) => walk(&mut p.children, resolve, room),
                     Marker::Text(_) => {}
                 }
             }
         }
-        walk(&mut self.children, resolve);
+        let used = weight_of(&self.children).1;
+        walk(
+            &mut self.children,
+            resolve,
+            &mut Room(MAX_TEXT_BYTES.saturating_sub(used)),
+        );
     }
 
     /// Map each text marker (not a choice's options) through `f`, given where it starts

@@ -476,3 +476,38 @@ fn ordinary_transforms_still_compile() {
         assert_eq!(found[0].resolve(value), expected, "{snippet}");
     }
 }
+
+/// Indentation is added to every line after the snippet is parsed; a snippet that grows
+/// past the text cap that way goes in as it was typed.
+#[test]
+fn indentation_cannot_grow_a_snippet_past_the_cap() {
+    let template = "\n".repeat(200_000);
+    let mut ed = editor("        |");
+    ed.insert_snippet(&template, &[8..8], &|_| None).unwrap();
+    let len = ed.rope().len_bytes();
+    assert!(
+        len <= 8 + template.len(),
+        "{len} bytes inserted instead of {}",
+        template.len()
+    );
+}
+
+#[test]
+fn a_transform_that_does_not_fit_leaves_the_value_as_it_was() {
+    let s = Snippet::parse("${1/(.)/xx$1/g}", false);
+    let Some(Marker::Placeholder(p)) = s.children.first() else {
+        panic!("a placeholder: {s:?}");
+    };
+    let t = p.transform.as_ref().unwrap();
+    assert_eq!(t.resolve_within("abc", 100).as_deref(), Some("xxaxxbxxc"));
+    assert_eq!(
+        t.resolve_within("abc", 8),
+        None,
+        "9 bytes would not fit in 8"
+    );
+    assert_eq!(t.resolve_within("abc", 9).as_deref(), Some("xxaxxbxxc"));
+    // `resolve` falls back to the value.
+    assert_eq!(t.resolve("abc"), "xxaxxbxxc");
+    let big = "q".repeat(600_000);
+    assert_eq!(t.resolve(&big), big, "1.8 MB of output is refused");
+}

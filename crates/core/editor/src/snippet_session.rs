@@ -3,7 +3,7 @@
 //! mirrors are extra cursors) is selected; Tab and Shift+Tab move between indexes, applying
 //! a transform to the placeholders left; reaching `$0`, Escape, or a selection outside the
 //! placeholders ends it.
-use crate::snippet::{Snippet, TextStart, Transform};
+use crate::snippet::{MAX_TEXT_BYTES, Marker, Snippet, TextStart, Transform};
 use crate::{Editor, EditorError};
 use nv_command::Args;
 use nv_text::{Assoc, ChangeSet, SelRange, Selections, UndoGroup};
@@ -114,7 +114,14 @@ impl Editor {
                 self.selection_variable(name, &selection, i)
                     .or_else(|| resolve(name))
             });
-            let text = snippet.text();
+            let mut text = snippet.text();
+            // Indentation and values both grew it: past the cap it goes in as typed.
+            if text.len() > MAX_TEXT_BYTES {
+                snippet = Snippet {
+                    children: vec![Marker::Text(template.to_string())],
+                };
+                text = template.to_string();
+            }
             let at = (range.start as isize + delta) as usize;
             let base = tabstops.len();
             for s in snippet.spans() {
