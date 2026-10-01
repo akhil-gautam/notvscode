@@ -508,7 +508,7 @@ impl<W: Write> Server<W> {
             ));
             std::thread::sleep(Duration::from_millis(self.options.format_delay_ms));
         }
-        if method == "textDocument/hover" {
+        if matches!(method, "textDocument/hover" | "textDocument/definition") {
             let _ = self.log(format!(
                 "{method} {}:{}",
                 params["position"]["line"], params["position"]["character"]

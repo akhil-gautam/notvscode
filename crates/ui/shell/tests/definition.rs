@@ -199,6 +199,7 @@ fn cmd_hover_underlines_a_defined_word_and_cmd_click_goes_there(cx: &mut TestApp
         modifiers: cmd,
     });
     cx.run_until_parked();
+    until(cx, "the link to go", |cx| link(&h, cx).is_none());
     // Letting cmd go without moving clears it too.
     let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
     vcx.simulate_event(MouseMoveEvent {
@@ -226,4 +227,43 @@ fn cmd_hover_underlines_a_defined_word_and_cmd_click_goes_there(cx: &mut TestApp
     until(cx, "the definition", |cx| {
         marked(&h, cx) == "let |value = 1\nvalue plain\n"
     });
+}
+
+#[gpui::test]
+fn cmd_hover_asks_once_per_word_and_a_server_without_it_clears_the_link(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let value = 1\nvalue plain\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    let cmd = Modifiers::command();
+    let definitions = |cx: &mut TestAppContext| {
+        support::fake::server_log(&h, cx)
+            .iter()
+            .filter(|l| l.starts_with("textDocument/definition"))
+            .count()
+    };
+    let move_to = |col: usize, cx: &mut TestAppContext| {
+        let at = text_point(&h, cx, 1, col);
+        let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+        vcx.simulate_event(MouseMoveEvent {
+            position: at,
+            pressed_button: None,
+            modifiers: cmd,
+        });
+        cx.run_until_parked();
+    };
+    // Four characters across "plain": one request.
+    for col in 6..11 {
+        move_to(col, cx);
+    }
+    eprintln!("{:?}", support::fake::server_log(&h, cx));
+    until(cx, "the request", |cx| definitions(cx) >= 1);
+    assert_eq!(definitions(cx), 1);
+    assert_eq!(link(&h, cx), None);
+    // The word with a definition gets a link; leaving it for a word that has none removes
+    // it (the reply is empty).
+    move_to(2, cx);
+    until(cx, "the link", |cx| link(&h, cx).is_some());
+    move_to(8, cx);
+    until(cx, "the link to go", |cx| link(&h, cx).is_none());
 }

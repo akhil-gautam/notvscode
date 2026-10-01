@@ -355,20 +355,31 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.link_request += 1;
-        let Some(offset) = offset else { return };
+        let Some(offset) = offset else {
+            self.link_request += 1;
+            self.link_word = None;
+            return;
+        };
         let Some(doc) = self.doc(id) else { return };
         let view = doc.view.clone();
         let word = word_at(view.read(cx).editor(), offset);
         let Some(word) = word else {
+            self.link_request += 1;
+            self.link_word = None;
             view.update(cx, |v, cx| v.set_link(None, cx));
             return;
         };
-        if view.read(cx).link() == Some(&word) {
+        // VS Code asks once per word under the pointer (`currentWordAtPosition`), whatever
+        // the answer was.
+        if self.link_word.as_ref() == Some(&(id, word.clone())) {
             return;
         }
+        self.link_request += 1;
+        self.link_word = Some((id, word.clone()));
+        // No answer for the new word, from whatever cause, removes the old word's link.
         let Some((origin, request)) = self.location_request(GotoKind::Definition, id, offset, cx)
         else {
+            view.update(cx, |v, cx| v.set_link(None, cx));
             return;
         };
         let seq = self.link_request;
@@ -386,13 +397,15 @@ impl Workbench {
                     }
                     _ => None,
                 };
-                if ReferencesModel::from_response(response).is_empty() {
-                    return;
-                }
                 let Some(doc) = wb.doc(origin.doc) else {
                     return;
                 };
+                let none = ReferencesModel::from_response(response).is_empty();
                 doc.view.update(cx, |v, cx| {
+                    if none {
+                        v.set_link(None, cx);
+                        return;
+                    }
                     let range = origin_range
                         .map(|r| nv_lsp::to_byte_range(v.editor().rope(), &r))
                         .unwrap_or(word);
@@ -413,6 +426,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.link_request += 1;
+        self.link_word = None;
         if let Some(doc) = self.doc(id) {
             doc.view.update(cx, |v, cx| v.set_link(None, cx));
         }

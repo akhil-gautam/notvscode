@@ -167,6 +167,8 @@ pub struct Workbench {
     pub(crate) pending_marker_nav: Option<(PathBuf, bool, bool)>,
     /// Bumped by each cmd+hover: a definition reply for an older one is dropped.
     pub(crate) link_request: u64,
+    /// The word the last cmd+hover lookup was for.
+    pub(crate) link_word: Option<(crate::documents::DocId, std::ops::Range<usize>)>,
     /// The peek (Peek Definition, Go to References), if it is open.
     pub(crate) peek: Option<crate::peek::PeekSession>,
     /// F4 opened another file: the peek opens there with these locations.
@@ -381,6 +383,7 @@ impl Workbench {
             marker_nav: None,
             pending_marker_nav: None,
             link_request: 0,
+            link_word: None,
             peek: None,
             pending_peek: None,
             references: None,
