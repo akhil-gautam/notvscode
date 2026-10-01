@@ -265,6 +265,26 @@ fn toggle_inline_view_shows_one_pane(cx: &mut TestAppContext) {
     assert_eq!(diff(&h, cx).1, "one\n");
 }
 
+#[gpui::test]
+fn toggle_inline_view_leaves_a_single_version_alone(cx: &mut TestAppContext) {
+    // A deleted file's tab is a plain editor: VS Code's toggle does not touch it.
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h.click(cx, "scm-row-4");
+    assert_eq!(diff(&h, cx).0, "b.txt (Deleted)");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+            let modified = d.editor.read(cx).modified.clone();
+            modified.update(cx, |v, cx| v.update_editor(cx, |e| e.go_to_offset(2)));
+        })
+        .unwrap();
+    let before = view_state(&h, cx, false);
+    assert_eq!(before.0.primary().head, 2);
+    run(&h, cx, "toggle.diff.renderSideBySide");
+    assert_eq!(view_state(&h, cx, false), before);
+}
+
 /// A pane's selections and scroll.
 fn view_state(
     h: &Harness,
