@@ -406,15 +406,29 @@ impl Workbench {
             if answer.await != Ok(0) {
                 return;
             }
+            let Some(workspace) = update_workbench(&this, cx, |wb, _, _| wb.explorer_root())
+                .await
+                .flatten()
+            else {
+                return;
+            };
+            // The disk work is off the UI thread; the tree and editors follow its result.
+            let (target, root) = (path.clone(), workspace.clone());
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if trash {
+                        nv_workspace::move_to_trash(&target, &root)
+                    } else {
+                        nv_workspace::delete_permanently(&target, &root)
+                    }
+                })
+                .await;
             update_workbench(&this, cx, |wb, window, cx| {
-                let Some(workspace) = wb.explorer_root() else {
+                // The folder was switched meanwhile: this tree is another one.
+                if wb.explorer_root().as_deref() != Some(workspace.as_path()) {
                     return;
-                };
-                let result = if trash {
-                    nv_workspace::move_to_trash(&path, &workspace)
-                } else {
-                    nv_workspace::delete_permanently(&path, &workspace)
-                };
+                }
                 match result {
                     Ok(()) => {
                         let parent = path.parent().map(Path::to_path_buf);
@@ -481,10 +495,24 @@ impl Workbench {
             {
                 return;
             }
+            let Some(workspace) = update_workbench(&this, cx, |wb, _, _| wb.explorer_root())
+                .await
+                .flatten()
+            else {
+                return;
+            };
+            let from_key = crate::documents::entry_key(&from);
+            let moved = {
+                let (from, target, root) = (from.clone(), target.clone(), workspace.clone());
+                cx.background_executor()
+                    .spawn(async move { nv_workspace::move_into(&from, &target, false, &root) })
+                    .await
+            };
             let conflict = update_workbench(&this, cx, |wb, window, cx| {
-                let workspace = wb.explorer_root()?;
-                let from_key = crate::documents::entry_key(&from);
-                match nv_workspace::move_into(&from, &target, false, &workspace) {
+                if wb.explorer_root().as_deref() != Some(workspace.as_path()) {
+                    return None;
+                }
+                match moved {
                     Ok(to) => {
                         wb.after_move(&from, &from_key, &target, to.clone(), window, cx);
                         if pasted {
@@ -532,10 +560,8 @@ impl Workbench {
             if replace.await != Ok(0) {
                 return;
             }
-            update_workbench(&this, cx, |wb, window, cx| {
-                let Some(workspace) = wb.explorer_root() else {
-                    return;
-                };
+            let Some((replaced, workspace)) = update_workbench(&this, cx, |wb, _, cx| {
+                let workspace = wb.explorer_root()?;
                 let replaced = from
                     .file_name()
                     .map(|name| wb.documents_under(&target.join(name)))
@@ -544,11 +570,24 @@ impl Workbench {
                 let unwarned = replaced.iter().any(|id| {
                     !warned.contains(id) && wb.doc(*id).is_some_and(|d| d.is_dirty(cx))
                 });
-                if unwarned {
+                (!unwarned).then_some((replaced, workspace))
+            })
+            .await
+            .flatten() else {
+                return;
+            };
+            let from_key = crate::documents::entry_key(&from);
+            let moved = {
+                let (from, target, root) = (from.clone(), target.clone(), workspace.clone());
+                cx.background_executor()
+                    .spawn(async move { nv_workspace::move_into(&from, &target, true, &root) })
+                    .await
+            };
+            update_workbench(&this, cx, |wb, window, cx| {
+                if wb.explorer_root().as_deref() != Some(workspace.as_path()) {
                     return;
                 }
-                let from_key = crate::documents::entry_key(&from);
-                match nv_workspace::move_into(&from, &target, true, &workspace) {
+                match moved {
                     Ok(to) => {
                         // The replaced entry is gone for good, and its editors with it
                         // (the dialog said so): one document per file.

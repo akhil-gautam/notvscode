@@ -723,3 +723,56 @@ fn results_are_active_only_while_they_have_focus(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(active(&h, cx));
 }
+
+/// Files that are not open are rewritten off the UI thread: when the disk has changed,
+/// the results are still shown (the UI thread clears them when it applies the outcome).
+#[gpui::test]
+fn replace_all_writes_files_off_the_ui_thread(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    h.click(cx, "search-toggle-replace");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let r = wb.search.as_ref().unwrap().replace.clone();
+            r.update(cx, |i, cx| i.set_text("pin", cx));
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Replace");
+    let main = ws.join("src/main.rs");
+    while std::fs::read_to_string(&main).unwrap().contains("needle") && cx.executor().tick() {}
+    assert!(!std::fs::read_to_string(&main).unwrap().contains("needle"));
+    assert!(!results(&h, cx).is_empty(), "not applied yet");
+    cx.run_until_parked();
+    assert!(results(&h, cx).is_empty());
+}
+
+/// A search sees the open editors as they were when it started, even if they are edited
+/// before its background work runs (the editors' ropes are snapshotted, not read later).
+#[gpui::test]
+fn a_search_reads_an_editor_as_it_was_when_it_started(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("notes.md"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "needle");
+    cx.executor().advance_clock(SEARCH_ON_TYPE_DELAY);
+    // Not parked: the search task has not run. Edit the editor now.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.focus_active_editor(window, cx);
+        })
+        .unwrap();
+    cx.simulate_input(h.any, "x");
+    cx.run_until_parked();
+    let rows = results(&h, cx);
+    assert!(
+        rows.iter().any(|r| r.starts_with("notes.md (2)")),
+        "{rows:?}"
+    );
+}

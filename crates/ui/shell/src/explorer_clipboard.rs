@@ -2,7 +2,7 @@
 //! (`explorer.openToSide`). A copy lands beside the original under VS Code's
 //! `incrementFileName` and never replaces anything; a cut moves, and replacing an entry of
 //! the same name is asked first, as for a drag and drop.
-use crate::{globals::AppHandler, workbench::Workbench};
+use crate::{documents::update_workbench, globals::AppHandler, workbench::Workbench};
 use gpui::{Context, Window};
 use nv_command::{Args, Registry};
 use nv_workspace::EntryKind;
@@ -77,31 +77,57 @@ impl Workbench {
         let Some(clip) = self.explorer_clipboard.clone() else {
             return;
         };
-        for from in clip.paths {
-            let Some(target) = self.paste_folder(path.clone(), &from) else {
-                return;
-            };
-            // Gone since (renamed, deleted): nothing to paste.
-            if std::fs::symlink_metadata(&from).is_err() {
-                continue;
-            }
-            if clip.cut {
-                self.move_entry(from, target, None, true, window, cx);
-            } else {
-                match nv_workspace::copy_into(&from, &target) {
-                    Ok(to) => {
-                        if let Some(e) = &mut self.explorer {
-                            e.tree.expand(&target);
-                            e.pending_reveal = Some(to.clone());
+        let Some(root) = self.explorer_root() else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            for from in clip.paths {
+                let folder =
+                    update_workbench(&this, cx, |wb, _, _| wb.paste_folder(path.clone(), &from))
+                        .await
+                        .flatten();
+                let Some(target) = folder else {
+                    return;
+                };
+                // Gone since (renamed, deleted): nothing to paste. The disk is read off the
+                // UI thread, a copy included.
+                let (source, into, cut) = (from.clone(), target.clone(), clip.cut);
+                let copied = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if std::fs::symlink_metadata(&source).is_err() {
+                            return None;
                         }
-                        self.load_dir(target, window, cx);
-                        self.open_pasted(to, window, cx);
+                        Some((!cut).then(|| nv_workspace::copy_into(&source, &into)))
+                    })
+                    .await;
+                let applied = update_workbench(&this, cx, |wb, window, cx| {
+                    if wb.explorer_root().as_deref() != Some(root.as_path()) {
+                        return false;
                     }
-                    Err(err) => self.show_op_error(err, window, cx),
+                    match copied {
+                        None => {}
+                        Some(None) => wb.move_entry(from.clone(), target, None, true, window, cx),
+                        Some(Some(Ok(to))) => {
+                            if let Some(e) = &mut wb.explorer {
+                                e.tree.expand(&target);
+                                e.pending_reveal = Some(to.clone());
+                            }
+                            wb.load_dir(target, window, cx);
+                            wb.open_pasted(to, window, cx);
+                        }
+                        Some(Some(Err(err))) => wb.show_op_error(err, window, cx),
+                    }
+                    true
+                })
+                .await;
+                if applied != Some(true) {
+                    return;
                 }
             }
-        }
-        cx.notify();
+            update_workbench(&this, cx, |_, _, cx| cx.notify()).await;
+        })
+        .detach();
     }
 
     /// A pasted file opens pinned, the tree keeping focus (`openEditor({ pinned: true,

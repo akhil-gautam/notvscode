@@ -745,3 +745,89 @@ fn renaming_a_folder_moves_the_editors_opened_through_a_link_in_it(cx: &mut Test
     );
     assert_eq!(h.title(cx), "main.rs — ws");
 }
+
+/// The delete itself runs off the UI thread: when the entry has gone from the disk, the
+/// tree has not moved on yet (that is the UI thread applying the result).
+#[gpui::test]
+fn a_delete_is_done_off_the_ui_thread(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "docs");
+    cx.simulate_keystrokes(h.any, "alt-cmd-backspace");
+    cx.simulate_prompt_answer("Delete");
+    while ws.join("docs").exists() && cx.executor().tick() {}
+    assert!(!ws.join("docs").exists());
+    assert_eq!(selected(&h, cx).as_deref(), Some("docs"), "not applied yet");
+    cx.run_until_parked();
+    assert_eq!(selected(&h, cx).as_deref(), Some("src"));
+}
+
+/// A pasted copy is made off the UI thread, and its result is dropped when the folder
+/// was switched meanwhile: the old folder's file does not open in the new window state.
+#[gpui::test]
+fn a_paste_copies_off_the_ui_thread_and_drops_a_stale_result(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "b.txt");
+    run(&h, cx, "filesExplorer.copy");
+    select(&h, cx, "docs");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("filesExplorer.paste", window, cx)
+        })
+        .unwrap();
+    while !ws.join("docs/b.txt").exists() && cx.executor().tick() {}
+    assert!(ws.join("docs/b.txt").exists());
+    assert!(
+        !tree(&h, cx).iter().any(|r| r == "  b.txt"),
+        "not applied yet"
+    );
+    let other = h.dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(other, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let opened = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().map(|d| d.file_name()))
+        .unwrap();
+    assert_eq!(opened, None, "the pasted file of the old folder stays shut");
+}
+
+/// A move is made off the UI thread: when it has happened on the disk, the editors of
+/// the moved file still point at the old path.
+#[gpui::test]
+fn a_move_is_done_off_the_ui_thread(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("b.txt"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "b.txt");
+    run(&h, cx, "filesExplorer.cut");
+    select(&h, cx, "docs");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("filesExplorer.paste", window, cx)
+        })
+        .unwrap();
+    while ws.join("b.txt").exists() && cx.executor().tick() {}
+    assert!(ws.join("docs/b.txt").exists());
+    let path = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.active_document().and_then(|d| d.path.clone())
+        })
+        .unwrap();
+    assert_eq!(path, Some(ws.join("b.txt")), "not applied yet");
+    cx.run_until_parked();
+    let path = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.active_document().and_then(|d| d.path.clone())
+        })
+        .unwrap();
+    assert_eq!(path, Some(ws.join("docs/b.txt")));
+}

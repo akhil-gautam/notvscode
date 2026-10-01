@@ -85,6 +85,8 @@ pub struct SearchView {
     /// The selected result row (a match's file index, line index and range index).
     pub selected: Option<(usize, Option<(usize, usize)>)>,
     pub searching: bool,
+    /// A replace is writing files on a background thread.
+    replacing: bool,
     pub(crate) focus: FocusHandle,
     pub(crate) focused: bool,
     /// The results list itself has the focus (not one of the view's inputs): the result keys
@@ -117,6 +119,72 @@ struct Replaced {
     failed: Option<String>,
     /// The first replacement text made.
     first_with: Option<String>,
+}
+
+impl Replaced {
+    fn merge(&mut self, other: Replaced) {
+        self.replaced += other.replaced;
+        self.files += other.files;
+        self.failed = other.failed.or(self.failed.take());
+        if self.first_with.is_none() {
+            self.first_with = other.first_with;
+        }
+    }
+}
+
+/// The confirmed matches of `f` in `text`, as (range, replacement) edits.
+fn replacement_edits(
+    re: &search::TextPattern,
+    job: &ReplaceAll,
+    text: &str,
+    f: &FileResult,
+) -> Result<Vec<(Range<usize>, String)>, search::SearchError> {
+    search::confirmed_captures(text, re, &f.matches).map(|found| {
+        found
+            .iter()
+            .map(|m| {
+                let with = replacement_for(m, &job.with, job.query.is_regex, job.preserve_case);
+                (m.range.clone(), with)
+            })
+            .collect::<Vec<_>>()
+    })
+}
+
+/// Replace the confirmed matches in files that are not open: load, replace, save. Blocking
+/// IO, so it runs on a background thread.
+fn replace_on_disk(job: &ReplaceAll, files: &[FileResult]) -> Replaced {
+    let mut done = Replaced::default();
+    let Ok(re) = search::compile(&job.query) else {
+        return done;
+    };
+    for f in files {
+        let result = nv_fs::load(&f.path)
+            .map_err(|e| e.to_string())
+            .and_then(|loaded| {
+                let text = loaded.rope.to_string();
+                let edits = replacement_edits(&re, job, &text, f).map_err(|e| e.to_string())?;
+                if edits.is_empty() {
+                    return Ok(None);
+                }
+                let out = apply_edits(&text, &edits);
+                nv_fs::save(&f.path, &nv_text::Rope::from_str(&out), &loaded.meta)
+                    .map(|_| Some((edits.len(), edits[0].1.clone())))
+                    .map_err(|e| e.to_string())
+            });
+        match result {
+            Ok(None) => {}
+            Ok(Some((n, first))) => {
+                done.replaced += n;
+                done.files += 1;
+                done.first_with.get_or_insert(first);
+            }
+            Err(err) => {
+                tracing::warn!(path = %f.path.display(), %err, "replace failed");
+                done.failed = Some(err);
+            }
+        }
+    }
+    done
 }
 
 /// Flips one of the search options.
@@ -307,6 +375,7 @@ impl Workbench {
             collapsed: HashSet::new(),
             selected: None,
             searching: false,
+            replacing: false,
             focus,
             focused: false,
             results_focused: false,
@@ -378,7 +447,7 @@ impl Workbench {
             .collect();
         // Open editors by their file, untitled ones by their `Untitled-N` name.
         let mut untitled = HashMap::new();
-        let docs: Vec<(PathBuf, String, bool)> = self
+        let docs: Vec<(PathBuf, nv_text::Rope, bool)> = self
             .documents
             .iter()
             .filter(|d| !d.loading)
@@ -391,7 +460,7 @@ impl Workbench {
                 if is_untitled {
                     untitled.insert(path.clone(), d.id);
                 }
-                Some((path, d.view.read(cx).editor().text(), is_untitled))
+                Some((path, d.view.read(cx).editor().rope().clone(), is_untitled))
             })
             .collect();
         let Some(s) = &mut self.search else { return };
@@ -454,13 +523,14 @@ impl Workbench {
             // those in the folder, every one without a folder, and untitled ones, under the
             // same include and exclude rules.
             let filter = search::PathFilter::new(&options);
-            for (path, text, is_untitled) in docs {
+            for (path, rope, is_untitled) in docs {
                 if (!is_untitled && folder.as_ref().is_some_and(|root| !path.starts_with(root)))
                     || !filter.includes(folder.as_deref(), &path)
                 {
                     continue;
                 }
                 let never = AtomicBool::new(false);
+                let text = rope.to_string();
                 let matches =
                     match search::search_text_until(&text, &re, options.max_results, &never) {
                         Ok(found) => {
@@ -544,7 +614,7 @@ impl Workbench {
     pub fn replace_all_in_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stale = self.search_results_stale(cx);
         let Some(s) = &self.search else { return };
-        if !s.replace_visible || s.searching {
+        if !s.replace_visible || s.searching || s.replacing {
             return;
         }
         if stale {
@@ -581,17 +651,54 @@ impl Workbench {
             if answer.await != Ok(0) {
                 return;
             }
-            update_workbench(&this, cx, move |wb, _, cx| wb.do_replace_all(job, cx)).await;
+            let started = update_workbench(&this, cx, |wb, _, cx| {
+                let generation = wb.search.as_ref()?.results_gen;
+                let (done, disk) = wb.replace_in_open_documents(&job, cx)?;
+                if !disk.is_empty()
+                    && let Some(s) = &mut wb.search
+                {
+                    s.replacing = true;
+                }
+                Some((generation, done, disk))
+            })
+            .await
+            .flatten();
+            let Some((generation, mut done, disk)) = started else {
+                return;
+            };
+            let job = Arc::new(job);
+            if !disk.is_empty() {
+                let on_disk = job.clone();
+                done.merge(
+                    cx.background_executor()
+                        .spawn(async move { replace_on_disk(&on_disk, &disk) })
+                        .await,
+                );
+            }
+            update_workbench(&this, cx, move |wb, _, cx| {
+                if let Some(s) = &mut wb.search {
+                    s.replacing = false;
+                }
+                wb.finish_replace_all(&job, done, generation, cx)
+            })
+            .await;
         })
         .detach();
     }
 
-    /// Replace the confirmed matches of `job`: in an open editor's buffer (one undo step),
-    /// else on disk. A match that has moved or changed since is left alone.
-    fn do_replace_all(&mut self, job: ReplaceAll, cx: &mut Context<Self>) {
-        let Some(done) = self.apply_replace(&job, cx) else {
-            return;
-        };
+    /// Show what Replace All did. A new search started meanwhile: its results are stale
+    /// now, so it runs again.
+    fn finish_replace_all(
+        &mut self,
+        job: &ReplaceAll,
+        done: Replaced,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let searched_again = self
+            .search
+            .as_ref()
+            .is_some_and(|s| s.results_gen != generation);
         if let Some(s) = &mut self.search {
             s.results.clear();
             s.results_gen += 1;
@@ -600,6 +707,9 @@ impl Workbench {
             s.selected = None;
             s.notice = Some(replace_messages(done.replaced, done.files, &job.with).1);
             s.error = done.failed;
+        }
+        if searched_again {
+            self.run_search(cx);
         }
         cx.notify();
     }
@@ -611,7 +721,7 @@ impl Workbench {
     pub fn replace_selected(&mut self, cx: &mut Context<Self>) {
         let stale = self.search_results_stale(cx);
         let Some(s) = &self.search else { return };
-        if !s.replace_visible || s.searching {
+        if !s.replace_visible || s.searching || s.replacing {
             return;
         }
         if stale {
@@ -650,9 +760,45 @@ impl Workbench {
             with: s.replace.read(cx).text().to_string(),
             preserve_case: s.preserve_case,
         };
-        let Some(done) = self.apply_replace(&job, cx) else {
+        let generation = s.results_gen;
+        let Some((done, disk)) = self.replace_in_open_documents(&job, cx) else {
             return;
         };
+        if disk.is_empty() {
+            self.finish_replace_selected(single, done, generation, cx);
+            return;
+        }
+        if let Some(s) = &mut self.search {
+            s.replacing = true;
+        }
+        let task = cx
+            .background_executor()
+            .spawn(async move { replace_on_disk(&job, &disk) });
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            let on_disk = task.await;
+            busy::update_when_free(window, &this, cx, move |wb, cx| {
+                if let Some(s) = &mut wb.search {
+                    s.replacing = false;
+                }
+                let mut done = done;
+                done.merge(on_disk);
+                wb.finish_replace_selected(single, done, generation, cx);
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// A single replace is written: the replaced row leaves and the next one is selected. A
+    /// search that ran meanwhile has other rows: it runs again instead.
+    fn finish_replace_selected(
+        &mut self,
+        single: Option<(usize, usize, usize)>,
+        done: Replaced,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
         let Some(s) = &mut self.search else { return };
         let succeeded = done.replaced > 0 && done.failed.is_none();
         s.error = done.failed;
@@ -660,6 +806,10 @@ impl Workbench {
         // stays, so it is not lost without having been replaced.
         if !succeeded {
             cx.notify();
+            return;
+        }
+        if s.results_gen != generation {
+            self.run_search(cx);
             return;
         }
         let simple = match (single, &done.first_with) {
@@ -674,24 +824,18 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Replace the confirmed matches of `job` and report what was done. `None` when the
-    /// query no longer compiles.
-    fn apply_replace(&mut self, job: &ReplaceAll, cx: &mut Context<Self>) -> Option<Replaced> {
+    /// Replace the confirmed matches of `job` in the open editors (one undo step each) and
+    /// report what was done, with the files that are not open: those are written on disk,
+    /// off the UI thread. `None` when the query no longer compiles.
+    fn replace_in_open_documents(
+        &mut self,
+        job: &ReplaceAll,
+        cx: &mut Context<Self>,
+    ) -> Option<(Replaced, Vec<FileResult>)> {
         let re = search::compile(&job.query).ok()?;
-        let edits_for = |text: &str, f: &FileResult| {
-            search::confirmed_captures(text, &re, &f.matches).map(|found| {
-                found
-                    .iter()
-                    .map(|m| {
-                        let with =
-                            replacement_for(m, &job.with, job.query.is_regex, job.preserve_case);
-                        (m.range.clone(), with)
-                    })
-                    .collect::<Vec<_>>()
-            })
-        };
         let mut done = Replaced::default();
         let mut edited = Vec::new();
+        let mut disk = Vec::new();
         for f in &job.files {
             let untitled = job.untitled.get(&f.path).copied();
             let key = f.path.canonicalize().ok();
@@ -702,7 +846,7 @@ impl Workbench {
                         || (key.is_some() && d.key == key))
             }) {
                 let text = doc.view.read(cx).editor().text();
-                let edits = match edits_for(&text, f) {
+                let edits = match replacement_edits(&re, job, &text, f) {
                     Ok(edits) => edits,
                     Err(err) => {
                         done.failed = Some(err.to_string());
@@ -730,31 +874,7 @@ impl Workbench {
                 // Closed since: nothing on disk to replace in.
                 continue;
             }
-            let result = nv_fs::load(&f.path)
-                .map_err(|e| e.to_string())
-                .and_then(|loaded| {
-                    let text = loaded.rope.to_string();
-                    let edits = edits_for(&text, f).map_err(|e| e.to_string())?;
-                    if edits.is_empty() {
-                        return Ok(None);
-                    }
-                    let out = apply_edits(&text, &edits);
-                    nv_fs::save(&f.path, &nv_text::Rope::from_str(&out), &loaded.meta)
-                        .map(|_| Some((edits.len(), edits[0].1.clone())))
-                        .map_err(|e| e.to_string())
-                });
-            match result {
-                Ok(None) => {}
-                Ok(Some((n, first))) => {
-                    done.replaced += n;
-                    done.files += 1;
-                    done.first_with.get_or_insert(first);
-                }
-                Err(err) => {
-                    tracing::warn!(path = %f.path.display(), %err, "replace failed");
-                    done.failed = Some(err);
-                }
-            }
+            disk.push(f.clone());
         }
         // The edit was ours: the results are not stale because of it.
         let versions: Vec<(DocId, u64)> = edited
@@ -770,7 +890,7 @@ impl Workbench {
                 }
             }
         }
-        Some(done)
+        Some((done, disk))
     }
 
     /// Open a result: a match selects its text (preview, focus stays in the view unless
@@ -1077,7 +1197,7 @@ impl Workbench {
             ],
         );
         let replace_row = s.replace_visible.then(|| {
-            let can_replace = !s.results.is_empty() && !s.searching;
+            let can_replace = !s.results.is_empty() && !s.searching && !s.replacing;
             div()
                 .mt(px(l::SEARCH_ROW_GAP))
                 .flex()
