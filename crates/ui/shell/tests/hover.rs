@@ -267,3 +267,25 @@ fn fenced_code_is_highlighted_by_its_language() {
         vec![gpui::Hsla::white()]
     );
 }
+
+#[gpui::test]
+fn the_empty_space_right_of_a_line_has_no_hover(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\napple\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    // "apple" ends the second line (offsets 14..19).
+    let end = point_of(&h, cx, 19);
+    // Right at the end of the text still counts; 40px further out is the empty area.
+    mouse_to(&h, cx, end);
+    wait(cx, 300);
+    shown(&h, cx);
+    mouse_to(&h, cx, point(end.x + px(40.), end.y));
+    wait(cx, 2000);
+    assert_eq!(text(&h, cx), None, "the hover goes and does not come back");
+    let before = server_log(&h, cx).len();
+    mouse_to(&h, cx, point(end.x + px(60.), end.y));
+    wait(cx, 2000);
+    assert_eq!(text(&h, cx), None);
+    assert_eq!(server_log(&h, cx).len(), before, "nothing was asked");
+}

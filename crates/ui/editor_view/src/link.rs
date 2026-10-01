@@ -85,7 +85,8 @@ impl EditorView {
         }
     }
 
-    /// The buffer offset of the text under `position`, if it is over the text area's rows.
+    /// The buffer offset of the text under `position`, if it is over the text area's rows and
+    /// not in the empty space past a line's end.
     pub(crate) fn text_offset_at(&self, position: Point<Pixels>) -> Option<usize> {
         let l = self.layout.as_ref()?;
         let x = (position.x - l.bounds.origin.x).as_f32();
@@ -97,6 +98,16 @@ impl EditorView {
         let last = self.editor.display_row_count().saturating_sub(1);
         if row_f >= self.editor.layout_row(last) + 1.0 {
             return None;
+        }
+        // VS Code reports text (not empty space) only up to half a character past the end
+        // of the line's text (`CONTENT_EMPTY` with a small horizontal distance).
+        let row = self.editor.row_at_layout(row_f);
+        if let Some((line, shaped)) = l.rows.iter().find(|(line, _)| line.row == row) {
+            let text_x = x - l.text_x + self.scroll_x;
+            let end = shaped.x_for_index(line.text.len()).as_f32();
+            if text_x > end + l.metrics.digit_width / 2.0 {
+                return None;
+            }
         }
         Some(self.offset_for_position(position))
     }
