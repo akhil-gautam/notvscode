@@ -491,3 +491,86 @@ fn a_document_over_the_sync_limit_is_never_opened_in_a_server() {
     let edge = path("edge.fake");
     assert!(hub.open(&edge, "fake", &Rope::from_str("x")));
 }
+
+/// An executable named `name` in a fresh directory: a program the search can find.
+fn install(dir: &Path, name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join(name);
+    std::fs::write(&program, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn missing_server_hub(bin: &Path) -> LspHub {
+    let mut hub = LspHub::new(HubConfig {
+        registry: Registry {
+            specs: vec![ServerSpec::new(
+                "Fake",
+                &["fake", "fake2"],
+                &[("nv-fake-lsp", &[])],
+            )],
+        },
+        search: SearchPath::Dirs(vec![bin.to_path_buf()]),
+        launcher: Arc::new(common::fake_launcher),
+    });
+    hub.set_workspace(Some(PathBuf::from("/ws")));
+    hub
+}
+
+#[test]
+fn a_restart_starts_a_server_that_was_missing_and_says_so() {
+    let bin = tempfile::tempdir().unwrap();
+    let mut hub = missing_server_hub(bin.path());
+    let (a, b) = (path("a.fake"), path("b.fake2"));
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    hub.open(&b, "fake2", &Rope::from_str("b"));
+    let events = hub.take_events();
+    assert!(
+        matches!(events.as_slice(), [HubEvent::Missing { server, .. }] if server == "Fake"),
+        "{events:?}"
+    );
+    assert_eq!(hub.server_name("fake2"), Some("Fake"));
+    // Still not installed: a restart reports it again and starts nothing.
+    hub.restart(None);
+    let events = hub.take_events();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, HubEvent::Missing { server, .. } if server == "Fake")),
+        "{events:?}"
+    );
+    assert!(hub.running().is_empty());
+    // Installed: the restart starts it for every document that waited for it.
+    install(bin.path(), "nv-fake-lsp");
+    hub.restart(None);
+    let events = pump(&mut hub, "the server to start", |h, _| {
+        h.server_for(&a).is_some() && h.server_for(&b).is_some()
+    });
+    assert_eq!(hub.running(), ["Fake"]);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, HubEvent::Started { server } if server == "Fake")),
+        "{events:?}"
+    );
+    assert_eq!(server_text(&hub, &a).as_deref(), Some("a"));
+}
+
+#[test]
+fn opening_a_document_after_the_install_starts_the_server_too() {
+    let bin = tempfile::tempdir().unwrap();
+    let mut hub = missing_server_hub(bin.path());
+    hub.open(&path("a.fake"), "fake", &Rope::from_str("a"));
+    hub.take_events();
+    install(bin.path(), "nv-fake-lsp");
+    let b = path("b.fake");
+    hub.open(&b, "fake", &Rope::from_str("b"));
+    let events = pump(&mut hub, "the server to start", |h, _| {
+        h.server_for(&b).is_some()
+    });
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, HubEvent::Started { server } if server == "Fake")),
+        "{events:?}"
+    );
+}

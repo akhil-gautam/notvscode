@@ -418,3 +418,59 @@ fn a_file_over_the_sync_limit_is_never_sent_to_the_server(cx: &mut TestAppContex
     assert_eq!(tracked, 0);
     assert_eq!(h.text(cx), "x");
 }
+
+#[gpui::test]
+fn a_missing_server_starts_after_install_and_a_restart_and_its_notice_goes(
+    cx: &mut TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    let config = LspConfig(HubConfig {
+        registry: Registry {
+            specs: vec![ServerSpec::new(
+                "Fake",
+                &["rust", "toml"],
+                &[("nv-fake-lsp", &[])],
+            )],
+        },
+        search: SearchPath::Dirs(vec![bin.path().to_path_buf()]),
+        launcher: Arc::new(support::fake::fake_launcher),
+    });
+    let h = support::setup_with(cx, move |cx| cx.set_global(config));
+    cx.executor().allow_parking();
+    let rs = h.file("a.rs", "fn a() {}\n");
+    let toml = h.file("b.toml", "a = 1\n");
+    let notice =
+        |cx: &mut TestAppContext| h.window.update(cx, |wb, _, cx| wb.lsp_notice(cx)).unwrap();
+    h.open(cx, &rs);
+    assert!(notice(cx).is_some_and(|n| n.starts_with("Fake is not installed")));
+    // One notice per server: the other language it covers shows it too.
+    h.open(cx, &toml);
+    assert!(
+        notice(cx).is_some_and(|n| n.starts_with("Fake is not installed")),
+        "the TOML file shows the server's notice"
+    );
+    // Installed meanwhile; the restart command looks again.
+    let program = bin.path().join("nv-fake-lsp");
+    std::fs::write(&program, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::dispatch_command(
+                "workbench.action.restartExtensionHost",
+                &nv_command::Args::none(),
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    until(cx, "the server to start", |cx| {
+        let id = active_id(&h, cx);
+        h.window
+            .update(cx, |wb, _, _| wb.server_for(id).is_some())
+            .unwrap()
+    });
+    assert_eq!(notice(cx), None);
+    h.open(cx, &rs);
+    assert_eq!(notice(cx), None);
+}

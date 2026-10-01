@@ -13,7 +13,7 @@ use nv_lsp::{
     ServerEvent, ServerId, ServerRequest,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -53,8 +53,8 @@ pub struct LspState {
     pub diagnostics: DiagnosticStore,
     /// The documents the hub has, and the path it has each under.
     open: HashMap<DocId, PathBuf>,
-    /// Languages whose server is not installed, and that server's name.
-    missing: HashMap<String, String>,
+    /// The servers whose program is not installed (each covers several languages).
+    missing: HashSet<String>,
     /// Workspace edits from the servers and the editor features, one at a time.
     pub(crate) edits: crate::workspace_edit::EditQueue,
     _pump: Task<()>,
@@ -88,7 +88,7 @@ impl LspState {
             hub,
             diagnostics: DiagnosticStore::default(),
             open: HashMap::new(),
-            missing: HashMap::new(),
+            missing: HashSet::new(),
             edits: Default::default(),
             _pump: pump,
         })
@@ -322,7 +322,12 @@ impl Workbench {
                 HubEvent::Missing { language, server } => {
                     tracing::info!(%language, %server, "language server not installed");
                     if let Some(lsp) = &mut self.lsp {
-                        lsp.missing.insert(language, server);
+                        lsp.missing.insert(server);
+                    }
+                }
+                HubEvent::Started { server } => {
+                    if let Some(lsp) = &mut self.lsp {
+                        lsp.missing.remove(&server);
                     }
                 }
                 HubEvent::Failed { server, message } => {
@@ -495,7 +500,10 @@ impl Workbench {
         let doc = self.active_document()?;
         let path = doc.path.as_deref()?;
         let language = language_id(path, doc.view.read(cx).editor());
-        let server = lsp.missing.get(&language)?;
+        let server = lsp.hub.server_name(&language)?;
+        if !lsp.missing.contains(server) {
+            return None;
+        }
         Some(format!(
             "{server} is not installed: {} has syntax highlighting only",
             doc.view.read(cx).editor().language().name

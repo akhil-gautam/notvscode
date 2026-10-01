@@ -76,6 +76,8 @@ pub enum HubEvent {
     /// A document's language has a server, but its program is not installed. Sent once per
     /// server.
     Missing { language: String, server: String },
+    /// A server that was reported missing has started (it was installed since).
+    Started { server: String },
     /// A server failed to start or crashed too often and will not be started again until
     /// it is restarted by hand.
     Failed { server: String, message: String },
@@ -267,6 +269,12 @@ impl LspHub {
             .collect()
     }
 
+    /// The name of the server that serves `language`, installed or not.
+    pub fn server_name(&self, language: &str) -> Option<&str> {
+        let spec = self.config.registry.spec_for(language)?;
+        Some(&self.config.registry.specs[spec].name)
+    }
+
     /// The names of the servers that run (starting or initialized).
     pub fn running(&self) -> Vec<&str> {
         self.servers.iter().map(|i| i.server.name()).collect()
@@ -429,7 +437,41 @@ impl LspHub {
                 }
             }
         }
+        if path.is_none() {
+            self.retry_missing();
+        }
         self.events.push(HubEvent::CapabilitiesChanged);
+    }
+
+    /// Look for the programs of the servers that were missing: the documents that waited
+    /// for one get it if it has been installed since, and a server still missing is
+    /// reported again.
+    fn retry_missing(&mut self) {
+        let specs: Vec<usize> = self.missing.drain().collect();
+        for spec in specs {
+            let waiting: Vec<(PathBuf, String)> = self
+                .documents
+                .iter()
+                .filter(|(_, d)| {
+                    d.server.is_none() && self.config.registry.spec_for(&d.language) == Some(spec)
+                })
+                .map(|(p, d)| (p.clone(), d.language.clone()))
+                .collect();
+            let mut started = false;
+            for (path, language) in waiting {
+                let id = self.server_of(&path, &language);
+                started |= id.is_some();
+                if let Some(doc) = self.documents.get_mut(&path) {
+                    doc.server = id;
+                    doc.opened = false;
+                }
+            }
+            if started {
+                self.events.push(HubEvent::Started {
+                    server: self.config.registry.specs[spec].name.clone(),
+                });
+            }
+        }
     }
 
     /// Stop every server (the window closes).
@@ -702,6 +744,11 @@ impl LspHub {
                     server.set_request_timeout(limit);
                 }
                 tracing::info!(server = %name, root = %root.display(), "language server started");
+                if self.missing.remove(&spec) {
+                    self.events.push(HubEvent::Started {
+                        server: name.clone(),
+                    });
+                }
                 self.servers.push(Instance {
                     spec,
                     root: root.to_path_buf(),
