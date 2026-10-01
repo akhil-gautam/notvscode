@@ -333,3 +333,123 @@ fn git_errors_show_in_the_status_bar(cx: &mut TestAppContext) {
     h.bounds(cx, "scm-title-commit")
         .expect("Commit is a title action");
 }
+
+/// Open `name` in the editor and type into it: an unsaved file.
+fn dirty_file(h: &Harness, cx: &mut TestAppContext, name: &str) {
+    h.open(cx, &h.dir.join(name));
+    cx.simulate_input(h.any, "unsaved ");
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+}
+
+fn committed_text(h: &Harness, name: &str) -> String {
+    git(&h.dir, &["show", &format!("HEAD:{name}")])
+}
+
+/// X1-I3: `git.promptToSaveFilesBeforeCommit` (default `always`): unsaved files in the
+/// repository are offered a save first, with VS Code's text and buttons. With something
+/// staged only the staged ones count (`smartCommit` filters by the index group).
+#[gpui::test]
+fn commit_offers_to_save_unsaved_files_first(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    // c.txt is staged; a.txt (modified, unstaged) is unsaved too but not in the commit.
+    dirty_file(&h, cx, "a.txt");
+    dirty_file(&h, cx, "c.txt");
+    cx.simulate_input(h.any, "Add c");
+    run(&h, cx, "git.commit");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("The following file has unsaved changes which won't be included in the commit if you proceed: c.txt.\n\nWould you like to save it before committing?".into())
+    );
+    // Cancel commits nothing.
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(last_commit(&h), "first");
+    // "Commit Changes" goes on without saving.
+    run(&h, cx, "git.commit");
+    cx.simulate_prompt_answer("Commit Changes");
+    cx.run_until_parked();
+    assert_eq!(last_commit(&h), "Add c");
+    assert_eq!(committed_text(&h, "c.txt"), "staged\n");
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("c.txt")).unwrap(),
+        "staged\n"
+    );
+    assert!(h.edited(cx), "still unsaved");
+}
+
+#[gpui::test]
+fn save_all_and_commit_saves_and_restages_the_staged_files(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    dirty_file(&h, cx, "c.txt");
+    cx.simulate_input(h.any, "With c");
+    run(&h, cx, "git.commit");
+    assert!(cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Save All & Commit Changes");
+    cx.run_until_parked();
+    assert_eq!(last_commit(&h), "With c");
+    assert!(
+        committed_text(&h, "c.txt").starts_with("unsaved"),
+        "the saved text is in the commit"
+    );
+    assert!(!h.edited(cx));
+}
+
+/// Nothing staged: every unsaved file under the repository counts, and there are several.
+#[gpui::test]
+fn with_nothing_staged_every_unsaved_file_counts(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    h.file("b.txt", "bee\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "two\n");
+    open_folder(&h, cx, &h.dir);
+    dirty_file(&h, cx, "a.txt");
+    dirty_file(&h, cx, "b.txt");
+    cx.simulate_input(h.any, "All");
+    run(&h, cx, "git.commit");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("There are 2 unsaved files.\n\nWould you like to save them before committing?".into())
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(last_commit(&h), "first");
+}
+
+#[gpui::test]
+fn the_setting_chooses_which_unsaved_files_matter(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    dirty_file(&h, cx, "a.txt");
+    let user = |h: &Harness, cx: &mut TestAppContext, json: &'static str| {
+        h.window
+            .update(cx, |wb, _, _| wb.settings.set_user(Some(json)).unwrap())
+            .unwrap();
+    };
+    // `staged`: a.txt is not staged, so it does not matter.
+    user(
+        &h,
+        cx,
+        r#"{ "git.promptToSaveFilesBeforeCommit": "staged" }"#,
+    );
+    cx.simulate_input(h.any, "Staged");
+    run(&h, cx, "git.commit");
+    assert!(cx.pending_prompt().is_none());
+    assert_eq!(last_commit(&h), "Staged");
+    // `never` asks nothing even with a staged unsaved file.
+    git(&h.dir, &["add", "a.txt"]);
+    run(&h, cx, "git.refresh");
+    user(
+        &h,
+        cx,
+        r#"{ "git.promptToSaveFilesBeforeCommit": "never" }"#,
+    );
+    cx.simulate_input(h.any, "Never");
+    run(&h, cx, "git.commit");
+    assert!(cx.pending_prompt().is_none());
+    assert_eq!(last_commit(&h), "Never");
+}

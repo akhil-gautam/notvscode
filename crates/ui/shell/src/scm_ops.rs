@@ -327,6 +327,129 @@ impl Workbench {
     /// `smartCommit`. With nothing staged it offers to commit every change; with nothing to
     /// commit, an empty commit; without a message it asks for one.
     pub fn commit_scm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.unsaved_before_commit(cx);
+        if unsaved.is_empty() {
+            return self.commit_scm_saved(window, cx);
+        }
+        // VS Code's `smartCommit` (git extension, `promptToSaveFilesBeforeCommit`).
+        let message = match unsaved.as_slice() {
+            [(_, name, _)] => format!(
+                "The following file has unsaved changes which won't be included in the commit if you proceed: {name}.\n\nWould you like to save it before committing?"
+            ),
+            many => format!(
+                "There are {} unsaved files.\n\nWould you like to save them before committing?",
+                many.len()
+            ),
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            None,
+            &["Save All & Commit Changes", "Commit Changes", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            match answer.await {
+                // Save them, put the staged ones' new text in the index, and commit.
+                Ok(0) => {
+                    let saved = update_workbench(&this, cx, move |wb, window, cx| {
+                        let saves: Vec<_> = unsaved
+                            .iter()
+                            .map(|(id, _, _)| wb.save_document(*id, false, window, cx))
+                            .collect();
+                        let staged: Vec<PathBuf> = unsaved
+                            .into_iter()
+                            .filter(|(_, _, staged)| *staged)
+                            .filter_map(|(id, _, _)| wb.doc(id)?.path.clone())
+                            .collect();
+                        (saves, staged)
+                    })
+                    .await;
+                    let Some((saves, staged)) = saved else { return };
+                    for save in saves {
+                        save.await;
+                    }
+                    update_workbench(&this, cx, move |wb, window, cx| {
+                        wb.restage_then_commit(staged, window, cx)
+                    })
+                    .await;
+                }
+                Ok(1) => {
+                    update_workbench(&this, cx, |wb, window, cx| wb.commit_scm_saved(window, cx))
+                        .await;
+                }
+                _ => {}
+            };
+        })
+        .detach();
+    }
+
+    /// The documents `git.promptToSaveFilesBeforeCommit` asks about: unsaved ones under the
+    /// repository (not untitled), only the staged ones when the setting says `staged` or
+    /// something is staged. Each with its name and whether it is staged.
+    fn unsaved_before_commit(
+        &self,
+        cx: &gpui::App,
+    ) -> Vec<(crate::documents::DocId, String, bool)> {
+        let setting = self
+            .settings
+            .settings()
+            .git
+            .prompt_to_save_files_before_commit;
+        let (Some(repo), Some(state)) = (self.scm.repository(), self.scm.state()) else {
+            return Vec::new();
+        };
+        if setting == nv_settings::PromptToSave::Never {
+            return Vec::new();
+        }
+        let only_staged = setting == nv_settings::PromptToSave::Staged || !state.index.is_empty();
+        self.documents
+            .iter()
+            .filter(|d| !d.new_file && d.is_dirty(cx))
+            .filter_map(|d| {
+                let path = d.path.as_deref()?;
+                path.starts_with(repo.root()).then_some(())?;
+                let staged = state.index.iter().any(|r| r.path == path);
+                (staged || !only_staged).then(|| (d.id, d.file_name(), staged))
+            })
+            .collect()
+    }
+
+    /// Stage the saved files that were staged (their new text), read the status again, and
+    /// commit.
+    fn restage_then_commit(
+        &mut self,
+        staged: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.scm.repository().cloned() else {
+            return;
+        };
+        let task = cx.background_executor().spawn(async move {
+            if !staged.is_empty() {
+                repo.stage(&staged)?;
+            }
+            repo.state()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            update_workbench(&this, cx, |wb, window, cx| match result {
+                Ok(new) => {
+                    if let crate::scm::ScmStatus::Open { state, .. } = &mut wb.scm.status {
+                        *state = new;
+                    }
+                    wb.commit_scm_saved(window, cx);
+                }
+                Err(err) => wb.show_error(err.to_string()),
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// [`commit_scm`](Self::commit_scm) once the unsaved files are dealt with.
+    fn commit_scm_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.scm.state() else {
             return;
         };
