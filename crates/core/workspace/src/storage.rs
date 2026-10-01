@@ -115,6 +115,31 @@ impl Storage {
         push_front(list, file, MAX_EDITOR_HISTORY);
     }
 
+    /// `from` was renamed or moved to `to`: its entry, and those under it (a folder), follow
+    /// in place. An entry that lands on one already there keeps the more recent position.
+    pub fn rename_editor_history(&mut self, folder: &Path, from: &Path, to: &Path) {
+        let Some(list) = self.editor_history.get_mut(folder) else {
+            return;
+        };
+        let mut seen = std::collections::HashSet::new();
+        *list = list
+            .drain(..)
+            .map(|p| match p.strip_prefix(from) {
+                Ok(rest) if rest.as_os_str().is_empty() => to.to_path_buf(),
+                Ok(rest) => to.join(rest),
+                Err(_) => p,
+            })
+            .filter(|p| seen.insert(p.clone()))
+            .collect();
+    }
+
+    /// `path` was deleted: it and everything under it leave the history.
+    pub fn forget_editor_history_under(&mut self, folder: &Path, path: &Path) {
+        if let Some(list) = self.editor_history.get_mut(folder) {
+            list.retain(|p| !p.starts_with(path));
+        }
+    }
+
     /// Quick Open's "Remove from Recently Opened" and deleted files.
     pub fn remove_editor_history(&mut self, folder: &Path, file: &Path) {
         if let Some(list) = self.editor_history.get_mut(folder) {

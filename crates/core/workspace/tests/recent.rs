@@ -63,3 +63,39 @@ fn storage_round_trips_through_a_file_and_tolerates_garbage() {
         Storage::default()
     );
 }
+
+/// History follows the files: a rename or move rewrites the entry (and everything under a
+/// moved folder) in place, a delete drops it and everything under it.
+#[test]
+fn editor_history_follows_renames_moves_and_deletes() {
+    let mut s = Storage::default();
+    let ws = PathBuf::from("/ws");
+    for f in [
+        "/ws/c.rs",
+        "/ws/src/b.rs",
+        "/ws/src/deep/a.rs",
+        "/ws/srcx/z.rs",
+    ] {
+        s.add_editor_history(&ws, PathBuf::from(f));
+    }
+    // Most recent first: srcx/z, src/deep/a, src/b, c.
+    s.rename_editor_history(&ws, &PathBuf::from("/ws/src"), &PathBuf::from("/ws/lib"));
+    assert_eq!(
+        s.editor_history(&ws),
+        [
+            PathBuf::from("/ws/srcx/z.rs"),
+            PathBuf::from("/ws/lib/deep/a.rs"),
+            PathBuf::from("/ws/lib/b.rs"),
+            PathBuf::from("/ws/c.rs"),
+        ]
+    );
+    // A rename onto a path already in the history keeps the more recent position once.
+    s.rename_editor_history(
+        &ws,
+        &PathBuf::from("/ws/c.rs"),
+        &PathBuf::from("/ws/lib/b.rs"),
+    );
+    assert_eq!(s.editor_history(&ws).len(), 3);
+    s.forget_editor_history_under(&ws, &PathBuf::from("/ws/lib"));
+    assert_eq!(s.editor_history(&ws), [PathBuf::from("/ws/srcx/z.rs")]);
+}

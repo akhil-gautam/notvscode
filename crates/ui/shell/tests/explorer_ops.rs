@@ -831,3 +831,54 @@ fn a_move_is_done_off_the_ui_thread(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(path, Some(ws.join("docs/b.txt")));
 }
+
+fn history(cx: &mut TestAppContext, ws: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let ws = ws.to_path_buf();
+    cx.update(|cx| {
+        nv_shell::folder::storage(cx)
+            .map(|s| s.editor_history(&ws).to_vec())
+            .unwrap_or_default()
+    })
+}
+
+/// Quick Open's history follows the Explorer: a rename and a move rewrite the entries (a
+/// folder's files too) and a delete drops them.
+#[gpui::test]
+fn quick_open_history_follows_rename_move_and_delete(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    for f in ["b.txt", "src/main.rs", "docs/guide.md"] {
+        h.open(cx, &ws.join(f));
+        cx.run_until_parked();
+    }
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    // Rename b.txt.
+    select(&h, cx, "b.txt");
+    cx.simulate_keystrokes(h.any, "enter cmd-a");
+    cx.simulate_input(h.any, "renamed.txt");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    let hist = history(cx, &ws);
+    assert!(hist.contains(&ws.join("renamed.txt")), "{hist:?}");
+    assert!(!hist.contains(&ws.join("b.txt")), "{hist:?}");
+    // Move the docs folder into src (drag and drop).
+    run(&h, cx, "workbench.files.action.collapseExplorerFolders");
+    assert_eq!(tree(&h, cx)[..2], ["docs/", "src/"]);
+    drag_row(&h, cx, "explorer-row-0", "explorer-row-1");
+    cx.simulate_prompt_answer("Move");
+    cx.run_until_parked();
+    let hist = history(cx, &ws);
+    assert!(hist.contains(&ws.join("src/docs/guide.md")), "{hist:?}");
+    assert!(!hist.contains(&ws.join("docs/guide.md")), "{hist:?}");
+    // Delete src: everything under it leaves.
+    select(&h, cx, "src");
+    cx.simulate_keystrokes(h.any, "alt-cmd-backspace");
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    let hist = history(cx, &ws);
+    assert!(
+        !hist.iter().any(|p| p.starts_with(ws.join("src"))),
+        "{hist:?}"
+    );
+    assert!(hist.contains(&ws.join("renamed.txt")), "{hist:?}");
+}

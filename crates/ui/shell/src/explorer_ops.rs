@@ -330,6 +330,10 @@ impl Workbench {
         to: &Path,
         cx: &mut Context<Self>,
     ) {
+        // Quick Open's history follows the file.
+        if let Some(folder) = self.folder.clone() {
+            crate::folder::update_storage(cx, |s| s.rename_editor_history(&folder, from, to));
+        }
         let mut moved = Vec::new();
         for doc in &mut self.documents {
             let by_path = doc.path.as_deref().and_then(|p| p.strip_prefix(from).ok());
@@ -439,6 +443,11 @@ impl Workbench {
                         // Their changes are lost, as the warning said.
                         for id in dirty {
                             wb.forget_document(id);
+                        }
+                        if let Some(folder) = wb.folder.clone() {
+                            crate::folder::update_storage(cx, |s| {
+                                s.forget_editor_history_under(&folder, &path)
+                            });
                         }
                         wb.sync_editor_state(window, cx);
                         let changed = vec![path.clone()];
