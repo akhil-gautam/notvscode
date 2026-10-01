@@ -165,3 +165,26 @@ fn a_view_command_focuses_a_shown_panel_before_hiding_it(cx: &mut TestAppContext
     assert_eq!(state(&h, cx), (true, PanelView::Output, false));
     assert_eq!(focus(cx), (true, false), "Toggle Panel opens it focused");
 }
+
+#[gpui::test]
+fn panel_focus_follows_the_focus_in_the_panel(cx: &mut TestAppContext) {
+    // VS Code's `panelFocus`: the panel part has the focus.
+    let h = setup(cx);
+    let p = h.file("a.txt", "x\n");
+    h.open(cx, &p);
+    assert!(!h.context_true(cx, "panelFocus"));
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "panelFocus"), "opened focused");
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_active_editor(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "panelFocus"), "the editor has it");
+    assert!(state(&h, cx).0, "still shown");
+    h.click(cx, "panel-body");
+    assert!(h.context_true(cx, "panelFocus"), "a click in the panel");
+    cx.simulate_keystrokes(h.any, "cmd-j");
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "panelFocus"), "hidden");
+}

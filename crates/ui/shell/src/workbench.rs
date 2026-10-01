@@ -47,6 +47,8 @@ pub struct Workbench {
     pub panel_maximized: bool,
     /// Focus inside the panel (VS Code's `workbench.parts.panel` focus).
     pub panel_focus: FocusHandle,
+    /// The focus is in the panel (`panelFocus`).
+    pub(crate) panel_focused: bool,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
     pub aux_visible: bool,
     /// Open documents, each shown in one editor group.
@@ -113,7 +115,7 @@ pub struct Workbench {
     /// A search match to select once its file is the active editor (path, line, range).
     pub(crate) pending_selection: Option<(PathBuf, u32, std::ops::Range<usize>)>,
     /// Each visible editor's symbol path at the cursor (the breadcrumbs).
-    pub(crate) breadcrumb_symbols: HashMap<DocId, Vec<(String, nv_syntax::SymbolKind)>>,
+    pub(crate) breadcrumb_symbols: HashMap<DocId, crate::breadcrumbs::CrumbSymbols>,
     /// The editors whose outline is behind their text, and the pause after which it is
     /// built again.
     pub(crate) breadcrumb_debounce: Option<crate::breadcrumbs::SymbolsDebounce>,
@@ -190,7 +192,16 @@ impl Workbench {
         });
         let explorer_focus = cx.focus_handle();
         let picker_focus = cx.focus_handle();
+        let panel_focus = cx.focus_handle();
         let focus_subscriptions = vec![
+            cx.on_focus_in(&panel_focus, window, |wb: &mut Self, _, cx| {
+                wb.panel_focused = true;
+                cx.notify();
+            }),
+            cx.on_focus_out(&panel_focus, window, |wb: &mut Self, _, _, cx| {
+                wb.panel_focused = false;
+                cx.notify();
+            }),
             cx.on_focus(&picker_focus, window, |wb: &mut Self, _, cx| {
                 wb.picker_focused = true;
                 cx.notify();
@@ -222,7 +233,8 @@ impl Workbench {
             panel_visible: false,
             panel_view: Default::default(),
             panel_maximized: false,
-            panel_focus: cx.focus_handle(),
+            panel_focus,
+            panel_focused: false,
             aux_visible: true,
             documents: Vec::new(),
             mru: Vec::new(),

@@ -156,6 +156,7 @@ impl Workbench {
         for key in PANEL_VIEW_KEYS {
             ctx.set_bool(key, true);
         }
+        ctx.set_bool("panelFocus", self.panel_visible && self.panel_focused);
     }
 
     pub(crate) fn render_panel_card(&self, c: &ShellColors, cx: &Context<Self>) -> AnyElement {

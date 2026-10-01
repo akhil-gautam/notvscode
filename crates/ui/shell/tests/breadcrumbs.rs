@@ -140,10 +140,8 @@ fn an_edit_updates_the_symbols_after_a_pause(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
-fn a_narrow_editor_keeps_the_last_crumb_in_view(cx: &mut TestAppContext) {
-    // VS Code's breadcrumbs scroll to reveal their last item; the path is clipped first.
-    let h = setup(cx);
+/// A deep file whose crumbs overflow a 700px window, its cursor in its function.
+fn narrow_deep_file(h: &Harness, cx: &mut TestAppContext) {
     let ws = h.dir.join("ws");
     let deep = ws.join("first_folder/second_folder/third_folder/fourth_folder");
     std::fs::create_dir_all(&deep).unwrap();
@@ -153,9 +151,16 @@ fn a_narrow_editor_keeps_the_last_crumb_in_view(cx: &mut TestAppContext) {
         .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
         .unwrap();
     cx.run_until_parked();
-    h.open(cx, &deep.join("a_long_file_name.rs"));
-    move_to(&h, cx, 5);
     gpui::VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(700.), px(600.)));
+    h.open(cx, &deep.join("a_long_file_name.rs"));
+    move_to(h, cx, 5);
+}
+
+#[gpui::test]
+fn a_narrow_editor_keeps_the_last_crumb_in_view(cx: &mut TestAppContext) {
+    // VS Code's breadcrumbs scroll to reveal their last item; the path is clipped first.
+    let h = setup(cx);
+    narrow_deep_file(&h, cx);
     let bar = h.bounds(cx, "breadcrumbs").unwrap();
     let first = h.bounds(cx, "breadcrumb-0-0").unwrap();
     let last = h.bounds(cx, "breadcrumb-0-5").expect("the function");
@@ -165,6 +170,43 @@ fn a_narrow_editor_keeps_the_last_crumb_in_view(cx: &mut TestAppContext) {
         first.left() < bar.left(),
         "the path scrolled off: {first:?}"
     );
+}
+
+#[gpui::test]
+fn the_crumbs_keep_a_user_scroll_until_they_change(cx: &mut TestAppContext) {
+    // VS Code reveals the last item in `setItems`, not in `layout`: a scroll the user made
+    // survives repaints and resizes, and new items reveal the last one again.
+    let h = setup(cx);
+    narrow_deep_file(&h, cx);
+    // Between the function's braces: the same crumbs.
+    move_to(&h, cx, 19);
+    let bar = h.bounds(cx, "breadcrumbs").unwrap();
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: bar.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(2000.), px(0.))),
+        ..Default::default()
+    });
+    vcx.run_until_parked();
+    let start = |h: &Harness, cx: &mut TestAppContext| {
+        h.bounds(cx, "breadcrumb-0-0").unwrap().left() - h.bounds(cx, "breadcrumbs").unwrap().left()
+    };
+    let scrolled = start(&h, cx);
+    assert!(scrolled >= px(0.), "scrolled to the start: {scrolled:?}");
+    gpui::VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(720.), px(600.)));
+    assert_eq!(start(&h, cx), scrolled, "a resize keeps it");
+    // Same crumbs: an edit inside the function.
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_input(" ");
+    vcx.run_until_parked();
+    cx.executor().advance_clock(SYMBOLS_DEBOUNCE);
+    cx.run_until_parked();
+    assert_eq!(crumbs(&h, cx).len(), 6);
+    assert_eq!(start(&h, cx), scrolled, "a repaint keeps it");
+    // Other crumbs: the end of the file is outside the function.
+    move_to(&h, cx, 23);
+    assert_eq!(crumbs(&h, cx).len(), 5);
+    assert!(start(&h, cx) < px(0.), "the last crumb is revealed again");
 }
 
 #[test]
@@ -337,4 +379,52 @@ fn a_symbol_crumb_reveals_the_picked_symbol(cx: &mut TestAppContext) {
         picker_rows(&h, cx).unwrap(),
         [s(0, "a", false), s(0, "after", true)]
     );
+}
+
+#[gpui::test]
+fn a_press_on_the_open_crumb_dragged_away_does_not_swallow_the_next_click(cx: &mut TestAppContext) {
+    // The press on its own crumb closes the picker and its click is ignored once; a press
+    // released elsewhere has no click, so the next click opens the picker as usual.
+    let h = setup(cx);
+    workspace(&h, cx);
+    h.click(cx, "breadcrumb-0-1");
+    assert!(picker_rows(&h, cx).is_some());
+    let crumb = h.bounds(cx, "breadcrumb-0-1").unwrap().center();
+    let away = h.bounds(cx, "breadcrumbs").unwrap().center() + point(px(0.), px(200.));
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(crumb, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(picker_rows(&h, cx).is_none(), "the press closes it");
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_up(away, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    h.click(cx, "breadcrumb-0-1");
+    assert!(picker_rows(&h, cx).is_some(), "the next click opens it");
+    // A press on the open crumb released on it only closes it.
+    h.click(cx, "breadcrumb-0-1");
+    assert!(picker_rows(&h, cx).is_none());
+}
+
+#[gpui::test]
+fn during_the_pause_the_picker_selects_the_clicked_crumbs_symbol(cx: &mut TestAppContext) {
+    // Until the outline is built again the crumbs show the last one; the picker lists that
+    // outline (VS Code's breadcrumbs and picker share the outline model) and selects the
+    // clicked crumb's symbol, not whatever the new text has at the cursor.
+    let h = setup(cx);
+    workspace(&h, cx);
+    move_to(&h, cx, RUST.find("let x").unwrap());
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_input("}fn z(){");
+    vcx.run_until_parked();
+    let s = |l: &str| l.to_string();
+    let function = CrumbKind::Symbol(SymbolKind::Function);
+    assert_eq!(
+        crumbs(&h, cx)[3],
+        (s("inner"), function),
+        "the last outline"
+    );
+    h.click(cx, "breadcrumb-0-3");
+    let rows = picker_rows(&h, cx).expect("open");
+    let selected: Vec<_> = rows.iter().filter(|r| r.2).map(|r| r.1.clone()).collect();
+    assert_eq!(selected, ["inner"], "{rows:?}");
 }

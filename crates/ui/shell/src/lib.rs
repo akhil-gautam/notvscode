@@ -46,7 +46,7 @@ use std::sync::Arc;
 /// and the focused editor's (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 41] = [
+pub const CONTEXT_KEYS: [&str; 42] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -88,6 +88,7 @@ pub const CONTEXT_KEYS: [&str; 41] = [
     "workbench.panel.output.active",
     "workbench.panel.repl.view.active",
     "terminal.active",
+    "panelFocus",
 ];
 
 pub fn init(cx: &mut App) {

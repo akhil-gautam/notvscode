@@ -11,7 +11,10 @@ use crate::{
     theme_ext::color,
     workbench::Workbench,
 };
-use gpui::{AnyElement, ClickEvent, Context, Pixels, ScrollHandle, div, prelude::*, px, relative};
+use gpui::{
+    AnyElement, ClickEvent, Context, MouseButton, MouseUpEvent, ScrollHandle, div, prelude::*, px,
+    relative,
+};
 use nv_icons::{Icon, icon};
 use nv_syntax::SymbolKind;
 use std::{
@@ -56,12 +59,21 @@ pub const SYMBOLS_DEBOUNCE: Duration = Duration::from_millis(350);
 /// after which it is built again.
 pub(crate) type SymbolsDebounce = (Vec<(DocId, u64)>, gpui::Task<()>);
 
-/// A group's breadcrumb row scroll: VS Code reveals the last item when the items or the
-/// width change, so a narrow group shows the symbol at the cursor and clips the path.
+/// The symbol crumbs of an editor: the names and kinds, and their child indices in the
+/// outline they were read from (the editor's last one).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CrumbSymbols {
+    pub path: Vec<(String, SymbolKind)>,
+    pub indices: Vec<usize>,
+}
+
+/// A group's breadcrumb row scroll: VS Code reveals the last item when the items change
+/// (`BreadcrumbsWidget.setItems`), so a narrow group shows the symbol at the cursor and
+/// clips the path; otherwise the row stays where the user scrolled it.
 #[derive(Default)]
 pub(crate) struct CrumbScroll {
     pub handle: ScrollHandle,
-    shown: (Vec<Crumb>, Pixels),
+    shown: Vec<Crumb>,
 }
 
 impl Workbench {
@@ -105,11 +117,15 @@ impl Workbench {
                     } else {
                         e.last_document_symbols().map_or(&[][..], |(s, _)| s)
                     };
+                    let indices = nv_syntax::symbol_indices_at(symbols, head);
                     let path = nv_syntax::symbol_path_at(symbols, head)
                         .into_iter()
                         .map(|s| (s.name.clone(), s.kind))
-                        .collect::<Vec<_>>();
-                    (path, (!fresh && !rebuild).then_some(version))
+                        .collect();
+                    (
+                        CrumbSymbols { path, indices },
+                        (!fresh && !rebuild).then_some(version),
+                    )
                 })
             });
             if let Some(version) = version {
@@ -161,7 +177,7 @@ impl Workbench {
             })
             .collect();
         if let Some(symbols) = self.breadcrumb_symbols.get(&doc.id) {
-            out.extend(symbols.iter().map(|(label, kind)| Crumb {
+            out.extend(symbols.path.iter().map(|(label, kind)| Crumb {
                 label: label.clone(),
                 kind: CrumbKind::Symbol(*kind),
             }));
@@ -180,15 +196,14 @@ impl Workbench {
             .unwrap_or_default()
     }
 
-    /// Group `gi`'s breadcrumb row scroll, revealing the last item when the items or the
-    /// row's width changed since the last frame.
+    /// Group `gi`'s breadcrumb row scroll, revealing the last item when the items changed
+    /// since the last frame.
     pub(crate) fn crumb_scroll(&self, gi: usize, crumbs: &[Crumb]) -> ScrollHandle {
         let mut scrolls = self.breadcrumb_scroll.borrow_mut();
         let s = scrolls.entry(gi).or_default();
-        let width = s.handle.bounds().size.width;
-        if s.shown.0 != crumbs || s.shown.1 != width {
+        if s.shown != crumbs {
             s.handle.scroll_to_item(crumbs.len().saturating_sub(1));
-            s.shown = (crumbs.to_vec(), width);
+            s.shown = crumbs.to_vec();
         }
         s.handle.clone()
     }
@@ -247,6 +262,16 @@ impl Workbench {
                     let x = ev.mouse_position().map(|p| p.x.as_f32());
                     wb.toggle_breadcrumb_picker(gi, i, x, window, cx)
                 }))
+                // The press that closed this crumb's picker was released elsewhere: it has
+                // no click to ignore.
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(move |wb, _: &MouseUpEvent, _, _| {
+                        if wb.picker_ignore_once == Some((gi, i)) {
+                            wb.picker_ignore_once = None;
+                        }
+                    }),
+                )
                 .into_any_element()
         });
         div()

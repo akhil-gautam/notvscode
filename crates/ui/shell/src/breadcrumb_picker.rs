@@ -395,15 +395,20 @@ impl Workbench {
                     .filter(|c| !matches!(c.kind, CrumbKind::Symbol(_)))
                     .count();
                 let depth = item + 1 - path_crumbs;
-                let (symbols, mut select) = view.update(cx, |v, cx| {
-                    v.update_editor(cx, |e| {
-                        let head = e.selections().primary().head;
-                        let symbols = e.document_symbols().to_vec();
-                        let select = nv_syntax::symbol_indices_at(&symbols, head);
-                        (symbols, select)
+                // The outline the crumbs were read from (the last one, until it is built
+                // again after an edit), on the clicked crumb's symbol.
+                let mut select = self
+                    .breadcrumb_symbols
+                    .get(&doc_id)
+                    .map(|s| s.indices.clone())
+                    .unwrap_or_default();
+                select.truncate(depth);
+                let symbols = view.update(cx, |v, cx| {
+                    v.update_editor(cx, |e| match e.last_document_symbols() {
+                        Some((symbols, _)) => symbols.to_vec(),
+                        None => e.document_symbols().to_vec(),
                     })
                 });
-                select.truncate(depth);
                 PickerTree::Symbols(SymbolTree::new(symbols, select))
             }
         };
