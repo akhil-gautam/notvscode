@@ -1132,17 +1132,18 @@ impl Workbench {
     ) {
         let Some(ix) = self.index_of(id) else { return };
         let doc = &self.documents[ix];
+        // A save, another reload or a revert got in between: what was read is older than
+        // what the document has now, and says nothing about its file. Checked first, so a
+        // result nobody wants never marks the document as changed on disk.
+        if !discard && doc.disk != planned {
+            return;
+        }
         if !discard && doc.is_dirty(cx) {
             // Its save reports the conflict; undone to clean, it reloads.
             self.documents[ix].changed_on_disk = true;
             return;
         }
         if doc.loading || doc.save_in_flight() {
-            return;
-        }
-        // A save, another reload or a revert got in between: what was read is older than
-        // what the document has now.
-        if !discard && doc.disk != planned {
             return;
         }
         let loaded = match result {

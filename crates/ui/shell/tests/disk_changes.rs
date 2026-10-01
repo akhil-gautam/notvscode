@@ -455,3 +455,46 @@ fn auto_save_never_overwrites_newer_disk_content(cx: &mut TestAppContext) {
         "theirs, changed outside\n"
     );
 }
+
+/// A read that a save overtook says nothing about the file now: it must not mark a document
+/// edited since as changed on disk, or undoing back to clean would reload it and drop the
+/// undo history.
+#[gpui::test]
+fn a_stale_reload_does_not_mark_an_edited_document_changed_on_disk(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "old\n");
+    h.open(cx, &a);
+    let planned = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().disk_stamp())
+        .unwrap();
+    let stale = nv_fs::load(&a).unwrap();
+    // The file changed, the user typed and overwrote it, then typed again.
+    external_write(&a, "newer outside\n");
+    cx.simulate_input(h.any, "mine ");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Overwrite");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "y");
+    assert!(h.edited(cx));
+    // The read from before lands while the document is dirty.
+    h.window
+        .update(cx, |wb, window, cx| {
+            let id = wb.active_document().unwrap().id;
+            wb.finish_reload_for_test(id, planned, stale, window, cx)
+        })
+        .unwrap();
+    // Undo back to clean, and once more: the history is still there.
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "mine old\n");
+    assert!(!h.edited(cx));
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    cx.run_until_parked();
+    assert_eq!(
+        h.text(cx),
+        "old\n",
+        "the undo history was dropped by a reload"
+    );
+}
