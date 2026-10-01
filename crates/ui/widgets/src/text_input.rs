@@ -406,63 +406,191 @@ impl TextInput {
         }
     }
 
+    /// The start of the word before `offset` (the browser's word segmentation, Unicode
+    /// UAX #29), or the start of the text.
+    fn word_before(&self, offset: usize) -> usize {
+        self.content
+            .unicode_word_indices()
+            .rev()
+            .find_map(|(i, _)| (i < offset).then_some(i))
+            .unwrap_or(0)
+    }
+
+    /// The end of the word at or after `offset`, or the end of the text.
+    fn word_after(&self, offset: usize) -> usize {
+        self.content
+            .unicode_word_indices()
+            .find_map(|(i, w)| (i + w.len() > offset).then_some(i + w.len()))
+            .unwrap_or(self.content.len())
+    }
+
+    /// The word under `offset` (double click); between words, the gap or the character.
+    fn word_range_at(&self, offset: usize) -> Range<usize> {
+        let words: Vec<(usize, usize)> = self
+            .content
+            .unicode_word_indices()
+            .map(|(i, w)| (i, i + w.len()))
+            .collect();
+        if let Some(&(s, e)) = words.iter().find(|(s, e)| *s <= offset && offset <= *e) {
+            return s..e;
+        }
+        let start = words
+            .iter()
+            .rev()
+            .find_map(|&(_, e)| (e <= offset).then_some(e))
+            .unwrap_or(0);
+        let end = words
+            .iter()
+            .find_map(|&(s, _)| (s >= offset).then_some(s))
+            .unwrap_or(self.content.len());
+        start..end
+    }
+
+    /// Move the caret to `target`, extending the selection when `shift`.
+    fn go(&mut self, target: usize, shift: bool, cx: &mut Context<Self>) {
+        if shift {
+            self.select_to(target, cx)
+        } else {
+            self.move_to(target, cx)
+        }
+    }
+
+    /// Delete the selection, else from the caret to `target`. Whether anything went.
+    fn delete_to(&mut self, target: usize, cx: &mut Context<Self>) -> bool {
+        if !self.selected_range.is_empty() {
+            self.edit(None, "", EditKind::Own, cx);
+            return true;
+        }
+        let at = self.cursor_offset();
+        if target == at {
+            return false;
+        }
+        self.edit(Some(at.min(target)..at.max(target)), "", EditKind::Own, cx);
+        true
+    }
+
+    /// The macOS text-field keys: arrows with Option (words) and Command (line ends), Home
+    /// and End, and the Emacs-style Control keys.
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let m = ks.modifiers;
-        let plain = !m.control && !m.alt && !m.platform && !m.function;
-        match (ks.key.as_str(), m.platform, m.shift) {
-            ("backspace", false, _) if plain => {
-                if !self.delete(false, cx) {
-                    return;
-                }
-            }
-            ("delete", false, _) if plain => {
-                if !self.delete(true, cx) {
-                    return;
-                }
-            }
-            ("left", false, false) if plain => {
-                let to = if self.selected_range.is_empty() {
-                    self.previous_boundary(self.cursor_offset())
-                } else {
-                    self.selected_range.start
+        let (alt, ctrl, cmd, shift) = (m.alt, m.control, m.platform, m.shift);
+        let plain = !ctrl && !alt && !cmd && !m.function;
+        let at = self.cursor_offset();
+        let len = self.content.len();
+        let acted = match ks.key.as_str() {
+            "left" | "right" if !ctrl => {
+                let forward = ks.key == "right";
+                let target = match (cmd, alt) {
+                    (true, _) => {
+                        if forward {
+                            len
+                        } else {
+                            0
+                        }
+                    }
+                    (_, true) => {
+                        if forward {
+                            self.word_after(at)
+                        } else {
+                            self.word_before(at)
+                        }
+                    }
+                    _ if !shift && !self.selected_range.is_empty() => {
+                        if forward {
+                            self.selected_range.end
+                        } else {
+                            self.selected_range.start
+                        }
+                    }
+                    _ => {
+                        if forward {
+                            self.next_boundary(at)
+                        } else {
+                            self.previous_boundary(at)
+                        }
+                    }
                 };
-                self.move_to(to, cx);
+                self.go(target, shift, cx);
+                true
             }
-            ("right", false, false) if plain => {
-                let to = if self.selected_range.is_empty() {
-                    self.next_boundary(self.cursor_offset())
-                } else {
-                    self.selected_range.end
-                };
-                self.move_to(to, cx);
+            "home" if !ctrl && !alt && !cmd => {
+                self.go(0, shift, cx);
+                true
             }
-            ("left", false, true) if plain => {
-                self.select_to(self.previous_boundary(self.cursor_offset()), cx)
+            "end" if !ctrl && !alt && !cmd => {
+                self.go(len, shift, cx);
+                true
             }
-            ("right", false, true) if plain => {
-                self.select_to(self.next_boundary(self.cursor_offset()), cx)
+            "backspace" if cmd && !ctrl && !alt => self.delete_to(0, cx),
+            "backspace" if alt && !ctrl && !cmd => self.delete_to(self.word_before(at), cx),
+            "backspace" if plain => self.delete(false, cx),
+            "delete" if alt && !ctrl && !cmd => self.delete_to(self.word_after(at), cx),
+            "delete" if plain => self.delete(true, cx),
+            "a" if ctrl && !alt && !cmd => {
+                self.go(0, shift, cx);
+                true
             }
-            ("home", false, _) | ("left", true, false) => self.move_to(0, cx),
-            ("end", false, _) | ("right", true, false) => self.move_to(self.content.len(), cx),
-            ("a", true, false) => {
+            "e" if ctrl && !alt && !cmd => {
+                self.go(len, shift, cx);
+                true
+            }
+            "b" if ctrl && !alt && !cmd => {
+                self.go(self.previous_boundary(at), shift, cx);
+                true
+            }
+            "f" if ctrl && !alt && !cmd => {
+                self.go(self.next_boundary(at), shift, cx);
+                true
+            }
+            "h" if ctrl && !alt && !cmd => self.delete(false, cx),
+            "d" if ctrl && !alt && !cmd => self.delete(true, cx),
+            "k" if ctrl && !alt && !cmd => self.delete_to(len, cx),
+            "a" if cmd && !shift => {
                 self.move_to(0, cx);
-                self.select_to(self.content.len(), cx);
+                self.select_to(len, cx);
+                true
             }
-            ("c", true, false) => self.copy(cx),
-            ("x", true, false) => self.cut(cx),
-            ("v", true, false) => self.paste(cx),
-            ("z", true, false) => self.undo(cx),
-            ("z", true, true) => self.redo(cx),
+            "c" if cmd && !shift => {
+                self.copy(cx);
+                true
+            }
+            "x" if cmd && !shift => {
+                self.cut(cx);
+                true
+            }
+            "v" if cmd && !shift => {
+                self.paste(cx);
+                true
+            }
+            "z" if cmd && !shift => {
+                self.undo(cx);
+                true
+            }
+            "z" if cmd && shift => {
+                self.redo(cx);
+                true
+            }
             _ => return,
+        };
+        // A delete with nothing to delete leaves the key to whatever is behind the input.
+        if acted {
+            cx.stop_propagation();
         }
-        cx.stop_propagation();
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.is_selecting = true;
         let ix = self.index_for_mouse_position(ev.position);
-        if ev.modifiers.shift {
+        // A double click selects the word, a triple click everything (a single line).
+        if ev.click_count >= 3 {
+            self.select_range(0..self.content.len(), cx);
+            self.is_selecting = false;
+        } else if ev.click_count == 2 {
+            let word = self.word_range_at(ix);
+            self.select_range(word, cx);
+            self.is_selecting = false;
+        } else if ev.modifiers.shift {
             self.select_to(ix, cx)
         } else {
             self.move_to(ix, cx)

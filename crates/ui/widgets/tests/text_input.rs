@@ -601,3 +601,124 @@ fn a_click_in_a_scrolled_input_maps_through_the_scroll(cx: &mut TestAppContext) 
     let at = input.read_with(cx, |i, _| i.selected_range().start);
     assert!(at > 10, "the left edge shows text from the middle: {at}");
 }
+
+fn sel(input: &Entity<TextInput>, cx: &TestAppContext) -> std::ops::Range<usize> {
+    input.read_with(cx, |i, _| i.selected_range())
+}
+
+/// Option moves and deletes by words (Unicode word segmentation), Command by line ends,
+/// Shift extends: on multi-byte text, every offset a character boundary.
+#[gpui::test]
+fn option_and_command_keys_move_select_and_delete_by_word_and_line(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    let text = "héllo wörld ñandú foo";
+    cx.simulate_input(any, text);
+    assert_eq!(sel(&input, cx), text.len()..text.len());
+    cx.simulate_keystrokes(any, "alt-left");
+    assert_eq!(sel(&input, cx).start, text.rfind("foo").unwrap());
+    cx.simulate_keystrokes(any, "alt-left alt-left");
+    assert_eq!(sel(&input, cx).start, text.find("wörld").unwrap());
+    cx.simulate_keystrokes(any, "alt-right");
+    assert_eq!(
+        sel(&input, cx).start,
+        text.find("wörld").unwrap() + "wörld".len()
+    );
+    cx.simulate_keystrokes(any, "alt-shift-right");
+    let r = sel(&input, cx);
+    assert_eq!(&text[r], " ñandú");
+    cx.simulate_keystrokes(any, "cmd-left");
+    assert_eq!(sel(&input, cx), 0..0);
+    cx.simulate_keystrokes(any, "cmd-shift-right");
+    assert_eq!(sel(&input, cx), 0..text.len());
+    cx.simulate_keystrokes(any, "right home shift-end");
+    assert_eq!(sel(&input, cx), 0..text.len());
+    // Deletes: a word back, a word forward, to the line start.
+    cx.simulate_keystrokes(any, "end alt-backspace");
+    assert_eq!(
+        input.read_with(cx, |i, _| i.text().to_string()),
+        "héllo wörld ñandú "
+    );
+    cx.simulate_keystrokes(any, "alt-backspace");
+    assert_eq!(
+        input.read_with(cx, |i, _| i.text().to_string()),
+        "héllo wörld "
+    );
+    cx.simulate_keystrokes(any, "home alt-delete");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), " wörld ");
+    cx.simulate_keystrokes(any, "end cmd-backspace");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "");
+    // Ideographs and emoji: every stop is a character boundary.
+    cx.simulate_input(any, "日本語😀é");
+    for _ in 0..8 {
+        cx.simulate_keystrokes(any, "alt-left");
+        let t = input.read_with(cx, |i, _| i.text().to_string());
+        assert!(t.is_char_boundary(sel(&input, cx).start));
+    }
+    cx.simulate_keystrokes(any, "end alt-backspace alt-backspace");
+    assert!(input.read_with(cx, |i, _| i.text().to_string()).len() < "日本語😀é".len());
+}
+
+/// Control-A/E/B/F/H/D/K as in every macOS text field.
+#[gpui::test]
+fn control_keys_edit_like_a_mac_text_field(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "añb日c");
+    cx.simulate_keystrokes(any, "ctrl-a");
+    assert_eq!(sel(&input, cx), 0..0);
+    cx.simulate_keystrokes(any, "ctrl-f ctrl-f");
+    assert_eq!(sel(&input, cx).start, "añ".len());
+    cx.simulate_keystrokes(any, "ctrl-b");
+    assert_eq!(sel(&input, cx).start, 1);
+    cx.simulate_keystrokes(any, "ctrl-d");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "ab日c");
+    cx.simulate_keystrokes(any, "ctrl-e");
+    assert_eq!(sel(&input, cx).start, "ab日c".len());
+    cx.simulate_keystrokes(any, "ctrl-h");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "ab日");
+    cx.simulate_keystrokes(any, "ctrl-a ctrl-f ctrl-k");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "a");
+}
+
+/// A double click selects the word under the pointer, a triple click the whole text.
+#[gpui::test]
+fn double_click_selects_a_word_and_triple_click_everything(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, VisualTestContext, point, px};
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    let text = "héllo wörld 日本語";
+    cx.simulate_input(any, text);
+    let vcx = &mut VisualTestContext::from_window(any, cx);
+    // Find a pointer x over "wörld": scan until the caret of a single click is inside it.
+    let mut over_world = None;
+    for x in (8..200).step_by(2) {
+        vcx.simulate_mouse_down(
+            point(px(x as f32), px(10.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_up(
+            point(px(x as f32), px(10.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        let at = input.read_with(vcx, |i, _| i.selected_range().start);
+        if (text.find("wörld").unwrap() + 1..text.find("wörld").unwrap() + 4).contains(&at) {
+            over_world = Some(x);
+            break;
+        }
+    }
+    let x = over_world.expect("a pointer over the word");
+    for (clicks, expected) in [(2, "wörld"), (3, text)] {
+        vcx.simulate_event(MouseDownEvent {
+            position: point(px(x as f32), px(10.)),
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count: clicks,
+            first_mouse: false,
+        });
+        let r = input.read_with(vcx, |i, _| i.selected_range());
+        assert_eq!(&text[r], expected, "{clicks} clicks");
+    }
+}
