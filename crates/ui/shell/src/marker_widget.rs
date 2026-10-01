@@ -539,14 +539,29 @@ impl Workbench {
         if !session.nav.refresh(&lsp.diagnostics) || session.zone.is_none() {
             return;
         }
-        let Some(path) = self
+        let Some((path, view)) = self
             .documents
             .iter()
             .find(|d| d.id == session.doc)
-            .and_then(|d| d.path.clone())
+            .and_then(|d| Some((d.path.clone()?, d.view.clone())))
         else {
             return;
         };
+        // VS Code tracks `widget.position` with a decoration: it is where the zone's arrow
+        // points now, after any edits since the widget was shown.
+        if let Some(arrow) = session
+            .zone
+            .and_then(|z| {
+                view.read(cx)
+                    .editor()
+                    .zones()
+                    .into_iter()
+                    .find(|l| l.id == z)
+            })
+            .and_then(|l| l.arrow)
+        {
+            session.position = nv_lsp::to_position(view.read(cx).editor().rope(), arrow);
+        }
         let widget = session.widget.clone();
         match session.nav.find(&path, session.position) {
             Some(found) => {

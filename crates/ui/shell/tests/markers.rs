@@ -117,3 +117,44 @@ fn without_problems_f8_does_nothing(cx: &mut TestAppContext) {
     assert!(widget(&h, cx).is_none());
     assert_eq!(marked(&h, cx), "|fine\n");
 }
+
+#[gpui::test]
+fn the_widget_follows_its_problem_when_lines_are_inserted_above(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "warning x error\ninfo\n");
+    h.open(cx, &p);
+    until(cx, "diagnostics", |cx| counts(&h, cx).total() == 3);
+    keys(&h, cx, "alt-f8");
+    assert_eq!(title(&h, cx), "a.rs 1 of 3 problems | found error");
+    // Two lines and some text before the problem push it down and to the right.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: 0..0,
+                        new_text: "a\nb\n".into(),
+                    }])
+                    .unwrap()
+                })
+            })
+        })
+        .unwrap();
+    // The fake server republishes; the problem is at its new place.
+    let moved =
+        |cx: &mut TestAppContext| widget(&h, cx).is_some_and(|(c, _)| c.meta.contains("1 of 3"));
+    until(cx, "the server's new diagnostics", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.diagnostics()
+                    .and_then(|d| d.markers(&p).first().map(|m| m.range.start.line))
+            })
+            .unwrap()
+            == Some(2)
+    });
+    cx.run_until_parked();
+    let (content, stale) = widget(&h, cx).expect("still open");
+    assert!(!stale, "the problem is still there");
+    assert!(moved(cx));
+    assert_eq!(content.message, "found error");
+}
