@@ -5,10 +5,12 @@
 //! run off the UI thread and feed back with [`FileTree::set_children`].
 use crate::{ExcludeSet, GitIgnore, compare_file_names_default};
 use std::{
+    cell::{Cell, RefCell},
     cmp::Ordering,
     collections::{BTreeMap, HashSet},
     io,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +90,10 @@ pub struct FileTree {
     selected: Option<PathBuf>,
     /// Counts changes of the selection, so a cache keyed on it can tell a re-selection.
     selection_epoch: u64,
+    /// The visible rows, built on first use after the tree's structure last changed.
+    rows_cache: RefCell<Option<Rc<Vec<Row>>>>,
+    /// How many times the rows were built.
+    row_builds: Cell<usize>,
 }
 
 fn sort_entries(nodes: &BTreeMap<PathBuf, Node>, a: &Path, b: &Path) -> Ordering {
@@ -123,6 +129,8 @@ impl FileTree {
             hide_ignored,
             selected: None,
             selection_epoch: 0,
+            rows_cache: RefCell::new(None),
+            row_builds: Cell::new(0),
         }
     }
 
@@ -160,6 +168,7 @@ impl FileTree {
     /// dropped with their subtrees (a vanished selection moves to `dir`, or is cleared when
     /// `dir` is the root).
     pub fn set_children(&mut self, dir: &Path, entries: Vec<DirEntryInfo>) {
+        self.dirty();
         if self.nodes.get(dir).is_none_or(|n| n.kind != EntryKind::Dir) {
             return;
         }
@@ -226,6 +235,7 @@ impl FileTree {
     /// Listing `dir` failed: show it empty (VS Code returns no children for a folder it
     /// cannot read) and stop a reveal there, instead of asking for it again.
     pub fn set_load_failed(&mut self, dir: &Path) {
+        self.dirty();
         if self.nodes.get(dir).is_none_or(|n| n.kind != EntryKind::Dir) {
             return;
         }
@@ -253,6 +263,7 @@ impl FileTree {
     }
 
     fn refilter(&mut self) {
+        self.dirty();
         let dirs: Vec<PathBuf> = self
             .nodes
             .iter()
@@ -279,6 +290,7 @@ impl FileTree {
     /// Expand `dir`. True when it still has to be loaded (call [`read_dir_entries`] and
     /// [`FileTree::set_children`]).
     pub fn expand(&mut self, dir: &Path) -> bool {
+        self.dirty();
         match self.nodes.get_mut(dir) {
             Some(n) if n.kind == EntryKind::Dir => {
                 // Expanding a folder that failed to list tries again (not while it is
@@ -292,6 +304,7 @@ impl FileTree {
     }
 
     pub fn collapse(&mut self, dir: &Path) {
+        self.dirty();
         if dir == self.root {
             return;
         }
@@ -312,6 +325,7 @@ impl FileTree {
 
     /// `workbench.files.action.collapseExplorerFolders`.
     pub fn collapse_all(&mut self) {
+        self.dirty();
         let root = self.root.clone();
         for (p, n) in self.nodes.iter_mut() {
             if *p != root {
@@ -323,9 +337,42 @@ impl FileTree {
     /// The visible rows: the root's children, and the children of every expanded folder
     /// whose ancestors are all expanded, depth first. Excluded entries are skipped.
     pub fn rows(&self) -> Vec<Row> {
+        self.rows_shared().as_ref().clone()
+    }
+
+    /// [`Self::rows`] without a copy: built once per change of the tree's structure.
+    pub fn rows_shared(&self) -> Rc<Vec<Row>> {
+        if let Some(rows) = &*self.rows_cache.borrow() {
+            return rows.clone();
+        }
+        self.row_builds.set(self.row_builds.get() + 1);
         let mut out = Vec::new();
         self.push_rows(&self.root, 0, &mut out);
-        out
+        let rows = Rc::new(out);
+        *self.rows_cache.borrow_mut() = Some(rows.clone());
+        rows
+    }
+
+    /// How many times the rows were built (for tests).
+    #[doc(hidden)]
+    pub fn row_builds(&self) -> usize {
+        self.row_builds.get()
+    }
+
+    /// Whether the open folder `dir` shows any row under it.
+    pub fn has_visible_children(&self, dir: &Path) -> bool {
+        let Some(n) = self.nodes.get(dir) else {
+            return false;
+        };
+        n.kind == EntryKind::Dir
+            && n.expanded
+            && n.children
+                .as_ref()
+                .is_some_and(|kids| kids.iter().any(|k| !self.nodes[k].excluded))
+    }
+
+    fn dirty(&mut self) {
+        *self.rows_cache.get_mut() = None;
     }
 
     fn push_rows(&self, dir: &Path, depth: usize, out: &mut Vec<Row>) {
@@ -414,11 +461,10 @@ impl FileTree {
                 .collect();
         }
         let mut out: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<&Path> = HashSet::new();
         for p in changed {
             let Some(parent) = p.parent() else { continue };
-            if self.nodes.get(parent).is_some_and(|n| n.children.is_some())
-                && !out.iter().any(|o| o == parent)
-            {
+            if self.nodes.get(parent).is_some_and(|n| n.children.is_some()) && seen.insert(parent) {
                 out.push(parent.to_path_buf());
             }
         }
@@ -465,7 +511,7 @@ impl FileTree {
     /// After `path` is deleted: the next visible row past it and its subtree, else the row
     /// before it, else nothing (VS Code's explorer moves focus the same way).
     pub fn select_after_deleting(&mut self, path: &Path) {
-        let rows = self.rows();
+        let rows = self.rows_shared();
         let Some(ix) = rows.iter().position(|r| r.path == path) else {
             return;
         };
@@ -481,7 +527,7 @@ impl FileTree {
 
     /// `list.focusDown`: the next row (the first when nothing is selected).
     pub fn key_down(&mut self) {
-        let rows = self.rows();
+        let rows = self.rows_shared();
         let ix = match self.selected_index(&rows) {
             Some(i) => (i + 1).min(rows.len().saturating_sub(1)),
             None => 0,
@@ -491,7 +537,7 @@ impl FileTree {
 
     /// `list.focusUp`.
     pub fn key_up(&mut self) {
-        let rows = self.rows();
+        let rows = self.rows_shared();
         let ix = match self.selected_index(&rows) {
             Some(i) => i.saturating_sub(1),
             None => 0,
@@ -501,11 +547,11 @@ impl FileTree {
 
     /// `list.focusFirst` / `list.focusLast`.
     pub fn key_home(&mut self) {
-        let rows = self.rows();
+        let rows = self.rows_shared();
         self.select_row(&rows, 0);
     }
     pub fn key_end(&mut self) {
-        let rows = self.rows();
+        let rows = self.rows_shared();
         self.select_row(&rows, rows.len().saturating_sub(1));
     }
 
@@ -520,7 +566,8 @@ impl FileTree {
         if !node.expanded {
             return self.expand(&sel).then_some(sel);
         }
-        let first = self.rows().into_iter().skip_while(|r| r.path != sel).nth(1);
+        let rows = self.rows_shared();
+        let first = rows.iter().skip_while(|r| r.path != sel).nth(1).cloned();
         if let Some(r) = first.filter(|r| r.path.parent() == Some(sel.as_path())) {
             self.set_selected(Some(r.path));
         }
@@ -548,6 +595,7 @@ impl FileTree {
     /// and select it. Returns the outermost ancestor that still has to be loaded (call
     /// again after loading it); empty when done or when `path` is outside the root.
     pub fn reveal(&mut self, path: &Path) -> Vec<PathBuf> {
+        self.dirty();
         if !path.starts_with(&self.root) || path == self.root {
             return Vec::new();
         }

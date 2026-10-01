@@ -3,6 +3,7 @@ use nv_editor::{
     FindFocus, MATCHES_LIMIT, MatchInfo, ReplacePattern,
     testing::{editor, exec, marked},
 };
+use nv_text::{SelRange, Selections};
 
 fn groups(all: &[&str]) -> Vec<Option<String>> {
     all.iter().map(|s| Some(s.to_string())).collect()
@@ -528,4 +529,48 @@ fn a_multiline_look_ahead_over_a_long_text_is_reported_not_run() {
         (info.count, info.error.as_deref()),
         (0, Some(nv_editor::find::TOO_EXPENSIVE))
     );
+}
+
+/// The painter takes the highlighted matches by reference count: every frame with the widget
+/// open gets the same list until an edit or a new search changes it, not a copy of up to
+/// 19,999 ranges.
+#[test]
+fn the_painter_shares_the_match_list_between_frames() {
+    let mut ed = editor("|foo foo foo");
+    ed.set_find_search("foo");
+    let a = ed.find_matches_shared();
+    let b = ed.find_matches_shared();
+    assert!(std::sync::Arc::ptr_eq(&a, &b));
+    assert_eq!(&*a, &[0..3, 4..7, 8..11]);
+    ed.set_find_search("fo");
+    let c = ed.find_matches_shared();
+    assert!(!std::sync::Arc::ptr_eq(&a, &c));
+}
+
+/// Match position and the current match are binary searches: with the maximum number of
+/// matches a frame must not scan them all.
+#[test]
+fn match_info_and_current_match_agree_with_a_linear_scan() {
+    let text = "ab ".repeat(2_000);
+    let mut ed = editor(&format!("|{text}"));
+    ed.set_find_search("ab");
+    for at in [0, 1, 2, 3, 5, 2_999, 5_998, 5_999, 6_000] {
+        ed.set_selections(Selections::single(SelRange::new(at, at)));
+        let sel = ed.selections().primary().range();
+        let m = ed.find_matches().to_vec();
+        let linear = match m
+            .iter()
+            .position(|r| r.start <= sel.end && sel.start <= r.end)
+        {
+            Some(i) => i + 1,
+            None => m.partition_point(|r| r.start < sel.start),
+        };
+        let linear = if linear > m.len() { 0 } else { linear };
+        assert_eq!(ed.find_match_info().position, linear, "at {at}");
+        assert_eq!(
+            ed.current_find_match(),
+            m.iter().find(|r| **r == sel).cloned(),
+            "at {at}"
+        );
+    }
 }

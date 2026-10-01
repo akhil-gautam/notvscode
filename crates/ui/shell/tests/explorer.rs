@@ -412,3 +412,45 @@ fn the_focus_outline_is_drawn_over_the_row_and_pages_fit_the_view(cx: &mut TestA
     let rows = tree(&h, cx);
     assert_eq!(selected(&h, cx).as_deref(), Some(rows[page - 1].trim()));
 }
+
+/// Typing in the editor with an open folder selected in the tree, and the frames drawn
+/// meanwhile, build no rows: the context keys and the list share the tree's cached rows.
+#[gpui::test]
+fn keystrokes_and_frames_do_not_rebuild_the_explorer_rows(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    h.window
+        .update(cx, |wb, _, _| {
+            let e = wb.explorer.as_mut().unwrap();
+            let p = e.tree.root().join("src");
+            e.tree.select(&p);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "right");
+    cx.run_until_parked();
+    h.open(cx, &ws.join("b.txt"));
+    cx.run_until_parked();
+    // The selection is the open folder again after the editor reveal; restore it.
+    h.window
+        .update(cx, |wb, _, _| {
+            let e = wb.explorer.as_mut().unwrap();
+            let p = e.tree.root().join("src");
+            e.tree.select(&p);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let builds = |h: &support::Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.explorer.as_ref().unwrap().tree.row_builds()
+            })
+            .unwrap()
+    };
+    let before = builds(&h, cx);
+    for _ in 0..20 {
+        cx.simulate_input(h.any, "x");
+        cx.run_until_parked();
+    }
+    assert_eq!(builds(&h, cx), before);
+}

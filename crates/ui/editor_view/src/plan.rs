@@ -298,7 +298,7 @@ pub struct ViewState {
     pub max_line_width: f32,
     /// With the find widget open: the highlighted matches (sorted), the current one, and
     /// the Find in Selection scope.
-    pub find_matches: Vec<Range<usize>>,
+    pub find_matches: std::sync::Arc<[Range<usize>]>,
     pub current_match: Option<Range<usize>>,
     pub find_scope: Vec<Range<usize>>,
     /// A `rangeHighlight` over whole lines (the breadcrumb picker's symbol preview).

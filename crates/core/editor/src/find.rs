@@ -12,7 +12,7 @@ pub use nv_regex::is_multiline_regex_source;
 use nv_regex::{Budget, SearchRegex, Segment};
 pub use nv_regex::{MAX_BACKTRACKING_LINE, TOO_EXPENSIVE, long_lines_message};
 use nv_text::{Assoc, Bias, SelRange, Selections, UndoGroup};
-use std::{ops::Range, time::Duration};
+use std::{ops::Range, sync::Arc, time::Duration};
 
 type R = Result<(), EditorError>;
 
@@ -103,7 +103,7 @@ pub(crate) struct FindModel {
     pub start: usize,
     pub focus_request: Option<FindFocus>,
     key: Option<CacheKey>,
-    matches: Vec<Range<usize>>,
+    matches: Arc<[Range<usize>]>,
     error: Option<String>,
     long_lines: usize,
 }
@@ -658,16 +658,16 @@ impl Editor {
     pub fn find_matches(&mut self) -> &[Range<usize>] {
         let key = self.find_key();
         if self.find.key.as_ref() != Some(&key) {
-            let text = self.text();
             let scope = self.find_scope();
+            // The text is read only for a search that has something to look for.
             let ((matches, long_lines), error) = match self.query().and_then(|q| {
-                q.map(|q| find_all(&text, &q, scope.as_deref(), MATCHES_LIMIT))
+                q.map(|q| find_all(&self.text(), &q, scope.as_deref(), MATCHES_LIMIT))
                     .transpose()
             }) {
                 Ok(found) => (found.unwrap_or_default(), None),
                 Err(e) => ((Vec::new(), 0), Some(e)),
             };
-            self.find.matches = matches;
+            self.find.matches = matches.into();
             self.find.error = error;
             self.find.long_lines = long_lines;
             self.find.key = Some(key);
@@ -675,17 +675,22 @@ impl Editor {
         &self.find.matches
     }
 
+    /// [`Self::find_matches`] as a shared list: a frame takes it by reference count.
+    pub fn find_matches_shared(&mut self) -> Arc<[Range<usize>]> {
+        self.find_matches();
+        self.find.matches.clone()
+    }
+
     /// Every match, past the highlight limit too (navigation and replace work on all).
     /// A search that gives up past the limit finds nothing and says so on the find input.
     fn all_find_matches(&mut self) -> Vec<Range<usize>> {
-        let limited = self.find_matches().to_vec();
+        let limited = self.find_matches();
         if limited.len() < MATCHES_LIMIT {
-            return limited;
+            return limited.to_vec();
         }
-        let text = self.text();
         let scope = self.find_scope();
         let found = match self.query() {
-            Ok(Some(q)) => find_all(&text, &q, scope.as_deref(), usize::MAX),
+            Ok(Some(q)) => find_all(&self.text(), &q, scope.as_deref(), usize::MAX),
             Ok(None) => return Vec::new(),
             Err(e) => Err(e),
         };
@@ -701,10 +706,9 @@ impl Editor {
     /// Every match with its groups, for replacing; a search that gives up finds nothing
     /// (so nothing is edited) and says so on the find input.
     fn find_captures_for_replace(&mut self) -> Vec<GroupMatch> {
-        let text = self.text();
         let scope = self.find_scope();
         let found = match self.query() {
-            Ok(Some(q)) => find_all_captures(&text, &q, scope.as_deref()),
+            Ok(Some(q)) => find_all_captures(&self.text(), &q, scope.as_deref()),
             Ok(None) => return Vec::new(),
             Err(e) => Err(e),
         };
@@ -718,12 +722,11 @@ impl Editor {
         let sel = self.selections.primary().range();
         let matches = self.find_matches();
         let count = matches.len();
-        let position = match matches
-            .iter()
-            .position(|m| m.start <= sel.end && sel.start <= m.end)
-        {
-            Some(i) => i + 1,
-            None => matches.partition_point(|m| m.start < sel.start),
+        // Sorted and disjoint: the first match that does not end before the selection.
+        let first = matches.partition_point(|m| m.end < sel.start);
+        let position = match matches.get(first) {
+            Some(m) if m.start <= sel.end => first + 1,
+            _ => matches.partition_point(|m| m.start < sel.start),
         };
         let position = if position > count { 0 } else { position };
         MatchInfo {
@@ -737,7 +740,9 @@ impl Editor {
     /// The match the primary selection is exactly on (painted as the current match).
     pub fn current_find_match(&mut self) -> Option<Range<usize>> {
         let sel = self.selections.primary().range();
-        self.find_matches().iter().find(|m| **m == sel).cloned()
+        let matches = self.find_matches();
+        let at = matches.partition_point(|m| m.start < sel.start);
+        matches.get(at).filter(|m| **m == sel).cloned()
     }
 
     fn set_current_find_match(&mut self, m: Range<usize>) {

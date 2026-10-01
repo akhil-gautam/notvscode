@@ -329,7 +329,7 @@ fn horizontal_scroll_shifts_the_text_and_sizes_a_12px_scrollbar() {
 fn find_matches_scope_and_current_match_are_painted_over_selections() {
     let mut ed = editor("|ab ab\ncd ab");
     let state = ViewState {
-        find_matches: vec![0..2, 3..5, 10..12],
+        find_matches: vec![0..2, 3..5, 10..12].into(),
         current_match: Some(3..5),
         find_scope: std::iter::once(7..12).collect(),
         ..focused()

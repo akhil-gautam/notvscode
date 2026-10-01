@@ -532,3 +532,47 @@ fn listing_a_huge_folder_is_linear() {
     );
     assert_eq!(t.rows().len(), 10_000);
 }
+
+/// The visible rows are built once per change of the tree, not per call: a keystroke and a
+/// frame both ask for them.
+#[test]
+fn rows_are_built_once_per_structural_change() {
+    let mut t = tree();
+    t.set_children(&root(), entries(&["src/", "a.rs"]));
+    t.set_children(Path::new("/ws/src"), entries(&["lib.rs"]));
+    let before = t.row_builds();
+    let a = t.rows_shared();
+    let b = t.rows_shared();
+    assert!(std::rc::Rc::ptr_eq(&a, &b));
+    assert_eq!(t.row_builds(), before + 1);
+    // Moving the selection changes no row.
+    t.key_down();
+    t.key_down();
+    assert!(std::rc::Rc::ptr_eq(&a, &t.rows_shared()));
+    // Expanding does.
+    t.expand(Path::new("/ws/src"));
+    let c = t.rows_shared();
+    assert!(!std::rc::Rc::ptr_eq(&a, &c));
+    assert_eq!(c.len(), 3);
+    t.collapse(Path::new("/ws/src"));
+    assert_eq!(t.rows_shared().len(), 2);
+    t.set_children(&root(), entries(&["a.rs"]));
+    assert_eq!(t.rows_shared().len(), 1);
+}
+
+#[test]
+fn an_open_folder_knows_whether_it_shows_children_without_building_rows() {
+    let mut t = tree();
+    t.set_children(&root(), entries(&["src/", "empty/"]));
+    t.set_children(Path::new("/ws/src"), entries(&["lib.rs"]));
+    t.set_children(Path::new("/ws/empty"), entries(&[]));
+    let (src, empty) = (Path::new("/ws/src"), Path::new("/ws/empty"));
+    t.expand(src);
+    t.expand(empty);
+    let builds = t.row_builds();
+    assert!(t.has_visible_children(src));
+    assert!(!t.has_visible_children(empty));
+    t.collapse(src);
+    assert!(!t.has_visible_children(src));
+    assert_eq!(t.row_builds(), builds);
+}

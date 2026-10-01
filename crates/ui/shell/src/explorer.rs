@@ -48,11 +48,36 @@ enum ViewRow {
     },
 }
 
-impl ViewRow {
-    fn depth(&self) -> usize {
-        match self {
-            ViewRow::Entry(r) => r.depth,
-            ViewRow::New { depth, .. } => *depth,
+/// The rows the list shows, without copying them: the tree's shared rows, and where the
+/// New File / New Folder box sits among them. A row is cloned only when it is drawn.
+struct ViewRows {
+    rows: std::rc::Rc<Vec<nv_workspace::Row>>,
+    /// (index, depth, is a folder)
+    new_box: Option<(usize, usize, bool)>,
+}
+
+impl ViewRows {
+    fn len(&self) -> usize {
+        self.rows.len() + usize::from(self.new_box.is_some())
+    }
+
+    fn get(&self, ix: usize) -> Option<ViewRow> {
+        match self.new_box {
+            Some((at, depth, folder)) if ix == at => Some(ViewRow::New { depth, folder }),
+            Some((at, ..)) if ix > at => self.rows.get(ix - 1).cloned().map(ViewRow::Entry),
+            _ => self.rows.get(ix).cloned().map(ViewRow::Entry),
+        }
+    }
+
+    /// The row the inline box edits: (index, depth).
+    fn edited(&self, kind: &EditKind) -> Option<(usize, usize)> {
+        match kind {
+            EditKind::New { .. } => self.new_box.map(|(at, depth, _)| (at, depth)),
+            EditKind::Rename { path } => {
+                let i = self.rows.iter().position(|r| &r.path == path)?;
+                let shifted = self.new_box.is_some_and(|(at, ..)| i >= at);
+                Some((i + usize::from(shifted), self.rows[i].depth))
+            }
         }
     }
 }
@@ -270,7 +295,7 @@ impl Workbench {
     fn scroll_explorer_to_selection(&mut self) {
         if let Some(e) = &self.explorer
             && let Some(sel) = e.tree.selected()
-            && let Some(ix) = e.tree.rows().iter().position(|r| r.path == sel)
+            && let Some(ix) = e.tree.rows_shared().iter().position(|r| r.path == sel)
         {
             e.scroll.scroll_to_item(ix, gpui::ScrollStrategy::Nearest);
         }
@@ -306,8 +331,7 @@ impl Workbench {
         let is_dir = selected.is_some_and(|(t, p)| t.kind(p) == Some(EntryKind::Dir));
         let expanded = selected.is_some_and(|(t, p)| is_dir && t.is_expanded(p));
         let has_parent = selected.is_some_and(|(t, p)| p.parent() != Some(t.root()));
-        let has_child = expanded
-            && selected.is_some_and(|(t, p)| t.rows().iter().any(|r| r.path.parent() == Some(p)));
+        let has_child = expanded && selected.is_some_and(|(t, p)| t.has_visible_children(p));
         ctx.set_bool("listFocus", focused && tree.is_some());
         ctx.set_bool("listHasSelectionOrFocus", focused && selected.is_some());
         ctx.set_bool("filesExplorerFocus", focused && tree.is_some());
@@ -432,32 +456,29 @@ impl Workbench {
 
     /// The rows the list shows: the tree's, with the New File / New Folder box as the
     /// first child of its folder.
-    fn view_rows(&self) -> Vec<ViewRow> {
+    fn view_rows(&self) -> ViewRows {
         let Some(e) = &self.explorer else {
-            return Vec::new();
-        };
-        let mut rows: Vec<ViewRow> = e.tree.rows().into_iter().map(ViewRow::Entry).collect();
-        if let Some(EditKind::New { parent, folder }) = e.edit.as_ref().map(|x| &x.kind) {
-            let (at, depth) = if parent == e.tree.root() {
-                (0, 0)
-            } else {
-                match rows
-                    .iter()
-                    .position(|r| matches!(r, ViewRow::Entry(r) if &r.path == parent))
-                {
-                    Some(i) => (i + 1, rows[i].depth() + 1),
-                    None => (0, 0),
-                }
+            return ViewRows {
+                rows: Default::default(),
+                new_box: None,
             };
-            rows.insert(
-                at,
-                ViewRow::New {
-                    depth,
-                    folder: *folder,
-                },
-            );
-        }
-        rows
+        };
+        let rows = e.tree.rows_shared();
+        let new_box = match e.edit.as_ref().map(|x| &x.kind) {
+            Some(EditKind::New { parent, folder }) => {
+                let (at, depth) = if parent == e.tree.root() {
+                    (0, 0)
+                } else {
+                    match rows.iter().position(|r| &r.path == parent) {
+                        Some(i) => (i + 1, rows[i].depth + 1),
+                        None => (0, 0),
+                    }
+                };
+                Some((at, depth, *folder))
+            }
+            _ => None,
+        };
+        ViewRows { rows, new_box }
     }
 
     pub(crate) fn render_explorer(&self, c: &ShellColors, cx: &Context<Self>) -> AnyElement {
@@ -558,7 +579,7 @@ impl Workbench {
                     let rows = wb.view_rows();
                     range
                         .filter_map(|ix| {
-                            let row = rows.get(ix)?.clone();
+                            let row = rows.get(ix)?;
                             Some(wb.render_tree_row(
                                 ix,
                                 row,
@@ -809,19 +830,15 @@ impl Workbench {
     }
 
     /// The inline box's validation message, under its row (VS Code's input message box).
-    fn render_edit_message(&self, rows: &[ViewRow], cx: &Context<Self>) -> Option<AnyElement> {
+    fn render_edit_message(&self, rows: &ViewRows, cx: &Context<Self>) -> Option<AnyElement> {
         let e = self.explorer.as_ref()?;
         let edit = e.edit.as_ref()?;
         let problem = edit.problem.as_ref()?;
-        let ix = rows.iter().position(|r| match (r, &edit.kind) {
-            (ViewRow::New { .. }, EditKind::New { .. }) => true,
-            (ViewRow::Entry(r), EditKind::Rename { path }) => &r.path == path,
-            _ => false,
-        })?;
+        let (ix, depth) = rows.edited(&edit.kind)?;
         let scroll = f32::from(e.scroll.0.borrow().base_handle.offset().y);
         let top = l::PANE_HEADER_HEIGHT + (ix + 1) as f32 * l::LIST_ROW_HEIGHT + scroll;
         let left = l::LIST_ROW_INSET
-            + l::tree_indent(rows[ix].depth())
+            + l::tree_indent(depth)
             + l::TREE_TWISTIE_WIDTH
             + l::TREE_TWISTIE_PADDING
             + crate::file_icons::FILE_ICON_WIDTH

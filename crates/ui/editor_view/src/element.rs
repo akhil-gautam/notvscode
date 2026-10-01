@@ -239,7 +239,7 @@ impl Element for EditorElement {
 
             let (find_matches, current_match, find_scope) = if view.editor.find_state().revealed {
                 (
-                    view.editor.find_matches().to_vec(),
+                    view.editor.find_matches_shared(),
                     view.editor.current_find_match(),
                     view.editor.find_scope().unwrap_or_default(),
                 )
