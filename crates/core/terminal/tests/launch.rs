@@ -328,11 +328,23 @@ fn the_login_shells_environment_is_read_with_a_timeout() {
     assert_eq!(resolve(&quiet, SLOW), Ok(BTreeMap::new()));
 }
 
+/// Whether process `pid` runs, waiting up to 2 s for it to go.
+fn still_runs(pid: libc::pid_t) -> bool {
+    !(0..200).any(|_| {
+        // SAFETY: signal 0 only checks that the process exists.
+        let gone = unsafe { libc::kill(pid, 0) } != 0;
+        if !gone {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        gone
+    })
+}
+
 #[test]
-fn the_probe_is_killed_once_the_environment_is_read() {
+fn the_probe_shell_is_killed_once_the_environment_is_read() {
+    // Its rc files' jobs live on, as in VS Code.
     let dir = tempfile::tempdir().unwrap();
     let pids = dir.path().join("pids");
-    // The shell prints the environment and lingers, with a job of its own.
     let shell = script(
         dir.path(),
         "lingersh",
@@ -345,26 +357,67 @@ fn the_probe_is_killed_once_the_environment_is_read() {
     assert!(nv_terminal::shell_env::resolve(&shell, SLOW).is_ok());
     assert!(started.elapsed() < Duration::from_secs(25));
     let text = std::fs::read_to_string(&pids).unwrap();
-    for pid in text.split_whitespace() {
-        let pid: libc::pid_t = pid.parse().unwrap();
-        let gone = (0..200).any(|_| {
-            // SAFETY: signal 0 only checks that the process exists.
-            let gone = unsafe { libc::kill(pid, 0) } != 0;
-            if !gone {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            gone
-        });
-        assert!(gone, "{pid} still runs");
-    }
+    let pids: Vec<libc::pid_t> = text
+        .split_whitespace()
+        .map(|p| p.parse().unwrap())
+        .collect();
+    let (shell, job) = (pids[0], pids[1]);
+    let job_runs = still_runs(job);
+    // SAFETY: `job` is the test's own `sleep`.
+    unsafe { libc::kill(job, libc::SIGKILL) };
+    assert!(!still_runs(shell), "the shell still runs");
+    assert!(job_runs, "the rc file's job was killed");
+}
+
+#[test]
+fn a_shell_whose_output_does_not_end_after_it_exits_is_a_failed_read() {
+    // Its job holds the output open and nothing was printed: the read did not finish, so
+    // it is reported rather than taken as an empty environment.
+    let dir = tempfile::tempdir().unwrap();
+    let shell = script(dir.path(), "stallsh", "sleep 30 &\nexit 0");
+    let err = nv_terminal::shell_env::resolve(&shell, SLOW).unwrap_err();
+    assert!(
+        matches!(err, nv_terminal::shell_env::ShellEnvError::Failed(_)),
+        "{err:?}"
+    );
+    assert!(
+        err.to_string()
+            .starts_with("Unable to resolve your shell environment: "),
+        "{err}"
+    );
 }
 
 #[test]
 fn csh_and_tcsh_are_probed_with_their_own_flags() {
-    // VS Code runs csh and tcsh with `-ic`: tcsh rejects `-l` with other flags.
-    for shell in ["/bin/tcsh", "/bin/csh"] {
-        let env = nv_terminal::shell_env::resolve(Path::new(shell), SLOW)
+    // VS Code runs csh and tcsh with `-ic`: tcsh rejects `-l` with other flags. Each runs
+    // under its own name with an empty home, so no rc file of the machine's is read.
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    for shell in ["tcsh", "csh"] {
+        let real = Path::new("/bin").join(shell);
+        if !real.exists() {
+            eprintln!("{} is not installed", real.display());
+            continue;
+        }
+        let bin = dir.path().join(shell);
+        std::fs::create_dir(&bin).unwrap();
+        let wrapper = script(
+            &bin,
+            shell,
+            &format!(
+                "[ \"$1\" = -ic ] || exit 9\nHOME='{}' exec {} \"$@\"",
+                home.display(),
+                real.display()
+            ),
+        );
+        let env = nv_terminal::shell_env::resolve(&wrapper, SLOW)
             .unwrap_or_else(|err| panic!("{shell}: {err}"));
+        assert_eq!(
+            env.get("HOME").map(PathBuf::from),
+            Some(home.clone()),
+            "{shell}"
+        );
         assert!(env.contains_key("PATH"), "{shell}: {env:?}");
     }
 }

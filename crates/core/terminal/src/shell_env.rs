@@ -119,6 +119,18 @@ impl Probe {
     }
 }
 
+/// Finishes its probe with an error if it goes (the reading thread ended or panicked)
+/// before the probe was finished, so nothing waits on it for ever.
+struct FinishOnDrop(Arc<Probe>);
+
+impl Drop for FinishOnDrop {
+    fn drop(&mut self) {
+        self.0.finish(Err(ShellEnvError::Failed(
+            "the read stopped without a result".to_string(),
+        )));
+    }
+}
+
 static PROBE: OnceLock<Arc<Probe>> = OnceLock::new();
 
 /// Start reading the login shell's environment on a background thread (once: later calls
@@ -135,13 +147,13 @@ pub fn resolve_in_background() -> Option<Arc<Probe>> {
     let shell = crate::launch::system_shell()?;
     let probe = PROBE.get_or_init(|| {
         let probe = Arc::new(Probe::default());
-        let read = probe.clone();
+        let read = FinishOnDrop(probe.clone());
         std::thread::spawn(move || {
             let env = resolve(Path::new(&shell), SHELL_ENV_TIMEOUT);
             if let Err(err) = &env {
                 tracing::warn!(%shell, %err, "the login shell's environment could not be read");
             }
-            read.finish(env);
+            read.0.finish(env);
         });
         probe
     });
@@ -154,10 +166,11 @@ pub fn resolved() -> Option<&'static BTreeMap<String, String>> {
 }
 
 /// Run `shell` as an interactive login shell with `VSCODE_RESOLVING_ENVIRONMENT=1`, and read
-/// the environment its rc files leave, between markers so their output is ignored. The
-/// shell is killed, with everything it started, once the environment is read or when it
-/// runs past `timeout`. A shell that exits cleanly without printing one leaves an empty
-/// environment, as in VS Code.
+/// the environment its rc files leave, between markers so their output is ignored. Once
+/// the environment is read the shell is killed (what its rc files started lives on, as in
+/// VS Code); past `timeout`, or with its output still open after it exits, it is killed
+/// with everything it started. A shell that exits cleanly, closing its output without
+/// printing an environment, leaves an empty one, as in VS Code.
 pub fn resolve(shell: &Path, timeout: Duration) -> Result<BTreeMap<String, String>, ShellEnvError> {
     let deadline = Instant::now() + timeout;
     let mut child = Command::new(shell)
@@ -210,18 +223,29 @@ pub fn resolve(shell: &Path, timeout: Duration) -> Result<BTreeMap<String, Strin
         // job it started, or a process another thread forked while the pipe was new.
         match exited_at {
             None if has_exited(&child) => exited_at = Some(now),
-            Some(at) if now - at > EXIT_GRACE => break Scan::Ended,
+            Some(at) if now - at > EXIT_GRACE => break Scan::Held,
             _ => {}
         }
     };
     match scan {
         Scan::Env(bytes) => {
+            // Only the shell: what its rc files started lives on, as in VS Code.
             let exited = has_exited(&child);
-            match kill(&mut child) {
-                Some(status) if exited && !status.success() => Err(exit_error(status)),
+            let _ = child.kill();
+            match child.wait() {
+                Ok(status) if exited && !status.success() => Err(exit_error(status)),
                 _ => Ok(parse(&bytes)),
             }
         }
+        Scan::Held => match kill(&mut child) {
+            Some(status) if !status.success() => Err(exit_error(status)),
+            // It may have printed the environment, still unread: a failed read, not an
+            // empty environment.
+            _ => Err(ShellEnvError::Failed(format!(
+                "its output was still open {} ms after it exited",
+                EXIT_GRACE.as_millis()
+            ))),
+        },
         Scan::TooLarge => {
             kill(&mut child);
             Err(ShellEnvError::Failed(format!(
@@ -319,6 +343,8 @@ enum Scan {
     TooLarge,
     /// The output closed first.
     Ended,
+    /// The shell exited, and its output stayed open past [`EXIT_GRACE`].
+    Held,
 }
 
 /// Finds the environment between the two markers as the probe's output arrives, holding
@@ -392,6 +418,22 @@ mod tests {
             scan = scanner.feed(&[b'x'; 8192]);
         }
         assert_eq!(scan, Scan::TooLarge);
+    }
+
+    #[test]
+    fn a_read_that_stops_without_a_result_fails() {
+        // The probe thread ends (or panics) before `finish`: waiters still get an answer.
+        let probe = Arc::new(Probe::default());
+        drop(FinishOnDrop(probe.clone()));
+        assert!(matches!(
+            probe.result(),
+            Some(Err(ShellEnvError::Failed(_)))
+        ));
+        let probe = Arc::new(Probe::default());
+        let guard = FinishOnDrop(probe.clone());
+        guard.0.finish(Ok(BTreeMap::new()));
+        drop(guard);
+        assert_eq!(probe.result(), Some(&Ok(BTreeMap::new())));
     }
 
     #[test]
