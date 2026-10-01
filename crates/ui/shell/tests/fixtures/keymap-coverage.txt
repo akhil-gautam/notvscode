@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 171 implemented, 832 deferred
-# when keys: 47 implemented, 388 deferred
+# commands: 176 implemented, 827 deferred
+# when keys: 48 implemented, 387 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -67,8 +67,13 @@ implemented editor.action.selectAllMatches
 implemented editor.action.selectHighlights
 implemented editor.action.startFindReplaceAction
 implemented explorer.openAndPassFocus
+implemented explorer.openToSide
+implemented filesExplorer.cancelCut
+implemented filesExplorer.copy
+implemented filesExplorer.cut
 implemented filesExplorer.findInFolder
 implemented filesExplorer.openFilePreserveFocus
+implemented filesExplorer.paste
 implemented list.clear
 implemented list.collapse
 implemented list.collapseAll
@@ -408,12 +413,7 @@ deferred execCut
 deferred execPaste
 deferred expandLineSelection
 deferred expandSectionCodeAction
-deferred explorer.openToSide
 deferred extension.node-debug.startWithStopOnEntry
-deferred filesExplorer.cancelCut
-deferred filesExplorer.copy
-deferred filesExplorer.cut
-deferred filesExplorer.paste
 deferred firstCompressedFolder
 deferred focusNextRenameSuggestion
 deferred focusPreviousRenameSuggestion
@@ -1015,6 +1015,7 @@ when-implemented editorLangId
 when-implemented editorReadonly
 when-implemented editorTextFocus
 when-implemented emptyWorkspaceSupport
+when-implemented explorerResourceCut
 when-implemented explorerResourceIsFolder
 when-implemented explorerResourceIsRoot
 when-implemented explorerResourceMoveableToTrash
@@ -1198,7 +1199,6 @@ when-deferred editorPartMultipleEditorGroups
 when-deferred editorSimpleInput
 when-deferred editorTabMovesFocus
 when-deferred exceptionWidgetVisible
-when-deferred explorerResourceCut
 when-deferred explorerViewletCompressedFirstFocus
 when-deferred explorerViewletCompressedFocus
 when-deferred explorerViewletCompressedLastFocus

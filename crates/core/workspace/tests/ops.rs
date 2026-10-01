@@ -264,3 +264,97 @@ fn the_workspace_folder_and_its_ancestors_are_never_deleted_moved_or_renamed() {
     // Entries inside the workspace are fine.
     delete_permanently(&ws.join("keep.txt"), &ws).unwrap();
 }
+
+mod copy {
+    use super::tmp;
+    use nv_workspace::{OpError, copy_into, increment_file_name};
+
+    #[test]
+    fn a_name_grows_a_copy_suffix_then_a_counter_like_vs_codes_simple_naming() {
+        for (name, dir, want) in [
+            ("file.txt", false, "file copy.txt"),
+            ("file copy.txt", false, "file copy 2.txt"),
+            ("file copy 2.txt", false, "file copy 3.txt"),
+            ("file copy 9.txt", false, "file copy 10.txt"),
+            ("src", true, "src copy"),
+            ("src copy", true, "src copy 2"),
+            (".gitignore", false, ".gitignore copy"),
+            ("a.tar.gz", false, "a.tar copy.gz"),
+            ("Makefile", false, "Makefile copy"),
+            // A folder's dots are not an extension.
+            ("v1.2", true, "v1.2 copy"),
+            // " copy" alone is not "<something> copy".
+            (" copy", false, " copy copy"),
+        ] {
+            assert_eq!(increment_file_name(name, dir), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_copy_lands_in_the_target_under_its_own_name() {
+        let (_d, dir) = tmp();
+        std::fs::create_dir(dir.join("dest")).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello").unwrap();
+        let to = copy_into(&dir.join("a.txt"), &dir.join("dest")).unwrap();
+        assert_eq!(to, dir.join("dest/a.txt"));
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "hello");
+        assert!(dir.join("a.txt").exists(), "the original stays");
+    }
+
+    #[test]
+    fn a_copy_beside_the_original_or_onto_a_taken_name_never_overwrites() {
+        let (_d, dir) = tmp();
+        std::fs::write(dir.join("a.txt"), "one").unwrap();
+        let first = copy_into(&dir.join("a.txt"), &dir).unwrap();
+        assert_eq!(first, dir.join("a copy.txt"));
+        std::fs::write(&first, "edited").unwrap();
+        let second = copy_into(&dir.join("a.txt"), &dir).unwrap();
+        assert_eq!(second, dir.join("a copy 2.txt"));
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "edited");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one");
+    }
+
+    #[test]
+    fn a_folder_is_copied_with_everything_in_it() {
+        let (_d, dir) = tmp();
+        std::fs::create_dir_all(dir.join("src/deep")).unwrap();
+        std::fs::write(dir.join("src/deep/x.rs"), "x").unwrap();
+        std::fs::write(dir.join("src/y.rs"), "y").unwrap();
+        std::fs::create_dir(dir.join("dest")).unwrap();
+        std::fs::create_dir(dir.join("dest/src")).unwrap();
+        let to = copy_into(&dir.join("src"), &dir.join("dest")).unwrap();
+        assert_eq!(to, dir.join("dest/src copy"));
+        assert_eq!(std::fs::read_to_string(to.join("deep/x.rs")).unwrap(), "x");
+        assert_eq!(std::fs::read_to_string(to.join("y.rs")).unwrap(), "y");
+    }
+
+    #[test]
+    fn a_folder_cannot_be_copied_into_itself() {
+        let (_d, dir) = tmp();
+        std::fs::create_dir_all(dir.join("src/inner")).unwrap();
+        assert!(matches!(
+            copy_into(&dir.join("src"), &dir.join("src/inner")),
+            Err(OpError::IntoItself { .. })
+        ));
+        assert!(!dir.join("src/inner/src").exists());
+    }
+
+    #[test]
+    fn a_missing_source_is_an_error_and_leaves_nothing_behind() {
+        let (_d, dir) = tmp();
+        std::fs::create_dir(dir.join("dest")).unwrap();
+        assert!(copy_into(&dir.join("gone.txt"), &dir.join("dest")).is_err());
+        assert_eq!(std::fs::read_dir(dir.join("dest")).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_copied_as_a_symlink() {
+        let (_d, dir) = tmp();
+        std::fs::write(dir.join("t.txt"), "t").unwrap();
+        std::os::unix::fs::symlink("t.txt", dir.join("l")).unwrap();
+        std::fs::create_dir(dir.join("dest")).unwrap();
+        let to = copy_into(&dir.join("l"), &dir.join("dest")).unwrap();
+        assert!(std::fs::symlink_metadata(&to).unwrap().is_symlink());
+    }
+}

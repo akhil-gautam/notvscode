@@ -407,6 +407,10 @@ fn the_explorer_menu_on_a_folder_a_file_and_the_empty_area(cx: &mut TestAppConte
             "|",
             "Find in Folder... ⇧⌥F",
             "|",
+            "Cut ⌘X",
+            "Copy ⌘C",
+            "Paste ⌘V~",
+            "|",
             "Copy Path ⌥⌘C",
             "Copy Relative Path ⇧⌥⌘C",
             "|",
@@ -419,7 +423,11 @@ fn the_explorer_menu_on_a_folder_a_file_and_the_empty_area(cx: &mut TestAppConte
     assert_eq!(
         menu(&h, cx).unwrap(),
         [
+            "Open to the Side ⌃Enter",
             "Reveal in Finder ⌥⌘R",
+            "|",
+            "Cut ⌘X",
+            "Copy ⌘C",
             "|",
             "Copy Path ⌥⌘C",
             "Copy Relative Path ⇧⌥⌘C",
@@ -440,6 +448,8 @@ fn the_explorer_menu_on_a_folder_a_file_and_the_empty_area(cx: &mut TestAppConte
             "Reveal in Finder ⌥⌘R",
             "|",
             "Find in Folder... ⇧⌥F",
+            "|",
+            "Paste ⌘V~",
             "|",
             "Copy Path ⌥⌘C",
             "Copy Relative Path ⇧⌥⌘C",
@@ -479,8 +489,8 @@ fn copy_path_from_the_explorer_menu_copies_the_rows_path(cx: &mut TestAppContext
     let h = setup(cx);
     let ws = workspace(&h, cx);
     right_click_selector(&h, cx, "explorer-row-3");
-    // Reveal in Finder, Copy Path.
-    cx.simulate_keystrokes(h.any, "down down enter");
+    // Open to the Side, Reveal in Finder, Cut, Copy, Copy Path.
+    cx.simulate_keystrokes(h.any, "down down down down down enter");
     cx.run_until_parked();
     assert_eq!(
         cx.read_from_clipboard().and_then(|c| c.text()),
@@ -729,4 +739,54 @@ fn shift_alt_f_in_the_explorer_finds_in_the_selected_folder(cx: &mut TestAppCont
         })
         .unwrap();
     assert_eq!(include, "./src");
+}
+
+#[gpui::test]
+fn copy_and_paste_from_the_explorer_menu_act_on_the_clicked_rows(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    right_click_selector(&h, cx, "explorer-row-3"); // b.txt
+    // Open to the Side, Reveal in Finder, Cut, Copy.
+    cx.simulate_keystrokes(h.any, "down down down down enter");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "fileCopied"));
+    right_click_selector(&h, cx, "explorer-row-0"); // docs/
+    let entries = menu(&h, cx).unwrap();
+    assert!(entries.contains(&"Paste ⌘V".to_string()), "{entries:?}");
+    // New File, New Folder, Reveal in Finder, Find in Folder, Cut, Copy, Paste.
+    cx.simulate_keystrokes(h.any, "down down down down down down down enter");
+    cx.run_until_parked();
+    assert!(ws.join("docs/b.txt").is_file() && ws.join("b.txt").is_file());
+}
+
+#[gpui::test]
+fn cut_from_the_explorer_menu_dims_the_row_until_pasted(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    right_click_selector(&h, cx, "explorer-row-3");
+    // Open to the Side, Reveal in Finder, Cut.
+    cx.simulate_keystrokes(h.any, "down down down enter");
+    cx.run_until_parked();
+    assert!(h.bounds(cx, "explorer-cut-3").is_some());
+    assert!(h.context_true(cx, "explorerResourceCut"));
+}
+
+#[gpui::test]
+fn open_to_the_side_from_the_explorer_menu_opens_in_a_new_group(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("A.txt"));
+    right_click_selector(&h, cx, "explorer-row-3");
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    let groups = h
+        .window
+        .update(cx, |wb, _, _| {
+            (0..wb.groups.len())
+                .map(|g| wb.group_docs(g).len())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(groups, [1, 1]);
+    assert_eq!(h.title(cx), "b.txt — ws");
 }

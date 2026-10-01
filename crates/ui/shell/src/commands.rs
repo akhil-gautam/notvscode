@@ -19,6 +19,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::groups::register_group_commands(reg);
     crate::explorer::register_explorer_commands(reg);
     crate::explorer_ops::register_file_op_commands(reg);
+    crate::explorer_clipboard::register_clipboard_commands(reg);
     crate::path_commands::register_path_commands(reg);
     crate::search_view::register_search_commands(reg);
     crate::panel::register_panel_commands(reg);

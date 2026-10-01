@@ -103,6 +103,8 @@ pub struct Workbench {
     pub(crate) explorer_focused: bool,
     /// The pointer is over the Explorer (its title actions show).
     pub(crate) explorer_hovered: bool,
+    /// What Cut or Copy took in the Explorer.
+    pub(crate) explorer_clipboard: Option<crate::explorer_clipboard::ExplorerClipboard>,
     /// The next editor to open does not take focus (a single click in the tree).
     pub(crate) preserve_focus: bool,
     /// The active editor the tree last revealed: `explorer.autoReveal` follows changes of
@@ -271,6 +273,7 @@ impl Workbench {
             explorer_focus,
             explorer_focused: false,
             explorer_hovered: false,
+            explorer_clipboard: None,
             preserve_focus: false,
             revealed_editor: None,
             sidebar_view: Default::default(),

@@ -353,6 +353,132 @@ pub fn move_into(
     Ok(to)
 }
 
+/// VS Code's `explorer.incrementalNaming: "simple"` (`incrementFileName`): the name a
+/// pasted copy gets when `name` is taken: `a.txt` → `a copy.txt` → `a copy 2.txt` → ...
+/// A folder's name has no extension.
+pub fn increment_file_name(name: &str, is_dir: bool) -> String {
+    // `extname`: from the last dot, unless the dot starts the name.
+    let ext_at = if is_dir {
+        None
+    } else {
+        name.rfind('.').filter(|i| *i > 0)
+    };
+    let (stem, ext) = match ext_at {
+        Some(i) => name.split_at(i),
+        None => (name, ""),
+    };
+    // `/^(.+ copy)( \d+)?$/`
+    let counted = stem.rsplit_once(' ').and_then(|(base, n)| {
+        let n = n
+            .parse::<u64>()
+            .ok()
+            .filter(|_| n.bytes().all(|b| b.is_ascii_digit()))?;
+        (base.len() > " copy".len() && base.ends_with(" copy")).then_some((base, n))
+    });
+    let grown = match counted {
+        Some((base, n)) if n >= 1 << 30 => format!("{base} {n} copy"),
+        Some((base, 0)) => base.to_string(),
+        Some((base, n)) => format!("{base} {}", n + 1),
+        None if stem.len() > " copy".len() && stem.ends_with(" copy") => format!("{stem} 2"),
+        None => format!("{stem} copy"),
+    };
+    format!("{grown}{ext}")
+}
+
+/// Copy `source` into folder `target` (explorer paste of a copied entry), as far as
+/// possible without touching anything that exists: when `target` already has an entry of that
+/// name the copy is named by [`increment_file_name`]. A folder is copied with its contents, a
+/// symlink as a symlink. A failed copy leaves nothing behind.
+pub fn copy_into(source: &Path, target: &Path) -> Result<PathBuf, OpError> {
+    let name = source
+        .file_name()
+        .ok_or_else(|| io_err(source)(io::Error::from(io::ErrorKind::InvalidInput)))?
+        .to_string_lossy()
+        .into_owned();
+    let meta = std::fs::symlink_metadata(source).map_err(io_err(source))?;
+    if meta.is_dir() && is_equal_or_parent(target, source) {
+        return Err(OpError::IntoItself {
+            source_path: source.to_path_buf(),
+            target: target.to_path_buf(),
+        });
+    }
+    let mut candidate = name;
+    for _ in 0..10_000 {
+        let to = target.join(&candidate);
+        if std::fs::symlink_metadata(&to).is_ok() {
+            candidate = increment_file_name(&candidate, meta.is_dir());
+            continue;
+        }
+        match copy_entry(source, &to, &meta) {
+            Ok(()) => return Ok(to),
+            // Created by someone between the check and the copy: take the next name.
+            Err(CopyError::Exists) => candidate = increment_file_name(&candidate, meta.is_dir()),
+            Err(CopyError::Io(path, err)) => {
+                // Nothing was at `to` a moment ago: whatever is there now is half a copy.
+                let _ = remove_entry(&to);
+                return Err(io_err(&path)(err));
+            }
+        }
+    }
+    Err(io_err(source)(io::Error::from(
+        io::ErrorKind::AlreadyExists,
+    )))
+}
+
+enum CopyError {
+    /// Something already has the copy's name (the top-level entry only).
+    Exists,
+    Io(PathBuf, io::Error),
+}
+
+/// Copy `from` to `to`, creating `to` exclusively: [`CopyError::Exists`] if it is taken.
+fn copy_entry(from: &Path, to: &Path, meta: &std::fs::Metadata) -> Result<(), CopyError> {
+    let fail = |path: &Path| {
+        let path = path.to_path_buf();
+        move |e: io::Error| CopyError::Io(path, e)
+    };
+    let created = |e: io::Error| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            CopyError::Exists
+        } else {
+            CopyError::Io(to.to_path_buf(), e)
+        }
+    };
+    if meta.is_symlink() {
+        let link = std::fs::read_link(from).map_err(fail(from))?;
+        std::os::unix::fs::symlink(link, to).map_err(created)
+    } else if meta.is_dir() {
+        std::fs::create_dir(to).map_err(created)?;
+        for entry in std::fs::read_dir(from).map_err(fail(from))? {
+            let entry = entry.map_err(fail(from))?;
+            let path = entry.path();
+            let inner = std::fs::symlink_metadata(&path).map_err(fail(&path))?;
+            copy_nested(&path, &to.join(entry.file_name()), &inner)?;
+        }
+        std::fs::set_permissions(to, meta.permissions()).map_err(fail(to))
+    } else {
+        let mut src = std::fs::File::open(from).map_err(fail(from))?;
+        let mut dst = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(to)
+            .map_err(created)?;
+        io::copy(&mut src, &mut dst).map_err(fail(to))?;
+        dst.set_permissions(meta.permissions()).map_err(fail(to))
+    }
+}
+
+/// An entry inside a copied folder: a name clash there is an error, not a reason to rename.
+fn copy_nested(from: &Path, to: &Path, meta: &std::fs::Metadata) -> Result<(), CopyError> {
+    match copy_entry(from, to, meta) {
+        Err(CopyError::Exists) => Err(CopyError::Io(
+            to.to_path_buf(),
+            io::Error::from(io::ErrorKind::AlreadyExists),
+        )),
+        other => other,
+    }
+}
+
 /// `deleteFile`: remove a file or a folder with its contents (never the workspace folder).
 pub fn delete_permanently(path: &Path, workspace: &Path) -> Result<(), OpError> {
     guard_root(path, workspace)?;

@@ -299,7 +299,12 @@ impl Workbench {
         cx.notify();
     }
 
-    fn show_op_error(&mut self, err: OpError, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_op_error(
+        &mut self,
+        err: OpError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         tracing::warn!(%err, "file operation failed");
         self.show_error(err.to_string());
         window.focus(&self.explorer_focus, cx);
@@ -461,8 +466,23 @@ impl Workbench {
             crate::folder::folder_name(&target)
         );
         let answer = window.prompt(PromptLevel::Info, &message, None, &["Move", "Cancel"], cx);
+        self.move_entry(from, target, Some(answer), window, cx);
+    }
+
+    /// Move `from` into folder `target` once `confirmed` (when there is one) is answered
+    /// "Move"; asks again before replacing an entry of the same name.
+    pub(crate) fn move_entry(
+        &mut self,
+        from: PathBuf,
+        target: PathBuf,
+        confirmed: Option<futures::channel::oneshot::Receiver<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await != Ok(0) {
+            if let Some(answer) = confirmed
+                && answer.await != Ok(0)
+            {
                 return;
             }
             let conflict = update_workbench(&this, cx, |wb, window, cx| {
@@ -535,7 +555,7 @@ impl Workbench {
     }
 
     /// The folder shown in the explorer, which file operations never change.
-    fn explorer_root(&self) -> Option<PathBuf> {
+    pub(crate) fn explorer_root(&self) -> Option<PathBuf> {
         self.explorer.as_ref().map(|e| e.tree.root().to_path_buf())
     }
 
@@ -548,6 +568,14 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A moved cut is pasted.
+        if self
+            .explorer_clipboard
+            .as_ref()
+            .is_some_and(|c| c.is_cut(from))
+        {
+            self.explorer_clipboard = None;
+        }
         self.repoint_documents(from, from_key, &to, cx);
         self.sync_editor_state(window, cx);
         if let Some(e) = &mut self.explorer {

@@ -288,6 +288,11 @@ impl Workbench {
                 && self.sidebar_view == crate::search_view::SidebarView::Explorer
                 && tree.is_some(),
         );
+        ctx.set_bool("fileCopied", self.explorer_clipboard.is_some());
+        ctx.set_bool(
+            "explorerResourceCut",
+            self.explorer_clipboard.as_ref().is_some_and(|c| c.cut),
+        );
         ctx.set_bool("explorerResourceIsFolder", is_dir);
         ctx.set_bool("explorerResourceIsRoot", false);
         ctx.set_bool("explorerResourceReadonly", false);
@@ -608,6 +613,11 @@ impl Workbench {
             _ => false,
         };
         let is_sel = !editing && path.is_some() && path.as_deref() == selected;
+        let cut = path.as_deref().is_some_and(|p| {
+            self.explorer_clipboard
+                .as_ref()
+                .is_some_and(|c| c.is_cut(p))
+        });
         let row_fg = if is_sel {
             k.sel_fg
         } else if ignored {
@@ -678,6 +688,14 @@ impl Workbench {
             .rounded(px(l::LIST_ROW_RADIUS))
             .text_color(row_fg)
             .when(is_sel, |d| d.bg(k.sel_bg))
+            // `.explorer-item.cut { opacity: .5 }`
+            .when(cut, |d| {
+                d.opacity(0.5).child(
+                    div()
+                        .absolute()
+                        .debug_selector(move || format!("explorer-cut-{ix}")),
+                )
+            })
             // `outline: 1px solid; outline-offset: -1px`: drawn over the row, taking no room.
             .when(is_sel && focused, |d| {
                 d.child(

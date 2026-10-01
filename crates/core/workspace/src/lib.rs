@@ -23,8 +23,8 @@ pub use gitignore::GitIgnore;
 pub use groups::{EditorGroups, Group, GroupId, MIN_GROUP_FRACTION, OpenMode, Tab};
 pub use names::{compare_file_names, compare_file_names_default, compare_paths};
 pub use ops::{
-    NameProblem, OpError, Severity, create_file, create_folder, delete_permanently, move_into,
-    move_to_trash, rename, validate_name,
+    NameProblem, OpError, Severity, copy_into, create_file, create_folder, delete_permanently,
+    increment_file_name, move_into, move_to_trash, rename, validate_name,
 };
 pub use storage::{MAX_EDITOR_HISTORY, MAX_RECENT, Storage};
 pub use tree::{DirEntryInfo, EntryKind, FileTree, Row, read_dir_entries};

@@ -248,7 +248,7 @@ impl Workbench {
         self.documents.iter_mut().find(|d| d.id == id)
     }
 
-    fn doc_for_path(&self, path: &Path) -> Option<DocId> {
+    pub(crate) fn doc_for_path(&self, path: &Path) -> Option<DocId> {
         self.documents
             .iter()
             .find(|d| d.path.as_deref() == Some(path))
