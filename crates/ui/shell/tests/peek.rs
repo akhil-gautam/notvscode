@@ -271,6 +271,44 @@ fn the_preview_of_a_file_that_is_not_open_fills_in_when_it_is_read(cx: &mut Test
         preview.contains(nv_shell::peek::TOO_LARGE),
         "it says why: {preview:?}"
     );
+    // Its list row is empty too; it is not a slice of the message.
+    let row = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.peek_widget().unwrap().read(cx).row_preview(3)
+        })
+        .unwrap();
+    assert_eq!(row.0, "", "no text for a file that was not read");
+}
+
+/// `alwaysConsumeMouseWheel`: a list that does not overflow still takes the wheel.
+#[gpui::test]
+fn the_wheel_over_a_short_peek_list_does_not_scroll_the_editor_either(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let body = format!("foo\nfoo\n{}", "x\n".repeat(100));
+    let p = h.file("a.rs", &body);
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 1);
+    keys(&h, cx, "shift-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    let host = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view().unwrap().read(cx).editor().scroll_row()
+            })
+            .unwrap()
+    };
+    let before = host(cx);
+    let tree = h.bounds(cx, "peek-tree").expect("the list is drawn");
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: tree.center(),
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(host(cx), before, "the editor under the peek stays");
 }
 
 #[gpui::test]

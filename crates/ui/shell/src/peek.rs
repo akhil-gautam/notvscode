@@ -214,6 +214,21 @@ impl PeekWidget {
         self.set_source_text(path, Rope::from_str(TOO_LARGE), cx);
     }
 
+    /// Location `reference`'s row text and where the location is in it; empty for a file
+    /// that was not read.
+    pub fn row_preview(&self, reference: usize) -> (String, Range<usize>) {
+        let Some(r) = self.model.references.get(reference) else {
+            return Default::default();
+        };
+        if self.too_large.contains(&r.path) {
+            return Default::default();
+        }
+        self.sources
+            .get(&r.path)
+            .map(|s| preview_text(&s.rope, &r.range))
+            .unwrap_or_default()
+    }
+
     /// How many files were left unread for their size.
     pub fn too_large_files(&self) -> usize {
         self.too_large.len()
@@ -511,12 +526,7 @@ impl PeekWidget {
                 )
             }
             PeekRow::Reference(r) => {
-                let reference = &self.model.references[r];
-                let (text, hl) = self
-                    .sources
-                    .get(&reference.path)
-                    .map(|s| preview_text(&s.rope, &reference.range))
-                    .unwrap_or_default();
+                let (text, hl) = self.row_preview(r);
                 let depth = if single { 1.0 } else { 2.0 };
                 let indent =
                     l::TREE_INDENT * depth + l::TREE_TWISTIE_WIDTH + l::TREE_TWISTIE_PADDING;
@@ -707,18 +717,10 @@ impl Render for PeekWidget {
                                     div()
                                         .id("peek-tree")
                                         .debug_selector(|| "peek-tree".into())
-                                        // A list that scrolls takes the wheel; the editor
-                                        // under the peek does not follow it.
-                                        .on_scroll_wheel({
-                                            let scroll = self.scroll.clone();
-                                            move |_, _, cx| {
-                                                if scroll.0.borrow().base_handle.max_offset().y
-                                                    > px(0.)
-                                                {
-                                                    cx.stop_propagation();
-                                                }
-                                            }
-                                        })
+                                        // The list always takes the wheel
+                                        // (`alwaysConsumeMouseWheel`): the editor under the
+                                        // peek does not follow it, overflowing or not.
+                                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                                         .track_focus(&self.focus_handle)
                                         .on_key_down(cx.listener(Self::on_key_down))
                                         .h_full()
