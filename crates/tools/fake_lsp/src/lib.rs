@@ -22,7 +22,8 @@
 //! `--no-diagnostics`, `--crash-on WORD` (exit with [`CRASH_EXIT_CODE`] once a document
 //! contains WORD), `--init-delay MS`, `--stderr TEXT` (printed at start), `--format-whole`
 //! (formatting replaces the whole document), `--no-document-formatting` (range formatting
-//! only), `--format-delay MS` (formatting answers late).
+//! only), `--format-delay MS` (formatting answers late), `--delay METHOD MS` (that method
+//! answers late).
 
 // lsp-types keys `WorkspaceEdit::changes` by `Uri`, whose hash and equality are its string
 // (fluent-uri's interior cell is a parse cache).
@@ -65,6 +66,8 @@ pub struct Options {
     /// References also lists the occurrences in the files next to the open documents that
     /// are not open themselves (a real server indexes the workspace).
     pub scan_siblings: bool,
+    /// `--delay METHOD MS`: answers that method late (repeatable).
+    pub delays: Vec<(String, u64)>,
 }
 
 impl Options {
@@ -85,6 +88,13 @@ impl Options {
                 "--format-whole" => o.format_whole = true,
                 "--no-document-formatting" => o.no_document_formatting = true,
                 "--scan-siblings" => o.scan_siblings = true,
+                "--delay" => {
+                    let method = it.next().map(str::to_string);
+                    let ms = it.next().and_then(|v| v.parse().ok());
+                    if let (Some(m), Some(ms)) = (method, ms) {
+                        o.delays.push((m, ms));
+                    }
+                }
                 "--format-delay" => {
                     o.format_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
                 }
@@ -511,6 +521,9 @@ impl<W: Write> Server<W> {
                 params["options"], params["range"]
             ));
             std::thread::sleep(Duration::from_millis(self.options.format_delay_ms));
+        }
+        if let Some((_, ms)) = self.options.delays.iter().find(|(m, _)| m == method) {
+            std::thread::sleep(Duration::from_millis(*ms));
         }
         if matches!(method, "textDocument/hover" | "textDocument/definition") {
             let _ = self.log(format!(

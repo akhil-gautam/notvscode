@@ -340,6 +340,12 @@ impl Workbench {
         let Some(server) = self.server_for(id) else {
             return;
         };
+        // `EditorStateCancellationTokenSource(Value | Position)`: the reply is for this text
+        // and cursor, and is dropped if either changed meanwhile.
+        let state = self.doc(id).map(|d| {
+            let editor = d.view.read(cx).editor();
+            (editor.version(), editor.selections().primary().head)
+        });
         let request = server.server.request::<Rename>(RenameParams {
             text_document_position: TextDocumentPositionParams {
                 text_document: TextDocumentIdentifier {
@@ -356,6 +362,10 @@ impl Workbench {
                 let Some(view) = wb.doc(id).map(|d| d.view.clone()) else {
                     return;
                 };
+                let editor = view.read(cx).editor();
+                if state != Some((editor.version(), editor.selections().primary().head)) {
+                    return;
+                }
                 let problem = match reply {
                     Ok(Some(edit)) => {
                         // The selection collapses to its end first.

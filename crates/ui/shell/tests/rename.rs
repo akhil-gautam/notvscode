@@ -133,3 +133,47 @@ fn the_servers_refusals_show_at_the_cursor(cx: &mut TestAppContext) {
     });
     assert_eq!(h.text(cx), "fn apple() {}\n");
 }
+
+/// The box closes before the request goes out, so the user can keep typing or move while
+/// it is answered; the reply is for the text and cursor it was asked about, so it is
+/// dropped (rename.ts's `EditorStateCancellationTokenSource` for Value | Position).
+fn rename_with_slow_server(
+    cx: &mut TestAppContext,
+    interfere: impl FnOnce(&Harness, &mut TestAppContext),
+) -> String {
+    let h = setup(cx, &["--delay", "textDocument/rename", "300"]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 16..16);
+    open_box(&h, cx);
+    cx.simulate_input(h.any, "pear");
+    cx.run_until_parked();
+    keys(&h, cx, "enter");
+    interfere(&h, cx);
+    // Past the server's delay.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(900);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    h.text(cx)
+}
+
+#[gpui::test]
+fn typing_during_the_request_drops_the_reply(cx: &mut TestAppContext) {
+    let text = rename_with_slow_server(cx, |h, cx| cx.simulate_input(h.any, "X"));
+    assert_eq!(text, "fn apple() {}\napXple();\n");
+}
+
+#[gpui::test]
+fn moving_the_cursor_during_the_request_drops_the_reply(cx: &mut TestAppContext) {
+    let text = rename_with_slow_server(cx, |h, cx| cursor_at(h, cx, 2..2));
+    assert_eq!(text, "fn apple() {}\napple();\n");
+}
+
+#[gpui::test]
+fn an_undisturbed_slow_rename_still_applies(cx: &mut TestAppContext) {
+    let text = rename_with_slow_server(cx, |_, _| {});
+    assert_eq!(text, "fn pear() {}\npear();\n");
+}
