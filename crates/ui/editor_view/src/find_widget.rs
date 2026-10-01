@@ -41,10 +41,49 @@ pub const FIND_INPUT_WIDTH: f32 = FIND_WIDGET_WIDTH
     - PART_MARGIN_RIGHT
     - (COUNT_MARGIN + COUNT_MIN_WIDTH)
     - 3. * (BUTTON_MARGIN + BUTTON_SIZE);
-/// The gap kept between the widget and the editor's left edge, and the narrowest it gets.
-const FIND_WIDGET_EDGE_GAP: f32 = 4.;
-const FIND_WIDGET_MIN_WIDTH: f32 = 120.;
+/// `qut`: the width of the match count, which the narrow tiers measure against.
+const MATCHES_COUNT_WIDTH_TIER: f32 = 69.;
+/// `.narrow-find-widget { max-width: 257px }` and `.collapsed-find-widget { max-width: 170px }`.
+const NARROW_WIDGET_WIDTH: f32 = 257.;
+const COLLAPSED_WIDGET_WIDTH: f32 = 170.;
+/// `max-width: ${editor width - 28 - minimap width - 15}px` outside the narrow tiers.
+const WIDGET_MARGIN_LEFT_OF_EDITOR: f32 = 28. + 15.;
 const FIND_INPUT_MIN_WIDTH: f32 = 40.;
+
+/// How much of the widget fits (`_tryUpdateWidgetWidth`): `i` is the editor's width, `n`
+/// its minimap's.
+///   - reduced, `419 + 28 + n >= i`: the match count is hidden;
+///   - narrow, `419 + 28 + n - 69 >= i`: the widget is 257px wide at most;
+///   - collapsed, `419 + 28 + n - 69 >= i + 50`: 170px at most, Previous, Next, Replace,
+///     Replace All and the find input's toggles are hidden.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FindTier {
+    pub reduced: bool,
+    pub narrow: bool,
+    pub collapsed: bool,
+}
+
+impl FindTier {
+    pub fn of(editor_width: f32, minimap_width: f32) -> Self {
+        let full = FIND_WIDGET_WIDTH + 28. + minimap_width;
+        FindTier {
+            reduced: full >= editor_width,
+            narrow: full - MATCHES_COUNT_WIDTH_TIER >= editor_width,
+            collapsed: full - MATCHES_COUNT_WIDTH_TIER >= editor_width + 50.,
+        }
+    }
+
+    /// The widget's width in an editor `editor_width` wide.
+    pub fn width(self, editor_width: f32, minimap_width: f32) -> f32 {
+        if self.collapsed {
+            COLLAPSED_WIDGET_WIDTH
+        } else if self.narrow {
+            NARROW_WIDGET_WIDTH
+        } else {
+            (editor_width - WIDGET_MARGIN_LEFT_OF_EDITOR - minimap_width).min(FIND_WIDGET_WIDTH)
+        }
+    }
+}
 /// `.matchesCount { margin-left: 3px; padding: 2px 0 0 2px }`, `MAX_MATCHES_COUNT_WIDTH`.
 const COUNT_MARGIN: f32 = 3.;
 const COUNT_MIN_WIDTH: f32 = 69.;
@@ -70,10 +109,12 @@ pub const REPLACE_PLACEHOLDER: &str = "Replace";
 /// type.
 pub const FIND_ON_TYPE_DELAY: std::time::Duration = std::time::Duration::from_millis(240);
 
-/// The widget's toggles and buttons in Tab order, after the find input (`None`) and before
-/// the replace input (`Some(replace)`...): id, command Enter or Space runs, whether it
-/// belongs to the replace row.
-const CONTROLS: [(&str, &str, bool); 9] = [
+/// The widget's toggles and buttons with focus handles, in the bundle's DOM order (the
+/// chevron first, then the find input, its toggles and actions, Close, and the replace
+/// row): id, the command Enter or Space runs, and whether it belongs to the replace row.
+/// The chevron and Close run their own code.
+const CONTROLS: [(&str, &str, bool); 11] = [
+    ("find-toggle-replace", "", false),
     ("find-match-case", "toggleFindCaseSensitive", false),
     ("find-whole-word", "toggleFindWholeWord", false),
     ("find-regex", "toggleFindRegex", false),
@@ -84,6 +125,7 @@ const CONTROLS: [(&str, &str, bool); 9] = [
     ),
     ("find-next", "editor.action.nextMatchFindAction", false),
     ("find-in-selection", "toggleFindInSelection", false),
+    ("find-close", "", false),
     ("find-preserve-case", "togglePreserveCase", true),
     ("find-replace", "editor.action.replaceOne", true),
     ("find-replace-all", "editor.action.replaceAll", true),
@@ -95,6 +137,8 @@ pub(crate) struct FindWidget {
     controls: Vec<(&'static str, FocusHandle)>,
     /// One of the controls has the focus (not an input).
     control_focused: bool,
+    /// The tier of the last frame (see [`FindTier`]): what is hidden is out of the Tab order.
+    tier: FindTier,
     pub replace: Entity<TextInput>,
     pub find_focused: bool,
     pub replace_focused: bool,
@@ -166,6 +210,7 @@ impl FindWidget {
             find,
             controls,
             control_focused: false,
+            tier: FindTier::default(),
             replace,
             find_focused: false,
             replace_focused: false,
@@ -247,8 +292,14 @@ impl EditorView {
             .find(|(_, h)| h.is_focused(window))
             .map(|(id, _)| *id);
         if let (Some(id), "enter" | "space", false) = (focused, key, m.modified()) {
-            if let Some((_, command, _)) = CONTROLS.iter().find(|(i, ..)| *i == id) {
-                self.find_command(command, window, cx);
+            match id {
+                "find-toggle-replace" => self.toggle_replace_row(window, cx),
+                "find-close" => self.close_find_widget(window, cx),
+                _ => {
+                    if let Some((_, command, _)) = CONTROLS.iter().find(|(i, ..)| *i == id) {
+                        self.find_command(command, window, cx);
+                    }
+                }
             }
             cx.stop_propagation();
             return;
@@ -258,23 +309,37 @@ impl EditorView {
         }
         let replace_row = self.editor.find_state().replace_revealed;
         let has_matches = self.editor.find_match_info().count > 0;
-        let mut order: Vec<FocusHandle> = vec![self.find_widget.find.focus_handle(cx)];
-        let mut before_replace = true;
-        for (id, handle) in &self.find_widget.controls {
-            let (_, _, in_replace) = CONTROLS.iter().find(|(i, ..)| i == id).copied().unwrap();
-            if in_replace && !replace_row {
-                continue;
+        let tier = self.find_widget.tier;
+        let handle = |id: &str| {
+            self.find_widget
+                .controls
+                .iter()
+                .find(|(i, _)| *i == id)
+                .map(|(_, h)| h.clone())
+        };
+        // The bundle's DOM order; what the width hides, and a disabled button, is skipped.
+        let mut order: Vec<FocusHandle> = Vec::new();
+        order.extend(handle("find-toggle-replace"));
+        order.push(self.find_widget.find.focus_handle(cx));
+        if !tier.collapsed {
+            for id in ["find-match-case", "find-whole-word", "find-regex"] {
+                order.extend(handle(id));
             }
-            if in_replace && before_replace {
-                order.push(self.find_widget.replace.focus_handle(cx));
-                before_replace = false;
+        }
+        if !tier.collapsed && has_matches {
+            for id in ["find-previous", "find-next"] {
+                order.extend(handle(id));
             }
-            let needs_matches = matches!(
-                *id,
-                "find-previous" | "find-next" | "find-replace" | "find-replace-all"
-            );
-            if !needs_matches || has_matches {
-                order.push(handle.clone());
+        }
+        order.extend(handle("find-in-selection"));
+        order.extend(handle("find-close"));
+        if replace_row {
+            order.push(self.find_widget.replace.focus_handle(cx));
+            order.extend(handle("find-preserve-case"));
+            if !tier.collapsed && has_matches {
+                for id in ["find-replace", "find-replace-all"] {
+                    order.extend(handle(id));
+                }
             }
         }
         let at = order.iter().position(|h| h.is_focused(window));
@@ -285,6 +350,26 @@ impl EditorView {
         };
         window.focus(&order[next], cx);
         cx.stop_propagation();
+    }
+
+    /// The chevron: show or hide the replace row, focusing its input or the find input.
+    fn toggle_replace_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let revealed = !self.editor.find_state().replace_revealed;
+        self.editor.set_find_replace_revealed(revealed);
+        let target = if revealed {
+            self.find_widget.replace.focus_handle(cx)
+        } else {
+            self.find_widget.find.focus_handle(cx)
+        };
+        window.focus(&target, cx);
+        cx.notify();
+    }
+
+    /// The close button: hide the widget and give the focus back to the text.
+    fn close_find_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_command("closeFindWidget", &Args::default(), cx);
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
     }
 
     /// The find and replace inputs' styles. For tests.
@@ -383,20 +468,24 @@ impl EditorView {
         }
         let info = self.editor.find_match_info();
         let right = FIND_WIDGET_RIGHT + self.minimap_width();
-        // VS Code's `_onResize`: in an editor narrower than the widget it shrinks, first
-        // dropping the match count, then Previous, Next and Find in Selection.
-        let widget_width = self.last_bounds().map_or(FIND_WIDGET_WIDTH, |b| {
-            (b.size.width.as_f32() - right - FIND_WIDGET_EDGE_GAP)
-                .clamp(FIND_WIDGET_MIN_WIDTH, FIND_WIDGET_WIDTH)
-        });
-        let show_count = widget_width >= FIND_WIDGET_WIDTH;
-        let show_steps = widget_width >= FIND_WIDGET_WIDTH - (COUNT_MARGIN + COUNT_MIN_WIDTH);
+        let minimap = self.minimap_width();
+        let (tier, widget_width) = match self.last_bounds() {
+            Some(b) => {
+                let i = b.size.width.as_f32();
+                let tier = FindTier::of(i, minimap);
+                (tier, tier.width(i, minimap))
+            }
+            None => (FindTier::default(), FIND_WIDGET_WIDTH),
+        };
+        self.find_widget.tier = tier;
+        let show_count = !tier.reduced;
+        let show_steps = !tier.collapsed;
         let mut freed = 0.;
         if !show_count {
             freed += COUNT_MARGIN + COUNT_MIN_WIDTH;
         }
         if !show_steps {
-            freed += 3. * (BUTTON_MARGIN + BUTTON_SIZE);
+            freed += 2. * (BUTTON_MARGIN + BUTTON_SIZE);
         }
         let input_width = (widget_width - (FIND_WIDGET_WIDTH - FIND_INPUT_WIDTH) + freed)
             .max(FIND_INPUT_MIN_WIDTH);
@@ -544,24 +633,29 @@ impl EditorView {
                 &w.find,
                 w.find_focused,
                 info.error.is_some(),
-                vec![
-                    option(
-                        "find-match-case",
-                        Icon::CaseSensitive,
-                        state.match_case,
-                        "toggleFindCaseSensitive",
-                    )
-                    .into_any_element(),
-                    option(
-                        "find-whole-word",
-                        Icon::WholeWord,
-                        state.whole_word,
-                        "toggleFindWholeWord",
-                    )
-                    .into_any_element(),
-                    option("find-regex", Icon::Regex, state.is_regex, "toggleFindRegex")
+                // Collapsed: `.find-part .monaco-findInput .controls { display: none }`.
+                if tier.collapsed {
+                    Vec::new()
+                } else {
+                    vec![
+                        option(
+                            "find-match-case",
+                            Icon::CaseSensitive,
+                            state.match_case,
+                            "toggleFindCaseSensitive",
+                        )
                         .into_any_element(),
-                ],
+                        option(
+                            "find-whole-word",
+                            Icon::WholeWord,
+                            state.whole_word,
+                            "toggleFindWholeWord",
+                        )
+                        .into_any_element(),
+                        option("find-regex", Icon::Regex, state.is_regex, "toggleFindRegex")
+                            .into_any_element(),
+                    ]
+                },
             ))
             .children(show_count.then(|| {
                 div()
@@ -596,7 +690,7 @@ impl EditorView {
                     "editor.action.nextMatchFindAction",
                 )
             }))
-            .children(show_steps.then(|| {
+            .child({
                 option(
                     "find-in-selection",
                     Icon::Selection,
@@ -606,7 +700,7 @@ impl EditorView {
                 .size(px(BUTTON_SIZE))
                 .ml(px(BUTTON_MARGIN))
                 .rounded(px(BUTTON_RADIUS))
-            }));
+            });
         let replace_part = state.replace_revealed.then(|| {
             div()
                 .mt(px(PART_MARGIN_TOP))
@@ -627,21 +721,27 @@ impl EditorView {
                         .into_any_element(),
                     ],
                 ))
-                .child(button(
-                    "find-replace",
-                    Icon::Replace,
-                    has_matches,
-                    "editor.action.replaceOne",
-                ))
-                .child(button(
-                    "find-replace-all",
-                    Icon::ReplaceAll,
-                    has_matches,
-                    "editor.action.replaceAll",
-                ))
+                .children((!tier.collapsed).then(|| {
+                    button(
+                        "find-replace",
+                        Icon::Replace,
+                        has_matches,
+                        "editor.action.replaceOne",
+                    )
+                }))
+                .children((!tier.collapsed).then(|| {
+                    button(
+                        "find-replace-all",
+                        Icon::ReplaceAll,
+                        has_matches,
+                        "editor.action.replaceAll",
+                    )
+                }))
         });
         let toggle_replace = div()
             .id("find-toggle-replace")
+            .track_focus(&handle_of("find-toggle-replace"))
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .debug_selector(|| "find-toggle-replace".into())
             .absolute()
             .left_0()
@@ -663,19 +763,13 @@ impl EditorView {
                 px(16.),
                 s.icon,
             ))
-            .on_click(cx.listener(|v, _: &ClickEvent, window, cx| {
-                let revealed = !v.editor.find_state().replace_revealed;
-                v.editor.set_find_replace_revealed(revealed);
-                let target = if revealed {
-                    v.find_widget.replace.focus_handle(cx)
-                } else {
-                    v.find_widget.find.focus_handle(cx)
-                };
-                window.focus(&target, cx);
-                cx.notify();
-            }));
+            .on_click(
+                cx.listener(|v, _: &ClickEvent, window, cx| v.toggle_replace_row(window, cx)),
+            );
         let close = div()
             .id("find-close")
+            .track_focus(&handle_of("find-close"))
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .debug_selector(|| "find-close".into())
             .absolute()
             .top(px(5.))
@@ -688,11 +782,7 @@ impl EditorView {
             .cursor_pointer()
             .hover(|d| d.bg(s.hover_background))
             .child(icon(Icon::Close, px(16.), s.icon))
-            .on_click(cx.listener(|v, _: &ClickEvent, window, cx| {
-                v.run_command("closeFindWidget", &Args::default(), cx);
-                window.focus(&v.focus_handle, cx);
-                cx.notify();
-            }));
+            .on_click(cx.listener(|v, _: &ClickEvent, window, cx| v.close_find_widget(window, cx)));
         Some(
             div()
                 .id("find-widget")

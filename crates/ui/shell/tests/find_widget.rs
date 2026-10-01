@@ -324,11 +324,13 @@ fn tab_and_shift_tab_walk_the_inputs_and_toggles(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(focus_in_widget(&h, cx), "find");
     let mut seen = Vec::new();
-    for _ in 0..12 {
+    for _ in 0..13 {
         cx.simulate_keystrokes(h.any, "tab");
         cx.run_until_parked();
         seen.push(focus_in_widget(&h, cx));
     }
+    // The bundle's DOM order: chevron, find input, its toggles, Previous, Next, Find in
+    // Selection, Close, then the replace row.
     assert_eq!(
         seen,
         [
@@ -338,16 +340,20 @@ fn tab_and_shift_tab_walk_the_inputs_and_toggles(cx: &mut TestAppContext) {
             "find-previous",
             "find-next",
             "find-in-selection",
+            "find-close",
             "replace",
             "find-preserve-case",
             "find-replace",
             "find-replace-all",
+            "find-toggle-replace",
             "find",
-            "find-match-case",
         ],
         "Tab wraps"
     );
     cx.simulate_keystrokes(h.any, "shift-tab");
+    cx.run_until_parked();
+    assert_eq!(focus_in_widget(&h, cx), "find-toggle-replace");
+    cx.simulate_keystrokes(h.any, "tab");
     cx.run_until_parked();
     assert_eq!(focus_in_widget(&h, cx), "find");
     // Focus in a toggle is still focus in the editor widget; Space presses it.
@@ -369,36 +375,75 @@ fn tab_and_shift_tab_walk_the_inputs_and_toggles(cx: &mut TestAppContext) {
     assert!(on, "Space toggled Match Whole Word");
 }
 
-/// In an editor narrower than the widget, the widget shrinks to fit and drops the count
-/// instead of hanging over the neighbouring side bar.
+/// The widget follows the bundle's `_tryUpdateWidgetWidth` tiers, with `i` the editor's
+/// width and `n` its minimap's: reduced (`447 + n >= i`) hides the count, narrow
+/// (`378 + n >= i`) caps the width at 257, collapsed (`328 + n >= i`) caps it at 170 and
+/// hides Previous, Next, Replace, Replace All and the find input's toggles; wider, the width
+/// is `i - 43 - n` up to 419.
 #[gpui::test]
-fn the_widget_shrinks_in_a_narrow_editor(cx: &mut TestAppContext) {
+fn the_widget_follows_the_bundles_three_tiers(cx: &mut TestAppContext) {
     let h = setup(cx);
     open_text(&h, cx, "abc abc\n");
-    gpui::VisualTestContext::from_window(h.any, cx).simulate_resize(gpui::size(px(860.), px(500.)));
+    cx.simulate_keystrokes(h.any, "alt-cmd-f");
     cx.run_until_parked();
-    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "abc");
     cx.run_until_parked();
-    cx.update(|cx| cx.refresh_windows());
-    cx.run_until_parked();
-    let editor = h
-        .window
-        .update(cx, |wb, _, cx| {
-            wb.active_view().unwrap().read(cx).last_bounds().unwrap()
-        })
-        .unwrap();
-    assert!(
-        editor.size.width < px(419.),
-        "the test editor is narrow: {editor:?}"
-    );
-    let widget = h.bounds(cx, "find-widget").expect("drawn");
-    assert!(
-        widget.left() >= editor.left() && widget.right() <= editor.right(),
-        "{widget:?} inside {editor:?}"
-    );
-    assert!(
-        h.bounds(cx, "find-matches-count").is_none(),
-        "the count makes room"
-    );
-    assert!(h.bounds(cx, "find-input").is_some());
+    let mut seen = std::collections::BTreeSet::new();
+    for w in (800..=1500).step_by(10) {
+        gpui::VisualTestContext::from_window(h.any, cx)
+            .simulate_resize(gpui::size(px(w as f32), px(500.)));
+        cx.run_until_parked();
+        cx.update(|cx| cx.refresh_windows());
+        cx.run_until_parked();
+        let (i, n) = h
+            .window
+            .update(cx, |wb, _, cx| {
+                let v = wb.active_view().unwrap().read(cx);
+                (
+                    v.last_bounds().unwrap().size.width.as_f32(),
+                    v.minimap_width(),
+                )
+            })
+            .unwrap();
+        let tier = if 328. + n >= i {
+            "collapsed"
+        } else if 378. + n >= i {
+            "narrow"
+        } else if 447. + n >= i {
+            "reduced"
+        } else {
+            "full"
+        };
+        seen.insert(tier);
+        let width = h
+            .bounds(cx, "find-widget")
+            .expect("drawn")
+            .size
+            .width
+            .as_f32();
+        let has = |cx: &mut TestAppContext, id: &'static str| h.bounds(cx, id).is_some();
+        let expected_width = match tier {
+            "collapsed" => 170.,
+            "narrow" => 257.,
+            _ => (i - 43. - n).min(419.),
+        };
+        let at = format!("{tier}: editor {i}, minimap {n}");
+        assert!((width - expected_width).abs() < 0.5, "{at}: width {width}");
+        assert_eq!(has(cx, "find-matches-count"), tier == "full", "{at}: count");
+        assert!(has(cx, "find-in-selection"), "{at}");
+        let collapsed = tier == "collapsed";
+        for id in [
+            "find-previous",
+            "find-next",
+            "find-replace",
+            "find-replace-all",
+            "find-match-case",
+            "find-whole-word",
+            "find-regex",
+        ] {
+            assert_eq!(has(cx, id), !collapsed, "{at}: {id}");
+        }
+        assert!(has(cx, "find-preserve-case"), "{at}");
+    }
+    assert_eq!(seen.len(), 4, "every tier was tried: {seen:?}");
 }
