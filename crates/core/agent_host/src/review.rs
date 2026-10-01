@@ -3,7 +3,10 @@
 use crate::{AgentSession, HostDelegate};
 use nv_review::ReviewAction;
 use nv_text::TextEdit;
-use std::path::{Path, PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 /// One Keep or Undo in the working set (VS Code's `chatEditing.*` actions).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,19 +50,72 @@ fn visible_text(path: &Path, docs: &mut dyn HostDelegate) -> Option<String> {
         .or_else(|| std::fs::read_to_string(path).ok())
 }
 
+/// Where the byte range `r` of the agent's text lies in the user's text `live`, which differs
+/// from it by `user` (the user's edits, as ranges into the agent's text). An edit of the
+/// user's that cuts into the range is part of it: undoing the hunk takes it back too.
+fn through_user_edits(r: &Range<usize>, user: &[TextEdit]) -> Range<usize> {
+    let grown = |e: &TextEdit| e.new_text.len() as isize - (e.range.end - e.range.start) as isize;
+    let at = |p: isize| p.max(0) as usize;
+    let mut shift = 0isize;
+    let mut start = None;
+    for u in user {
+        if u.range.end <= r.start {
+            shift += grown(u);
+        } else {
+            if u.range.start < r.start {
+                start = Some(at(u.range.start as isize + shift));
+            }
+            break;
+        }
+    }
+    let start = start.unwrap_or_else(|| at(r.start as isize + shift));
+    let mut shift = 0isize;
+    let mut end = None;
+    for u in user {
+        if u.range.start >= r.end {
+            break;
+        }
+        if u.range.end <= r.end {
+            shift += grown(u);
+        } else {
+            end = Some(at(u.range.start as isize + shift) + u.new_text.len());
+            break;
+        }
+    }
+    let end = end.unwrap_or_else(|| at(r.end as isize + shift));
+    start..end.max(start)
+}
+
+/// The edits of an undo, which are ranges into the agent's text, as ranges into the text of
+/// an editor that holds the user's typing besides (VS Code reverts the hunks of the live
+/// diff, and the user's own edits outside them stay).
+fn into_live_text(
+    edits: Vec<TextEdit>,
+    agent: &str,
+    live: &str,
+    path: &Path,
+) -> Result<Vec<TextEdit>, String> {
+    let user = nv_review::edits_between(agent, live);
+    let mut placed: Vec<TextEdit> = edits
+        .into_iter()
+        .map(|e| TextEdit {
+            range: through_user_edits(&e.range, &user),
+            new_text: e.new_text,
+        })
+        .collect();
+    placed.sort_by_key(|e| (e.range.start, e.range.end));
+    if placed.windows(2).any(|w| w[1].range.start < w[0].range.end) {
+        return Err(format!(
+            "{}: it was edited since, between the agent's changes; undo them one at a time",
+            path.display()
+        ));
+    }
+    Ok(placed)
+}
+
 /// Carry out `action`. Returns the path when the file changed on disk (not through an editor).
 fn apply(action: ReviewAction, docs: &mut dyn HostDelegate) -> Result<Option<PathBuf>, String> {
     let fail = |path: &Path, e: String| format!("{}: {e}", path.display());
-    // The document holds the user's unsaved typing along with the agent's text, and the
-    // hunks are ranges into the agent's: VS Code undoes in the model and saves only when
-    // `allEditsAreFromUs`; here nothing is written or edited until the user has saved or
-    // reverted, so their typing is never undone with the agent's change.
-    if docs.is_dirty(action.path()) {
-        return Err(fail(
-            action.path(),
-            "it has unsaved changes; save or revert it first".to_string(),
-        ));
-    }
     match action {
         ReviewAction::Edit { path, edits } => {
             if docs.open_text(&path).is_some() {
@@ -160,7 +216,8 @@ impl AgentSession {
                     path.display()
                 ))
             } else {
-                apply(action, docs)
+                self.placed_in_editor(action, &undecided, docs)
+                    .and_then(|a| apply(a, docs))
             };
             match applied {
                 Ok(Some(path)) => changed.push(path),
@@ -176,6 +233,39 @@ impl AgentSession {
         } else {
             Err(errors.join("\n"))
         }
+    }
+
+    /// `action` for an editor with unsaved changes, which hold the user's typing besides the
+    /// agent's text: the undo is placed in that text, and the document takes it without being
+    /// saved (VS Code saves after a reject only when `allEditsAreFromUs`).
+    fn placed_in_editor(
+        &self,
+        action: ReviewAction,
+        undecided: &[nv_review::FileReview],
+        docs: &mut dyn HostDelegate,
+    ) -> Result<ReviewAction, String> {
+        let ReviewAction::Edit { path, edits } = action else {
+            return Ok(action);
+        };
+        let agent = undecided
+            .iter()
+            .find(|f| f.path == path)
+            .and_then(|f| f.current.as_deref());
+        let live = docs
+            .is_dirty(&path)
+            .then(|| docs.open_text(&path))
+            .flatten();
+        let (Some(agent), Some(live)) = (agent, live) else {
+            return Ok(ReviewAction::Edit { path, edits });
+        };
+        let edits = into_live_text(edits, agent, &live, &path)?;
+        Ok(ReviewAction::Edit { path, edits })
+    }
+
+    /// The user moved `from` (a file or a folder) to `to`: its entries in the working set
+    /// follow it.
+    pub fn path_moved(&mut self, from: &Path, to: &Path) {
+        self.review_mut().path_moved(from, to);
     }
 
     /// An undo that could not be written leaves `path`'s entry as it was before it.

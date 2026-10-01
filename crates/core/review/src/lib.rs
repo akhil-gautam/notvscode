@@ -334,6 +334,20 @@ impl ReviewSet {
         self.files.retain(|f| !f.is_settled());
     }
 
+    /// `from` (a file, or a folder with files under it) was moved to `to` by the user: the
+    /// entries follow it, so a decision applies to the file where it now is.
+    pub fn path_moved(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        for f in &mut self.files {
+            if let Ok(rest) = f.path.strip_prefix(from) {
+                f.path = if rest.as_os_str().is_empty() {
+                    to.to_path_buf()
+                } else {
+                    to.join(rest)
+                };
+            }
+        }
+    }
+
     /// Files with undecided changes.
     pub fn pending(&self) -> impl Iterator<Item = &FileReview> {
         self.files.iter().filter(|f| !f.is_settled())

@@ -142,6 +142,16 @@ impl AgentPanel {
             .unwrap_or_default()
     }
 
+    /// The user moved `from` (a file or folder) to `to`: the files the agent changed there
+    /// are reviewed at their new path.
+    pub fn path_moved(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        session.path_moved(from, to);
+        cx.notify();
+    }
+
     /// Carry out a Keep or Undo; files it rewrote on disk reload in their editors.
     pub fn review(&mut self, decision: ReviewDecision, cx: &mut Context<Self>) {
         let docs = self.docs();

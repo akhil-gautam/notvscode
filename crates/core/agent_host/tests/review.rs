@@ -27,6 +27,11 @@ impl HostDelegate for Docs {
     fn edit_open(&mut self, path: &Path, edits: &[TextEdit]) -> Result<(), String> {
         let text = self.open.get_mut(path).ok_or("not open")?;
         *text = apply_text_edits(text, edits)?;
+        // A document with unsaved changes takes the edit and stays unsaved (the shell's
+        // `edit_open`); a clean one is saved.
+        if self.dirty.iter().any(|p| p == path) {
+            return Ok(());
+        }
         fs::write(path, text.as_bytes()).map_err(|e| e.to_string())
     }
     fn is_dirty(&mut self, path: &Path) -> bool {
@@ -45,48 +50,10 @@ struct Harness {
 impl Harness {
     /// A session whose one turn runs `steps` in a directory holding `files`.
     fn new(files: &[(&str, &str)], steps: impl Fn(&Path) -> serde_json::Value) -> Harness {
-        Self::build(files, steps, false)
-    }
-
-    /// [`Harness::new`] in a git repository, so the changes the agent makes on disk with its
-    /// own tools are found at the end of the turn.
-    fn in_repo(files: &[(&str, &str)], steps: impl Fn(&Path) -> serde_json::Value) -> Harness {
-        Self::build(files, steps, true)
-    }
-
-    fn build(
-        files: &[(&str, &str)],
-        steps: impl Fn(&Path) -> serde_json::Value,
-        repo: bool,
-    ) -> Harness {
         let dir = tempfile::tempdir().expect("tempdir");
         let cwd = dir.path().canonicalize().expect("canonical");
         for (name, text) in files {
             fs::write(cwd.join(name), text).expect("write");
-        }
-        if repo {
-            for args in [
-                &["init", "-q"][..],
-                &["add", "-A"],
-                &[
-                    "-c",
-                    "user.name=T",
-                    "-c",
-                    "user.email=t@example.com",
-                    "commit",
-                    "-q",
-                    "-m",
-                    "init",
-                ],
-            ] {
-                let out = std::process::Command::new("git")
-                    .arg("-C")
-                    .arg(&cwd)
-                    .args(args)
-                    .output()
-                    .expect("git");
-                assert!(out.status.success(), "git {args:?}");
-            }
         }
         let script = Script {
             turns: vec![Turn {
@@ -190,49 +157,158 @@ fn undo_in_an_open_editor_is_an_edit_of_the_document() {
     assert_eq!(h.read("a.txt"), BEFORE);
 }
 
-/// An editor with the user's unsaved typing is not the agent's text: a decision does not read
-/// it as the file's current text, and an undo does not touch it (X1-I4).
-#[test]
-fn a_dirty_editor_is_not_read_as_the_agents_text_and_is_not_undone() {
-    let mut h = Harness::in_repo(
+/// VS Code's `_doReject` undoes in the model even when the user has typed since, by reverting
+/// the agent's hunks against the live text, and saves only when `allEditsAreFromUs`: the
+/// user's typing outside the hunks stays, and nothing is written for a dirty document.
+fn typed_in_the_editor(h: &mut Harness, line: &str, typed: &str) -> PathBuf {
+    let a = h.path("a.txt");
+    let text = h.docs.open[&a].replacen(line, typed, 1);
+    h.docs.open.insert(a.clone(), text);
+    h.docs.dirty.push(a.clone());
+    a
+}
+
+fn agent_changed_an_open_file() -> Harness {
+    let mut h = Harness::new(
         &[("a.txt", BEFORE)],
-        |cwd| json!([{"do": "disk", "path": cwd.join("a.txt"), "content": AFTER}]),
+        |cwd| json!([{"do": "write", "path": cwd.join("a.txt"), "content": AFTER}]),
     );
     let a = h.path("a.txt");
-    // Open with the user's typing on the first line; the agent's own tool rewrites the disk.
-    h.docs.open.insert(a.clone(), format!("typed {BEFORE}"));
-    h.docs.dirty.push(a.clone());
+    h.docs.open.insert(a.clone(), BEFORE.into());
     h.turn();
-    h.until(|s| !s.review().is_empty());
-    let err = h
-        .session
+    assert_eq!(h.docs.open[&a], AFTER);
+    h
+}
+
+#[test]
+fn undo_after_the_user_typed_elsewhere_keeps_their_typing_and_saves_nothing() {
+    let mut h = agent_changed_an_open_file();
+    let a = typed_in_the_editor(&mut h, "four", "four!");
+    h.session
         .review_decision(ReviewDecision::UndoFile(a.clone()), &mut h.docs)
-        .expect_err("refused");
-    assert!(err.contains("unsaved changes"), "{err}");
+        .expect("undo is not refused");
+    assert_eq!(
+        h.docs.open[&a], "one\ntwo\nthree\nfour!\nfive\nsix\nseven\n",
+        "the agent's hunks are gone, the user's typing is not"
+    );
+    assert_eq!(h.read("a.txt"), AFTER, "the document was not saved");
+    assert!(h.session.review().is_empty());
+}
+
+#[test]
+fn undoing_one_hunk_finds_it_again_after_the_user_typed_before_it() {
+    let mut h = agent_changed_an_open_file();
+    // The user's line comes between the hunks: the agent's hunk 1 is still hunk 1 of the
+    // agent's change, and lands at its new place in the live text.
+    let a = typed_in_the_editor(&mut h, "three", "three, typed\nand more");
+    h.session
+        .review_decision(ReviewDecision::UndoHunk(a.clone(), 1), &mut h.docs)
+        .expect("undo");
     assert_eq!(
         h.docs.open[&a],
-        format!("typed {BEFORE}"),
-        "the editor is as it was"
+        "ONE\ntwo\nthree, typed\nand more\nfour\nfive\nsix\nseven\n"
     );
-    assert_eq!(h.read("a.txt"), AFTER, "nothing was written");
-    let file = h.session.review().file(&a).expect("still to review");
-    assert_eq!(file.baseline.as_deref(), Some(BEFORE));
+    assert_eq!(h.read("a.txt"), AFTER, "not saved");
+    // The other hunk is still the agent's to decide.
     assert_eq!(
-        file.current.as_deref(),
-        Some(AFTER),
-        "the agent's text, not the editor's"
+        h.session.review().file(&a).map(|f| f.hunks().len()),
+        Some(1)
     );
-    // Saved, it is clean: the same undo now puts the file back.
-    h.docs.dirty.clear();
-    h.docs.open.insert(a.clone(), AFTER.into());
+    h.session
+        .review_decision(ReviewDecision::UndoHunk(a.clone(), 0), &mut h.docs)
+        .expect("undo");
+    assert_eq!(
+        h.docs.open[&a],
+        "one\ntwo\nthree, typed\nand more\nfour\nfive\nsix\nseven\n"
+    );
+}
+
+#[test]
+fn typing_inside_the_agents_hunk_goes_back_with_it() {
+    let mut h = agent_changed_an_open_file();
+    let a = typed_in_the_editor(&mut h, "ONE", "ONE and mine");
     h.session
         .review_decision(ReviewDecision::UndoFile(a.clone()), &mut h.docs)
         .expect("undo");
     assert_eq!(h.docs.open[&a], BEFORE);
+    assert_eq!(h.read("a.txt"), AFTER, "not saved");
 }
 
-/// X1-M4: a file the user moved after the agent changed it is not recreated at its old name
-/// by Undo, nor taken for a file the agent deleted.
+#[test]
+fn undo_all_with_one_typed_edit_between_two_hunks_is_an_error_not_a_guess() {
+    let mut h = Harness::new(
+        &[("a.txt", "a\nx\nb\n")],
+        |cwd| json!([{"do": "write", "path": cwd.join("a.txt"), "content": "A\nx\nB\n"}]),
+    );
+    let a = h.path("a.txt");
+    h.docs.open.insert(a.clone(), "a\nx\nb\n".into());
+    h.turn();
+    // One typed region that spans the line between the hunks and both of their lines.
+    h.docs.open.insert(a.clone(), "mine\n".into());
+    h.docs.dirty.push(a.clone());
+    let err = h
+        .session
+        .review_decision(ReviewDecision::UndoFile(a.clone()), &mut h.docs)
+        .expect_err("cannot be placed");
+    assert!(err.contains("edited since"), "{err}");
+    assert_eq!(h.docs.open[&a], "mine\n", "untouched");
+    assert!(h.session.review().file(&a).is_some(), "still to be decided");
+}
+
+#[test]
+fn an_undo_of_a_clean_open_file_is_saved() {
+    let mut h = agent_changed_an_open_file();
+    let a = h.path("a.txt");
+    h.session
+        .review_decision(ReviewDecision::UndoFile(a.clone()), &mut h.docs)
+        .expect("undo");
+    assert_eq!(h.docs.open[&a], BEFORE);
+    assert_eq!(h.read("a.txt"), BEFORE, "every edit was the agent's: saved");
+}
+
+/// A file moved in the app (the shell tells the session) is reviewed at its new path.
+#[test]
+fn undo_follows_a_file_the_user_moved_in_the_app() {
+    let mut h = Harness::new(
+        &[("a.txt", BEFORE)],
+        |cwd| json!([{"do": "write", "path": cwd.join("a.txt"), "content": AFTER}]),
+    );
+    h.turn();
+    let (a, moved) = (h.path("a.txt"), h.path("moved.txt"));
+    fs::rename(&a, &moved).expect("rename");
+    h.session.path_moved(&a, &moved);
+    assert!(h.session.review().file(&a).is_none());
+    assert!(h.session.review().file(&moved).is_some());
+    h.session
+        .review_decision(ReviewDecision::UndoAll, &mut h.docs)
+        .expect("undo");
+    assert_eq!(fs::read_to_string(&moved).expect("read"), BEFORE);
+    assert!(!a.exists(), "the old name is not recreated");
+}
+
+#[test]
+fn undo_follows_a_folder_the_user_moved_in_the_app() {
+    let mut h = Harness::new(
+        &[],
+        |cwd| json!([{"do": "write", "path": cwd.join("d/a.txt"), "content": "new\n"}]),
+    );
+    fs::create_dir(h.path("d")).expect("dir");
+    h.turn();
+    let (d, e) = (h.path("d"), h.path("e"));
+    fs::rename(&d, &e).expect("rename");
+    h.session.path_moved(&d, &e);
+    h.session
+        .review_decision(ReviewDecision::UndoAll, &mut h.docs)
+        .expect("undo");
+    assert!(
+        !e.join("a.txt").exists(),
+        "the file the agent created is gone"
+    );
+    assert!(!d.exists());
+}
+
+/// X1-M4: a file moved outside the app (the session is not told) is not recreated at its old
+/// name by Undo, nor taken for a file the agent deleted.
 #[test]
 fn undo_of_a_file_the_user_moved_is_refused() {
     let mut h = Harness::new(
