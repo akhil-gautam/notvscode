@@ -203,6 +203,25 @@ impl Buffer {
         edits: &[TextEdit],
         selections: &Selections,
     ) -> Result<(u64, Selections), TextError> {
+        self.apply_edits_in(edits, selections, UndoGroup::Break)
+    }
+
+    /// Like [`Buffer::apply_edits`], in the undo step the edits before it are in (unless an
+    /// undo stop came between).
+    pub fn apply_edits_joined(
+        &mut self,
+        edits: &[TextEdit],
+        selections: &Selections,
+    ) -> Result<(u64, Selections), TextError> {
+        self.apply_edits_in(edits, selections, UndoGroup::Join)
+    }
+
+    fn apply_edits_in(
+        &mut self,
+        edits: &[TextEdit],
+        selections: &Selections,
+        group: UndoGroup,
+    ) -> Result<(u64, Selections), TextError> {
         let mut sorted: Vec<&TextEdit> = edits.iter().collect();
         sorted.sort_by_key(|e| (e.range.start, e.range.end));
         for w in sorted.windows(2) {
@@ -214,7 +233,7 @@ impl Buffer {
             .iter()
             .map(|e| (e.range.clone(), e.new_text.as_str()))
             .collect();
-        self.edit(&refs, selections, UndoGroup::Break)
+        self.edit(&refs, selections, group)
     }
 
     pub fn break_undo_group(&mut self) {

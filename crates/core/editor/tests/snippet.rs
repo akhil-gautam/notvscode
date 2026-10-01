@@ -326,6 +326,32 @@ fn a_joined_snippet_after_an_undo_stop_alone_is_its_own_step() {
 }
 
 #[test]
+fn joined_outside_edits_share_the_step_before_them_until_a_stop() {
+    let mut ed = editor("ab|");
+    ed.push_undo_stop();
+    ed.insert_snippet_joined("cd", &[2..2], &|_| None).unwrap();
+    let import = nv_text::TextEdit {
+        range: 0..0,
+        new_text: "use x;\n".into(),
+    };
+    ed.apply_edits_joined(std::slice::from_ref(&import))
+        .unwrap();
+    assert_eq!(ed.rope().to_string(), "use x;\nabcd");
+    exec(&mut ed, "undo");
+    assert_eq!(ed.rope().to_string(), "ab", "one step for both");
+    // With a stop between, the edits are a step of their own.
+    exec(&mut ed, "redo");
+    ed.push_undo_stop();
+    ed.apply_edits_joined(&[nv_text::TextEdit {
+        range: 0..0,
+        new_text: "// c\n".into(),
+    }])
+    .unwrap();
+    exec(&mut ed, "undo");
+    assert_eq!(ed.rope().to_string(), "use x;\nabcd");
+}
+
+#[test]
 fn unclosed_transforms_are_parsed_in_linear_time() {
     // Every `${a/` rescans to the end looking for the closing `}` it will not find; the
     // same for a format section's `until`.

@@ -158,7 +158,7 @@ impl Workbench {
         session
             .view
             .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));
-        let suggestion = {
+        let (suggestion, resolve_index) = {
             let w = session.widget.read(cx);
             let Some(m) = w.matches().get(ix) else { return };
             let Some(s) = w
@@ -168,7 +168,7 @@ impl Workbench {
             else {
                 return;
             };
-            s.clone()
+            (s.clone(), m.index)
         };
         let Some(doc) = self.doc(session.doc) else {
             return;
@@ -187,6 +187,14 @@ impl Workbench {
             escape(&suggestion.text)
         };
         let item = &suggestion.item;
+        // The item's edits may still come (the select-time resolve is out, or one is sent
+        // below): they join this step, and the step ends after them.
+        let resolving = item.additional_text_edits.is_none()
+            && resolves(provider.as_ref())
+            && (self
+                .suggest_resolving
+                .contains_key(&(session.epoch, resolve_index))
+                || !suggestion.resolved);
         let inserted = view.update(cx, |v, cx| {
             v.update_editor(cx, |e| {
                 if let Some(c) = commit {
@@ -236,6 +244,11 @@ impl Workbench {
                     }
                     return None;
                 }
+                // The insertion is a step of its own (`pushUndoStop` after it), so what is
+                // typed next, a commit character included, is another.
+                if !resolving {
+                    e.push_undo_stop();
+                }
                 let first = ranges.first().cloned().unwrap_or_default();
                 // The first insertion's end, for edits resolved later.
                 let grown = e.rope().len_bytes() as isize - len_before as isize;
@@ -250,16 +263,16 @@ impl Workbench {
             return;
         };
         // Resolved already (when selected) or not, the edits may still be on their way.
-        if item.additional_text_edits.is_none() && resolves(provider.as_ref()) {
+        if resolving {
             let late = LateEdits {
                 doc: session.doc,
                 end,
                 version,
             };
-            let index = session.widget.read(cx).matches().get(ix).map(|m| m.index);
             // The resolve that selecting the item sent is still out: its reply is the one.
-            if let Some(waiting) =
-                index.and_then(|i| self.suggest_resolving.get_mut(&(session.epoch, i)))
+            if let Some(waiting) = self
+                .suggest_resolving
+                .get_mut(&(session.epoch, resolve_index))
             {
                 *waiting = Some(late);
             } else {
@@ -285,9 +298,9 @@ impl Workbench {
         };
         let request = server.server.request::<ResolveCompletionItem>(item);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(resolved) = request.await else { return };
+            let edits = request.await.ok().and_then(|r| r.additional_text_edits);
             update_workbench(&this, cx, move |wb, _, cx| {
-                wb.apply_late_edits(late, resolved.additional_text_edits, cx)
+                wb.apply_late_edits(late, edits, cx)
             })
             .await;
         })
@@ -307,20 +320,23 @@ impl Workbench {
         let Some(doc) = self.doc(late.doc) else {
             return;
         };
-        let Some(edits) = edits.filter(|e| !e.is_empty()) else {
-            return;
-        };
+        let edits = edits.unwrap_or_default();
         doc.view.clone().update(cx, |v, cx| {
             v.update_editor(cx, |e| {
                 if e.version() != late.version {
                     return;
                 }
-                let edits = nv_lsp::text_edits(e.rope(), &edits);
-                if edits.iter().any(|x| x.range.start > late.end) {
+                if edits.is_empty() {
+                    e.push_undo_stop();
                     return;
                 }
-                e.push_undo_stop();
-                if let Err(err) = e.apply_edits(&edits) {
+                let edits = nv_lsp::text_edits(e.rope(), &edits);
+                if edits.iter().any(|x| x.range.start > late.end) {
+                    e.push_undo_stop();
+                    return;
+                }
+                // Part of the accept's step (nothing was typed since), which ends here.
+                if let Err(err) = e.apply_edits_joined(&edits) {
                     tracing::warn!(%err, "resolved completion edits not applied");
                 }
                 e.push_undo_stop();
@@ -446,11 +462,15 @@ impl Workbench {
             let reply = request.await;
             let _ = this.update(cx, |wb, cx| {
                 let late = wb.suggest_resolving.remove(&(epoch, index)).flatten();
-                let Ok(resolved) = reply else { return };
                 // An accept came while it was out: its edits go in now.
                 if let Some(late) = late {
-                    wb.apply_late_edits(late, resolved.additional_text_edits.clone(), cx);
+                    let edits = reply
+                        .as_ref()
+                        .ok()
+                        .and_then(|r| r.additional_text_edits.clone());
+                    wb.apply_late_edits(late, edits, cx);
                 }
+                let Ok(resolved) = reply else { return };
                 let Some(s) = wb.suggest.as_ref().filter(|s| s.epoch == epoch) else {
                     return;
                 };

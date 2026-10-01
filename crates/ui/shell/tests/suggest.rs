@@ -547,9 +547,9 @@ fn an_accept_while_the_item_resolves_waits_for_that_one_request(cx: &mut TestApp
         h.text(cx) == "use imported;\nImported\n"
     });
     assert_eq!(resolves(&h, cx), 1);
-    // The late import is a step of its own.
+    // The late import joins the accept's undo step (it is one step with it).
     keys(&h, cx, "cmd-z");
-    assert_eq!(h.text(cx), "Imported\n");
+    assert_eq!(h.text(cx), "Impo\n");
 }
 
 #[gpui::test]
@@ -568,4 +568,66 @@ fn resolved_edits_are_dropped_when_the_text_changed_meanwhile(cx: &mut TestAppCo
         "Imported!\n",
         "the import would land in changed text"
     );
+}
+
+#[gpui::test]
+fn typing_right_after_an_accept_is_its_own_undo_step(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "Impo\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 4);
+    until(cx, "the item resolved", |cx| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.suggest_widget().and_then(|w| {
+                    w.read(cx)
+                        .selected_suggestion()
+                        .map(|s| s.item.additional_text_edits.is_some())
+                })
+            })
+            .unwrap()
+            == Some(true)
+    });
+    keys(&h, cx, "enter");
+    typed(&h, cx, " x");
+    assert_eq!(h.text(cx), "use imported;\nImported x\n");
+    // One undo takes back what was typed, not the item too.
+    keys(&h, cx, "cmd-z");
+    assert_eq!(h.text(cx), "use imported;\nImported\n");
+    keys(&h, cx, "cmd-z");
+    assert_eq!(h.text(cx), "Impo\n");
+}
+
+#[gpui::test]
+fn a_second_resolve_is_not_sent_for_an_item_that_resolved_without_edits(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\nap\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 17);
+    // Selecting the item resolved it (its documentation arrives, no edits).
+    until(cx, "the resolve", |cx| resolves(&h, cx) == 1);
+    wait_ms(cx, 100);
+    keys(&h, cx, "enter");
+    wait_ms(cx, 300);
+    assert_eq!(h.text(cx), "let apple = 1;\napple\n");
+    assert_eq!(resolves(&h, cx), 1, "accepting resolves nothing again");
+}
+
+#[gpui::test]
+fn typing_after_a_pure_insertion_accept_is_its_own_undo_step(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    // Nothing typed yet, so the accept replaces nothing: a plain insertion.
+    let p = h.file("a.rs", "let apple = 1;\n\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 15);
+    keys(&h, cx, "enter");
+    wait_ms(cx, 300);
+    let accepted = h.text(cx);
+    assert_ne!(accepted, "let apple = 1;\n\n", "an item went in");
+    typed(&h, cx, "x");
+    keys(&h, cx, "cmd-z");
+    assert_eq!(h.text(cx), accepted, "one undo takes back only the x");
 }

@@ -540,10 +540,24 @@ impl Editor {
     /// byte ranges into the current text, in any order, not overlapping. They are one undo
     /// step of their own, and selections follow the text. Read-only editors ignore them.
     pub fn apply_edits(&mut self, edits: &[TextEdit]) -> Result<(), EditorError> {
+        self.apply_outside_edits(edits, false)
+    }
+
+    /// Like [`Editor::apply_edits`], but in the undo step the edits before it are in, unless
+    /// [`Editor::push_undo_stop`] came between (an accepted completion's late edits).
+    pub fn apply_edits_joined(&mut self, edits: &[TextEdit]) -> Result<(), EditorError> {
+        self.apply_outside_edits(edits, true)
+    }
+
+    fn apply_outside_edits(&mut self, edits: &[TextEdit], joined: bool) -> Result<(), EditorError> {
         if self.options.read_only || edits.is_empty() {
             return Ok(());
         }
-        let (_, mapped) = self.buffer.apply_edits(edits, &self.selections)?;
+        let (_, mapped) = if joined {
+            self.buffer.apply_edits_joined(edits, &self.selections)?
+        } else {
+            self.buffer.apply_edits(edits, &self.selections)?
+        };
         self.selections = clip_selections(self.buffer.rope(), &mapped);
         self.sync_changes();
         Ok(())
