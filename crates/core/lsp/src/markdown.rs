@@ -46,10 +46,19 @@ pub enum Inline {
     Break,
 }
 
+/// `text` cut to [`MAX_MARKDOWN_CHARS`] chars.
+fn cap(text: &str) -> &str {
+    match text.char_indices().nth(MAX_MARKDOWN_CHARS) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
+}
+
 /// Plain text (`MarkupKind::PlainText`) as blocks: a paragraph per paragraph, the line
 /// breaks kept (`MarkdownString.appendText` escapes and keeps them).
 pub fn plain(text: &str) -> Vec<Block> {
-    text.split("\n\n")
+    cap(text)
+        .split("\n\n")
         .filter(|p| !p.trim().is_empty())
         .map(|p| {
             let mut inlines = Vec::new();
@@ -80,7 +89,7 @@ pub fn hover_contents(contents: &HoverContents) -> Vec<Vec<Block>> {
         MarkedString::String(s) => parse(s),
         MarkedString::LanguageString(l) => vec![Block::Code {
             language: Some(l.language.clone()),
-            text: l.value.clone(),
+            text: cap(&l.value).to_string(),
         }],
     };
     let parts = match contents {
@@ -93,10 +102,7 @@ pub fn hover_contents(contents: &HoverContents) -> Vec<Vec<Block>> {
 
 /// Parse `text` into blocks.
 pub fn parse(text: &str) -> Vec<Block> {
-    let text = match text.char_indices().nth(MAX_MARKDOWN_CHARS) {
-        Some((end, _)) => &text[..end],
-        None => text,
-    };
+    let text = cap(text);
     let lines: Vec<&str> = text.lines().collect();
     parse_lines(&lines, 0)
 }
@@ -352,7 +358,9 @@ fn closing(chars: &[char], from: usize, delim: char, n: usize) -> Option<usize> 
             c if c == delim => {
                 let run = chars[i..].iter().take_while(|x| **x == delim).count();
                 // Not after whitespace (a right-flanking run).
-                if run >= n && i > from && !chars[i - 1].is_whitespace() {
+                // And `_` is not one when a word goes on after it (`snake_case`).
+                let in_word = delim == '_' && chars.get(i + n).is_some_and(|x| x.is_alphanumeric());
+                if run >= n && i > from && !chars[i - 1].is_whitespace() && !in_word {
                     return Some(i);
                 }
                 i += run;
@@ -484,10 +492,7 @@ fn parse_inlines(chars: &[char], out: &mut Vec<Inline>, depth: usize) {
                 } else {
                     None
                 };
-                if opens
-                    && let Some(end) = found
-                    && !(c == '_' && chars.get(end + n).is_some_and(|x| x.is_alphanumeric()))
-                {
+                if opens && let Some(end) = found {
                     let mut inner = Vec::new();
                     parse_inlines(&chars[i + n..end], &mut inner, depth + 1);
                     let inner = merge_text(inner);

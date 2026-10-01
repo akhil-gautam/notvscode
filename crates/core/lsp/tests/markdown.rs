@@ -243,3 +243,43 @@ fn nesting_within_the_cap_renders_as_before() {
     let blocks = parse(md);
     assert_eq!(block_depth(&blocks), 2);
 }
+
+#[test]
+fn underscore_closers_inside_words_are_not_rescanned_by_every_opener() {
+    // Every `_a` opener finds the same `_` in `a_b`, which is inside a word and so no
+    // closer: one failed search is enough for all of them.
+    let md = format!("{}_a_b", "_a ".repeat(30_000));
+    let start = std::time::Instant::now();
+    let blocks = parse(&md);
+    let took = start.elapsed();
+    assert!(!blocks.is_empty());
+    assert!(took.as_secs_f32() < 1.0, "{took:?}");
+}
+
+#[test]
+fn plain_text_and_code_hovers_are_cut_like_markdown() {
+    let big = "x".repeat(5_000_000);
+    let chars = |blocks: &[Block]| -> usize {
+        blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(i) => i
+                    .iter()
+                    .map(|i| match i {
+                        Inline::Text(t) => t.chars().count(),
+                        _ => 0,
+                    })
+                    .sum(),
+                Block::Code { text, .. } => text.chars().count(),
+                _ => 0,
+            })
+            .sum()
+    };
+    assert!(chars(&plain(&big)) <= nv_lsp::markdown::MAX_MARKDOWN_CHARS);
+    let contents = HoverContents::Scalar(MarkedString::LanguageString(LanguageString {
+        language: "rust".into(),
+        value: big,
+    }));
+    let parts = hover_contents(&contents);
+    assert!(chars(&parts[0]) <= nv_lsp::markdown::MAX_MARKDOWN_CHARS);
+}
