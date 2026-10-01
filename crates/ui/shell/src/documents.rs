@@ -839,7 +839,7 @@ impl Workbench {
     }
 
     /// Close `id` in every group that shows it, without asking.
-    pub(crate) fn forget_document(&mut self, id: DocId) {
+    pub fn forget_document(&mut self, id: DocId) {
         while let Some(group) = self.groups.groups().iter().position(|g| g.contains(id)) {
             self.groups.close(group, id);
         }

@@ -184,3 +184,28 @@ fn an_undisturbed_slow_rename_still_applies(cx: &mut TestAppContext) {
     let text = rename_with_slow_server(cx, |_, _| {});
     assert_eq!(text, "fn pear() {}\npear();\n");
 }
+
+/// A document that closes while its rename box is open takes the box with it (no key can
+/// close the document without first blurring the box, so the document is forgotten as an
+/// explorer delete or a workspace edit forgets it).
+#[gpui::test]
+fn closing_the_document_ends_its_rename(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 16..16);
+    open_box(&h, cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            let id = wb.active_document().unwrap().id;
+            wb.forget_document(id);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.rename_widget().is_none())
+            .unwrap()
+    );
+}

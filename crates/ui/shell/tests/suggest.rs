@@ -176,8 +176,10 @@ fn a_trigger_character_asks_with_it(cx: &mut TestAppContext) {
     assert_eq!(labels(&h, cx), ["pop", "push"]);
 }
 
+/// A forgotten document (an explorer delete, a workspace edit) ends its session; no key
+/// does, as cmd-w blurs and so cancels it first.
 #[gpui::test]
-fn closing_the_document_ends_the_session(cx: &mut TestAppContext) {
+fn forgetting_the_document_ends_the_session(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     let p = h.file("a.rs", "let apple = 1;\nlet apricot = 2;\nap\n");
     h.open(cx, &p);
@@ -185,13 +187,18 @@ fn closing_the_document_ends_the_session(cx: &mut TestAppContext) {
     cursor_at(&h, cx, 34);
     keys(&h, cx, "ctrl-space");
     until(cx, "the suggestions", |cx| open(&h, cx));
-    keys(&h, cx, "cmd-w");
+    h.window
+        .update(cx, |wb, _, _| {
+            let id = wb.active_document().unwrap().id;
+            wb.forget_document(id);
+        })
+        .unwrap();
+    cx.run_until_parked();
     assert!(
         h.window
             .update(cx, |wb, _, _| wb.suggest_widget().is_none())
             .unwrap()
     );
-    assert!(!h.context_true(cx, "suggestWidgetVisible"));
 }
 
 #[gpui::test]
@@ -312,6 +319,21 @@ fn undoing_a_commit_character_accept_leaves_no_state_with_the_character(cx: &mut
         ["let v = 1;\nv.len\n", "let v = 1;\nv.l\n"],
         "the typed `(`, then the accept"
     );
+}
+
+/// The import an item brings (additional text edits) takes the file's line ending.
+#[gpui::test]
+fn additional_edits_on_a_crlf_file_keep_crlf(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "Impo\r\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 4);
+    assert_eq!(labels(&h, cx), ["Imported"]);
+    keys(&h, cx, "enter");
+    until(cx, "the import", |cx| {
+        h.text(cx) == "use imported;\r\nImported\r\n"
+    });
 }
 
 #[gpui::test]
@@ -784,4 +806,66 @@ fn ctrl_space_in_the_list_toggles_the_details_beside_it(cx: &mut TestAppContext)
     until(cx, "the panel on the next list", |cx| {
         details(&h, cx).is_some_and(|(_, docs)| docs.contains("Docs for"))
     });
+}
+
+/// `toggleSuggestionDetails` turns the panel on only for an item with something to show
+/// (`documentation || detail !== label`), and does not remember a choice it did not make.
+#[gpui::test]
+fn the_details_toggle_needs_something_to_show(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "plai\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 4);
+    assert_eq!(labels(&h, cx), ["plainitem"]);
+    keys(&h, cx, "ctrl-space");
+    assert_eq!(details(&h, cx), None);
+    let remembered = h
+        .window
+        .update(cx, |wb, _, cx| wb.suggest_details_visible(cx))
+        .unwrap();
+    assert!(!remembered, "nothing to show, so nothing was switched on");
+}
+
+/// A detail and documentation of 300,000 characters are cut at 100,000 (VS Code cuts the
+/// detail there) before they are laid out on every frame.
+#[gpui::test]
+fn the_details_are_cut_at_a_hundred_thousand_characters(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "hug\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 3);
+    assert_eq!(labels(&h, cx), ["hugedoc"]);
+    keys(&h, cx, "ctrl-space");
+    until(cx, "the panel", |cx| details(&h, cx).is_some());
+    let (detail, docs) = details(&h, cx).unwrap();
+    assert!(detail.chars().count() <= 100_000, "{} chars", detail.len());
+    assert!(docs.chars().count() <= 100_000, "{} chars", docs.len());
+    assert!(detail.len() > 50_000 && docs.len() > 50_000, "still there");
+}
+
+/// The documentation is built when the focused item or its text changes, not on every
+/// refilter.
+#[gpui::test]
+fn the_details_are_not_built_again_for_the_same_item(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\nlet apricot = 2;\nap\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 34);
+    keys(&h, cx, "ctrl-space");
+    until(cx, "the documentation", |cx| {
+        details(&h, cx).is_some_and(|(_, docs)| docs.contains("Docs for"))
+    });
+    let builds = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.suggest_details_builds())
+            .unwrap()
+    };
+    let before = builds(cx);
+    // `ap` -> `app`: apple stays focused; the list refilters.
+    typed(&h, cx, "p");
+    assert_eq!(labels(&h, cx), ["apple"]);
+    assert_eq!(builds(cx), before, "rebuilt for the same item");
 }

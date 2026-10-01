@@ -169,3 +169,25 @@ fn a_parameter_is_found_by_its_offsets_or_its_name_standing_alone() {
     assert_eq!(parameter_range(&s, 3), None);
     assert_eq!(parameter_range(&s, 4), None);
 }
+
+/// The same for the signature hints of a document forgotten while they show.
+#[gpui::test]
+fn closing_the_document_ends_its_hints(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn add() {}\nadd(1, \n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    end_of_text(&h, cx);
+    keys(&h, cx, "up end");
+    keys(&h, cx, "shift-cmd-space");
+    until(cx, "the parameter hints", |cx| hints(&h, cx).is_some());
+    h.window
+        .update(cx, |wb, _, _| {
+            let id = wb.active_document().unwrap().id;
+            wb.forget_document(id);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(hints(&h, cx), None);
+    assert!(!h.context_true(cx, "parameterHintsVisible"));
+}

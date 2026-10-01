@@ -99,12 +99,23 @@ pub enum Doc {
     Markdown(Vec<Node>),
 }
 
+/// The most of a plain text shown (VS Code cuts a completion item's `detail` at this).
+pub(crate) const MAX_PLAIN_CHARS: usize = 100_000;
+
+/// `s` cut to [`MAX_PLAIN_CHARS`] characters.
+pub(crate) fn capped(s: &str) -> String {
+    match s.char_indices().nth(MAX_PLAIN_CHARS) {
+        Some((end, _)) => s[..end].to_string(),
+        None => s.to_string(),
+    }
+}
+
 impl Doc {
     pub(crate) fn new(doc: &Documentation, style: &MarkdownStyle, wb: &Workbench) -> Option<Doc> {
         match doc {
-            Documentation::String(s) if !s.trim().is_empty() => Some(Doc::Plain(s.clone())),
+            Documentation::String(s) if !s.trim().is_empty() => Some(Doc::Plain(capped(s))),
             Documentation::MarkupContent(m) if !m.value.trim().is_empty() => Some(match m.kind {
-                MarkupKind::PlainText => Doc::Plain(m.value.clone()),
+                MarkupKind::PlainText => Doc::Plain(capped(&m.value)),
                 MarkupKind::Markdown => Doc::Markdown(markdown_view::build(
                     &nv_lsp::markdown::parse(&m.value),
                     style,

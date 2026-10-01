@@ -255,6 +255,35 @@ fn closing_a_document_closes_its_action_list(cx: &mut TestAppContext) {
     assert_eq!(rows(&h, cx), None);
 }
 
+/// A multi-line edit from an action lands with the document's line endings, not the
+/// server's `\n`.
+#[gpui::test]
+fn a_code_action_edit_on_a_crlf_file_keeps_crlf(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    open(&h, cx, "let lazy = 1;\r\nlet two = 2;\r\n", 0);
+    cursor_at(&h, cx, 5);
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::dispatch_command(
+                "editor.action.sourceAction",
+                &nv_command::Args::none(),
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    until(cx, "the source actions", |cx| rows(&h, cx).is_some());
+    keys(&h, cx, "enter");
+    // The command inserts a comment line of `\n`s at the top.
+    until(cx, "the command's edit", |cx| {
+        h.text(cx).starts_with("// applied")
+    });
+    assert_eq!(
+        h.text(cx),
+        "// applied\r\nlet lazy = 1;\r\nlet two = 2;\r\n"
+    );
+}
+
 #[gpui::test]
 fn the_light_bulb_shows_where_the_cursor_rests_on_actions(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);

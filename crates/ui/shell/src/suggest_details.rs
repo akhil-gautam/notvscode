@@ -39,9 +39,17 @@ pub(crate) struct ListRect {
     pub editor_height: f32,
 }
 
+/// What the panel's content was built from: the session, the item, whether its
+/// documentation had arrived and the length of its detail.
+type Built = (u64, usize, bool, usize);
+
 pub struct SuggestDetails {
     detail: String,
     docs: Option<Doc>,
+    /// Nothing worth a panel (`isEmpty`: no documentation, and no detail unless it differs
+    /// from the label).
+    empty: bool,
+    built: Option<Built>,
     style: MarkdownStyle,
     width: f32,
     max_height: f32,
@@ -52,6 +60,8 @@ impl SuggestDetails {
         SuggestDetails {
             detail: String::new(),
             docs: None,
+            empty: true,
+            built: None,
             style,
             width: WIDTH,
             max_height: 0.0,
@@ -70,7 +80,7 @@ impl SuggestDetails {
 
     /// `isEmpty`: nothing to show for the item, so the panel is not either.
     pub fn is_empty(&self) -> bool {
-        self.detail.trim().is_empty() && self.docs.is_none()
+        self.empty
     }
 }
 
@@ -171,7 +181,27 @@ pub(crate) fn place(list: ListRect, prefer_below: bool) -> (f32, f32, f32, f32) 
     (best.1, best.2, best.3, best.4)
 }
 
+/// `mht`: documentation, or a detail that is not just the label.
+fn has_content(item: &nv_lsp::lsp::CompletionItem) -> bool {
+    use nv_lsp::lsp::Documentation;
+    let docs = match &item.documentation {
+        Some(Documentation::String(s)) => !s.trim().is_empty(),
+        Some(Documentation::MarkupContent(m)) => !m.value.trim().is_empty(),
+        None => false,
+    };
+    docs || item
+        .detail
+        .as_deref()
+        .is_some_and(|d| !d.trim().is_empty() && d != item.label)
+}
+
 impl Workbench {
+    /// How many times the panel's content was built. For tests.
+    #[doc(hidden)]
+    pub fn suggest_details_builds(&self) -> usize {
+        self.suggest_details_builds
+    }
+
     /// `expandSuggestionDocs`: whether the panel opens beside the list.
     pub fn suggest_details_visible(&self, cx: &gpui::App) -> bool {
         crate::folder::storage(cx).is_some_and(|s| s.expand_suggestion_docs)
@@ -179,11 +209,15 @@ impl Workbench {
 
     /// `toggleSuggestionDetails`: open or close the panel, remembering the choice.
     pub fn suggest_toggle_details(&mut self, cx: &mut Context<Self>) {
-        let focused = self
-            .suggest
-            .as_ref()
-            .is_some_and(|s| s.widget.read(cx).selected().is_some());
-        if !focused {
+        let Some(item) = self.suggest.as_ref().and_then(|s| {
+            let w = s.widget.read(cx);
+            w.selected()?;
+            w.selected_suggestion().map(|s| s.item.clone())
+        }) else {
+            return;
+        };
+        // `mht`: it turns on only for an item with something to show.
+        if !self.suggest_details_visible(cx) && !has_content(&item) {
             return;
         }
         let visible = !self.suggest_details_visible(cx);
@@ -210,27 +244,42 @@ impl Workbench {
         let focused = {
             let w = widget.read(cx);
             (w.state() == WidgetState::Open)
-                .then(|| w.selected_suggestion().cloned())
+                .then(|| {
+                    let index = w.matches().get(w.selected()?)?.index;
+                    Some((index, w.selected_suggestion()?.clone()))
+                })
                 .flatten()
         };
-        let (Some(suggestion), Some(rect), true) =
+        let (Some((index, suggestion)), Some(rect), true) =
             (focused, rect, self.suggest_details_visible(cx))
         else {
             return hide(&view, cx);
         };
         let item = &suggestion.item;
-        let docs = item
-            .documentation
-            .as_ref()
-            .and_then(|d| Doc::new(d, &details.read(cx).style, self));
-        let detail = item.detail.clone().unwrap_or_default();
-        let empty = details.update(cx, |d, cx| {
-            d.detail = detail;
-            d.docs = docs;
-            cx.notify();
-            d.is_empty()
-        });
-        if empty {
+        // The same item in the same state shows what was built for it already.
+        let key: Built = (
+            self.suggest.as_ref().map_or(0, |s| s.epoch),
+            index,
+            item.documentation.is_some(),
+            item.detail.as_ref().map_or(0, String::len),
+        );
+        if details.read(cx).built != Some(key) {
+            let docs = item
+                .documentation
+                .as_ref()
+                .and_then(|d| Doc::new(d, &details.read(cx).style, self));
+            let detail = crate::parameter_hints::capped(item.detail.as_deref().unwrap_or_default());
+            let same_as_label = detail == item.label;
+            self.suggest_details_builds += 1;
+            details.update(cx, |d, cx| {
+                d.empty = docs.is_none() && (detail.trim().is_empty() || same_as_label);
+                d.detail = detail;
+                d.docs = docs;
+                d.built = Some(key);
+                cx.notify();
+            });
+        }
+        if details.read(cx).is_empty() {
             return hide(&view, cx);
         }
         let head = view.read(cx).editor().selections().primary().head;

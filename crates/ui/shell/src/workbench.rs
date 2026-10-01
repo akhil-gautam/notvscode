@@ -188,6 +188,8 @@ pub struct Workbench {
     pub(crate) suggest_task: Option<gpui::Task<()>>,
     /// Resolves of the suggest widget's items in flight, by (session epoch, item index);
     /// an accept that comes meanwhile leaves where its edits go.
+    /// How many times the details panel's content was built (a test reads it).
+    pub(crate) suggest_details_builds: usize,
     pub(crate) suggest_resolving:
         std::collections::HashMap<(u64, usize), Option<crate::suggest_accept::LateEdits>>,
     /// The hover shown, or being worked out.
@@ -405,6 +407,7 @@ impl Workbench {
             suggest_epoch: 0,
             choice_listed: None,
             suggest_task: None,
+            suggest_details_builds: 0,
             suggest_resolving: std::collections::HashMap::new(),
             hover: Default::default(),
             parameter_hints: Default::default(),

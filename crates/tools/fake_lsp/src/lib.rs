@@ -706,10 +706,12 @@ impl<W: Write> Server<W> {
                     Ok(i) => i,
                     Err(_) => return Value::Null,
                 };
-                item.documentation = Some(Documentation::MarkupContent(MarkupContent {
-                    kind: MarkupKind::Markdown,
-                    value: format!("Docs for `{}`", item.label),
-                }));
+                if item.data != Some(json!({"nodocs": true})) && item.documentation.is_none() {
+                    item.documentation = Some(Documentation::MarkupContent(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: format!("Docs for `{}`", item.label),
+                    }));
+                }
                 if item.data == Some(json!({"import": true})) {
                     item.additional_text_edits = Some(vec![TextEdit {
                         range: Range::new(Position::new(0, 0), Position::new(0, 0)),
@@ -898,6 +900,21 @@ impl<W: Write> Server<W> {
                 });
             }
         }
+        // Nothing to show in the details panel, before or after resolving.
+        items.push(CompletionItem {
+            label: "plainitem".into(),
+            kind: Some(CompletionItemKind::VARIABLE),
+            data: Some(json!({"nodocs": true})),
+            ..Default::default()
+        });
+        // A detail and documentation far bigger than anyone reads.
+        items.push(CompletionItem {
+            label: "hugedoc".into(),
+            kind: Some(CompletionItemKind::VARIABLE),
+            detail: Some("d".repeat(300_000)),
+            documentation: Some(Documentation::String("x".repeat(300_000))),
+            ..Default::default()
+        });
         // Resolving it adds an import at the top.
         items.push(CompletionItem {
             label: "Imported".into(),

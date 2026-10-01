@@ -498,13 +498,17 @@ impl LspHub {
 
     /// Stop the servers no document has used for [`IDLE_TIMEOUT`]. Call it now and then
     /// (the app does every half minute); a server is idle from the first call that finds
-    /// no document open in it.
+    /// no document open in it. The server of the workspace folder stays, as workspace
+    /// symbol search needs it with no document open; the ones that serve files outside it
+    /// (a definition in the standard library) are the ones that pile up.
     pub fn stop_idle(&mut self, now: Instant) {
         let mut stopped = false;
-        let documents = &self.documents;
+        let (documents, workspace) = (&self.documents, &self.workspace);
         self.servers.retain_mut(|i| {
             let id = i.server.id();
-            if documents.values().any(|d| d.server == Some(id)) {
+            if Some(&i.root) == workspace.as_ref()
+                || documents.values().any(|d| d.server == Some(id))
+            {
                 i.idle_since = None;
                 return true;
             }

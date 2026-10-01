@@ -601,10 +601,11 @@ fn files_outside_the_workspace_share_one_running_server_per_spec() {
 }
 
 #[test]
-fn a_server_with_no_open_documents_stops_after_five_minutes() {
+fn a_server_outside_the_workspace_with_no_open_documents_stops_after_five_minutes() {
     use nv_lsp::IDLE_TIMEOUT;
     let mut hub = hub(&[]);
-    let (a, b) = (path("a.fake"), path("b.fake"));
+    let outside = |name: &str| PathBuf::from("/elsewhere").join(name);
+    let (a, b) = (outside("a.fake"), outside("b.fake"));
     hub.open(&a, "fake", &Rope::from_str("a"));
     hub.open(&b, "fake", &Rope::from_str("b"));
     ready(&mut hub, &a);
@@ -641,6 +642,26 @@ fn a_server_with_no_open_documents_stops_after_five_minutes() {
     hub.open(&a, "fake", &Rope::from_str("again"));
     ready(&mut hub, &a);
     assert_eq!(server_text(&hub, &a).as_deref(), Some("again"));
+}
+
+/// The workspace's own server stays: workspace symbol search asks it with no document of
+/// the language open.
+#[test]
+fn the_workspace_server_is_not_stopped_when_idle() {
+    use nv_lsp::IDLE_TIMEOUT;
+    let mut hub = hub(&[]);
+    let a = path("a.fake");
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    ready(&mut hub, &a);
+    hub.close(&a);
+    let t0 = Instant::now();
+    hub.stop_idle(t0);
+    hub.stop_idle(t0 + IDLE_TIMEOUT * 3);
+    assert_eq!(hub.running().len(), 1);
+    assert!(
+        !hub.servers().is_empty(),
+        "still answers workspace requests"
+    );
 }
 
 #[test]
@@ -723,4 +744,54 @@ fn a_server_asked_for_before_the_login_environment_is_ready_starts_when_it_is() 
         !events.iter().any(|e| matches!(e, HubEvent::Missing { .. })),
         "{events:?}"
     );
+}
+
+/// A server that closes its output but stays alive is killed by the reaper; the hub hears
+/// of it as a server that failed to start (it never initialized), and the restart command
+/// starts a working one.
+#[test]
+fn a_server_that_closes_stdout_but_stays_alive_is_reported_and_can_be_restarted() {
+    use std::process::{Command, Stdio};
+    let launches = std::sync::atomic::AtomicUsize::new(0);
+    let launcher = move |command: &nv_lsp::ServerCommand, root: &Path| {
+        if launches.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            Command::new("sh")
+                .args(["-c", "exec 1>&-; sleep 60"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map(nv_lsp::Transport::Process)
+        } else {
+            common::fake_launcher(command, root)
+        }
+    };
+    let mut hub = LspHub::new(HubConfig {
+        registry: Registry {
+            specs: vec![ServerSpec::new("Fake", &["fake"], &[("nv-fake-lsp", &[])])],
+        },
+        search: SearchPath::Verbatim,
+        launcher: Arc::new(launcher),
+    });
+    hub.set_workspace(Some(PathBuf::from("/ws")));
+    let p = path("a.fake");
+    hub.open(&p, "fake", &Rope::from_str("a"));
+    let exits = Cell::new(0);
+    let events = pump_with(
+        &mut hub,
+        "the reaped server to be reported",
+        |ev| {
+            count_exits(ev, &exits);
+            Instant::now()
+        },
+        |_, evs| evs.iter().any(|e| matches!(e, HubEvent::Failed { .. })),
+    );
+    assert_eq!(exits.get(), 1, "the reaper's Exited reached the hub");
+    assert!(events.iter().any(
+        |e| matches!(e, HubEvent::Failed { message, .. } if message.contains("failed to start"))
+    ));
+    assert!(hub.running().is_empty());
+    hub.restart(Some(&p));
+    ready(&mut hub, &p);
+    assert_eq!(server_text(&hub, &p).as_deref(), Some("a"));
 }
