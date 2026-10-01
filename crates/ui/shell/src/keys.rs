@@ -122,12 +122,6 @@ pub struct DeclinedKeystroke {
 }
 impl Global for DeclinedKeystroke {}
 
-/// Global commands whose chords a focused terminal takes for its own commands.
-const TERMINAL_SHADOWED: [&str; 2] = [
-    "workbench.action.moveEditorToNextGroup",
-    "workbench.action.moveEditorToPreviousGroup",
-];
-
 /// Installed via `cx.intercept_keystrokes`. Runs before gpui's own binding/action dispatch
 /// (and, on macOS, before the input handler receives a printable key unless IME composition
 /// is active — the platform layer sends composing keys to the IME first).
@@ -200,15 +194,8 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     // binds them `when: editorFocus`).
     let editor_focus = ctx.is_true("editorTextFocus");
     let widget_focus = ctx.is_true("editorFocus");
-    // The terminal owns these chords while it has the focus (VS Code's
-    // `terminal.resizePaneLeft/Right`, `when: terminalFocus`); that command is not
-    // implemented here, and the global binding it would shadow must not run instead.
-    let terminal_focus = ctx.is_true("terminalFocus");
     let keep = |command: &str| {
-        !(terminal_focus && TERMINAL_SHADOWED.contains(&command))
-            && (editor_focus
-                || !is_editor_command(command)
-                || (widget_focus && is_find_command(command)))
+        editor_focus || !is_editor_command(command) || (widget_focus && is_find_command(command))
     };
 
     let (resolution, had_pending, since) = cx.update_global::<KeymapGlobal, _>(|km, _| {

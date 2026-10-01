@@ -282,3 +282,59 @@ fn resolve_chords_where_skips_rejected_commands() {
         Resolution::Pending
     );
 }
+
+const TERMINAL: &str = r#"[
+  { "key": "ctrl+cmd+left", "command": "global.moveEditor" },
+  { "key": "ctrl+cmd+left", "command": "terminal.notImplemented",
+    "when": "terminalFocus && terminalProcessSupported" },
+  { "key": "shift+cmd+f", "command": "global.findInFiles" },
+  { "key": "shift+cmd+f", "command": "terminal.alsoNotImplemented",
+    "when": "terminalFocus && terminalTextSelected" },
+  { "key": "cmd+j", "command": "other.notImplemented", "when": "editorTextFocus" },
+  { "key": "cmd+j", "command": "mixed.notImplemented",
+    "when": "terminalFocus || editorTextFocus" }
+]"#;
+
+fn implemented(id: &str) -> bool {
+    id.starts_with("global.")
+}
+
+/// A default binding of the terminal whose command is not implemented still takes its key
+/// while the terminal has the focus, as in VS Code, where it outranks the global binding
+/// registered before it: dropping it would let that global command run.
+#[test]
+fn an_unimplemented_terminal_binding_still_shadows_the_global_one() {
+    let mut km = Keymap::new();
+    let report = km.load_layer(Layer::Default, TERMINAL, &implemented);
+    assert_eq!((report.loaded, report.dropped_unregistered), (2, 4));
+    let resolve = |ctx: &ContextKeys, key: &str| match km.resolve(&[], &chord(key), ctx) {
+        Resolution::Match { command, .. } => command,
+        other => format!("{other:?}"),
+    };
+    let mut ctx = ContextKeys::new();
+    assert_eq!(resolve(&ctx, "ctrl+cmd+left"), "global.moveEditor");
+    ctx.set_bool("terminalFocus", true);
+    ctx.set_bool("terminalProcessSupported", true);
+    assert_eq!(resolve(&ctx, "ctrl+cmd+left"), "terminal.notImplemented");
+    // Not when the terminal's condition does not hold.
+    assert_eq!(resolve(&ctx, "shift+cmd+f"), "global.findInFiles");
+    ctx.set_bool("terminalTextSelected", true);
+    assert_eq!(resolve(&ctx, "shift+cmd+f"), "terminal.alsoNotImplemented");
+    // A binding that does not need the terminal in every branch is dropped, as always.
+    let mut ctx = ContextKeys::new();
+    ctx.set_bool("editorTextFocus", true);
+    assert!(resolve(&ctx, "cmd+j").contains("NoMatch"));
+    // And so is any in the user's layer (the user's own keybindings.json).
+    let mut user = Keymap::new();
+    let report = user.load_layer(Layer::User, TERMINAL, &implemented);
+    assert_eq!((report.loaded, report.dropped_unregistered), (2, 4));
+    assert!(matches!(
+        user.resolve(&[], &chord("ctrl+cmd+left"), &{
+            let mut c = ContextKeys::new();
+            c.set_bool("terminalFocus", true);
+            c.set_bool("terminalProcessSupported", true);
+            c
+        }),
+        Resolution::Match { command, .. } if command == "global.moveEditor"
+    ));
+}

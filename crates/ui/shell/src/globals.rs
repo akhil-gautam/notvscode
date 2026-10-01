@@ -42,7 +42,8 @@ pub fn dispatch_command(id: &str, args: &Args, window: &mut Window, cx: &mut App
             true
         }
         None => {
-            tracing::warn!(command = id, "no handler registered");
+            // (Also a terminal binding that is not implemented, which holds its keys.)
+            tracing::debug!(command = id, "no handler registered");
             false
         }
     }

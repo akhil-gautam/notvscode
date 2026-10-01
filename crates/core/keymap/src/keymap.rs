@@ -18,6 +18,15 @@ pub struct Binding {
     pub layer: Layer,
 }
 
+/// Whether every branch of the `when` clause `when` needs `terminalFocus`.
+fn needs_terminal(when: &str) -> bool {
+    when.split("||").all(|branch| {
+        branch
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "terminalFocus")
+    })
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoadReport {
     pub loaded: usize,
@@ -163,7 +172,14 @@ impl Keymap {
             };
             if !is_registered(&command) {
                 report.dropped_unregistered += 1;
-                continue;
+                // A default binding of the terminal that is not implemented here still takes
+                // its keys while the terminal has the focus, as in VS Code: it outranks the
+                // global binding registered before it, which must not run in its place.
+                if layer != Layer::Default || !raw.when.as_deref().is_some_and(needs_terminal) {
+                    continue;
+                }
+            } else {
+                report.loaded += 1;
             }
             self.bindings.push(Binding {
                 keys,
@@ -172,7 +188,6 @@ impl Keymap {
                 args: raw.args.map(Args).unwrap_or_else(Args::none),
                 layer,
             });
-            report.loaded += 1;
         }
         report.removed = self.apply_removals();
         if report.dropped_unregistered > 0 || report.dropped_invalid > 0 {

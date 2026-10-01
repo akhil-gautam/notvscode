@@ -893,3 +893,40 @@ fn ctrl_cmd_arrows_in_the_terminal_do_not_move_the_editor_tab(cx: &mut TestAppCo
     cx.run_until_parked();
     assert_ne!(layout(cx), before);
 }
+
+/// X3-M1, the other chords of the finding: `terminal.openDetectedLink` (Shift+Cmd+O) and
+/// `terminal.searchWorkspace` (Shift+Cmd+F with text selected) are bound while the terminal
+/// has the focus and are not implemented; Go to Symbol and Find in Files must not run in
+/// their place. (VS Code runs the global command when the terminal's `when` is false: Find in
+/// Files with nothing selected still does.)
+#[gpui::test]
+fn terminal_chords_that_are_not_implemented_do_not_run_the_global_commands(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a\n");
+    h.open(cx, &a);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    assert!(active_focused(&h, cx));
+    with_terminal(&h, cx, |t| t.feed(b"hello\r\n$ "));
+    cx.simulate_keystrokes(h.any, "shift-cmd-o");
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "inQuickOpen"), "Go to Symbol opened");
+    assert!(active_focused(&h, cx));
+    // Nothing selected: the terminal's binding does not apply, Find in Files runs.
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    assert!(!active_focused(&h, cx), "Find in Files took the focus");
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    assert!(active_focused(&h, cx));
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    assert!(h.context_true(cx, "terminalTextSelected"));
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    assert!(
+        active_focused(&h, cx),
+        "Find in Files ran over the selection"
+    );
+}
