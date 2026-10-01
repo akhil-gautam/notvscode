@@ -440,3 +440,157 @@ fn a_text_edit_of_an_open_file_in_the_middle_of_a_move_follows_the_file(cx: &mut
     assert!(!has_document(&h, cx, &a));
     assert!(!a.exists(), "nothing was written back to the old name");
 }
+
+/// X1-M5: a server's rename over a file that has a document closes the replaced file's
+/// document (one document per file), as Explorer's drop-Replace does; one with unsaved
+/// changes is not replaced.
+#[gpui::test]
+fn a_rename_over_an_open_file_closes_the_replaced_document(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "a\n");
+    let b = h.file("b.rs", "b\n");
+    h.open(cx, &b);
+    h.open(cx, &a);
+    ready(&h, cx);
+    assert_eq!(h.tabs(cx), 2);
+    let overwrite = DocumentChangeOperation::Op(ResourceOp::Rename(RenameFile {
+        old_uri: nv_lsp::path_to_uri(&a),
+        new_uri: nv_lsp::path_to_uri(&b),
+        options: Some(nv_lsp::lsp::RenameFileOptions {
+            overwrite: Some(true),
+            ignore_if_exists: None,
+        }),
+        annotation_id: None,
+    }));
+    // Unsaved changes in the replaced file's document: it is not replaced.
+    h.open(cx, &b);
+    cx.simulate_input(h.any, "typed ");
+    let reason = apply_edit(&h, cx, &operations(vec![overwrite.clone()])).expect_err("dirty");
+    assert!(reason.contains("unsaved changes"), "{reason}");
+    assert!(a.exists());
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(apply_edit(&h, cx, &operations(vec![overwrite])), Ok(()));
+    assert!(!a.exists());
+    assert_eq!(h.tabs(cx), 1, "one document for the one file");
+    assert_eq!(text_of(&h, cx, &b).as_deref(), Some("a\n"));
+}
+
+/// The carried edit of step 4 (INT-7 C2): a move that starts after the edit was accepted,
+/// while it waits for other work, still refuses a file nobody had open.
+#[gpui::test]
+fn a_move_that_starts_before_the_edit_applies_still_refuses_the_file(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let open = h.file("o.rs", "o\n");
+    h.open(cx, &open);
+    ready(&h, cx);
+    let created = h.dir.join("made.rs");
+    // The edit creates `made.rs` and edits it; an Explorer move of that name starts first
+    // (the edit has not run yet: it checks and applies in its own turn).
+    let key = created.clone();
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.begin_move_for_test(&created, &key);
+        })
+        .unwrap();
+    let edit = operations(vec![
+        DocumentChangeOperation::Op(ResourceOp::Create(CreateFile {
+            uri: nv_lsp::path_to_uri(&created),
+            options: None,
+            annotation_id: None,
+        })),
+        edit_of(&created, "fresh\n"),
+        edit_of(&open, "X"),
+    ]);
+    let reason = apply_edit(&h, cx, &edit).expect_err("made.rs is being moved");
+    assert!(reason.contains("being moved"), "{reason}");
+    assert!(!has_document(&h, cx, &created));
+    assert!(!created.exists(), "nothing was created");
+    assert_eq!(text_of(&h, cx, &open), Some("o\n".into()), "all or nothing");
+}
+
+/// X1-I2: a server's own file rename re-keys the document at the server too.
+#[gpui::test]
+fn a_server_rename_reopens_the_document_at_the_new_uri(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "a\n");
+    let b = h.dir.join("b.rs");
+    h.open(cx, &a);
+    ready(&h, cx);
+    assert_eq!(
+        apply_edit(&h, cx, &operations(vec![rename_op(&a, &b)])),
+        Ok(())
+    );
+    until(cx, "the server to know the new name", |cx| {
+        support::fake::server_text(&h, cx, &b).as_deref() == Some("a\n")
+    });
+    assert_eq!(support::fake::server_text(&h, cx, &a), None);
+}
+
+fn refactor(h: &Harness, cx: &mut TestAppContext, edit: &WorkspaceEdit) -> Result<(), String> {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.apply_refactoring_edit(
+                edit,
+                Box::new(move |_, result, _, _| *out.borrow_mut() = Some(result)),
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    until(cx, "the refactoring", |_| slot.borrow().is_some());
+    cx.run_until_parked();
+    slot.borrow_mut().take().unwrap()
+}
+
+/// X1-M1: a rename or code action over several files saves them (`files.refactoring.autoSave`,
+/// on by default); over one file it leaves the document dirty, as any edit does.
+#[gpui::test]
+fn a_refactoring_over_several_files_saves_them(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "a\n");
+    let b = h.file("b.rs", "b\n");
+    let c = h.file("c.rs", "c\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    assert_eq!(
+        refactor(&h, cx, &changes(vec![(&a, vec![insert("X")])])),
+        Ok(())
+    );
+    assert!(dirty(&h, cx, &a), "one file: left dirty");
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\n");
+    let edit = changes(vec![
+        (&a, vec![insert("Y")]),
+        (&b, vec![insert("Y")]),
+        (&c, vec![insert("Y")]),
+    ]);
+    assert_eq!(refactor(&h, cx, &edit), Ok(()));
+    for (p, was) in [(&a, "a"), (&b, "b"), (&c, "c")] {
+        assert!(!dirty(&h, cx, p), "{p:?} is saved");
+        let text = std::fs::read_to_string(p).unwrap();
+        assert!(text.contains('Y') && text.contains(was), "{text}");
+    }
+    assert!(!h.edited(cx));
+}
+
+#[gpui::test]
+fn the_setting_turns_the_refactoring_save_off(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "a\n");
+    let b = h.file("b.rs", "b\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(r#"{ "files.refactoring.autoSave": false }"#))
+                .unwrap()
+        })
+        .unwrap();
+    let edit = changes(vec![(&a, vec![insert("Y")]), (&b, vec![insert("Y")])]);
+    assert_eq!(refactor(&h, cx, &edit), Ok(()));
+    assert!(dirty(&h, cx, &a) && dirty(&h, cx, &b));
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "b\n");
+}

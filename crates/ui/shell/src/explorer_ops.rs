@@ -519,6 +519,10 @@ impl Workbench {
         for id in moved {
             self.refresh_name(id, cx);
             self.redetect_language(id, cx);
+            // The servers know the document by its path: the old URI closes and the new
+            // one opens with the editor's text (VS Code: didClose, then didOpen, after a
+            // move), so requests and edits name a document the server has.
+            self.lsp_open(id, cx);
         }
         cx.notify();
     }
@@ -818,7 +822,7 @@ impl Workbench {
     /// by the resolved identity of their file, so an editor opened through a symlink or in
     /// another letter case (on a case-insensitive volume) counts too. A symlink entry is
     /// the link, not its target: editors open on the target are not under it.
-    fn documents_under(&self, path: &Path) -> Vec<DocId> {
+    pub(crate) fn documents_under(&self, path: &Path) -> Vec<DocId> {
         let key = crate::documents::entry_key(path);
         self.documents
             .iter()

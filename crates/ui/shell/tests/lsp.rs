@@ -589,3 +589,38 @@ fn a_reloaded_document_is_synced_to_the_server_again(cx: &mut TestAppContext) {
         std::fs::read_to_string(&p).unwrap() == "typed\n"
     });
 }
+
+/// X1-I2: an Explorer rename re-keys the document at the server: didClose of the old URI,
+/// didOpen of the new, with the editor's text (unsaved typing included).
+#[gpui::test]
+fn an_explorer_rename_reopens_the_document_at_the_new_uri(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let ws = h.dir.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let old = ws.join("a.rs");
+    std::fs::write(&old, "x\n").unwrap();
+    let dir = ws.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    h.open(cx, &old);
+    ready(&h, cx);
+    set_text(&h, cx, "typed\n");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.simulate_keystrokes(h.any, "enter cmd-a");
+    cx.simulate_input(h.any, "b.rs");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    let new = ws.join("b.rs");
+    assert!(new.is_file() && !old.exists());
+    until(cx, "the server to know the new name", |cx| {
+        server_text(&h, cx, &new).as_deref() == Some("typed\n")
+    });
+    assert_eq!(server_text(&h, cx, &old), None, "the old name is closed");
+    // Edits after the rename sync under the new name.
+    set_text(&h, cx, "more\n");
+    until(cx, "the edit", |cx| {
+        server_text(&h, cx, &new).as_deref() == Some("more\n")
+    });
+}

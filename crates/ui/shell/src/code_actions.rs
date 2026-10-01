@@ -766,7 +766,7 @@ impl Workbench {
         // The command runs once the edit is in, and not at all if it fails.
         let title = action.title.clone();
         let command = action.command.clone();
-        self.apply_workspace_edit(
+        self.apply_refactoring_edit(
             edit,
             Box::new(move |wb, result, window, cx| match result {
                 Err(err) => {

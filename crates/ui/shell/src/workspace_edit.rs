@@ -78,6 +78,50 @@ impl Workbench {
         self.pump_edits(window, cx);
     }
 
+    /// [`apply_workspace_edit`](Self::apply_workspace_edit) for a rename or a code action,
+    /// which VS Code applies with `respectAutoSaveConfig`: with `files.refactoring.autoSave`
+    /// (on by default) an edit that touches more than one file saves every touched
+    /// document, so a multi-file refactoring does not leave dirty tabs behind
+    /// (`BulkEditService.apply`, then `_saveAll` of the dirty working copies it touched).
+    pub fn apply_refactoring_edit(
+        &mut self,
+        edit: &lsp::WorkspaceEdit,
+        done: EditDone,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let touched = nv_lsp::workspace_edit_changes(edit)
+            .map(|changes| touched_resources(&changes))
+            .unwrap_or_default();
+        let save = self.settings.settings().files.refactoring_auto_save && touched.len() > 1;
+        self.apply_workspace_edit(
+            edit,
+            Box::new(move |wb, result, window, cx| {
+                if save && result.is_ok() {
+                    wb.save_touched(&touched, window, cx);
+                }
+                done(wb, result, window, cx);
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Save the unsaved documents among `paths` (a renamed file's document is at its new
+    /// path, which is among them).
+    fn save_touched(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let dirty: Vec<DocId> = paths
+            .iter()
+            .filter_map(|p| self.doc_for_any_path(p))
+            .filter(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        for id in dirty {
+            self.save_document(id, false, window, cx).detach();
+        }
+    }
+
     pub(crate) fn pump_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(lsp) = &mut self.lsp else { return };
         if lsp.edits.busy {
@@ -139,10 +183,9 @@ impl Workbench {
                         // name, which the move never repoints and a save would write back.
                         // (An open one follows the move.) Nothing is changed.
                         None if self.is_moving(&file.path) => {
-                            let name = crate::folder::folder_name(&file.path);
                             // Close what this edit opened already, as any refusal does.
                             self.close_opened(&opened, window, cx);
-                            return Err(format!("'{name}' is being moved, so it was not changed."));
+                            return Err(being_moved(&file.path));
                         }
                         None if file.path.is_file() => {
                             let id = self.open_background(file.path.clone(), window, cx);
@@ -186,6 +229,12 @@ impl Workbench {
         for change in changes {
             match change {
                 Change::Edits(file) => {
+                    // A move may have started since the edit was accepted (it waited for
+                    // files to load): a file nobody has open would get a document at its
+                    // old name, so the edit is refused whole. (An open one follows the move.)
+                    if self.doc_for_any_path(&file.path).is_none() && self.is_moving(&file.path) {
+                        return Err(being_moved(&file.path));
+                    }
                     // (A document whose file is gone from disk is still edited.)
                     if !is(&exists, &file.path) && self.doc_for_any_path(&file.path).is_none() {
                         return Err(format!("{}: no such file", file.path.display()));
@@ -317,6 +366,10 @@ impl Workbench {
                 Change::Edits(file) => {
                     let id = match self.doc_for_any_path(&file.path) {
                         Some(id) => id,
+                        // A move started while the edit waited: not opened at the old name.
+                        None if self.is_moving(&file.path) => {
+                            return Err(being_moved(&file.path));
+                        }
                         // Once is enough: a file that did not open does not open on a retry.
                         None if file.path.is_file() && !(retry && at == from) => {
                             self.open_background(file.path.clone(), window, cx)
@@ -394,6 +447,27 @@ impl Workbench {
                 if let Some(dir) = to.parent() {
                     std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
                 }
+                // The file replaced has its documents closed with it (one document per
+                // file, as Explorer's Replace does); unsaved changes in them are not lost
+                // unasked.
+                let moving = self.documents_under(from);
+                let replaced: Vec<DocId> = if to.exists() {
+                    self.documents_under(to)
+                        .into_iter()
+                        .filter(|id| !moving.contains(id))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                if let Some(d) = replaced
+                    .iter()
+                    .find_map(|id| self.doc(*id).filter(|d| d.is_dirty(cx)))
+                {
+                    return Err(format!(
+                        "{} has unsaved changes, so it was not replaced.",
+                        d.file_name()
+                    ));
+                }
                 // As an Explorer rename: writes of the documents there stop before the
                 // file moves, and the documents follow it after.
                 let from_key = crate::documents::entry_key(from);
@@ -401,6 +475,9 @@ impl Workbench {
                 if let Err(e) = std::fs::rename(from, to) {
                     self.end_move_of(from, &before, window, cx);
                     return Err(fail(from, e));
+                }
+                for id in replaced {
+                    self.forget_document(id);
                 }
                 self.repoint_documents(from, &from_key, to, &before, window, cx);
                 changed.extend([from.clone(), to.clone()]);
@@ -444,6 +521,28 @@ impl Workbench {
         self.on_disk_changes(&changed, false, window, cx);
         Ok(())
     }
+}
+
+/// The files `changes` edit, create or move into place, each once, in order.
+fn touched_resources(changes: &[Change]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for change in changes {
+        let path = match change {
+            Change::Edits(file) => &file.path,
+            Change::Op(FileOp::Create { path, .. }) => path,
+            Change::Op(FileOp::Rename { to, .. }) => to,
+            Change::Op(FileOp::Delete { .. }) => continue,
+        };
+        if !out.contains(path) {
+            out.push(path.clone());
+        }
+    }
+    out
+}
+
+fn being_moved(path: &Path) -> String {
+    let name = crate::folder::folder_name(path);
+    format!("'{name}' is being moved, so it was not changed.")
 }
 
 /// The paths the operations of `changes` create, move or remove.

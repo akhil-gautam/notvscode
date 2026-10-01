@@ -398,7 +398,7 @@ impl Workbench {
                             })
                         });
                         let shown = view.clone();
-                        wb.apply_workspace_edit(
+                        wb.apply_refactoring_edit(
                             &edit,
                             Box::new(move |_, result, _, cx| {
                                 if let Err(err) = result {
