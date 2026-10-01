@@ -10,13 +10,21 @@ use nv_widgets::context_menu::{
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+thread_local! {
+    /// A key bubbled past the menu to its host.
+    static KEY_REACHED_HOST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 struct Host {
     menu: Entity<ContextMenu>,
 }
 
 impl Render for Host {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.menu.clone())
+        div()
+            .size_full()
+            .on_key_down(|_, _, _| KEY_REACHED_HOST.with(|r| r.set(true)))
+            .child(self.menu.clone())
     }
 }
 
@@ -27,7 +35,7 @@ fn style() -> MenuStyle {
         foreground: gpui::white(),
         selection_background: gpui::blue(),
         selection_foreground: gpui::white(),
-        selection_border: gpui::red(),
+        selection_border: Some(gpui::red()),
         separator: gpui::opaque_grey(0.5, 1.),
         border: gpui::opaque_grey(0.3, 1.),
         disabled_foreground: gpui::opaque_grey(0.5, 1.),
@@ -163,15 +171,12 @@ fn space_runs_the_item_too(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn typing_a_letter_jumps_to_the_matching_item(cx: &mut TestAppContext) {
+fn typing_a_letter_does_nothing(cx: &mut TestAppContext) {
+    // VS Code's context menus have no mnemonics, so a letter is not a jump.
     let (window, menu, events) = open(cx, Rect::new(100., 80., 2., 2.));
     cx.simulate_keystrokes(any(window), "c");
-    assert_eq!(menu.read_with(cx, |m, _| m.nav().focused(0)), Some(0));
-    cx.simulate_keystrokes(any(window), "c");
-    assert_eq!(menu.read_with(cx, |m, _| m.nav().focused(0)), Some(1));
-    cx.simulate_keystrokes(any(window), "c");
-    assert_eq!(menu.read_with(cx, |m, _| m.nav().focused(0)), Some(4));
-    assert!(events.borrow().is_empty(), "jumping does not run anything");
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().focused(0)), None);
+    assert!(events.borrow().is_empty());
 }
 
 #[gpui::test]
@@ -227,7 +232,12 @@ fn a_right_click_outside_dismisses_too(cx: &mut TestAppContext) {
         MouseButton::Right,
         Modifiers::none(),
     );
-    assert_eq!(*events.borrow(), vec![ContextMenuEvent::Dismiss]);
+    // The block takes the press and hands it to the host to replay below.
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [ContextMenuEvent::PressedOutside(press)]
+            if press.position == point(px(700.), px(500.))
+    ));
 }
 
 #[gpui::test]
@@ -349,4 +359,90 @@ fn a_checked_item_shows_a_check_at_its_left_edge(cx: &mut TestAppContext) {
     assert_eq!(check.size.height, item.size.height);
     assert!(bounds(cx, window, "context-menu-check-0-1").is_none());
     assert!(bounds(cx, window, "context-menu-check-0-2").is_some());
+}
+
+/// Replaces the open menu by one of `entries` styled with `border`.
+fn reopen(
+    cx: &mut TestAppContext,
+    window: gpui::WindowHandle<Host>,
+    border: Option<gpui::Hsla>,
+) -> Entity<ContextMenu> {
+    window
+        .update(cx, |h, window, cx| {
+            let mut style = style();
+            style.selection_border = border;
+            let menu = cx.new(|cx| {
+                ContextMenu::new(entries(), Rect::new(100., 80., 2., 2.), style, window, cx)
+            });
+            window.focus(&menu.focus_handle(cx), cx);
+            h.menu = menu.clone();
+            menu
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_keyboard_outline_is_drawn_only_when_the_theme_has_a_selection_border(
+    cx: &mut TestAppContext,
+) {
+    let (window, _, _) = open(cx, Rect::new(100., 80., 2., 2.));
+    reopen(cx, window, None);
+    cx.simulate_keystrokes(any(window), "down");
+    assert!(bounds(cx, window, "context-menu-item-0-0").is_some());
+    assert!(
+        bounds(cx, window, "context-menu-outline-0-0").is_none(),
+        "no menu.selectionBorder: no outline"
+    );
+    reopen(cx, window, Some(gpui::red()));
+    cx.simulate_keystrokes(any(window), "down");
+    assert!(bounds(cx, window, "context-menu-outline-0-0").is_some());
+}
+
+#[gpui::test]
+fn the_pointer_leaving_the_menu_clears_the_hovered_item(cx: &mut TestAppContext) {
+    let (window, menu, _) = open(cx, Rect::new(100., 80., 2., 2.));
+    let copy = bounds(cx, window, "context-menu-item-0-1").expect("drawn");
+    {
+        let mut vcx = VisualTestContext::from_window(any(window), cx);
+        vcx.simulate_mouse_move(
+            point(copy.center().x - px(5.), copy.center().y),
+            None,
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_move(copy.center(), None, Modifiers::none());
+    }
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().focused(0)), Some(1));
+    {
+        let mut vcx = VisualTestContext::from_window(any(window), cx);
+        vcx.simulate_mouse_move(point(px(700.), px(500.)), None, Modifiers::none());
+    }
+    assert_eq!(menu.read_with(cx, |m, _| m.nav().focused(0)), None);
+}
+
+#[gpui::test]
+fn a_block_covers_the_window_under_the_menu(cx: &mut TestAppContext) {
+    let (window, _, _) = open(cx, Rect::new(100., 80., 2., 2.));
+    let block = bounds(cx, window, "context-menu-block").expect("drawn");
+    let viewport = window.update(cx, |_, w, _| w.viewport_size()).unwrap();
+    assert_eq!(block.size, viewport);
+    assert_eq!(block.origin, point(px(0.), px(0.)));
+}
+
+#[gpui::test]
+fn resizing_the_window_dismisses_the_menu(cx: &mut TestAppContext) {
+    let (window, _, events) = open(cx, Rect::new(100., 80., 2., 2.));
+    let mut vcx = VisualTestContext::from_window(any(window), cx);
+    let size = vcx.update(|window, _| window.viewport_size());
+    vcx.simulate_resize(gpui::size(size.width - px(40.), size.height));
+    vcx.run_until_parked();
+    assert_eq!(*events.borrow(), vec![ContextMenuEvent::Dismiss]);
+}
+
+#[gpui::test]
+fn a_key_that_does_nothing_in_the_menu_does_not_reach_what_is_under_it(cx: &mut TestAppContext) {
+    // The host sees keys that bubble past the menu; a shortcut must not act under it.
+    let (window, _, _) = open(cx, Rect::new(100., 80., 2., 2.));
+    KEY_REACHED_HOST.with(|r| r.set(false));
+    cx.simulate_keystrokes(any(window), "cmd-w");
+    assert!(!KEY_REACHED_HOST.with(|r| r.get()));
 }

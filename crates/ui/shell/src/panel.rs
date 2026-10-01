@@ -208,6 +208,7 @@ impl Workbench {
                 anchor,
                 restore: Restore::Previous,
                 label_arg: tab.map(|v| v.title().to_string()),
+                target: crate::context_menus::MenuTarget::Panel,
             },
             window,
             cx,

@@ -90,11 +90,27 @@ pub struct SearchView {
     /// The results list itself has the focus (not one of the view's inputs): the result keys
     /// (`fileMatchOrMatchFocus`, ...) hold only then.
     results_focused: bool,
+    /// Bumped whenever the results are replaced, for what is about to act on a row.
+    results_gen: u64,
     scroll: UniformListScrollHandle,
     epoch: u64,
     cancel: Arc<AtomicBool>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// Commands VS Code gives no Command Palette entry (menu and keybinding only).
+pub const HIDDEN_SEARCH_COMMANDS: [&str; 10] = [
+    "search.action.remove",
+    "search.action.replace",
+    "search.action.replaceAllInFile",
+    "search.action.copyMatch",
+    "search.action.copyPath",
+    "search.action.copyAll",
+    "search.action.excludeFileTypeFromSearch",
+    "search.action.includeFileTypeInSearch",
+    "search.action.revealInSideBar",
+    "filesExplorer.findInFolder",
+];
 
 /// What a Replace All confirmation was asked about: the results shown, the query that
 /// found them and the replacement.
@@ -196,6 +212,11 @@ fn apply_edits(text: &str, edits: &[(Range<usize>, String)]) -> String {
 mod menu;
 
 impl SearchView {
+    /// Changes whenever the results are replaced or a search starts.
+    pub(crate) fn results_generation(&self) -> u64 {
+        self.results_gen
+    }
+
     fn text_query(&self, cx: &App) -> TextQuery {
         TextQuery {
             pattern: self.query.read(cx).text().to_string(),
@@ -303,6 +324,7 @@ impl Workbench {
             focus,
             focused: false,
             results_focused: false,
+            results_gen: 0,
             scroll: UniformListScrollHandle::new(),
             epoch: 0,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -388,6 +410,7 @@ impl Workbench {
             .collect();
         let Some(s) = &mut self.search else { return };
         s.epoch += 1;
+        s.results_gen += 1;
         s.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         s.cancel = Arc::new(AtomicBool::new(false));
         s.notice = None;
@@ -489,6 +512,7 @@ impl Workbench {
                 match outcome {
                     Ok((results, summary)) => {
                         s.results = results;
+                        s.results_gen += 1;
                         s.results_query = Some(searched);
                         s.results_versions = versions;
                         s.untitled = untitled;
@@ -496,6 +520,7 @@ impl Workbench {
                     }
                     Err(err) => {
                         s.results.clear();
+                        s.results_gen += 1;
                         s.results_query = None;
                         s.error = Some(err);
                     }
@@ -583,6 +608,7 @@ impl Workbench {
         };
         if let Some(s) = &mut self.search {
             s.results.clear();
+            s.results_gen += 1;
             s.results_query = None;
             s.summary = None;
             s.selected = None;
@@ -1234,7 +1260,22 @@ impl Workbench {
             .flex_col()
             .child(widgets)
             .children(message)
-            .child(list)
+            // Blank space under the rows is the view's own: its menu offers Copy All.
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|wb, ev: &MouseDownEvent, window, cx| {
+                            wb.show_search_context_menu(None, ev.position, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(list),
+            )
             .into_any_element()
     }
 
@@ -1377,7 +1418,7 @@ impl Workbench {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |wb, ev: &MouseDownEvent, window, cx| {
-                    wb.show_search_context_menu(row, ev.position, window, cx);
+                    wb.show_search_context_menu(Some(row), ev.position, window, cx);
                     cx.stop_propagation();
                 }),
             )

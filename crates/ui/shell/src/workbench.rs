@@ -50,6 +50,8 @@ pub struct Workbench {
     pub(crate) panel_unpinned: Vec<crate::panel::PanelView>,
     /// Where each panel tab was last drawn, for the menu that opens under it.
     pub(crate) panel_tab_bounds: crate::panel::TabBounds,
+    /// A right press the context menu's block took: replayed once the block is gone.
+    pub(crate) replay_press: Option<gpui::MouseDownEvent>,
     /// Focus inside the panel (VS Code's `workbench.parts.panel` focus).
     pub panel_focus: FocusHandle,
     /// The focus is in the panel (`panelFocus`).
@@ -249,6 +251,7 @@ impl Workbench {
             panel_maximized: false,
             panel_unpinned: Vec::new(),
             panel_tab_bounds: Default::default(),
+            replay_press: None,
             panel_focus,
             panel_focused: false,
             aux_visible: true,

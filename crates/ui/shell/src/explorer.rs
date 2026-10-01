@@ -725,6 +725,13 @@ impl Workbench {
                 d.child(file_icon(&icon_path, 13., row_fg, cx))
             })
             .child(label);
+        if editing {
+            // The inline box is a text field: a right click there is not the tree's.
+            el = el.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            );
+        }
         if let Some(path) = path.filter(|_| !editing) {
             let drop_target = if kind == EntryKind::Dir {
                 path.clone()

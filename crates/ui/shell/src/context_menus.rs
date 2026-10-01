@@ -15,7 +15,7 @@
 //! titles are the nls strings it shows.
 use crate::{
     globals::{AppHandler, Commands, KeymapGlobal, ThemeExt, dispatch_command},
-    theme_ext::color,
+    theme_ext::{color, hsla_of},
     workbench::Workbench,
 };
 use gpui::{App, AppContext, Context, FocusHandle, Focusable, Subscription, Window};
@@ -494,7 +494,7 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "Dismiss",
         "search",
         2.,
-        "",
+        "fileMatchOrMatchFocus",
         "",
     ),
     cmd(
@@ -752,6 +752,19 @@ pub enum Restore {
     ActiveEditor,
 }
 
+/// What a context menu is about: it closes when this goes away.
+#[derive(Clone, Debug)]
+pub(crate) enum MenuTarget {
+    /// A document with a tab in some group.
+    Doc(crate::documents::DocId),
+    /// An Explorer entry (or the folder itself).
+    Path(std::path::PathBuf),
+    /// The Search view's results, as of this generation.
+    Results(u64),
+    /// The panel, while it is shown.
+    Panel,
+}
+
 /// What opens a context menu.
 pub(crate) struct MenuRequest {
     pub menu: MenuId,
@@ -764,6 +777,7 @@ pub(crate) struct MenuRequest {
     pub restore: Restore,
     /// What `{0}` in the titles stands for (`Hide '{0}'`).
     pub label_arg: Option<String>,
+    pub target: MenuTarget,
 }
 
 /// An open context menu and what runs its commands.
@@ -771,6 +785,7 @@ pub struct OpenMenu {
     pub(crate) menu: gpui::Entity<ContextMenu>,
     /// The context VS Code's `getActionsContext`/`menuActionOptions.arg` gives the commands.
     args: Args,
+    target: MenuTarget,
     return_focus: Option<FocusHandle>,
     restore: Restore,
     _subscription: Subscription,
@@ -784,7 +799,8 @@ fn menu_style(cx: &App) -> MenuStyle {
         foreground: color(t, "menu.foreground"),
         selection_background: color(t, "menu.selectionBackground"),
         selection_foreground: color(t, "menu.selectionForeground"),
-        selection_border: color(t, "menu.selectionBorder"),
+        // Unset in Dark Modern: no outline, rather than the missing-key magenta.
+        selection_border: t.color("menu.selectionBorder").map(hsla_of),
         separator: color(t, "menu.separatorBackground"),
         border: color(t, "menu.border"),
         disabled_foreground: color(t, "disabledForeground"),
@@ -811,6 +827,7 @@ impl Workbench {
             anchor,
             restore,
             label_arg,
+            target,
         } = request;
         let ctx = ContextKeys::layered(&[&self.context(cx), &keys]);
         let mut entries = build_menu(
@@ -841,11 +858,45 @@ impl Workbench {
         self.context_menu = Some(OpenMenu {
             menu: widget,
             args,
+            target,
             return_focus,
             restore,
             _subscription: subscription,
         });
         cx.notify();
+    }
+
+    /// Closes the open menu when what it is about has gone, and replays the right press its
+    /// block took (called when the window renders, after the state that changed it).
+    pub(crate) fn sync_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = &self.context_menu
+            && !self.menu_target_exists(&open.target)
+        {
+            self.close_context_menu(window, cx);
+        }
+        if self.context_menu.is_none()
+            && let Some(press) = self.replay_press.take()
+        {
+            // Once this frame is drawn the block is gone and the press reaches what is below.
+            window.defer(cx, move |window, cx| {
+                window.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
+            });
+        }
+    }
+
+    fn menu_target_exists(&self, target: &MenuTarget) -> bool {
+        match target {
+            MenuTarget::Doc(doc) => self.groups.groups().iter().any(|g| g.contains(*doc)),
+            MenuTarget::Path(path) => self
+                .explorer
+                .as_ref()
+                .is_some_and(|e| path == e.tree.root() || e.tree.contains(path)),
+            MenuTarget::Results(generation) => self
+                .search
+                .as_ref()
+                .is_some_and(|s| s.results_generation() == *generation),
+            MenuTarget::Panel => self.panel_visible,
+        }
     }
 
     /// Closes the open context menu, if any, handing the focus back when the menu had it.
@@ -876,6 +927,11 @@ impl Workbench {
             ContextMenuEvent::Dismiss => {
                 self.close_context_menu(window, cx);
             }
+            ContextMenuEvent::PressedOutside(press) => {
+                self.close_context_menu(window, cx);
+                self.replay_press = Some(press);
+                cx.notify();
+            }
             ContextMenuEvent::Activate(command) => {
                 // The focus goes back first (VS Code hides the menu, then runs the action).
                 if let Some(args) = self.close_context_menu(window, cx) {
@@ -905,8 +961,8 @@ impl Workbench {
         }
         let mut keys = ContextKeys::new();
         keys.set_bool("editorSimpleInput", false);
-        // VS Code anchors the editor's menu at the click, one pixel up and left, 2x2.
-        let anchor = Rect::new(position.x.as_f32() - 1., position.y.as_f32() - 1., 2., 2.);
+        // The anchor VS Code gives a mouse event: a 2x2 box at the click.
+        let anchor = pointer_anchor(position);
         self.show_context_menu(
             MenuRequest {
                 menu: EDITOR_CONTEXT,
@@ -915,6 +971,7 @@ impl Workbench {
                 anchor,
                 restore: Restore::ActiveEditor,
                 label_arg: None,
+                target: MenuTarget::Doc(id),
             },
             window,
             cx,
@@ -964,6 +1021,7 @@ impl Workbench {
                 anchor: pointer_anchor(position),
                 restore: Restore::ActiveEditor,
                 label_arg: None,
+                target: MenuTarget::Doc(id),
             },
             window,
             cx,
@@ -1016,10 +1074,12 @@ impl Workbench {
             MenuRequest {
                 menu: EXPLORER_CONTEXT,
                 keys,
-                args: Args(serde_json::json!({ "path": path })),
+                // A path that is not UTF-8 is sent lossily rather than not at all.
+                args: Args(serde_json::json!({ "path": path.to_string_lossy() })),
                 anchor: pointer_anchor(position),
                 restore: Restore::Previous,
                 label_arg: None,
+                target: MenuTarget::Path(path),
             },
             window,
             cx,

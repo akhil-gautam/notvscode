@@ -11,10 +11,24 @@ use std::{
 };
 
 impl Workbench {
-    /// The file `args` name: an Explorer `path`, a tab, or the active editor's file.
-    pub fn args_resource(&self, args: &Args) -> Option<PathBuf> {
+    /// The file `args` name: an Explorer `path`, a tab; without either, as from the
+    /// keyboard, the selection of the Explorer or of the Search results when they have the
+    /// focus (VS Code's `getMultiSelectedResources`), else the active editor's file.
+    pub fn args_resource(&self, args: &Args, window: &Window) -> Option<PathBuf> {
         if let Some(path) = args.get::<PathBuf>("path") {
             return Some(path);
+        }
+        if args.get::<u64>("doc").is_none() {
+            if self.explorer_focused
+                && let Some(selected) = self.explorer.as_ref().and_then(|e| e.tree.selected())
+            {
+                return Some(selected.to_path_buf());
+            }
+            if self.search_results_focused(window)
+                && let Some(path) = self.search.as_ref().and_then(|s| s.selected_path())
+            {
+                return Some(path.to_path_buf());
+            }
         }
         let doc = self.editor_target(args)?.doc?;
         self.doc(doc)?.path.clone()
@@ -50,7 +64,7 @@ fn register(
         Rc::new(move |args: &Args, _window, cx| {
             let args = args.clone();
             Workbench::update_active(cx, move |wb, w, cx| {
-                if let Some(path) = wb.args_resource(&args) {
+                if let Some(path) = wb.args_resource(&args, w) {
                     f(wb, path, w, cx)
                 }
             })

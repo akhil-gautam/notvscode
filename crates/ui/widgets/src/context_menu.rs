@@ -128,14 +128,6 @@ impl Entry {
         })
     }
 
-    fn label(&self) -> Option<&SharedString> {
-        match self {
-            Entry::Item(i) => Some(&i.label),
-            Entry::Submenu(s) => Some(&s.label),
-            Entry::Separator => None,
-        }
-    }
-
     /// The keyboard and pointer can land on it.
     fn focusable(&self) -> bool {
         match self {
@@ -269,27 +261,6 @@ impl Nav {
         }
     }
 
-    /// Typing a letter: the next entry after the focused one whose label starts with it
-    /// (case-insensitive), wrapping around.
-    pub fn type_select(&mut self, root: &[Entry], ch: char) {
-        let level = self.deepest();
-        let entries = entries_at(root, &self.levels, level);
-        let n = entries.len();
-        let start = self.levels[level].unwrap_or(n.saturating_sub(1));
-        let ch: String = ch.to_lowercase().collect();
-        let found = (1..=n).map(|k| (start + k) % n.max(1)).find(|&i| {
-            entries[i].focusable()
-                && entries[i].label().is_some_and(|l| {
-                    l.chars()
-                        .next()
-                        .is_some_and(|c| c.to_lowercase().collect::<String>() == ch)
-                })
-        });
-        if found.is_some() {
-            self.levels[level] = found;
-        }
-    }
-
     /// The pointer moved onto entry `index` of panel `level`. Returns whether the focus moved.
     pub fn hover(&mut self, root: &[Entry], level: usize, index: usize) -> bool {
         let entries = entries_at(root, &self.levels, level);
@@ -368,7 +339,7 @@ impl Nav {
         let entries = entries_at(root, &self.levels, level);
         match index.and_then(|i| entries.get(i)) {
             Some(Entry::Item(item)) if item.enabled => Activation::Run(item.id.clone()),
-            Some(Entry::Submenu(_)) => {
+            Some(Entry::Submenu(_)) if level < self.levels.len() => {
                 self.levels.truncate(level + 1);
                 self.levels[level] = index;
                 self.open_submenu(root, true);
@@ -516,20 +487,37 @@ pub struct MenuStyle {
     pub foreground: Hsla,
     pub selection_background: Hsla,
     pub selection_foreground: Hsla,
-    /// The outline of the keyboard-focused item (`menu.selectionBorder`).
-    pub selection_border: Hsla,
+    /// The outline of the keyboard-focused item (`menu.selectionBorder`); none when the
+    /// theme does not define it (Dark Modern), as in VS Code.
+    pub selection_border: Option<Hsla>,
     pub separator: Hsla,
     pub border: Hsla,
     pub disabled_foreground: Hsla,
 }
 
 /// What the host hears.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum ContextMenuEvent {
     /// An enabled item was chosen; the menu is finished.
     Activate(SharedString),
     /// Escape, or the menu lost the focus.
     Dismiss,
+    /// A right press outside the menu, which the block took: the menu is finished, and the
+    /// host replays the press once the block is gone so that it reaches what is under it.
+    PressedOutside(MouseDownEvent),
+}
+
+impl PartialEq for ContextMenuEvent {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Activate(a), Self::Activate(b)) => a == b,
+            (Self::Dismiss, Self::Dismiss) => true,
+            (Self::PressedOutside(a), Self::PressedOutside(b)) => {
+                a.position == b.position && a.button == b.button
+            }
+            _ => false,
+        }
+    }
 }
 
 pub struct ContextMenu {
@@ -556,19 +544,6 @@ impl Focusable for ContextMenu {
     }
 }
 
-/// The key a pressed `KeyDownEvent` types, if it is one plain character.
-fn typed_char(ev: &KeyDownEvent) -> Option<char> {
-    let m = ev.keystroke.modifiers;
-    if m.control || m.platform || m.alt || m.function {
-        return None;
-    }
-    let mut chars = ev.keystroke.key.chars();
-    match (chars.next(), chars.next()) {
-        (Some(c), None) if c.is_alphanumeric() => Some(c),
-        _ => None,
-    }
-}
-
 impl ContextMenu {
     /// A menu of `entries` anchored at `anchor` (window coordinates). Separators and empty
     /// submenus are tidied away; the caller focuses [`Focusable::focus_handle`].
@@ -584,6 +559,13 @@ impl ContextMenu {
         let blur = cx.on_focus_out(&focus_handle, window, |_, _, _, cx| {
             cx.emit(ContextMenuEvent::Dismiss);
         });
+        // VS Code hides the menu when the window is resized (`canRelayout: false`).
+        let viewport = window.viewport_size();
+        let resize = cx.observe_window_bounds(window, move |_, window, cx| {
+            if window.viewport_size() != viewport {
+                cx.emit(ContextMenuEvent::Dismiss);
+            }
+        });
         let mut this = Self {
             entries: normalize(entries),
             style,
@@ -594,7 +576,7 @@ impl ContextMenu {
             armed: false,
             timers: 0,
             last_pointer: None,
-            _subscriptions: vec![blur],
+            _subscriptions: vec![blur, resize],
         };
         this.arm_mouse_up(window, cx);
         this
@@ -702,7 +684,7 @@ impl ContextMenu {
         rects
     }
 
-    fn run(&mut self, activation: Activation, window: &Window, cx: &mut Context<Self>) {
+    fn run(&mut self, activation: Activation, cx: &mut Context<Self>) {
         match activation {
             Activation::Run(id) => cx.emit(ContextMenuEvent::Activate(id)),
             Activation::OpenedSubmenu => {
@@ -710,11 +692,10 @@ impl ContextMenu {
             }
             Activation::Nothing => {}
         }
-        let _ = window;
         cx.notify();
     }
 
-    fn key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let m = ev.keystroke.modifiers;
         let key = ev.keystroke.key.as_str();
         let plain = !(m.control || m.platform || m.alt || m.function);
@@ -729,7 +710,7 @@ impl ContextMenu {
             "end" | "pagedown" => self.nav.focus_edge(&self.entries, true),
             "enter" | "space" if plain => {
                 let a = self.nav.activate(&self.entries);
-                self.run(a, window, cx);
+                self.run(a, cx);
             }
             "right" if plain => {
                 self.nav.open_submenu(&self.entries, true);
@@ -737,16 +718,12 @@ impl ContextMenu {
             "left" if plain => {
                 self.nav.close_submenu();
             }
-            "escape" if plain => {
-                if !self.nav.close_submenu() {
-                    cx.emit(ContextMenuEvent::Dismiss);
-                }
+            // Escape closes a submenu first, then the menu.
+            "escape" if plain && !self.nav.close_submenu() => {
+                cx.emit(ContextMenuEvent::Dismiss);
             }
-            "tab" => {}
-            _ => match typed_char(ev) {
-                Some(c) => self.nav.type_select(&self.entries, c),
-                None => return,
-            },
+            // Anything else does nothing, and does not reach what is under the menu.
+            _ => {}
         }
         cx.stop_propagation();
         cx.notify();
@@ -794,12 +771,29 @@ impl ContextMenu {
         cx.notify();
     }
 
-    fn click(&mut self, level: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn click(&mut self, level: usize, index: usize, cx: &mut Context<Self>) {
         if !self.armed {
             return;
         }
         let a = self.nav.activate_at(&self.entries, level, Some(index));
-        self.run(a, window, cx);
+        self.run(a, cx);
+    }
+
+    /// A right press outside hides the menu and then lands on what is under it, which
+    /// shows its own menu (VS Code: the block goes away on `mousedown` and the `contextmenu`
+    /// event reaches the element below).
+    fn right_press_outside(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (x, y) = (ev.position.x.as_f32(), ev.position.y.as_f32());
+        if self.panel_rects(window).iter().any(|r| r.contains(x, y)) {
+            return;
+        }
+        cx.stop_propagation();
+        cx.emit(ContextMenuEvent::PressedOutside(ev.clone()));
     }
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -809,10 +803,12 @@ impl ContextMenu {
             return;
         }
         // A press outside dismisses; a left press is swallowed (VS Code's
-        // `context-view-block`), a right press goes on to reopen a menu there.
-        if ev.button != MouseButton::Right {
-            cx.stop_propagation();
+        // `context-view-block`). A right press is the block's: it hides the menu and then
+        // goes on to reopen a menu below ([`ContextMenu::right_press_outside`]).
+        if ev.button == MouseButton::Right {
+            return;
         }
+        cx.stop_propagation();
         cx.emit(ContextMenuEvent::Dismiss);
     }
 
@@ -905,7 +901,11 @@ impl ContextMenu {
                                 .flex_none()
                                 .px(px(TEXT_PADDING))
                                 .whitespace_nowrap()
-                                .when(!enabled, |d| d.opacity(DISABLED_OPACITY))
+                                // Only the label takes `disabledForeground`; the keybinding
+                                // keeps the menu colour at `opacity: .4`.
+                                .when(!enabled, |d| {
+                                    d.text_color(s.foreground).opacity(DISABLED_OPACITY)
+                                })
                                 .when(enabled && !on, |d| d.opacity(DIM_OPACITY))
                                 .child(k.clone())
                         }))
@@ -929,26 +929,32 @@ impl ContextMenu {
                                     ),
                             )
                         })
-                        .when(on && self.keyboard, |d| {
-                            // `outline: 1px solid menu.selectionBorder; outline-offset: -1px`
-                            // for keyboard focus (`:focus-visible`) only.
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded(px(ITEM_RADIUS))
-                                    .border_1()
-                                    .border_color(s.selection_border),
-                            )
-                        })
+                        .when_some(
+                            s.selection_border.filter(|_| on && self.keyboard),
+                            |d, border| {
+                                // `outline: 1px solid menu.selectionBorder; outline-offset: -1px`
+                                // for keyboard focus (`:focus-visible`) only.
+                                d.child(
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("context-menu-outline-{level}-{i}")
+                                        })
+                                        .absolute()
+                                        .inset_0()
+                                        .rounded(px(ITEM_RADIUS))
+                                        .border_1()
+                                        .border_color(border),
+                                )
+                            },
+                        )
                         .on_mouse_move(cx.listener(move |menu, ev: &MouseMoveEvent, window, cx| {
                             menu.mouse_move(level, i, ev.position, window, cx)
                         }))
                         .on_mouse_up(
                             MouseButton::Left,
-                            cx.listener(move |menu, _, window, cx| {
+                            cx.listener(move |menu, _, _, cx| {
                                 cx.stop_propagation();
-                                menu.click(level, i, window, cx)
+                                menu.click(level, i, cx)
                             }),
                         )
                         .into_any_element()
@@ -971,6 +977,18 @@ impl ContextMenu {
             .w(px(rect.w))
             .h(px(rect.h))
             .occlude()
+            .on_hover({
+                let menu = cx.entity();
+                move |hovered, _, cx| {
+                    // `MOUSE_OUT` leaving the menu clears the focused item.
+                    if !*hovered {
+                        menu.update(cx, |menu, cx| {
+                            menu.nav.clear_hover(level);
+                            cx.notify();
+                        });
+                    }
+                }
+            })
             .overflow_hidden()
             .rounded(px(RADIUS))
             .border_1()
@@ -1015,6 +1033,20 @@ impl Render for ContextMenu {
             .top_0()
             .left_0()
             .size_0()
+            // `context-view-block`: nothing under the menu reacts to the pointer or the
+            // wheel while it is open.
+            .child(
+                div()
+                    .id("context-menu-block")
+                    .debug_selector(|| "context-menu-block".into())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(window.viewport_size().width)
+                    .h(window.viewport_size().height)
+                    .occlude()
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::right_press_outside)),
+            )
             .children(panels)
     }
 }
@@ -1095,24 +1127,6 @@ mod tests {
         assert_eq!(nav.focused(0), Some(4));
         nav.focus_edge(&root, false);
         assert_eq!(nav.focused(0), Some(0));
-    }
-
-    #[test]
-    fn typing_a_letter_jumps_to_the_next_label_starting_with_it() {
-        let root = vec![
-            Entry::item("a", "Cut"),
-            Entry::item("b", "Copy"),
-            Entry::item("c", "Paste"),
-        ];
-        let mut nav = Nav::default();
-        nav.type_select(&root, 'c');
-        assert_eq!(nav.focused(0), Some(0));
-        nav.type_select(&root, 'C');
-        assert_eq!(nav.focused(0), Some(1), "the next match, any case");
-        nav.type_select(&root, 'c');
-        assert_eq!(nav.focused(0), Some(0), "wraps");
-        nav.type_select(&root, 'z');
-        assert_eq!(nav.focused(0), Some(0), "no match leaves the focus");
     }
 
     #[test]

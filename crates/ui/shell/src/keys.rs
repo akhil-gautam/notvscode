@@ -143,6 +143,11 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
             if composing {
                 return;
             }
+            // An open context menu takes every key (and swallows those it has no use for),
+            // so a shortcut cannot act on what is under it.
+            if root.read(cx).context_menu_open() {
+                return;
+            }
             cx.set_global(ActiveWorkbench {
                 window: window.window_handle(),
                 workbench: root.downgrade(),

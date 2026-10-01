@@ -101,6 +101,12 @@ impl SearchView {
         }
     }
 
+    /// The path of the selected row's file, whether the row is the file or one of its matches.
+    pub(crate) fn selected_path(&self) -> Option<&Path> {
+        let (fi, _) = self.selected?;
+        self.results.get(fi).map(|f| f.path.as_path())
+    }
+
     /// The selected file row's path.
     fn selected_file(&self) -> Option<&Path> {
         match self.selected_row()? {
@@ -194,26 +200,35 @@ impl Workbench {
     /// the results take the focus, which returns there when the menu goes away.
     pub(super) fn show_search_context_menu(
         &mut self,
-        row: ResultRow,
+        row: Option<ResultRow>,
         position: gpui::Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(s) = &mut self.search else { return };
-        s.selected = Some(match row {
-            ResultRow::File(fi) => (fi, None),
-            ResultRow::Match(fi, li, ri) => (fi, Some((li, ri))),
-        });
+        // Blank space under the rows: the menu of the view itself (Copy All), when there is
+        // something to copy.
+        if row.is_none() && s.results.is_empty() {
+            return;
+        }
+        if let Some(row) = row {
+            s.selected = Some(match row {
+                ResultRow::File(fi) => (fi, None),
+                ResultRow::Match(fi, li, ri) => (fi, Some((li, ri))),
+            });
+        }
         window.focus(&s.focus, cx);
-        let file = matches!(row, ResultRow::File(_));
+        let generation = s.results_gen;
+        let file = matches!(row, Some(ResultRow::File(_)));
+        let found = matches!(row, Some(ResultRow::Match(..)));
         let mut keys = ContextKeys::new();
         for key in ["editorFocus", "editorTextFocus", "textInputFocus"] {
             keys.set_bool(key, false);
         }
         keys.set_bool("fileMatchFocus", file);
-        keys.set_bool("matchFocus", !file);
-        keys.set_bool("fileMatchOrMatchFocus", true);
-        keys.set_bool("isEditableItem", true);
+        keys.set_bool("matchFocus", found);
+        keys.set_bool("fileMatchOrMatchFocus", row.is_some());
+        keys.set_bool("isEditableItem", row.is_some());
         keys.set_bool("fileMatchOrFolderMatchWithResourceFocus", file);
         self.show_context_menu(
             MenuRequest {
@@ -223,6 +238,7 @@ impl Workbench {
                 anchor: pointer_anchor(position),
                 restore: Restore::Previous,
                 label_arg: None,
+                target: crate::context_menus::MenuTarget::Results(generation),
             },
             window,
             cx,
