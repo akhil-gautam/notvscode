@@ -427,3 +427,52 @@ fn too_many_compile_attempts_make_the_snippet_plain_text() {
     let value = format!("${{1:abc}}{}", "${2/(/x/}".repeat(400));
     assert_eq!(spans(&value), vec![], "plain text");
 }
+
+/// The transforms snippet libraries ship keep compiling under the regex limits and the
+/// pattern cap; a rejected transform is silent (its text stays literal).
+#[test]
+fn ordinary_transforms_still_compile() {
+    fn transforms(ms: &[Marker], out: &mut Vec<nv_editor::snippet::Transform>) {
+        for m in ms {
+            match m {
+                Marker::Variable(v) => {
+                    out.extend(v.transform.clone());
+                    transforms(&v.children, out);
+                }
+                Marker::Placeholder(p) => {
+                    out.extend(p.transform.clone());
+                    transforms(&p.children, out);
+                }
+                Marker::Text(_) => {}
+            }
+        }
+    }
+    let cases = [
+        // (snippet, the value the transform is applied to, the result)
+        ("${TM_FILENAME/(.*)\\..+$/$1/}", "main.rs", "main"),
+        ("${1/(.*)/${1:/upcase}/}", "shout", "SHOUT"),
+        (
+            "${TM_FILENAME_BASE/(^|_)([a-z])/${2:/upcase}/g}",
+            "my_file_name",
+            "MyFileName",
+        ),
+        (
+            "${1/(\\w+)/<$1>/g}",
+            "h\u{e9}llo w\u{f6}rld",
+            "<h\u{e9}llo> <w\u{f6}rld>",
+        ),
+        (
+            "${1/(\\w+)[-_ ](\\w+)[-_ ](\\w+)/$3 $2 $1/}",
+            "a-b_c",
+            "c b a",
+        ),
+        ("${1/^(\\s*)(\\S+)\\s*$/$2/}", "  padded  ", "padded"),
+    ];
+    for (snippet, value, expected) in cases {
+        let s = Snippet::parse(snippet, true);
+        let mut found = Vec::new();
+        transforms(&s.children, &mut found);
+        assert_eq!(found.len(), 1, "{snippet} kept its transform: {s:?}");
+        assert_eq!(found[0].resolve(value), expected, "{snippet}");
+    }
+}
