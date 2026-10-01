@@ -589,9 +589,9 @@ fn files_outside_the_workspace_share_one_running_server_per_spec() {
     }
     // The workspace server, and one for everything outside it.
     assert_eq!(hub.running().len(), 2, "{:?}", hub.running());
-    ready(&mut hub, &b);
-    ready(&mut hub, &c);
-    ready(&mut hub, &d);
+    for p in [&a, &b, &c, &d] {
+        ready(&mut hub, p);
+    }
     let id = |p: &Path| hub.server_for(p).unwrap().server.id();
     assert_eq!(id(&b), id(&c));
     assert_eq!(id(&c), id(&d));
