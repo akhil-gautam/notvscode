@@ -359,14 +359,25 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
         ),
         |wb, target, w, cx| {
             let Some(keep) = target.doc else { return };
-            let Some(at) = wb.groups.groups()[target.group].index_of(keep) else {
+            let Some(at) = wb
+                .groups
+                .groups()
+                .get(target.group)
+                .and_then(|g| g.index_of(keep))
+            else {
                 return;
             };
             wb.groups.pin(keep);
             let docs = wb
                 .unpinned_docs(target.group)
                 .into_iter()
-                .filter(|d| wb.groups.groups()[target.group].index_of(*d) > Some(at))
+                .filter(|d| {
+                    wb.groups
+                        .groups()
+                        .get(target.group)
+                        .and_then(|g| g.index_of(*d))
+                        > Some(at)
+                })
                 .collect();
             wb.close_docs(target.group, docs, w, cx)
         },
@@ -596,9 +607,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = target.doc else { return };
-        let pinned = self.groups.groups()[target.group]
-            .index_of(doc)
-            .is_some_and(|i| self.groups.groups()[target.group].is_sticky(i));
+        let Some(group) = self.groups.groups().get(target.group) else {
+            return;
+        };
+        let pinned = group.index_of(doc).is_some_and(|i| group.is_sticky(i));
         if keyboard && pinned && self.keyboard_cannot_close_pinned() {
             let first_unpinned = self
                 .unpinned_docs(target.group)
@@ -610,7 +622,11 @@ impl Workbench {
                         .next()
                 });
             if let Some((group, doc)) = first_unpinned
-                && let Some(tab) = self.groups.groups()[group].index_of(doc)
+                && let Some(tab) = self
+                    .groups
+                    .groups()
+                    .get(group)
+                    .and_then(|g| g.index_of(doc))
             {
                 self.activate(group, tab, window, cx);
             }

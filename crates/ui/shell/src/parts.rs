@@ -950,7 +950,11 @@ impl Workbench {
                 let sash = ev.drag(cx).0;
                 let width = f32::from(ev.bounds.size.width).max(1.);
                 let x = f32::from(ev.event.position.x - ev.bounds.origin.x) / width;
-                let before: f32 = wb.groups.sizes()[..=sash].iter().sum();
+                // The drag outlives the layout it started in: a group may have closed.
+                let Some(shares) = wb.groups.sizes().get(..=sash) else {
+                    return;
+                };
+                let before: f32 = shares.iter().sum();
                 wb.groups.resize(sash, x - before);
                 cx.notify();
             }))

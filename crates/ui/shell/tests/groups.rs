@@ -438,3 +438,40 @@ fn the_dirty_prompt_shows_the_editor_it_asks_about(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(show(&h, cx), ">[*a.txt]");
 }
+
+/// A group that closes while the sash is being dragged must not take the drag handler down
+/// with an out-of-range slice: the handler runs on the frame drawn before the change.
+#[gpui::test]
+fn a_group_closing_mid_drag_does_not_panic_the_sash(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    keys(&h, cx, "cmd-\\");
+    keys(&h, cx, "cmd-\\");
+    let groups = h.window.update(cx, |wb, _, _| wb.groups.len()).unwrap();
+    assert_eq!(groups, 3);
+    let sash = h.bounds(cx, "sash-1").unwrap().center();
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(sash, gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(
+        gpui::point(sash.x - px(20.), sash.y),
+        Some(gpui::MouseButton::Left),
+        Modifiers::none(),
+    );
+    // The group closes behind the drag's back; no frame is drawn before the next move.
+    h.window
+        .update(cx, |wb, _, _| {
+            while wb.groups.len() > 1 {
+                let last = wb.groups.len() - 1;
+                wb.groups.close_group(last);
+            }
+        })
+        .unwrap();
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(
+        gpui::point(sash.x - px(30.), sash.y),
+        Some(gpui::MouseButton::Left),
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_up(sash, gpui::MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+}
