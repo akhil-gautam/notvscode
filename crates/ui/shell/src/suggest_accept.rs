@@ -115,6 +115,15 @@ fn resolves(provider: Option<&CompletionOptions>) -> bool {
     provider.and_then(|p| p.resolve_provider) == Some(true)
 }
 
+/// Where an accept's additional edits go once the item resolves: the document, the end of
+/// the inserted text, and the text version right after the insertion.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LateEdits {
+    doc: DocId,
+    end: usize,
+    version: u64,
+}
+
 impl Workbench {
     /// `acceptSelectedSuggestion` / `acceptAlternativeSelectedSuggestion`.
     pub fn suggest_accept(
@@ -221,6 +230,10 @@ impl Workbench {
                 let len_before = e.rope().len_bytes();
                 if let Err(err) = e.insert_snippet_joined(&template, &ranges, &variables) {
                     tracing::warn!(%err, "completion not inserted");
+                    // The character that was typed stays typed.
+                    if let Some(c) = commit {
+                        let _ = e.input_text(None, &c.to_string());
+                    }
                     return None;
                 }
                 let first = ranges.first().cloned().unwrap_or_default();
@@ -230,58 +243,89 @@ impl Workbench {
                 if let Some(c) = commit {
                     let _ = e.input_text(None, &c.to_string());
                 }
-                Some(end as usize)
+                Some((end as usize, e.version()))
             })
         });
-        let Some(end) = inserted else {
+        let Some((end, version)) = inserted else {
             return;
         };
         // Resolved already (when selected) or not, the edits may still be on their way.
         if item.additional_text_edits.is_none() && resolves(provider.as_ref()) {
-            self.suggest_resolve_edits(session.doc, suggestion.item.clone(), end, window, cx);
+            let late = LateEdits {
+                doc: session.doc,
+                end,
+                version,
+            };
+            let index = session.widget.read(cx).matches().get(ix).map(|m| m.index);
+            // The resolve that selecting the item sent is still out: its reply is the one.
+            if let Some(waiting) =
+                index.and_then(|i| self.suggest_resolving.get_mut(&(session.epoch, i)))
+            {
+                *waiting = Some(late);
+            } else {
+                self.suggest_resolve_edits(suggestion.item.clone(), late, window, cx);
+            }
         }
         if let Some(command) = &item.command {
             self.suggest_run_command(session.doc, command, window, cx);
         }
     }
 
-    /// `suggestController.additionalTextEdits.async`: the resolved item's additional edits,
-    /// unless one starts past the inserted text (the text after it may have moved).
+    /// `suggestController.additionalTextEdits.async`: resolve the item and apply its
+    /// additional edits.
     fn suggest_resolve_edits(
         &mut self,
-        id: DocId,
         item: lsp::CompletionItem,
-        end: usize,
+        late: LateEdits,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(server) = self.server_for(id) else {
+        let Some(server) = self.server_for(late.doc) else {
             return;
         };
         let request = server.server.request::<ResolveCompletionItem>(item);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(resolved) = request.await else { return };
             update_workbench(&this, cx, move |wb, _, cx| {
-                let Some(doc) = wb.doc(id) else { return };
-                let Some(edits) = resolved.additional_text_edits.filter(|e| !e.is_empty()) else {
-                    return;
-                };
-                doc.view.clone().update(cx, |v, cx| {
-                    v.update_editor(cx, |e| {
-                        let edits = nv_lsp::text_edits(e.rope(), &edits);
-                        if edits.iter().any(|x| x.range.start > end) {
-                            return;
-                        }
-                        if let Err(err) = e.apply_edits(&edits) {
-                            tracing::warn!(%err, "resolved completion edits not applied");
-                        }
-                        e.push_undo_stop();
-                    })
-                });
+                wb.apply_late_edits(late, resolved.additional_text_edits, cx)
             })
             .await;
         })
         .detach();
+    }
+
+    /// The resolved item's additional edits, after the insertion: dropped when the text
+    /// changed since (they were made for the text as it was), or when one starts past the
+    /// inserted text (the text after it may have moved). An undo stop before and after
+    /// make them a step of their own.
+    pub(crate) fn apply_late_edits(
+        &mut self,
+        late: LateEdits,
+        edits: Option<Vec<lsp::TextEdit>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc(late.doc) else {
+            return;
+        };
+        let Some(edits) = edits.filter(|e| !e.is_empty()) else {
+            return;
+        };
+        doc.view.clone().update(cx, |v, cx| {
+            v.update_editor(cx, |e| {
+                if e.version() != late.version {
+                    return;
+                }
+                let edits = nv_lsp::text_edits(e.rope(), &edits);
+                if edits.iter().any(|x| x.range.start > late.end) {
+                    return;
+                }
+                e.push_undo_stop();
+                if let Err(err) = e.apply_edits(&edits) {
+                    tracing::warn!(%err, "resolved completion edits not applied");
+                }
+                e.push_undo_stop();
+            })
+        });
     }
 
     /// The item's command: `editor.action.triggerSuggest` asks again; a command of ours
@@ -397,9 +441,16 @@ impl Workbench {
             return;
         };
         let request = server.server.request::<ResolveCompletionItem>(item);
+        self.suggest_resolving.insert((epoch, index), None);
         cx.spawn(async move |this, cx| {
-            let Ok(resolved) = request.await else { return };
+            let reply = request.await;
             let _ = this.update(cx, |wb, cx| {
+                let late = wb.suggest_resolving.remove(&(epoch, index)).flatten();
+                let Ok(resolved) = reply else { return };
+                // An accept came while it was out: its edits go in now.
+                if let Some(late) = late {
+                    wb.apply_late_edits(late, resolved.additional_text_edits.clone(), cx);
+                }
                 let Some(s) = wb.suggest.as_ref().filter(|s| s.epoch == epoch) else {
                     return;
                 };

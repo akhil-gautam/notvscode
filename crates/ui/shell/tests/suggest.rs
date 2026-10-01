@@ -267,8 +267,7 @@ fn a_commit_character_accepts_then_is_typed(cx: &mut TestAppContext) {
     typed(&h, cx, "v.");
     until(cx, "the methods", |cx| open(&h, cx));
     typed(&h, cx, "l(");
-    let text = h.text(cx);
-    assert!(text.starts_with("let v = 1;\nv.len("), "{text:?}");
+    assert_eq!(marked(&h, cx), "let v = 1;\nv.len(|)\n");
     assert_eq!(state(&h, cx), None);
 }
 
@@ -525,4 +524,48 @@ fn snippet_variables_name_the_file_the_folder_and_the_clipboard() {
     assert_eq!(vars("WORKSPACE_NAME").as_deref(), Some("w"));
     assert_eq!(vars("CLIPBOARD").as_deref(), Some("clip"));
     assert_eq!(vars("UNKNOWN"), None);
+}
+
+fn resolves(h: &Harness, cx: &mut TestAppContext) -> usize {
+    server_log(h, cx)
+        .into_iter()
+        .filter(|l| l.starts_with("completionItem/resolve"))
+        .count()
+}
+
+#[gpui::test]
+fn an_accept_while_the_item_resolves_waits_for_that_one_request(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--delay", "completionItem/resolve", "700"]);
+    let p = h.file("a.rs", "Impo\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 4);
+    // The resolve that selecting the item sent is still out when Enter accepts it.
+    keys(&h, cx, "enter");
+    assert_eq!(h.text(cx), "Imported\n");
+    until(cx, "the import", |cx| {
+        h.text(cx) == "use imported;\nImported\n"
+    });
+    assert_eq!(resolves(&h, cx), 1);
+    // The late import is a step of its own.
+    keys(&h, cx, "cmd-z");
+    assert_eq!(h.text(cx), "Imported\n");
+}
+
+#[gpui::test]
+fn resolved_edits_are_dropped_when_the_text_changed_meanwhile(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--delay", "completionItem/resolve", "700"]);
+    let p = h.file("a.rs", "Impo\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 4);
+    keys(&h, cx, "enter");
+    typed(&h, cx, "!");
+    wait_ms(cx, 1500);
+    assert_eq!(resolves(&h, cx), 1);
+    assert_eq!(
+        h.text(cx),
+        "Imported!\n",
+        "the import would land in changed text"
+    );
 }

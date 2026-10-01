@@ -183,6 +183,10 @@ pub struct Workbench {
     pub(crate) suggest_epoch: u64,
     /// The completion request in flight: dropping it cancels the request at the server.
     pub(crate) suggest_task: Option<gpui::Task<()>>,
+    /// Resolves of the suggest widget's items in flight, by (session epoch, item index);
+    /// an accept that comes meanwhile leaves where its edits go.
+    pub(crate) suggest_resolving:
+        std::collections::HashMap<(u64, usize), Option<crate::suggest_accept::LateEdits>>,
     /// The hover shown, or being worked out.
     pub(crate) hover: crate::hover::HoverState,
     /// Signature help, asked for or shown.
@@ -395,6 +399,7 @@ impl Workbench {
             suggest: None,
             suggest_epoch: 0,
             suggest_task: None,
+            suggest_resolving: std::collections::HashMap::new(),
             hover: Default::default(),
             parameter_hints: Default::default(),
             rename: None,
