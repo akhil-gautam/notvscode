@@ -6,7 +6,7 @@
 use crate::{ExcludeSet, GitIgnore, compare_file_names_default};
 use std::{
     cmp::Ordering,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     io,
     path::{Path, PathBuf},
 };
@@ -163,7 +163,7 @@ impl FileTree {
         if self.nodes.get(dir).is_none_or(|n| n.kind != EntryKind::Dir) {
             return;
         }
-        let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+        let names: HashSet<String> = entries.iter().map(|e| e.name.clone()).collect();
         let mut kids = Vec::with_capacity(entries.len());
         for e in entries {
             let path = dir.join(&e.name);
@@ -174,9 +174,7 @@ impl FileTree {
             };
             let rel = self.rel(&path);
             let ignored = self.gitignore.is_ignored(&path, e.is_dir);
-            let excluded = self
-                .exclude
-                .is_excluded(&rel, &|n| names.iter().any(|s| s == n))
+            let excluded = self.exclude.is_excluded(&rel, &|n| names.contains(n))
                 || (self.hide_ignored && ignored);
             match self.nodes.get_mut(&path) {
                 Some(n) if n.kind == kind => {
@@ -208,7 +206,8 @@ impl FileTree {
             .get_mut(dir)
             .and_then(|n| n.children.take())
             .unwrap_or_default();
-        for gone in old.iter().filter(|p| !kids.contains(p)) {
+        let kept: HashSet<&PathBuf> = kids.iter().collect();
+        for gone in old.iter().filter(|p| !kept.contains(p)) {
             self.remove_subtree(gone);
         }
         kids.sort_by(|a, b| sort_entries(&self.nodes, a, b));
@@ -262,14 +261,12 @@ impl FileTree {
             .collect();
         for dir in dirs {
             let kids = self.nodes[&dir].children.clone().unwrap_or_default();
-            let names: Vec<String> = kids.iter().map(|k| self.nodes[k].name.clone()).collect();
+            let names: HashSet<String> = kids.iter().map(|k| self.nodes[k].name.clone()).collect();
             for kid in kids {
                 let is_dir = self.nodes[&kid].kind == EntryKind::Dir;
                 let rel = self.rel(&kid);
                 let ignored = self.gitignore.is_ignored(&kid, is_dir);
-                let excluded = self
-                    .exclude
-                    .is_excluded(&rel, &|n| names.iter().any(|s| s == n))
+                let excluded = self.exclude.is_excluded(&rel, &|n| names.contains(n))
                     || (self.hide_ignored && ignored);
                 if let Some(n) = self.nodes.get_mut(&kid) {
                     n.ignored = ignored;

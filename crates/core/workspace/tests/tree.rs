@@ -499,3 +499,36 @@ fn loaded_rows_include_collapsed_folders_children() {
         .collect();
     assert_eq!(shown, t.rows());
 }
+
+/// A folder with 20k entries is listed in linear time: the sibling lookup of a `when`
+/// exclude and the "which entries vanished" check are set lookups, not scans of the
+/// whole listing per entry.
+#[test]
+fn listing_a_huge_folder_is_linear() {
+    let s = Settings::default();
+    let mut patterns = s.files.exclude.clone();
+    patterns.push((
+        "**/*.js".into(),
+        nv_settings::ExcludeValue::When("$(basename).ts".into()),
+    ));
+    let mut t = FileTree::new(
+        &root(),
+        ExcludeSet::new(&patterns),
+        GitIgnore::new(&root(), false),
+        false,
+    );
+    let all: Vec<DirEntryInfo> = (0..20_000).map(|i| e(&format!("f{i}.js"))).collect();
+    let half: Vec<DirEntryInfo> = (0..20_000)
+        .filter(|i| i % 2 == 0)
+        .map(|i| e(&format!("f{i}.js")))
+        .collect();
+    let start = std::time::Instant::now();
+    t.set_children(&root(), all);
+    t.set_children(&root(), half);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(t.rows().len(), 10_000);
+}
