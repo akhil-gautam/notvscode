@@ -544,3 +544,48 @@ fn changing_the_folder_clears_the_old_servers_diagnostics_at_once(cx: &mut TestA
     // The document opened again in a server for the new root, which reports it afresh.
     until(cx, "diagnostics again", |cx| counts(&h, cx).errors == 1);
 }
+
+/// What the Explorer's watcher does for a batch: route the changed paths to the workbench.
+fn disk_changed(h: &support::Harness, cx: &mut TestAppContext, path: &std::path::Path) {
+    let paths = vec![path.to_path_buf()];
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&paths, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// X1-C1: a document replaced from disk (a checkout, a formatter in the terminal, an agent
+/// edit) is opened again at the server with the new text, so later edits sync and format on
+/// save works on the reloaded text.
+#[gpui::test]
+fn a_reloaded_document_is_synced_to_the_server_again(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "x\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    std::fs::write(&p, "reloaded  \nline two\n").unwrap();
+    disk_changed(&h, cx, &p);
+    assert_eq!(h.text(cx), "reloaded  \nline two\n");
+    until(cx, "the server to hear of the new text", |cx| {
+        server_text(&h, cx, &p).as_deref() == Some("reloaded  \nline two\n")
+    });
+    // Typing after the reload reaches the server too.
+    set_text(&h, cx, "typed  \n");
+    until(cx, "the edit", |cx| {
+        server_text(&h, cx, &p).as_deref() == Some("typed  \n")
+    });
+    // Format on save formats the reloaded text.
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(r#"{ "[rust]": { "editor.formatOnSave": true } }"#))
+                .unwrap()
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    until(cx, "the formatted save", |_| {
+        std::fs::read_to_string(&p).unwrap() == "typed\n"
+    });
+}

@@ -1345,6 +1345,9 @@ impl Workbench {
             });
             v.set_scroll_x(scroll_x, cx);
         });
+        // The editor is a new one: the servers close the old text and open the new, with
+        // change tracking on (the one rule for every replacement of a document's text).
+        self.lsp_open(id, cx);
         self.clear_message(&MessageSource::Save(id));
         self.sync_editor_state(window, cx);
     }
