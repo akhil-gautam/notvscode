@@ -251,6 +251,7 @@ impl TextInput {
         self.selected_range = snapshot.selected_range;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.composition_origin = None;
         self.run = Run::None;
         cx.emit(TextInputEvent::Changed);
         cx.notify();
@@ -497,6 +498,12 @@ impl TextInput {
         }
     }
 
+    /// The text offset under `position`. For tests.
+    #[doc(hidden)]
+    pub fn pointer_offset(&self, position: Point<Pixels>) -> usize {
+        self.index_for_mouse_position(position)
+    }
+
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
         if self.content.is_empty() {
             return 0;
@@ -506,8 +513,12 @@ impl TextInput {
             return 0;
         };
         // A single line: a pointer above or below it (in the padding, or a drag that left the
-        // box) still points at the character under its x.
-        line.closest_index_for_x(position.x - bounds.left())
+        // box) still points at the character under its x. The layout is the last paint's: the
+        // text may have changed since, so the offset is made to fit the text as it is now.
+        snap_to_char_boundary(
+            &self.content,
+            line.closest_index_for_x(position.x - bounds.left()),
+        )
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {

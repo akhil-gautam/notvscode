@@ -279,11 +279,12 @@ fn a_pointer_above_or_below_the_text_line_points_at_its_x(cx: &mut TestAppContex
 }
 
 /// The caret from a right click is a byte offset on a character boundary, whatever the
-/// width of the characters before it.
+/// width of the characters before it, and it follows the pointer along the text.
 #[gpui::test]
 fn a_right_click_in_multi_byte_text_lands_on_a_character_boundary(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, VisualTestContext, point, px};
     let text = "é日😀aé日😀";
+    let mut carets = Vec::new();
     for x in (0..120).step_by(5) {
         let (window, input, _) = host(cx);
         let any: AnyWindowHandle = window.into();
@@ -299,10 +300,17 @@ fn a_right_click_in_multi_byte_text_lands_on_a_character_boundary(cx: &mut TestA
             caret.is_empty() && text.is_char_boundary(caret.start),
             "x {x}: {caret:?}"
         );
+        carets.push(caret.start);
         // The edits that follow do not panic on the multi-byte text.
         cx.simulate_keystrokes(any, "backspace");
         cx.simulate_input(any, "ü");
     }
+    assert!(carets.windows(2).all(|w| w[0] <= w[1]), "{carets:?}");
+    assert!(
+        carets.iter().any(|&c| c > 0 && c < text.len()),
+        "some pointer lands inside the text: {carets:?}"
+    );
+    assert_eq!(carets.last(), Some(&text.len()), "past the end is the end");
 }
 
 /// Without a host hook a right click does nothing (and nothing panics).
@@ -475,4 +483,65 @@ fn multi_byte_text_survives_cut_paste_and_undo(cx: &mut TestAppContext) {
     input.update(cx, |i, cx| i.undo(cx));
     assert_eq!(text(&input, cx), "日é😀");
     assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 5..5);
+}
+
+/// A mouse event that arrives after the text changed and before the next paint is measured
+/// against the old layout: the offset it gives is still inside the new text, on a character
+/// boundary, so the edit that follows cannot slice mid-character.
+#[gpui::test]
+fn a_pointer_before_the_repaint_stays_inside_the_new_text(cx: &mut TestAppContext) {
+    use gpui::{point, px};
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "日日日日日日日日日日");
+    cx.run_until_parked(); // painted: the layout is the long text's
+    for new in ["aé", "é", "日", "a😀"] {
+        // In one update, as an event handled before the frame is: no repaint in between.
+        let offset = input.update(cx, |i, cx| {
+            i.set_text(new, cx);
+            i.pointer_offset(point(px(900.), px(10.)))
+        });
+        assert!(
+            offset <= new.len() && new.is_char_boundary(offset),
+            "{offset} in {new:?}"
+        );
+    }
+}
+
+/// An IME that commits with the marked range as the replacement range (macOS often does)
+/// is the same single step.
+#[gpui::test]
+fn an_ime_commit_with_an_explicit_marked_range_is_one_undo_step(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "ab");
+    compose(&window, &input, cx, |i, w, cx| {
+        i.replace_and_mark_text_in_range(None, "n", None, w, cx);
+        i.replace_and_mark_text_in_range(None, "ni", None, w, cx);
+        // "ni" sits at UTF-16 2..4.
+        i.replace_text_in_range(Some(2..4), "你", w, cx);
+    });
+    assert_eq!(text(&input, cx), "ab你");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "ab", "no half-composed text is left");
+    input.update(cx, |i, cx| i.redo(cx));
+    assert_eq!(text(&input, cx), "ab你");
+}
+
+/// An undo that lands in the middle of a composition ends it: the edit after it is one step
+/// of its own, and its undo returns to the text before that edit.
+#[gpui::test]
+fn an_undo_during_a_composition_leaves_no_stale_step(cx: &mut TestAppContext) {
+    let (window, input, _) = host(cx);
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_input(any, "x");
+    compose(&window, &input, cx, |i, w, cx| {
+        i.replace_and_mark_text_in_range(None, "n", None, w, cx);
+        i.undo(cx); // the menu's Undo while the composition is up
+    });
+    assert_eq!(text(&input, cx), "");
+    cx.simulate_input(any, "q");
+    assert_eq!(text(&input, cx), "q");
+    input.update(cx, |i, cx| i.undo(cx));
+    assert_eq!(text(&input, cx), "", "undo takes back the `q`, not more");
 }
