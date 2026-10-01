@@ -349,7 +349,6 @@ impl EditorView {
         self.cursor_visible
     }
 
-    /// Horizontal scroll offset of the text, pixels.
     /// Highlight the whole lines of `range` (VS Code's `rangeHighlight` decoration, as the
     /// outline's symbol preview adds it), or clear the highlight.
     pub fn set_range_highlight(&mut self, range: Option<Range<usize>>, cx: &mut Context<Self>) {
@@ -363,6 +362,7 @@ impl EditorView {
         self.range_highlight.clone()
     }
 
+    /// Horizontal scroll offset of the text, pixels.
     pub fn scroll_x(&self) -> f32 {
         self.scroll_x
     }

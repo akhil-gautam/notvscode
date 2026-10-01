@@ -23,8 +23,8 @@ use crate::{
     workbench::Workbench,
 };
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Entity, Focusable, FontWeight,
-    HighlightStyle, Hsla, KeyDownEvent, MouseButton, Pixels, Size, StyledText, Subscription, Task,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Entity, Focusable, HighlightStyle,
+    Hsla, KeyDownEvent, MouseButton, Pixels, Size, StyledText, Subscription, Task,
     UniformListScrollHandle, Window, canvas, div, hsla, point, prelude::*, px, uniform_list,
 };
 use nv_icons::{Icon, icon};
@@ -34,9 +34,11 @@ use nv_workspace::{
     EntryKind, ExcludeSet, FileTree, GitIgnore, OpenMode, filters, read_dir_entries,
 };
 use std::{
+    cell::{Cell, RefCell},
     collections::HashSet,
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
@@ -63,6 +65,9 @@ const FIND_RADIUS: f32 = 4.;
 /// `.monaco-tree-type-filter-input .monaco-inputbox{height:23px}`, the text padded 4px.
 const FIND_INPUT_HEIGHT: f32 = 23.;
 const FIND_INPUT_PADDING_X: f32 = 4.;
+/// `.monaco-findInput>.controls{right:2px}` and the tree filter's `top:2px`, from the input
+/// box's outer edge.
+const FIND_CONTROLS_INSET: f32 = 2.;
 /// [`TextInput`]'s own horizontal padding.
 const TEXT_INPUT_PADDING_X: f32 = 8.;
 /// `.monaco-tree-type-filter-actionbar{margin-left:4px}`, `.action-label{padding:2px}`.
@@ -262,7 +267,7 @@ pub struct PickerRow {
     pub expanded: bool,
     /// The tree's focus row (VS Code's picker moves the focus, not the selection).
     pub selected: bool,
-    /// The bytes of `label` the find pattern matched (drawn bold, highlighted).
+    /// The bytes of `label` the find pattern matched (drawn in the highlight colour).
     pub highlights: Vec<Range<usize>>,
     /// The find pattern matches the label (always, without a pattern).
     pub matched: bool,
@@ -487,6 +492,11 @@ impl PickerTree {
     /// `list.collapse`) over the rows `find` shows. Returns a folder that must be listed.
     pub fn navigate(&mut self, key: &str, find: &FindState) -> Option<PathBuf> {
         let view = self.view(find);
+        self.navigate_in(key, &view)
+    }
+
+    /// [`navigate`](Self::navigate) over `view`, this tree's view for the find state.
+    fn navigate_in(&mut self, key: &str, view: &PickerView) -> Option<PathBuf> {
         let rows = &view.rows;
         let n = rows.len();
         if n == 0 {
@@ -536,6 +546,10 @@ impl PickerTree {
     /// with `word` or holds it as one fuzzy run of two chars or more.
     pub fn type_navigate(&mut self, word: &str, from_next: bool, find: &FindState) {
         let view = self.view(find);
+        self.type_navigate_in(word, from_next, &view);
+    }
+
+    fn type_navigate_in(&mut self, word: &str, from_next: bool, view: &PickerView) {
         let n = view.rows.len();
         let start = view.selected().unwrap_or(0);
         let delta = usize::from(from_next);
@@ -551,8 +565,7 @@ impl PickerTree {
     }
 
     /// `applyPattern`: from the selected row, wrapping, the first that matches.
-    fn select_first_match(&mut self, find: &FindState) {
-        let view = self.view(find);
+    fn select_first_match(&mut self, view: &PickerView) {
         let n = view.rows.len();
         let start = view.selected().unwrap_or(0);
         if let Some(ix) = (0..n)
@@ -569,10 +582,13 @@ pub struct BreadcrumbPicker {
     pub group: usize,
     pub item: usize,
     pub doc: DocId,
-    pub tree: PickerTree,
+    tree: PickerTree,
     pub frame: PickerFrame,
     pub(crate) scroll: UniformListScrollHandle,
-    pub find: FindState,
+    find: FindState,
+    /// The view of `tree` for `find`, until either changes ([`BreadcrumbPicker::update`]).
+    view: RefCell<Option<Rc<PickerView>>>,
+    view_builds: Cell<usize>,
     /// The open find widget's input.
     pub(crate) find_input: Option<(Entity<TextInput>, Subscription)>,
     /// The pattern when the find widget last closed; it opens with it again.
@@ -586,12 +602,75 @@ pub struct BreadcrumbPicker {
 }
 
 impl BreadcrumbPicker {
-    pub fn rows(&self) -> Vec<PickerRow> {
-        self.view().rows
+    fn new(
+        (group, item, doc): (usize, usize, DocId),
+        tree: PickerTree,
+        frame: PickerFrame,
+        view_state: Option<(f32, f32)>,
+    ) -> Self {
+        Self {
+            group,
+            item,
+            doc,
+            tree,
+            frame,
+            scroll: UniformListScrollHandle::new(),
+            find: FindState::default(),
+            view: RefCell::new(None),
+            view_builds: Cell::new(0),
+            find_input: None,
+            previous_pattern: String::new(),
+            typed: String::new(),
+            typed_clear: None,
+            view_state,
+        }
     }
 
-    pub fn view(&self) -> PickerView {
-        self.tree.view(&self.find)
+    pub fn rows(&self) -> Vec<PickerRow> {
+        self.view().rows.clone()
+    }
+
+    pub fn find(&self) -> &FindState {
+        &self.find
+    }
+
+    /// The rows for the find state, computed once per change of the tree or find state.
+    pub fn view(&self) -> Rc<PickerView> {
+        if let Some(view) = self.view.borrow().as_ref() {
+            return view.clone();
+        }
+        let view = Rc::new(self.tree.view(&self.find));
+        self.view_builds.set(self.view_builds.get() + 1);
+        *self.view.borrow_mut() = Some(view.clone());
+        view
+    }
+
+    /// How many times the view was computed.
+    #[doc(hidden)]
+    pub fn view_builds(&self) -> usize {
+        self.view_builds.get()
+    }
+
+    /// Change the tree or the find state (with their current view); the view is computed
+    /// again when next used. A focus the Filter hides moves to the first row shown, so Enter
+    /// still opens a row.
+    fn update<R>(
+        &mut self,
+        f: impl FnOnce(&mut PickerTree, &mut FindState, &PickerView) -> R,
+    ) -> R {
+        let view = self.view();
+        let r = f(&mut self.tree, &mut self.find, &view);
+        *self.view.get_mut() = None;
+        if self.find.filter && !self.find.pattern.is_empty() {
+            let view = self.view();
+            if view.selected().is_none()
+                && let Some(first) = view.rows.first()
+            {
+                self.tree.select(&first.id);
+                *self.view.get_mut() = None;
+            }
+        }
+        r
     }
 
     pub fn find_open(&self) -> bool {
@@ -600,7 +679,11 @@ impl BreadcrumbPicker {
 
     /// The selected node, if it is drawn (a filter can hide it).
     fn selection(&self) -> Option<NodeId> {
-        self.rows().into_iter().find(|r| r.selected).map(|r| r.id)
+        self.view()
+            .rows
+            .iter()
+            .find(|r| r.selected)
+            .map(|r| r.id.clone())
     }
 
     fn selected_row(&self) -> Option<usize> {
@@ -612,7 +695,12 @@ impl BreadcrumbPicker {
         let handle = &self.scroll.0.borrow().base_handle;
         let height = handle.bounds().size.height.as_f32();
         let top = -handle.offset().y.as_f32();
-        let y = ix as f32 * LIST_ROW_HEIGHT;
+        let padding = if self.find_open() {
+            FIND_PADDING_TOP
+        } else {
+            0.
+        };
+        let y = padding + ix as f32 * LIST_ROW_HEIGHT;
         height <= 0. || (y + LIST_ROW_HEIGHT > top && y < top + height)
     }
 }
@@ -674,6 +762,18 @@ pub fn picker_row_style(
             outline: get("list.inactiveFocusOutline"),
             highlight,
             detail_opacity,
+        }
+    }
+}
+
+impl PickerRowStyle {
+    /// A match in the label: recoloured, not bold (`.monaco-list .monaco-list-row
+    /// .monaco-highlighted-label .highlight{color}`; the bold `.highlighting-tree` rule
+    /// matches nothing in 1.140.0's picker).
+    pub fn highlight_style(&self) -> HighlightStyle {
+        HighlightStyle {
+            color: Some(self.highlight),
+            ..Default::default()
         }
     }
 }
@@ -809,20 +909,12 @@ impl Workbench {
             }
         };
         self.picker_ignore_once = None;
-        self.breadcrumb_picker = Some(BreadcrumbPicker {
-            group,
-            item,
-            doc: doc_id,
+        self.breadcrumb_picker = Some(BreadcrumbPicker::new(
+            (group, item, doc_id),
             tree,
             frame,
-            scroll: UniformListScrollHandle::new(),
-            find: FindState::default(),
-            find_input: None,
-            previous_pattern: String::new(),
-            typed: String::new(),
-            typed_clear: None,
             view_state,
-        });
+        ));
         // VS Code reveals the picked element in the middle of the tree.
         self.scroll_picker_to_selection(gpui::ScrollStrategy::Center);
         self.preview_picker_selection(cx);
@@ -855,24 +947,25 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, _, cx| {
-                let Some(BreadcrumbPicker {
-                    tree: PickerTree::Files(tree),
-                    ..
-                }) = &mut wb.breadcrumb_picker
-                else {
+                let Some(p) = &mut wb.breadcrumb_picker else {
                     return;
                 };
-                match result {
-                    Ok(entries) => tree.set_children(&dir, entries),
-                    Err(err) => {
-                        tracing::debug!(dir = %dir.display(), %err, "cannot list");
-                        tree.set_load_failed(&dir);
-                    }
-                }
                 let center = select.is_some();
-                if let Some(path) = select {
-                    tree.select(&path);
-                }
+                p.update(|tree, _, _| {
+                    let PickerTree::Files(tree) = tree else {
+                        return;
+                    };
+                    match result {
+                        Ok(entries) => tree.set_children(&dir, entries),
+                        Err(err) => {
+                            tracing::debug!(dir = %dir.display(), %err, "cannot list");
+                            tree.set_load_failed(&dir);
+                        }
+                    }
+                    if let Some(path) = select {
+                        tree.select(&path);
+                    }
+                });
                 wb.scroll_picker_to_selection(if center {
                     gpui::ScrollStrategy::Center
                 } else {
@@ -1016,7 +1109,7 @@ impl Workbench {
                     return;
                 };
                 let before = p.selection();
-                let load = p.tree.navigate(key, &p.find);
+                let load = p.update(|tree, _, view| tree.navigate_in(key, view));
                 let moved = p.selection() != before;
                 if let Some(dir) = load {
                     self.load_picker_dir(dir, None, window, cx);
@@ -1078,7 +1171,8 @@ impl Workbench {
         p.typed.push_str(c);
         p.typed_clear = Some(clear);
         let before = p.selection();
-        p.tree.type_navigate(&p.typed, from_next, &p.find);
+        let typed = p.typed.clone();
+        p.update(|tree, _, view| tree.type_navigate_in(&typed, from_next, view));
         let moved = p.selection() != before;
         self.picker_moved(moved, gpui::ScrollStrategy::Nearest, cx);
     }
@@ -1140,9 +1234,9 @@ impl Workbench {
             return;
         };
         let before = p.selection();
-        p.find.pattern = pattern;
+        p.update(|_, find, _| find.pattern = pattern);
         if !p.find.pattern.is_empty() {
-            p.tree.select_first_match(&p.find);
+            p.update(|tree, _, view| tree.select_first_match(view));
         }
         if let Some(ix) = p.selected_row()
             && !p.row_in_view(ix)
@@ -1163,7 +1257,7 @@ impl Workbench {
         };
         let before = p.selection();
         if filter {
-            p.find.filter = !p.find.filter;
+            p.update(|_, find, _| find.filter = !find.filter);
             let placeholder = if p.find.filter {
                 FILTER_PLACEHOLDER
             } else {
@@ -1173,7 +1267,7 @@ impl Workbench {
                 input.update(cx, |i, cx| i.set_placeholder(placeholder, cx));
             }
         } else {
-            p.find.contiguous = !p.find.contiguous;
+            p.update(|_, find, _| find.contiguous = !find.contiguous);
         }
         let moved = p.selection() != before;
         if moved {
@@ -1194,15 +1288,15 @@ impl Workbench {
         let Some(p) = &mut self.breadcrumb_picker else {
             return;
         };
-        let Some(row) = p.rows().into_iter().nth(ix) else {
+        let Some(row) = p.view().rows.get(ix).cloned() else {
             return;
         };
         if twistie && row.expandable && matches!(p.tree, PickerTree::Symbols(_)) {
-            p.tree.toggle(&row.id);
+            p.update(|tree, _, _| tree.toggle(&row.id));
             cx.notify();
             return;
         }
-        p.tree.select(&row.id);
+        p.update(|tree, _, _| tree.select(&row.id));
         self.pick_in_picker(window, cx);
     }
 
@@ -1217,10 +1311,14 @@ impl Workbench {
         let Some(sel) = p.selection() else {
             return;
         };
-        match (&mut p.tree, sel) {
+        match (&p.tree, sel) {
             (PickerTree::Files(t), NodeId::Path(sel)) => {
                 if t.kind(&sel) == Some(EntryKind::Dir) {
-                    if t.toggle(&sel) {
+                    let load = p.update(|tree, _, _| match tree {
+                        PickerTree::Files(t) => t.toggle(&sel),
+                        PickerTree::Symbols(_) => false,
+                    });
+                    if load {
                         self.load_picker_dir(sel, None, window, cx);
                     }
                     cx.notify();
@@ -1292,14 +1390,12 @@ impl Workbench {
             view.rows.len(),
             cx.processor(
                 move |wb: &mut Workbench, range: std::ops::Range<usize>, _, cx| {
-                    let rows = wb
-                        .breadcrumb_picker
-                        .as_ref()
-                        .map(|p| p.rows())
-                        .unwrap_or_default();
+                    let Some(view) = wb.breadcrumb_picker.as_ref().map(|p| p.view()) else {
+                        return Vec::new();
+                    };
                     range
                         .filter_map(|ix| {
-                            let r = rows.get(ix)?.clone();
+                            let r = view.rows.get(ix)?.clone();
                             let style = styles[r.selected as usize];
                             let row_fg = style.foreground;
                             let twistie = r.expandable.then(|| {
@@ -1323,13 +1419,7 @@ impl Workbench {
                                     Some(crate::breadcrumbs::symbol_icon(*kind, cx))
                                 }
                             };
-                            // `.monaco-highlighted-label .highlight`: bold, in the list's
-                            // highlight colour (the focus one on the focused row).
-                            let hl = HighlightStyle {
-                                color: Some(style.highlight),
-                                font_weight: Some(FontWeight::BOLD),
-                                ..Default::default()
-                            };
+                            let hl = style.highlight_style();
                             let name = StyledText::new(r.label.clone())
                                 .with_highlights(r.highlights.iter().map(|h| (h.clone(), hl)));
                             let detail = r.detail.map(|d| {
@@ -1415,9 +1505,10 @@ impl Workbench {
         )
         .track_scroll(&p.scroll)
         .w_full()
-        .h(px(
-            (height - if find_open { FIND_PADDING_TOP } else { 0. }).max(0.)
-        ));
+        .h(px(height))
+        // The find widget's room (`paddingTop: 30`) is the list's own padding: its rows
+        // scroll through it, beside the widget.
+        .when(find_open, |d| d.pt(px(FIND_PADDING_TOP)));
         let find = p
             .find_input
             .as_ref()
@@ -1445,9 +1536,10 @@ impl Workbench {
                 .w(px(f.width))
                 .child(arrow)
                 .child(
+                    // `_treeContainer.style.width = width`: content-box, its border outside.
                     div()
                         .debug_selector(|| "breadcrumb-picker-tree".into())
-                        .w_full()
+                        .w(px(f.width + 2.))
                         .pt(px(TREE_PADDING_TOP))
                         .bg(bg)
                         .rounded(px(RADIUS))
@@ -1455,14 +1547,7 @@ impl Workbench {
                         .border_color(color(t, "widget.border"))
                         .shadow(vec![picker_shadow()])
                         .text_size(px(13.))
-                        .child(
-                            div()
-                                .relative()
-                                .w_full()
-                                .when(find_open, |d| d.pt(px(FIND_PADDING_TOP)))
-                                .child(list)
-                                .children(find),
-                        ),
+                        .child(div().relative().w_full().child(list).children(find)),
                 )
                 .into_any_element(),
         )
@@ -1490,6 +1575,10 @@ impl Workbench {
                 .flex_none()
                 .size(px(l::FIND_TOGGLE_SIZE))
                 .ml(px(l::FIND_TOGGLE_GAP))
+                // `.monaco-tree-type-filter-input .monaco-findInput>.controls{top:2px}`:
+                // from the input box's top, inside its 1px border.
+                .self_start()
+                .mt(px(FIND_CONTROLS_INSET - 1.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1524,7 +1613,9 @@ impl Workbench {
         } else {
             color(t, "input.border")
         };
-        let width = FIND_MAX_WIDTH.min(tree_width - FIND_MARGIN_LEFT - FIND_MARGIN_RIGHT - 2.);
+        // `max-width: 200px` holds the content box: with the padding and border, 208.
+        let width = (FIND_MAX_WIDTH + 2. * FIND_PADDING + 2.)
+            .min(tree_width - FIND_MARGIN_LEFT - FIND_MARGIN_RIGHT);
         div()
             .debug_selector(|| "breadcrumb-picker-find".into())
             .absolute()
@@ -1552,7 +1643,7 @@ impl Workbench {
                     .flex_1()
                     .min_w_0()
                     .h(px(FIND_INPUT_HEIGHT))
-                    .pr(px(l::FIND_TOGGLE_GAP))
+                    .pr(px(FIND_CONTROLS_INSET - 1.))
                     .flex()
                     .items_center()
                     .overflow_hidden()

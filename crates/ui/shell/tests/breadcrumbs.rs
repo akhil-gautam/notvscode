@@ -580,7 +580,7 @@ fn the_find_widget_highlights_filters_and_closes_before_the_picker(cx: &mut Test
     assert_eq!(find.right(), grown.right() - px(1. + 10.));
     assert_eq!(find.top(), grown.top() + px(1. + 2.));
     assert_eq!(find.size.height, px(1. + 3. + 23. + 3. + 1.));
-    assert!(find.size.width <= px(200.));
+    assert!(find.size.width <= px(208.));
     let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
     vcx.simulate_input("li");
     vcx.run_until_parked();
@@ -590,7 +590,7 @@ fn the_find_widget_highlights_filters_and_closes_before_the_picker(cx: &mut Test
             .into_iter()
             .map(|r| (r.label, r.selected, r.highlights))
             .collect();
-        (p.find.pattern.clone(), rows)
+        (p.find().pattern.clone(), rows)
     });
     assert_eq!(pattern, "li");
     assert_eq!(
@@ -626,7 +626,7 @@ fn the_find_widget_highlights_filters_and_closes_before_the_picker(cx: &mut Test
     assert!(focused);
     // It opens again with its last pattern.
     keys(&h, cx, "f3");
-    assert_eq!(picker(&h, cx, |p| p.find.pattern.clone()), "li");
+    assert_eq!(picker(&h, cx, |p| p.find().pattern.clone()), "li");
     assert_eq!(labels(&h, cx), ["lib.rs"]);
     keys(&h, cx, "enter");
     keys(&h, cx, "enter");
@@ -818,5 +818,135 @@ fn the_picker_rows_span_the_tree(cx: &mut TestAppContext) {
     assert_eq!(
         (row.left(), row.right()),
         (tree.left() + px(1.), tree.right() - px(1.))
+    );
+}
+
+#[test]
+fn picker_matches_are_recoloured_not_bold() {
+    // `.monaco-list .monaco-list-row .monaco-highlighted-label .highlight{color:...}`; the
+    // only bold rule is `.highlighting-tree`'s, which the picker's trees never carry.
+    let dark = nv_theme::Theme::dark_2026();
+    for (focused, tree_focused) in [(true, true), (true, false), (false, true)] {
+        let s = picker_row_style(&dark, focused, tree_focused);
+        let hl = s.highlight_style();
+        assert_eq!((hl.color, hl.font_weight), (Some(s.highlight), None));
+    }
+}
+
+#[gpui::test]
+fn the_tree_container_is_content_box_and_the_find_widget_up_to_208(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    h.click(cx, "breadcrumb-0-1");
+    keys(&h, cx, "alt-cmd-f");
+    let picker = h.bounds(cx, "breadcrumb-picker").unwrap();
+    let tree = h.bounds(cx, "breadcrumb-picker-tree").unwrap();
+    // `_treeContainer.style.width = width` with a 1px border: 2px wider than the picker.
+    assert_eq!(tree.size.width, picker.size.width + px(2.));
+    // `.monaco-tree-type-filter{max-width:200px;padding:3px;border:1px}`, content-box.
+    let find = h.bounds(cx, "breadcrumb-picker-find").unwrap();
+    assert_eq!(find.size.width, px(208.));
+}
+
+#[gpui::test]
+fn the_find_toggles_sit_2px_into_the_input(cx: &mut TestAppContext) {
+    // `.monaco-tree-type-filter-input .monaco-findInput>.controls{top:2px}`, `right:2px`.
+    let h = setup(cx);
+    workspace(&h, cx);
+    h.click(cx, "breadcrumb-0-1");
+    keys(&h, cx, "alt-cmd-f");
+    let input = h.bounds(cx, "breadcrumb-picker-find-input").unwrap();
+    let filter = h.bounds(cx, "breadcrumb-picker-find-filter").unwrap();
+    let fuzzy = h.bounds(cx, "breadcrumb-picker-find-fuzzy").unwrap();
+    assert_eq!(filter.top(), input.top() + px(2.));
+    assert_eq!(fuzzy.top(), input.top() + px(2.));
+    assert_eq!(fuzzy.right(), input.right() - px(2.));
+    assert_eq!(fuzzy.left(), filter.right() + px(2.));
+}
+
+#[gpui::test]
+fn the_find_strip_scrolls_with_the_rows(cx: &mut TestAppContext) {
+    // `AbstractFindController.open` sets the tree's `paddingTop` to 30: room at the top of
+    // its rows, scrolled away with them.
+    let h = setup(cx);
+    let ws = h.dir.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    for i in 0..30 {
+        std::fs::write(ws.join(format!("f{i:02}.txt")), "").unwrap();
+    }
+    let dir = ws.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    h.open(cx, &ws.join("f00.txt"));
+    h.click(cx, "breadcrumb-0-0");
+    keys(&h, cx, "alt-cmd-f");
+    let tree = h.bounds(cx, "breadcrumb-picker-tree").unwrap();
+    let row = h.bounds(cx, "breadcrumb-picker-row-0").unwrap();
+    assert_eq!(row.top(), tree.top() + px(1. + 2. + 30.));
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: row.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-30.))),
+        ..Default::default()
+    });
+    vcx.run_until_parked();
+    let row = h
+        .bounds(cx, "breadcrumb-picker-row-0")
+        .expect("the first row scrolled into the strip, beside the find widget");
+    assert_eq!(row.top(), tree.top() + px(1. + 2.));
+}
+
+#[gpui::test]
+fn with_filter_on_a_hidden_focus_falls_back_to_the_first_row(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.click(cx, "breadcrumb-0-1");
+    keys(&h, cx, "alt-cmd-f");
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_input("li");
+    vcx.run_until_parked();
+    // One match: the keys reach every row, so the focus leaves it for main.rs.
+    keys(&h, cx, "down");
+    keys(&h, cx, "down");
+    let selected = |h: &Harness, cx: &mut TestAppContext| {
+        picker_rows(h, cx)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.2)
+            .map(|r| r.1)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(selected(&h, cx), ["main.rs"]);
+    h.click(cx, "breadcrumb-picker-find-filter");
+    assert_eq!(
+        picker_rows(&h, cx).unwrap(),
+        [(0, "lib.rs".to_string(), true)],
+        "main.rs is hidden; the focus moves to the first row shown"
+    );
+    keys(&h, cx, "enter");
+    let path = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().path.clone())
+        .unwrap();
+    assert_eq!(path, Some(ws.join("src/lib.rs")));
+}
+
+#[gpui::test]
+fn a_keystroke_computes_the_picker_view_once(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    h.click(cx, "breadcrumb-0-1");
+    let before = picker(&h, cx, |p| p.view_builds());
+    keys(&h, cx, "up");
+    h.bounds(cx, "breadcrumb-picker");
+    assert_eq!(picker(&h, cx, |p| p.view_builds()) - before, 1);
+    let before = picker(&h, cx, |p| p.view_builds());
+    h.bounds(cx, "breadcrumb-picker");
+    assert_eq!(
+        picker(&h, cx, |p| p.view_builds()),
+        before,
+        "a repaint reuses it"
     );
 }
