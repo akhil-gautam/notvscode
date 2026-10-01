@@ -173,6 +173,13 @@ fn moving_the_cursor_during_the_request_drops_the_reply(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn moving_the_cursor_inside_the_word_keeps_the_rename(cx: &mut TestAppContext) {
+    // The token's position rule is "the cursor is still in the word range".
+    let text = rename_with_slow_server(cx, |h, cx| cursor_at(h, cx, 18..18));
+    assert_eq!(text, "fn pear() {}\npear();\n");
+}
+
+#[gpui::test]
 fn an_undisturbed_slow_rename_still_applies(cx: &mut TestAppContext) {
     let text = rename_with_slow_server(cx, |_, _| {});
     assert_eq!(text, "fn pear() {}\npear();\n");

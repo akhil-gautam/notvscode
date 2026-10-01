@@ -340,11 +340,16 @@ impl Workbench {
         let Some(server) = self.server_for(id) else {
             return;
         };
-        // `EditorStateCancellationTokenSource(Value | Position)`: the reply is for this text
-        // and cursor, and is dropped if either changed meanwhile.
+        // `EditorStateCancellationTokenSource(Value | Position, wordRange)`: the reply is for
+        // this text, and is dropped if it changed meanwhile or the cursor left the word.
         let state = self.doc(id).map(|d| {
             let editor = d.view.read(cx).editor();
-            (editor.version(), editor.selections().primary().head)
+            let head = editor.selections().primary().head;
+            (
+                editor.version(),
+                head,
+                crate::definition::word_at(editor, head),
+            )
         });
         let request = server.server.request::<Rename>(RenameParams {
             text_document_position: TextDocumentPositionParams {
@@ -363,7 +368,15 @@ impl Workbench {
                     return;
                 };
                 let editor = view.read(cx).editor();
-                if state != Some((editor.version(), editor.selections().primary().head)) {
+                let head = editor.selections().primary().head;
+                let unchanged = state.is_some_and(|(version, was, word)| {
+                    version == editor.version()
+                        && match word {
+                            Some(w) => w.start <= head && head <= w.end,
+                            None => head == was,
+                        }
+                });
+                if !unchanged {
                     return;
                 }
                 let problem = match reply {
