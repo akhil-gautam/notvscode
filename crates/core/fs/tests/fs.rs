@@ -1,6 +1,6 @@
 use nv_fs::{
     CHUNK_SIZE, Encoding, EolCounts, FileMeta, FsError, LoadState, decode_reader, load,
-    normalize_line_endings, save,
+    normalize_line_endings, save, save_checked_unless,
 };
 use nv_text::{Buffer, LineEnding, Rope, SelRange, Selections, UndoGroup};
 use std::{
@@ -216,6 +216,58 @@ fn save_writes_in_place_when_the_directory_is_not_writable() {
     );
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(result, Err(FsError::Io { .. })));
+}
+
+#[test]
+fn a_save_whose_file_was_renamed_during_the_write_puts_nothing_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    let moved = dir.path().join("b.txt");
+    fs::write(&path, "old").unwrap();
+    let meta = FileMeta::new_utf8(LineEnding::Lf);
+    // The rename lands after the temp file is written, with no flag set: the identity check
+    // alone must notice that the path no longer names the file the save started from.
+    let result = save_checked_unless(&path, &Rope::from_str("new"), &meta, None, &|| {
+        fs::rename(&path, &moved).unwrap();
+        false
+    });
+    assert!(matches!(result, Err(FsError::Abandoned(_))));
+    assert!(!path.exists());
+    assert_eq!(fs::read_to_string(&moved).unwrap(), "old");
+    let names = fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(names, 1);
+}
+
+#[test]
+fn a_save_whose_path_now_names_another_file_does_not_overwrite_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    let other = dir.path().join("other.txt");
+    fs::write(&path, "old").unwrap();
+    fs::write(&other, "stranger").unwrap();
+    let meta = FileMeta::new_utf8(LineEnding::Lf);
+    let result = save_checked_unless(&path, &Rope::from_str("new"), &meta, None, &|| {
+        fs::rename(&other, &path).unwrap();
+        false
+    });
+    assert!(matches!(result, Err(FsError::Abandoned(_))));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "stranger");
+}
+
+#[test]
+fn the_in_place_fallback_honours_abandon_and_leaves_the_file_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("locked");
+    fs::create_dir(&sub).unwrap();
+    let path = sub.join("f.txt");
+    fs::write(&path, "old").unwrap();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
+    let meta = FileMeta::new_utf8(LineEnding::Lf);
+    let result = save_checked_unless(&path, &Rope::from_str("new"), &meta, None, &|| true);
+    let content = fs::read_to_string(&path).unwrap();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(result, Err(FsError::Abandoned(_))));
+    assert_eq!(content, "old");
 }
 
 #[test]

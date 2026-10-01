@@ -464,17 +464,30 @@ fn replace(
     let mut tmp = match temp_file_in(dir, existing.is_none()) {
         Ok(tmp) => tmp,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied && existing.is_some() => {
-            write_in_place(&target, &write).map_err(io)?;
+            // The directory refuses a temp file but the file is writable: write it in
+            // place, unless it is no longer the file this save started from.
+            let written =
+                write_in_place(&target, &write, existing.as_ref(), abandon).map_err(io)?;
+            if !written {
+                return Err(FsError::Abandoned(path.to_path_buf()));
+            }
             return Ok(stamp(&target));
         }
         Err(e) => return Err(io(e)),
     };
     write(tmp.as_file_mut()).map_err(io)?;
     tmp.as_file().sync_all().map_err(io)?;
-    if let Some(existing) = existing {
+    if let Some(existing) = &existing {
         fs::set_permissions(tmp.path(), existing.permissions()).map_err(io)?;
     }
-    if abandon() {
+    // Gave up, or the path no longer names the file this save started from (renamed away,
+    // replaced by another): replacing it would put the old path back or overwrite a
+    // stranger.
+    if abandon()
+        || existing
+            .as_ref()
+            .is_some_and(|e| !fs::metadata(&target).is_ok_and(|now| same_file(e, &now)))
+    {
         return Err(FsError::Abandoned(path.to_path_buf()));
     }
     tmp.persist(&target)
@@ -501,16 +514,41 @@ fn temp_file_in(dir: &Path, new_file: bool) -> io::Result<tempfile::NamedTempFil
     builder.tempfile_in(dir)
 }
 
+/// Whether two metadata name the same file (device and inode).
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        true
+    }
+}
+
+/// Write `target` where it is. `Ok(false)` and nothing touched if `abandon` says so or the
+/// file opened is not the one `started_from`: the file is only truncated once it is known
+/// to be the right one.
 fn write_in_place(
     target: &Path,
     write: impl Fn(&mut fs::File) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(target)?;
+    started_from: Option<&fs::Metadata>,
+    abandon: &dyn Fn() -> bool,
+) -> io::Result<bool> {
+    let mut file = fs::OpenOptions::new().write(true).open(target)?;
+    let same = match started_from {
+        Some(e) => same_file(e, &file.metadata()?),
+        None => true,
+    };
+    if abandon() || !same {
+        return Ok(false);
+    }
+    file.set_len(0)?;
     write(&mut file)?;
-    file.sync_all()
+    file.sync_all()?;
+    Ok(true)
 }
 
 fn write_contents(file: &mut fs::File, rope: &Rope, meta: &FileMeta) -> io::Result<()> {
