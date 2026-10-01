@@ -227,6 +227,12 @@ impl Workbench {
             cx.notify();
             return;
         }
+        // The old identity, taken while the entry is there under its old name: after a
+        // case-only rename the same entry resolves to the new case.
+        let from_key = match &edit.kind {
+            EditKind::Rename { path } => Some(crate::documents::entry_key(path)),
+            EditKind::New { .. } => None,
+        };
         let result = match &edit.kind {
             EditKind::New { parent, folder } => {
                 let r = if *folder {
@@ -246,8 +252,8 @@ impl Workbench {
         };
         match result {
             Ok((parent, from, to)) => {
-                if let Some(from) = &from {
-                    self.repoint_documents(from, &to, cx);
+                if let (Some(from), Some(from_key)) = (&from, &from_key) {
+                    self.repoint_documents(from, from_key, &to, cx);
                     self.sync_editor_state(window, cx);
                 }
                 // Names with `/` create folders on the way: the parent's listing shows the
@@ -280,16 +286,22 @@ impl Workbench {
     /// Open documents at or under `from` (which was just moved) now live under `to` (and
     /// take its name): by their path, or by the resolved identity of their file, so an
     /// editor opened through a symlink or in another letter case follows too. Their identity
-    /// moves as well, so a file created later at the old name opens on its own.
-    fn repoint_documents(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
-        let from_key = crate::documents::entry_key(from);
+    /// moves as well, so a file created later at the old name opens on its own. `from_key`
+    /// is `from`'s [`entry_key`](crate::documents::entry_key) from before the move.
+    fn repoint_documents(
+        &mut self,
+        from: &Path,
+        from_key: &Path,
+        to: &Path,
+        cx: &mut Context<Self>,
+    ) {
         let mut moved = Vec::new();
         for doc in &mut self.documents {
             let by_path = doc.path.as_deref().and_then(|p| p.strip_prefix(from).ok());
             let by_key = || {
                 doc.key
                     .as_deref()
-                    .and_then(|k| k.strip_prefix(&from_key).ok())
+                    .and_then(|k| k.strip_prefix(from_key).ok())
             };
             let Some(rest) = by_path.or_else(by_key).map(Path::to_path_buf) else {
                 continue;
@@ -433,9 +445,10 @@ impl Workbench {
             }
             let conflict = update_workbench(&this, cx, |wb, window, cx| {
                 let workspace = wb.explorer_root()?;
+                let from_key = crate::documents::entry_key(&from);
                 match nv_workspace::move_into(&from, &target, false, &workspace) {
                     Ok(to) => {
-                        wb.after_move(&from, &target, to, window, cx);
+                        wb.after_move(&from, &from_key, &target, to, window, cx);
                         None
                     }
                     Err(OpError::Conflict { name, .. }) => Some(window.prompt(
@@ -465,6 +478,7 @@ impl Workbench {
                     .file_name()
                     .map(|name| wb.documents_under(&target.join(name)))
                     .unwrap_or_default();
+                let from_key = crate::documents::entry_key(&from);
                 match nv_workspace::move_into(&from, &target, true, &workspace) {
                     Ok(to) => {
                         // The replaced entry is gone for good, and its editors with it
@@ -472,7 +486,7 @@ impl Workbench {
                         for id in replaced {
                             wb.forget_document(id);
                         }
-                        wb.after_move(&from, &target, to, window, cx)
+                        wb.after_move(&from, &from_key, &target, to, window, cx)
                     }
                     Err(err) => wb.show_op_error(err, window, cx),
                 }
@@ -506,12 +520,13 @@ impl Workbench {
     fn after_move(
         &mut self,
         from: &Path,
+        from_key: &Path,
         target: &Path,
         to: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.repoint_documents(from, &to, cx);
+        self.repoint_documents(from, from_key, &to, cx);
         self.sync_editor_state(window, cx);
         if let Some(e) = &mut self.explorer {
             e.tree.expand(target);

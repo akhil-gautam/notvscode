@@ -599,3 +599,149 @@ fn a_rename_moves_editors_opened_through_a_symlink_or_another_case(cx: &mut Test
     assert_eq!(docs[1], ("c.txt".to_string(), false, "b".to_string()));
     assert_eq!(h.title(cx), "c.txt — ws");
 }
+
+/// A case-only rename (the same entry on a case-insensitive volume) moves the editors
+/// opened in another case or through a symlink, and their identity with them: opening the
+/// new name again finds the same editor.
+#[gpui::test]
+fn a_case_only_rename_moves_editors_opened_through_an_alias(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    if !ws.join("B.TXT").exists() {
+        return; // a case-sensitive volume: `B.txt` is another file
+    }
+    let alias = h.dir.join("alias");
+    std::os::unix::fs::symlink(ws.join("docs"), &alias).unwrap();
+    h.open(cx, &ws.join("B.TXT"));
+    cx.simulate_input(h.any, "x");
+    h.open(cx, &alias.join("guide.md"));
+    cx.simulate_input(h.any, "y");
+    // A rename leaves the focus in the explorer.
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    for (entry, name) in [("b.txt", "B.txt"), ("docs", "Docs")] {
+        select(&h, cx, entry);
+        cx.simulate_keystrokes(h.any, "enter");
+        cx.simulate_keystrokes(h.any, "cmd-a");
+        cx.simulate_input(h.any, name);
+        cx.simulate_keystrokes(h.any, "enter");
+        cx.run_until_parked();
+    }
+    let names: Vec<_> = std::fs::read_dir(&ws)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .collect();
+    assert!(names.contains(&"B.txt".to_string()) && names.contains(&"Docs".to_string()));
+    let both = [
+        ("B.txt".to_string(), true, "xb".to_string()),
+        ("Docs/guide.md".to_string(), true, "y# guide\n".to_string()),
+    ];
+    assert_eq!(
+        documents(&h, cx, &ws),
+        both,
+        "both editors follow the new case"
+    );
+    h.open(cx, &ws.join("B.txt"));
+    h.open(cx, &ws.join("Docs/guide.md"));
+    assert_eq!(
+        documents(&h, cx, &ws),
+        both,
+        "the new names open the same editors"
+    );
+}
+
+/// A dangling symlink is only the link: deleting it touches no editor, not even one open
+/// on the (deleted) file it points to.
+#[gpui::test]
+fn deleting_a_dangling_symlink_matches_no_editors(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::write(ws.join("gone.txt"), "g").unwrap();
+    h.open(cx, &ws.join("gone.txt"));
+    cx.simulate_input(h.any, "x");
+    std::fs::remove_file(ws.join("gone.txt")).unwrap();
+    std::os::unix::fs::symlink(ws.join("gone.txt"), ws.join("dangling")).unwrap();
+    run(&h, cx, "workbench.files.action.refreshFilesExplorer");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "dangling");
+    cx.simulate_keystrokes(h.any, "alt-cmd-backspace");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "Are you sure you want to permanently delete 'dangling'?".to_string(),
+            "This action is irreversible!".to_string()
+        )),
+        "no unsaved changes are deleted"
+    );
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    assert!(std::fs::symlink_metadata(ws.join("dangling")).is_err());
+    assert_eq!(
+        documents(&h, cx, &ws),
+        [("gone.txt".to_string(), true, "xg".to_string())]
+    );
+}
+
+/// Deleting a symlink to a folder removes the link: the editors open in the folder it
+/// points to stay, unsaved.
+#[gpui::test]
+fn deleting_a_symlink_to_a_folder_keeps_the_editors_of_the_folder(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::os::unix::fs::symlink(ws.join("docs"), ws.join("docslink")).unwrap();
+    run(&h, cx, "workbench.files.action.refreshFilesExplorer");
+    h.open(cx, &ws.join("docs/guide.md"));
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "docslink");
+    cx.simulate_keystrokes(h.any, "alt-cmd-backspace");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            // A link to a folder is a folder in the explorer (VS Code's stat follows it).
+            "Are you sure you want to permanently delete 'docslink' and its contents?".to_string(),
+            "This action is irreversible!".to_string()
+        )),
+        "no unsaved changes are deleted"
+    );
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    assert!(std::fs::symlink_metadata(ws.join("docslink")).is_err());
+    assert!(ws.join("docs/guide.md").is_file());
+    assert_eq!(
+        documents(&h, cx, &ws),
+        [("docs/guide.md".to_string(), true, "x# guide\n".to_string())]
+    );
+}
+
+/// Renaming a folder takes along the editors opened through a symlink inside it; the
+/// link's target is unchanged, so they stay the same documents.
+#[gpui::test]
+fn renaming_a_folder_moves_the_editors_opened_through_a_link_in_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::os::unix::fs::symlink(ws.join("src"), ws.join("docs/code")).unwrap();
+    run(&h, cx, "workbench.files.action.refreshFilesExplorer");
+    h.open(cx, &ws.join("docs/code/main.rs"));
+    cx.simulate_input(h.any, "x");
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select(&h, cx, "docs");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "manual");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert!(ws.join("manual/code/main.rs").is_file());
+    let moved = [(
+        "manual/code/main.rs".to_string(),
+        true,
+        "xfn main() {}\n".to_string(),
+    )];
+    assert_eq!(documents(&h, cx, &ws), moved);
+    h.open(cx, &ws.join("src/main.rs"));
+    assert_eq!(
+        documents(&h, cx, &ws),
+        moved,
+        "the target is the same document"
+    );
+    assert_eq!(h.title(cx), "main.rs — ws");
+}
