@@ -4,8 +4,16 @@ mod support;
 
 use gpui::TestAppContext;
 use nv_shell::panel::PanelView;
+use nv_shell::terminal_panel::StartedShells;
 use nv_terminal::shell_env::{Probe, SHELL_ENV_TIMEOUT, ShellEnvError};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
+    time::Duration,
+};
 use support::{Harness, setup};
 
 fn count(h: &Harness, cx: &mut TestAppContext) -> (usize, usize) {
@@ -340,7 +348,7 @@ fn launch_env(h: &Harness, cx: &mut TestAppContext) -> BTreeMap<String, String> 
 
 fn waiting(h: &Harness, cx: &mut TestAppContext) -> bool {
     h.window
-        .update(cx, |wb, _, _| wb.terminals.active().unwrap().waiting)
+        .update(cx, |wb, _, _| wb.terminals.active().unwrap().is_waiting())
         .unwrap()
 }
 
@@ -417,9 +425,18 @@ fn a_waiting_terminal_leaves_the_panel_and_focus_as_the_user_left_them(cx: &mut 
     assert!(!waiting(&h, cx));
 }
 
+/// Counts the shells terminals start from now on.
+fn count_started_shells(cx: &mut TestAppContext) -> Arc<AtomicUsize> {
+    let started = StartedShells::default();
+    let count = started.0.clone();
+    cx.update(|cx| cx.set_global(started));
+    count
+}
+
 #[gpui::test]
 fn a_terminal_closed_while_it_waits_never_starts(cx: &mut TestAppContext) {
     let h = setup(cx);
+    let started = count_started_shells(cx);
     let probe = reading(cx);
     run(&h, cx, "workbench.action.terminal.new");
     run(&h, cx, "workbench.action.terminal.kill");
@@ -430,9 +447,13 @@ fn a_terminal_closed_while_it_waits_never_starts(cx: &mut TestAppContext) {
         h.window.update(cx, |wb, _, _| wb.status_message()).unwrap(),
         None
     );
+    assert_eq!(
+        started.load(SeqCst),
+        0,
+        "a shell started for a closed terminal"
+    );
     // Nor does one whose window closed.
-    let probe = Arc::new(Probe::default());
-    cx.update(|cx| nv_shell::terminal_panel::use_shell_env(probe.clone(), cx));
+    let probe = reading(cx);
     run(&h, cx, "workbench.action.terminal.new");
     h.window
         .update(cx, |_, window, _| window.remove_window())
@@ -440,6 +461,55 @@ fn a_terminal_closed_while_it_waits_never_starts(cx: &mut TestAppContext) {
     cx.run_until_parked();
     land(&probe, cx);
     assert!(h.window.update(cx, |_, _, _| ()).is_err());
+    assert_eq!(
+        started.load(SeqCst),
+        0,
+        "a shell started in a closed window"
+    );
+}
+
+#[gpui::test]
+fn a_terminal_that_waits_starts_one_shell_when_the_read_lands(cx: &mut TestAppContext) {
+    // The counter counts: a shell for the waiting terminal is the one that starts.
+    let h = setup(cx);
+    let started = count_started_shells(cx);
+    let probe = reading(cx);
+    run(&h, cx, "workbench.action.terminal.new");
+    assert_eq!(
+        started.load(SeqCst),
+        0,
+        "no shell starts before the read lands"
+    );
+    land(&probe, cx);
+    assert_eq!(started.load(SeqCst), 1);
+}
+
+#[gpui::test]
+fn a_terminal_closed_while_it_waits_stops_waiting(cx: &mut TestAppContext) {
+    // The wait holds the read until it ends: it ends with the terminal, not at its timeout.
+    let h = setup(cx);
+    let probe = reading(cx);
+    let idle = Arc::strong_count(&probe);
+    run(&h, cx, "workbench.action.terminal.new");
+    assert!(Arc::strong_count(&probe) > idle, "the terminal waits");
+    run(&h, cx, "workbench.action.terminal.kill");
+    assert_eq!(
+        Arc::strong_count(&probe),
+        idle,
+        "the wait outlives its terminal"
+    );
+    // The same when its window closes.
+    run(&h, cx, "workbench.action.terminal.new");
+    assert!(Arc::strong_count(&probe) > idle);
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        Arc::strong_count(&probe),
+        idle,
+        "the wait outlives its window"
+    );
 }
 
 #[gpui::test]

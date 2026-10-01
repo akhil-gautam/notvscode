@@ -10,7 +10,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, Global, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    Task, Window, div, prelude::*, px,
 };
 use nv_command::Args;
 use nv_command::{CommandId, CommandMeta, Registry};
@@ -49,6 +49,13 @@ pub fn enable_pty_with(probe: Option<Arc<Probe>>, cx: &mut App) {
         use_shell_env(probe, cx);
     }
 }
+
+/// How many shells terminals have started (with either backend) once a test installs it. For
+/// tests only (nv_shell has no test-support feature to gate it behind).
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct StartedShells(pub Arc<std::sync::atomic::AtomicUsize>);
+impl Global for StartedShells {}
 
 /// The read of the login shell's environment that terminals start from.
 pub struct ShellEnvProbe(pub Arc<Probe>);
@@ -91,11 +98,20 @@ pub struct TerminalInstance {
     /// When it was launched (the executor's clock).
     started: std::time::Instant,
     /// Shown, its shell waiting for the login shell's environment.
-    pub waiting: bool,
+    waiting: bool,
+    /// The wait for that environment; it ends with the terminal.
+    _wait: Option<Task<()>>,
     _subscription: Subscription,
 }
 
 impl TerminalInstance {
+    /// Whether its shell waits for the login shell's environment. For tests only (nv_shell
+    /// has no test-support feature to gate it behind).
+    #[doc(hidden)]
+    pub fn is_waiting(&self) -> bool {
+        self.waiting
+    }
+
     /// The tab label, VS Code's default `terminal.integrated.tabs.title` (`${process}`): the
     /// program's title or foreground process, else the shell's name.
     pub fn title(&self, cx: &App) -> String {
@@ -226,10 +242,7 @@ impl Workbench {
         };
         let id = self.add_terminal(terminal, launch, home, split, window, cx);
         if let Some(probe) = probe {
-            if let Some(t) = self.terminals.get_mut(id) {
-                t.waiting = true;
-            }
-            cx.spawn_in(window, async move |this, cx| {
+            let wait = cx.spawn_in(window, async move |this, cx| {
                 let executor = cx.background_executor().clone();
                 let deadline = executor.now() + SHELL_ENV_TIMEOUT;
                 while probe.pending() && executor.now() < deadline {
@@ -239,8 +252,11 @@ impl Workbench {
                     wb.start_waiting_terminal(id, window, cx)
                 })
                 .await;
-            })
-            .detach();
+            });
+            if let Some(t) = self.terminals.get_mut(id) {
+                t.waiting = true;
+                t._wait = Some(wait);
+            }
         }
         Some(id)
     }
@@ -266,6 +282,9 @@ impl Workbench {
         options: TerminalOptions,
         cx: &App,
     ) -> Result<Terminal, nv_terminal::SpawnError> {
+        if let Some(started) = cx.try_global::<StartedShells>() {
+            started.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         match cx
             .try_global::<TerminalBackend>()
             .copied()
@@ -301,6 +320,7 @@ impl Workbench {
             launch,
             started: cx.background_executor().now(),
             waiting: false,
+            _wait: None,
             _subscription: subscription,
         };
         let group = self.terminals.active_group;

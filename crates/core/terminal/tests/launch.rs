@@ -340,16 +340,37 @@ fn still_runs(pid: libc::pid_t) -> bool {
     })
 }
 
+/// Kills the processes whose ids a test's shell wrote to `file`, when the test ends or fails.
+struct KillPids<'a>(&'a Path);
+
+impl Drop for KillPids<'_> {
+    fn drop(&mut self) {
+        for pid in std::fs::read_to_string(self.0)
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter_map(|p| p.parse::<libc::pid_t>().ok())
+        {
+            // SAFETY: the ids are the test's own shell and job (the kill of one that is gone
+            // fails and does nothing).
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
 #[test]
 fn the_probe_shell_is_killed_once_the_environment_is_read() {
     // Its rc files' jobs live on, as in VS Code.
     let dir = tempfile::tempdir().unwrap();
     let pids = dir.path().join("pids");
+    // Whatever happens, no process outlives the test.
+    let _cleanup = KillPids(&pids);
+    // The shell prints the environment, then stays (as `sleep`, with the shell's id) until
+    // it is killed.
     let shell = script(
         dir.path(),
         "lingersh",
         &format!(
-            "sleep 30 &\necho $$ $! > '{}'\nexec /bin/sh -c \"$4; sleep 30\"",
+            "sleep 30 &\necho $$ $! > '{}'\nexec /bin/sh -c \"$4; exec sleep 30\"",
             pids.display()
         ),
     );
@@ -362,11 +383,8 @@ fn the_probe_shell_is_killed_once_the_environment_is_read() {
         .map(|p| p.parse().unwrap())
         .collect();
     let (shell, job) = (pids[0], pids[1]);
-    let job_runs = still_runs(job);
-    // SAFETY: `job` is the test's own `sleep`.
-    unsafe { libc::kill(job, libc::SIGKILL) };
+    assert!(still_runs(job), "the rc file's job was killed");
     assert!(!still_runs(shell), "the shell still runs");
-    assert!(job_runs, "the rc file's job was killed");
 }
 
 #[test]
