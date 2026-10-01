@@ -107,57 +107,101 @@ impl Workbench {
             .filter(|id| self.doc(*id).is_some_and(|d| !d.loading))
     }
 
-    /// Open the files the text edits change and nobody has open, in the background.
-    /// Returns the documents whose text is not there yet.
+    /// Open the files the text edits change and nobody has open, in the background. Returns
+    /// the documents whose text is not there yet, and the ones opened just now (which a
+    /// failed edit closes again).
     fn open_for_edit(
         &mut self,
         changes: &[Change],
-        touched: &HashSet<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<Vec<DocId>, String> {
-        let mut waiting = Vec::new();
+    ) -> Result<(Vec<DocId>, Vec<DocId>), String> {
+        let (mut waiting, mut opened) = (Vec::new(), Vec::new());
+        // The files an earlier operation of this edit creates or moves into place have no
+        // text to open yet; their edits are checked against what they will hold.
+        let mut made: HashSet<PathBuf> = HashSet::new();
         for change in changes {
-            let Change::Edits(file) = change else {
-                continue;
-            };
-            // A file an operation of this edit creates or moves is opened when its turn comes.
-            if touched.contains(&file.path) {
-                continue;
-            }
-            let id = match self.doc_for_any_path(&file.path) {
-                Some(id) => id,
-                None if file.path.is_file() => self.open_background(file.path.clone(), window, cx),
-                None => return Err(format!("{}: no such file", file.path.display())),
-            };
-            if self.doc(id).is_some_and(|d| d.loading) && !waiting.contains(&id) {
-                waiting.push(id);
+            match change {
+                Change::Op(FileOp::Create { path, .. }) => {
+                    made.insert(path.clone());
+                }
+                Change::Op(FileOp::Rename { from, to, .. }) => {
+                    made.remove(from);
+                    made.insert(to.clone());
+                }
+                Change::Op(FileOp::Delete { path, .. }) => {
+                    made.remove(path);
+                }
+                Change::Edits(file) if !made.contains(&file.path) => {
+                    let id = match self.doc_for_any_path(&file.path) {
+                        Some(id) => id,
+                        None if file.path.is_file() => {
+                            let id = self.open_background(file.path.clone(), window, cx);
+                            opened.push(id);
+                            id
+                        }
+                        // Deleted by an earlier operation, or never there: the check says so.
+                        None => continue,
+                    };
+                    if self.doc(id).is_some_and(|d| d.loading) && !waiting.contains(&id) {
+                        waiting.push(id);
+                    }
+                }
+                Change::Edits(_) => {}
             }
         }
-        Ok(waiting)
+        Ok((waiting, opened))
+    }
+
+    /// Close the documents a failed edit opened, unless they have changed since.
+    fn close_opened(&mut self, opened: &[DocId], window: &mut Window, cx: &mut Context<Self>) {
+        for &id in opened {
+            if self.doc(id).is_some_and(|d| !d.loading && !d.is_dirty(cx)) {
+                self.forget_document(id);
+            }
+        }
+        self.sync_editor_state(window, cx);
     }
 
     /// Everything that can be known before the first change: each loaded document accepts
-    /// its edits, and the file operations apply to the files as they will be.
-    fn check_edit(
-        &mut self,
-        changes: &[Change],
-        touched: &HashSet<PathBuf>,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    /// its edits, the file operations apply to the files as they will be, and the edits of
+    /// a file an operation creates or moves are checked against the text it will then hold.
+    fn check_edit(&mut self, changes: &[Change], cx: &mut Context<Self>) -> Result<(), String> {
         let mut exists: HashMap<PathBuf, bool> = HashMap::new();
+        // The text of the files the operations made, as the edits so far leave them.
+        let mut texts: HashMap<PathBuf, String> = HashMap::new();
+        let touched = touched_paths(changes);
         let is = |exists: &HashMap<PathBuf, bool>, path: &Path| {
             exists.get(path).copied().unwrap_or_else(|| path.exists())
         };
         for change in changes {
             match change {
-                Change::Edits(file) if !touched.contains(&file.path) => {
+                Change::Edits(file) => {
+                    // (A document whose file is gone from disk is still edited.)
+                    if !is(&exists, &file.path) && self.doc_for_any_path(&file.path).is_none() {
+                        return Err(format!("{}: no such file", file.path.display()));
+                    }
+                    if let Some(text) = texts.get_mut(&file.path) {
+                        let rope = nv_text::Rope::from_str(text.as_str());
+                        *text = nv_lsp::apply_text_edits(&rope, &file.edits)
+                            .map_err(|e| format!("{}: {e}", file.path.display()))?;
+                        continue;
+                    }
                     let id = self
                         .loaded_document(&file.path)
                         .ok_or_else(|| format!("{}: cannot open the file", file.path.display()))?;
                     self.check_document(id, file, cx)?;
+                    if touched.contains(&file.path) {
+                        // A later move carries these edits along.
+                        let view = self.doc(id).map(|d| d.view.clone());
+                        if let Some(view) = view {
+                            let rope = view.read(cx).editor().rope().clone();
+                            if let Ok(text) = nv_lsp::apply_text_edits(&rope, &file.edits) {
+                                texts.insert(file.path.clone(), text);
+                            }
+                        }
+                    }
                 }
-                Change::Edits(_) => {}
                 Change::Op(FileOp::Create {
                     path,
                     overwrite,
@@ -165,6 +209,9 @@ impl Workbench {
                 }) => {
                     if is(&exists, path) && !overwrite && !ignore_if_exists {
                         return Err(format!("{} already exists", path.display()));
+                    }
+                    if !is(&exists, path) || *overwrite {
+                        texts.insert(path.clone(), String::new());
                     }
                     exists.insert(path.clone(), true);
                 }
@@ -181,8 +228,13 @@ impl Workbench {
                         return Err(format!("{} already exists", to.display()));
                     }
                     if !(is(&exists, to) && !overwrite) {
+                        let carried = texts.remove(from).or_else(|| self.text_of(from, cx));
                         exists.insert(from.clone(), false);
                         exists.insert(to.clone(), true);
+                        texts.remove(to);
+                        if let Some(text) = carried {
+                            texts.insert(to.clone(), text);
+                        }
                     }
                 }
                 Change::Op(FileOp::Delete {
@@ -194,10 +246,19 @@ impl Workbench {
                         return Err(format!("{} does not exist", path.display()));
                     }
                     exists.insert(path.clone(), false);
+                    texts.remove(path);
                 }
             }
         }
         Ok(())
+    }
+
+    /// The text of the file at `path`: its document's, else what is on disk.
+    fn text_of(&self, path: &Path, cx: &mut Context<Self>) -> Option<String> {
+        if let Some(id) = self.loaded_document(path) {
+            return Some(self.doc(id)?.view.read(cx).editor().text());
+        }
+        std::fs::read_to_string(path).ok()
     }
 
     /// Whether document `id` takes `file`'s edits.
@@ -427,28 +488,49 @@ async fn run(
     changes: &[Change],
 ) -> Result<(), String> {
     const CLOSED: &str = "the window closed";
-    let touched = touched_paths(changes);
-    let waiting = update_workbench(this, cx, |wb, window, cx| {
-        wb.open_for_edit(changes, &touched, window, cx)
+    let (waiting, opened) = update_workbench(this, cx, |wb, window, cx| {
+        wb.open_for_edit(changes, window, cx)
     })
     .await
     .ok_or(CLOSED)??;
-    loaded(this, cx, &waiting).await?;
-    update_workbench(this, cx, |wb, _, cx| wb.check_edit(changes, &touched, cx))
-        .await
-        .ok_or(CLOSED)??;
-    let (mut from, mut retry) = (0, false);
-    loop {
-        let progress = update_workbench(this, cx, move |wb, window, cx| {
-            wb.apply_steps(changes, from, retry, window, cx)
+    let result = apply(this, cx, changes, &waiting).await;
+    if result.is_err() {
+        update_workbench(this, cx, move |wb, window, cx| {
+            wb.close_opened(&opened, window, cx)
         })
-        .await
-        .ok_or(CLOSED)??;
+        .await;
+    }
+    result
+}
+
+async fn apply(
+    this: &WeakEntity<Workbench>,
+    cx: &mut AsyncWindowContext,
+    changes: &[Change],
+    waiting: &[DocId],
+) -> Result<(), String> {
+    const CLOSED: &str = "the window closed";
+    loaded(this, cx, waiting).await?;
+    // Checked and applied in one turn: nothing can change between the two.
+    let first = update_workbench(this, cx, move |wb, window, cx| {
+        wb.check_edit(changes, cx)?;
+        wb.apply_steps(changes, 0, false, window, cx)
+    })
+    .await
+    .ok_or(CLOSED)??;
+    let (mut progress, mut retry) = (first, true);
+    loop {
         match progress {
             Progress::Done => return Ok(()),
             Progress::Wait { next, docs } => {
                 loaded(this, cx, &docs).await?;
-                (from, retry) = (next, true);
+                let from = next;
+                progress = update_workbench(this, cx, move |wb, window, cx| {
+                    wb.apply_steps(changes, from, retry, window, cx)
+                })
+                .await
+                .ok_or(CLOSED)??;
+                retry = true;
             }
         }
     }

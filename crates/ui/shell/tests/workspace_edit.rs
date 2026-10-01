@@ -226,3 +226,144 @@ fn a_rename_onto_an_existing_file_is_refused_before_anything_changes(cx: &mut Te
     assert_eq!(h.text(cx), "a\n");
     assert!(a.exists());
 }
+
+/// Two edits over the same text: the file refuses them.
+fn overlapping_edit_of(path: &Path) -> DocumentChangeOperation {
+    let first = TextEdit::new(
+        Range::new(Position::new(0, 0), Position::new(0, 2)),
+        "A".into(),
+    );
+    let second = TextEdit::new(
+        Range::new(Position::new(0, 1), Position::new(0, 3)),
+        "B".into(),
+    );
+    DocumentChangeOperation::Edit(TextDocumentEdit {
+        text_document: OptionalVersionedTextDocumentIdentifier {
+            uri: nv_lsp::path_to_uri(path),
+            version: None,
+        },
+        edits: vec![OneOf::Left(first), OneOf::Left(second)],
+    })
+}
+
+fn has_document(h: &Harness, cx: &mut TestAppContext, path: &Path) -> bool {
+    h.window
+        .update(cx, |wb, _, _| wb.doc_for_any_path(path).is_some())
+        .unwrap()
+}
+
+/// The edits of a file an operation of the same edit moved are checked up front too: when
+/// they are refused, the earlier edits and the rename itself do not happen.
+#[gpui::test]
+fn bad_edits_to_a_renamed_file_change_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "abcdef\n");
+    let b = h.dir.join("b.rs");
+    let c = h.file("c.rs", "c\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    let edit = operations(vec![
+        edit_of(&c, "X"),
+        edit_of(&a, "Y"),
+        rename_op(&a, &b),
+        overlapping_edit_of(&b),
+    ]);
+    let reason = apply_edit(&h, cx, &edit).expect_err("the renamed file refuses its edits");
+    assert!(reason.contains("overlapping"), "{reason}");
+    assert!(a.exists() && !b.exists(), "no rename");
+    assert_eq!(h.text(cx), "abcdef\n", "the open document is as it was");
+    assert!(
+        !has_document(&h, cx, &c),
+        "the file only looked at is closed"
+    );
+    assert_eq!(std::fs::read_to_string(&c).unwrap(), "c\n");
+}
+
+/// The text a created file will have when its later edits come is known up front.
+#[gpui::test]
+fn bad_edits_to_a_created_then_moved_file_create_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "a\n");
+    let made = h.dir.join("made.rs");
+    let moved = h.dir.join("moved.rs");
+    h.open(cx, &a);
+    ready(&h, cx);
+    let edit = operations(vec![
+        DocumentChangeOperation::Op(ResourceOp::Create(CreateFile {
+            uri: nv_lsp::path_to_uri(&made),
+            options: None,
+            annotation_id: None,
+        })),
+        edit_of(&made, "hello"),
+        rename_op(&made, &moved),
+        overlapping_edit_of(&moved),
+    ]);
+    let reason = apply_edit(&h, cx, &edit).expect_err("the moved file refuses its edits");
+    assert!(reason.contains("overlapping"), "{reason}");
+    assert!(!made.exists() && !moved.exists());
+}
+
+/// A document that changed since the server looked (the user typed while files loaded)
+/// refuses the whole edit; files opened to apply it are closed again.
+#[gpui::test]
+fn a_stale_version_fails_the_whole_edit_and_closes_the_tabs_it_opened(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "a\n");
+    let others: Vec<PathBuf> = (0..3)
+        .map(|i| h.file(&format!("o{i}.rs"), &format!("o{i}\n")))
+        .collect();
+    h.open(cx, &a);
+    ready(&h, cx);
+    let stale = DocumentChangeOperation::Edit(TextDocumentEdit {
+        text_document: OptionalVersionedTextDocumentIdentifier {
+            uri: nv_lsp::path_to_uri(&a),
+            version: Some(999),
+        },
+        edits: vec![OneOf::Left(insert("Z"))],
+    });
+    let mut ops: Vec<_> = others.iter().map(|o| edit_of(o, "X")).collect();
+    ops.push(stale);
+    let reason = apply_edit(&h, cx, &operations(ops)).expect_err("a changed in the meantime");
+    assert!(reason.contains("changed in the meantime"), "{reason}");
+    assert_eq!(h.text(cx), "a\n");
+    for o in &others {
+        assert!(!has_document(&h, cx, o), "{} was closed", o.display());
+    }
+    assert_eq!(h.tabs(cx), 1);
+}
+
+/// One undo per document takes a workspace edit back, background-opened files included.
+#[gpui::test]
+fn undoing_a_workspace_edit_restores_every_document(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let files: Vec<PathBuf> = (0..3)
+        .map(|i| h.file(&format!("f{i}.rs"), &format!("f{i}\n")))
+        .collect();
+    h.open(cx, &files[0]);
+    ready(&h, cx);
+    let edit = changes(
+        files
+            .iter()
+            .map(|f| (f.as_path(), vec![insert("// ")]))
+            .collect(),
+    );
+    assert_eq!(apply_edit(&h, cx, &edit), Ok(()));
+    for f in &files {
+        assert!(dirty(&h, cx, f));
+    }
+    for f in &files {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let id = wb.doc_for_any_path(f).unwrap();
+                let view = wb.doc(id).unwrap().view.clone();
+                view.update(cx, |v, cx| {
+                    v.update_editor(cx, |e| e.run("undo", &nv_command::Args::none()).unwrap())
+                });
+            })
+            .unwrap();
+    }
+    for (i, f) in files.iter().enumerate() {
+        assert_eq!(text_of(&h, cx, f), Some(format!("f{i}\n")));
+        assert!(!dirty(&h, cx, f), "file {i} is clean again");
+    }
+}
