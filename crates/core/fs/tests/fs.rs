@@ -407,3 +407,30 @@ fn write_atomic_refuses_a_file_this_user_may_not_write() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("chmod");
     assert_eq!(fs::read_to_string(&file).expect("read"), "old\n");
 }
+
+/// A save does not get round a read-only file by renaming over it: replacing a file in Search
+/// goes through `save`, and the file system would refuse writing it in place.
+#[test]
+fn save_refuses_a_file_this_user_may_not_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("locked.txt");
+    fs::write(&file, "old\n").expect("write");
+    let rope = Rope::from_str("new\n");
+    let meta = FileMeta::new_utf8(LineEnding::Lf);
+    for mode in [0o444, 0o466] {
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).expect("chmod");
+        for err in [
+            save(&file, &rope, &meta).expect_err("refused"),
+            nv_fs::save_checked(&file, &rope, &meta, nv_fs::stamp(&file)).expect_err("refused"),
+        ] {
+            assert!(
+                matches!(&err, FsError::Io { source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied),
+                "{mode:o}: {err:?}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&file).expect("read"), "old\n");
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("chmod");
+    save(&file, &rope, &meta).expect("writable again");
+    assert_eq!(fs::read_to_string(&file).expect("read"), "new\n");
+}

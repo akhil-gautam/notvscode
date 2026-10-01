@@ -751,6 +751,48 @@ fn replace_all_writes_files_off_the_ui_thread(cx: &mut TestAppContext) {
     assert!(results(&h, cx).is_empty());
 }
 
+/// A file the user may not write is not replaced into by renaming over it: it keeps its text,
+/// the error is shown, and the other files are still replaced.
+#[gpui::test]
+fn replace_all_does_not_get_round_a_read_only_file(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    let locked = ws.join("notes.md");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).unwrap();
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    h.click(cx, "search-toggle-replace");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let r = wb.search.as_ref().unwrap().replace.clone();
+            r.update(cx, |i, cx| i.set_text("pin", cx));
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(&locked).unwrap(),
+        "Needle in a haystack, needle again\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("src/main.rs")).unwrap(),
+        "fn main() {\n    let pin = 1;\n}\n"
+    );
+    let error = h
+        .window
+        .update(cx, |wb, _, _| wb.search.as_ref()?.error.clone())
+        .unwrap();
+    assert!(
+        error.is_some_and(|e| e.contains("ermission denied")),
+        "the refusal is shown"
+    );
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
 /// A search sees the open editors as they were when it started, even if they are edited
 /// before its background work runs (the editors' ropes are snapshotted, not read later).
 #[gpui::test]

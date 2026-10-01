@@ -356,6 +356,8 @@ fn decode_prefix(bytes: &[u8], eof: bool, builder: &mut RopeBuilder, lossy: &mut
 /// permissions (a new file gets `0666 & !umask`), and writes through a symlink to its target.
 /// Line endings are whatever the rope holds. When the directory refuses the temp file but the
 /// file itself is writable, the file is overwritten in place instead (VS Code's default write).
+/// A file this user may not write (`access(2)`) is refused, as writing it in place would be:
+/// the directory alone would let the rename replace it.
 pub fn save(path: &Path, rope: &Rope, meta: &FileMeta) -> Result<(), FsError> {
     save_checked(path, rope, meta, None).map(|_| ())
 }
@@ -400,12 +402,6 @@ pub fn save_checked_unless(
 /// one). A file this process may not write is refused, as the file system would refuse
 /// writing it in place: replacing it would get round its permissions.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
-    if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) || !may_write(path) {
-        return Err(FsError::io(
-            path,
-            io::Error::from(io::ErrorKind::PermissionDenied),
-        ));
-    }
     replace(
         path,
         |file| {
@@ -430,14 +426,23 @@ fn may_write(path: &Path) -> bool {
     !(denied && io::Error::last_os_error().kind() == io::ErrorKind::PermissionDenied)
 }
 
-/// Replaces `path`'s contents with what `write` puts in a file; see [`save`]. A stamp that
-/// is not `expected` is [`FsError::Stale`]; `abandon` is asked right before the rename.
+/// Replaces `path`'s contents with what `write` puts in a file; see [`save`]. A file this
+/// process may not write is refused ([`io::ErrorKind::PermissionDenied`]); a stamp that is not
+/// `expected` is [`FsError::Stale`]; `abandon` is asked right before the rename.
 fn replace(
     path: &Path,
     write: impl Fn(&mut fs::File) -> io::Result<()>,
     expected: Option<DiskStamp>,
     abandon: &dyn Fn() -> bool,
 ) -> Result<Option<DiskStamp>, FsError> {
+    // The directory would let a rename replace a file its owner may not write, which writing
+    // it in place would not.
+    if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) || !may_write(path) {
+        return Err(FsError::io(
+            path,
+            io::Error::from(io::ErrorKind::PermissionDenied),
+        ));
+    }
     if let Some(expected) = expected
         && let Some(now) = stamp(path)
         && now != expected
