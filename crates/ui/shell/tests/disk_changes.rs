@@ -190,8 +190,8 @@ fn the_stamp_is_the_new_files_after_save_as_and_rename(cx: &mut TestAppContext) 
     std::fs::rename(&b, &c).unwrap();
     let (from, to) = (b.clone(), c.clone());
     h.window
-        .update(cx, |wb, _, cx| {
-            wb.repoint_documents_for_test(&from, &b_key, &to, &before, cx)
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&from, &b_key, &to, &before, window, cx)
         })
         .unwrap();
     cx.run_until_parked();
@@ -274,8 +274,8 @@ fn a_move_to_another_volume_does_not_make_the_next_save_conflict(cx: &mut TestAp
     std::fs::remove_file(&a).unwrap();
     let (from, to) = (a.clone(), b.clone());
     h.window
-        .update(cx, |wb, _, cx| {
-            wb.repoint_documents_for_test(&from, &a_key, &to, &before, cx)
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&from, &a_key, &to, &before, window, cx)
         })
         .unwrap();
     cx.run_until_parked();
@@ -305,8 +305,8 @@ fn an_external_edit_before_a_move_still_conflicts_after_it(cx: &mut TestAppConte
     std::fs::rename(&a, &b).unwrap();
     let (from, to) = (a.clone(), b.clone());
     h.window
-        .update(cx, |wb, _, cx| {
-            wb.repoint_documents_for_test(&from, &a_key, &to, &before, cx)
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&from, &a_key, &to, &before, window, cx)
         })
         .unwrap();
     cx.run_until_parked();
@@ -497,4 +497,37 @@ fn a_stale_reload_does_not_mark_an_edited_document_changed_on_disk(cx: &mut Test
         "old\n",
         "the undo history was dropped by a reload"
     );
+}
+
+/// Overwrite after the "newer on disk" question writes the document's file as it is named
+/// now: renamed while the question was up, the old name must not come back.
+#[gpui::test]
+fn overwrite_after_a_rename_meanwhile_writes_the_new_path(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "mine\n");
+    let b = h.dir.join("b.txt");
+    h.open(cx, &a);
+    let a_key = a.canonicalize().unwrap();
+    cx.simulate_input(h.any, "my ");
+    external_write(&a, "theirs, changed outside\n");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "the conflict question");
+    // Renamed while it is up.
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &a_key))
+        .unwrap();
+    std::fs::rename(&a, &b).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&a, &a_key, &b, &before, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Overwrite");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "my mine\n");
+    assert!(!a.exists(), "the old name did not come back");
+    assert!(!h.edited(cx));
 }

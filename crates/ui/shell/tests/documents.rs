@@ -854,8 +854,8 @@ fn a_rename_during_a_save_keeps_the_new_path(cx: &mut TestAppContext) {
         .unwrap();
     std::fs::rename(&a, &b).unwrap();
     h.window
-        .update(cx, |wb, _, cx| {
-            wb.repoint_documents_for_test(&a, &a_key, &b, &before, cx)
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&a, &a_key, &b, &before, window, cx)
         })
         .unwrap();
     cx.run_until_parked();
@@ -941,10 +941,21 @@ fn a_save_dropped_for_a_move_that_failed_runs_again(cx: &mut TestAppContext) {
     h.open(cx, &a);
     let a_key = a.canonicalize().unwrap();
     start_save_and_wait(&h, cx);
-    h.window
+    let before = h
+        .window
         .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &a_key))
         .unwrap();
+    // While the move is under way the dropped write waits, even though the file is still
+    // there (a restart now could land in a file the move is about to delete).
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
+    assert!(h.edited(cx));
     // The move fails: the file stays, the document is not repointed.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.end_move_for_test(&before, window, cx)
+        })
+        .unwrap();
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "1a");
     assert!(!h.edited(cx), "the save went through");
@@ -989,8 +1000,8 @@ fn a_save_as_in_flight_survives_a_rename_of_the_old_file(cx: &mut TestAppContext
         .unwrap();
     std::fs::rename(&a, &c).unwrap();
     h.window
-        .update(cx, |wb, _, cx| {
-            wb.repoint_documents_for_test(&a, &a_key, &c, &before, cx)
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&a, &a_key, &c, &before, window, cx)
         })
         .unwrap();
     cx.run_until_parked();
@@ -1000,5 +1011,110 @@ fn a_save_as_in_flight_survives_a_rename_of_the_old_file(cx: &mut TestAppContext
         .update(cx, |wb, _, _| wb.active_document().unwrap().path.clone())
         .unwrap();
     assert_eq!(path, Some(b), "the document is the file it was saved as");
+    assert!(!h.edited(cx));
+}
+
+/// A save requested while a move is under way waits for it: it must not write the file that
+/// is being copied away (the mover would delete the copy it just changed). Once the document is
+/// repointed it runs at the new path.
+#[gpui::test]
+fn a_save_requested_during_a_move_runs_after_it_at_the_new_path(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    let b = a.with_file_name("b.txt");
+    h.open(cx, &a);
+    let a_key = a.canonicalize().unwrap();
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &a_key))
+        .unwrap();
+    cx.simulate_input(h.any, "1");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        "a",
+        "nothing written meanwhile"
+    );
+    assert!(h.edited(cx));
+    let moving = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().moving())
+        .unwrap();
+    assert!(moving);
+    std::fs::rename(&a, &b).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&a, &a_key, &b, &before, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(&b).unwrap(),
+        "1a",
+        "the edit is at the new path"
+    );
+    assert!(!a.exists());
+    assert!(!h.edited(cx));
+    assert!(!cx.has_pending_prompt(), "no false 'newer' prompt");
+}
+
+/// Or, when the move fails, at the old one.
+#[gpui::test]
+fn a_save_requested_during_a_failed_move_runs_at_the_old_path(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    h.open(cx, &a);
+    let a_key = a.canonicalize().unwrap();
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &a_key))
+        .unwrap();
+    cx.simulate_input(h.any, "1");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.end_move_for_test(&before, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "1a");
+    assert!(!h.edited(cx));
+}
+
+/// The race behind both: a write in flight is dropped by the move and reports before the move
+/// ends. It must not start over at the file's old path then, but wait with its callers and run
+/// at the new one.
+#[gpui::test]
+fn a_dropped_write_waits_for_the_move_and_runs_at_the_new_path(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a");
+    let b = a.with_file_name("b.txt");
+    h.open(cx, &a);
+    let a_key = a.canonicalize().unwrap();
+    start_save_and_wait(&h, cx);
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &a_key))
+        .unwrap();
+    // The write reports now, with the file still at `a` (a cross-volume move is copying it).
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        "a",
+        "the dropped write did not start over in the file being moved"
+    );
+    assert!(h.edited(cx));
+    std::fs::rename(&a, &b).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&a, &a_key, &b, &before, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "1a");
+    assert!(!a.exists());
     assert!(!h.edited(cx));
 }

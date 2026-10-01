@@ -111,6 +111,12 @@ impl IndentSettings {
 struct Saves {
     running: Option<RunningSave>,
     queued: Option<QueuedSave>,
+    /// How many moves of the document's file are under way (the Explorer renames or moves it
+    /// or a folder above it). While there are any, no write starts or restarts: it could
+    /// land at the old path while the file is being copied away and be deleted with it. A
+    /// save requested meanwhile queues, and runs when the move is over, at the new path or,
+    /// if the move failed, the old one.
+    moving: u32,
 }
 
 struct RunningSave {
@@ -265,6 +271,18 @@ impl Document {
                 queued.path = to.join(rest);
             }
         }
+    }
+
+    /// The file is about to move: from now until [`Workbench::end_move`] no write of this
+    /// document starts, and a save waits.
+    pub(crate) fn hold_saves_for_move(&mut self) {
+        self.saves.moving += 1;
+    }
+
+    /// The document has a move under way. For tests.
+    #[doc(hidden)]
+    pub fn moving(&self) -> bool {
+        self.saves.moving > 0
     }
 
     /// The write in flight was dropped by a move. For tests.
@@ -965,6 +983,17 @@ impl Workbench {
                     waiters: vec![done],
                 })
             }
+            // The file is on its way somewhere else: wait for the move to end.
+            (None, Some(q)) if doc.saves.moving > 0 => {
+                q.path = path;
+                q.waiters.push(done);
+            }
+            (None, None) if doc.saves.moving > 0 => {
+                doc.saves.queued = Some(QueuedSave {
+                    path,
+                    waiters: vec![done],
+                })
+            }
             (None, _) => self.start_write(id, path, vec![done], false, window, cx),
         }
         completion
@@ -1059,8 +1088,21 @@ impl Workbench {
             return;
         };
         if choice == 0 {
-            // The write goes on, now allowed to replace what is there.
-            self.start_write(id, running.path, running.waiters, true, window, cx);
+            // The write goes on, now allowed to replace what is there: the document's file as
+            // it is named now, which is not the one the question was about if it was renamed
+            // while the question was up.
+            let path = self.documents[ix].path.clone().unwrap_or(running.path);
+            if self.documents[ix].saves.moving > 0 {
+                // Held back by a move: the answer is kept as the queued save.
+                let saves = &mut self.documents[ix].saves;
+                let mut waiters = running.waiters;
+                if let Some(q) = saves.queued.take() {
+                    waiters.extend(q.waiters);
+                }
+                saves.queued = Some(QueuedSave { path, waiters });
+                return;
+            }
+            self.start_write(id, path, running.waiters, true, window, cx);
             return;
         }
         let queued = saves.queued.take();
@@ -1243,6 +1285,7 @@ impl Workbench {
         let ok = result.is_ok();
         // Set when a write dropped for a move that did not happen starts over.
         let mut restart = None;
+        let abandoned = matches!(result, Err(FsError::Abandoned(_)));
         match result {
             // Renamed before the file was replaced: nothing was written, the document is
             // still dirty at its new path. When the document was not repointed and its file
@@ -1250,8 +1293,10 @@ impl Workbench {
             Err(FsError::Abandoned(_)) => {
                 restart = self.doc(id).and_then(|d| {
                     let r = d.saves.running.as_ref()?;
-                    (d.path == r.started_at && std::fs::symlink_metadata(&r.path).is_ok())
-                        .then(|| r.path.clone())
+                    (d.saves.moving == 0
+                        && d.path == r.started_at
+                        && std::fs::symlink_metadata(&r.path).is_ok())
+                    .then(|| r.path.clone())
                 });
             }
             Ok((path, key, stamp)) => {
@@ -1320,8 +1365,29 @@ impl Workbench {
         let Some(ix) = self.index_of(id) else { return };
         let saves = &mut self.documents[ix].saves;
         let running = saves.running.take();
-        let queued = saves.queued.take();
+        let mut queued = saves.queued.take();
+        let moving = saves.moving > 0;
+        let run_path = running.as_ref().map(|r| r.path.clone());
         let mut waiting = running.map(|r| r.waiters).unwrap_or_default();
+        if moving {
+            // A move is under way. A write it dropped is not restarted (it could land at the
+            // file's old place, where the move is about to delete it): its callers wait with
+            // whatever is queued, to run when the move is over. Nothing queued starts now.
+            if abandoned && let Some(path) = queued.as_ref().map(|q| q.path.clone()).or(run_path) {
+                waiting.extend(queued.take().into_iter().flat_map(|q| q.waiters));
+                self.documents[ix].saves.queued = Some(QueuedSave {
+                    path,
+                    waiters: waiting,
+                });
+            } else {
+                self.documents[ix].saves.queued = queued;
+                let answer = ok && !abandoned;
+                for done in waiting {
+                    done.send(answer);
+                }
+            }
+            return;
+        }
         if let Some(path) = restart {
             // The queued save, when there is one, is the later request and carries the
             // text: it runs, answering both.
@@ -1338,6 +1404,24 @@ impl Workbench {
         }
         if let Some(q) = queued {
             self.start_write(id, q.path, q.waiters, false, window, cx);
+        }
+    }
+
+    /// The moves of the documents `ids` are over, repointed or failed: a save that waited
+    /// for them runs now, at the path the document has.
+    pub(crate) fn end_move(&mut self, ids: &[DocId], window: &mut Window, cx: &mut Context<Self>) {
+        for id in ids {
+            let Some(ix) = self.index_of(*id) else {
+                continue;
+            };
+            let saves = &mut self.documents[ix].saves;
+            saves.moving = saves.moving.saturating_sub(1);
+            if saves.moving == 0
+                && saves.running.is_none()
+                && let Some(q) = saves.queued.take()
+            {
+                self.start_write(*id, q.path, q.waiters, false, window, cx);
+            }
         }
     }
 

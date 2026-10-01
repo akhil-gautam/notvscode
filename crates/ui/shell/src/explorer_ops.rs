@@ -293,8 +293,10 @@ impl Workbench {
         match result {
             Ok((parent, from, to)) => {
                 if let (Some(from), Some(from_key)) = (&from, &from_key) {
-                    self.repoint_documents(from, from_key, &to, &before, cx);
+                    self.repoint_documents(from, from_key, &to, &before, window, cx);
                     self.sync_editor_state(window, cx);
+                } else {
+                    self.end_move_of(&before, window, cx);
                 }
                 // Names with `/` create folders on the way: the parent's listing shows the
                 // first one, and the reveal loads the rest.
@@ -312,9 +314,23 @@ impl Workbench {
                     window.focus(&self.explorer_focus, cx);
                 }
             }
-            Err(err) => self.show_op_error(err, window, cx),
+            Err(err) => {
+                self.end_move_of(&before, window, cx);
+                self.show_op_error(err, window, cx);
+            }
         }
         cx.notify();
+    }
+
+    /// The move that `before` was taken for did not happen: the saves it held back run.
+    fn end_move_of(
+        &mut self,
+        before: &[(crate::documents::DocId, Option<nv_fs::DiskStamp>)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ids: Vec<_> = before.iter().map(|(id, _)| *id).collect();
+        self.end_move(&ids, window, cx);
     }
 
     pub(crate) fn show_op_error(
@@ -359,9 +375,22 @@ impl Workbench {
         from_key: &Path,
         to: &Path,
         before: &[(crate::documents::DocId, Option<nv_fs::DiskStamp>)],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.repoint_documents(from, from_key, to, before, cx);
+        self.repoint_documents(from, from_key, to, before, window, cx);
+    }
+
+    /// The move that `before` (from [`begin_move_for_test`](Self::begin_move_for_test))
+    /// began failed. For tests.
+    #[doc(hidden)]
+    pub fn end_move_for_test(
+        &mut self,
+        before: &[(crate::documents::DocId, Option<nv_fs::DiskStamp>)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_move_of(before, window, cx);
     }
 
     /// What a move does first, for tests: stops the writes of the documents at `from` and
@@ -377,24 +406,24 @@ impl Workbench {
 
     /// The entry at `from` is about to move: a write in flight for a document there must
     /// not replace the file or put it back at its old path, so it is dropped now, before the
-    /// file changes places. Returns the documents there that know their file's stamp, with
-    /// the path to read it from.
+    /// file changes places, and no write of theirs starts until the move is over. Returns
+    /// the documents there, with the path to read the stamp from when they know it.
     fn begin_move(
         &mut self,
         from: &Path,
         from_key: &Path,
-    ) -> Vec<(crate::documents::DocId, PathBuf)> {
-        let mut known = Vec::new();
+    ) -> Vec<(crate::documents::DocId, Option<PathBuf>)> {
+        let mut at = Vec::new();
         for doc in &mut self.documents {
             if doc.path_after_move(from, from_key, from).is_none() {
                 continue;
             }
             doc.abandon_saves_for_move(from);
-            if let (Some(path), Some(_)) = (&doc.path, doc.disk) {
-                known.push((doc.id, path.clone()));
-            }
+            doc.hold_saves_for_move();
+            let known = doc.path.clone().filter(|_| doc.disk.is_some());
+            at.push((doc.id, known));
         }
-        known
+        at
     }
 
     fn repoint_documents(
@@ -403,6 +432,7 @@ impl Workbench {
         from_key: &Path,
         to: &Path,
         before: &[(crate::documents::DocId, Option<nv_fs::DiskStamp>)],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Quick Open's history follows the file.
@@ -436,7 +466,12 @@ impl Workbench {
                 (current == Some(known)).then_some((*id, d.path.clone()?, known))
             })
             .collect();
-        if !restamp.is_empty() {
+        // Saves held back by the move run once the new stamps are in: a stamp from before
+        // would make the first one "newer on disk".
+        let waiting: Vec<_> = before.iter().map(|(id, _)| *id).collect();
+        if restamp.is_empty() {
+            self.end_move(&waiting, window, cx);
+        } else {
             let task = cx.background_executor().spawn(async move {
                 restamp
                     .into_iter()
@@ -446,9 +481,9 @@ impl Workbench {
                     })
                     .collect::<Vec<_>>()
             });
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 let stamps = task.await;
-                this.update(cx, |wb, _| {
+                update_workbench(&this, cx, |wb, window, cx| {
                     for (id, path, known, stamp) in stamps {
                         if let Some(d) = wb.doc_mut(id)
                             && d.path.as_ref() == Some(&path)
@@ -458,8 +493,9 @@ impl Workbench {
                             d.disk = stamp;
                         }
                     }
+                    wb.end_move(&waiting, window, cx);
                 })
-                .ok();
+                .await;
             })
             .detach();
         }
@@ -632,7 +668,12 @@ impl Workbench {
             };
             let conflict = update_workbench(&this, cx, |wb, window, cx| {
                 if wb.explorer_root().as_deref() != Some(workspace.as_path()) {
+                    wb.end_move_of(&before, window, cx);
                     return None;
+                }
+                if moved.is_err() {
+                    // Nothing moved: the saves held back for it run, before any question.
+                    wb.end_move_of(&before, window, cx);
                 }
                 match moved {
                     Ok(to) => {
@@ -720,6 +761,7 @@ impl Workbench {
             };
             update_workbench(&this, cx, |wb, window, cx| {
                 if wb.explorer_root().as_deref() != Some(workspace.as_path()) {
+                    wb.end_move_of(&before, window, cx);
                     return;
                 }
                 match moved {
@@ -744,7 +786,10 @@ impl Workbench {
                             wb.open_pasted(to, window, cx);
                         }
                     }
-                    Err(err) => wb.show_op_error(err, window, cx),
+                    Err(err) => {
+                        wb.end_move_of(&before, window, cx);
+                        wb.show_op_error(err, window, cx);
+                    }
                 }
             })
             .await;
@@ -802,7 +847,7 @@ impl Workbench {
         {
             self.explorer_clipboard = None;
         }
-        self.repoint_documents(from, from_key, &to, before, cx);
+        self.repoint_documents(from, from_key, &to, before, window, cx);
         self.sync_editor_state(window, cx);
         if let Some(e) = &mut self.explorer {
             e.tree.expand(target);
@@ -875,11 +920,10 @@ fn dirty_message(verb: &str, name: &str, is_dir: bool, dirty: usize) -> String {
 /// What each document in `known` knows of its file is only current if the file has not
 /// changed since: the stamp each file has right now, read before the file moves.
 fn stamp_documents(
-    known: Vec<(crate::documents::DocId, PathBuf)>,
+    at: Vec<(crate::documents::DocId, Option<PathBuf>)>,
 ) -> Vec<(crate::documents::DocId, Option<nv_fs::DiskStamp>)> {
-    known
-        .into_iter()
-        .map(|(id, path)| (id, nv_fs::stamp(&path)))
+    at.into_iter()
+        .map(|(id, path)| (id, path.and_then(|p| nv_fs::stamp(&p))))
         .collect()
 }
 
