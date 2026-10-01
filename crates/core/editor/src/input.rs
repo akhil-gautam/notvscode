@@ -1,7 +1,7 @@
 //! Platform text input (macOS `insertText:` / `setMarkedText:`) and the rows the view paints.
 //! IME composition works on the primary cursor only; other cursors are left in place.
 use crate::{Editor, EditorError, editing};
-use nv_display::DisplayLine;
+use nv_display::{ColumnRuns, DisplayLine};
 use nv_text::{SelRange, Selections, UndoGroup};
 use std::ops::Range;
 
@@ -12,6 +12,17 @@ impl Editor {
         let highlights = self.highlights(range);
         self.display_map
             .lines(self.buffer.rope(), rows, &highlights)
+    }
+
+    /// The painted columns of `rows` within their first `columns` (the minimap's view of
+    /// them), highlighted with one query over just those columns.
+    pub fn column_runs(&mut self, rows: Range<u32>, columns: u32) -> Vec<ColumnRuns> {
+        let range = self
+            .display_map
+            .column_range(self.rope(), rows.clone(), columns);
+        let highlights = self.highlights(range);
+        self.display_map
+            .column_runs(self.buffer.rope(), rows, &highlights, columns)
     }
 
     pub fn display_row_count(&self) -> u32 {

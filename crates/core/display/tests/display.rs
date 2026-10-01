@@ -1,4 +1,4 @@
-use nv_display::{DisplayMap, DisplayPoint, MAX_RENDER_LINE_UTF16};
+use nv_display::{ColumnRun, DisplayLine, DisplayMap, DisplayPoint, MAX_RENDER_LINE_UTF16};
 use nv_syntax::HighlightId;
 use nv_text::{Bias, Rope};
 use proptest::prelude::*;
@@ -208,7 +208,98 @@ fn rows_are_clamped_and_crlf_is_not_rendered() {
     assert_eq!(map.lines(&rope, 0..1, &[])[0].text, "a");
 }
 
+/// The column runs `lines` implies: one per maximal stretch of same-highlight, non-blank
+/// chars of the rendered text within `columns`.
+fn runs_of(line: &DisplayLine, columns: u32) -> Vec<ColumnRun> {
+    let mut out: Vec<ColumnRun> = Vec::new();
+    for (col, (ix, c)) in line.text.char_indices().enumerate() {
+        let col = col as u32;
+        if col >= columns {
+            break;
+        }
+        if c.is_whitespace() {
+            continue;
+        }
+        let highlight = line
+            .chunks
+            .iter()
+            .find(|ch| ch.range.contains(&ix))
+            .and_then(|ch| ch.highlight);
+        match out.last_mut() {
+            Some(r) if r.highlight == highlight && r.start + r.len == col => r.len += 1,
+            _ => out.push(ColumnRun {
+                start: col,
+                len: 1,
+                highlight,
+            }),
+        }
+    }
+    out
+}
+
+#[test]
+fn column_runs_skip_blanks_and_stop_at_the_column_limit() {
+    let rope = Rope::from_str("ab  c\n\tx\u{1}\n\u{a0}y\n");
+    let hl = [(1..2, HighlightId(3))];
+    let map = DisplayMap::new(4);
+    let runs = map.column_runs(&rope, 0..9, &hl, 120);
+    let r = |start, len, h: Option<u16>| ColumnRun {
+        start,
+        len,
+        highlight: h.map(HighlightId),
+    };
+    assert_eq!(runs.len(), 4, "rows are clamped to the document");
+    assert_eq!(
+        runs[0].as_slice(),
+        [r(0, 1, None), r(1, 1, Some(3)), r(4, 1, None)]
+    );
+    assert_eq!(
+        runs[1].as_slice(),
+        [r(4, 2, None)],
+        "a tab is a gap to the next stop; a control char paints its picture"
+    );
+    assert_eq!(
+        runs[2].as_slice(),
+        [r(1, 1, None)],
+        "a no-break space is blank"
+    );
+    assert!(runs[3].is_empty());
+    let long = Rope::from_str(&"x".repeat(50));
+    assert_eq!(
+        map.column_runs(&long, 0..1, &[], 2)[0].as_slice(),
+        [r(0, 2, None)]
+    );
+    assert_eq!(
+        map.column_range(&long, 0..1, 2),
+        0..2,
+        "highlights only for the shown columns"
+    );
+    assert_eq!(
+        map.column_range(&rope, 0..2, 5),
+        0..8,
+        "the last row's tab and x"
+    );
+}
+
 proptest! {
+    #[test]
+    fn column_runs_match_the_rendered_lines(
+        text in "[a\\tb\\n\\r é\u{1}\u{a0}\u{2028}]{0,60}",
+        tab in 1u32..9,
+        columns in 0u32..30,
+    ) {
+        let rope = Rope::from_str(&text);
+        let map = DisplayMap::new(tab);
+        let n = map.row_count(&rope);
+        let hl = [(0..3, HighlightId(1)), (5..9, HighlightId(2)), (12..40, HighlightId(1))];
+        let lines = map.lines(&rope, 0..n, &hl);
+        let runs = map.column_runs(&rope, 0..n, &hl, columns);
+        prop_assert_eq!(runs.len(), lines.len());
+        for (line, runs) in lines.iter().zip(&runs) {
+            prop_assert_eq!(runs.to_vec(), runs_of(line, columns), "row {}", line.row);
+        }
+    }
+
     #[test]
     fn display_round_trips_every_boundary(text in "[a\\tb\\n\\r é\u{1}]{0,40}", tab in 1u32..9) {
         let rope = Rope::from_str(&text);

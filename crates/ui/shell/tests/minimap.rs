@@ -1,5 +1,6 @@
 //! The minimap beside the scrollbar: on by default, off with `editor.minimap.enabled`,
-//! and a click on it scrolls the editor there without moving the cursor.
+//! sized by `maxColumn`, its slider always shown with `showSlider: always`, and a click on
+//! it scrolls the editor there without moving the cursor.
 mod support;
 
 use gpui::{Modifiers, TestAppContext, point, px};
@@ -60,4 +61,35 @@ fn the_setting_turns_the_minimap_off(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(width, 0.0);
+}
+
+#[gpui::test]
+fn max_column_and_show_slider_come_from_the_settings(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{ "editor.minimap.maxColumn": 40, "editor.minimap.showSlider": "always" }"#,
+    )
+    .unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+    let p = h.file("a.txt", "one\n");
+    h.open(cx, &p);
+    h.bounds(cx, "editor-card").expect("drawn");
+    let (width, slider, theme_slider) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap().read(cx);
+            let ms = v.style().minimap.clone().unwrap();
+            (v.minimap_width(), v.minimap_slider_color(), ms.slider)
+        })
+        .unwrap();
+    assert_eq!(width, 40.0, "maxColumn caps the width");
+    assert_eq!(
+        slider,
+        Some(theme_slider),
+        "always shown, without the pointer over it"
+    );
 }

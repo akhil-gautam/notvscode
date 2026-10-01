@@ -1,7 +1,8 @@
 //! Two-generation cache for shaped lines. Every frame starts a new generation; entries used
 //! in the previous frame move over, the rest are dropped. So memory is bounded by what two
-//! consecutive frames showed.
-use std::{collections::HashMap, hash::Hash};
+//! consecutive frames showed. The minimap keeps its rows by row instead ([`MinimapRows`]).
+use nv_display::{ColumnRun, ColumnRuns};
+use std::{collections::HashMap, hash::Hash, ops::Range, rc::Rc};
 
 /// What a shaped row depends on. Style changes (font, theme) clear the whole cache instead.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -67,5 +68,92 @@ impl<K: Hash + Eq, V: Clone> LineLayoutCache<K, V> {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// What a minimap row's runs depend on besides the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MinimapRowsKey {
+    pub version: u64,
+    pub tab_size: u32,
+    /// The minimap's char columns: text past them is not built.
+    pub columns: u32,
+}
+
+/// The minimap's rows as column runs, built once per key and kept while they are near the
+/// rows shown, so a scroll step builds only the rows it brings in. Runs are in columns, not
+/// pixels, so a resize that moves the minimap keeps them.
+#[derive(Debug, Default)]
+pub struct MinimapRows {
+    key: Option<MinimapRowsKey>,
+    rows: HashMap<u32, Rc<[ColumnRun]>>,
+    built: usize,
+}
+
+impl MinimapRows {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The runs of `rows`, in order. Rows not kept are built by `build`, one call per
+    /// contiguous range of them (a row it returns nothing for is empty); rows more than
+    /// `rows.len()` away from `rows` are dropped.
+    pub fn rows(
+        &mut self,
+        key: MinimapRowsKey,
+        rows: Range<u32>,
+        mut build: impl FnMut(Range<u32>) -> Vec<ColumnRuns>,
+    ) -> Vec<Rc<[ColumnRun]>> {
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.rows.clear();
+        }
+        let mut built_any = false;
+        let mut row = rows.start;
+        while row < rows.end {
+            if self.rows.contains_key(&row) {
+                row += 1;
+                continue;
+            }
+            let start = row;
+            while row < rows.end && !self.rows.contains_key(&row) {
+                row += 1;
+            }
+            let mut runs = build(start..row).into_iter();
+            for r in start..row {
+                let r_runs = runs
+                    .next()
+                    .map_or_else(|| Rc::from([]), |v| Rc::from(&v[..]));
+                self.rows.insert(r, r_runs);
+            }
+            self.built += (row - start) as usize;
+            built_any = true;
+        }
+        if built_any {
+            let span = rows.end - rows.start;
+            let keep = rows.start.saturating_sub(span)..rows.end.saturating_add(span);
+            self.rows.retain(|r, _| keep.contains(r));
+        }
+        rows.map(|r| self.rows.get(&r).cloned().unwrap_or_else(|| Rc::from([])))
+            .collect()
+    }
+
+    pub fn clear(&mut self) {
+        self.key = None;
+        self.rows.clear();
+    }
+
+    /// Rows built so far.
+    pub fn built(&self) -> usize {
+        self.built
+    }
+
+    /// Rows kept.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
     }
 }

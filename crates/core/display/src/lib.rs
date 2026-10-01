@@ -47,6 +47,18 @@ struct Subst {
     text_len: usize,
 }
 
+/// A run of painted visual columns with one highlight: what the minimap draws for a row, one
+/// cell per column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnRun {
+    pub start: u32,
+    pub len: u32,
+    pub highlight: Option<HighlightId>,
+}
+
+/// A row's column runs, in column order.
+pub type ColumnRuns = SmallVec<[ColumnRun; 8]>;
+
 /// A display row ready to shape: `text` is what gets painted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayLine {
@@ -216,6 +228,90 @@ impl DisplayMap {
         let start = rope.line_to_byte(rows.start as usize);
         let end_line = rope.line_range(last as usize - 1);
         start..end_line.start + render_len(rope, end_line).0
+    }
+
+    /// Byte range the first `columns` visual columns of `rows` cover, for fetching their
+    /// highlights.
+    pub fn column_range(&self, rope: &Rope, rows: Range<u32>, columns: u32) -> Range<usize> {
+        let last = rows.end.min(self.row_count(rope));
+        if rows.start >= last {
+            return 0..0;
+        }
+        let start = rope.line_to_byte(rows.start as usize);
+        let end_line = rope.line_range(last as usize - 1);
+        start..self.columns_of(rope, end_line, columns, |_, _, _| {})
+    }
+
+    /// For each of `rows` (clamped to the document), the runs of its first `columns` visual
+    /// columns that paint something, as `lines` renders them: tabs and other whitespace are
+    /// gaps and a control char paints its picture. No row text is built.
+    pub fn column_runs(
+        &self,
+        rope: &Rope,
+        rows: Range<u32>,
+        highlights: &[(Range<usize>, HighlightId)],
+        columns: u32,
+    ) -> Vec<ColumnRuns> {
+        let end = rows.end.min(self.row_count(rope));
+        let mut span_ix = 0;
+        (rows.start..end.max(rows.start))
+            .map(|row| {
+                let mut runs = ColumnRuns::new();
+                self.columns_of(
+                    rope,
+                    rope.line_range(row as usize),
+                    columns,
+                    |abs, column, ch| {
+                        if ch == '\t' || (substitute(ch).is_none() && ch.is_whitespace()) {
+                            return;
+                        }
+                        while span_ix < highlights.len() && highlights[span_ix].0.end <= abs {
+                            span_ix += 1;
+                        }
+                        let highlight = highlights
+                            .get(span_ix)
+                            .filter(|(r, _)| r.start <= abs)
+                            .map(|(_, id)| *id);
+                        match runs.last_mut() {
+                            Some(r) if r.highlight == highlight && r.start + r.len == column => {
+                                r.len += 1
+                            }
+                            _ => runs.push(ColumnRun {
+                                start: column,
+                                len: 1,
+                                highlight,
+                            }),
+                        }
+                    },
+                );
+                runs
+            })
+            .collect()
+    }
+
+    /// Calls `f(byte offset, visual column, char)` for each char of the line at `range` that
+    /// starts before column `columns` (and within the render limit), and returns the byte
+    /// offset after the last one.
+    fn columns_of(
+        &self,
+        rope: &Rope,
+        range: Range<usize>,
+        columns: u32,
+        mut f: impl FnMut(usize, u32, char),
+    ) -> usize {
+        let (mut abs, mut column, mut units) = (range.start, 0, 0);
+        for chunk in rope.chunks_in(range) {
+            for ch in chunk.chars() {
+                units += ch.len_utf16();
+                if column >= columns || units > MAX_RENDER_LINE_UTF16 {
+                    return abs;
+                }
+                f(abs, column, ch);
+                column = self.advance(column, ch);
+                abs += ch.len_utf8();
+            }
+        }
+        abs
     }
 
     /// Display lines for `rows` (clamped to the document). `highlights` are sorted,

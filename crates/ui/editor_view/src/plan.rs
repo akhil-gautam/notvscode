@@ -1,6 +1,6 @@
 //! One frame of the editor as plain data (no gpui types), so layout is snapshot-tested
 //! headlessly. Coordinates are pixels relative to the element's top-left corner.
-use nv_display::DisplayLine;
+use nv_display::{ColumnRun, DisplayLine};
 use nv_editor::Editor;
 use nv_syntax::HighlightId;
 use std::{borrow::Borrow, fmt::Write as _, ops::Range};
@@ -131,7 +131,8 @@ impl MinimapLayout {
     }
 }
 
-/// One run of non-blank chars in the minimap, coloured like its token.
+/// One run of non-blank chars in the minimap, coloured like its token, in element
+/// coordinates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinimapRun {
     pub x: f32,
@@ -140,51 +141,24 @@ pub struct MinimapRun {
     pub highlight: Option<HighlightId>,
 }
 
-/// The minimap's runs for `lines` (which start at `layout.start_row`): after the gutter
-/// (where VS Code draws decorations) each char is `MINIMAP_CHAR_WIDTH` wide, whitespace is
-/// left empty, text past the minimap is cut.
-pub fn minimap_runs(lines: &[DisplayLine], layout: &MinimapLayout) -> Vec<MinimapRun> {
-    let columns = ((layout.width - MINIMAP_GUTTER).max(0.0) / MINIMAP_CHAR_WIDTH) as usize;
-    let mut out = Vec::new();
-    for l in lines {
-        let y = l.row.saturating_sub(layout.start_row) as f32 * MINIMAP_LINE_HEIGHT;
-        let chunk_at = |ix: usize| {
-            l.chunks
-                .iter()
-                .find(|c| c.range.contains(&ix))
-                .and_then(|c| c.highlight)
-        };
-        let mut run: Option<(usize, usize, Option<HighlightId>)> = None;
-        let mut flush = |run: &mut Option<(usize, usize, Option<HighlightId>)>| {
-            if let Some((start, end, highlight)) = run.take() {
-                out.push(MinimapRun {
-                    x: layout.x + MINIMAP_GUTTER + start as f32 * MINIMAP_CHAR_WIDTH,
-                    y,
-                    w: (end - start) as f32 * MINIMAP_CHAR_WIDTH,
-                    highlight,
-                });
-            }
-        };
-        for (col, (ix, c)) in l.text.char_indices().enumerate() {
-            if col >= columns {
-                break;
-            }
-            if c.is_whitespace() {
-                flush(&mut run);
-                continue;
-            }
-            let h = chunk_at(ix);
-            match &mut run {
-                Some((_, end, rh)) if *rh == h && *end == col => *end = col + 1,
-                _ => {
-                    flush(&mut run);
-                    run = Some((col, col + 1, h));
-                }
-            }
-        }
-        flush(&mut run);
+impl MinimapLayout {
+    /// Char columns after the gutter (where VS Code draws decorations); text past them is
+    /// cut.
+    pub fn columns(&self) -> u32 {
+        ((self.width - MINIMAP_GUTTER).max(0.0) / MINIMAP_CHAR_WIDTH) as u32
     }
-    out
+
+    /// Where row `row`'s column run is drawn: each char `MINIMAP_CHAR_WIDTH` wide, rows from
+    /// `start_row` down. Runs are kept in columns, so they follow the minimap when a resize
+    /// moves it.
+    pub fn place(&self, row: u32, run: &ColumnRun) -> MinimapRun {
+        MinimapRun {
+            x: self.x + MINIMAP_GUTTER + run.start as f32 * MINIMAP_CHAR_WIDTH,
+            y: row.saturating_sub(self.start_row) as f32 * MINIMAP_LINE_HEIGHT,
+            w: run.len as f32 * MINIMAP_CHAR_WIDTH,
+            highlight: run.highlight,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

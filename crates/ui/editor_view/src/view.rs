@@ -66,15 +66,18 @@ pub(crate) struct RowsKey {
     pub marked: Option<Range<usize>>,
 }
 
-/// What the minimap's runs were built from (its rows follow the scroll, its columns the
-/// width).
+/// What a frame's minimap rows were gathered from (its rows follow the scroll, its columns
+/// the width). Its position is not in it: runs are placed at paint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MinimapKey {
     pub version: u64,
     pub rows: Range<u32>,
     pub tab_size: u32,
-    pub width: u32,
+    pub columns: u32,
 }
+
+/// The minimap rows a frame draws, from its first row down.
+pub(crate) type MinimapFrame = std::rc::Rc<Vec<std::rc::Rc<[nv_display::ColumnRun]>>>;
 
 /// What the last paint drew, for hit-testing and IME bounds.
 pub(crate) struct LayoutSnapshot {
@@ -86,10 +89,7 @@ pub(crate) struct LayoutSnapshot {
     pub rows: Vec<(DisplayLine, ShapedLine)>,
     pub rows_key: Option<RowsKey>,
     pub plan: std::rc::Rc<crate::plan::RenderPlan>,
-    pub minimap: (
-        Option<MinimapKey>,
-        std::rc::Rc<Vec<crate::plan::MinimapRun>>,
-    ),
+    pub minimap: (Option<MinimapKey>, MinimapFrame),
 }
 
 /// Where a drag left the text area (VS Code `outsidePosition`).
@@ -169,8 +169,10 @@ pub struct EditorView {
     pub(crate) layout: Option<LayoutSnapshot>,
     /// How many frames built their rows (the others reused the last frame's).
     pub(crate) row_builds: usize,
-    /// Times the minimap's runs were built (tests check blink frames reuse them).
+    /// Frames that gathered the minimap's rows (tests check blink frames reuse them).
     pub(crate) minimap_builds: usize,
+    /// The minimap's rows, kept across scrolls.
+    pub(crate) minimap_rows: crate::cache::MinimapRows,
     pub(crate) cache: LineLayoutCache<LayoutKey, ShapedLine>,
     pub(crate) digit_width: Option<Pixels>,
     pub(crate) focused: bool,
@@ -260,6 +262,7 @@ impl EditorView {
             window: window.window_handle(),
             row_builds: 0,
             minimap_builds: 0,
+            minimap_rows: Default::default(),
             autoscroll_epoch: 0,
             blinking: true,
             blink_epoch: 0,
@@ -385,8 +388,42 @@ impl EditorView {
         self.row_builds
     }
 
+    /// How many frames gathered the minimap's rows; like the rows, blink and unchanged
+    /// frames reuse the last frame's.
     pub fn minimap_builds(&self) -> usize {
         self.minimap_builds
+    }
+
+    /// How many minimap rows were built: a scroll step builds only the rows it brings in.
+    pub fn minimap_rows_built(&self) -> usize {
+        self.minimap_rows.built()
+    }
+
+    /// The minimap slider's colour while it shows: dragged, hovered, or always with
+    /// `editor.minimap.showSlider: always` (VS Code's `slider-mouseover` fade otherwise).
+    pub fn minimap_slider_color(&self) -> Option<gpui::Hsla> {
+        let ms = self.style.minimap.as_ref()?;
+        if self.minimap_drag.is_some() {
+            Some(ms.slider_active)
+        } else if self.minimap_hover {
+            Some(ms.slider_hover)
+        } else {
+            ms.show_slider_always.then_some(ms.slider)
+        }
+    }
+
+    /// The minimap chars the last frame drew, in element coordinates.
+    pub fn minimap_runs(&self) -> Vec<crate::plan::MinimapRun> {
+        let Some(l) = &self.layout else {
+            return Vec::new();
+        };
+        let (Some(mm), Some(_)) = (l.plan.minimap, &l.minimap.0) else {
+            return Vec::new();
+        };
+        (mm.start_row..)
+            .zip(l.minimap.1.iter())
+            .flat_map(|(row, runs)| runs.iter().map(move |r| mm.place(row, r)))
+            .collect()
     }
 
     /// The next frame builds its rows again.
@@ -395,6 +432,7 @@ impl EditorView {
             l.rows_key = None;
             l.minimap.0 = None;
         }
+        self.minimap_rows.clear();
     }
 
     pub fn marked_range(&self) -> Option<Range<usize>> {
@@ -575,18 +613,29 @@ impl EditorView {
 
     /// The pointer over a window position: the arrow over a shown scrollbar (VS Code's
     /// scrollbar has no cursor of its own; an invisible one lets the pointer through to the
-    /// text), else the I-beam.
+    /// text) and over the minimap (only the text has `monaco-mouse-cursor-text`), else the
+    /// I-beam.
     pub fn cursor_style_at(&self, position: Point<Pixels>) -> CursorStyle {
-        if self
-            .scrollbar_regions()
-            .iter()
-            .flatten()
-            .any(|r| r.contains(&position))
-        {
+        if self.arrow_regions().any(|r| r.contains(&position)) {
             CursorStyle::Arrow
         } else {
             CursorStyle::IBeam
         }
+    }
+
+    /// Window bounds where the pointer is the arrow: the shown scrollbars and the minimap.
+    pub(crate) fn arrow_regions(&self) -> impl Iterator<Item = Bounds<Pixels>> {
+        let minimap = self.layout.as_ref().and_then(|l| {
+            let mm = l.plan.minimap?;
+            Some(Bounds::new(
+                point(l.bounds.origin.x + px(mm.x), l.bounds.origin.y),
+                gpui::size(px(mm.width), px(l.metrics.height)),
+            ))
+        });
+        self.scrollbar_regions()
+            .into_iter()
+            .flatten()
+            .chain(minimap)
     }
 
     /// Window bounds of the vertical and horizontal scrollbars that are shown.
@@ -837,10 +886,13 @@ impl EditorView {
         let Some(l) = &self.layout else { return };
         let (top, bottom) = (l.bounds.top(), l.bounds.bottom());
         // VS Code `_getPositionOutsideEditor`: above and below first; then left of the text
-        // (`relativePos.x <= contentLeft`) and right of it (`x >= width - scrollbar`, no
-        // minimap).
+        // (`relativePos.x <= contentLeft`) and right of it (`x >= minimapLeft`, or
+        // `width - verticalScrollbarWidth` without a minimap).
         let x = (position.x - l.bounds.left()).as_f32();
-        let right = l.metrics.width - plan::SCROLLBAR_WIDTH;
+        let right = l
+            .plan
+            .minimap
+            .map_or(l.metrics.width - plan::SCROLLBAR_WIDTH, |mm| mm.x);
         let outside = if position.y < top {
             Some((Edge::Above, (top - position.y).as_f32()))
         } else if position.y > bottom {

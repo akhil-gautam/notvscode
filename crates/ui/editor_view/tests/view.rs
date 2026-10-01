@@ -5,7 +5,10 @@ use gpui::{
     px,
 };
 use nv_editor::testing::{editor, marked};
-use nv_editor_view::{EditorEvent, EditorStyle, EditorView, plan::RectKind};
+use nv_editor_view::{
+    EditorEvent, EditorStyle, EditorView,
+    plan::{MINIMAP_GUTTER, RectKind},
+};
 use nv_keymap::ContextKeys;
 use nv_theme::Theme;
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -323,6 +326,129 @@ fn blink_and_unchanged_frames_reuse_the_rows(cx: &mut TestAppContext) {
         v.set_style(EditorStyle::from_theme(&Theme::dark_2026()), cx)
     });
     assert_eq!(frame(cx), built + 3, "a style change");
+}
+
+#[gpui::test]
+fn the_minimap_chars_follow_a_resize_that_keeps_its_width(cx: &mut TestAppContext) {
+    // The minimap is capped at `maxColumn` (120) on a wide editor, so a narrower window
+    // moves it without changing its width or its rows: the cached chars move with it.
+    let (view, cx) = open(cx, &format!("|{}", "line\n".repeat(200)));
+    let frame = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            let mm = v
+                .last_plan()
+                .and_then(|p| p.minimap)
+                .expect("the minimap is on");
+            (mm, v.minimap_runs())
+        })
+    };
+    let (wide, runs) = frame(cx);
+    assert_eq!(wide.width, 120.0);
+    assert_eq!(runs[0].x, wide.x + MINIMAP_GUTTER);
+    cx.simulate_resize(gpui::size(px(1500.), px(1080.)));
+    let (narrow, runs) = frame(cx);
+    assert_eq!(narrow.width, 120.0, "still capped");
+    assert_ne!(narrow.x, wide.x);
+    assert_eq!(
+        runs[0].x,
+        narrow.x + MINIMAP_GUTTER,
+        "drawn where the minimap is now"
+    );
+    assert_eq!(runs.len(), 200);
+}
+
+#[gpui::test]
+fn a_scroll_step_builds_only_the_minimap_rows_it_brings_in(cx: &mut TestAppContext) {
+    // 1000 rows do not fit the minimap, so its rows scroll under the slider: one row of
+    // scrolling shows at most a row more at either end.
+    let text: String = (0..1000).map(|i| format!("let x{i} = {i};\n")).collect();
+    let (view, cx) = open(cx, &format!("|{text}"));
+    let frame = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| v.minimap_rows_built())
+    };
+    let first = frame(cx);
+    assert!(first > 500, "the whole minimap at first: {first}");
+    let mut built = first;
+    for row in 1..=60 {
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |ed| ed.set_scroll_row(row as f32))
+        });
+        let now = frame(cx);
+        assert!(
+            now - built <= 2,
+            "scroll to {row} built {} rows",
+            now - built
+        );
+        built = now;
+    }
+    // The rows now drawn are the ones row 60 shows.
+    let (start, runs) = view.read_with(cx, |v, _| {
+        let mm = v.last_plan().and_then(|p| p.minimap).unwrap();
+        (mm.start_row, v.minimap_runs())
+    });
+    assert!(start > 0);
+    let first_row: Vec<f32> = runs.iter().filter(|r| r.y == 0.0).map(|r| r.w).collect();
+    let digits = start.to_string().len() as f32;
+    assert_eq!(
+        first_row,
+        [3.0, 1.0 + digits, 1.0, digits + 1.0],
+        "row {start}"
+    );
+    cx.simulate_input("x");
+    assert_eq!(frame(cx) - built, first, "an edit builds them all again");
+}
+
+#[gpui::test]
+fn the_minimap_slider_shows_on_hover_and_drags_the_scroll(cx: &mut TestAppContext) {
+    use gpui::{CursorStyle, Modifiers, MouseButton};
+    let (view, cx) = open(cx, &format!("|{}", "line\n".repeat(1000)));
+    let mm = view.read_with(cx, |v, _| v.last_plan().and_then(|p| p.minimap).unwrap());
+    // 1080px of 18px rows: a 60-row viewport, a 120px slider over 960px of travel, and 1001
+    // rows (the last one empty) to scroll through.
+    assert!(!mm.fits);
+    assert_eq!((mm.slider_top, mm.slider_height), (0.0, 120.0));
+    let x = px(mm.x + 20.0);
+    let text = point(px(300.), px(300.));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.cursor_style_at(point(x, px(500.)))),
+        CursorStyle::Arrow
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| v.cursor_style_at(text)),
+        CursorStyle::IBeam
+    );
+    let slider = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.minimap_slider_color());
+    let style = view.read_with(cx, |v, _| v.style().minimap.clone().unwrap());
+    cx.simulate_mouse_move(text, None, Modifiers::default());
+    assert_eq!(slider(cx), None, "mouseover only");
+    cx.simulate_mouse_move(point(x, px(500.)), None, Modifiers::default());
+    assert_eq!(slider(cx), Some(style.slider_hover));
+    // Grab the slider 60px down and drag it 480px: half of its travel.
+    cx.simulate_mouse_down(point(x, px(60.)), MouseButton::Left, Modifiers::default());
+    assert_eq!(slider(cx), Some(style.slider_active));
+    let scroll = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.editor().scroll_row());
+    assert_eq!(scroll(cx), 0.0, "a press on the slider does not jump");
+    // Anywhere in the window, even over the text.
+    cx.simulate_mouse_move(
+        point(px(300.), px(540.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert_eq!(scroll(cx), 480.0 / 960.0 * 1000.0);
+    cx.simulate_mouse_up(
+        point(px(300.), px(540.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(point(px(300.), px(900.)), None, Modifiers::default());
+    assert_eq!(scroll(cx), 480.0 / 960.0 * 1000.0, "the drag ended");
+    assert_eq!(slider(cx), None);
+    let cursor = view.read_with(cx, |v, _| v.editor().selections().primary().head);
+    assert_eq!(cursor, 0, "the cursor stays");
 }
 
 #[gpui::test]

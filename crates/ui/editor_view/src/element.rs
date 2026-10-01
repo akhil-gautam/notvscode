@@ -4,9 +4,10 @@
 use crate::{
     EditorStyle, EditorView,
     cache::LayoutKey,
+    cache::MinimapRowsKey,
     plan::{self, LineMeasure, Metrics, RectKind, RenderPlan, ViewState},
     scrollbars::SliderState,
-    view::{self, LayoutSnapshot, MinimapKey, RowsKey, ScrollState},
+    view::{self, LayoutSnapshot, MinimapFrame, MinimapKey, RowsKey, ScrollState},
 };
 use gpui::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
@@ -33,7 +34,8 @@ impl EditorElement {
 
 pub struct Prepaint {
     plan: Rc<RenderPlan>,
-    minimap: Rc<Vec<plan::MinimapRun>>,
+    /// The minimap's rows, from its first row down.
+    minimap: MinimapFrame,
     /// The slider's colour when it shows (hovered, dragged or `showSlider: always`).
     slider: Option<Hsla>,
     lines: Vec<ShapedLine>,
@@ -44,8 +46,8 @@ pub struct Prepaint {
     sliders: [(f32, SliderState); 2],
     /// A slider is fading in or out: paint again next frame.
     animating: bool,
-    /// The shown scrollbars, where the pointer is the arrow.
-    scrollbar_hitboxes: Vec<Hitbox>,
+    /// The shown scrollbars and the minimap, where the pointer is the arrow.
+    arrow_hitboxes: Vec<Hitbox>,
 }
 
 struct Shaped<'a>(&'a [(DisplayLine, ShapedLine)]);
@@ -280,37 +282,36 @@ impl Element for EditorElement {
                 })
                 .collect();
 
-            // Like the rows, the minimap's runs are built again only when what they show
-            // changes.
+            // A blink or a repaint reuses the last frame's minimap rows; a scroll builds only
+            // the rows it brings in and an edit builds them all again.
             let minimap_key = plan.minimap.map(|mm| MinimapKey {
                 version: key.version,
                 rows: mm.rows(&metrics, total),
                 tab_size: key.tab_size,
-                width: mm.width.to_bits(),
+                columns: mm.columns(),
             });
             let reused = view
                 .layout
                 .as_ref()
                 .filter(|l| l.minimap.0.is_some() && l.minimap.0 == minimap_key)
                 .map(|l| l.minimap.1.clone());
-            let minimap = match (reused, &plan.minimap, &minimap_key) {
-                (Some(runs), ..) => runs,
-                (None, Some(mm), Some(k)) => {
+            let minimap = match (reused, &minimap_key) {
+                (Some(rows), _) => rows,
+                (None, Some(k)) => {
                     view.minimap_builds += 1;
-                    let lines = view.editor.display_lines(k.rows.clone());
-                    Rc::new(plan::minimap_runs(&lines, mm))
+                    let rows_key = MinimapRowsKey {
+                        version: k.version,
+                        tab_size: k.tab_size,
+                        columns: k.columns,
+                    };
+                    let editor = &mut view.editor;
+                    Rc::new(view.minimap_rows.rows(rows_key, k.rows.clone(), |rows| {
+                        editor.column_runs(rows, k.columns)
+                    }))
                 }
                 _ => Rc::default(),
             };
-            let slider = style.minimap.as_ref().and_then(|ms| {
-                if view.minimap_drag.is_some() {
-                    Some(ms.slider_active)
-                } else if view.minimap_hover {
-                    Some(ms.slider_hover)
-                } else {
-                    ms.show_slider_always.then_some(ms.slider)
-                }
-            });
+            let slider = view.minimap_slider_color();
             // The plan's rows are the shaped rows inside the viewport, in order.
             let lines_out = shaped
                 .iter()
@@ -352,10 +353,8 @@ impl Element for EditorElement {
                 (bars.horizontal().opacity(now), h),
             ];
             let animating = bars.animating(now);
-            let scrollbar_hitboxes = view
-                .scrollbar_regions()
-                .into_iter()
-                .flatten()
+            let arrow_hitboxes = view
+                .arrow_regions()
                 .map(|r| window.insert_hitbox(r, HitboxBehavior::Normal))
                 .collect();
             Prepaint {
@@ -368,7 +367,7 @@ impl Element for EditorElement {
                 focused: state.focused,
                 sliders,
                 animating,
-                scrollbar_hitboxes,
+                arrow_hitboxes,
             }
         })
     }
@@ -465,7 +464,10 @@ impl Element for EditorElement {
                 }
             }
             if let Some(mm) = &plan.minimap {
-                for run in prepaint.minimap.iter() {
+                let runs = (mm.start_row..)
+                    .zip(prepaint.minimap.iter())
+                    .flat_map(|(row, runs)| runs.iter().map(move |r| mm.place(row, r)));
+                for run in runs {
                     let c = style.token(run.highlight).color.unwrap_or(style.foreground);
                     let r = plan::Rect::new(
                         RectKind::Selection,
@@ -504,7 +506,7 @@ impl Element for EditorElement {
                 }
             }
         });
-        for hitbox in &prepaint.scrollbar_hitboxes {
+        for hitbox in &prepaint.arrow_hitboxes {
             window.set_cursor_style(CursorStyle::Arrow, hitbox);
         }
         if prepaint.animating {

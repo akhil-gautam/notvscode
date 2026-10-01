@@ -1,10 +1,15 @@
 //! Minimap layout (VS Code `EditorLayoutInfoComputer` and `MinimapLayout`, proportional
 //! size): its width, the slider, the rows it shows, and char runs.
-use nv_editor::testing::editor;
+use nv_editor::{
+    EditorOptions,
+    testing::{editor, editor_with},
+};
+use nv_editor_view::cache::{MinimapRows, MinimapRowsKey};
 use nv_editor_view::plan::{
     MINIMAP_GUTTER, MINIMAP_LINE_HEIGHT, Metrics, MinimapLayout, MonoMeasure, RectKind, ViewState,
-    build_plan, minimap_runs, visible_rows,
+    build_plan, visible_rows,
 };
+use std::time::{Duration, Instant};
 
 fn metrics(width: f32, height: f32) -> Metrics {
     Metrics {
@@ -28,7 +33,7 @@ fn the_minimap_takes_a_share_of_the_width_up_to_max_column() {
     let capped = MinimapLayout::new(&metrics(2000.0, 540.0), 60.0, 10, 0.0, 40);
     assert_eq!(capped.width, 40.0);
     // VS Code `contentWidth = remainingWidth - minimapWidth`: the text area (and horizontal
-    // scrolling) ends 14px past the minimap's left edge, under the vertical scrollbar.
+    // scrolling) ends 14px right of the minimap's left edge; the text is clipped at it.
     let with = Metrics {
         minimap_width: mm.width,
         ..metrics(800.0, 540.0)
@@ -63,20 +68,21 @@ fn the_slider_covers_the_viewport_and_moves_with_the_scroll() {
 #[test]
 fn char_runs_skip_whitespace_and_stop_at_the_minimap_edge() {
     let mut ed = editor("|ab  c\n\tx\n");
-    let lines = ed.display_lines(0..2);
     let mm = MinimapLayout::new(&metrics(800.0, 540.0), 60.0, 2, 0.0, 120);
-    let runs: Vec<(f32, f32, f32)> = minimap_runs(&lines, &mm)
-        .iter()
+    let rows = ed.column_runs(0..2, mm.columns());
+    let runs: Vec<(f32, f32, f32)> = (0..)
+        .zip(&rows)
+        .flat_map(|(row, runs)| runs.iter().map(move |r| mm.place(row, r)))
         .map(|r| (r.x - mm.x - MINIMAP_GUTTER, r.y, r.w))
         .collect();
     // A tab renders as spaces (tab size 4).
     assert_eq!(runs, [(0.0, 0.0, 2.0), (4.0, 0.0, 1.0), (4.0, 2.0, 1.0)]);
     let narrow = MinimapLayout::new(&metrics(800.0, 540.0), 60.0, 2, 0.0, 10);
+    assert_eq!(narrow.columns(), 2, "10 columns less the 8px gutter");
     let long: String = "x".repeat(50);
     let mut ed = editor(&format!("|{long}"));
-    let lines = ed.display_lines(0..1);
-    let runs = minimap_runs(&lines, &narrow);
-    assert_eq!(runs[0].w, 2.0, "10 columns less the 8px gutter");
+    let rows = ed.column_runs(0..1, narrow.columns());
+    assert_eq!(narrow.place(0, &rows[0][0]).w, 2.0);
 }
 
 #[test]
@@ -98,4 +104,55 @@ fn the_current_line_stops_at_the_minimap() {
         .find(|r| r.kind == RectKind::CurrentLine)
         .unwrap();
     assert_eq!(line.x + line.w, mm.x);
+}
+
+#[test]
+fn a_minimap_scroll_step_builds_two_rows_inside_the_frame_budget() {
+    // Spec: "No dropped frames scrolling" and "prepaint+paint < 4 ms for 100 visible rows".
+    // The minimap shows about 540 rows of a 1080px editor; a scroll step must not highlight
+    // them all again. Release: ~3µs a step (two rows), 0.5ms for all 541 after an edit.
+    let block = "impl<'a, T: Clone> Foo<'a, T> { pub fn bar(&mut self, x: &[u8]) -> Result<Vec<T>, \
+                 Error> { let z = self.items.iter().map(|i| i.clone()).filter(|v| v.len() > 3 \
+                 && \"str\" != v.name()).collect::<Vec<_>>(); // comment\n";
+    let mut ed = editor_with(
+        &format!("|{}", block.repeat(5000)),
+        Some("rust"),
+        EditorOptions::default(),
+    );
+    let m = metrics(1920.0, 1080.0);
+    let total = ed.display_row_count();
+    let mut cache = MinimapRows::new();
+    let mut frame = |scroll: f32| {
+        let mm = MinimapLayout::new(&m, 66.0, total, scroll, 120);
+        let key = MinimapRowsKey {
+            version: ed.version(),
+            tab_size: 4,
+            columns: mm.columns(),
+        };
+        let rows = cache.rows(key, mm.rows(&m, total), |r| ed.column_runs(r, mm.columns()));
+        assert!(rows.iter().all(|r| !r.is_empty()), "every row has text");
+        (rows.len(), cache.built())
+    };
+    let t = Instant::now();
+    let (shown, first) = frame(1000.0);
+    let full = t.elapsed();
+    assert_eq!(first, shown);
+    let steps = 200;
+    let t = Instant::now();
+    for s in 1..=steps {
+        frame(1000.0 + s as f32);
+    }
+    let step = t.elapsed() / steps;
+    let (_, built) = frame(1000.0 + steps as f32);
+    assert!(
+        built - first <= 2 * steps as usize,
+        "{} rows for {steps} steps",
+        built - first
+    );
+    // Generous for a loaded debug run (~50µs a step there, ~8ms for the full build).
+    assert!(step < Duration::from_millis(2), "{step:?} a step");
+    assert!(
+        step * 10 < full,
+        "{step:?} a step vs {full:?} for every row"
+    );
 }
