@@ -362,3 +362,61 @@ mod copy {
         assert!(std::fs::symlink_metadata(&to).unwrap().is_symlink());
     }
 }
+
+/// A rename that fails after the folders for its new name were made takes them away again.
+#[test]
+fn a_failed_rename_leaves_no_empty_folders() {
+    let (_d, dir) = tmp();
+    std::fs::create_dir(dir.join("a")).unwrap();
+    // `a` cannot move into itself: the rename fails after `a/b` would have been made.
+    let err = rename(&dir.join("a"), "a/b/c", &dir.join("elsewhere"));
+    assert!(err.is_err());
+    assert!(
+        dir.join("a").read_dir().unwrap().next().is_none(),
+        "a/b left"
+    );
+    // Folders that existed before stay.
+    std::fs::create_dir_all(dir.join("keep/inner")).unwrap();
+    std::fs::write(dir.join("f.txt"), "").unwrap();
+    std::fs::write(dir.join("keep/inner/f.txt"), "").unwrap();
+    assert!(rename(&dir.join("f.txt"), "keep/inner/f.txt", &dir).is_err());
+    assert!(dir.join("keep/inner").is_dir());
+}
+
+/// A copy of a folder with a FIFO in it skips the FIFO instead of blocking on it; a FIFO
+/// copied by itself is refused.
+#[test]
+fn copying_skips_fifos_and_refuses_a_lone_one() {
+    let (_d, dir) = tmp();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/a.txt"), "a").unwrap();
+    let fifo = dir.join("src/pipe");
+    let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    std::fs::create_dir_all(dir.join("dst")).unwrap();
+    let to = nv_workspace::copy_into(&dir.join("src"), &dir.join("dst")).unwrap();
+    assert_eq!(std::fs::read_to_string(to.join("a.txt")).unwrap(), "a");
+    assert!(!to.join("pipe").exists());
+    assert!(nv_workspace::copy_into(&fifo, &dir.join("dst")).is_err());
+    assert!(!dir.join("dst/pipe").exists());
+}
+
+/// A move across volumes (`EXDEV`) falls back to copy then delete.
+#[test]
+fn a_cross_device_move_copies_then_deletes() {
+    let (_d, dir) = tmp();
+    std::fs::create_dir_all(dir.join("from/sub")).unwrap();
+    std::fs::write(dir.join("from/sub/a.txt"), "a").unwrap();
+    std::fs::create_dir_all(dir.join("to")).unwrap();
+    let exdev = std::io::Error::from_raw_os_error(libc::EXDEV);
+    assert!(nv_workspace::is_cross_device(&exdev));
+    assert!(!nv_workspace::is_cross_device(&std::io::Error::from(
+        std::io::ErrorKind::NotFound
+    )));
+    nv_workspace::move_across_devices(&dir.join("from"), &dir.join("to/from")).unwrap();
+    assert!(!dir.join("from").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("to/from/sub/a.txt")).unwrap(),
+        "a"
+    );
+}

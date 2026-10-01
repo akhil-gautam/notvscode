@@ -262,7 +262,7 @@ impl Workbench {
                     // vanished folder is dropped by its parent's next listing); a reveal
                     // waiting on it stops there.
                     Err(err) => {
-                        tracing::debug!(dir = %dir.display(), %err, "cannot list");
+                        tracing::warn!(dir = %dir.display(), %err, "cannot list");
                         explorer.tree.set_load_failed(&dir);
                     }
                 }

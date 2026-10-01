@@ -280,22 +280,46 @@ pub fn rename(from: &Path, new_name: &str, workspace: &Path) -> Result<PathBuf, 
     if to == from {
         return Ok(to);
     }
+    // The folders a name like `a/b/c.txt` needs, deepest first: removed again (when still
+    // empty) if the rename fails.
+    let mut made: Vec<PathBuf> = Vec::new();
     if let Some(dir) = to.parent() {
-        std::fs::create_dir_all(dir).map_err(io_err(dir))?;
+        made = dir
+            .ancestors()
+            .take_while(|a| std::fs::symlink_metadata(a).is_err())
+            .map(Path::to_path_buf)
+            .collect();
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            remove_empty_dirs(&made);
+            return Err(io_err(dir)(e));
+        }
     }
     // A case-only rename is the same entry on case-insensitive APFS, which RENAME_EXCL
     // would refuse.
-    if same_file(from, &to) {
-        std::fs::rename(from, &to).map_err(io_err(from))?;
+    let renamed = if same_file(from, &to) {
+        std::fs::rename(from, &to).map_err(io_err(from))
     } else {
         rename_no_replace(from, &to).map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists => OpError::Name(NameProblem::Exists(
                 new_name.trim_end_matches(['/', '\\']).to_string(),
             )),
             _ => io_err(from)(e),
-        })?;
+        })
+    };
+    if let Err(e) = renamed {
+        remove_empty_dirs(&made);
+        return Err(e);
     }
     Ok(to)
+}
+
+/// Remove the folders in `dirs` (deepest first) that are empty; others stay.
+fn remove_empty_dirs(dirs: &[PathBuf]) {
+    for dir in dirs {
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+    }
 }
 
 /// Drop `from` onto folder `target` (explorer drag and drop). An entry of the same name in
@@ -341,7 +365,14 @@ pub fn move_into(
         // Set the replaced entry aside rather than deleting it, so a failed move loses nothing.
         aside = Some(set_aside(&to)?);
     }
-    if let Err(e) = rename_no_replace(from, &to) {
+    let moved = match rename_no_replace(from, &to) {
+        Err(e) if is_cross_device(&e) => move_across_devices(from, &to).map_err(|e| match e {
+            OpError::Io { source, .. } => source,
+            other => io::Error::other(other.to_string()),
+        }),
+        other => other,
+    };
+    if let Err(e) = moved {
         return Err(match &aside {
             Some(aside) => restore_aside(from, &to, aside, e),
             None if e.kind() == io::ErrorKind::AlreadyExists => conflict(),
@@ -354,6 +385,31 @@ pub fn move_into(
         tracing::warn!(aside = %aside.display(), %err, "moved, but the replaced entry was not deleted");
     }
     Ok(to)
+}
+
+/// The error of a rename between volumes (`EXDEV`).
+pub fn is_cross_device(err: &io::Error) -> bool {
+    err.raw_os_error() == Some(libc::EXDEV)
+}
+
+/// What VS Code does when a move crosses volumes: copy, then delete the source. A failed
+/// copy leaves the source alone and removes what was copied.
+pub fn move_across_devices(from: &Path, to: &Path) -> Result<(), OpError> {
+    let meta = std::fs::symlink_metadata(from).map_err(io_err(from))?;
+    match copy_entry(from, to, &meta) {
+        Ok(()) => {}
+        Err(CopyError::Exists) => {
+            return Err(io_err(to)(io::Error::from(io::ErrorKind::AlreadyExists)));
+        }
+        Err(CopyError::Skip) => {
+            return Err(io_err(from)(io::Error::from(io::ErrorKind::Unsupported)));
+        }
+        Err(CopyError::Io(path, err)) => {
+            let _ = remove_entry(to);
+            return Err(io_err(&path)(err));
+        }
+    }
+    remove_entry(from)
 }
 
 /// VS Code's `explorer.incrementalNaming: "simple"` (`incrementFileName`): the name a
@@ -413,6 +469,9 @@ pub fn copy_into(source: &Path, target: &Path) -> Result<PathBuf, OpError> {
             Ok(()) => return Ok(to),
             // Created by someone between the check and the copy: take the next name.
             Err(CopyError::Exists) => candidate = increment_file_name(&candidate, meta.is_dir()),
+            Err(CopyError::Skip) => {
+                return Err(io_err(source)(io::Error::from(io::ErrorKind::Unsupported)));
+            }
             Err(CopyError::Io(path, err)) => {
                 // Nothing was at `to` a moment ago: whatever is there now is half a copy.
                 let _ = remove_entry(&to);
@@ -428,6 +487,8 @@ pub fn copy_into(source: &Path, target: &Path) -> Result<PathBuf, OpError> {
 enum CopyError {
     /// Something already has the copy's name (the top-level entry only).
     Exists,
+    /// Not a file, folder or link (a FIFO, socket or device): opening it could block.
+    Skip,
     Io(PathBuf, io::Error),
 }
 
@@ -456,6 +517,8 @@ fn copy_entry(from: &Path, to: &Path, meta: &std::fs::Metadata) -> Result<(), Co
             copy_nested(&path, &to.join(entry.file_name()), &inner)?;
         }
         std::fs::set_permissions(to, meta.permissions()).map_err(fail(to))
+    } else if !meta.is_file() {
+        Err(CopyError::Skip)
     } else {
         let mut src = std::fs::File::open(from).map_err(fail(from))?;
         let mut dst = std::fs::OpenOptions::new()
@@ -475,6 +538,8 @@ fn copy_nested(from: &Path, to: &Path, meta: &std::fs::Metadata) -> Result<(), C
             to.to_path_buf(),
             io::Error::from(io::ErrorKind::AlreadyExists),
         )),
+        // Left out of the copy.
+        Err(CopyError::Skip) => Ok(()),
         other => other,
     }
 }

@@ -99,3 +99,22 @@ fn editor_history_follows_renames_moves_and_deletes() {
     s.forget_editor_history_under(&ws, &PathBuf::from("/ws/lib"));
     assert_eq!(s.editor_history(&ws), [PathBuf::from("/ws/srcx/z.rs")]);
 }
+
+/// The history is kept for the folders still in the recent list, so it cannot grow with every
+/// folder ever opened.
+#[test]
+fn editor_history_does_not_outlive_the_recent_folders() {
+    use nv_workspace::MAX_RECENT;
+    let mut s = Storage::default();
+    for i in 0..MAX_RECENT + 20 {
+        let folder = PathBuf::from(format!("/f{i}"));
+        s.add_recent_folder(folder.clone());
+        s.add_editor_history(&folder, folder.join("a.rs"));
+    }
+    assert!(s.editor_history(&PathBuf::from("/f0")).is_empty());
+    assert!(
+        !s.editor_history(&PathBuf::from(format!("/f{}", MAX_RECENT + 19)))
+            .is_empty()
+    );
+    assert!(s.editor_history_folders() <= MAX_RECENT + 1);
+}

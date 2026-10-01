@@ -100,6 +100,17 @@ pub(crate) struct CursorState {
     pub scroll_row: f32,
 }
 
+fn language_info(language: Option<&Language>) -> LanguageInfo {
+    language
+        .map(|l| LanguageInfo {
+            id: l.config.id,
+            name: l.config.name,
+            line_comment: l.config.line_comment,
+            brackets: bracket_config(l.config.id),
+        })
+        .unwrap_or(PLAIN_TEXT)
+}
+
 pub struct Editor {
     pub(crate) buffer: Buffer,
     pub(crate) selections: Selections,
@@ -129,15 +140,7 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(buffer: Buffer, language: Option<Arc<Language>>, options: EditorOptions) -> Self {
-        let info = language
-            .as_ref()
-            .map(|l| LanguageInfo {
-                id: l.config.id,
-                name: l.config.name,
-                line_comment: l.config.line_comment,
-                brackets: bracket_config(l.config.id),
-            })
-            .unwrap_or(PLAIN_TEXT);
+        let info = language_info(language.as_deref());
         // VS Code's `editor.tabSize` schema: minimum 1, maximum 100.
         let options = EditorOptions {
             tab_size: options.tab_size.clamp(1, MAX_TAB_SIZE),
@@ -164,6 +167,18 @@ impl Editor {
             find: Default::default(),
             symbols: None,
         }
+    }
+
+    /// The file's language changed (it was renamed): highlighting, comments and brackets
+    /// follow, the text, selections and history stay. `None` is plain text.
+    pub fn set_language(&mut self, language: Option<Arc<Language>>) {
+        let info = language_info(language.as_deref());
+        if info.id == self.language.id {
+            return;
+        }
+        self.language = info;
+        self.syntax = language.map(|l| SyntaxState::new(l, self.buffer.rope()));
+        self.symbols = None;
     }
 
     /// A plain-text editor with default options (tests, scratch buffers).

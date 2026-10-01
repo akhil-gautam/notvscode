@@ -21,7 +21,24 @@ enum Class {
     NonAscii(u32),
 }
 
+/// Rank of each ASCII character in [`ASCII_ORDER`] (`u8::MAX`: not in it), so a character
+/// is not searched for in that string.
+const ASCII_RANK: [u8; 128] = {
+    let mut table = [u8::MAX; 128];
+    let order = ASCII_ORDER.as_bytes();
+    let mut i = 0;
+    while i < order.len() {
+        table[order[i] as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
+
 fn fold(c: char) -> char {
+    // ASCII has no accents to fold: the common case skips the Latin-1 table.
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
     const FROM: &str = "àáâãäåçèéêëìíîïñòóôõöøùúûüýÿ";
     const TO: &str = "aaaaaaceeeeiiiinoooooouuuuyy";
     let lower = c.to_lowercase().next().unwrap_or(c);
@@ -36,8 +53,8 @@ fn class(c: char) -> Class {
     if f.is_ascii_lowercase() {
         return Class::Letter(f as u32);
     }
-    if let Some(ix) = ASCII_ORDER.find(c) {
-        return Class::Other(ix as u32);
+    if c.is_ascii() && ASCII_RANK[c as usize] != u8::MAX {
+        return Class::Other(u32::from(ASCII_RANK[c as usize]));
     }
     if c.is_control() {
         return Class::Other(0);

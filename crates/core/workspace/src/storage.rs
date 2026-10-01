@@ -113,6 +113,17 @@ impl Storage {
     pub fn add_editor_history(&mut self, folder: &Path, file: PathBuf) {
         let list = self.editor_history.entry(folder.to_path_buf()).or_default();
         push_front(list, file, MAX_EDITOR_HISTORY);
+        // Past the recent list's size, the history of folders that left it goes.
+        if self.editor_history.len() > MAX_RECENT {
+            let keep: std::collections::HashSet<&PathBuf> = self.recent_folders.iter().collect();
+            self.editor_history
+                .retain(|f, _| keep.contains(f) || f == folder);
+        }
+    }
+
+    /// How many folders have a history.
+    pub fn editor_history_folders(&self) -> usize {
+        self.editor_history.len()
     }
 
     /// `from` was renamed or moved to `to`: its entry, and those under it (a folder), follow
