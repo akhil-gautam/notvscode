@@ -281,6 +281,9 @@ pub struct CompletionModel {
     /// `editor.suggest.filterGraceful`.
     pub graceful: bool,
     matches: Vec<Match>,
+    /// Where the last filter ran: a cursor further on filters only what matched before
+    /// (`_refilterKind` 2).
+    filtered_at: Option<usize>,
 }
 
 impl CompletionModel {
@@ -293,6 +296,7 @@ impl CompletionModel {
             options,
             graceful: true,
             matches: Vec::new(),
+            filtered_at: None,
         }
     }
 
@@ -315,7 +319,13 @@ impl CompletionModel {
     /// whitespace, or none, matches everything), against its `filterText` or label; the
     /// matches are sorted by score and then the server's order.
     pub fn filter(&mut self, rope: &Rope, cursor: usize) -> &[Match] {
-        let graceful = self.graceful && self.items.len() <= GRACEFUL_LIMIT;
+        // Typing on filters the list as it was (`_refilterKind` 2); anything else, the whole.
+        let source: Vec<usize> = match self.filtered_at {
+            Some(at) if at < cursor => self.matches.iter().map(|m| m.index).collect(),
+            _ => (0..self.items.len()).collect(),
+        };
+        self.filtered_at = Some(cursor);
+        let graceful = self.graceful && source.len() <= GRACEFUL_LIMIT;
         let score = |pattern: &str, start: usize, word: &str, o: FuzzyOptions| {
             if graceful {
                 fuzzy_score_graceful(pattern, start, word, 0, o)
@@ -325,7 +335,8 @@ impl CompletionModel {
         };
         let line = rope.byte_to_line(cursor.min(rope.len_bytes()));
         let mut matches = Vec::new();
-        for (index, s) in self.items.iter().enumerate() {
+        for index in source {
+            let s = &self.items[index];
             let start = s.insert.start;
             let word =
                 if start < cursor && cursor <= rope.len_bytes() && rope.byte_to_line(start) == line
@@ -341,7 +352,7 @@ impl CompletionModel {
                 let Some(v) = score(&word, skip, filter, self.options) else {
                     continue;
                 };
-                if *filter == s.item.label {
+                if filter.to_lowercase() == s.item.label.to_lowercase() {
                     v
                 } else {
                     // The score is the filter text's; the highlights, the label's.

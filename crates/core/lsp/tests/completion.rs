@@ -281,3 +281,35 @@ fn item_defaults_fill_in_what_items_leave_out() {
     );
     assert_eq!(parse_response(serde_json::json!(null)), None);
 }
+
+#[test]
+fn graceful_matching_counts_the_list_being_filtered() {
+    // 2100 items, only one with an `f`: after typing `f` the list has one item, so the next
+    // keystroke is filtered gracefully (`fro` still finds `format`), as `r.length > 2e3` in
+    // VS Code looks at the list being filtered.
+    let mut items: Vec<CompletionItem> = (0..2100).map(|i| item(&format!("item{i}"))).collect();
+    items.push(item("format"));
+    let rope = Rope::from_str("fro");
+    let mut m = model(&rope, 3, 0..3, items);
+    assert_eq!(m.filter(&rope, 0).len(), 2101, "nothing typed yet");
+    assert_eq!(m.filter(&rope, 1).len(), 1);
+    assert_eq!(m.filter(&rope, 3).len(), 1, "`fro` is a typo of `for`");
+    // Backing up starts from the whole list again; the list is too long to be graceful.
+    assert_eq!(m.filter(&rope, 0).len(), 2101);
+    assert_eq!(m.filter(&rope, 3).len(), 0);
+}
+
+#[test]
+fn a_filter_text_that_differs_from_the_label_only_by_case_is_the_label() {
+    let rope = Rope::from_str("fo");
+    let with_filter = CompletionItem {
+        filter_text: Some("foo".into()),
+        ..item("Foo")
+    };
+    let mut m = model(&rope, 2, 0..2, vec![with_filter]);
+    let hit = m.filter(&rope, 2)[0].clone();
+    // The same score and highlights as scoring the label alone.
+    let rope2 = Rope::from_str("fo");
+    let mut plain = model(&rope2, 2, 0..2, vec![item("foo")]);
+    assert_eq!(hit.score, plain.filter(&rope2, 2)[0].score);
+}
