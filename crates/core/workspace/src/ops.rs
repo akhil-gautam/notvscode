@@ -331,6 +331,19 @@ pub fn move_into(
     overwrite: bool,
     workspace: &Path,
 ) -> Result<PathBuf, OpError> {
+    move_into_via(from, target, overwrite, workspace, &rename_no_replace)
+}
+
+/// [`move_into`] with the rename it tries first given, so a test can make it fail with
+/// `EXDEV`.
+#[doc(hidden)]
+pub fn move_into_via(
+    from: &Path,
+    target: &Path,
+    overwrite: bool,
+    workspace: &Path,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<PathBuf, OpError> {
     guard_root(from, workspace)?;
     let name = from
         .file_name()
@@ -365,7 +378,7 @@ pub fn move_into(
         // Set the replaced entry aside rather than deleting it, so a failed move loses nothing.
         aside = Some(set_aside(&to)?);
     }
-    let moved = match rename_no_replace(from, &to) {
+    let moved = match rename(from, &to) {
         Err(e) if is_cross_device(&e) => move_across_devices(from, &to).map_err(|e| match e {
             OpError::Io { source, .. } => source,
             other => io::Error::other(other.to_string()),
@@ -393,10 +406,13 @@ pub fn is_cross_device(err: &io::Error) -> bool {
 }
 
 /// What VS Code does when a move crosses volumes: copy, then delete the source. A failed
-/// copy leaves the source alone and removes what was copied.
+/// copy leaves the source alone and removes what was copied. A folder holding something
+/// that cannot be copied (a FIFO, socket or device) is not moved at all: deleting the
+/// source would delete that too, so the copy is removed and the source stays.
 pub fn move_across_devices(from: &Path, to: &Path) -> Result<(), OpError> {
     let meta = std::fs::symlink_metadata(from).map_err(io_err(from))?;
-    match copy_entry(from, to, &meta) {
+    let mut skipped = Vec::new();
+    match copy_entry(from, to, &meta, &mut skipped) {
         Ok(()) => {}
         Err(CopyError::Exists) => {
             return Err(io_err(to)(io::Error::from(io::ErrorKind::AlreadyExists)));
@@ -408,6 +424,10 @@ pub fn move_across_devices(from: &Path, to: &Path) -> Result<(), OpError> {
             let _ = remove_entry(to);
             return Err(io_err(&path)(err));
         }
+    }
+    if let Some(first) = skipped.first() {
+        let _ = remove_entry(to);
+        return Err(io_err(first)(io::Error::from(io::ErrorKind::Unsupported)));
     }
     remove_entry(from)
 }
@@ -465,7 +485,7 @@ pub fn copy_into(source: &Path, target: &Path) -> Result<PathBuf, OpError> {
             candidate = increment_file_name(&candidate, meta.is_dir());
             continue;
         }
-        match copy_entry(source, &to, &meta) {
+        match copy_entry(source, &to, &meta, &mut Vec::new()) {
             Ok(()) => return Ok(to),
             // Created by someone between the check and the copy: take the next name.
             Err(CopyError::Exists) => candidate = increment_file_name(&candidate, meta.is_dir()),
@@ -493,7 +513,13 @@ enum CopyError {
 }
 
 /// Copy `from` to `to`, creating `to` exclusively: [`CopyError::Exists`] if it is taken.
-fn copy_entry(from: &Path, to: &Path, meta: &std::fs::Metadata) -> Result<(), CopyError> {
+/// Entries inside a folder that cannot be copied are left out and added to `skipped`.
+fn copy_entry(
+    from: &Path,
+    to: &Path,
+    meta: &std::fs::Metadata,
+    skipped: &mut Vec<PathBuf>,
+) -> Result<(), CopyError> {
     let fail = |path: &Path| {
         let path = path.to_path_buf();
         move |e: io::Error| CopyError::Io(path, e)
@@ -514,7 +540,7 @@ fn copy_entry(from: &Path, to: &Path, meta: &std::fs::Metadata) -> Result<(), Co
             let entry = entry.map_err(fail(from))?;
             let path = entry.path();
             let inner = std::fs::symlink_metadata(&path).map_err(fail(&path))?;
-            copy_nested(&path, &to.join(entry.file_name()), &inner)?;
+            copy_nested(&path, &to.join(entry.file_name()), &inner, skipped)?;
         }
         std::fs::set_permissions(to, meta.permissions()).map_err(fail(to))
     } else if !meta.is_file() {
@@ -532,14 +558,22 @@ fn copy_entry(from: &Path, to: &Path, meta: &std::fs::Metadata) -> Result<(), Co
 }
 
 /// An entry inside a copied folder: a name clash there is an error, not a reason to rename.
-fn copy_nested(from: &Path, to: &Path, meta: &std::fs::Metadata) -> Result<(), CopyError> {
-    match copy_entry(from, to, meta) {
+fn copy_nested(
+    from: &Path,
+    to: &Path,
+    meta: &std::fs::Metadata,
+    skipped: &mut Vec<PathBuf>,
+) -> Result<(), CopyError> {
+    match copy_entry(from, to, meta, skipped) {
         Err(CopyError::Exists) => Err(CopyError::Io(
             to.to_path_buf(),
             io::Error::from(io::ErrorKind::AlreadyExists),
         )),
         // Left out of the copy.
-        Err(CopyError::Skip) => Ok(()),
+        Err(CopyError::Skip) => {
+            skipped.push(from.to_path_buf());
+            Ok(())
+        }
         other => other,
     }
 }

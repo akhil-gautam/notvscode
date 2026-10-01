@@ -420,3 +420,80 @@ fn a_cross_device_move_copies_then_deletes() {
         "a"
     );
 }
+
+fn exdev(_: &std::path::Path, _: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(libc::EXDEV))
+}
+
+fn fifo(path: &std::path::Path) {
+    let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+}
+
+/// `move_into` falls back to copy then delete when the rename crosses volumes.
+#[test]
+fn move_into_copies_then_deletes_on_exdev() {
+    let (_d, dir) = tmp();
+    std::fs::create_dir_all(dir.join("src/sub")).unwrap();
+    std::fs::write(dir.join("src/sub/a.txt"), "a").unwrap();
+    std::fs::create_dir_all(dir.join("dst")).unwrap();
+    let to = nv_workspace::move_into_via(&dir.join("src"), &dir.join("dst"), false, &dir, &exdev)
+        .unwrap();
+    assert_eq!(to, dir.join("dst/src"));
+    assert!(!dir.join("src").exists());
+    assert_eq!(std::fs::read_to_string(to.join("sub/a.txt")).unwrap(), "a");
+}
+
+/// A cross-volume move of a folder holding a FIFO would delete the FIFO with the source:
+/// it refuses, keeps the whole source and leaves no copy.
+#[test]
+fn a_cross_device_move_of_a_folder_with_a_fifo_keeps_the_source() {
+    let (_d, dir) = tmp();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/a.txt"), "a").unwrap();
+    fifo(&dir.join("src/pipe"));
+    std::fs::create_dir_all(dir.join("dst")).unwrap();
+    let err = nv_workspace::move_into_via(&dir.join("src"), &dir.join("dst"), false, &dir, &exdev)
+        .unwrap_err();
+    assert!(matches!(err, nv_workspace::OpError::Io { .. }), "{err:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("src/a.txt")).unwrap(), "a");
+    assert!(
+        std::fs::symlink_metadata(dir.join("src/pipe")).is_ok(),
+        "the FIFO is still there"
+    );
+    assert!(!dir.join("dst/src").exists(), "no half copy is left");
+}
+
+/// A copy that fails halfway (an unreadable file) leaves the source whole and removes the
+/// copy; a replaced entry is put back.
+#[test]
+fn a_failed_cross_device_move_leaves_the_source_and_the_replaced_entry() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, dir) = tmp();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/a.txt"), "a").unwrap();
+    std::fs::write(dir.join("src/b.txt"), "b").unwrap();
+    std::fs::set_permissions(
+        dir.join("src/b.txt"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("dst/src")).unwrap();
+    std::fs::write(dir.join("dst/src/old.txt"), "old").unwrap();
+    let result =
+        nv_workspace::move_into_via(&dir.join("src"), &dir.join("dst"), true, &dir, &exdev);
+    std::fs::set_permissions(
+        dir.join("src/b.txt"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_to_string(dir.join("src/a.txt")).unwrap(), "a");
+    assert_eq!(std::fs::read_to_string(dir.join("src/b.txt")).unwrap(), "b");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("dst/src/old.txt")).unwrap(),
+        "old",
+        "the replaced entry is back"
+    );
+    assert!(!dir.join("dst/src/a.txt").exists());
+}
