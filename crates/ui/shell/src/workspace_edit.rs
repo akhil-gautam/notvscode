@@ -135,6 +135,15 @@ impl Workbench {
                 Change::Edits(file) if !made.contains(&file.path) => {
                     let id = match self.doc_for_any_path(&file.path) {
                         Some(id) => id,
+                        // Being renamed or moved: a document opened now would sit at the old
+                        // name, which the move never repoints and a save would write back.
+                        // (An open one follows the move.) Nothing is changed.
+                        None if self.is_moving(&file.path) => {
+                            let name = crate::folder::folder_name(&file.path);
+                            // Close what this edit opened already, as any refusal does.
+                            self.close_opened(&opened, window, cx);
+                            return Err(format!("'{name}' is being moved, so it was not changed."));
+                        }
                         None if file.path.is_file() => {
                             let id = self.open_background(file.path.clone(), window, cx);
                             opened.push(id);

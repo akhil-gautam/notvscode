@@ -367,3 +367,76 @@ fn undoing_a_workspace_edit_restores_every_document(cx: &mut TestAppContext) {
         assert!(!dirty(&h, cx, f), "file {i} is clean again");
     }
 }
+
+/// Opening a file for an edit while an Explorer move is carrying it (or a folder above it)
+/// away would make a document at the old name, which the move never repoints and a save
+/// would write back: the edit is refused, nothing changes, and it applies once the move is
+/// over (as Replace All skips such a file).
+#[gpui::test]
+fn a_text_edit_of_a_file_in_the_middle_of_a_move_is_refused(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let dir = h.dir.join("dir");
+    std::fs::create_dir(&dir).unwrap();
+    let moving = dir.join("m.rs");
+    std::fs::write(&moving, "m\n").unwrap();
+    let other = h.file("o.rs", "o\n");
+    h.open(cx, &other);
+    ready(&h, cx);
+    let key = dir.canonicalize().unwrap();
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&dir, &key))
+        .unwrap();
+    // The move has not happened: the old path is still what the edit names. One edit names
+    // an open file as well, and that one must not be applied either (all or nothing).
+    let edit = changes(vec![
+        (other.as_path(), vec![insert("X")]),
+        (moving.as_path(), vec![insert("Y")]),
+    ]);
+    let reason = apply_edit(&h, cx, &edit).expect_err("m.rs is being moved");
+    assert!(reason.contains("being moved"), "{reason}");
+    assert!(
+        !has_document(&h, cx, &moving),
+        "no document at the old path"
+    );
+    assert_eq!(text_of(&h, cx, &other), Some("o\n".into()));
+    assert_eq!(std::fs::read_to_string(&moving).unwrap(), "m\n");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.end_move_for_test(&dir, &before, window, cx)
+        })
+        .unwrap();
+    assert_eq!(apply_edit(&h, cx, &edit), Ok(()));
+    assert_eq!(text_of(&h, cx, &moving), Some("Ym\n".into()));
+    assert_eq!(text_of(&h, cx, &other), Some("Xo\n".into()));
+}
+
+/// A file that is open follows the move, so a text edit to it in the middle of one is kept
+/// in its document, which ends up at the new path; the old path is not written.
+#[gpui::test]
+fn a_text_edit_of_an_open_file_in_the_middle_of_a_move_follows_the_file(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "a\n");
+    let b = h.dir.join("b.rs");
+    h.open(cx, &a);
+    ready(&h, cx);
+    let key = a.canonicalize().unwrap();
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &key))
+        .unwrap();
+    assert_eq!(
+        apply_edit(&h, cx, &changes(vec![(&a, vec![insert("Z")])])),
+        Ok(())
+    );
+    std::fs::rename(&a, &b).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&a, &key, &b, &before, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(text_of(&h, cx, &b), Some("Za\n".into()));
+    assert!(!has_document(&h, cx, &a));
+    assert!(!a.exists(), "nothing was written back to the old name");
+}
