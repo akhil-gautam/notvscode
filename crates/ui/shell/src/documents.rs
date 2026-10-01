@@ -46,6 +46,12 @@ pub struct Document {
     pub loading: bool,
     pub view: Entity<EditorView>,
     pub meta: FileMeta,
+    /// The file's stamp when this document last read or wrote it: a different one on disk
+    /// means the file changed behind its back.
+    pub(crate) disk: Option<nv_fs::DiskStamp>,
+    /// A save found newer content on disk and the user kept their edits: auto save leaves
+    /// the document alone until they save it themselves.
+    conflict: bool,
     /// [`Editor::alternative_version`] of the text last written to (or read from) disk, so
     /// undoing back to it reads clean like VS Code.
     pub saved_version: u64,
@@ -174,7 +180,7 @@ impl Document {
     /// `files.autoSave` may save it: VS Code never auto saves an untitled editor, including
     /// one opened for a path that does not exist yet.
     fn auto_saves(&self) -> bool {
-        self.path.is_some() && !self.new_file
+        self.path.is_some() && !self.new_file && !self.conflict
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {
@@ -431,6 +437,8 @@ impl Workbench {
             loading: false,
             view,
             meta,
+            disk: None,
+            conflict: false,
             saved_version,
             name: String::new(),
             saves: Saves::default(),
@@ -449,6 +457,43 @@ impl Workbench {
             let name = doc_name(&self.documents[ix], cx);
             self.documents[ix].name = name;
         }
+    }
+
+    /// Put freshly read content into document `ix`: a new editor (language, indentation and
+    /// style from the settings) in its view, clean, with the stamp the file had.
+    fn install_loaded(&mut self, ix: usize, path: &Path, loaded: Loaded, cx: &mut Context<Self>) {
+        let language = if loaded.meta.syntax_disabled {
+            None
+        } else {
+            self.languages.for_path(path)
+        };
+        let settings = self
+            .settings
+            .for_language(language.as_ref().map_or("plaintext", |l| l.config.id));
+        let indentation = IndentSettings::of(&settings);
+        let (tab_size, insert_spaces) = indentation.resolve(&loaded.rope);
+        let options = EditorOptions {
+            read_only: loaded.meta.read_only,
+            tab_size,
+            insert_spaces,
+            ..EditorOptions::default()
+        };
+        let editor = Editor::new(Buffer::from_rope(loaded.rope), language, options);
+        let style = crate::settings::editor_style(&settings, cx);
+        let blinks = crate::settings::cursor_blinks(&settings);
+        let doc = &mut self.documents[ix];
+        doc.saved_version = editor.alternative_version();
+        doc.meta = loaded.meta;
+        doc.disk = loaded.stamp;
+        doc.conflict = false;
+        doc.loading = false;
+        doc.indentation = Some(indentation);
+        let view = doc.view.clone();
+        view.update(cx, |v, cx| {
+            v.set_editor(editor, cx);
+            v.set_style(style, cx);
+            v.set_cursor_blinking(blinks, cx);
+        });
     }
 
     fn finish_open(
@@ -496,6 +541,7 @@ impl Workbench {
                 let loaded = Loaded {
                     rope: nv_text::Rope::from_str(""),
                     meta: FileMeta::new_utf8(LineEnding::Lf),
+                    stamp: None,
                 };
                 (loaded, true)
             }
@@ -524,38 +570,9 @@ impl Workbench {
             }
         };
         let path = self.documents[ix].path.clone().unwrap_or_default();
-        let language = if loaded.meta.syntax_disabled {
-            None
-        } else {
-            self.languages.for_path(&path)
-        };
-        let settings = self
-            .settings
-            .for_language(language.as_ref().map_or("plaintext", |l| l.config.id));
-        let indentation = IndentSettings::of(&settings);
-        let (tab_size, insert_spaces) = indentation.resolve(&loaded.rope);
-        let options = EditorOptions {
-            read_only: loaded.meta.read_only,
-            tab_size,
-            insert_spaces,
-            ..EditorOptions::default()
-        };
-        let editor = Editor::new(Buffer::from_rope(loaded.rope), language, options);
-        let style = crate::settings::editor_style(&settings, cx);
-        let blinks = crate::settings::cursor_blinks(&settings);
-        let doc = &mut self.documents[ix];
-        doc.saved_version = editor.alternative_version();
-        doc.key = Some(key);
-        doc.meta = loaded.meta;
-        doc.loading = false;
-        doc.new_file = new_file;
-        doc.indentation = Some(indentation);
-        let view = doc.view.clone();
-        view.update(cx, |v, cx| {
-            v.set_editor(editor, cx);
-            v.set_style(style, cx);
-            v.set_cursor_blinking(blinks, cx);
-        });
+        self.documents[ix].key = Some(key);
+        self.documents[ix].new_file = new_file;
+        self.install_loaded(ix, &path, loaded, cx);
         self.refresh_name(id, cx);
         self.clear_message(&MessageSource::Open(path));
         self.apply_pending_goto(cx);
@@ -761,6 +778,8 @@ impl Workbench {
         if doc.loading {
             return Task::ready(false);
         }
+        self.documents[ix].conflict = false;
+        let doc = &self.documents[ix];
         let target = doc.path.clone().filter(|_| !save_as);
         let suggested = match &doc.path {
             Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()),
@@ -827,23 +846,28 @@ impl Workbench {
                     waiters: vec![done],
                 })
             }
-            (None, _) => self.start_write(id, path, vec![done], window, cx),
+            (None, _) => self.start_write(id, path, vec![done], false, window, cx),
         }
         completion
     }
 
     /// Write the document's current text in the background; the only write in flight for it.
+    /// Unless `force`, the file must still be as this document last read or wrote it.
     fn start_write(
         &mut self,
         id: DocId,
         path: PathBuf,
         waiters: Vec<Completer<bool>>,
+        force: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(ix) = self.index_of(id) else { return };
         let doc = &mut self.documents[ix];
         let meta = doc.meta.clone();
+        let expected = (!force && doc.path.as_ref() == Some(&path))
+            .then_some(doc.disk)
+            .flatten();
         let ed = doc.view.read(cx).editor();
         let (rope, version) = (ed.rope().clone(), ed.alternative_version());
         doc.saves.running = Some(RunningSave {
@@ -855,9 +879,9 @@ impl Workbench {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    nv_fs::save(&path, &rope, &meta).map(|_| {
+                    nv_fs::save_checked(&path, &rope, &meta, expected).map(|stamp| {
                         let key = dedupe_key(&path);
-                        (path, key)
+                        (path, key, stamp)
                     })
                 })
                 .await;
@@ -869,17 +893,203 @@ impl Workbench {
         .detach();
     }
 
+    /// The save found the file newer than this document's last read or write: ask, as VS
+    /// Code's `FILE_MODIFIED_SINCE` error does (nls 17918, with Overwrite 17905 and Revert
+    /// 17914; Compare 17900 needs a diff editor this app does not have). The writes waiting
+    /// stay waiting until the answer.
+    fn ask_save_conflict(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.doc(id).map(|d| d.file_name()) else {
+            return;
+        };
+        let message = format!(
+            "Failed to save '{name}': The content of the file is newer. Please compare your version with the file contents or overwrite the content of the file with your changes."
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            None,
+            &["Overwrite", "Revert", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await.unwrap_or(2);
+            update_workbench(&this, cx, |wb, window, cx| {
+                wb.resolve_save_conflict(id, choice, window, cx)
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    fn resolve_save_conflict(
+        &mut self,
+        id: DocId,
+        choice: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.index_of(id) else { return };
+        let saves = &mut self.documents[ix].saves;
+        let Some(running) = saves.running.take() else {
+            return;
+        };
+        if choice == 0 {
+            // The write goes on, now allowed to replace what is there.
+            self.start_write(id, running.path, running.waiters, true, window, cx);
+            return;
+        }
+        let queued = saves.queued.take();
+        for done in running
+            .waiters
+            .into_iter()
+            .chain(queued.into_iter().flat_map(|q| q.waiters))
+        {
+            done.send(false);
+        }
+        if choice == 1 {
+            self.reload_document(id, true, window, cx);
+        } else {
+            self.documents[ix].conflict = true;
+        }
+    }
+
+    /// Read document `id`'s file again and show it. Unless `discard`, only a document that is
+    /// still clean (and not being written) takes it, so typing meanwhile is never lost; the
+    /// cursor and scroll stay where they were as far as the new text allows.
+    pub(crate) fn reload_document(
+        &mut self,
+        id: DocId,
+        discard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.doc(id).and_then(|d| d.path.clone()) else {
+            return;
+        };
+        let read = path.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { nv_fs::load(&read) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            update_workbench(&this, cx, |wb, window, cx| {
+                wb.finish_reload(id, discard, result, window, cx)
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    fn finish_reload(
+        &mut self,
+        id: DocId,
+        discard: bool,
+        result: Result<Loaded, FsError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.index_of(id) else { return };
+        let doc = &self.documents[ix];
+        if doc.loading || doc.save_in_flight() || (!discard && doc.is_dirty(cx)) {
+            return;
+        }
+        let loaded = match result {
+            Ok(l) => l,
+            Err(err) => {
+                // Gone or unreadable now: the buffer stays as it is.
+                tracing::warn!(%err, "reload failed");
+                return;
+            }
+        };
+        let path = doc.path.clone().unwrap_or_default();
+        let (selection, scroll_row, scroll_x) = {
+            let view = doc.view.read(cx);
+            let ed = view.editor();
+            (
+                ed.selections().primary().range(),
+                ed.scroll_row(),
+                view.scroll_x(),
+            )
+        };
+        self.install_loaded(ix, &path, loaded, cx);
+        let view = self.documents[ix].view.clone();
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |ed| {
+                let len = ed.rope().len_bytes();
+                let clip = |o: usize| ed.rope().clip(o.min(len), nv_text::Bias::Left);
+                let (a, b) = (clip(selection.start), clip(selection.end));
+                ed.set_selections(nv_text::Selections::single(nv_text::SelRange::new(a, b)));
+                ed.set_scroll_row(scroll_row);
+            });
+            v.set_scroll_x(scroll_x, cx);
+        });
+        self.clear_message(&MessageSource::Save(id));
+        self.sync_editor_state(window, cx);
+    }
+
+    /// Compare the open documents' files (all, or those among `only`) with what each last
+    /// read or wrote; a clean document whose file differs reloads. A dirty one is left alone:
+    /// its save reports the conflict.
+    pub(crate) fn check_documents_on_disk(
+        &mut self,
+        only: Option<&[PathBuf]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let watched: Vec<(DocId, PathBuf, Option<nv_fs::DiskStamp>)> = self
+            .documents
+            .iter()
+            .filter(|d| !d.loading && !d.new_file && !d.save_in_flight())
+            .filter_map(|d| Some((d.id, d.path.clone()?, d.disk)))
+            .filter(|(id, path, _)| {
+                only.is_none_or(|only| {
+                    let key = self.doc(*id).and_then(|d| d.key.as_ref());
+                    only.iter().any(|p| p == path || Some(p) == key)
+                })
+            })
+            .collect();
+        if watched.is_empty() {
+            return;
+        }
+        let task = cx.background_executor().spawn(async move {
+            watched
+                .into_iter()
+                .map(|(id, path, known)| (id, known, nv_fs::stamp(&path)))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let stamps = task.await;
+            update_workbench(&this, cx, |wb, window, cx| {
+                for (id, known, now) in stamps {
+                    // Still the same read or write; gone files keep their buffer.
+                    let moved_on = wb.doc(id).is_none_or(|d| d.disk != known);
+                    if moved_on || now.is_none() || now == known {
+                        continue;
+                    }
+                    wb.reload_document(id, false, window, cx);
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+
     fn finish_write(
         &mut self,
         id: DocId,
         version: u64,
-        result: Result<(PathBuf, PathBuf), FsError>,
+        result: Result<(PathBuf, PathBuf, Option<nv_fs::DiskStamp>), FsError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Err(FsError::Stale(_)) = &result {
+            // The waiting saves stay queued behind the question.
+            self.ask_save_conflict(id, window, cx);
+            return;
+        }
         let ok = result.is_ok();
         match result {
-            Ok((path, key)) => {
+            Ok((path, key, stamp)) => {
                 if Some(&path) == crate::settings::user_settings_file(cx).as_ref() {
                     crate::settings::reload_user_settings(cx);
                 }
@@ -894,11 +1104,25 @@ impl Workbench {
                 if let Some(ix) = self.index_of(id) {
                     let d = &mut self.documents[ix];
                     d.saved_version = version;
+                    d.disk = stamp;
+                    d.conflict = false;
                     d.path = Some(path);
                     d.key = Some(key);
                     d.untitled = None;
                     d.new_file = false;
                     self.refresh_name(id, cx);
+                    // Saved over a file another tab shows (the save panel asked about the
+                    // overwrite): one document holds a file, so that tab goes.
+                    let key = self.documents[ix].key.clone();
+                    let others: Vec<DocId> = self
+                        .documents
+                        .iter()
+                        .filter(|o| o.id != id && o.key.is_some() && o.key == key)
+                        .map(|o| o.id)
+                        .collect();
+                    for other in others {
+                        self.forget_document(other);
+                    }
                 }
                 self.clear_message(&MessageSource::Save(id));
                 self.sync_editor_state(window, cx);
@@ -920,7 +1144,7 @@ impl Workbench {
             done.send(ok);
         }
         if let Some(q) = queued {
-            self.start_write(id, q.path, q.waiters, window, cx);
+            self.start_write(id, q.path, q.waiters, false, window, cx);
         }
     }
 
@@ -962,7 +1186,12 @@ impl Workbench {
         };
         let rest = rest.to_vec();
         // VS Code shows the editor it asks about (`doHandleCloseConfirmation`).
-        if let Some(tab) = self.groups.groups()[group].index_of(first) {
+        if let Some(tab) = self
+            .groups
+            .groups()
+            .get(group)
+            .and_then(|g| g.index_of(first))
+        {
             self.groups.activate(group, tab);
         }
         let Some(doc) = self.doc(first) else { return };

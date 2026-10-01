@@ -191,6 +191,9 @@ impl Workbench {
                 ) {
                     wb.auto_save_all(window, cx);
                 }
+            } else {
+                // Files outside the watched folder are looked at when the user comes back.
+                wb.check_documents_on_disk(None, window, cx);
             }
             window.refresh();
             cx.notify();

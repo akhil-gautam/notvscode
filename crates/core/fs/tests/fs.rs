@@ -357,3 +357,36 @@ fn a_file_that_is_not_a_regular_file_is_an_error_not_a_wait() {
     assert_eq!(source.kind(), std::io::ErrorKind::IsADirectory);
     assert_eq!(source.to_string(), "File is a directory");
 }
+
+/// A save that names the stamp it expects refuses to replace a file that changed since
+/// (VS Code's `FILE_MODIFIED_SINCE`), and records the stamp of what it wrote.
+#[test]
+fn a_checked_save_refuses_a_file_that_changed_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "one").unwrap();
+    let loaded = nv_fs::load(&path).unwrap();
+    let stamp = loaded.stamp.expect("a loaded file has a stamp");
+    assert_eq!(Some(stamp), nv_fs::stamp(&path));
+    let rope = nv_text::Rope::from_str("mine");
+    // Unchanged on disk: it writes, and the new stamp is the file's.
+    let written = nv_fs::save_checked(&path, &rope, &loaded.meta, Some(stamp)).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+    assert_eq!(written, nv_fs::stamp(&path));
+    // Someone else wrote it meanwhile: refused, nothing is lost.
+    std::fs::write(&path, "theirs, and longer").unwrap();
+    let err = nv_fs::save_checked(&path, &rope, &loaded.meta, written).unwrap_err();
+    assert!(matches!(err, nv_fs::FsError::Stale(_)), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "theirs, and longer"
+    );
+    // Without an expectation (Overwrite, Save As to a new name) it writes.
+    nv_fs::save_checked(&path, &rope, &loaded.meta, None).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+    // A file deleted meanwhile is simply written again.
+    let stamp = nv_fs::stamp(&path);
+    std::fs::remove_file(&path).unwrap();
+    nv_fs::save_checked(&path, &rope, &loaded.meta, stamp).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+}

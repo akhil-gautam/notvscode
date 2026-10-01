@@ -97,6 +97,9 @@ impl Workbench {
             tracing::warn!(%err, "workbench.colorTheme not saved");
             self.show_error(err);
             cx.notify();
+        } else {
+            // A settings.json open in a tab shows what was just written.
+            self.check_documents_on_disk(None, window, cx);
         }
     }
 

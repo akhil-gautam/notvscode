@@ -740,3 +740,30 @@ fn a_missing_command_line_path_is_created_on_save(cx: &mut TestAppContext) {
     h.open(cx, &h.dir.join("nope.txt"));
     assert_eq!(h.tabs(cx), 1);
 }
+
+/// Save As onto a file another tab shows (the user confirmed the overwrite in the save
+/// panel): that tab goes, so one document holds the file (VS Code replaces the editor that
+/// showed the target).
+#[gpui::test]
+fn save_as_over_a_file_another_tab_shows_closes_that_tab(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let x = h.file("x.txt", "x on disk\n");
+    let y = h.file("y.txt", "y on disk\n");
+    h.open(cx, &x);
+    cx.simulate_input(h.any, "unsaved ");
+    h.open(cx, &y);
+    cx.simulate_keystrokes(h.any, "cmd-shift-s");
+    let chosen = x.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&x).unwrap(), "y on disk\n");
+    assert_eq!(tab_names(&h, cx), ["x.txt"], "one tab for the file");
+    assert_eq!(h.tabs(cx), 1);
+    assert_eq!(h.title(cx), "x.txt");
+    assert!(!h.edited(cx));
+    // Typing and saving go to the one document.
+    cx.simulate_input(h.any, "z");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&x).unwrap(), "zy on disk\n");
+}

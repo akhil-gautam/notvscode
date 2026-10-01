@@ -225,3 +225,38 @@ fn the_palette_lists_it_as_preferences_color_theme(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(rows(&h, cx).0.len(), 8);
 }
+
+/// A settings.json open and clean in a tab follows the theme picker's write: the buffer
+/// shows `workbench.colorTheme`, and a later Save keeps it (it used to write the stale text
+/// back over it).
+#[gpui::test]
+fn the_picker_writes_settings_json_while_it_is_open_and_the_buffer_follows(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let user = user_settings(&h, cx, "{\n}");
+    h.open(cx, &user);
+    pick(&h, cx, "light+");
+    cx.run_until_parked();
+    assert!(
+        std::fs::read_to_string(&user)
+            .unwrap()
+            .contains("\"workbench.colorTheme\": \"Light+\"")
+    );
+    assert!(
+        h.text(cx).contains("Light+"),
+        "the buffer reloaded: {:?}",
+        h.text(cx)
+    );
+    assert!(!h.edited(cx));
+    cx.simulate_input(h.any, "// mine\n");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt(), "no conflict");
+    let saved = std::fs::read_to_string(&user).unwrap();
+    assert!(saved.contains("// mine"), "{saved:?}");
+    assert!(
+        saved.contains("\"workbench.colorTheme\": \"Light+\""),
+        "{saved:?}"
+    );
+}

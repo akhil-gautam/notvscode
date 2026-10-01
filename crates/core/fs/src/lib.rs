@@ -11,6 +11,7 @@ use std::{
     fs,
     io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 /// Bytes read per `read` call while streaming a file into the rope.
@@ -75,6 +76,24 @@ pub enum LoadState {
     Failed(String),
 }
 
+/// What a file looked like on disk (VS Code's `etag`: modification time and size). A document
+/// remembers the stamp of what it last read or wrote; a different one means the file changed
+/// behind its back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskStamp {
+    pub mtime: Option<SystemTime>,
+    pub len: u64,
+}
+
+/// The stamp of the file at `path` (through symlinks); `None` when it is not there.
+pub fn stamp(path: &Path) -> Option<DiskStamp> {
+    let m = fs::metadata(path).ok()?;
+    Some(DiskStamp {
+        mtime: m.modified().ok(),
+        len: m.len(),
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum FsError {
     #[error("{path}: {source}")]
@@ -85,6 +104,9 @@ pub enum FsError {
     },
     #[error("{0}: not saved, the file is not valid UTF-8 and is open read-only")]
     ReadOnly(PathBuf),
+    /// The file changed on disk since it was read or last written (`FILE_MODIFIED_SINCE`).
+    #[error("{0}: the content of the file is newer")]
+    Stale(PathBuf),
 }
 
 impl FsError {
@@ -100,6 +122,9 @@ impl FsError {
 pub struct Loaded {
     pub rope: Rope,
     pub meta: FileMeta,
+    /// The file's stamp taken just before it was read: a change during the read shows as a
+    /// newer file afterwards, never as an older one.
+    pub stamp: Option<DiskStamp>,
 }
 
 pub fn load(path: &Path) -> Result<Loaded, FsError> {
@@ -110,6 +135,7 @@ pub fn load_with_progress(
     path: &Path,
     progress: &mut dyn FnMut(LoadState),
 ) -> Result<Loaded, FsError> {
+    let before = stamp(path);
     let result = (|| {
         // VS Code's disk provider (`DiskFileSystemProvider.openFileForRead`) refuses what is
         // not a regular file, with its own wording (nls `fileIsDirectory`,
@@ -151,6 +177,7 @@ pub fn load_with_progress(
                     len_bytes: total,
                     eol_normalized,
                 },
+                stamp: before,
             })
         }
         Err(err) => {
@@ -326,8 +353,27 @@ fn decode_prefix(bytes: &[u8], eof: bool, builder: &mut RopeBuilder, lossy: &mut
 /// Line endings are whatever the rope holds. When the directory refuses the temp file but the
 /// file itself is writable, the file is overwritten in place instead (VS Code's default write).
 pub fn save(path: &Path, rope: &Rope, meta: &FileMeta) -> Result<(), FsError> {
+    save_checked(path, rope, meta, None).map(|_| ())
+}
+
+/// [`save`] that first checks the file is still as `expected` says (its stamp when the caller
+/// read or wrote it): a different stamp is [`FsError::Stale`] and nothing is written. A file
+/// that is gone is written again; `None` writes whatever is there. Returns the stamp of the
+/// file written.
+pub fn save_checked(
+    path: &Path,
+    rope: &Rope,
+    meta: &FileMeta,
+    expected: Option<DiskStamp>,
+) -> Result<Option<DiskStamp>, FsError> {
     if meta.read_only {
         return Err(FsError::ReadOnly(path.to_path_buf()));
+    }
+    if let Some(expected) = expected
+        && let Some(now) = stamp(path)
+        && now != expected
+    {
+        return Err(FsError::Stale(path.to_path_buf()));
     }
     let target = match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => {
@@ -344,7 +390,8 @@ pub fn save(path: &Path, rope: &Rope, meta: &FileMeta) -> Result<(), FsError> {
     let mut tmp = match temp_file_in(dir, existing.is_none()) {
         Ok(tmp) => tmp,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied && existing.is_some() => {
-            return write_in_place(&target, rope, meta).map_err(io);
+            write_in_place(&target, rope, meta).map_err(io)?;
+            return Ok(stamp(&target));
         }
         Err(e) => return Err(io(e)),
     };
@@ -360,7 +407,7 @@ pub fn save(path: &Path, rope: &Rope, meta: &FileMeta) -> Result<(), FsError> {
     if let Ok(d) = fs::File::open(dir) {
         let _ = d.sync_all();
     }
-    Ok(())
+    Ok(stamp(&target))
 }
 
 /// A temp file in `dir`. For a new file it is created with mode 0666, which the OS narrows by

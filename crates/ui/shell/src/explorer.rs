@@ -187,6 +187,8 @@ impl Workbench {
         } else {
             self.update_file_index(paths);
         }
+        // Open documents follow their files.
+        self.check_documents_on_disk((!rescan).then_some(paths), window, cx);
         cx.notify();
     }
 
