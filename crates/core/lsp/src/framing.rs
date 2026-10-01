@@ -292,6 +292,11 @@ fn is_message(body: &[u8]) -> bool {
         message: Cow<'a, str>,
     }
 
+    // A derived struct also reads from a JSON array (`["2.0",1,"m",null]`); a message is an
+    // object.
+    if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return false;
+    }
     let Ok(m) = serde_json::from_slice::<Probe>(body) else {
         return false;
     };
@@ -395,6 +400,10 @@ mod tests {
         assert!(!ok(r#"{"jsonrpc":"2.0","result":1}"#));
         assert!(!ok(r#"{"jsonrpc":"2.0","id":null,"result":1}"#));
         assert!(!ok(r#"[]"#));
+        // A struct also reads from an array; a message must be an object.
+        assert!(!ok(r#"["2.0",1,"m",null]"#));
+        assert!(!ok(r#"  ["2.0",1,"m",null]"#));
+        assert!(ok("  \n{\"jsonrpc\":\"2.0\",\"method\":\"m\"}"));
     }
 
     #[test]
