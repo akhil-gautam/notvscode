@@ -196,6 +196,8 @@ pub struct Workbench {
     pub(crate) parameter_hints: crate::parameter_hints::ParameterHintsState,
     /// The rename box, while it shows.
     pub(crate) rename: Option<crate::rename::RenameSession>,
+    /// How long a save waits for the formatter.
+    pub(crate) format_on_save_timeout: std::time::Duration,
     /// The code action list and light bulb.
     pub(crate) code_actions: crate::code_actions::CodeActionState,
     /// The occurrences of the word at the cursor.
@@ -407,6 +409,7 @@ impl Workbench {
             hover: Default::default(),
             parameter_hints: Default::default(),
             rename: None,
+            format_on_save_timeout: crate::format::FORMAT_ON_SAVE_TIMEOUT,
             code_actions: Default::default(),
             word_highlight: Default::default(),
             semantic_tokens: Default::default(),

@@ -15,8 +15,8 @@ use nv_lsp::lsp::{
 use std::time::Duration;
 
 /// How long a save waits for the formatter before it writes the text as it is
-/// (the spec's 5 s; VS Code's `files.participants.timeout` is 60000 ms).
-pub const FORMAT_ON_SAVE_TIMEOUT: Duration = Duration::from_secs(5);
+/// (`files.participants.timeout`, 60000 ms in VS Code).
+pub const FORMAT_ON_SAVE_TIMEOUT: Duration = Duration::from_secs(60);
 
 type Edits = Result<Vec<TextEdit>, RequestError>;
 
@@ -204,6 +204,12 @@ impl Workbench {
         });
     }
 
+    /// A shorter wait than [`FORMAT_ON_SAVE_TIMEOUT`], for tests.
+    #[doc(hidden)]
+    pub fn set_format_on_save_timeout(&mut self, limit: Duration) {
+        self.format_on_save_timeout = limit;
+    }
+
     /// `editor.action.formatDocument.none`: no formatter for the active editor's language.
     pub fn format_document_none(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.active_document() else {
@@ -243,13 +249,14 @@ impl Workbench {
             return None;
         }
         let (version, request) = self.format_request(id, None, cx)?;
+        let limit = self.format_on_save_timeout;
         let origin = FormatOrigin {
             doc: id,
             version,
             head: None,
         };
         Some(cx.spawn_in(window, async move |this, cx| {
-            let timer = cx.background_executor().timer(FORMAT_ON_SAVE_TIMEOUT);
+            let timer = cx.background_executor().timer(limit);
             let reply = match futures::future::select(request, Box::pin(timer)).await {
                 Either::Left((reply, _)) => reply,
                 Either::Right(_) => {

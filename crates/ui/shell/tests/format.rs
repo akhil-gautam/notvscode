@@ -126,14 +126,30 @@ fn format_on_save_formats_before_writing_when_enabled(cx: &mut TestAppContext) {
     assert!(!h.edited(cx), "the formatted text is what was saved");
 }
 
-/// The spec: format on save gives up after 5 s (VS Code's `files.participants.timeout` is
-/// 60 s; a save should not hang that long on a stuck server).
-#[test]
-fn format_on_save_gives_up_after_five_seconds() {
-    assert_eq!(
-        nv_shell::format::FORMAT_ON_SAVE_TIMEOUT,
-        std::time::Duration::from_secs(5)
-    );
+/// `files.participants.timeout` is 60 s in VS Code: a formatter that needs more than 5 s
+/// still formats the save.
+#[gpui::test]
+fn a_formatter_slower_than_five_seconds_still_formats_the_save(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--format-delay", "1500"]);
+    let p = h.file("a.rs", "x\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(r#"{ "[rust]": { "editor.formatOnSave": true } }"#))
+                .unwrap()
+        })
+        .unwrap();
+    set_text(&h, cx, "y  \n");
+    keys(&h, cx, "cmd-s");
+    // Ten seconds of waiting pass at once, longer than the formatter's reply takes.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(10));
+    until(cx, "the save", |_| {
+        std::fs::read_to_string(&p).unwrap() != "x\n"
+    });
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "y\n");
 }
 
 /// A formatter that is too slow does not hold the save: after the participants timeout the
@@ -151,12 +167,15 @@ fn a_slow_formatter_times_out_and_the_save_writes_the_text_as_it_is(cx: &mut Tes
                 .unwrap()
         })
         .unwrap();
+    let limit = std::time::Duration::from_secs(2);
+    h.window
+        .update(cx, |wb, _, _| wb.set_format_on_save_timeout(limit))
+        .unwrap();
     set_text(&h, cx, "y  \n");
     keys(&h, cx, "cmd-s");
     // The formatter is working; the save waits.
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "x\n");
-    cx.executor()
-        .advance_clock(nv_shell::format::FORMAT_ON_SAVE_TIMEOUT);
+    cx.executor().advance_clock(limit);
     until(cx, "the unformatted save", |_| {
         std::fs::read_to_string(&p).unwrap() == "y  \n"
     });
