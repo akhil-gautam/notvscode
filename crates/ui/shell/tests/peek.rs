@@ -440,3 +440,28 @@ fn two_references_ask_again_without_the_declaration(cx: &mut TestAppContext) {
             .any(|l| l.ends_with("{\"includeDeclaration\":false}"))
     );
 }
+
+#[test]
+fn a_preview_on_a_huge_line_takes_the_text_around_the_location() {
+    // A 6 MB minified line: the row shows a few hundred characters of it.
+    let line = "word ".repeat(1_200_000);
+    let rope = nv_text::Rope::from_str(&line);
+    let started = std::time::Instant::now();
+    let mut longest = 0;
+    for i in 0..200u32 {
+        let col = 1000 + i * 25_000;
+        let range = Range::new(Position::new(0, col), Position::new(0, col + 4));
+        let (text, highlight) = preview_text(&rope, &range);
+        longest = longest.max(text.len());
+        assert!(highlight.end <= text.len());
+        assert_eq!(&text[highlight], "word");
+    }
+    assert!(longest < 1500, "{longest}");
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    // A match that is itself huge is cut too.
+    let range = Range::new(Position::new(0, 0), Position::new(0, 4_000_000));
+    let (text, highlight) = preview_text(&rope, &range);
+    assert!(text.len() < 1500, "{}", text.len());
+    assert_eq!(highlight.start, 0);
+}

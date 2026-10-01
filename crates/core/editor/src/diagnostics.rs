@@ -13,6 +13,9 @@ pub enum Severity {
     Error,
 }
 
+/// How far from a position a word is looked for.
+const WORD_WINDOW: usize = 256;
+
 /// A diagnostic as reported: a byte range into the current text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -84,12 +87,11 @@ impl Editor {
             .clip(d.range.end.min(len), nv_text::Bias::Right)
             .max(start);
         let row = self.row_of(start);
-        let line_start = self.line_start(row);
-        let line = self.line_text(row);
+        let line_end = rope.line_range(row).end;
         if d.severity == Severity::Hint && !d.unnecessary && !d.deprecated {
             // A plain hint's dots cover two characters from its start.
-            let col = start - line_start;
-            let two: usize = line[col.min(line.len())..]
+            let two: usize = rope
+                .slice(start..line_end.min(start + 8))
                 .chars()
                 .take(2)
                 .map(char::len_utf8)
@@ -97,13 +99,28 @@ impl Editor {
             end = start + two;
         }
         if start == end {
-            let last_non_ws = line.trim_end_matches([' ', '\t']).len();
-            let col = start - line_start;
-            if last_non_ws > 0
-                && col < last_non_ws
-                && let Some(w) = words::word_at(&line, col, &self.options.word_separators)
+            // Only the text around the position is looked at, never the whole line (a
+            // minified file is one line): a word longer than `WORD_WINDOW` each way is cut.
+            let from = rope.clip(start.saturating_sub(WORD_WINDOW), nv_text::Bias::Left);
+            let from = from.max(rope.line_range(row).start);
+            let to = rope.clip((start + WORD_WINDOW).min(line_end), nv_text::Bias::Right);
+            let window = rope.slice(from..to);
+            // The line ends in whitespace from here on, or the word is in the window.
+            let text_follows = {
+                let mut at = start;
+                let mut found = false;
+                while at < line_end && !found {
+                    let next = rope.clip((at + WORD_WINDOW).min(line_end), nv_text::Bias::Right);
+                    found = rope.slice(at..next).chars().any(|c| c != ' ' && c != '\t');
+                    at = next.max(at + 1);
+                }
+                found
+            };
+            if text_follows
+                && let Some(w) =
+                    words::word_at(&window, start - from, &self.options.word_separators)
             {
-                return self.decoration(d, line_start + w.start..line_start + w.end);
+                return self.decoration(d, from + w.start..from + w.end);
             }
         }
         self.decoration(d, start..end)

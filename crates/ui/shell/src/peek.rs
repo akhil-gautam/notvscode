@@ -19,6 +19,7 @@ use nv_lsp::{ReferencesModel, lsp};
 use nv_syntax::Language;
 use nv_text::{Buffer, Rope};
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
@@ -99,15 +100,25 @@ pub enum PeekRow {
     Reference(usize),
 }
 
+/// The most of a line a row's preview reads on each side of the location (bytes), and of
+/// the location itself: a minified file is one line of megabytes.
+const PREVIEW_AROUND: usize = 400;
+
 /// `FilePreview.preview`: the location's line from up to 8 chars (a word start) before it
-/// to the line's end, trimmed, and where the location is in it.
+/// to the line's end, trimmed, and where the location is in it. Only the text around the
+/// location is read: the word walk back and the rest of the line stop at
+/// [`PREVIEW_AROUND`] bytes, and so does a location that spans more.
 pub fn preview_text(rope: &Rope, range: &lsp::Range) -> (String, Range<usize>) {
     let start = nv_lsp::to_offset(rope, range.start);
     let end = nv_lsp::to_offset(rope, range.end).max(start);
     let row = rope.byte_to_line(start);
     let line = rope.line_range(row);
     // `getWordUntilPosition(column - 8)`: back 8 chars, then to that word's start.
-    let text = rope.slice(line.start..start).into_owned();
+    let window = rope.clip(
+        start.saturating_sub(PREVIEW_AROUND).max(line.start),
+        nv_text::Bias::Right,
+    );
+    let text = rope.slice(window..start).into_owned();
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut from = chars.len().saturating_sub(8);
     while from > 0 && is_word(chars[from - 1].1) && chars.get(from).is_some_and(|c| is_word(c.1)) {
@@ -115,12 +126,15 @@ pub fn preview_text(rope: &Rope, range: &lsp::Range) -> (String, Range<usize>) {
     }
     let from = chars.get(from).map_or(text.len(), |c| c.0);
     let before = text[from..].trim_start().to_string();
-    let inside = rope.slice(start..end).into_owned();
+    let inside_end = rope.clip(end.min(start + PREVIEW_AROUND), nv_text::Bias::Left);
+    let inside = rope.slice(start..inside_end).into_owned();
     let end_line = rope.line_range(rope.byte_to_line(end));
-    let after = rope
-        .slice(end.min(end_line.end)..end_line.end)
-        .trim_end()
-        .to_string();
+    let after_start = end.min(end_line.end);
+    let after_end = rope.clip(
+        end_line.end.min(after_start + PREVIEW_AROUND),
+        nv_text::Bias::Left,
+    );
+    let after = rope.slice(after_start..after_end).trim_end().to_string();
     let highlight = before.len()..before.len() + inside.len();
     (format!("{before}{inside}{after}"), highlight)
 }
@@ -154,6 +168,8 @@ pub struct PeekWidget {
     line_height: Pixels,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// Rows' preview text, worked out when first drawn and kept until a file's text changes.
+    previews: RefCell<HashMap<usize, (String, Range<usize>)>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -189,6 +205,7 @@ impl PeekWidget {
             line_height,
             focus_handle,
             scroll: UniformListScrollHandle::new(),
+            previews: RefCell::default(),
             _subscriptions: Vec::new(),
         }
     }
@@ -204,6 +221,7 @@ impl PeekWidget {
             return;
         };
         source.rope = rope;
+        self.previews.borrow_mut().clear();
         self.refresh_preview(path, cx);
         cx.notify();
     }
@@ -217,16 +235,24 @@ impl PeekWidget {
     /// Location `reference`'s row text and where the location is in it; empty for a file
     /// that was not read.
     pub fn row_preview(&self, reference: usize) -> (String, Range<usize>) {
+        if let Some(cached) = self.previews.borrow().get(&reference) {
+            return cached.clone();
+        }
         let Some(r) = self.model.references.get(reference) else {
             return Default::default();
         };
-        if self.too_large.contains(&r.path) {
-            return Default::default();
-        }
-        self.sources
-            .get(&r.path)
-            .map(|s| preview_text(&s.rope, &r.range))
-            .unwrap_or_default()
+        let preview = if self.too_large.contains(&r.path) {
+            Default::default()
+        } else {
+            self.sources
+                .get(&r.path)
+                .map(|s| preview_text(&s.rope, &r.range))
+                .unwrap_or_default()
+        };
+        self.previews
+            .borrow_mut()
+            .insert(reference, preview.clone());
+        preview
     }
 
     /// How many files were left unread for their size.

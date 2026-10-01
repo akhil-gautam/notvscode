@@ -697,30 +697,100 @@ pub fn runs_with(
     if at < line.text.len() {
         spans.push((at..line.text.len(), None));
     }
+    // Sweep the spans left to right with the marks' edges in order, so the work is the
+    // marks sorted plus the runs, not the marks for every run: a minified line has tens of
+    // thousands of semantic tokens.
+    #[derive(Clone, Copy)]
+    enum Kind {
+        Marked,
+        Style(usize),
+        /// An empty mark styles nothing but still splits the run.
+        Cut,
+    }
+    let mut edges: Vec<(usize, bool, Kind)> = Vec::new();
+    let mut add = |range: &Range<usize>, kind: Kind| {
+        if range.start < range.end {
+            edges.push((range.start, true, kind));
+            edges.push((range.end, false, kind));
+        } else {
+            edges.push((range.start, true, Kind::Cut));
+            edges.push((range.end, false, Kind::Cut));
+        }
+    };
+    if let Some(m) = &marked {
+        add(m, Kind::Marked);
+    }
+    for (i, (range, _)) in inline.iter().enumerate() {
+        add(range, Kind::Style(i));
+    }
+    edges.sort_by_key(|e| e.0);
+    let mut next_edge = 0;
+    let (mut underline, mut faded, mut struck, mut link) = (0u32, 0u32, 0u32, 0u32);
+    // The semantic marks covering the window, by their place in `inline` (the first wins).
+    let mut semantic: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     let mut runs = Vec::new();
     for (r, highlight) in spans {
-        let mut cuts = vec![r.start, r.end];
-        for m in marked.iter().chain(inline.iter().map(|(m, _)| m)) {
-            cuts.push(m.start.clamp(r.start, r.end));
-            cuts.push(m.end.clamp(r.start, r.end));
-        }
-        cuts.sort_unstable();
-        cuts.dedup();
-        for w in cuts.windows(2) {
-            let within = |m: &Range<usize>| w[0] >= m.start && w[1] <= m.end;
-            let styled = |s: InlineStyle| inline.iter().any(|(m, st)| *st == s && within(m));
+        // Cut points inside the span: every edge strictly within it.
+        let first = edges.partition_point(|e| e.0 <= r.start);
+        let mut at = r.start;
+        let mut ix = first;
+        loop {
+            let to = loop {
+                match edges.get(ix) {
+                    Some(e) if e.0 < r.end => {
+                        if e.0 > at {
+                            break e.0;
+                        }
+                        ix += 1;
+                    }
+                    _ => break r.end,
+                }
+            };
+            if to <= at {
+                break;
+            }
+            // Edges up to `at` are in effect for the window `at..to`.
+            while let Some(&(pos, start, kind)) = edges.get(next_edge) {
+                if pos > at {
+                    break;
+                }
+                let delta = |n: &mut u32| {
+                    *n = if start { *n + 1 } else { n.saturating_sub(1) };
+                };
+                match kind {
+                    Kind::Cut => {}
+                    Kind::Marked => delta(&mut underline),
+                    Kind::Style(i) => match inline[i].1 {
+                        InlineStyle::Unnecessary => delta(&mut faded),
+                        InlineStyle::Deprecated => delta(&mut struck),
+                        InlineStyle::Link => delta(&mut link),
+                        InlineStyle::Semantic(_) => {
+                            if start {
+                                semantic.insert(i);
+                            } else {
+                                semantic.remove(&i);
+                            }
+                        }
+                    },
+                }
+                next_edge += 1;
+            }
             runs.push(Run {
-                len: w[1] - w[0],
+                len: to - at,
                 highlight,
-                underline: marked.as_ref().is_some_and(within),
-                faded: styled(InlineStyle::Unnecessary),
-                struck: styled(InlineStyle::Deprecated),
-                link: styled(InlineStyle::Link),
-                semantic: inline.iter().find_map(|(m, st)| match st {
-                    InlineStyle::Semantic(n) if within(m) => Some(*n),
+                underline: underline > 0,
+                faded: faded > 0,
+                struck: struck > 0,
+                link: link > 0,
+                semantic: semantic.first().and_then(|&i| match inline[i].1 {
+                    InlineStyle::Semantic(n) => Some(n),
                     _ => None,
                 }),
             });
+            at = to;
+            if at >= r.end {
+                break;
+            }
         }
     }
     runs

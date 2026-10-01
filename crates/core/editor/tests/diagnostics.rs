@@ -101,3 +101,36 @@ fn decorations_move_with_edits_and_never_grow_at_their_edges() {
         "deleting its text collapses it"
     );
 }
+
+/// A minified file is one very long line with a thousand diagnostics: each must cost the
+/// text around it, not the line.
+#[test]
+fn diagnostics_on_one_huge_line_cost_the_text_around_them() {
+    let word = "abcdefgh ";
+    let line = word.repeat(600_000); // 5.4 MB
+    let mut ed = nv_editor::Editor::new(
+        nv_text::Buffer::new(&line),
+        None,
+        nv_editor::EditorOptions::default(),
+    );
+    let diagnostics: Vec<Diagnostic> = (0..1000)
+        .map(|i| {
+            let at = 1000 + i * 5000;
+            // Empty ones widen to their word; a plain hint covers two characters.
+            let severity = if i % 2 == 0 {
+                Severity::Error
+            } else {
+                Severity::Hint
+            };
+            d(at..at, severity)
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    ed.set_diagnostics(&diagnostics);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    assert_eq!(ed.diagnostics().len(), 1000);
+    // 1000 is 'abcdefgh ' offset 1000 % 9 = 1: inside the word at 999..1007.
+    assert_eq!(ed.diagnostics()[0].range, 999..1007);
+    assert_eq!(ed.diagnostics()[1].range, 6000..6002);
+}

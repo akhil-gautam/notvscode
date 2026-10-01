@@ -618,3 +618,113 @@ fn semantic_tokens_split_the_syntax_runs() {
         "{snap}"
     );
 }
+
+/// `runs_with` as it was written first: each cut window scans every mark.
+fn runs_with_reference(
+    line: &nv_display::DisplayLine,
+    marked: Option<std::ops::Range<usize>>,
+    inline: &[(std::ops::Range<usize>, nv_editor::InlineStyle)],
+) -> Vec<nv_editor_view::plan::Run> {
+    use nv_editor::InlineStyle;
+    use nv_editor_view::plan::Run;
+    let mut spans: Vec<(std::ops::Range<usize>, Option<nv_syntax::HighlightId>)> = Vec::new();
+    let mut at = 0;
+    for c in &line.chunks {
+        if c.range.start > at {
+            spans.push((at..c.range.start, None));
+        }
+        if c.range.end > c.range.start.max(at) {
+            spans.push((c.range.start.max(at)..c.range.end, c.highlight));
+        }
+        at = at.max(c.range.end);
+    }
+    if at < line.text.len() {
+        spans.push((at..line.text.len(), None));
+    }
+    let mut runs = Vec::new();
+    for (r, highlight) in spans {
+        let mut cuts = vec![r.start, r.end];
+        for m in marked.iter().chain(inline.iter().map(|(m, _)| m)) {
+            cuts.push(m.start.clamp(r.start, r.end));
+            cuts.push(m.end.clamp(r.start, r.end));
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let within = |m: &std::ops::Range<usize>| w[0] >= m.start && w[1] <= m.end;
+            let styled = |s: InlineStyle| inline.iter().any(|(m, st)| *st == s && within(m));
+            runs.push(Run {
+                len: w[1] - w[0],
+                highlight,
+                underline: marked.as_ref().is_some_and(within),
+                faded: styled(InlineStyle::Unnecessary),
+                struck: styled(InlineStyle::Deprecated),
+                link: styled(InlineStyle::Link),
+                semantic: inline.iter().find_map(|(m, st)| match st {
+                    InlineStyle::Semantic(n) if within(m) => Some(*n),
+                    _ => None,
+                }),
+            });
+        }
+    }
+    runs
+}
+
+fn marks(
+    seed: &mut u64,
+    len: usize,
+    count: usize,
+) -> Vec<(std::ops::Range<usize>, nv_editor::InlineStyle)> {
+    use nv_editor::InlineStyle;
+    let mut next = move |bound: usize| {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((*seed >> 33) as usize) % bound.max(1)
+    };
+    (0..count)
+        .map(|_| {
+            let start = next(len + 3);
+            let end = start + next(12);
+            let style = match next(5) {
+                0 => InlineStyle::Unnecessary,
+                1 => InlineStyle::Deprecated,
+                2 => InlineStyle::Link,
+                n => InlineStyle::Semantic(n as u32),
+            };
+            (start..end, style)
+        })
+        .collect()
+}
+
+#[test]
+fn runs_with_agrees_with_the_straightforward_version() {
+    let mut ed = editor("|let value = compute(other_value) + 42; // trailing words");
+    let lines = ed.display_lines(0..1);
+    let len = lines[0].text.len();
+    let mut seed = 7;
+    for round in 0..300 {
+        let inline = marks(&mut seed, len, round % 12);
+        let marked = (round % 3 == 0).then(|| round % len..(round % len + 5).min(len));
+        assert_eq!(
+            nv_editor_view::plan::runs_with(&lines[0], marked.clone(), &inline),
+            runs_with_reference(&lines[0], marked, &inline),
+            "round {round}: {inline:?}"
+        );
+    }
+}
+
+#[test]
+fn runs_with_is_linear_in_the_marks_of_a_long_line() {
+    let text = "ab ".repeat(100_000);
+    let mut ed = editor(&format!("|{text}"));
+    let lines = ed.display_lines(0..1);
+    let len = lines[0].text.len();
+    let mut seed = 99;
+    let inline = marks(&mut seed, len, 200_000);
+    let start = std::time::Instant::now();
+    let runs = nv_editor_view::plan::runs_with(&lines[0], None, &inline);
+    let took = start.elapsed();
+    assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), len);
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}
