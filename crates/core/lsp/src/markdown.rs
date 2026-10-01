@@ -5,6 +5,14 @@
 //! fails to render.
 use lsp_types::{HoverContents, MarkedString, MarkupContent, MarkupKind};
 
+/// The most characters of Markdown rendered; the rest is dropped.
+pub const MAX_MARKDOWN_CHARS: usize = 100_000;
+/// How deep quotes, lists and emphasis or links nest; deeper is text. The parser recurses
+/// once per level, and a hover is server text.
+const MAX_DEPTH: usize = 16;
+/// How far a link's destination or an autolink is looked for.
+const MAX_SCAN: usize = 1000;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     Paragraph(Vec<Inline>),
@@ -85,8 +93,12 @@ pub fn hover_contents(contents: &HoverContents) -> Vec<Vec<Block>> {
 
 /// Parse `text` into blocks.
 pub fn parse(text: &str) -> Vec<Block> {
+    let text = match text.char_indices().nth(MAX_MARKDOWN_CHARS) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    };
     let lines: Vec<&str> = text.lines().collect();
-    parse_lines(&lines)
+    parse_lines(&lines, 0)
 }
 
 fn indent(line: &str) -> usize {
@@ -159,7 +171,7 @@ fn list_marker(line: &str) -> Option<(Option<u64>, usize)> {
     Some((number, skipped + width + spaces))
 }
 
-fn parse_lines(lines: &[&str]) -> Vec<Block> {
+fn parse_lines(lines: &[&str], depth: usize) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut i = 0;
     let mut para: Vec<&str> = Vec::new();
@@ -217,7 +229,7 @@ fn parse_lines(lines: &[&str]) -> Vec<Block> {
             i += 1;
             continue;
         }
-        if line.trim_start().starts_with('>') && indent(line) <= 3 {
+        if depth < MAX_DEPTH && line.trim_start().starts_with('>') && indent(line) <= 3 {
             flush(&mut para, &mut blocks);
             let mut quoted = Vec::new();
             while i < lines.len() && lines[i].trim_start().starts_with('>') {
@@ -226,10 +238,11 @@ fn parse_lines(lines: &[&str]) -> Vec<Block> {
                 i += 1;
             }
             let refs: Vec<&str> = quoted.iter().map(String::as_str).collect();
-            blocks.push(Block::Quote(parse_lines(&refs)));
+            blocks.push(Block::Quote(parse_lines(&refs, depth + 1)));
             continue;
         }
         if let Some((start, _)) = list_marker(line)
+            .filter(|_| depth < MAX_DEPTH)
             // A numbered list interrupts a paragraph only from 1.
             && (para.is_empty() || start.is_none_or(|n| n == 1))
         {
@@ -274,7 +287,7 @@ fn parse_lines(lines: &[&str]) -> Vec<Block> {
                     i += 1;
                 }
                 let refs: Vec<&str> = item.iter().map(String::as_str).collect();
-                items.push(parse_lines(&refs));
+                items.push(parse_lines(&refs, depth + 1));
                 // A blank line between items keeps the list going.
                 if i < lines.len()
                     && lines[i].trim().is_empty()
@@ -298,9 +311,9 @@ fn parse_lines(lines: &[&str]) -> Vec<Block> {
 
 /// Inline Markdown in `text` (a paragraph's lines joined by `\n`).
 pub fn inlines(text: &str) -> Vec<Inline> {
-    let chars: Vec<char> = text.chars().collect();
+    let chars: Vec<char> = text.chars().take(MAX_MARKDOWN_CHARS).collect();
     let mut out = Vec::new();
-    parse_inlines(&chars, &mut out);
+    parse_inlines(&chars, &mut out, 0);
     merge_text(out)
 }
 
@@ -367,9 +380,35 @@ fn code_end(chars: &[char], from: usize, run: usize) -> Option<usize> {
     None
 }
 
-fn parse_inlines(chars: &[char], out: &mut Vec<Inline>) {
+/// For each `[`, the `]` that closes it (`link`'s depth counting, escapes skipped), found in
+/// one pass so that unmatched brackets cost nothing more.
+fn bracket_matches(chars: &[char]) -> Vec<Option<usize>> {
+    let mut matches = vec![None; chars.len()];
+    let mut open = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i += 1,
+            '[' => open.push(i),
+            ']' => {
+                if let Some(o) = open.pop() {
+                    matches[o] = Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    matches
+}
+
+fn parse_inlines(chars: &[char], out: &mut Vec<Inline>, depth: usize) {
     let mut i = 0;
     let s = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
+    // Computed when the first `[` needs them.
+    let mut brackets: Option<Vec<Option<usize>>> = None;
+    // The delimiters for which no closer exists from this position on.
+    let mut no_closer: Vec<(char, usize, usize)> = Vec::new();
     while i < chars.len() {
         let c = chars[i];
         match c {
@@ -433,12 +472,24 @@ fn parse_inlines(chars: &[char], out: &mut Vec<Inline>) {
                     // `_` inside a word is text (`snake_case`).
                     && !(c == '_' && i > 0 && chars[i - 1].is_alphanumeric());
                 let n = if run >= 2 { 2 } else { 1 };
+                let known_none = no_closer
+                    .iter()
+                    .any(|&(d, k, from)| d == c && k == n && from <= i + n);
+                let found = if opens && depth < MAX_DEPTH && !known_none {
+                    let found = closing(chars, i + n, c, n);
+                    if found.is_none() {
+                        no_closer.push((c, n, i + n));
+                    }
+                    found
+                } else {
+                    None
+                };
                 if opens
-                    && let Some(end) = closing(chars, i + n, c, n)
+                    && let Some(end) = found
                     && !(c == '_' && chars.get(end + n).is_some_and(|x| x.is_alphanumeric()))
                 {
                     let mut inner = Vec::new();
-                    parse_inlines(&chars[i + n..end], &mut inner);
+                    parse_inlines(&chars[i + n..end], &mut inner, depth + 1);
                     let inner = merge_text(inner);
                     out.push(if n == 2 {
                         Inline::Strong(inner)
@@ -452,9 +503,15 @@ fn parse_inlines(chars: &[char], out: &mut Vec<Inline>) {
                 }
             }
             '[' => {
-                if let Some((text_end, target, end)) = link(chars, i) {
+                let matches = brackets.get_or_insert_with(|| bracket_matches(chars));
+                let found = if depth < MAX_DEPTH {
+                    link(chars, i, matches[i])
+                } else {
+                    None
+                };
+                if let Some((text_end, target, end)) = found {
                     let mut inner = Vec::new();
-                    parse_inlines(&chars[i + 1..text_end], &mut inner);
+                    parse_inlines(&chars[i + 1..text_end], &mut inner, depth + 1);
                     out.push(Inline::Link {
                         text: merge_text(inner),
                         target,
@@ -469,6 +526,7 @@ fn parse_inlines(chars: &[char], out: &mut Vec<Inline>) {
                 // An autolink `<https://…>`.
                 let end = chars[i + 1..]
                     .iter()
+                    .take(MAX_SCAN)
                     .position(|c| *c == '>' || c.is_whitespace());
                 match end.map(|e| i + 1 + e) {
                     Some(e) if chars[e] == '>' && s(i + 1, e).contains("://") => {
@@ -493,32 +551,19 @@ fn parse_inlines(chars: &[char], out: &mut Vec<Inline>) {
     }
 }
 
-/// `[text](target "title")` at `open`: where the text ends, the target, and where it all
-/// ends.
-fn link(chars: &[char], open: usize) -> Option<(usize, String, usize)> {
-    let mut depth = 0;
-    let mut i = open;
-    let text_end = loop {
-        match chars.get(i)? {
-            '\\' => i += 1,
-            '[' => depth += 1,
-            ']' => {
-                depth -= 1;
-                if depth == 0 {
-                    break i;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    };
+/// `[text](target "title")` at `open`, whose `]` is `text_end` (see [`bracket_matches`]):
+/// where the text ends, the target, and where it all ends. A destination longer than
+/// [`MAX_SCAN`] is not looked for.
+fn link(chars: &[char], open: usize, text_end: Option<usize>) -> Option<(usize, String, usize)> {
+    let _ = open;
+    let text_end = text_end?;
     if chars.get(text_end + 1) != Some(&'(') {
         return None;
     }
     let mut j = text_end + 2;
     let mut parens = 0;
     let start = j;
-    while j < chars.len() {
+    while j < chars.len() && j - start < MAX_SCAN {
         match chars[j] {
             '(' => parens += 1,
             ')' if parens == 0 => break,
@@ -527,7 +572,7 @@ fn link(chars: &[char], open: usize) -> Option<(usize, String, usize)> {
         }
         j += 1;
     }
-    if j >= chars.len() {
+    if j >= chars.len() || j - start >= MAX_SCAN {
         return None;
     }
     let inside: String = chars[start..j].iter().collect();

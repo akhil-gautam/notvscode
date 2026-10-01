@@ -140,3 +140,106 @@ fn any_text_parses_without_panicking() {
         let _ = parse(&t);
     }
 }
+
+fn block_depth(blocks: &[Block]) -> usize {
+    blocks
+        .iter()
+        .map(|b| match b {
+            Block::Quote(inner) => 1 + block_depth(inner),
+            Block::List { items, .. } => {
+                1 + items.iter().map(|i| block_depth(i)).max().unwrap_or(0)
+            }
+            Block::Paragraph(i) | Block::Heading(_, i) => inline_depth(i),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn inline_depth(inlines: &[Inline]) -> usize {
+    inlines
+        .iter()
+        .map(|i| match i {
+            Inline::Strong(inner) | Inline::Emphasis(inner) => 1 + inline_depth(inner),
+            Inline::Link { text, .. } => 1 + inline_depth(text),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Junk of every shape finishes quickly and nests only so far: no stack to overflow, no
+/// scan that is quadratic in the input. The bound is generous for a debug build; the
+/// quadratic versions of these take minutes.
+#[test]
+fn hostile_markdown_is_bounded_in_depth_and_time() {
+    let n = 200_000;
+    let cases: Vec<(&str, String)> = vec![
+        ("nested quotes", ">".repeat(n)),
+        (
+            "nested quotes with text",
+            format!("{}x", "> ".repeat(n / 2)),
+        ),
+        ("nested lists", "- ".repeat(n / 2)),
+        ("nested numbered lists", "1. ".repeat(n / 3)),
+        ("unmatched brackets", "[".repeat(n)),
+        (
+            "nested links",
+            format!("{}a{}", "[".repeat(n / 8), "](x)".repeat(n / 8)),
+        ),
+        ("unclosed links", "[a](".repeat(n / 4)),
+        ("unmatched emphasis", "*a ".repeat(n / 3)),
+        ("unmatched underscores", "_a ".repeat(n / 3)),
+        (
+            "nested emphasis",
+            format!("{}a{}", "*_".repeat(n / 8), "_*".repeat(n / 8)),
+        ),
+        ("unclosed autolinks", "<a".repeat(n / 2)),
+        (
+            "mixed backticks",
+            (1..400).map(|i| "`".repeat(i) + " ").collect(),
+        ),
+    ];
+    for (name, md) in cases {
+        let start = std::time::Instant::now();
+        let blocks = parse(&md);
+        let elapsed = start.elapsed();
+        assert!(elapsed.as_secs_f32() < 5.0, "{name}: {elapsed:?}");
+        assert!(
+            block_depth(&blocks) <= 40,
+            "{name}: nesting {}",
+            block_depth(&blocks)
+        );
+    }
+}
+
+#[test]
+fn markdown_over_the_cap_is_cut() {
+    let md = "word ".repeat(100_000);
+    let blocks = parse(&md);
+    let chars: usize = blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(i) => i
+                .iter()
+                .map(|i| {
+                    if let Inline::Text(t) = i {
+                        t.chars().count()
+                    } else {
+                        0
+                    }
+                })
+                .sum(),
+            _ => 0,
+        })
+        .sum();
+    assert!(chars <= nv_lsp::markdown::MAX_MARKDOWN_CHARS, "{chars}");
+    assert!(chars > nv_lsp::markdown::MAX_MARKDOWN_CHARS - 10);
+}
+
+#[test]
+fn nesting_within_the_cap_renders_as_before() {
+    let md = "> > quoted\n\n- a\n  - b\n\n*one **two** three* [l](http://x)";
+    let blocks = parse(md);
+    assert_eq!(block_depth(&blocks), 2);
+}
