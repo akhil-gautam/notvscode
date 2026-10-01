@@ -23,6 +23,45 @@ fn sh(script: &str) -> Command {
     c
 }
 
+/// Kills a test's child on drop, panic or not: a test that fails before its own cleanup would
+/// otherwise leave a child that ignores EOF running (the peer's delayed kill dies with the
+/// test process). Its process group goes (it leads one), and so do pids a script recorded.
+struct Cleanup {
+    groups: Vec<u32>,
+    pids: Vec<u32>,
+}
+
+impl Cleanup {
+    /// For the child behind `peer`.
+    fn of(peer: &Peer) -> Cleanup {
+        Cleanup {
+            groups: peer.pid().into_iter().collect(),
+            pids: Vec::new(),
+        }
+    }
+
+    /// Also `pid`, which the child started.
+    fn also(&mut self, pid: u32) {
+        self.pids.push(pid);
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let targets = self
+            .groups
+            .iter()
+            .map(|g| format!("-{g}"))
+            .chain(self.pids.iter().map(u32::to_string));
+        for target in targets {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &target])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
 fn closed(rx: &async_channel::Receiver<Incoming>) -> nv_jsonrpc::CloseInfo {
     loop {
         match rx.recv_blocking().expect("events until Closed") {
@@ -89,6 +128,7 @@ fn the_stderr_tail_is_bounded_and_starts_at_a_line() {
 fn shutdown_closes_stdin_so_a_polite_child_exits() {
     let _serial = serial();
     let (peer, rx) = Peer::spawn(sh("cat >/dev/null; exit 0")).unwrap();
+    let _cleanup = Cleanup::of(&peer);
     let start = Instant::now();
     peer.shutdown();
     let info = closed(&rx);
@@ -100,6 +140,7 @@ fn shutdown_closes_stdin_so_a_polite_child_exits() {
 fn shutdown_kills_a_child_that_ignores_eof() {
     let _serial = serial();
     let (peer, rx) = Peer::spawn(sh("exec sleep 30")).unwrap();
+    let _cleanup = Cleanup::of(&peer);
     let start = Instant::now();
     peer.shutdown();
     let info = closed(&rx);
@@ -114,6 +155,7 @@ fn shutdown_kills_a_child_that_ignores_eof() {
 fn kill_is_immediate() {
     let _serial = serial();
     let (peer, rx) = Peer::spawn(sh("exec sleep 30")).unwrap();
+    let _cleanup = Cleanup::of(&peer);
     let start = Instant::now();
     peer.kill();
     let info = closed(&rx);
@@ -169,6 +211,7 @@ fn pid_in(file: &std::path::Path) -> u32 {
 fn dropping_the_peer_stops_the_child() {
     let _serial = serial();
     let (peer, rx) = Peer::spawn(Command::new("cat")).unwrap();
+    let _cleanup = Cleanup::of(&peer);
     let pid = peer.pid().expect("pid");
     drop(peer);
     drop(rx);
@@ -182,6 +225,7 @@ fn dropping_the_peer_stops_the_child() {
 fn dropping_the_peer_kills_a_child_that_ignores_eof() {
     let _serial = serial();
     let (peer, rx) = Peer::spawn(sh("sleep 30; true")).unwrap();
+    let _cleanup = Cleanup::of(&peer);
     let pid = peer.pid().expect("pid");
     drop(peer);
     drop(rx);
@@ -198,7 +242,9 @@ fn kill_stops_what_the_child_started() {
         file.display()
     )))
     .unwrap();
+    let mut cleanup = Cleanup::of(&peer);
     let grandchild = pid_in(&file);
+    cleanup.also(grandchild);
     let start = Instant::now();
     peer.kill();
     let info = closed(&rx);
@@ -215,6 +261,7 @@ fn kill_stops_what_the_child_started() {
 fn shutdown_kills_what_a_child_that_ignores_eof_started() {
     let _serial = serial();
     let (peer, rx) = Peer::spawn(sh("sleep 30; true")).unwrap();
+    let _cleanup = Cleanup::of(&peer);
     let start = Instant::now();
     peer.shutdown();
     let info = closed(&rx);
@@ -251,6 +298,7 @@ fn a_line_over_the_cap_is_dropped_and_the_next_one_read() {
 fn an_endless_line_is_counted_without_being_kept() {
     let _serial = serial();
     let (peer, rx) = Peer::spawn(sh("yes x | tr -d '\\n'")).unwrap();
+    let _cleanup = Cleanup::of(&peer);
     assert_eq!(
         rx.capacity(),
         Some(nv_jsonrpc::EVENTS_CAPACITY),
@@ -280,6 +328,7 @@ fn a_blocking_shutdown_has_killed_a_child_that_ignores_eof_when_it_returns() {
         file.display()
     ));
     let (peer, _rx) = Peer::spawn(cmd).expect("spawn");
+    let mut cleanup = Cleanup::of(&peer);
     let deadline = Instant::now() + Duration::from_secs(20);
     let background: i32 = loop {
         if let Some(pid) = std::fs::read_to_string(&file)
@@ -291,6 +340,7 @@ fn a_blocking_shutdown_has_killed_a_child_that_ignores_eof_when_it_returns() {
         assert!(Instant::now() < deadline, "the child did not start");
         std::thread::sleep(Duration::from_millis(10));
     };
+    cleanup.also(background.cast_unsigned());
     let started = Instant::now();
     peer.shutdown_blocking(Duration::from_millis(200));
     assert!(
@@ -313,4 +363,30 @@ fn a_blocking_shutdown_has_killed_a_child_that_ignores_eof_when_it_returns() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn the_cleanup_kills_the_group_and_a_recorded_pid_even_when_the_test_panics() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("pid");
+    let (peer, _rx) = Peer::spawn(sh(&format!(
+        "sleep 30 & echo $! > '{}'; while :; do sleep 1; done",
+        file.display()
+    )))
+    .unwrap();
+    let child = peer.pid().expect("pid");
+    let started = pid_in(&file);
+    let mut cleanup = Cleanup::of(&peer);
+    // A pid outside the group, as a daemonised helper would be.
+    let mut stray = Command::new("sleep").arg("30").spawn().expect("sleep");
+    cleanup.also(stray.id());
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _cleanup = cleanup;
+        panic!("an assertion failed before the test's own cleanup");
+    }));
+    assert!(failed.is_err());
+    assert!(gone(child, Duration::from_secs(5)), "the group leader");
+    assert!(gone(started, Duration::from_secs(5)), "what it started");
+    assert!(stray.wait().is_ok_and(|s| !s.success()), "the recorded pid");
 }

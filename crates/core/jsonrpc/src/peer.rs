@@ -381,8 +381,9 @@ impl Peer {
     /// channel alone uses this. If the connection closes first, the response is an error with
     /// code [`CONNECTION_CLOSED`], delivered before [`Incoming::Closed`] (after it only for a
     /// request made once `Closed` went out). Such an answer goes out with `Closed`, so it can
-    /// wait as long as the close does: up to [`SHUTDOWN_GRACE`] for the child to exit and a
-    /// little more for its stderr.
+    /// wait as long as the close does: for a peer over a spawned child, up to
+    /// [`SHUTDOWN_GRACE`] for it to exit and a little more for its stderr; for one over
+    /// streams (a bridge), only the stderr's settling.
     pub fn send_request(&self, method: &str, params: Value) -> RequestId {
         let id = self.next_id();
         {
