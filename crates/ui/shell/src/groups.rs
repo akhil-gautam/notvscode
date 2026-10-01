@@ -57,11 +57,7 @@ fn register(
     title: &'static str,
     f: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + Copy + 'static,
 ) {
-    reg.register(
-        meta(id, title, "View"),
-        Rc::new(move |_, _window, cx| Workbench::update_active(cx, f)),
-    )
-    .expect("unique");
+    crate::commands::register_on_workbench(reg, id, title, Some("View"), f);
 }
 
 /// The editor a tab-menu command acts on: the tab right-clicked (`{"group": index, "doc":

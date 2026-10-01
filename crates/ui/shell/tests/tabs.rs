@@ -36,29 +36,6 @@ fn the_active_tab_has_the_modern_colours_and_no_top_border() {
     }
 }
 
-#[gpui::test]
-fn tab_colours_follow_the_group_not_keyboard_focus_or_window_activation(cx: &mut TestAppContext) {
-    let h = setup(cx);
-    let a = h.file("a.txt", "a");
-    let b = h.file("b.txt", "b");
-    h.open(cx, &a);
-    h.open(cx, &b);
-    let styles = |cx: &mut TestAppContext| {
-        h.window
-            .update(cx, |wb, _, cx| (wb.tab_style(0, cx), wb.tab_style(1, cx)))
-            .unwrap()
-    };
-    let focused = styles(cx);
-    assert_eq!(hex(focused.1.foreground), "#ededed");
-    cx.simulate_keystrokes(h.any, "cmd-shift-p");
-    assert!(h.context_true(cx, "inQuickOpen"));
-    assert_eq!(styles(cx), focused, "focus in the palette");
-    cx.simulate_keystrokes(h.any, "escape");
-    VisualTestContext::from_window(h.any, cx).deactivate_window();
-    cx.run_until_parked();
-    assert_eq!(styles(cx), focused, "inactive window");
-}
-
 #[test]
 fn a_dirty_tab_shows_its_close_button_on_hover() {
     // (dot, ×) opacity for (active, dirty, hovered).

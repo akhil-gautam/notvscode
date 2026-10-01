@@ -21,7 +21,7 @@ pub use file_index::{
 };
 pub use gitignore::GitIgnore;
 pub use groups::{EditorGroups, Group, GroupId, MIN_GROUP_FRACTION, OpenMode, Tab};
-pub use names::{compare_file_names, compare_file_names_default, compare_paths};
+pub use names::{compare_file_names, compare_file_names_default, compare_paths, tildify};
 pub use ops::{
     NameProblem, OpError, Severity, copy_into, create_file, create_folder, delete_permanently,
     increment_file_name, is_cross_device, move_across_devices, move_into, move_to_trash, rename,

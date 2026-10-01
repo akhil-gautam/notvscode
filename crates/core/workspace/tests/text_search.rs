@@ -3,12 +3,29 @@
 use nv_settings::Settings;
 use nv_workspace::search::{
     FileResult, LineMatch, SearchError, SearchOptions, TextQuery, compile, expand_glob_list,
-    replace_in_file, replace_in_text, search, search_text,
+    replace_in_text, search, search_text,
 };
 use std::{
     path::Path,
     sync::{Mutex, atomic::AtomicBool},
 };
+
+/// Replace every match in the file at `path` on disk, as Replace All writes it: the file's
+/// encoding and line endings are kept. Returns the number of replacements.
+fn replace_in_file(
+    path: &Path,
+    re: &nv_workspace::search::TextPattern,
+    replacement: &str,
+    is_regex: bool,
+) -> Result<usize, SearchError> {
+    let loaded = nv_fs::load(path).map_err(|e| SearchError::Io(e.to_string()))?;
+    let (text, count) = replace_in_text(&loaded.rope.to_string(), re, replacement, is_regex)?;
+    if count > 0 {
+        nv_fs::save(path, &nv_text::Rope::from_str(&text), &loaded.meta)
+            .map_err(|e| SearchError::Io(e.to_string()))?;
+    }
+    Ok(count)
+}
 
 fn q(pattern: &str) -> TextQuery {
     TextQuery {

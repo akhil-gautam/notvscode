@@ -356,19 +356,6 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         docs
     }
 
-    /// `workbench.action.closeOtherEditors`: keep only `doc` in `group` (nothing happens
-    /// when the group does not show `doc`).
-    pub fn close_others(&mut self, group: usize, doc: D) -> Vec<D> {
-        let Some(g) = self.group_mut(group).filter(|g| g.contains(doc)) else {
-            return Vec::new();
-        };
-        let others: Vec<D> = g.tabs.iter().map(|t| t.doc).filter(|d| *d != doc).collect();
-        for d in &others {
-            g.close(*d);
-        }
-        others
-    }
-
     /// VS Code `areViewsDistributed`: every group has the same size.
     fn are_distributed(&self) -> bool {
         let (min, max) = self

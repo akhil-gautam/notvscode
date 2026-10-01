@@ -14,6 +14,25 @@ pub(crate) fn meta(id: &'static str, title: &'static str, category: &'static str
     }
 }
 
+/// Register `id` as a command that runs `f` on the active workbench.
+pub(crate) fn register_on_workbench(
+    reg: &mut Registry<AppHandler>,
+    id: &'static str,
+    title: &'static str,
+    category: Option<&'static str>,
+    f: impl Fn(&mut Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>) + Copy + 'static,
+) {
+    reg.register(
+        CommandMeta {
+            id: CommandId(id),
+            title,
+            category,
+        },
+        Rc::new(move |_, _window, cx| Workbench::update_active(cx, f)),
+    )
+    .expect("unique");
+}
+
 pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     register_file_commands(reg);
     crate::groups::register_group_commands(reg);

@@ -2,6 +2,7 @@
 //! box in the tree (validated as you type, Enter or focus loss commits, Escape cancels),
 //! Delete to the Trash or permanently after VS Code's confirmation, and moving entries by
 //! drag and drop. Open editors follow renamed and moved files.
+use crate::commands::register_on_workbench as register;
 use crate::{
     documents::{DocId, dedupe_key, update_workbench},
     globals::{AppHandler, ThemeExt},
@@ -704,24 +705,6 @@ impl Workbench {
         self.load_dir(target.to_path_buf(), window, cx);
         cx.notify();
     }
-}
-
-fn register(
-    reg: &mut Registry<AppHandler>,
-    id: &'static str,
-    title: &'static str,
-    category: Option<&'static str>,
-    f: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + Copy + 'static,
-) {
-    reg.register(
-        nv_command::CommandMeta {
-            id: nv_command::CommandId(id),
-            title,
-            category,
-        },
-        Rc::new(move |_, _window, cx| Workbench::update_active(cx, f)),
-    )
-    .expect("unique");
 }
 
 pub fn register_file_op_commands(reg: &mut Registry<AppHandler>) {

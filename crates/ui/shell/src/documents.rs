@@ -712,13 +712,6 @@ impl Workbench {
         }
     }
 
-    /// `workbench.action.files.saveAs`.
-    pub fn save_active_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.groups.active_doc() {
-            self.save_document(id, true, window, cx).detach();
-        }
-    }
-
     /// `workbench.action.files.saveAll`: every dirty editor.
     pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dirty: Vec<DocId> = self
@@ -1174,14 +1167,6 @@ impl Workbench {
         }
         if let Some(q) = queued {
             self.start_write(id, q.path, q.waiters, false, window, cx);
-        }
-    }
-
-    /// `workbench.action.closeActiveEditor`.
-    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let group = self.groups.active_index();
-        if let Some(id) = self.groups.active_doc() {
-            self.close(group, id, window, cx);
         }
     }
 

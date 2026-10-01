@@ -167,12 +167,8 @@ fn byte_ranges(s: &str, chars: &[Range<usize>]) -> Vec<Range<usize>> {
 }
 
 fn tildify(dir: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
-        && let Ok(rest) = dir.strip_prefix(&home)
-    {
-        return format!("~/{}", rest.display());
-    }
-    dir.display().to_string()
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    crate::tildify(dir, home.as_deref())
 }
 
 struct Candidate {

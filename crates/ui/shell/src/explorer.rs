@@ -3,6 +3,7 @@
 //! a recursive watch, VS Code's list keyboard commands while it has focus, single click to
 //! preview and double click to pin, and `explorer.autoReveal` of the active editor. With
 //! no folder it shows VS Code's "no folder" welcome.
+use crate::commands::register_on_workbench as register;
 use crate::explorer_ops::{DraggedEntry, EditKind};
 use crate::{
     documents::update_workbench,
@@ -25,7 +26,6 @@ use nv_keymap::ContextKeys;
 use nv_workspace::{EntryKind, ExcludeSet, FileTree, GitIgnore, OpenMode, read_dir_entries};
 use std::{
     path::{Path, PathBuf},
-    rc::Rc,
     time::Duration,
 };
 
@@ -944,24 +944,6 @@ impl Workbench {
             )
             .into_any_element()
     }
-}
-
-fn register(
-    reg: &mut Registry<AppHandler>,
-    id: &'static str,
-    title: &'static str,
-    category: Option<&'static str>,
-    f: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + Copy + 'static,
-) {
-    reg.register(
-        nv_command::CommandMeta {
-            id: nv_command::CommandId(id),
-            title,
-            category,
-        },
-        Rc::new(move |_, _window, cx| Workbench::update_active(cx, f)),
-    )
-    .expect("unique");
 }
 
 impl Workbench {

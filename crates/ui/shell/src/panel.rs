@@ -428,15 +428,7 @@ fn register(
     title: &'static str,
     f: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + Copy + 'static,
 ) {
-    reg.register(
-        nv_command::CommandMeta {
-            id: nv_command::CommandId(id),
-            title,
-            category: Some("View"),
-        },
-        Rc::new(move |_, _window, cx| Workbench::update_active(cx, f)),
-    )
-    .expect("unique");
+    crate::commands::register_on_workbench(reg, id, title, Some("View"), f);
 }
 
 pub fn register_panel_commands(reg: &mut Registry<AppHandler>) {

@@ -1,6 +1,6 @@
 //! Editor labels like VS Code's: an untitled editor's name from its first line, tildified
 //! paths, and the descriptions that tell same-name tabs apart.
-use std::path::Path;
+pub use nv_workspace::tildify;
 
 /// VS Code `UntitledTextEditorModel.FIRST_LINE_NAME_MAX_LENGTH`.
 const FIRST_LINE_NAME_MAX_LENGTH: usize = 40;
@@ -49,15 +49,6 @@ fn has_word(s: &str) -> bool {
     word || chars
         .windows(2)
         .any(|w| w[0] == '.' && w[1].is_ascii_digit())
-}
-
-/// VS Code `tildify`: `path` with the home directory written as `~`.
-pub fn tildify(path: &Path, home: Option<&Path>) -> String {
-    match home.and_then(|h| path.strip_prefix(h).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
-    }
 }
 
 /// VS Code `shorten` (`labels.ts`): for each path the shortest run of its segments that no

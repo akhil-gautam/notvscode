@@ -170,3 +170,12 @@ pub fn compare_file_names_default(a: &str, b: &str) -> Ordering {
         .then_with(|| a.encode_utf16().count().cmp(&b.encode_utf16().count()))
         .then_with(|| a.cmp(b))
 }
+
+/// VS Code `tildify`: `path` with the home directory written as `~`.
+pub fn tildify(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}

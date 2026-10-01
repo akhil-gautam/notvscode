@@ -623,12 +623,6 @@ impl Workbench {
             )
     }
 
-    /// The style of tab `ix` of the active group (see [`TabStyle::resolve`]).
-    pub fn tab_style(&self, ix: usize, cx: &gpui::App) -> TabStyle {
-        let group = self.groups.active_group();
-        TabStyle::resolve(cx.theme(), group.active_index() == Some(ix), true)
-    }
-
     /// Group `gi`'s tabs as VS Code's connected tabs: the active tab has the editor's
     /// surface, rounded top corners and shoulders curving into the strip; the others are
     /// strip-coloured with no separators (`--modern-ui-editor-tab-border: transparent`).

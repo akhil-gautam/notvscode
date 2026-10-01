@@ -101,7 +101,7 @@ fn closing_the_active_tab_activates_the_most_recently_used() {
     // Closing an inactive tab keeps the active one.
     g.close(0, 'b');
     assert_eq!(show(&g), ">[*a d]");
-    assert_eq!(g.close_others(0, 'd'), vec!['a']);
+    g.close(0, 'a');
     assert_eq!(show(&g), ">[*d]");
     g.close(0, 'd');
     assert_eq!(show(&g), ">[]");
@@ -167,20 +167,20 @@ fn moving_tabs_within_and_between_groups() {
 /// every tab and left an empty group behind); a click on a tab that does not exist does
 /// not focus its group.
 #[test]
-fn close_others_and_activate_ignore_what_is_not_there() {
+fn close_and_activate_ignore_what_is_not_there() {
     let mut g = EditorGroups::new();
     g.open('a', Pinned, None);
     g.open('b', Pinned, None);
     g.split_right();
     g.open('c', Pinned, None);
     assert_eq!(show(&g), "[a *b] >[b *c]");
-    assert_eq!(g.close_others(0, 'z'), Vec::<char>::new());
+    assert!(!g.close(0, 'z'));
     assert_eq!(show(&g), "[a *b] >[b *c]");
     g.activate(0, 5);
     assert_eq!(show(&g), "[a *b] >[b *c]");
     g.activate(7, 0);
     assert_eq!(show(&g), "[a *b] >[b *c]");
-    assert_eq!(g.close_others(0, 'a'), vec!['b']);
+    assert!(g.close(0, 'b'));
     assert_eq!(show(&g), "[*a] >[b *c]");
 }
 

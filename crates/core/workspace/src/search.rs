@@ -1017,23 +1017,6 @@ pub fn replacement_edits(
         .collect())
 }
 
-/// Replace every match in the file at `path` on disk, keeping its encoding and line
-/// endings. Returns the number of replacements (0 leaves the file untouched).
-pub fn replace_in_file(
-    path: &Path,
-    re: &TextPattern,
-    replacement: &str,
-    is_regex: bool,
-) -> Result<usize, SearchError> {
-    let loaded = nv_fs::load(path).map_err(|e| SearchError::Io(e.to_string()))?;
-    let (text, count) = replace_in_text(&loaded.rope.to_string(), re, replacement, is_regex)?;
-    if count > 0 {
-        nv_fs::save(path, &nv_text::Rope::from_str(&text), &loaded.meta)
-            .map_err(|e| SearchError::Io(e.to_string()))?;
-    }
-    Ok(count)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

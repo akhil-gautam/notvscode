@@ -3,6 +3,7 @@
 //! as you type after `search.searchOnTypeDebouncePeriod`, results grouped by file with a
 //! match count, one row per match, Replace All after confirmation. Open editors are
 //! searched and replaced in their buffers, so unsaved text counts.
+use crate::commands::register_on_workbench as register;
 use crate::{
     documents::{DocId, update_workbench},
     file_icons::file_icon,
@@ -28,7 +29,6 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     path::PathBuf,
-    rc::Rc,
     sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
@@ -1779,24 +1779,6 @@ fn match_preview(m: &LineMatch, ri: usize, replace: Option<&str>, cx: &App) -> S
     }
     text.push_str(&after);
     StyledText::new(SharedString::from(text)).with_highlights(highlights)
-}
-
-fn register(
-    reg: &mut Registry<AppHandler>,
-    id: &'static str,
-    title: &'static str,
-    category: Option<&'static str>,
-    f: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + Copy + 'static,
-) {
-    reg.register(
-        nv_command::CommandMeta {
-            id: nv_command::CommandId(id),
-            title,
-            category,
-        },
-        Rc::new(move |_, _window, cx| Workbench::update_active(cx, f)),
-    )
-    .expect("unique");
 }
 
 pub fn register_search_commands(reg: &mut Registry<AppHandler>) {

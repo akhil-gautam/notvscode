@@ -149,16 +149,8 @@ pub fn folder_name(folder: &Path) -> String {
 
 /// `~/…` for paths under the home directory, like VS Code's `tildify`.
 pub fn tildify(path: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
-        && let Ok(rest) = path.strip_prefix(&home)
-    {
-        return if rest.as_os_str().is_empty() {
-            "~".to_string()
-        } else {
-            format!("~/{}", rest.display())
-        };
-    }
-    path.display().to_string()
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    nv_workspace::tildify(path, home.as_deref())
 }
 
 impl Workbench {
