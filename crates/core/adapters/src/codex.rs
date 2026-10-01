@@ -263,13 +263,17 @@ impl Bridge {
         let (codex, codex_rx) = Peer::from_streams(transport.reader, transport.writer);
         // Read Codex from the start: what it sends before answering (notifications) would
         // otherwise fill the peer's bounded event channel and hold back the responses the
-        // start waits for. Until the session reads them, they queue here.
+        // start waits for. Until the session reads them, they queue here; once it has
+        // started, the drain stops (after the next message) and the session reads Codex's
+        // bounded channel itself.
         let (early_tx, codex_rx_early) = async_channel::unbounded();
+        let started = Arc::new(AtomicBool::new(false));
+        let (drained, done) = (codex_rx.clone(), started.clone());
         let _ = thread::Builder::new()
             .name("codex-drain".into())
             .spawn(move || {
-                while let Ok(incoming) = codex_rx.recv_blocking() {
-                    if early_tx.send_blocking(incoming).is_err() {
+                while let Ok(incoming) = drained.recv_blocking() {
+                    if early_tx.send_blocking(incoming).is_err() || done.load(Ordering::SeqCst) {
                         break;
                     }
                 }
@@ -330,10 +334,11 @@ impl Bridge {
         self.sessions().insert(id, session.clone());
         let process: Arc<dyn Process> = session.clone();
         self.processes.add(Arc::downgrade(&process));
+        started.store(true, Ordering::SeqCst);
         let reader = session.clone();
         let _ = thread::Builder::new()
             .name("codex-events".into())
-            .spawn(move || reader.read(codex_rx_early));
+            .spawn(move || reader.read(codex_rx_early, codex_rx));
         let options = session.model_options(&current);
         Ok((session, modes(mode), options))
     }
@@ -523,8 +528,16 @@ impl Session {
         });
     }
 
-    fn read(self: Arc<Self>, rx: async_channel::Receiver<Incoming>) {
-        while let Ok(incoming) = rx.recv_blocking() {
+    /// Handle what Codex sends: what the drain kept during the start (`early`, which closes
+    /// when the drain stops), then the rest from Codex's own channel.
+    fn read(
+        self: Arc<Self>,
+        early: async_channel::Receiver<Incoming>,
+        rx: async_channel::Receiver<Incoming>,
+    ) {
+        let all = std::iter::from_fn(|| early.recv_blocking().ok())
+            .chain(std::iter::from_fn(|| rx.recv_blocking().ok()));
+        for incoming in all {
             match incoming {
                 Incoming::Notification { method, params } => self.notification(&method, &params),
                 Incoming::Request {
