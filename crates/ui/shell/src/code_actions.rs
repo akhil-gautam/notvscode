@@ -294,6 +294,9 @@ pub(crate) struct CodeActionState {
     epoch: u64,
     /// Numbers automatic triggers (their wait and their request).
     auto_epoch: u64,
+    /// The requests in flight: dropping one cancels it at the server.
+    invoke_task: Option<gpui::Task<()>>,
+    auto_task: Option<gpui::Task<()>>,
     menu: Option<Menu>,
     bulb: Option<Bulb>,
 }
@@ -375,12 +378,13 @@ impl Workbench {
             (editor.selections().primary().head, editor.version())
         };
         self.code_actions.epoch += 1;
+        self.code_actions.invoke_task = None;
         let epoch = self.code_actions.epoch;
         let Some(request) = self.code_action_request(id, &invoke.filter, true, cx) else {
             view.update(cx, |v, cx| v.show_message(invoke.none, head, cx));
             return;
         };
-        cx.spawn_in(window, async move |this, cx| {
+        self.code_actions.invoke_task = Some(cx.spawn_in(window, async move |this, cx| {
             let actions = request.await;
             update_workbench(&this, cx, move |wb, _, cx| {
                 let Some(doc) = wb.doc(id) else { return };
@@ -400,8 +404,7 @@ impl Workbench {
                 wb.code_action_show_menu(id, actions, head, cx);
             })
             .await;
-        })
-        .detach();
+        }));
     }
 
     /// `getCodeActions` for the selection of document `id`: the kept actions in order, or
@@ -713,10 +716,12 @@ impl Workbench {
             self.code_action_hide_bulb(cx);
         }
         self.code_actions.auto_epoch += 1;
+        self.code_actions.auto_task = None;
     }
 
     fn code_action_schedule(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         self.code_actions.auto_epoch += 1;
+        self.code_actions.auto_task = None;
         let epoch = self.code_actions.auto_epoch;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(AUTO_TRIGGER_DELAY).await;
@@ -777,7 +782,7 @@ impl Workbench {
             self.code_action_hide_bulb(cx);
             return;
         };
-        cx.spawn_in(window, async move |this, cx| {
+        self.code_actions.auto_task = Some(cx.spawn_in(window, async move |this, cx| {
             let actions = request.await;
             update_workbench(&this, cx, move |wb, _, cx| {
                 let Some(doc) = wb.doc(id) else { return };
@@ -791,8 +796,7 @@ impl Workbench {
                 wb.code_action_update_bulb(id, actions, cx);
             })
             .await;
-        })
-        .detach();
+        }));
     }
 
     /// `LightBulbWidget.update`.

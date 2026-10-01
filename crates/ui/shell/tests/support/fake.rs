@@ -28,6 +28,17 @@ pub fn fake_config(args: &[&str]) -> LspConfig {
     })
 }
 
+/// The fake server gives up on a request after `limit`.
+pub fn setup_with_timeout(cx: &mut TestAppContext, args: &[&str], limit: Duration) -> Harness {
+    let mut config = fake_config(args);
+    config.0.registry.specs[0] = config.0.registry.specs[0]
+        .clone()
+        .with_request_timeout(limit);
+    let h = super::setup_with(cx, move |cx| cx.set_global(config));
+    cx.executor().allow_parking();
+    h
+}
+
 pub fn setup(cx: &mut TestAppContext, args: &[&str]) -> Harness {
     let config = fake_config(args);
     let h = super::setup_with(cx, move |cx| cx.set_global(config));

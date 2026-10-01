@@ -357,6 +357,7 @@ impl Workbench {
     ) {
         let Some(offset) = offset else {
             self.link_request += 1;
+            self.link_task = None;
             self.link_word = None;
             return;
         };
@@ -365,6 +366,7 @@ impl Workbench {
         let word = word_at(view.read(cx).editor(), offset);
         let Some(word) = word else {
             self.link_request += 1;
+            self.link_task = None;
             self.link_word = None;
             view.update(cx, |v, cx| v.set_link(None, cx));
             return;
@@ -375,6 +377,7 @@ impl Workbench {
             return;
         }
         self.link_request += 1;
+        self.link_task = None;
         self.link_word = Some((id, word.clone()));
         // No answer for the new word, from whatever cause, removes the old word's link.
         let Some((origin, request)) = self.location_request(GotoKind::Definition, id, offset, cx)
@@ -383,7 +386,7 @@ impl Workbench {
             return;
         };
         let seq = self.link_request;
-        cx.spawn_in(window, async move |this, cx| {
+        self.link_task = Some(cx.spawn_in(window, async move |this, cx| {
             let reply = request.await;
             update_workbench(&this, cx, move |wb, _, cx| {
                 if wb.link_request != seq || !wb.origin_current(&origin, cx) {
@@ -413,8 +416,7 @@ impl Workbench {
                 });
             })
             .await;
-        })
-        .detach();
+        }));
     }
 
     /// A cmd+click: Go to Definition there, without the no-result message.
@@ -426,6 +428,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.link_request += 1;
+        self.link_task = None;
         self.link_word = None;
         if let Some(doc) = self.doc(id) {
             doc.view.update(cx, |v, cx| v.set_link(None, cx));

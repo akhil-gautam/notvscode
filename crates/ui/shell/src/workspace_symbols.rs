@@ -14,7 +14,7 @@ use gpui::{Context, WeakEntity};
 use nv_icons::Icon;
 use nv_lsp::lsp::{
     self, OneOf, SymbolTag, WorkspaceSymbolParams, WorkspaceSymbolResponse,
-    request::WorkspaceSymbolRequest,
+    request::{WorkspaceSymbolRequest, WorkspaceSymbolResolve},
 };
 use nv_palette::{Glyph, QuickPickItem};
 use nv_syntax::SymbolKind;
@@ -42,6 +42,8 @@ pub struct Found {
     /// `None` for a `WorkspaceLocation` (a file without a range).
     pub range: Option<lsp::Range>,
     pub deprecated: bool,
+    /// The server and its symbol, to ask `workspaceSymbol/resolve` for the range.
+    pub resolve: Option<(nv_lsp::ServerId, Box<lsp::WorkspaceSymbol>)>,
 }
 
 /// A row of the list.
@@ -199,7 +201,7 @@ const LSP_KINDS: [lsp::SymbolKind; 26] = {
     ]
 };
 
-fn found_of(response: WorkspaceSymbolResponse) -> Vec<Found> {
+fn found_of(response: WorkspaceSymbolResponse, server: nv_lsp::ServerId) -> Vec<Found> {
     let kind = |k: lsp::SymbolKind| {
         LSP_KINDS
             .iter()
@@ -224,23 +226,25 @@ fn found_of(response: WorkspaceSymbolResponse) -> Vec<Found> {
                     kind: kind(s.kind),
                     container: s.container_name,
                     name: s.name,
+                    resolve: None,
                 })
             })
             .collect(),
         WorkspaceSymbolResponse::Nested(symbols) => symbols
             .into_iter()
             .filter_map(|s| {
-                let (uri, range) = match s.location {
-                    OneOf::Left(l) => (l.uri, Some(l.range)),
-                    OneOf::Right(w) => (w.uri, None),
+                let (uri, range) = match &s.location {
+                    OneOf::Left(l) => (l.uri.clone(), Some(l.range)),
+                    OneOf::Right(w) => (w.uri.clone(), None),
                 };
                 Some(Found {
                     path: nv_lsp::uri_to_path(&uri)?,
                     range,
                     deprecated: deprecated(&s.tags),
                     kind: kind(s.kind),
-                    container: s.container_name,
-                    name: s.name,
+                    container: s.container_name.clone(),
+                    name: s.name.clone(),
+                    resolve: range.is_none().then(|| (server, Box::new(s))),
                 })
             })
             .collect(),
@@ -254,6 +258,10 @@ pub(crate) struct WorkspaceSymbolState {
     /// The last answer's rows, shown until the next one arrives.
     items: Vec<QuickPickItem>,
     rows: Vec<AccessRow>,
+    /// The search in flight: dropping it cancels its requests at the servers.
+    task: Option<gpui::Task<()>>,
+    /// The resolve of an accepted range-less symbol.
+    resolving: Option<gpui::Task<()>>,
 }
 
 impl Workbench {
@@ -278,30 +286,88 @@ impl Workbench {
     fn workspace_symbols_search(&mut self, query: String, cx: &mut Context<Self>) {
         self.workspace_symbols.epoch += 1;
         let epoch = self.workspace_symbols.epoch;
-        cx.spawn(async move |this: WeakEntity<Workbench>, cx| {
-            cx.background_executor().timer(TYPING_DELAY).await;
-            let Ok(Some(requests)) = this.update(cx, |wb, _| {
-                (wb.workspace_symbols.epoch == epoch).then(|| wb.workspace_symbol_requests(&query))
-            }) else {
-                return;
-            };
-            let mut found = Vec::new();
-            for reply in futures::future::join_all(requests).await {
-                match reply {
-                    Ok(Some(response)) => found.extend(found_of(response)),
-                    Ok(None) => {}
-                    Err(err) => {
-                        if !err.is_cancelled() {
-                            tracing::warn!(%err, "workspace symbols failed");
+        self.workspace_symbols.task =
+            Some(cx.spawn(async move |this: WeakEntity<Workbench>, cx| {
+                cx.background_executor().timer(TYPING_DELAY).await;
+                let Ok(Some(requests)) = this.update(cx, |wb, _| {
+                    (wb.workspace_symbols.epoch == epoch)
+                        .then(|| wb.workspace_symbol_requests(&query))
+                }) else {
+                    return;
+                };
+                let mut found = Vec::new();
+                for (server, reply) in futures::future::join_all(requests).await {
+                    match reply {
+                        Ok(Some(response)) => found.extend(found_of(response, server)),
+                        Ok(None) => {}
+                        Err(err) => {
+                            if !err.is_cancelled() {
+                                tracing::warn!(%err, "workspace symbols failed");
+                            }
                         }
                     }
                 }
-            }
-            let _ = this.update(cx, |wb, cx| {
-                wb.workspace_symbols_show(epoch, found, &query, cx)
+                let _ = this.update(cx, |wb, cx| {
+                    wb.workspace_symbols_show(epoch, found, &query, cx)
+                });
+            }));
+    }
+
+    /// The picker closed: its search, if still out, is cancelled.
+    pub(crate) fn workspace_symbols_closed(&mut self) {
+        self.workspace_symbols.epoch += 1;
+        self.workspace_symbols.task = None;
+    }
+
+    /// Open a symbol the server found without a range, at the range
+    /// `workspaceSymbol/resolve` gives it (else at the top of its file).
+    pub(crate) fn workspace_symbol_open(
+        &mut self,
+        path: PathBuf,
+        server: nv_lsp::ServerId,
+        symbol: lsp::WorkspaceSymbol,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request = self.lsp.as_ref().and_then(|l| {
+            l.hub
+                .servers()
+                .into_iter()
+                .find(|s| s.server.id() == server)
+                .filter(|s| {
+                    matches!(
+                        &s.capabilities.workspace_symbol_provider,
+                        Some(OneOf::Right(o)) if o.resolve_provider == Some(true)
+                    )
+                })
+                .map(|s| s.server.request::<WorkspaceSymbolResolve>(symbol))
+        });
+        let Some(request) = request else {
+            self.open_path(path, window, cx);
+            return;
+        };
+        self.workspace_symbols.resolving = Some(cx.spawn_in(window, async move |this, cx| {
+            let range = match request.await {
+                Ok(resolved) => match resolved.location {
+                    OneOf::Left(l) => Some(l.range),
+                    OneOf::Right(_) => None,
+                },
+                Err(err) => {
+                    if !err.is_cancelled() {
+                        tracing::warn!(%err, "workspace symbol resolve failed");
+                    }
+                    None
+                }
+            };
+            let _ = this.update_in(cx, |wb, window, cx| match range {
+                // `Range.collapseToStart`.
+                Some(r) => {
+                    let at = lsp::Range::new(r.start, r.start);
+                    wb.reveal_lsp_range(path, at, true, window, cx);
+                }
+                None => wb.open_path(path, window, cx),
             });
-        })
-        .detach();
+        }));
     }
 
     /// `workspace/symbol` to every ready server that has a provider.
@@ -309,8 +375,12 @@ impl Workbench {
         &self,
         query: &str,
     ) -> Vec<
-        impl std::future::Future<Output = Result<Option<WorkspaceSymbolResponse>, nv_lsp::RequestError>>
-        + use<>,
+        impl std::future::Future<
+            Output = (
+                nv_lsp::ServerId,
+                Result<Option<WorkspaceSymbolResponse>, nv_lsp::RequestError>,
+            ),
+        > + use<>,
     > {
         let Some(lsp) = &self.lsp else {
             return Vec::new();
@@ -326,12 +396,15 @@ impl Workbench {
                     .is_some_and(|p| !matches!(p, OneOf::Left(false)))
             })
             .map(|s| {
-                s.server
+                let id = s.server.id();
+                let request = s
+                    .server
                     .request::<WorkspaceSymbolRequest>(WorkspaceSymbolParams {
                         query: query.clone(),
                         work_done_progress_params: Default::default(),
                         partial_result_params: Default::default(),
-                    })
+                    });
+                async move { (id, request.await) }
             })
             .collect()
     }
@@ -379,6 +452,7 @@ impl Workbench {
             rows.push(AccessRow::Symbol {
                 path: p.found.path,
                 range: p.found.range,
+                resolve: p.found.resolve,
             });
         }
         if items.is_empty() {

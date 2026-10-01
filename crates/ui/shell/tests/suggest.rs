@@ -462,6 +462,55 @@ fn an_accept_with_additional_edits_is_one_undo_step(cx: &mut TestAppContext) {
     assert_eq!(h.text(cx), "Impo\n");
 }
 
+fn wait_ms(cx: &mut TestAppContext, ms: u64) {
+    let deadline = std::time::Instant::now() + Duration::from_millis(ms);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+}
+
+/// Closing the list before the server answers cancels the request, and its late reply
+/// opens nothing.
+#[gpui::test]
+fn closing_the_list_cancels_the_request_and_the_late_reply_shows_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--delay", "textDocument/completion", "300"]);
+    let p = h.file("a.rs", "let apple = 1;\nap\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 17);
+    keys(&h, cx, "ctrl-space");
+    assert_eq!(state(&h, cx), Some(WidgetState::Pending));
+    // Leaving the line closes it.
+    cursor_at(&h, cx, 3);
+    assert_eq!(state(&h, cx), None);
+    until(cx, "the cancel", |cx| {
+        server_log(&h, cx)
+            .iter()
+            .any(|l| l.starts_with("cancelled "))
+    });
+    wait_ms(cx, 400);
+    assert_eq!(state(&h, cx), None, "the late reply opened nothing");
+}
+
+/// A second request replaces the first, which the server is told to drop.
+#[gpui::test]
+fn a_newer_request_cancels_the_one_before(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--delay", "textDocument/completion", "300"]);
+    let p = h.file("a.rs", "let apple = 1;\nap\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 17);
+    keys(&h, cx, "ctrl-space");
+    keys(&h, cx, "ctrl-space");
+    until(cx, "the cancel", |cx| {
+        server_log(&h, cx)
+            .iter()
+            .any(|l| l.starts_with("cancelled "))
+    });
+    until(cx, "the suggestions", |cx| open(&h, cx));
+}
+
 #[test]
 fn snippet_variables_name_the_file_the_folder_and_the_clipboard() {
     let vars = nv_shell::suggest_accept::snippet_variables(

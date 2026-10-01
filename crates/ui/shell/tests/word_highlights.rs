@@ -96,8 +96,9 @@ fn resting_on_a_word_marks_its_writes_and_reads(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(50));
     cx.run_until_parked();
     assert_eq!(marked(&h, cx).len(), 3);
-    // Leaving the word clears them.
-    cursor_at(&h, cx, 13);
+    // Leaving the word clears them (past the `;`, no word touches the cursor; at 13 the
+    // `1` does, and the textual fallback marks it).
+    cursor_at(&h, cx, 14);
     rest(&h, cx, "no highlights", |m| m.is_empty());
     assert!(!h.context_true(cx, "hasWordHighlights"));
 }

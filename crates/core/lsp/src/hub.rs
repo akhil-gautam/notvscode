@@ -672,6 +672,9 @@ impl LspHub {
             self.tx.clone(),
         ) {
             Ok(server) => {
+                if let Some(limit) = self.config.registry.specs[spec].request_timeout {
+                    server.set_request_timeout(limit);
+                }
                 tracing::info!(server = %name, root = %root.display(), "language server started");
                 self.servers.push(Instance {
                     spec,

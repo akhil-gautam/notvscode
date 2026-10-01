@@ -167,6 +167,8 @@ pub struct Workbench {
     pub(crate) pending_marker_nav: Option<(PathBuf, bool, bool)>,
     /// Bumped by each cmd+hover: a definition reply for an older one is dropped.
     pub(crate) link_request: u64,
+    /// The cmd+hover lookup in flight: dropping it cancels the request at the server.
+    pub(crate) link_task: Option<gpui::Task<()>>,
     /// The word the last cmd+hover lookup was for.
     pub(crate) link_word: Option<(crate::documents::DocId, std::ops::Range<usize>)>,
     /// The peek (Peek Definition, Go to References), if it is open.
@@ -179,6 +181,8 @@ pub struct Workbench {
     pub(crate) suggest: Option<crate::suggest::SuggestSession>,
     /// Numbers completion requests: a reply for an older one is dropped.
     pub(crate) suggest_epoch: u64,
+    /// The completion request in flight: dropping it cancels the request at the server.
+    pub(crate) suggest_task: Option<gpui::Task<()>>,
     /// The hover shown, or being worked out.
     pub(crate) hover: crate::hover::HoverState,
     /// Signature help, asked for or shown.
@@ -383,12 +387,14 @@ impl Workbench {
             marker_nav: None,
             pending_marker_nav: None,
             link_request: 0,
+            link_task: None,
             link_word: None,
             peek: None,
             pending_peek: None,
             references: None,
             suggest: None,
             suggest_epoch: 0,
+            suggest_task: None,
             hover: Default::default(),
             parameter_hints: Default::default(),
             rename: None,

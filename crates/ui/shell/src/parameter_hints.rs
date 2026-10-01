@@ -326,6 +326,8 @@ pub(crate) struct ParameterHintsState {
     requesting: bool,
     active: Option<SignatureHelp>,
     shown: Option<(Entity<EditorView>, Entity<ParameterHintsWidget>)>,
+    /// The request in flight: dropping it cancels the request at the server.
+    task: Option<gpui::Task<()>>,
 }
 
 impl ParameterHintsState {
@@ -436,7 +438,7 @@ impl Workbench {
                 work_done_progress_params: Default::default(),
             });
         self.parameter_hints.requesting = true;
-        cx.spawn_in(window, async move |this, cx| {
+        self.parameter_hints.task = Some(cx.spawn_in(window, async move |this, cx| {
             let reply = request.await;
             update_workbench(&this, cx, move |wb, _, cx| {
                 if wb.parameter_hints.epoch != epoch {
@@ -463,8 +465,7 @@ impl Workbench {
                 }
             })
             .await;
-        })
-        .detach();
+        }));
     }
 
     /// Show the active hints at the cursor.
@@ -555,6 +556,7 @@ impl Workbench {
     pub fn parameter_hints_cancel(&mut self, cx: &mut Context<Self>) {
         let s = &mut self.parameter_hints;
         s.epoch += 1;
+        s.task = None;
         s.pending = None;
         s.waiting = false;
         s.requesting = false;

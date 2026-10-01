@@ -32,6 +32,8 @@ pub(crate) struct WordHighlightState {
     /// The document and text version the last change event saw: a new version is an
     /// edit, which clears the highlights instead of looking again.
     seen: Option<(DocId, u64)>,
+    /// The request in flight: dropping it cancels the request at the server.
+    task: Option<gpui::Task<()>>,
 }
 
 struct Shown {
@@ -209,7 +211,7 @@ impl Workbench {
                 _ => None,
             };
         let text = rope.slice(word).into_owned();
-        cx.spawn_in(window, async move |this, cx| {
+        self.word_highlight.task = Some(cx.spawn_in(window, async move |this, cx| {
             let reply = match request {
                 Some(r) => match r.await {
                     Ok(h) => h,
@@ -260,8 +262,7 @@ impl Workbench {
                 wb.word_highlight_show(id, highlights, cx);
             })
             .await;
-        })
-        .detach();
+        }));
     }
 
     fn word_highlight_show(
@@ -286,6 +287,7 @@ impl Workbench {
     /// `_stopAll`: clear the highlights and drop any run.
     pub(crate) fn word_highlight_stop(&mut self, cx: &mut Context<Self>) {
         self.word_highlight.epoch += 1;
+        self.word_highlight.task = None;
         self.word_highlight.running = false;
         if let Some(s) = self.word_highlight.shown.take() {
             s.view

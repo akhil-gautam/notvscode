@@ -172,6 +172,7 @@ impl Workbench {
         let Some(quick) = self.quick.take() else {
             return;
         };
+        self.workspace_symbols_closed();
         self.context.set_bool("inQuickOpen", false);
         let previous = quick.restore_focus.filter(|h| !h.is_focused(window));
         match (previous, self.active_view()) {

@@ -19,6 +19,7 @@ fn found(name: &str, kind: SymbolKind, container: Option<&str>, file: &str) -> F
         path: PathBuf::from("/ws").join(file),
         range: Some(lsp::Range::default()),
         deprecated: false,
+        resolve: None,
     }
 }
 
@@ -165,4 +166,62 @@ fn nothing_found_says_so(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(200));
     until(cx, "the answer", |cx| !rows(&h, cx).is_empty());
     assert_eq!(rows(&h, cx), [(NO_WORKSPACE_SYMBOLS.to_string(), None)]);
+}
+
+/// A symbol the server gives without a range is resolved before it opens.
+#[gpui::test]
+fn a_symbol_without_a_range_is_resolved_before_it_opens(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--lazy-symbols"]);
+    open_folder(&h, cx);
+    let b = h.file("b.rs", "let x = 1;\nfn helper() {}\n");
+    let a = h.file("a.rs", "fn main() {}\n");
+    h.open(cx, &b);
+    h.open(cx, &a);
+    ready(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-t");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "help");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    until(cx, "the symbols", |cx| !rows(&h, cx).is_empty());
+    cx.simulate_keystrokes(h.any, "enter");
+    until(cx, "the symbol's place", |cx| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let d = wb.active_document().unwrap();
+                d.file_name() == "b.rs"
+                    && d.view.read(cx).editor().selections().primary().head == 14
+            })
+            .unwrap()
+    });
+    assert!(
+        support::fake::server_log(&h, cx)
+            .iter()
+            .any(|l| l == "workspaceSymbol/resolve helper")
+    );
+}
+
+/// Closing the picker cancels the search still out.
+#[gpui::test]
+fn closing_the_picker_cancels_the_search(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--delay", "workspace/symbol", "300"]);
+    let a = h.file("a.rs", "fn main() {}\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-p");
+    cx.simulate_input(h.any, "#ma");
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    until(cx, "the request", |cx| {
+        support::fake::server_log(&h, cx)
+            .iter()
+            .any(|l| l.starts_with("delayed workspace/symbol"))
+    });
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    until(cx, "the cancel", |cx| {
+        support::fake::server_log(&h, cx)
+            .iter()
+            .any(|l| l.starts_with("cancelled "))
+    });
 }

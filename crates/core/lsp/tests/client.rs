@@ -395,3 +395,92 @@ fn the_client_does_not_advertise_what_it_refuses() {
             .is_none()
     );
 }
+
+fn hover_params() -> lsp::HoverParams {
+    lsp::HoverParams {
+        text_document_position_params: lsp::TextDocumentPositionParams::new(
+            lsp::TextDocumentIdentifier::new(uri()),
+            lsp::Position::new(0, 1),
+        ),
+        work_done_progress_params: Default::default(),
+    }
+}
+
+/// The ids the fake saw delayed and cancelled, from its log.
+fn id_in_log(server: &LanguageServer, prefix: &str) -> Option<String> {
+    server
+        .log()
+        .iter()
+        .find_map(|l| l.strip_prefix(prefix).map(str::to_string))
+}
+
+fn log_has(server: &LanguageServer, prefix: &str) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(id) = id_in_log(server, prefix) {
+            return id;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no {prefix:?} in {:?}",
+            server.log()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_request_that_goes_unanswered_times_out_and_the_server_is_told_to_cancel_it() {
+    let (server, rx) = start(&["--delay", "textDocument/hover", "800"]);
+    initialized(&rx);
+    open(&server, "word\n");
+    // Other requests first, so the id is not 1 by luck.
+    for _ in 0..3 {
+        block_on(server.request::<DocumentText>(json!({"uri": uri()}))).unwrap();
+    }
+    let started = std::time::Instant::now();
+    let err = block_on(server.request_within::<request::HoverRequest>(
+        hover_params(),
+        std::time::Duration::from_millis(100),
+    ))
+    .unwrap_err();
+    assert_eq!(err, RequestError::TimedOut);
+    assert!(started.elapsed() < std::time::Duration::from_millis(700));
+    let delayed = log_has(&server, "delayed textDocument/hover ");
+    let cancelled = log_has(&server, "cancelled ");
+    assert_eq!(delayed, cancelled, "the cancel names the request");
+}
+
+#[test]
+fn dropping_a_request_cancels_it() {
+    let (server, rx) = start(&["--delay", "textDocument/hover", "400"]);
+    initialized(&rx);
+    open(&server, "word\n");
+    block_on(server.request::<DocumentText>(json!({"uri": uri()}))).unwrap();
+    let pending = server.request::<request::HoverRequest>(hover_params());
+    let kept = server.request::<request::HoverRequest>(hover_params());
+    drop(pending);
+    let delayed = log_has(&server, "delayed textDocument/hover ");
+    let cancelled = log_has(&server, "cancelled ");
+    assert_eq!(delayed, cancelled);
+    // The other one is answered.
+    assert!(block_on(kept).is_ok());
+    // And a request after the dropped one still gets its own reply.
+    assert!(block_on(server.request::<DocumentText>(json!({"uri": uri()}))).is_ok());
+}
+
+/// A server that answers at once can reply before the send has even returned.
+#[test]
+fn replies_that_beat_the_first_poll_are_not_lost() {
+    for _ in 0..100 {
+        let (server, rx) = start(&[]);
+        initialized(&rx);
+        open(&server, "word\n");
+        let futs: Vec<_> = (0..20)
+            .map(|_| server.request::<DocumentText>(json!({"uri": uri()})))
+            .collect();
+        for f in futs {
+            assert_eq!(block_on(f).unwrap().as_deref(), Some("word\n"));
+        }
+    }
+}

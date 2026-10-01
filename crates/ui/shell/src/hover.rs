@@ -207,6 +207,8 @@ pub(crate) struct HoverState {
     hide_epoch: u64,
     /// The pointer is over the hover.
     over: bool,
+    /// The request in flight: dropping it cancels the request at the server.
+    task: Option<gpui::Task<()>>,
 }
 
 struct Shown {
@@ -237,6 +239,7 @@ impl Workbench {
         let Some(offset) = offset else {
             self.hover.pending = None;
             self.hover.epoch += 1;
+            self.hover.task = None;
             self.hover_schedule_hide(window, cx);
             return;
         };
@@ -292,6 +295,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.hover.epoch += 1;
+        self.hover.task = None;
         let epoch = self.hover.epoch;
         let Some(doc) = self.doc(id).filter(|d| !d.loading) else {
             return;
@@ -354,7 +358,7 @@ impl Workbench {
             }
             _ => None,
         };
-        cx.spawn_in(window, async move |this, cx| {
+        self.hover.task = Some(cx.spawn_in(window, async move |this, cx| {
             let reply: Option<Hover> = match request {
                 Some(r) => match r.await {
                     Ok(h) => h,
@@ -378,8 +382,7 @@ impl Workbench {
                 wb.hover_show(id, offset, markers, reply, cx);
             })
             .await;
-        })
-        .detach();
+        }));
     }
 
     fn hover_show(
@@ -528,6 +531,7 @@ impl Workbench {
     /// Hide the hover and drop any computation.
     pub fn hover_hide(&mut self, cx: &mut Context<Self>) {
         self.hover.epoch += 1;
+        self.hover.task = None;
         self.hover.pending = None;
         self.hover_remove(cx);
     }

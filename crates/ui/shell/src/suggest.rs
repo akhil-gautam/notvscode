@@ -587,20 +587,20 @@ impl Workbench {
             epoch,
         };
         // A session already showing keeps its widget until the reply replaces it.
-        if let Some(old) = self.suggest.take()
-            && old.widget.read(cx).state != WidgetState::Pending
-            && old.doc == id
-        {
-            self.suggest = Some(SuggestSession {
-                widget: old.widget,
-                ..session
-            });
-        } else {
-            if let Some(old) = self.suggest.take() {
-                old.view
-                    .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));
+        match self.suggest.take() {
+            Some(old) if old.doc == id && old.widget.read(cx).state != WidgetState::Pending => {
+                self.suggest = Some(SuggestSession {
+                    widget: old.widget,
+                    ..session
+                });
             }
-            self.suggest = Some(session);
+            old => {
+                if let Some(old) = old {
+                    old.view
+                        .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));
+                }
+                self.suggest = Some(session);
+            }
         }
         if !auto {
             cx.spawn_in(window, async move |this, cx| {
@@ -619,7 +619,8 @@ impl Workbench {
             })
             .detach();
         }
-        cx.spawn_in(window, async move |this, cx| {
+        // A new request replaces the one in flight, which the server is told to cancel.
+        self.suggest_task = Some(cx.spawn_in(window, async move |this, cx| {
             let reply = request.await;
             update_workbench(&this, cx, move |wb, _, cx| {
                 let Some(s) = wb.suggest.as_ref().filter(|s| s.epoch == epoch) else {
@@ -650,8 +651,7 @@ impl Workbench {
                 wb.suggest_resolve_selected(cx);
             })
             .await;
-        })
-        .detach();
+        }));
     }
 
     /// Filter for the cursor now and show what matches, the first (or preselected) item
@@ -738,6 +738,7 @@ impl Workbench {
 
     /// `hideSuggestWidget` and every other way the session ends.
     pub fn suggest_cancel(&mut self, cx: &mut Context<Self>) {
+        self.suggest_task = None;
         if let Some(s) = self.suggest.take() {
             s.view
                 .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));

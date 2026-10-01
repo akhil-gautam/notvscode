@@ -126,6 +126,33 @@ fn format_on_save_formats_before_writing_when_enabled(cx: &mut TestAppContext) {
     assert!(!h.edited(cx), "the formatted text is what was saved");
 }
 
+/// A formatter that is too slow does not hold the save: after the participants timeout the
+/// text is written as it is.
+#[gpui::test]
+fn a_slow_formatter_times_out_and_the_save_writes_the_text_as_it_is(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--format-delay", "3000"]);
+    let p = h.file("a.rs", "x\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(r#"{ "[rust]": { "editor.formatOnSave": true } }"#))
+                .unwrap()
+        })
+        .unwrap();
+    set_text(&h, cx, "y  \n");
+    keys(&h, cx, "cmd-s");
+    // The formatter is working; the save waits.
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "x\n");
+    cx.executor()
+        .advance_clock(nv_shell::format::FORMAT_ON_SAVE_TIMEOUT);
+    until(cx, "the unformatted save", |_| {
+        std::fs::read_to_string(&p).unwrap() == "y  \n"
+    });
+    assert_eq!(marked(&h, cx), "y  \n|");
+}
+
 #[gpui::test]
 fn without_a_formatter_format_document_says_so(cx: &mut TestAppContext) {
     let h = setup(cx, &["--bare"]);

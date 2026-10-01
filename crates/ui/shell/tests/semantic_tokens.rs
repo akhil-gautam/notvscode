@@ -7,7 +7,7 @@ use gpui::TestAppContext;
 use nv_editor_view::SemanticPaint;
 use std::{ops::Range, time::Duration};
 use support::Harness;
-use support::fake::{ready, server_log, setup, until};
+use support::fake::{ready, server_log, setup, setup_with_timeout, until};
 
 fn tokens(h: &Harness, cx: &mut TestAppContext) -> Vec<(Range<usize>, SemanticPaint)> {
     h.window
@@ -112,4 +112,46 @@ fn the_setting_turns_them_off_and_on(cx: &mut TestAppContext) {
     until(cx, "the tokens", |cx| !tokens(&h, cx).is_empty());
     user_settings(&h, cx, r#"{"editor.semanticHighlighting.enabled": false}"#);
     assert!(tokens(&h, cx).is_empty());
+}
+
+/// A server that never answers does not leave the document waiting for good: the request
+/// times out, and the next edit asks again.
+#[gpui::test]
+fn a_request_the_server_never_answers_times_out_and_the_next_edit_asks_again(
+    cx: &mut TestAppContext,
+) {
+    let h = setup_with_timeout(
+        cx,
+        &["--never-answer", "textDocument/semanticTokens/full"],
+        Duration::from_millis(150),
+    );
+    let p = h.file("a.rs", "fn main() {}\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    let ignored = |h: &Harness, cx: &mut TestAppContext| {
+        server_log(h, cx)
+            .iter()
+            .filter(|l| l.starts_with("ignored textDocument/semanticTokens/full"))
+            .count()
+    };
+    until(cx, "the first request", |cx| ignored(&h, cx) == 1);
+    // Past the limit (a real timer, in the client).
+    std::thread::sleep(Duration::from_millis(400));
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: 0..0,
+                        new_text: " ".into(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    until(cx, "the second request", |cx| ignored(&h, cx) == 2);
 }

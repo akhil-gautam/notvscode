@@ -24,7 +24,8 @@
 //! (formatting replaces the whole document), `--no-document-formatting` (range formatting
 //! only), `--format-delay MS` (formatting answers late), `--delay METHOD MS` (that method
 //! answers late), `--include-current` (completions list the word being typed), `--extra-actions N`
-//! (N more rewrites among the code actions).
+//! (N more rewrites among the code actions), `--never-answer METHOD` (that method's
+//! requests are never answered), `--lazy-symbols` (workspace symbols without ranges, to resolve).
 
 // lsp-types keys `WorkspaceEdit::changes` by `Uri`, whose hash and equality are its string
 // (fluent-uri's interior cell is a parse cache).
@@ -69,6 +70,12 @@ pub struct Options {
     pub scan_siblings: bool,
     /// `--delay METHOD MS`: answers that method late (repeatable).
     pub delays: Vec<(String, u64)>,
+    /// `--never-answer METHOD`: requests of that method are logged ("ignored METHOD") and
+    /// never answered (repeatable).
+    pub never: Vec<String>,
+    /// `--lazy-symbols`: workspace symbols come without a range, which `workspaceSymbol/resolve`
+    /// fills in.
+    pub lazy_symbols: bool,
     /// Completions also list the word being typed.
     pub include_current: bool,
     /// `--extra-actions N`: code actions also list N more rewrites ("Extra 1"...).
@@ -94,6 +101,8 @@ impl Options {
                 "--no-document-formatting" => o.no_document_formatting = true,
                 "--scan-siblings" => o.scan_siblings = true,
                 "--include-current" => o.include_current = true,
+                "--lazy-symbols" => o.lazy_symbols = true,
+                "--never-answer" => o.never.extend(it.next().map(str::to_string)),
                 "--extra-actions" => {
                     o.extra_actions = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
                 }
@@ -329,6 +338,9 @@ impl<W: Write> Server<W> {
                 )?;
             }
             "exit" => return Ok(Flow::Exit(if self.shut_down { 0 } else { 1 })),
+            "$/cancelRequest" => {
+                self.log(format!("cancelled {}", params["id"]))?;
+            }
             "textDocument/didOpen" => {
                 let doc = &params["textDocument"];
                 let uri = doc["uri"].as_str().unwrap_or_default().to_string();
@@ -422,6 +434,20 @@ impl<W: Write> Server<W> {
             self.reply(id, Value::Null)?;
             return Ok(Flow::Continue);
         }
+        if self.options.never.iter().any(|m| m == method) {
+            let _ = self.log(format!("ignored {method}"));
+            return Ok(Flow::Continue);
+        }
+        let delay = self
+            .options
+            .delays
+            .iter()
+            .find(|(m, _)| m == method)
+            .map(|(_, ms)| *ms);
+        if let Some(ms) = delay {
+            let _ = self.log(format!("delayed {method} {id}"));
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         let result = match method {
             "fake/documentText" => {
                 let uri = params["uri"].as_str().unwrap_or_default();
@@ -506,7 +532,11 @@ impl<W: Write> Server<W> {
                 "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
                 "full": {"delta": true}
             },
-            "workspaceSymbolProvider": true
+            "workspaceSymbolProvider": if self.options.lazy_symbols {
+                json!({"resolveProvider": true})
+            } else {
+                json!(true)
+            }
         })
     }
 
@@ -533,9 +563,6 @@ impl<W: Write> Server<W> {
                 params["options"], params["range"]
             ));
             std::thread::sleep(Duration::from_millis(self.options.format_delay_ms));
-        }
-        if let Some((_, ms)) = self.options.delays.iter().find(|(m, _)| m == method) {
-            std::thread::sleep(Duration::from_millis(*ms));
         }
         if matches!(method, "textDocument/hover" | "textDocument/definition") {
             let _ = self.log(format!(
@@ -733,7 +760,28 @@ impl<W: Write> Server<W> {
             }
             "workspace/symbol" => {
                 let query = params["query"].as_str().unwrap_or_default().to_lowercase();
+                if self.options.lazy_symbols {
+                    let lazy: Vec<Value> = self
+                        .symbols(&query)
+                        .into_iter()
+                        .map(|s| {
+                            json!({"name": s.name, "kind": js(&s.kind),
+                                "containerName": s.container_name,
+                                "location": {"uri": s.location.uri}})
+                        })
+                        .collect();
+                    return json!(lazy);
+                }
                 js(&self.symbols(&query))
+            }
+            "workspaceSymbol/resolve" => {
+                let name = params["name"].as_str().unwrap_or_default().to_string();
+                let _ = self.log(format!("workspaceSymbol/resolve {name}"));
+                match self.symbols("").into_iter().find(|s| s.name == name) {
+                    Some(s) => json!({"name": s.name, "kind": js(&s.kind),
+                        "containerName": s.container_name, "location": js(&s.location)}),
+                    None => params.clone(),
+                }
             }
             _ => json!("\u{0}unhandled"),
         }

@@ -75,6 +75,8 @@ pub enum AccessRow {
     Symbol {
         path: PathBuf,
         range: Option<nv_lsp::lsp::Range>,
+        /// For a symbol without a range: the server that can resolve it, and the symbol.
+        resolve: Option<(nv_lsp::ServerId, Box<nv_lsp::lsp::WorkspaceSymbol>)>,
     },
     /// A message row ("No matching results"): accepting it does nothing.
     None,
@@ -442,15 +444,22 @@ impl Workbench {
                     view.update(cx, |v, cx| v.update_editor(cx, |e| e.go_to_offset(offset)));
                 }
             }
-            AccessRow::Symbol { path, range } => {
+            AccessRow::Symbol {
+                path,
+                range,
+                resolve,
+            } => {
                 self.close_quick(window, cx);
-                match range {
+                match (range, resolve) {
                     // `Range.collapseToStart`.
-                    Some(r) => {
+                    (Some(r), _) => {
                         let at = nv_lsp::lsp::Range::new(r.start, r.start);
                         self.reveal_lsp_range(path, at, true, window, cx);
                     }
-                    None => self.open_path(path, window, cx),
+                    (None, Some((server, symbol))) => {
+                        self.workspace_symbol_open(path, server, *symbol, window, cx)
+                    }
+                    (None, None) => self.open_path(path, window, cx),
                 }
             }
             AccessRow::File {

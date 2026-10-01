@@ -37,6 +37,10 @@ pub const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 pub const STDERR_TAIL_BYTES: usize = 8 * 1024;
 /// Lines of log (`window/logMessage` and stderr) a server keeps for [`LanguageServer::log`].
 pub const LOG_LINES: usize = 1000;
+/// How long a request may go unanswered before it is given up on and the server is told to
+/// cancel it. VS Code's language client has no limit; this only keeps a server that never
+/// answers from leaving a feature waiting for good.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Identifies a server instance to its owner; a restarted server gets a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -93,6 +97,9 @@ pub enum ServerEvent {
 pub enum RequestError {
     #[error("the language server is not running")]
     Stopped,
+    /// No reply within the limit; the server was told to cancel.
+    #[error("the language server did not answer in time")]
+    TimedOut,
     #[error("{message}")]
     Response { code: i32, message: String },
     #[error("bad reply from the language server: {0}")]
@@ -129,14 +136,14 @@ impl From<async_lsp::Error> for RequestError {
 }
 
 /// A request type of lsp-types 0.97 as async-lsp's (lsp-types 0.95) request trait.
-struct Req<R>(PhantomData<R>);
+pub(crate) struct Req<R>(PhantomData<R>);
 impl<R: Request> async_lsp::lsp_types::request::Request for Req<R> {
     type Params = R::Params;
     type Result = R::Result;
     const METHOD: &'static str = R::METHOD;
 }
 
-struct Note<N>(PhantomData<N>);
+pub(crate) struct Note<N>(PhantomData<N>);
 impl<N: Notification> async_lsp::lsp_types::notification::Notification for Note<N> {
     type Params = N::Params;
     const METHOD: &'static str = N::METHOD;
@@ -179,6 +186,11 @@ pub struct LanguageServer {
     id: ServerId,
     name: String,
     socket: ServerSocket,
+    /// The id the loop gives the next request (see [`crate::pending`]).
+    next_id: Arc<Mutex<i32>>,
+    /// Milliseconds a request may go unanswered.
+    request_timeout_ms: Arc<std::sync::atomic::AtomicU64>,
+    timers: crate::pending::Timers,
     log: Log,
     child: Option<Arc<Mutex<std::process::Child>>>,
     stopping: Arc<Mutex<bool>>,
@@ -257,7 +269,12 @@ impl LanguageServer {
             })
         });
         let stopping = Arc::new(Mutex::new(false));
+        let next_id = Arc::new(Mutex::new(0));
+        let timers = crate::pending::Timers::start(&options.name)?;
         let init = initialize_params(&options, folder);
+        // First on the channel, so it has id 0; the server may take as long as it needs.
+        let initializing =
+            crate::pending::send::<Initialize>(&socket, &next_id, &timers, init, None);
         let handshake_socket = socket.clone();
         let handshake_events = events.clone();
         let thread_child = child.clone();
@@ -267,10 +284,7 @@ impl LanguageServer {
             .name(format!("lsp {name}"))
             .spawn(move || {
                 let handshake = async move {
-                    let result = handshake_socket
-                        .request::<Req<Initialize>>(init)
-                        .await
-                        .map_err(RequestError::from);
+                    let result = initializing.await;
                     let event = match result {
                         Ok(result) => {
                             let _ = handshake_socket
@@ -322,6 +336,11 @@ impl LanguageServer {
             id,
             name: options.name,
             socket,
+            next_id,
+            request_timeout_ms: Arc::new(std::sync::atomic::AtomicU64::new(
+                REQUEST_TIMEOUT.as_millis() as u64,
+            )),
+            timers,
             log,
             child,
             stopping,
@@ -337,18 +356,39 @@ impl LanguageServer {
     }
 
     /// Send a request; the future resolves with the server's reply (it may be awaited on any
-    /// executor).
+    /// executor), with [`RequestError::TimedOut`] after [`REQUEST_TIMEOUT`], or never if it
+    /// is dropped first. Either way the server gets `$/cancelRequest`.
     pub fn request<R: Request>(
         &self,
         params: R::Params,
     ) -> impl Future<Output = Result<R::Result, RequestError>> + Send + 'static + use<R> {
-        let socket = self.socket.clone();
-        async move {
-            socket
-                .request::<Req<R>>(params)
-                .await
-                .map_err(RequestError::from)
-        }
+        let ms = self
+            .request_timeout_ms
+            .load(std::sync::atomic::Ordering::Relaxed);
+        self.request_within::<R>(params, Duration::from_millis(ms))
+    }
+
+    /// Change how long [`LanguageServer::request`] waits.
+    pub fn set_request_timeout(&self, limit: Duration) {
+        self.request_timeout_ms.store(
+            limit.as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// [`LanguageServer::request`] with its own limit.
+    pub fn request_within<R: Request>(
+        &self,
+        params: R::Params,
+        limit: Duration,
+    ) -> impl Future<Output = Result<R::Result, RequestError>> + Send + 'static + use<R> {
+        crate::pending::send::<R>(
+            &self.socket,
+            &self.next_id,
+            &self.timers,
+            params,
+            Some(limit),
+        )
     }
 
     /// Send a notification (dropped, with a debug log, if the server is gone).
@@ -375,12 +415,14 @@ impl LanguageServer {
     pub fn stop(&self) {
         *self.stopping.lock().unwrap_or_else(|e| e.into_inner()) = true;
         let socket = self.socket.clone();
+        let (next_id, timers) = (self.next_id.clone(), self.timers.clone());
         let child = self.child.clone();
         let name = self.name.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("lsp stop {name}"))
             .spawn(move || {
-                let shutdown = socket.request::<Req<Shutdown>>(());
+                let shutdown =
+                    crate::pending::send::<Shutdown>(&socket, &next_id, &timers, (), None);
                 let answered = futures::executor::block_on(timeout(STOP_TIMEOUT, shutdown));
                 if answered.is_none() {
                     tracing::warn!(server = %name, "language server did not answer shutdown");

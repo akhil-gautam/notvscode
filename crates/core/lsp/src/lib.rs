@@ -13,6 +13,7 @@ pub mod hub;
 pub mod launch;
 pub mod locations;
 pub mod markdown;
+mod pending;
 pub mod position;
 pub mod registry;
 pub mod semantic_tokens;

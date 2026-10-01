@@ -14,8 +14,9 @@ use nv_lsp::lsp::{
 };
 use std::time::Duration;
 
-/// How long a save waits for the formatter before it writes the text as it is.
-pub const FORMAT_ON_SAVE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a save waits for the formatter before it writes the text as it is
+/// (`files.participants.timeout`, 60000 ms in VS Code).
+pub const FORMAT_ON_SAVE_TIMEOUT: Duration = Duration::from_secs(60);
 
 type Edits = Result<Vec<TextEdit>, RequestError>;
 

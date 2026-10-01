@@ -13,6 +13,8 @@ pub struct ServerSpec {
     pub languages: Vec<String>,
     pub commands: Vec<ServerCommand>,
     pub initialization_options: Option<Value>,
+    /// How long a request may go unanswered; [`crate::client::REQUEST_TIMEOUT`] when unset.
+    pub request_timeout: Option<std::time::Duration>,
 }
 
 impl ServerSpec {
@@ -28,7 +30,13 @@ impl ServerSpec {
                 })
                 .collect(),
             initialization_options: None,
+            request_timeout: None,
         }
+    }
+
+    pub fn with_request_timeout(mut self, limit: std::time::Duration) -> Self {
+        self.request_timeout = Some(limit);
+        self
     }
 
     pub fn with_initialization_options(mut self, options: Value) -> Self {
