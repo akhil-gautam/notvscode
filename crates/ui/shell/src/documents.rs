@@ -689,6 +689,23 @@ impl Workbench {
                 if self.pending_selection.as_ref().is_some_and(|p| p.0 == path) {
                     self.pending_selection = None;
                 }
+                if self
+                    .pending_lsp_selection
+                    .as_ref()
+                    .is_some_and(|p| p.0 == path)
+                {
+                    self.pending_lsp_selection = None;
+                }
+                if self
+                    .pending_marker_nav
+                    .as_ref()
+                    .is_some_and(|p| p.0 == path)
+                {
+                    self.pending_marker_nav = None;
+                }
+                if self.pending_peek.as_ref().is_some_and(|p| p.0 == path) {
+                    self.pending_peek = None;
+                }
                 self.message = Some(StatusMessage {
                     text: err.to_string(),
                     source: MessageSource::Open(path),

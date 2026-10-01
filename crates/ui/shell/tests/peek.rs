@@ -168,6 +168,45 @@ fn f12_on_the_definition_itself_goes_to_its_references(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn peek_definition_on_the_definition_runs_plain_go_to_references(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn foo\nfoo\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 4);
+    keys(&h, cx, "alt-f12");
+    // The alternative is the registered Go to References, which does not peek.
+    until(cx, "the use", |cx| marked(&h, cx) == "fn foo\n|foo\n");
+    assert!(!is_open(&h, cx));
+}
+
+#[gpui::test]
+fn the_peek_keys_apply_only_while_its_editor_is_the_active_one(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "fn foo\nfoo\nx foo\n");
+    let b = h.file("b.rs", "other\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    cursor_at(&h, cx, 8);
+    keys(&h, cx, "shift-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    let visible = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.context(cx).is_true("referenceSearchVisible")
+            })
+            .unwrap()
+    };
+    assert!(visible(cx));
+    h.open(cx, &b);
+    assert!(!visible(cx), "the peek belongs to a.rs");
+    keys(&h, cx, "escape");
+    assert!(is_open(&h, cx), "escape in b.rs leaves a.rs's peek alone");
+    h.open(cx, &a);
+    assert!(visible(cx));
+}
+
+#[gpui::test]
 fn the_preview_of_a_file_that_is_not_open_fills_in_when_it_is_read(cx: &mut TestAppContext) {
     let h = setup(cx, &["--scan-siblings"]);
     let a = h.file("a.rs", "fn foo\nfoo\n");

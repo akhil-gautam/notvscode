@@ -319,9 +319,10 @@ impl Workbench {
             && !nav.alternative
             && let Some(alternative) = kind.alternative()
         {
+            // The registered Go to References action: no peek, nothing muted.
             let nav = Nav {
                 alternative: true,
-                ..nav
+                ..Nav::default()
             };
             self.goto_location_at(alternative, origin.doc, origin.offset, nav, window, cx);
             return;

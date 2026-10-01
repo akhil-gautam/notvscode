@@ -930,7 +930,12 @@ impl Workbench {
 
     /// `referenceSearchVisible`.
     pub(crate) fn write_peek_context(&self, keys: &mut nv_keymap::ContextKeys) {
-        keys.set_bool("referenceSearchVisible", self.peek.is_some());
+        // Scoped to the editor that owns the peek (VS Code's per-editor context key).
+        let owns = self
+            .peek
+            .as_ref()
+            .is_some_and(|p| self.groups.active_doc() == Some(p.doc));
+        keys.set_bool("referenceSearchVisible", owns);
     }
 }
 
