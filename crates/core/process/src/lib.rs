@@ -79,19 +79,27 @@ impl GroupChild {
 
     /// SIGKILL the whole group now and reap the child (a killed child exits at once). A
     /// process the group was forking at that moment can miss the signal (macOS does not
-    /// retry the fork), so the group is swept again once the child is gone.
+    /// retry the fork), so the group is swept again once the child is gone. Bounded: a child
+    /// that has not exited within [`REAP_WAIT`] (stuck in the kernel) is left to a later
+    /// `wait`, which sweeps then.
     pub fn kill(&mut self) {
         if !self.finished {
             signal_group(self.child.id());
         }
         let _ = self.child.kill();
-        let _ = self.wait();
+        let deadline = Instant::now() + REAP_WAIT;
+        while !self.finished && Instant::now() < deadline {
+            match self.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => thread::sleep(Duration::from_millis(1)),
+            }
+        }
     }
 
-    /// Kill the group and reap the child.
+    /// Kill the group and reap the child, however long that takes.
     pub fn kill_and_wait(&mut self) -> Option<ExitStatus> {
         self.kill();
-        self.child.wait().ok()
+        self.wait().ok()
     }
 
     /// The child has exited: kill what is left of its group, until nothing is.
@@ -109,8 +117,13 @@ impl GroupChild {
     }
 }
 
-/// How many times [`GroupChild::kill_group`] signals a group that still has members.
-const SWEEPS: usize = 100;
+/// How many times [`GroupChild::kill_group`] signals a group that still has members (1 ms
+/// apart). Stragglers of a fork race need one or two; a group kept alive by a zombie whose
+/// parent left it would take them all.
+const SWEEPS: usize = 20;
+
+/// How long [`GroupChild::kill`] waits for the killed child to exit.
+pub const REAP_WAIT: Duration = Duration::from_millis(100);
 
 /// SIGKILL process group `pgid`. False when it has no members left (or cannot be signalled).
 fn signal_group(pgid: u32) -> bool {
