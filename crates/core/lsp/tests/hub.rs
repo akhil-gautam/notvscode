@@ -746,6 +746,77 @@ fn a_server_asked_for_before_the_login_environment_is_ready_starts_when_it_is() 
     );
 }
 
+/// A login shell whose profile backgrounds a job holding its stdout never prints the
+/// environment. The servers parked for it still start, on the process's own environment,
+/// once the capture gives up at its deadline, and nothing of the shell's group is left.
+#[test]
+fn servers_parked_for_a_login_shell_that_never_answers_start_on_the_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    install(&bin, "nv-fake-lsp");
+    let program = bin.join("nv-fake-lsp");
+    let pid = dir.path().join("pid");
+    let shell = dir.path().join("shell");
+    std::fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\necho $$ > {}\nsleep 100 &\nexit 0\n",
+            pid.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let login = nv_lsp::shell_env::LoginEnv::new(shell, Duration::from_secs(5));
+    login.start();
+    let program = program.to_str().unwrap().to_string();
+    let mut hub = LspHub::new(HubConfig {
+        registry: Registry {
+            specs: vec![ServerSpec::new("Fake", &["fake"], &[(&program, &[])])],
+        },
+        search: SearchPath::login(login.clone()),
+        launcher: Arc::new(common::fake_launcher),
+    });
+    hub.set_workspace(Some(PathBuf::from("/ws")));
+    let a = path("a.fake");
+    let started = Instant::now();
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "open waited"
+    );
+    assert!(hub.running().is_empty(), "parked while the shell is read");
+    let events = pump(&mut hub, "the server after the capture gave up", |h, _| {
+        h.server_for(&a).is_some()
+    });
+    assert!(login.finished());
+    assert_eq!(
+        login.captured(),
+        None,
+        "no environment: the process's is used"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, HubEvent::Missing { .. })),
+        "{events:?}"
+    );
+    let leader: u32 = std::fs::read_to_string(&pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while std::process::Command::new("kill")
+        .args(["-0", "--", &format!("-{leader}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        assert!(Instant::now() < until, "the shell's group is alive");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A server that closes its output but stays alive is killed by the reaper; the hub hears
 /// of it as a server that failed to start (it never initialized), and the restart command
 /// starts a working one.

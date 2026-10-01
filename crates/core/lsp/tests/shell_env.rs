@@ -154,3 +154,92 @@ fn the_shell_runs_in_its_own_process_group() {
     assert_eq!(ids.len(), 2, "{text}");
     assert_eq!(ids[0], ids[1], "the shell leads its own group");
 }
+
+/// Whether any process of the group led by `leader` is alive.
+fn group_alive(leader: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", "--", &format!("-{leader}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Waits (a signalled process takes a moment to be gone) until the group is.
+fn assert_group_gone(leader: u32) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while group_alive(leader) {
+        assert!(Instant::now() < until, "the group of {leader} is alive");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn leader_pid(file: &Path) -> u32 {
+    std::fs::read_to_string(file)
+        .unwrap()
+        .trim()
+        .parse()
+        .expect("the shell wrote its pid")
+}
+
+/// A profile that backgrounds a job holding the shell's stdout, then exits without printing
+/// the environment: the pipe never closes. The capture still ends at the deadline (it
+/// used to wait for the end of the pipe for ever), falls back, and nothing of the shell's
+/// group is left.
+#[test]
+fn a_job_holding_stdout_cannot_hang_the_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = dir.path().join("pid");
+    let shell = fake_shell(
+        dir.path(),
+        &format!("echo $$ > {}\nsleep 100 &\nexit 0", pid.display()),
+    );
+    let start = Instant::now();
+    assert_eq!(resolve(&shell, Duration::from_secs(5)), None);
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_group_gone(leader_pid(&pid));
+}
+
+/// The same, with a shell that never finishes: killed at the deadline with its group.
+#[test]
+fn a_shell_that_hangs_is_killed_with_everything_it_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = dir.path().join("pid");
+    let shell = fake_shell(
+        dir.path(),
+        &format!("echo $$ > {}\nsleep 100 &\nsleep 100", pid.display()),
+    );
+    let start = Instant::now();
+    assert_eq!(resolve(&shell, Duration::from_secs(3)), None);
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_group_gone(leader_pid(&pid));
+}
+
+/// `LoginEnv::wait` returns by the deadline whatever the profile does, with no environment.
+#[test]
+fn waiting_for_a_login_environment_ends_by_its_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = dir.path().join("pid");
+    let shell = fake_shell(
+        dir.path(),
+        &format!("echo $$ > {}\nsleep 100 &\nexit 0", pid.display()),
+    );
+    let env = LoginEnv::new(shell, Duration::from_secs(5));
+    let start = Instant::now();
+    assert_eq!(env.wait(), None);
+    assert!(env.finished());
+    assert_eq!(env.captured(), None);
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_group_gone(leader_pid(&pid));
+}
