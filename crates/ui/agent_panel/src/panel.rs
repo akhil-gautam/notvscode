@@ -9,8 +9,8 @@ use crate::{
     pickers::OpenMenu,
 };
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
-    Subscription, Task, Window, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, ScrollHandle,
+    Subscription, Task, WeakEntity, Window, px,
 };
 use nv_agent_host::{AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, Status};
 use nv_chat::markdown::Block;
@@ -22,7 +22,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Parsed markdown by (entry, block): the text length it was parsed at, the blocks.
@@ -30,6 +30,53 @@ pub(crate) type MarkdownCache = HashMap<(usize, usize), (usize, Rc<Vec<Block>>)>
 
 /// How long an agent gets to exit on EOF when the app quits, before its group is killed.
 const QUIT_GRACE: Duration = Duration::from_millis(500);
+
+/// The app's panels, stopped together when it quits ([`stop_on_quit`]).
+#[derive(Default)]
+struct QuitList(Vec<WeakEntity<AgentPanel>>);
+
+impl Global for QuitList {}
+
+/// Stop this panel's agent when the app quits (cmd+q, the Quit menu, the system logging out),
+/// before it exits: nothing is left running to finish that later. All panels quit together.
+fn stop_on_quit(cx: &mut Context<AgentPanel>) {
+    if !cx.has_global::<QuitList>() {
+        cx.set_global(QuitList::default());
+        App::on_app_quit(cx, |cx| {
+            stop_all(cx);
+            async {}
+        })
+        .detach();
+    }
+    let me = cx.weak_entity();
+    let list = &mut cx.global_mut::<QuitList>().0;
+    list.retain(|p| p.upgrade().is_some());
+    list.push(me);
+}
+
+/// Every panel's agent is told to exit first; then they share one grace, so a quit with
+/// several windows waits one grace, not one per window.
+fn stop_all(cx: &mut App) {
+    let panels: Vec<Entity<AgentPanel>> = cx
+        .try_global::<QuitList>()
+        .map(|l| l.0.iter().filter_map(WeakEntity::upgrade).collect())
+        .unwrap_or_default();
+    for p in &panels {
+        p.update(cx, |p, _| {
+            if let Some(s) = p.session_mut() {
+                s.shutdown();
+            }
+        });
+    }
+    let deadline = Instant::now() + QUIT_GRACE;
+    for p in &panels {
+        p.update(cx, |p, _| {
+            if let Some(s) = p.session_mut() {
+                s.stop_by(deadline);
+            }
+        });
+    }
+}
 
 /// How often a running turn re-renders on its own (terminal output streams in without
 /// session input).
@@ -198,14 +245,7 @@ impl AgentPanel {
                 ChatInputEvent::Submit => this.submit(cx),
             },
         );
-        // Quitting (cmd+q, the Quit menu, the system logging out) stops the agent and what it
-        // started before the app exits; nothing is left running to finish that later.
-        let quit = cx.on_app_quit(|this: &mut Self, _| {
-            if let Conversation::Live(session) = &mut this.conversation {
-                session.shutdown_now(QUIT_GRACE);
-            }
-            async {}
-        });
+        stop_on_quit(cx);
         let thread = Thread::new(cwd.clone(), now_ms());
         AgentPanel {
             focus_handle: cx.focus_handle(),
@@ -240,7 +280,7 @@ impl AgentPanel {
             in_input: false,
             pump: None,
             ticker: None,
-            _subs: vec![sub, quit],
+            _subs: vec![sub],
         }
     }
 
