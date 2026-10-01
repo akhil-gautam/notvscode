@@ -570,8 +570,11 @@ fn resolved_edits_are_dropped_when_the_text_changed_meanwhile(cx: &mut TestAppCo
     );
 }
 
+/// With a late edit in play (the accept joins it), typing after is still its own step. (The
+/// group is Mixed here, which never joins typing; the pure-insertion test below is the one
+/// that depends on the stop after the accept.)
 #[gpui::test]
-fn typing_right_after_an_accept_is_its_own_undo_step(cx: &mut TestAppContext) {
+fn typing_after_an_accept_with_late_edits_is_its_own_undo_step(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     let p = h.file("a.rs", "Impo\n");
     h.open(cx, &p);
@@ -624,10 +627,15 @@ fn typing_after_a_pure_insertion_accept_is_its_own_undo_step(cx: &mut TestAppCon
     ready(&h, cx);
     suggest_at(&h, cx, 15);
     keys(&h, cx, "enter");
-    wait_ms(cx, 300);
+    // Wait for the item to go in, then type at once, well inside the 300 ms in which the
+    // buffer would join the typing to the insertion if the accept left no undo stop.
+    until(cx, "the item to go in", |cx| {
+        h.text(cx) != "let apple = 1;\n\n"
+    });
     let accepted = h.text(cx);
-    assert_ne!(accepted, "let apple = 1;\n\n", "an item went in");
     typed(&h, cx, "x");
     keys(&h, cx, "cmd-z");
     assert_eq!(h.text(cx), accepted, "one undo takes back only the x");
+    keys(&h, cx, "cmd-z");
+    assert_eq!(h.text(cx), "let apple = 1;\n\n", "and the next the item");
 }
