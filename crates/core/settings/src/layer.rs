@@ -87,6 +87,7 @@ impl Layer {
             "editor.cursorBlinking": "blink",
             "workbench.colorTheme": "Dark 2026",
             "workbench.iconTheme": "vs-seti",
+            "workbench.editor.preventPinnedEditorClose": "keyboardAndMouse",
             "files.autoSave": "off",
             "files.autoSaveDelay": 1000,
             "files.eol": "auto",

@@ -278,3 +278,16 @@ fn settings_files_live_where_vs_code_users_expect() {
     let user = nv_settings::user_settings_path().unwrap();
     assert!(user.ends_with("Library/Application Support/notvscode/settings.json"));
 }
+
+/// `workbench.editor.preventPinnedEditorClose` ships in the default layer as
+/// `keyboardAndMouse`; a user layer overrides it.
+#[test]
+fn prevent_pinned_editor_close_defaults_to_keyboard_and_mouse() {
+    let key = concat!("workbench.editor.", "preventPinnedEditorClose");
+    let mut store = SettingsStore::new();
+    assert_eq!(store.value(key), Some(json!("keyboardAndMouse")));
+    store
+        .set_user(Some(&format!(r#"{{"{key}": "never"}}"#)))
+        .expect("valid user settings");
+    assert_eq!(store.value(key), Some(json!("never")));
+}
