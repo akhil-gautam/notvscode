@@ -182,6 +182,8 @@ pub struct LspHub {
     failed: HashSet<(usize, PathBuf)>,
     /// Specs whose missing program was reported.
     missing: HashSet<usize>,
+    /// A thread waits for the login environment, to tell the hub when it is there.
+    awaiting_env: bool,
     events: Vec<HubEvent>,
 }
 
@@ -208,6 +210,7 @@ impl LspHub {
             documents: HashMap::new(),
             failed: HashSet::new(),
             missing: HashSet::new(),
+            awaiting_env: false,
             events: Vec::new(),
         }
     }
@@ -536,6 +539,12 @@ impl LspHub {
 
     /// Handle one of the servers' events; `now` is the time it arrived.
     pub fn handle(&mut self, id: ServerId, event: ServerEvent, now: Instant) {
+        if matches!(event, ServerEvent::EnvironmentReady) {
+            self.awaiting_env = false;
+            self.retry_missing();
+            self.events.push(HubEvent::CapabilitiesChanged);
+            return;
+        }
         let Some(ix) = self.servers.iter().position(|i| i.server.id() == id) else {
             // A stopped server's last words.
             if let ServerEvent::Request(_) = event {
@@ -592,7 +601,7 @@ impl LspHub {
                     params,
                 });
             }
-            ServerEvent::Progress(_) => {}
+            ServerEvent::Progress(_) | ServerEvent::EnvironmentReady => {}
             ServerEvent::Refresh(method) => {
                 self.events.push(HubEvent::Refresh {
                     server: name,
@@ -774,6 +783,13 @@ impl LspHub {
         {
             return Some(i.server.id());
         }
+        // The login shell is still being read: wait for it on a thread, not here, and start
+        // the server when it is done. Not a missing program (yet).
+        if self.config.search.pending() {
+            self.await_environment();
+            self.missing.insert(spec);
+            return None;
+        }
         let started = self.start(spec, &root);
         if started.is_none() && !self.failed.contains(&(spec, root)) && self.missing.insert(spec) {
             self.events.push(HubEvent::Missing {
@@ -782,6 +798,21 @@ impl LspHub {
             });
         }
         started
+    }
+
+    /// Have the hub told, through its event channel, when the login environment is read.
+    fn await_environment(&mut self) {
+        let SearchPath::Login(env) = &self.config.search else {
+            return;
+        };
+        if std::mem::replace(&mut self.awaiting_env, true) {
+            return;
+        }
+        let (env, tx) = (env.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            env.wait();
+            let _ = tx.send_blocking((ServerId(0), ServerEvent::EnvironmentReady));
+        });
     }
 
     /// Start the spec's server at `root`. `None` when its program is missing, or it could

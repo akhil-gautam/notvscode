@@ -132,6 +132,9 @@ pub enum ServerEvent {
     Refresh(String),
     Request(ServerRequest),
     Exited(ExitInfo),
+    /// Not from a server: the login shell's environment has been read (see
+    /// [`crate::shell_env`]), so the servers that waited for it can start.
+    EnvironmentReady,
 }
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]

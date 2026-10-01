@@ -5,9 +5,13 @@
 //! limit; if that fails the current environment is used.
 use std::{
     io::Read,
-    path::Path,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::OnceLock,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -20,32 +24,97 @@ pub const MARKER: &str = "NV_LOGIN_ENV_5d1c0b9e";
 /// VS Code gives the shell ten seconds.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
-static LOGIN_ENV: OnceLock<Option<Env>> = OnceLock::new();
+/// One read of the login environment: started on a thread of its own, waited for only by
+/// whoever needs the result.
+pub struct LoginEnv {
+    shell: PathBuf,
+    timeout: Duration,
+    cell: OnceLock<Option<Env>>,
+    started: AtomicBool,
+}
+
+impl std::fmt::Debug for LoginEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginEnv")
+            .field("shell", &self.shell)
+            .field("finished", &self.finished())
+            .finish()
+    }
+}
+
+impl PartialEq for LoginEnv {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+impl Eq for LoginEnv {}
+
+impl LoginEnv {
+    pub fn new(shell: PathBuf, timeout: Duration) -> Arc<Self> {
+        Arc::new(LoginEnv {
+            shell,
+            timeout,
+            cell: OnceLock::new(),
+            started: AtomicBool::new(false),
+        })
+    }
+
+    /// Begin reading on another thread (once).
+    pub fn start(self: &Arc<Self>) {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let this = self.clone();
+        std::thread::spawn(move || {
+            this.wait();
+        });
+    }
+
+    /// The environment, waiting for the read if it is still running (or running it here if
+    /// nobody started it). `None`: the shell did not answer; use the current environment.
+    pub fn wait(&self) -> Option<&Env> {
+        self.cell
+            .get_or_init(|| resolve(&self.shell, self.timeout))
+            .as_ref()
+    }
+
+    /// Whether the read is over, whatever it found.
+    pub fn finished(&self) -> bool {
+        self.cell.get().is_some()
+    }
+
+    /// The environment if the read is over and found one, without waiting.
+    pub fn captured(&self) -> Option<&Env> {
+        self.cell.get().and_then(Option::as_ref)
+    }
+}
+
+/// The app's one read, of `$SHELL`.
+pub fn global() -> &'static Arc<LoginEnv> {
+    static GLOBAL: OnceLock<Arc<LoginEnv>> = OnceLock::new();
+    GLOBAL.get_or_init(|| {
+        let shell = std::env::var_os("SHELL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/bin/zsh".into());
+        LoginEnv::new(shell, TIMEOUT)
+    })
+}
 
 /// Begin reading the login environment on another thread; called first thing at startup so
 /// the shell runs while the app starts.
 pub fn start_capture() {
-    std::thread::spawn(|| {
-        login_env();
-    });
+    global().start();
 }
 
-/// The login environment, waiting for the read if it is still running. `None`: the shell
-/// did not answer; use the current environment.
+/// The login environment, waiting for the read if it is still running. Not for the main
+/// thread.
 pub fn login_env() -> Option<&'static Env> {
-    LOGIN_ENV
-        .get_or_init(|| {
-            let shell = std::env::var_os("SHELL")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| "/bin/zsh".into());
-            resolve(&shell, TIMEOUT)
-        })
-        .as_ref()
+    global().wait()
 }
 
 /// The login environment if it has been read by now, without waiting.
 pub fn captured() -> Option<&'static Env> {
-    LOGIN_ENV.get().and_then(Option::as_ref)
+    global().captured()
 }
 
 /// Run `shell -ilc` and read the environment it prints between the markers. `None` when the
@@ -56,6 +125,8 @@ pub fn resolve(shell: &Path, timeout: Duration) -> Option<Env> {
         .arg("-ilc")
         .arg(script)
         .env("NV_RESOLVING_ENVIRONMENT", "1")
+        // A group of its own: a terminal's job control cannot stop an interactive shell.
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -99,7 +170,13 @@ fn parse(output: &[u8]) -> Option<Env> {
         .split('\0')
         .filter_map(|record| {
             let (name, value) = record.split_once('=')?;
-            (!name.is_empty()).then(|| (name.to_string(), value.to_string()))
+            // The capture's own variable, and what only describes the shell that ran: the
+            // working directory (servers get theirs), its nesting level and last command.
+            let skipped = matches!(
+                name,
+                "NV_RESOLVING_ENVIRONMENT" | "PWD" | "OLDPWD" | "SHLVL" | "_"
+            );
+            (!name.is_empty() && !skipped).then(|| (name.to_string(), value.to_string()))
         })
         .collect();
     (!env.is_empty()).then_some(env)

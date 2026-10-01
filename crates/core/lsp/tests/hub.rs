@@ -677,3 +677,50 @@ fn diagnostics_for_an_older_version_of_the_document_are_dropped() {
     // No version, or a file the hub has not open, is not judged.
     assert_eq!(publish(&mut hub, None), 1);
 }
+
+/// Servers that are asked for while the login shell is still being read wait for it on a
+/// background thread instead of being reported missing, then start with its `PATH`.
+#[test]
+fn a_server_asked_for_before_the_login_environment_is_ready_starts_when_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    install(&bin, "nv-fake-lsp");
+    let shell = dir.path().join("shell");
+    std::fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\nsleep 1\nprintf '%s' {m}; printf 'PATH={b}\\0'; printf '%s' {m}\n",
+            m = nv_lsp::shell_env::MARKER,
+            b = bin.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let login = nv_lsp::shell_env::LoginEnv::new(shell, Duration::from_secs(10));
+    login.start();
+    let mut hub = LspHub::new(HubConfig {
+        registry: Registry {
+            specs: vec![ServerSpec::new("Fake", &["fake"], &[("nv-fake-lsp", &[])])],
+        },
+        search: SearchPath::login(login),
+        launcher: Arc::new(common::fake_launcher),
+    });
+    hub.set_workspace(Some(PathBuf::from("/ws")));
+    let a = path("a.fake");
+    let started = Instant::now();
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "open waited"
+    );
+    assert!(hub.running().is_empty());
+    let events = pump(&mut hub, "the server after the shell", |h, _| {
+        h.server_for(&a).is_some()
+    });
+    assert!(
+        !events.iter().any(|e| matches!(e, HubEvent::Missing { .. })),
+        "{events:?}"
+    );
+}

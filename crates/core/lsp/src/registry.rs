@@ -113,6 +113,9 @@ pub enum SearchPath {
     /// Every program resolves to its own name (tests, with a launcher that runs servers in
     /// process).
     Verbatim,
+    /// The `PATH` of the login shell once it has been read, until then the process's own
+    /// (see [`crate::shell_env`]). Never waits.
+    Login(std::sync::Arc<crate::shell_env::LoginEnv>),
 }
 
 impl SearchPath {
@@ -149,25 +152,50 @@ impl SearchPath {
         SearchPath::Dirs(dirs)
     }
 
-    /// Like [`SearchPath::from_env`] with the login shell's `PATH` (see
-    /// [`crate::shell_env`]) in place of the process's, when the shell gave one. Waits for
-    /// the shell if it is still running.
+    /// The app's search path: the login shell's `PATH` (see [`crate::shell_env`]) in place
+    /// of the process's once the shell has been read. Does not wait for it.
     pub fn from_login_env() -> Self {
-        let login = crate::shell_env::login_env()
-            .and_then(|env| env.iter().find(|(k, _)| k == "PATH"))
-            .map(|(_, v)| std::ffi::OsString::from(v));
-        Self::with_path(login.or_else(|| std::env::var_os("PATH")))
+        SearchPath::Login(crate::shell_env::global().clone())
+    }
+
+    /// Follow `env`.
+    pub fn login(env: std::sync::Arc<crate::shell_env::LoginEnv>) -> Self {
+        SearchPath::Login(env)
+    }
+
+    /// Whether this path still waits for the login shell to be read.
+    pub fn pending(&self) -> bool {
+        matches!(self, SearchPath::Login(env) if !env.finished())
+    }
+
+    /// The directories to look in now.
+    fn dirs(&self) -> Vec<PathBuf> {
+        match self {
+            SearchPath::Dirs(dirs) => dirs.clone(),
+            SearchPath::Verbatim => Vec::new(),
+            SearchPath::Login(env) => {
+                let login = env
+                    .captured()
+                    .and_then(|env| env.iter().find(|(k, _)| k == "PATH"))
+                    .map(|(_, v)| std::ffi::OsString::from(v));
+                match Self::with_path(login.or_else(|| std::env::var_os("PATH"))) {
+                    SearchPath::Dirs(dirs) => dirs,
+                    _ => Vec::new(),
+                }
+            }
+        }
     }
 
     /// The full path of `program` (an absolute path is checked as is).
     pub fn find(&self, program: &Path) -> Option<PathBuf> {
         match self {
             SearchPath::Verbatim => Some(program.to_path_buf()),
-            SearchPath::Dirs(dirs) => {
+            _ => {
                 if program.is_absolute() {
                     return is_executable(program).then(|| program.to_path_buf());
                 }
-                dirs.iter()
+                self.dirs()
+                    .iter()
                     .map(|d| d.join(program))
                     .find(|p| is_executable(p))
             }
