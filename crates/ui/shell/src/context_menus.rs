@@ -34,6 +34,8 @@ pub const EDITOR_CONTEXT: MenuId = MenuId("EditorContext");
 pub const EDITOR_TITLE_CONTEXT: MenuId = MenuId("EditorTitleContext");
 /// A row (or the empty area) of the Explorer.
 pub const EXPLORER_CONTEXT: MenuId = MenuId("ExplorerContext");
+/// The tab menu's "Split & Move" submenu (`MenuId.EditorSplitMoveSubmenu`).
+pub const EDITOR_SPLIT_MOVE_SUBMENU: MenuId = MenuId("EditorSplitMoveSubmenu");
 /// A row of the Search view's results.
 pub const SEARCH_CONTEXT: MenuId = MenuId("SearchContext");
 /// The panel's tab bar.
@@ -80,6 +82,24 @@ const fn cmd(
         order,
         when,
         precondition,
+    }
+}
+
+const fn sub(
+    menu: MenuId,
+    submenu: MenuId,
+    title: &'static str,
+    group: &'static str,
+    order: f32,
+) -> MenuItem {
+    MenuItem {
+        menu,
+        kind: Kind::Submenu(submenu),
+        title,
+        group,
+        order,
+        when: "",
+        precondition: "",
     }
 }
 
@@ -242,11 +262,73 @@ pub const MENU_ITEMS: &[MenuItem] = &[
     ),
     cmd(
         EDITOR_TITLE_CONTEXT,
+        "workbench.action.pinEditor",
+        "Pin",
+        "3_preview",
+        20.,
+        "!activeEditorIsPinned",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
+        "workbench.action.unpinEditor",
+        "Unpin",
+        "3_preview",
+        20.,
+        "activeEditorIsPinned",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE_CONTEXT,
         "workbench.action.splitEditor",
         "Split Right",
         "5_split",
         10.,
         "!splitEditorsVertically",
+        "",
+    ),
+    sub(
+        EDITOR_TITLE_CONTEXT,
+        EDITOR_SPLIT_MOVE_SUBMENU,
+        "Split & Move",
+        "5_split",
+        15.,
+    ),
+    // MenuId.EditorSplitMoveSubmenu (a row of groups has no Up / Down / Above / Below)
+    cmd(
+        EDITOR_SPLIT_MOVE_SUBMENU,
+        "workbench.action.splitEditorLeft",
+        "Split Left",
+        "1_split",
+        30.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_SPLIT_MOVE_SUBMENU,
+        "workbench.action.splitEditorRight",
+        "Split Right",
+        "1_split",
+        40.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_SPLIT_MOVE_SUBMENU,
+        "workbench.action.moveEditorToLeftGroup",
+        "Move Left",
+        "2_move",
+        30.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_SPLIT_MOVE_SUBMENU,
+        "workbench.action.moveEditorToRightGroup",
+        "Move Right",
+        "2_move",
+        40.,
+        "",
         "",
     ),
     // MenuId.ExplorerContext
@@ -688,6 +770,7 @@ impl Workbench {
         let Some(t) = g.tabs().get(tab) else { return };
         let Some(doc) = self.doc(t.doc) else { return };
         let (id, preview, count) = (doc.id, t.preview, g.tabs().len());
+        let sticky = g.is_sticky(tab);
         let mut keys = ContextKeys::new();
         // The tab strip is not the editor: its labels show the bindings that hold outside it
         // (`alt+cmd+c`, not the editor's `cmd+k alt+cmd+c`).
@@ -703,6 +786,7 @@ impl Workbench {
         keys.set_bool("isFileSystemResource", doc.path.is_some());
         keys.set_bool("config.workbench.editor.enablePreview", true);
         keys.set_bool("activeEditorIsNotPreview", !preview);
+        keys.set_bool("activeEditorIsPinned", sticky);
         keys.set_bool("splitEditorsVertically", false);
         self.show_context_menu(
             MenuRequest {

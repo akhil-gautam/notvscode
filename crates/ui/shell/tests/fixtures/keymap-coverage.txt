@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 167 implemented, 836 deferred
-# when keys: 46 implemented, 389 deferred
+# commands: 171 implemented, 832 deferred
+# when keys: 47 implemented, 388 deferred
 implemented actions.find
 implemented actions.findWithSelection
 implemented cancelSelection
@@ -152,6 +152,7 @@ implemented workbench.action.openEditorAtIndex9
 implemented workbench.action.openRecent
 implemented workbench.action.openSettings
 implemented workbench.action.output.toggleOutput
+implemented workbench.action.pinEditor
 implemented workbench.action.previousEditor
 implemented workbench.action.quickOpen
 implemented workbench.action.quickOpenSelectNext
@@ -161,10 +162,13 @@ implemented workbench.action.search.toggleQueryDetails
 implemented workbench.action.selectTheme
 implemented workbench.action.showCommands
 implemented workbench.action.splitEditor
+implemented workbench.action.splitEditorLeft
+implemented workbench.action.splitEditorRight
 implemented workbench.action.terminal.toggleTerminal
 implemented workbench.action.toggleAuxiliaryBar
 implemented workbench.action.togglePanel
 implemented workbench.action.toggleSidebarVisibility
+implemented workbench.action.unpinEditor
 implemented workbench.actions.view.problems
 implemented workbench.debug.action.toggleRepl
 implemented workbench.view.explorer
@@ -872,7 +876,6 @@ deferred workbench.action.nextEditorInGroup
 deferred workbench.action.openAgentsWindow
 deferred workbench.action.openChat
 deferred workbench.action.openGlobalKeybindings
-deferred workbench.action.pinEditor
 deferred workbench.action.previousEditorInGroup
 deferred workbench.action.quickInputBack
 deferred workbench.action.quickOpenLeastRecentlyUsedEditorInGroup
@@ -898,9 +901,7 @@ deferred workbench.action.showHover
 deferred workbench.action.speech.stopReadAloud
 deferred workbench.action.splitEditorDown
 deferred workbench.action.splitEditorInGroup
-deferred workbench.action.splitEditorLeft
 deferred workbench.action.splitEditorOrthogonal
-deferred workbench.action.splitEditorRight
 deferred workbench.action.splitEditorUp
 deferred workbench.action.switchWindow
 deferred workbench.action.tasks.build
@@ -982,7 +983,6 @@ deferred workbench.action.toggleEditorGroupLayout
 deferred workbench.action.toggleFullScreen
 deferred workbench.action.toggleMaximizeEditorGroup
 deferred workbench.action.toggleZenMode
-deferred workbench.action.unpinEditor
 deferred workbench.action.zoomIn
 deferred workbench.action.zoomOut
 deferred workbench.action.zoomReset
@@ -1006,6 +1006,7 @@ deferred workbench.view.debug
 deferred workbench.view.extensions
 deferred workbench.view.scm
 when-implemented activeEditorGroupEmpty
+when-implemented activeEditorIsPinned
 when-implemented editorFocus
 when-implemented editorHasMultipleSelections
 when-implemented editorHasSelection
@@ -1070,7 +1071,6 @@ when-deferred activeCustomEditorId
 when-deferred activeEditor
 when-deferred activeEditorCanSplitInGroup
 when-deferred activeEditorHasCommentingRange
-when-deferred activeEditorIsPinned
 when-deferred activeViewlet
 when-deferred agentSessionHasMultipleSelected
 when-deferred agentSessionIsArchived

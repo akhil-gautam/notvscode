@@ -406,3 +406,86 @@ fn a_moved_editor_arrives_pinned_and_the_targets_preview_stays() {
     };
     assert_eq!(previews(&g), Some(1));
 }
+
+/// One group's tabs as `^c a b`: `^` marks the sticky (pinned) tabs.
+fn sticky_row(g: &EditorGroups<char>, group: usize) -> String {
+    let grp = &g.groups()[group];
+    grp.tabs()
+        .iter()
+        .enumerate()
+        .map(|(i, t)| format!("{}{}", if grp.is_sticky(i) { "^" } else { "" }, t.doc))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn abc() -> EditorGroups<char> {
+    let mut g = EditorGroups::new();
+    for d in ['a', 'b', 'c'] {
+        g.open(d, Pinned, None);
+    }
+    g
+}
+
+#[test]
+fn a_pinned_tab_moves_to_the_end_of_the_pinned_region() {
+    let mut g = abc();
+    g.stick(0, 'c');
+    assert_eq!(sticky_row(&g, 0), "^c a b");
+    g.stick(0, 'b');
+    assert_eq!(sticky_row(&g, 0), "^c ^b a");
+    assert_eq!(g.groups()[0].sticky_count(), 2);
+    // Pinning a pinned tab changes nothing.
+    g.stick(0, 'c');
+    assert_eq!(sticky_row(&g, 0), "^c ^b a");
+}
+
+#[test]
+fn an_unpinned_tab_becomes_the_first_unpinned_one() {
+    let mut g = abc();
+    g.stick(0, 'c');
+    g.stick(0, 'b');
+    g.unstick(0, 'c');
+    assert_eq!(sticky_row(&g, 0), "^b c a");
+    g.unstick(0, 'a');
+    assert_eq!(sticky_row(&g, 0), "^b c a", "an unpinned tab stays");
+}
+
+#[test]
+fn pinning_keeps_the_active_tab_and_makes_a_preview_permanent() {
+    let mut g = EditorGroups::new();
+    g.open('a', Pinned, None);
+    g.open('b', Preview, None);
+    g.stick(0, 'b');
+    assert_eq!(sticky_row(&g, 0), "^b a");
+    assert!(!g.groups()[0].tabs()[0].preview);
+    assert_eq!(g.active_doc(), Some('b'));
+    assert_eq!(g.groups()[0].active_index(), Some(0));
+}
+
+#[test]
+fn a_tab_never_lands_among_the_pinned_ones_unless_it_is_pinned() {
+    let mut g = abc();
+    g.stick(0, 'c');
+    g.stick(0, 'b');
+    // Dragging a to the front stops after the pinned region.
+    g.move_tab(0, 2, 0);
+    assert_eq!(sticky_row(&g, 0), "^c ^b a");
+    // Dragging a pinned tab out of the region stops at its end.
+    g.move_tab(0, 0, 2);
+    assert_eq!(sticky_row(&g, 0), "^b ^c a");
+    // A tab dropped from another group at index 0 lands after the pinned ones.
+    g.focus_group(1);
+    g.open('d', Pinned, None);
+    g.move_to_group('d', 1, 0, Some(0));
+    assert_eq!(sticky_row(&g, 0), "^b ^c d a");
+}
+
+#[test]
+fn closing_a_pinned_tab_shrinks_the_pinned_region() {
+    let mut g = abc();
+    g.stick(0, 'c');
+    g.stick(0, 'b');
+    g.close(0, 'c');
+    assert_eq!(sticky_row(&g, 0), "^b a");
+    assert_eq!(g.groups()[0].sticky_count(), 1);
+}

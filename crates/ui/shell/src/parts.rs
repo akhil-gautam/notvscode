@@ -515,8 +515,7 @@ impl Workbench {
         &self,
         (group, ix): (usize, usize),
         doc: DocId,
-        active: bool,
-        dirty: bool,
+        (active, dirty, pinned): (bool, bool, bool),
         fg: Hsla,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -559,22 +558,43 @@ impl Workbench {
                     .size(px(l::TAB_CLOSE_BUTTON))
                     .rounded(px(l::tokens::RADIUS_SMALL))
                     .hover(move |s| s.bg(hover_bg))
-                    .child(glyph(
-                        Icon::CircleFilled,
-                        selector("tab-dirty-glyph"),
-                        dot,
-                        hover_dot,
-                    ))
-                    .child(glyph(
-                        Icon::Close,
-                        selector("tab-close-glyph"),
-                        close,
-                        hover_close,
-                    ))
+                    // A pinned tab shows the pin where the close button is (VS Code's
+                    // Unpin Editor action, `pinned` / `pinned-dirty`); the button unpins.
+                    .when(pinned, |d| {
+                        d.child(glyph(
+                            if dirty {
+                                Icon::PinnedDirty
+                            } else {
+                                Icon::Pinned
+                            },
+                            selector("tab-pin-glyph"),
+                            1.,
+                            1.,
+                        ))
+                    })
+                    .when(!pinned, |d| {
+                        d.child(glyph(
+                            Icon::CircleFilled,
+                            selector("tab-dirty-glyph"),
+                            dot,
+                            hover_dot,
+                        ))
+                        .child(glyph(
+                            Icon::Close,
+                            selector("tab-close-glyph"),
+                            close,
+                            hover_close,
+                        ))
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |wb, _, window, cx| {
                         cx.stop_propagation();
-                        wb.close(group, doc, window, cx);
+                        if pinned {
+                            wb.groups.unstick(group, doc);
+                            cx.notify();
+                        } else {
+                            wb.close(group, doc, window, cx);
+                        }
                     })),
             )
     }
@@ -716,8 +736,7 @@ impl Workbench {
                         .child(self.render_tab_close(
                             (gi, ix),
                             id,
-                            active,
-                            doc.is_dirty(cx),
+                            (active, doc.is_dirty(cx), group.is_sticky(ix)),
                             st.foreground,
                             cx,
                         ))

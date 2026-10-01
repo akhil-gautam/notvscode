@@ -33,6 +33,9 @@ pub struct Group<D> {
     active: Option<usize>,
     /// Most recently active first.
     mru: Vec<D>,
+    /// The first `sticky` tabs are pinned (VS Code's sticky editors): they stay left of every
+    /// other tab.
+    sticky: usize,
 }
 
 impl<D: Copy + PartialEq + Debug> Group<D> {
@@ -42,7 +45,48 @@ impl<D: Copy + PartialEq + Debug> Group<D> {
             tabs: Vec::new(),
             active: None,
             mru: Vec::new(),
+            sticky: 0,
         }
+    }
+
+    /// How many tabs, from the left, are pinned.
+    pub fn sticky_count(&self) -> usize {
+        self.sticky
+    }
+    /// Whether the tab at `index` is pinned.
+    pub fn is_sticky(&self, index: usize) -> bool {
+        index < self.sticky
+    }
+
+    /// `EditorGroupModel.stick`: the tab becomes permanent and moves to the end of the pinned
+    /// region.
+    fn stick(&mut self, doc: D) {
+        let Some(i) = self.index_of(doc) else { return };
+        self.tabs[i].preview = false;
+        if self.is_sticky(i) {
+            return;
+        }
+        self.move_tab_raw(i, self.sticky);
+        self.sticky += 1;
+    }
+
+    /// `EditorGroupModel.unstick`: the tab moves to the start of the unpinned ones.
+    fn unstick(&mut self, doc: D) {
+        let Some(i) = self.index_of(doc) else { return };
+        if !self.is_sticky(i) {
+            return;
+        }
+        self.sticky -= 1;
+        self.move_tab_raw(i, self.sticky);
+    }
+
+    /// Move the tab at `from` to `to` (after it is taken out), keeping the active tab.
+    fn move_tab_raw(&mut self, from: usize, to: usize) {
+        let active_doc = self.active_doc();
+        let tab = self.tabs.remove(from);
+        let to = to.min(self.tabs.len());
+        self.tabs.insert(to, tab);
+        self.active = active_doc.and_then(|d| self.index_of(d));
     }
 
     pub fn tabs(&self) -> &[Tab<D>] {
@@ -104,6 +148,7 @@ impl<D: Copy + PartialEq + Debug> Group<D> {
         };
         let mut at = index
             .unwrap_or_else(|| self.active.map_or(self.tabs.len(), |a| a + 1))
+            .max(self.sticky)
             .min(self.tabs.len());
         let mut replaced = None;
         if mode == OpenMode::Preview
@@ -128,6 +173,9 @@ impl<D: Copy + PartialEq + Debug> Group<D> {
             return false;
         };
         let was_active = self.active == Some(i);
+        if self.is_sticky(i) {
+            self.sticky -= 1;
+        }
         self.tabs.remove(i);
         self.mru.retain(|d| *d != doc);
         if self.tabs.is_empty() {
@@ -236,6 +284,20 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         }
     }
 
+    /// `workbench.action.pinEditor`: `doc` becomes a pinned tab of `group`.
+    pub fn stick(&mut self, group: usize, doc: D) {
+        if let Some(g) = self.group_mut(group) {
+            g.stick(doc);
+        }
+    }
+
+    /// `workbench.action.unpinEditor`.
+    pub fn unstick(&mut self, group: usize, doc: D) {
+        if let Some(g) = self.group_mut(group) {
+            g.unstick(doc);
+        }
+    }
+
     /// Click a tab.
     pub fn activate(&mut self, group: usize, tab: usize) {
         if let Some(g) = self.group_mut(group)
@@ -268,6 +330,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
             return Vec::new();
         };
         let docs: Vec<D> = g.tabs.drain(..).map(|t| t.doc).collect();
+        g.sticky = 0;
         g.active = None;
         g.mru.clear();
         if self.groups.len() > 1 {
@@ -378,6 +441,44 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         at
     }
 
+    /// `workbench.action.splitEditorLeft` for a shell that shows each document in one group
+    /// only: a new group left of the active one, focused. The active document moves into it
+    /// when its group has other tabs; otherwise the new group starts empty.
+    pub fn split_left_moving(&mut self) -> usize {
+        let from = self.active;
+        let doc = self.active_doc();
+        let at = self.insert_group(from);
+        self.set_active_group(at);
+        if let Some(doc) = doc
+            && self.groups[from + 1].tabs.len() > 1
+        {
+            self.move_to_group(doc, from + 1, at, None);
+        }
+        at
+    }
+
+    /// `workbench.action.moveEditorToLeftGroup` / `RightGroup`: `doc` of `group` moves to
+    /// the neighbouring group on that side, a new one when there is none.
+    pub fn move_to_side(&mut self, group: usize, doc: D, right: bool) {
+        if group >= self.groups.len() || !self.groups[group].contains(doc) {
+            return;
+        }
+        let (from, to) = if right {
+            let to = if group + 1 < self.groups.len() {
+                group + 1
+            } else {
+                self.insert_group(group + 1)
+            };
+            (group, to)
+        } else if group > 0 {
+            (group, group - 1)
+        } else {
+            let to = self.insert_group(0);
+            (1, to)
+        };
+        self.move_to_group(doc, from, to, None)
+    }
+
     /// `workbench.action.focus{First,Second,…}EditorGroup` (Cmd+1…): the group at `index`,
     /// or a new empty group right of the last when `index` is one past the end.
     pub fn focus_group(&mut self, index: usize) -> bool {
@@ -401,11 +502,13 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         if from >= g.tabs.len() {
             return;
         }
-        let active_doc = g.active_doc();
-        let tab = g.tabs.remove(from);
-        let to = to.min(g.tabs.len());
-        g.tabs.insert(to, tab);
-        g.active = active_doc.and_then(|d| g.index_of(d));
+        // A pinned tab stays in the pinned region, any other outside it.
+        let to = if g.is_sticky(from) {
+            to.min(g.sticky - 1)
+        } else {
+            to.max(g.sticky)
+        };
+        g.move_tab_raw(from, to);
     }
 
     /// Drag a tab to another group (at `index`), or `workbench.action.moveEditorToNextGroup`.

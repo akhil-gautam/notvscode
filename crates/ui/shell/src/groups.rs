@@ -45,6 +45,11 @@ pub fn write_group_context(wb: &Workbench, ctx: &mut ContextKeys) {
         wb.groups.active_group().is_empty(),
     );
     ctx.set_bool("multipleEditorGroups", wb.groups.len() > 1);
+    let group = wb.groups.active_group();
+    ctx.set_bool(
+        "activeEditorIsPinned",
+        group.active_index().is_some_and(|i| group.is_sticky(i)),
+    );
 }
 
 /// A step to a neighbouring group.
@@ -150,6 +155,42 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
             }
             wb.split_editor(w, cx)
         },
+    );
+    register_targeted(
+        reg,
+        meta(
+            "workbench.action.splitEditorRight",
+            "Split Editor Right",
+            "View",
+        ),
+        |wb, target, w, cx| wb.split_target(target, false, w, cx),
+    );
+    register_targeted(
+        reg,
+        meta(
+            "workbench.action.splitEditorLeft",
+            "Split Editor Left",
+            "View",
+        ),
+        |wb, target, w, cx| wb.split_target(target, true, w, cx),
+    );
+    register_targeted(
+        reg,
+        meta(
+            "workbench.action.moveEditorToLeftGroup",
+            "Move Editor into Left Editor Group",
+            "View",
+        ),
+        |wb, target, w, cx| wb.move_target_sideways(target, false, w, cx),
+    );
+    register_targeted(
+        reg,
+        meta(
+            "workbench.action.moveEditorToRightGroup",
+            "Move Editor into Right Editor Group",
+            "View",
+        ),
+        |wb, target, w, cx| wb.move_target_sideways(target, true, w, cx),
     );
     const FOCUS_IDS: [&str; 8] = [
         "workbench.action.focusFirstEditorGroup",
@@ -300,7 +341,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
             "View",
         ),
         |wb, target, w, cx| {
-            let docs = wb.group_docs(target.group);
+            let docs = wb.unpinned_docs(target.group);
             wb.close_docs(target.group, docs, w, cx)
         },
     );
@@ -313,7 +354,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
         ),
         |wb, target, w, cx| {
             let docs = wb
-                .group_docs(target.group)
+                .unpinned_docs(target.group)
                 .into_iter()
                 .filter(|d| wb.doc(*d).is_some_and(|doc| !doc.is_dirty(cx)))
                 .collect();
@@ -332,7 +373,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
             let Some(keep) = target.doc else { return };
             wb.groups.pin(keep);
             let docs = wb
-                .group_docs(target.group)
+                .unpinned_docs(target.group)
                 .into_iter()
                 .filter(|d| *d != keep)
                 .collect();
@@ -352,7 +393,11 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
                 return;
             };
             wb.groups.pin(keep);
-            let docs = wb.group_docs(target.group).split_off(at + 1);
+            let docs = wb
+                .unpinned_docs(target.group)
+                .into_iter()
+                .filter(|d| wb.groups.groups()[target.group].index_of(*d) > Some(at))
+                .collect();
             wb.close_docs(target.group, docs, w, cx)
         },
     );
@@ -361,6 +406,27 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
         "workbench.action.closeAllEditors",
         "Close All Editors",
         |wb, w, cx| wb.close_all_editors(w, cx),
+    );
+    register_targeted(
+        reg,
+        meta("workbench.action.pinEditor", "Pin Editor", "View"),
+        |wb, target, _, cx| {
+            if let Some(doc) = target.doc {
+                wb.groups.stick(target.group, doc);
+                wb.reveal_active_tab();
+                cx.notify();
+            }
+        },
+    );
+    register_targeted(
+        reg,
+        meta("workbench.action.unpinEditor", "Unpin Editor", "View"),
+        |wb, target, _, cx| {
+            if let Some(doc) = target.doc {
+                wb.groups.unstick(target.group, doc);
+                cx.notify();
+            }
+        },
     );
     register_targeted(
         reg,
@@ -421,6 +487,54 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
 }
 
 impl Workbench {
+    /// The documents of group `group` that are not pinned, in tab order: what the Close
+    /// Others / Close Saved / Close to the Right / Close All commands may close (VS Code
+    /// closes with `excludeSticky`).
+    pub fn unpinned_docs(&self, group: usize) -> Vec<DocId> {
+        self.groups
+            .groups()
+            .get(group)
+            .map(|g| {
+                g.tabs()
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !g.is_sticky(*i))
+                    .map(|(_, t)| t.doc)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Split with the tab `target` shown first: right of its group, or left.
+    fn split_target(&mut self, target: Target, left: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = target
+            .doc
+            .and_then(|d| self.groups.groups()[target.group].index_of(d))
+        {
+            self.groups.activate(target.group, tab);
+        }
+        if left {
+            self.groups.split_left_moving();
+            self.focus_active_editor(w, cx);
+        } else {
+            self.split_editor(w, cx);
+        }
+    }
+
+    /// Move the editor of `target` into the group on one side, a new group if there is none.
+    fn move_target_sideways(
+        &mut self,
+        target: Target,
+        right: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(doc) = target.doc {
+            self.groups.move_to_side(target.group, doc, right);
+            self.focus_active_editor(w, cx);
+        }
+    }
+
     /// Documents of group `group`, in tab order.
     pub fn group_docs(&self, group: usize) -> Vec<DocId> {
         self.groups

@@ -257,8 +257,10 @@ fn a_right_click_on_a_tab_shows_vs_codes_tab_menu(cx: &mut TestAppContext) {
             "Reveal in Explorer View",
             "|",
             "Keep Open ⌘K Enter~",
+            "Pin ⌘K ⇧Enter",
             "|",
             "Split Right ⌘\\",
+            "Split & Move >",
         ]
     );
 }
