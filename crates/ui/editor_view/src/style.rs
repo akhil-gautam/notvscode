@@ -77,6 +77,51 @@ pub struct EditorStyle {
     pub snippet_tabstop: Hsla,
     pub snippet_tabstop_border: Option<Hsla>,
     pub snippet_final_border: Option<Hsla>,
+    pub brackets: BracketStyle,
+}
+
+/// Bracket pair colourization: `editor.bracketPairColorization.*` and the
+/// `editorBracketHighlight.*` colours.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BracketStyle {
+    /// `editor.bracketPairColorization.enabled`.
+    pub enabled: bool,
+    /// `editor.bracketPairColorization.independentColorPoolPerBracketType`.
+    pub independent_color_pool: bool,
+    /// The theme's `editorBracketHighlight.foreground1..6` that are defined and not
+    /// transparent, in order (VS Code cycles through only those).
+    pub colors: Vec<Hsla>,
+    /// `editorBracketHighlight.unexpectedBracket.foreground`.
+    pub unexpected: Option<Hsla>,
+}
+
+impl BracketStyle {
+    pub fn from_theme(theme: &Theme) -> Self {
+        let colors = (1..=6)
+            .filter_map(|n| theme.color(&format!("editorBracketHighlight.foreground{n}")))
+            .filter(|c| c.a > 0.0)
+            .map(hsla)
+            .collect();
+        Self {
+            enabled: true,
+            independent_color_pool: false,
+            colors,
+            unexpected: theme
+                .color("editorBracketHighlight.unexpectedBracket.foreground")
+                .map(hsla),
+        }
+    }
+
+    /// The colour of `class`: `.bracket-highlighting-N` is the `N % 30`th of 30 rules that
+    /// cycle through [`BracketStyle::colors`]. `None` (no rule) when there is none.
+    pub fn color(&self, class: nv_editor::BracketClass) -> Option<Hsla> {
+        match class {
+            nv_editor::BracketClass::Level(n) => {
+                (!self.colors.is_empty()).then(|| self.colors[n as usize % self.colors.len()])
+            }
+            nv_editor::BracketClass::Unexpected => self.unexpected,
+        }
+    }
 }
 
 /// The overlay message (`.monaco-editor-overlaymessage .message`).
@@ -384,6 +429,7 @@ impl EditorStyle {
             snippet_final_border: theme
                 .color("editor.snippetFinalTabstopHighlightBorder")
                 .map(hsla),
+            brackets: BracketStyle::from_theme(theme),
         }
     }
 

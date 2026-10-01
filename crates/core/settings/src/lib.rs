@@ -13,10 +13,10 @@ pub use terminal::{
     TerminalProfileSetting, TerminalSettings,
 };
 pub use typed::{
-    AcceptOnEnter, AutoReveal, AutoSave, CursorBlinking, EditorSettings, Eol, ExcludeValue,
-    ExplorerSettings, FilesSettings, GitSettings, HoverSettings, Lightbulb, MinimapSettings,
-    ParameterHintsSettings, RenderWhitespace, SearchSettings, SemanticHighlighting, Settings,
-    SuggestSettings, WordWrap, WorkbenchSettings,
+    AcceptOnEnter, AutoReveal, AutoSave, BracketPairColorization, CursorBlinking, EditorSettings,
+    Eol, ExcludeValue, ExplorerSettings, FilesSettings, GitSettings, GuideSettings, HoverSettings,
+    Lightbulb, MinimapSettings, ParameterHintsSettings, RenderWhitespace, SearchSettings,
+    SemanticHighlighting, Settings, SuggestSettings, WordWrap, WorkbenchSettings,
 };
 
 use serde_json::Value;

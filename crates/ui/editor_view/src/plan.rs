@@ -1,7 +1,10 @@
 //! One frame of the editor as plain data (no gpui types), so layout is snapshot-tested
 //! headlessly. Coordinates are pixels relative to the element's top-left corner.
 use nv_display::{ColumnRun, DisplayLine};
-use nv_editor::{DiagnosticDecoration, Editor, InlineStyle, SemanticToken, Squiggle, ZoneId};
+use nv_editor::{
+    BracketClass, BracketMark, DiagnosticDecoration, Editor, InlineStyle, SemanticToken, Squiggle,
+    ZoneId,
+};
 use nv_syntax::HighlightId;
 use std::{borrow::Borrow, fmt::Write as _, ops::Range, rc::Rc};
 
@@ -374,6 +377,8 @@ pub struct ViewState {
     pub highlights: Vec<Range<usize>>,
     /// The occurrences of the word at the cursor, buffer bytes.
     pub word_highlights: Vec<(Range<usize>, WordHighlight)>,
+    /// The brackets to colour (`Editor::bracket_marks` over the rows), sorted, buffer bytes.
+    pub brackets: Rc<[BracketMark]>,
 }
 
 /// An occurrence highlight's kind (LSP `DocumentHighlightKind`).
@@ -549,6 +554,8 @@ pub struct Run {
     pub link: bool,
     /// A semantic token's style number, over the syntax highlight.
     pub semantic: Option<u32>,
+    /// A bracket's pair colour, over everything but the link.
+    pub bracket: Option<BracketClass>,
 }
 
 /// The squiggle under one row's part of a diagnostic, `x`..`x + w` wide and
@@ -656,15 +663,37 @@ pub fn semantic_in_line(
         .collect()
 }
 
-/// [`inline_in_line`], the semantic tokens and the part of `link` on `line`.
+/// The bracket colours on `line`, as text indices.
+pub fn brackets_in_line(
+    line: &DisplayLine,
+    brackets: &[BracketMark],
+) -> Vec<(Range<usize>, InlineStyle)> {
+    let start = line.buffer_start;
+    let end = start + line.buffer_len;
+    let from = brackets.partition_point(|b| b.range.end <= start);
+    brackets[from..]
+        .iter()
+        .take_while(|b| b.range.start < end)
+        .filter_map(|b| {
+            let a = line.text_index(b.range.start.max(start) - start);
+            let e = line.text_index(b.range.end.min(end) - start);
+            (a < e).then_some((a..e, InlineStyle::Bracket(b.class)))
+        })
+        .collect()
+}
+
+/// [`inline_in_line`], the semantic tokens, the bracket colours and the part of `link` on
+/// `line`.
 pub fn line_inline(
     line: &DisplayLine,
     decorations: &[DiagnosticDecoration],
     semantic: &[SemanticToken],
+    brackets: &[BracketMark],
     link: Option<&Range<usize>>,
 ) -> Vec<(Range<usize>, InlineStyle)> {
     let mut inline = inline_in_line(line, decorations);
     inline.extend(semantic_in_line(line, semantic));
+    inline.extend(brackets_in_line(line, brackets));
     if let Some(r) = marked_in_line(line, link) {
         inline.push((r, InlineStyle::Link));
     }
@@ -728,6 +757,7 @@ pub fn runs_with(
     let (mut underline, mut faded, mut struck, mut link) = (0u32, 0u32, 0u32, 0u32);
     // The semantic marks covering the window, by their place in `inline` (the first wins).
     let mut semantic: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut bracket: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     let mut runs = Vec::new();
     for (r, highlight) in spans {
         // Cut points inside the span: every edge strictly within it.
@@ -771,6 +801,13 @@ pub fn runs_with(
                                 semantic.remove(&i);
                             }
                         }
+                        InlineStyle::Bracket(_) => {
+                            if start {
+                                bracket.insert(i);
+                            } else {
+                                bracket.remove(&i);
+                            }
+                        }
                     },
                 }
                 next_edge += 1;
@@ -784,6 +821,10 @@ pub fn runs_with(
                 link: link > 0,
                 semantic: semantic.first().and_then(|&i| match inline[i].1 {
                     InlineStyle::Semantic(n) => Some(n),
+                    _ => None,
+                }),
+                bracket: bracket.first().and_then(|&i| match inline[i].1 {
+                    InlineStyle::Bracket(c) => Some(c),
                     _ => None,
                 }),
             });
@@ -887,6 +928,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                     l,
                     editor.diagnostics(),
                     editor.semantic_tokens(),
+                    &state.brackets,
                     state.link.as_ref(),
                 ),
             ),
@@ -1506,14 +1548,19 @@ impl RenderPlan {
                 .iter()
                 .map(|run| {
                     format!(
-                        "{}:{}{}{}{}{}{}",
+                        "{}:{}{}{}{}{}{}{}",
                         run.len,
                         run.highlight.map(|h| h.name()).unwrap_or("-"),
                         if run.underline { "_" } else { "" },
                         if run.faded { "~" } else { "" },
                         if run.struck { "/" } else { "" },
                         if run.link { "@" } else { "" },
-                        run.semantic.map(|n| format!("${n}")).unwrap_or_default()
+                        run.semantic.map(|n| format!("${n}")).unwrap_or_default(),
+                        match run.bracket {
+                            Some(BracketClass::Level(n)) => format!("#{n}"),
+                            Some(BracketClass::Unexpected) => "#!".to_string(),
+                            None => String::new(),
+                        }
                     )
                 })
                 .collect();

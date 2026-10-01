@@ -133,6 +133,8 @@ pub struct Editor {
     pub(crate) composing: bool,
     /// Whole-text scans for unmatched closing brackets (tests check they stay bounded).
     pub(crate) bracket_scans: usize,
+    /// Bracket pair colourization: the language's brackets and the stacks at checkpoints.
+    pub(crate) brackets: crate::brackets::BracketCache,
     pub(crate) find: crate::find::FindModel,
     /// Document symbols and the buffer version they were computed for.
     symbols: Option<(u64, Vec<nv_syntax::Symbol>)>,
@@ -174,6 +176,7 @@ impl Editor {
             find_session: None,
             composing: false,
             bracket_scans: 0,
+            brackets: Default::default(),
             drag: None,
             selection_start: None,
             find: Default::default(),
@@ -199,6 +202,7 @@ impl Editor {
         self.language = info;
         self.syntax = language.map(|l| SyntaxState::new(l, self.buffer.rope()));
         self.symbols = None;
+        self.brackets.reset();
     }
 
     /// A plain-text editor with default options (tests, scratch buffers).
@@ -286,6 +290,25 @@ impl Editor {
             Some(s) => s.highlights(range),
             None => Vec::new(),
         }
+    }
+
+    /// The brackets of `range` (whole lines are read) with the class each is coloured by,
+    /// sorted. `independent` is `editor.bracketPairColorization.independentColorPoolPerBracketType`.
+    /// Empty for a text over [`crate::brackets::MAX_BRACKET_BYTES`].
+    pub fn bracket_marks(
+        &mut self,
+        range: Range<usize>,
+        independent: bool,
+    ) -> Vec<crate::BracketMark> {
+        let rope = self.buffer.rope().clone();
+        crate::brackets::marks(
+            &mut self.brackets,
+            &rope,
+            self.syntax.as_mut(),
+            self.language.brackets,
+            range,
+            independent,
+        )
     }
 
     pub fn syntax(&mut self) -> Option<&mut SyntaxState> {
@@ -597,6 +620,9 @@ impl Editor {
             self.cursor_redo.clear();
             if let Some(s) = &mut self.syntax {
                 s.edit(&change.changes, &change.text_after);
+            }
+            if let Some(first) = change.changes.changed_ranges().first() {
+                self.brackets.edited(first.start);
             }
             if let Some(log) = &mut self.tracked {
                 log.push(change.changes.clone());

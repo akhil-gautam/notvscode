@@ -110,6 +110,8 @@ pub(crate) struct LayoutSnapshot {
     pub scroll_row: f32,
     pub scroll_x: f32,
     pub rows: Vec<(DisplayLine, ShapedLine)>,
+    /// The bracket colours of `rows`.
+    pub brackets: std::rc::Rc<[nv_editor::BracketMark]>,
     pub rows_key: Option<RowsKey>,
     pub plan: std::rc::Rc<crate::plan::RenderPlan>,
     pub minimap: (Option<MinimapKey>, MinimapFrame),

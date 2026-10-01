@@ -17,6 +17,7 @@ use gpui::{
     Window, fill, font, pattern_slash, point, px, relative, size,
 };
 use nv_display::DisplayLine;
+use nv_editor::BracketMark;
 use std::rc::Rc;
 
 /// `.dirty-diff-modified.pattern`: a -45deg gradient, half colour, on a 3px tile: `/` stripes
@@ -95,6 +96,10 @@ fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run])
                 struck |= p.strikethrough.unwrap_or(false);
             }
             let mut color = t.color.unwrap_or(style.foreground);
+            // `.bracket-highlighting-N { color }`, a decoration class over the token's.
+            if let Some(c) = r.bracket.and_then(|c| style.brackets.color(c)) {
+                color = c;
+            }
             // `color: var(--vscode-editorLink-activeForeground) !important`.
             if r.link {
                 color = style.link;
@@ -302,43 +307,61 @@ impl Element for EditorElement {
                 .layout
                 .as_mut()
                 .filter(|l| l.rows_key.as_ref() == Some(&key))
-                .map(|l| std::mem::take(&mut l.rows));
-            let shaped: Vec<(DisplayLine, ShapedLine)> = match reused {
-                Some(shaped) => shaped,
-                None => {
-                    view.row_builds += 1;
-                    let lines = view.editor.display_lines(rows);
-                    view.cache.begin_frame();
-                    lines
-                        .into_iter()
-                        .map(|line| {
-                            let m = plan::marked_in_line(&line, marked.as_ref());
-                            let inline = plan::line_inline(
-                                &line,
-                                view.editor.diagnostics(),
-                                view.editor.semantic_tokens(),
-                                key.link.as_ref(),
-                            );
-                            let cache_key = LayoutKey {
-                                version: key.version,
-                                row: line.row,
-                                tab_size: key.tab_size,
-                                marked: m.as_ref().map(|r| (r.start, r.end)),
-                                inline: inline.iter().map(|(r, s)| (r.start, r.end, *s)).collect(),
-                            };
-                            let s = view.cache.get_or_insert_with(cache_key, || {
-                                let runs = text_runs(
-                                    &style,
-                                    &view.semantic_palette,
-                                    &plan::runs_with(&line, m, &inline),
+                .map(|l| (std::mem::take(&mut l.rows), l.brackets.clone()));
+            let (shaped, brackets): (Vec<(DisplayLine, ShapedLine)>, Rc<[BracketMark]>) =
+                match reused {
+                    Some(reused) => reused,
+                    None => {
+                        view.row_builds += 1;
+                        // The rows' bracket colours: the editor reads the text around them, once.
+                        let brackets: Rc<[BracketMark]> = if style.brackets.enabled {
+                            let range = view
+                                .editor
+                                .display_map()
+                                .render_range(view.editor.rope(), rows.clone());
+                            view.editor
+                                .bracket_marks(range, style.brackets.independent_color_pool)
+                                .into()
+                        } else {
+                            Rc::default()
+                        };
+                        let lines = view.editor.display_lines(rows);
+                        view.cache.begin_frame();
+                        let shaped = lines
+                            .into_iter()
+                            .map(|line| {
+                                let m = plan::marked_in_line(&line, marked.as_ref());
+                                let inline = plan::line_inline(
+                                    &line,
+                                    view.editor.diagnostics(),
+                                    view.editor.semantic_tokens(),
+                                    &brackets,
+                                    key.link.as_ref(),
                                 );
-                                shape(window, &style, line.text.clone(), &runs)
-                            });
-                            (line, s)
-                        })
-                        .collect()
-                }
-            };
+                                let cache_key = LayoutKey {
+                                    version: key.version,
+                                    row: line.row,
+                                    tab_size: key.tab_size,
+                                    marked: m.as_ref().map(|r| (r.start, r.end)),
+                                    inline: inline
+                                        .iter()
+                                        .map(|(r, s)| (r.start, r.end, *s))
+                                        .collect(),
+                                };
+                                let s = view.cache.get_or_insert_with(cache_key, || {
+                                    let runs = text_runs(
+                                        &style,
+                                        &view.semantic_palette,
+                                        &plan::runs_with(&line, m, &inline),
+                                    );
+                                    shape(window, &style, line.text.clone(), &runs)
+                                });
+                                (line, s)
+                            })
+                            .collect();
+                        (shaped, brackets)
+                    }
+                };
 
             // VS Code `_maxLineWidth`: the widest visible line (ceiled), kept while scrolling
             // and recomputed when every line is visible.
@@ -386,6 +409,7 @@ impl Element for EditorElement {
                 link: view.link.clone(),
                 highlights: view.highlights.clone(),
                 word_highlights: view.word_highlights.clone(),
+                brackets: brackets.clone(),
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
             let plan = Rc::new(plan::build_plan(
@@ -462,6 +486,7 @@ impl Element for EditorElement {
                 scroll_row: view.editor.scroll_row(),
                 scroll_x: view.scroll_x,
                 rows: shaped,
+                brackets,
                 rows_key: Some(key),
                 plan: plan.clone(),
                 minimap: (minimap_key, minimap.clone()),
@@ -787,5 +812,55 @@ impl Element for EditorElement {
                 view.update(cx, |v, cx| v.end_drag(cx));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nv_editor::BracketClass;
+    use nv_theme::Theme;
+
+    fn run(bracket: Option<BracketClass>, link: bool) -> plan::Run {
+        plan::Run {
+            len: 1,
+            highlight: None,
+            underline: false,
+            faded: false,
+            struck: false,
+            link,
+            semantic: None,
+            bracket,
+        }
+    }
+
+    #[test]
+    fn a_bracket_run_takes_its_class_colour_over_the_token_and_under_a_link() {
+        let style = EditorStyle::from_theme(&Theme::dark_2026());
+        let runs = text_runs(
+            &style,
+            &[],
+            &[
+                run(None, false),
+                run(Some(BracketClass::Level(1)), false),
+                run(Some(BracketClass::Unexpected), false),
+                run(Some(BracketClass::Level(1)), true),
+            ],
+        );
+        assert_eq!(runs[0].color, style.foreground);
+        assert_eq!(
+            runs[1].color,
+            style.brackets.colors[1 % style.brackets.colors.len()]
+        );
+        assert_eq!(runs[2].color, style.brackets.unexpected.expect("a colour"));
+        assert_eq!(runs[3].color, style.link);
+    }
+
+    #[test]
+    fn a_class_without_a_colour_leaves_the_token_colour() {
+        let mut style = EditorStyle::from_theme(&Theme::dark_2026());
+        style.brackets.colors.clear();
+        let runs = text_runs(&style, &[], &[run(Some(BracketClass::Level(0)), false)]);
+        assert_eq!(runs[0].color, style.foreground);
     }
 }

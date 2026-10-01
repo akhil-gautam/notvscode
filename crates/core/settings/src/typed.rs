@@ -89,6 +89,24 @@ pub struct MinimapSettings {
     pub show_slider_always: bool,
 }
 
+/// `editor.bracketPairColorization.*`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BracketPairColorization {
+    pub enabled: bool,
+    /// `independentColorPoolPerBracketType`: each bracket type counts its own depth.
+    pub independent_color_pool_per_bracket_type: bool,
+}
+
+/// `editor.guides.*` (bracket pair guides, `editor.guides.bracketPairs`, are not drawn).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuideSettings {
+    /// `editor.guides.indentation`.
+    pub indentation: bool,
+    /// `editor.guides.highlightActiveIndentation` is `true` or `"always"` (they differ only
+    /// where bracket pair guides are drawn too).
+    pub highlight_active_indentation: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorSettings {
     pub font_family: String,
@@ -101,6 +119,8 @@ pub struct EditorSettings {
     pub word_wrap: WordWrap,
     pub word_wrap_column: u32,
     pub minimap: MinimapSettings,
+    pub bracket_pair_colorization: BracketPairColorization,
+    pub guides: GuideSettings,
     pub render_whitespace: RenderWhitespace,
     pub cursor_blinking: CursorBlinking,
     /// `editor.formatOnSave`.
@@ -480,6 +500,22 @@ impl Settings {
                 show_slider_always: r.one_of(
                     "editor.minimap.showSlider",
                     &[("always", true), ("mouseover", false)],
+                ),
+            },
+            bracket_pair_colorization: BracketPairColorization {
+                enabled: r.bool("editor.bracketPairColorization.enabled"),
+                independent_color_pool_per_bracket_type: r
+                    .bool("editor.bracketPairColorization.independentColorPoolPerBracketType"),
+            },
+            guides: GuideSettings {
+                indentation: r.bool("editor.guides.indentation"),
+                highlight_active_indentation: r.get(
+                    "editor.guides.highlightActiveIndentation",
+                    |v| match v {
+                        Value::Bool(b) => Some(*b),
+                        Value::String(s) if s == "always" => Some(true),
+                        _ => None,
+                    },
                 ),
             },
             render_whitespace: r.one_of(

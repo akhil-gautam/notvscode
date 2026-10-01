@@ -394,6 +394,9 @@ pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
     style.font_family = resolve_font_family(&settings.editor.font_family, names).into();
     style.font_size = px(settings.editor.font_size);
     style.line_height = px(settings.editor.line_height);
+    let brackets = &settings.editor.bracket_pair_colorization;
+    style.brackets.enabled = brackets.enabled;
+    style.brackets.independent_color_pool = brackets.independent_color_pool_per_bracket_type;
     let minimap = &settings.editor.minimap;
     style.minimap = style
         .minimap

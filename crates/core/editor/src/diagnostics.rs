@@ -47,6 +47,8 @@ pub enum InlineStyle {
     Link,
     /// A semantic token, by its style number ([`crate::SemanticToken::style`]).
     Semantic(u32),
+    /// A bracket pair colour (`bracket-highlighting-N`, `unexpected-closing-bracket`).
+    Bracket(crate::BracketClass),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

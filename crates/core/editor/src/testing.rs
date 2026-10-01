@@ -151,3 +151,8 @@ pub fn type_into(ed: &mut Editor, text: &str) -> String {
 pub fn bracket_scans(ed: &Editor) -> usize {
     ed.bracket_scans
 }
+
+/// Bytes the bracket pair scanner has read in all.
+pub fn bracket_work(ed: &Editor) -> usize {
+    ed.brackets.scanned
+}

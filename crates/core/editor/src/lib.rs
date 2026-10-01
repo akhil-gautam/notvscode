@@ -1,5 +1,6 @@
 //! Editor state and every editor command as a pure function over it, registered under its
 //! VS Code command id. No UI dependencies: the view feeds it offsets and paints its state.
+pub mod brackets;
 mod clipboard;
 mod commands;
 pub mod diagnostics;
@@ -23,6 +24,7 @@ pub mod testing;
 pub mod words;
 pub mod zones;
 
+pub use brackets::{BracketClass, BracketMark};
 pub use clipboard::ClipboardPayload;
 pub use commands::{COMMANDS, CommandFn, CommandKind, EditorCommand, find_command, registry};
 pub use diagnostics::{Diagnostic, DiagnosticDecoration, InlineStyle, Severity, Squiggle};

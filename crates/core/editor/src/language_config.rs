@@ -22,6 +22,17 @@ pub struct BracketConfig {
     /// `brackets` (open, close): what VS Code's bracket pair tree matches. (TypeScript's
     /// `colorizedBracketPairs` add only `<>`, which no auto-closing pair opens.)
     pub brackets: &'static [(&'static str, &'static str)],
+    /// `colorizedBracketPairs`: the pairs that get a colour. `None` (the key is absent) is
+    /// every bracket pair but `<>`; `Some(&[])` colours none (plain text, Markdown). A pair
+    /// listed here is a bracket even when `brackets` lacks it.
+    pub colorized: Option<&'static [(&'static str, &'static str)]>,
+    /// The syntax node kinds whose `<` and `>` children are brackets, for a language whose
+    /// `colorized` pairs include `<>`: its grammar marks every other `<` and `>` as an
+    /// unbalanced bracket scope.
+    pub angle_parents: &'static [&'static str],
+    /// `folding.offSide`: blocks are defined by indentation, which decides how the indent
+    /// guides run through blank lines.
+    pub off_side: bool,
 }
 
 /// VS Code `DEFAULT_AUTOCLOSE_BEFORE_LANGUAGE_DEFINED_QUOTES`.
@@ -102,6 +113,9 @@ pub static PLAIN_TEXT_BRACKETS: BracketConfig = BracketConfig {
     ],
     auto_close_before: None,
     brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: Some(&[]),
+    angle_parents: &[],
+    off_side: true,
 };
 
 /// extensions/rust/language-configuration.json
@@ -115,11 +129,14 @@ static RUST: BracketConfig = BracketConfig {
     surrounding_pairs: &[('{', '}'), ('[', ']'), ('(', ')'), ('"', '"'), ('<', '>')],
     auto_close_before: None,
     brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
 };
 
 /// extensions/javascript/javascript-language-configuration.json and
 /// extensions/typescript-basics/language-configuration.json (identical pairs).
-static JS_TS: BracketConfig = BracketConfig {
+const JS_TS_BASE: BracketConfig = BracketConfig {
     auto_closing_pairs: &[
         pair("${", "}"),
         pair("{", "}"),
@@ -142,6 +159,19 @@ static JS_TS: BracketConfig = BracketConfig {
     ],
     auto_close_before: Some(";:.,=}])>` \n\t"),
     brackets: &[("${", "}"), ("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
+static JS: BracketConfig = JS_TS_BASE;
+
+/// The TypeScript configuration's `colorizedBracketPairs` add `<>`. Its grammar's
+/// `unbalancedBracketScopes` leave only the type arguments and parameters as brackets.
+static TS: BracketConfig = BracketConfig {
+    colorized: Some(&[("(", ")"), ("[", "]"), ("{", "}"), ("<", ">")]),
+    angle_parents: &["type_arguments", "type_parameters"],
+    ..JS_TS_BASE
 };
 
 /// extensions/json/language-configuration.json (no `surroundingPairs`, so the auto-closing
@@ -165,6 +195,9 @@ static JSON: BracketConfig = BracketConfig {
     ],
     auto_close_before: None,
     brackets: &[("{", "}"), ("[", "]")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
 };
 
 /// extensions/markdown-basics/language-configuration.json
@@ -190,6 +223,9 @@ static MARKDOWN: BracketConfig = BracketConfig {
     ],
     auto_close_before: None,
     brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: Some(&[]),
+    angle_parents: &[],
+    off_side: true,
 };
 
 /// extensions/python/language-configuration.json
@@ -228,6 +264,9 @@ static PYTHON: BracketConfig = BracketConfig {
     ],
     auto_close_before: None,
     brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: true,
 };
 
 /// The configuration for a VS Code language id. TOML has none in VS Code 1.139.1 (no built-in
@@ -235,7 +274,8 @@ static PYTHON: BracketConfig = BracketConfig {
 pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
     match language_id {
         "rust" => &RUST,
-        "javascript" | "javascriptreact" | "typescript" | "typescriptreact" => &JS_TS,
+        "javascript" | "javascriptreact" => &JS,
+        "typescript" | "typescriptreact" => &TS,
         "json" => &JSON,
         "markdown" => &MARKDOWN,
         "python" => &PYTHON,
