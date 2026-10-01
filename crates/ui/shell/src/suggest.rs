@@ -10,6 +10,7 @@
 use crate::{
     documents::{DocId, update_workbench},
     globals::ThemeExt,
+    suggest_details::{ListRect, SUGGEST_DETAILS_WIDGET, SuggestDetails},
     theme_ext::color,
     workbench::Workbench,
 };
@@ -67,6 +68,8 @@ pub struct SuggestWidget {
     item_height: f32,
     font_family: SharedString,
     font_size: f32,
+    /// The list sits above the cursor's line.
+    pub(crate) above: bool,
     workbench: WeakEntity<Workbench>,
 }
 
@@ -82,6 +85,7 @@ impl SuggestWidget {
             item_height: style.line_height.as_f32(),
             font_family: style.font_family.clone(),
             font_size: style.font_size.as_f32(),
+            above: false,
             workbench,
         }
     }
@@ -474,6 +478,12 @@ pub(crate) enum Trigger {
     Incomplete,
 }
 
+/// Hide the list and its details panel.
+pub(crate) fn hide_widgets(v: &mut EditorView, cx: &mut Context<EditorView>) {
+    v.set_content_widget(SUGGEST_WIDGET, None, cx);
+    v.set_content_widget(SUGGEST_DETAILS_WIDGET, None, cx);
+}
+
 /// A request for suggestions and the widget showing them.
 pub(crate) struct SuggestSession {
     pub doc: DocId,
@@ -492,9 +502,33 @@ pub(crate) struct SuggestSession {
     pub epoch: u64,
     /// The options of a snippet choice (no server was asked).
     pub choice: bool,
+    /// The details panel beside the list, and the list's box once placed.
+    pub details: Entity<SuggestDetails>,
+    pub list_rect: Option<ListRect>,
 }
 
 impl Workbench {
+    /// A details panel styled for `view`'s editor (`.suggest-details`).
+    fn suggest_details_entity(
+        &self,
+        view: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) -> Entity<SuggestDetails> {
+        let editor_style = view.read(cx).style().clone();
+        let t = cx.theme();
+        let style = crate::markdown_view::MarkdownStyle {
+            ui_font: ".SystemUIFont".into(),
+            code_font: editor_style.font_family.clone(),
+            font_size: editor_style.font_size.as_f32(),
+            line_height: editor_style.line_height.as_f32(),
+            foreground: color(t, "editorSuggestWidget.foreground"),
+            link: color(t, "textLink.foreground"),
+            code_background: color(t, "textCodeBlock.background"),
+            tokens: editor_style.tokens.clone(),
+        };
+        cx.new(|_| SuggestDetails::new(style))
+    }
+
     /// `editor.action.triggerSuggest`.
     pub fn trigger_suggest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active_document().map(|d| d.id) {
@@ -588,6 +622,8 @@ impl Workbench {
             auto,
             epoch,
             choice: false,
+            details: self.suggest_details_entity(&view, cx),
+            list_rect: None,
         };
         // A session already showing keeps its widget until the reply replaces it.
         match self.suggest.take() {
@@ -599,8 +635,7 @@ impl Workbench {
             }
             old => {
                 if let Some(old) = old {
-                    old.view
-                        .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));
+                    old.view.update(cx, hide_widgets);
                 }
                 self.suggest = Some(session);
             }
@@ -719,6 +754,22 @@ impl Workbench {
         if widget.read(cx).state == WidgetState::Pending {
             return;
         }
+        widget.update(cx, |w, _| w.above = above);
+        // Where the details panel goes beside it.
+        let rect = b.map(|b| {
+            let left = b.x.min(b.editor_width - width).max(0.0);
+            ListRect {
+                left,
+                top: if above { b.top - height } else { b.bottom },
+                width,
+                height,
+                editor_width: b.editor_width,
+                editor_height: b.editor_height,
+            }
+        });
+        if let Some(s) = &mut self.suggest {
+            s.list_rect = rect;
+        }
         view.update(cx, |v, cx| {
             v.set_content_widget(
                 SUGGEST_WIDGET,
@@ -737,14 +788,14 @@ impl Workbench {
                 cx,
             )
         });
+        self.suggest_update_details(cx);
     }
 
     /// `hideSuggestWidget` and every other way the session ends.
     pub fn suggest_cancel(&mut self, cx: &mut Context<Self>) {
         self.suggest_task = None;
         if let Some(s) = self.suggest.take() {
-            s.view
-                .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));
+            s.view.update(cx, hide_widgets);
             cx.notify();
         }
     }
@@ -881,6 +932,7 @@ impl Workbench {
         model.graceful = settings.filter_graceful;
         let mut widget = SuggestWidget::new(view.read(cx), cx.entity().downgrade());
         widget.model = Some(model);
+        let details = self.suggest_details_entity(&view, cx);
         let (line, indentation, suffix) = (
             rope.byte_to_line(head),
             leading_whitespace(view.read(cx).editor(), head),
@@ -888,8 +940,7 @@ impl Workbench {
         );
         self.suggest_epoch += 1;
         if let Some(old) = self.suggest.take() {
-            old.view
-                .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));
+            old.view.update(cx, hide_widgets);
         }
         self.suggest_task = None;
         self.suggest = Some(SuggestSession {
@@ -904,6 +955,8 @@ impl Workbench {
             auto: true,
             epoch: self.suggest_epoch,
             choice: true,
+            details,
+            list_rect: None,
         });
         self.suggest_refilter(cx);
     }
@@ -1023,6 +1076,7 @@ impl Workbench {
                 cx.notify();
             });
             self.suggest_resolve_selected(cx);
+            self.suggest_update_details(cx);
         }
     }
 
@@ -1043,6 +1097,7 @@ impl Workbench {
         let count = widget.map_or(0, |w| w.matches().len());
         let focused = visible && state == Some(WidgetState::Open) && count > 0;
         keys.set_bool("suggestWidgetVisible", visible);
+        self.write_suggest_details_context(keys, cx);
         keys.set_bool("suggestWidgetMultipleSuggestions", visible && count > 1);
         keys.set_bool("suggestWidgetHasFocusedSuggestion", focused);
         let accept_on_enter = self
@@ -1079,7 +1134,7 @@ pub(crate) fn register_suggest_commands(
     reg: &mut nv_command::Registry<crate::globals::AppHandler>,
 ) {
     type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
-    let commands: [(&'static str, &'static str, Run); 8] = [
+    let commands: [(&'static str, &'static str, Run); 9] = [
         (
             "editor.action.triggerSuggest",
             "Trigger Suggest",
@@ -1107,6 +1162,11 @@ pub(crate) fn register_suggest_commands(
             "acceptAlternativeSelectedSuggestion",
             "Accept Alternative Selected Suggestion",
             |wb, window, cx| wb.suggest_accept(true, window, cx),
+        ),
+        (
+            "toggleSuggestionDetails",
+            "Toggle Suggestion Details",
+            |wb, _, cx| wb.suggest_toggle_details(cx),
         ),
         (
             "selectNextPageSuggestion",

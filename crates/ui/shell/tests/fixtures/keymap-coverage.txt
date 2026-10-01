@@ -1,6 +1,6 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 262 implemented, 741 deferred
+# commands: 263 implemented, 740 deferred
 # when keys: 100 implemented, 335 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
@@ -161,6 +161,7 @@ implemented toggleSearchCaseSensitive
 implemented toggleSearchPreserveCase
 implemented toggleSearchRegex
 implemented toggleSearchWholeWord
+implemented toggleSuggestionDetails
 implemented undo
 implemented workbench.action.chat.acceptTool
 implemented workbench.action.chat.cancel
@@ -762,7 +763,6 @@ deferred toggleSearchEditorContextLines
 deferred toggleSearchEditorRegex
 deferred toggleSearchEditorWholeWord
 deferred toggleSectionCodeAction
-deferred toggleSuggestionDetails
 deferred toggleSuggestionFocus
 deferred views.moveViewDown
 deferred views.moveViewLeft

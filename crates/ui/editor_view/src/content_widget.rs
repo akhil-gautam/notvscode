@@ -33,6 +33,11 @@ pub enum Placement {
     Exact {
         dx: f32,
     },
+    /// At `left`, `top` pixels from the editor's top-left (a widget placed beside another).
+    At {
+        left: f32,
+        top: f32,
+    },
     /// On the line, in the glyph margin at the editor's left edge (a glyph margin
     /// decoration).
     Gutter,
@@ -141,10 +146,19 @@ impl EditorView {
         } else {
             (w.width, w.height)
         };
+        if let Placement::At { left, top } = w.placement {
+            return Some(WidgetPlacement {
+                left,
+                top,
+                width,
+                height,
+                above: false,
+            });
+        }
         let on_line = match w.placement {
             Placement::Exact { dx } => Some((b.x + dx).min(b.editor_width - width).max(0.0)),
             Placement::Gutter => Some(0.0),
-            Placement::Above | Placement::Below => None,
+            Placement::Above | Placement::Below | Placement::At { .. } => None,
         };
         if let Some(left) = on_line {
             return Some(WidgetPlacement {

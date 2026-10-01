@@ -23,6 +23,8 @@ pub struct Storage {
     editor_history: BTreeMap<PathBuf, Vec<PathBuf>>,
     /// Command ids run from the command palette, most recent first ("recently used").
     pub recent_commands: Vec<String>,
+    /// `expandSuggestionDocs`: the suggest widget shows the focused item's documentation.
+    pub expand_suggestion_docs: bool,
 }
 
 fn push_front(list: &mut Vec<PathBuf>, path: PathBuf, cap: usize) {

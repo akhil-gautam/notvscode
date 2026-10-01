@@ -48,6 +48,7 @@ pub mod semantic_tokens;
 pub mod settings;
 pub mod suggest;
 pub mod suggest_accept;
+pub mod suggest_details;
 pub mod terminal_panel;
 pub mod theme_ext;
 pub mod theme_picker;
@@ -77,7 +78,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 104] = [
+pub const CONTEXT_KEYS: [&str; 105] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -174,6 +175,7 @@ pub const CONTEXT_KEYS: [&str; 104] = [
     "hasNextTabstop",
     "hasPrevTabstop",
     "suggestWidgetVisible",
+    "suggestWidgetDetailsVisible",
     "suggestWidgetMultipleSuggestions",
     "suggestWidgetHasFocusedSuggestion",
     "suggestionMakesTextEdit",

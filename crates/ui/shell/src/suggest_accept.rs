@@ -8,7 +8,7 @@
 use crate::{
     documents::{DocId, update_workbench},
     globals::Commands,
-    suggest::{SUGGEST_WIDGET, Trigger, WidgetState},
+    suggest::{Trigger, WidgetState},
     workbench::Workbench,
 };
 use gpui::{Context, Window};
@@ -155,9 +155,7 @@ impl Workbench {
         let Some(session) = self.suggest.take() else {
             return;
         };
-        session
-            .view
-            .update(cx, |v, cx| v.set_content_widget(SUGGEST_WIDGET, None, cx));
+        session.view.update(cx, crate::suggest::hide_widgets);
         let (suggestion, resolve_index) = {
             let w = session.widget.read(cx);
             let Some(m) = w.matches().get(ix) else { return };
@@ -502,6 +500,8 @@ impl Workbench {
                     }
                     cx.notify();
                 });
+                // Its documentation is what the details panel shows.
+                wb.suggest_update_details(cx);
             });
         })
         .detach();

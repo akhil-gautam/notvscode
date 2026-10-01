@@ -100,7 +100,7 @@ pub enum Doc {
 }
 
 impl Doc {
-    fn new(doc: &Documentation, style: &MarkdownStyle, wb: &Workbench) -> Option<Doc> {
+    pub(crate) fn new(doc: &Documentation, style: &MarkdownStyle, wb: &Workbench) -> Option<Doc> {
         match doc {
             Documentation::String(s) if !s.trim().is_empty() => Some(Doc::Plain(s.clone())),
             Documentation::MarkupContent(m) if !m.value.trim().is_empty() => Some(match m.kind {
@@ -115,7 +115,7 @@ impl Doc {
         }
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self {
             Doc::Plain(s) => s.clone(),
             Doc::Markdown(nodes) => nodes

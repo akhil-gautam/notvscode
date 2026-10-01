@@ -670,3 +670,61 @@ fn a_choice_tabstop_lists_its_options_and_picking_replaces_the_text(cx: &mut Tes
     assert_eq!(state(&h, cx), None);
     assert!(h.context_true(cx, "inSnippetMode"));
 }
+
+/// The details panel's `(detail, docs)` while it shows.
+fn details(h: &Harness, cx: &mut TestAppContext) -> Option<(String, String)> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let panel = wb.suggest_details_panel(cx)?;
+            let panel = panel.read(cx);
+            Some((panel.detail().to_string(), panel.docs()))
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn ctrl_space_in_the_list_toggles_the_details_beside_it(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\nlet apricot = 2;\nap\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    suggest_at(&h, cx, 34);
+    assert_eq!(details(&h, cx), None, "closed until asked for");
+    keys(&h, cx, "ctrl-space");
+    // The documentation arrives with the resolve of the focused item.
+    until(cx, "the documentation", |cx| {
+        details(&h, cx).is_some_and(|(_, docs)| docs.contains("Docs for"))
+    });
+    assert_eq!(
+        details(&h, cx),
+        Some(("fake".to_string(), "Docs for apple".to_string()))
+    );
+    // Beside the list: to its right, level with its top.
+    until(cx, "the panel to be drawn", |cx| {
+        h.bounds(cx, "suggest-details").is_some()
+    });
+    let list = h.bounds(cx, "suggest-widget").expect("the list");
+    let panel = h.bounds(cx, "suggest-details").expect("the panel");
+    assert_eq!(panel.origin.y, list.origin.y);
+    assert!(
+        (panel.origin.x - (list.origin.x + list.size.width)).abs() <= gpui::px(2.0),
+        "{panel:?} beside {list:?}"
+    );
+    assert!(h.context_true(cx, "suggestWidgetDetailsVisible"));
+    // Another item, its documentation.
+    keys(&h, cx, "down");
+    until(cx, "the second item's documentation", |cx| {
+        details(&h, cx).is_some_and(|(_, docs)| docs == "Docs for apricot")
+    });
+    // Closed again, and the choice is remembered for the next list.
+    keys(&h, cx, "ctrl-space");
+    assert_eq!(details(&h, cx), None);
+    keys(&h, cx, "ctrl-space");
+    until(cx, "the panel", |cx| details(&h, cx).is_some());
+    keys(&h, cx, "escape");
+    assert_eq!(state(&h, cx), None);
+    suggest_at(&h, cx, 34);
+    until(cx, "the panel on the next list", |cx| {
+        details(&h, cx).is_some_and(|(_, docs)| docs.contains("Docs for"))
+    });
+}
