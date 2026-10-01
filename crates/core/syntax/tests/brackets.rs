@@ -86,3 +86,91 @@ fn regexes_python_strings_and_json_strings_are_skipped() {
     let (skip, _) = regions(src, "json", 0..src.len(), &[]);
     assert_eq!(skip, ["\"k(\""]);
 }
+
+fn state(src: &str, lang: &str) -> SyntaxState {
+    let reg = LanguageRegistry::builtin();
+    SyntaxState::new(reg.by_id(lang).unwrap(), &Rope::from_str(src))
+}
+
+const PAIRS: &[(&str, &str)] = &[("${", "}"), ("{", "}"), ("[", "]"), ("(", ")")];
+
+#[test]
+fn only_a_template_substitution_opens_with_dollar_brace() {
+    let src = "const a = `x${y}`; const b = <span>${price}</span>;";
+    let mut s = state(src, "typescriptreact");
+    let r = s.bracket_regions(0..src.len(), &[]).expect("a tree");
+    // The `${` of the template; the one in the JSX text is `$` and a `{`.
+    assert_eq!(r.template_opens, [src.find("${y").unwrap()]);
+}
+
+#[test]
+fn the_template_opens_of_a_window_are_those_in_it() {
+    let src = "a(`${x}`);\nb(`${y}`);\n";
+    let mut s = state(src, "typescript");
+    let second = src.find('\n').unwrap() + 1;
+    let r = s.bracket_regions(second..src.len(), &[]).expect("a tree");
+    assert_eq!(r.template_opens, [src.rfind("${").unwrap()]);
+}
+
+#[test]
+fn the_pairs_open_around_an_offset_come_from_its_ancestors() {
+    let src = "{\"a\": [1, {\"b\": (2)}, 3], \"c\": 4}";
+    let mut s = state(src, "json");
+    let at = src.find("2").unwrap();
+    // `{`, `[`, `{` open around the `2`: pair indices into PAIRS, outermost first.
+    let json: &[(&str, &str)] = &[("{", "}"), ("[", "]")];
+    assert_eq!(s.open_brackets_at(at, json, &[]), Some(vec![0, 1, 0]));
+    // Past the inner object: `{` and `[`.
+    let at = src.find(" 3").unwrap();
+    assert_eq!(s.open_brackets_at(at, json, &[]), Some(vec![0, 1]));
+    // Past everything: none. At the start: none.
+    assert_eq!(s.open_brackets_at(src.len(), json, &[]), Some(vec![]));
+    assert_eq!(s.open_brackets_at(0, json, &[]), Some(vec![]));
+}
+
+#[test]
+fn open_pairs_in_rust_code_and_a_template_substitution() {
+    let src = "fn f() {\n    g(a, [1,\n    2]);\n}\n";
+    let mut s = state(src, "rust");
+    let at = src.find("2]").unwrap();
+    let rust: &[(&str, &str)] = &[("{", "}"), ("[", "]"), ("(", ")")];
+    assert_eq!(s.open_brackets_at(at, rust, &[]), Some(vec![0, 2, 1]));
+    let src = "const s = `a${f(\n x)}`;";
+    let mut s = state(src, "typescript");
+    let at = src.find(" x").unwrap();
+    assert_eq!(s.open_brackets_at(at, PAIRS, &[]), Some(vec![0, 3]));
+}
+
+#[test]
+fn a_type_argument_list_is_an_open_pair_only_for_the_angle_parents() {
+    let src = "let x: Array<\n  number> = f(a < b);";
+    let mut s = state(src, "typescript");
+    let at = src.find("  number").unwrap();
+    let ts: &[(&str, &str)] = &[("(", ")"), ("<", ">")];
+    assert_eq!(
+        s.open_brackets_at(at, ts, &["type_arguments"]),
+        Some(vec![1])
+    );
+    assert_eq!(s.open_brackets_at(at, ts, &[]), Some(vec![]));
+}
+
+#[test]
+fn a_closer_is_found_from_its_opener_through_the_tree() {
+    let src = "{\"a\": [1, 2], \"b\": [3";
+    let mut s = state(src, "json");
+    let json: &[(&str, &str)] = &[("{", "}"), ("[", "]")];
+    assert_eq!(s.has_closer(src.find("[1").unwrap(), json), Some(true));
+    // Unclosed in the text: the tree has a missing or no closer.
+    assert_eq!(s.has_closer(src.find("[3").unwrap(), json), Some(false));
+    assert_eq!(s.has_closer(0, json), Some(false));
+}
+
+#[test]
+fn a_closer_is_found_in_constant_time_for_a_huge_array() {
+    let src = format!("[{}0]", "1,".repeat(300_000));
+    let mut s = state(&src, "json");
+    let json: &[(&str, &str)] = &[("{", "}"), ("[", "]")];
+    let t = std::time::Instant::now();
+    assert_eq!(s.has_closer(0, json), Some(true));
+    assert!(t.elapsed().as_millis() < 50, "{:?}", t.elapsed());
+}

@@ -393,6 +393,9 @@ pub struct GuideOptions {
     pub highlight_active: bool,
     /// The advance of a space as shaped: a guide is one indent size of them apart.
     pub space_width: f32,
+    /// Device pixels per logical pixel (0: 1): a guide is placed on a whole device pixel, as
+    /// the browser snaps VS Code's `left: Npx`.
+    pub scale: f32,
 }
 
 /// Guides drawn on one row at most (a line with thousands of tabs): they are cut at the
@@ -919,12 +922,18 @@ fn indent_guide_rects(
         editor.active_indent_guide(line, first, past)
     });
     let step = editor.options.tab_size as f32 * state.guides.space_width;
+    let scale = if state.guides.scale > 0.0 {
+        state.guides.scale
+    } else {
+        1.0
+    };
     for (&(l, row), &count) in shown.iter().zip(&counts) {
         for b in 1..=count.min(MAX_GUIDES_PER_ROW) {
             let x = origin_x + (b - 1) as f32 * step;
             if x >= content_right {
                 break;
             }
+            let x = (x * scale).round() / scale;
             let is_active =
                 active.is_some_and(|a| a.start_line <= row && row <= a.end_line && a.indent == b);
             rects.push(Rect::new(

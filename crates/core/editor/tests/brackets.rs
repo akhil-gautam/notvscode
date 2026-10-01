@@ -1,6 +1,6 @@
 //! Bracket pair colourization: which bracket gets which colour class, from VS Code's
 //! `BracketPairsTree` (`parseList` / `parseChild` / `getBracketsInRange`), over windows.
-use nv_editor::brackets::{MAX_LOOKAHEAD, MAX_LOOKBACK};
+use nv_editor::brackets::{EXACT_LOOKAHEAD, MAX_LOOKAHEAD, MAX_LOOKBACK};
 use nv_editor::testing::{bracket_work, editor, editor_with};
 use nv_editor::{BracketClass, BracketMark, Editor, EditorOptions};
 use nv_text::TextEdit;
@@ -195,12 +195,12 @@ fn edits_move_the_colours_with_the_text() {
     assert_eq!(colours(&mut ed), "(0 {1 (2 )2 }1 )0");
 }
 
-// A file of a million lines: the work for one window and for a window after an edit far
+// A file of 300 000 lines (4.5M chars, under VS Code's 5e6 limit): the work for one window and for a window after an edit far
 // above it is bounded, whatever the file's size.
 #[test]
 fn a_window_in_a_huge_file_scans_a_bounded_amount() {
     let line = "fn f() { (x) }\n";
-    let text = line.repeat(1_000_000);
+    let text = line.repeat(300_000);
     let mut ed = raw("rust", &text);
     let total = ed.text().len();
     let rows_bytes = 50 * line.len();
@@ -313,6 +313,32 @@ fn typing_in_view_scans_from_the_nearest_checkpoint() {
         scanned <= (128 + 50 + 1) * line.len() + 2 * rows_bytes,
         "scanned {scanned} bytes"
     );
+}
+
+// VS Code builds no bracket tree for a text over 5e6 characters (`get canBuildAST(){return
+// this.textModel.getValueLength()<=5e6}`), so it colours nothing there.
+#[test]
+fn a_text_over_five_million_chars_has_no_bracket_colours() {
+    let head = "()\n";
+    let at_limit = format!("{head}{}a", "a\n".repeat(2_499_998));
+    assert_eq!(at_limit.len(), 5_000_000);
+    let mut ed = raw("rust", &at_limit);
+    assert_eq!(colours_in(&mut ed, 0..3, false), "(0 )0");
+    let over = format!("{head}{}aa", "a\n".repeat(2_499_998));
+    let mut ed = raw("rust", &over);
+    assert_eq!(colours_in(&mut ed, 0..3, false), "");
+}
+
+#[test]
+fn the_limit_counts_utf16_units_not_bytes() {
+    // 2.6M two-byte chars: 5.2M bytes, 2.6M units.
+    let text = format!("()\n{}", "\u{e9}".repeat(2_600_000));
+    let mut ed = raw("rust", &text);
+    assert_eq!(colours_in(&mut ed, 0..3, false), "(0 )0");
+    // An astral char is two units: 2.5M of them are 5M units, 10M bytes.
+    let text = format!("()\n{}", "\u{1f600}".repeat(2_500_000));
+    let mut ed = raw("rust", &text);
+    assert_eq!(colours_in(&mut ed, 0..3, false), "");
 }
 
 #[test]
@@ -581,4 +607,244 @@ fn colours_stay_right_through_random_edits() {
             assert_eq!(got, want, "{:?}", ed.text());
         }
     }
+}
+
+// A pair opened further back than the lookback still encloses the window: the stack there
+// comes from the syntax tree, and the colours are the whole text's.
+fn window_matches_the_whole_text(
+    ed: &mut Editor,
+    text: &str,
+    colorized: bool,
+    window: Range<usize>,
+) -> Vec<(usize, Option<usize>)> {
+    let mut got = model(ed, window.clone(), false);
+    got.sort();
+    let mut want: Vec<_> = oracle_marks(text, colorized, false)
+        .into_iter()
+        .filter(|(at, _)| window.contains(at))
+        .collect();
+    want.sort();
+    assert_eq!(got, want, "window {window:?}");
+    got
+}
+
+fn json_file() -> String {
+    let mut text = String::from("{\n  \"items\": [\n");
+    for i in 0..12_000 {
+        text.push_str(&format!("    {{\"id\": {i}, \"v\": [1, 2]}},\n"));
+    }
+    text.push_str("    {\"id\": -1, \"v\": []}\n  ],\n  \"last\": {\"a\": [3]}\n}\n");
+    text
+}
+
+#[test]
+fn a_json_root_and_array_open_since_the_top_have_exact_colours_at_the_end() {
+    let text = json_file();
+    assert!(text.len() > 300 * 1024, "{}", text.len());
+    let mut ed = raw("json", &text);
+    let start = text.rfind("    {\"id\": -1").unwrap();
+    let got = window_matches_the_whole_text(&mut ed, &text, true, start..text.len());
+    // Nothing is red, and the closers are the root's (0) and the items array's (1).
+    assert!(got.iter().all(|(_, c)| c.is_some()), "{got:?}");
+    let last = text.len() - 2;
+    assert!(got.contains(&(last, Some(0))), "{got:?}");
+    let items_close = text.rfind("  ],").unwrap() + 2;
+    assert!(got.contains(&(items_close, Some(1))), "{got:?}");
+    // Windows scrolled on from there stay right, in the middle too.
+    let mid = text.find("{\"id\": 6000,").unwrap();
+    window_matches_the_whole_text(&mut ed, &text, true, mid..mid + 2_000);
+    window_matches_the_whole_text(&mut ed, &text, true, mid + 2_000..mid + 4_000);
+}
+
+#[test]
+fn a_rust_module_open_since_the_top_has_exact_colours_deep_in_the_file() {
+    let mut text = String::from("mod m {\n    impl T {\n");
+    for _ in 0..8_000 {
+        text.push_str("        fn f() { (x[1]) }\n");
+    }
+    text.push_str("    }\n}\n");
+    assert!(text.len() > 200 * 1024);
+    let mut ed = raw("rust", &text);
+    let start = text.len() - 3_000;
+    let start = start + text[start..].find('\n').unwrap() + 1;
+    let got = window_matches_the_whole_text(&mut ed, &text, true, start..text.len());
+    assert!(got.iter().all(|(_, c)| c.is_some()), "{got:?}");
+    assert!(got.contains(&(text.len() - 2, Some(0))), "{got:?}");
+}
+
+#[test]
+fn a_typescript_template_substitution_open_since_far_back_is_still_hidden() {
+    let mut text = String::from("const s = `a${\n");
+    text.push_str(&"f(x);\n".repeat(30_000));
+    text.push_str("g(y)}`;\nh(z);\n");
+    let mut ed = raw("typescript", &text);
+    let end = text.len();
+    let shown = colours_in(&mut ed, end - 20..end, false);
+    // The `${…}` pair is not coloured and adds no depth: `g(y)` is at depth 0.
+    assert_eq!(shown, "(0 )0 (0 )0 (0 )0", "{shown}");
+}
+
+#[test]
+fn without_a_tree_a_closer_whose_opener_is_far_back_is_not_red() {
+    // Markdown has no bracket nodes: the stack at the window is unknown. A closer that may
+    // close something opened before it is left alone rather than called unexpected.
+    let mut text = String::from("(\n");
+    text.push_str(&"some text here\n".repeat(20_000));
+    text.push_str(")\nend\n");
+    let mut ed = raw("markdown", &text);
+    let end = text.len();
+    let got = window_matches_the_whole_text(&mut ed, &text, false, end - 30..end);
+    assert!(got.is_empty(), "{got:?}");
+}
+
+#[test]
+fn a_window_that_starts_with_the_pairs_of_the_tree_lays_checkpoints_for_scrolling_on() {
+    let text = json_file();
+    let mut ed = raw("json", &text);
+    let at = text.find("{\"id\": 9000,").unwrap();
+    colours_in(&mut ed, at..at + 2_000, false);
+    let before = bracket_work(&ed);
+    colours_in(&mut ed, at + 1_000..at + 3_000, false);
+    let scanned = bracket_work(&ed) - before;
+    assert!(scanned < 16 * 1024, "scanned {scanned} bytes");
+}
+
+// The oracle again, past the first checkpoint (every 128 lines): windows restore from stacks
+// that are not empty.
+#[test]
+fn windows_past_the_first_checkpoint_agree_with_the_oracle() {
+    let mut seed = 21;
+    for round in 0..12 {
+        let text = random_text(&mut seed, 4_000);
+        assert!(text.matches('\n').count() > 300);
+        for (language, colorized) in [("rust", true), ("markdown", false)] {
+            let mut ed = raw(language, &text);
+            let want = oracle_marks(&text, colorized, round % 2 == 1);
+            let lines: Vec<usize> = std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                .collect();
+            // Down the file in 90-line steps, then jumping about.
+            let mut windows: Vec<Range<usize>> = (0..lines.len() - 90)
+                .step_by(90)
+                .map(|i| lines[i]..lines[i + 90])
+                .collect();
+            for _ in 0..6 {
+                let a = lcg(&mut seed) % (lines.len() - 40);
+                windows.push(lines[a]..lines[a + 1 + lcg(&mut seed) % 39]);
+            }
+            for w in windows {
+                let mut got = model(&mut ed, w.clone(), round % 2 == 1);
+                got.sort();
+                let mut expected: Vec<_> = want
+                    .iter()
+                    .copied()
+                    .filter(|(at, _)| w.contains(at))
+                    .collect();
+                expected.sort();
+                assert_eq!(got, expected, "{language} window {w:?} of {text:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn random_edits_far_down_a_long_text_keep_the_checkpoints_right() {
+    let mut seed = 33;
+    let text = random_text(&mut seed, 4_000);
+    let mut ed = raw("rust", &text);
+    for _ in 0..30 {
+        let len = ed.text().len();
+        // Look at the end (laying checkpoints), edit near the middle, look again.
+        model(&mut ed, len / 2..len, false);
+        let at = ed
+            .rope()
+            .clip(len / 3 + lcg(&mut seed) % (len / 3), nv_text::Bias::Left);
+        let n = lcg(&mut seed) % 4;
+        let ins = random_text(&mut seed, n);
+        ed.apply_edits(&[TextEdit {
+            range: at..at,
+            new_text: ins,
+        }])
+        .unwrap();
+        let len = ed.text().len();
+        let from = lcg(&mut seed) % len;
+        let mut got = model(&mut ed, from..len, false);
+        got.sort();
+        let mut want: Vec<_> = oracle_marks(&ed.text(), true, false)
+            .into_iter()
+            .filter(|(at, _)| (from..len).contains(at))
+            .collect();
+        want.sort();
+        assert_eq!(got, want, "from {from} of {:?}", ed.text());
+    }
+}
+
+// Scrolling is not the steady state: each frame asks for rows that moved, with an opener
+// (the root of a JSON file, a stray `(` in prose) still open past them.
+#[test]
+fn frames_with_a_json_root_in_view_do_not_scan_ahead_for_its_closer() {
+    let text = json_file();
+    let mut ed = raw("json", &text);
+    let lines: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').take(400).map(|(i, _)| i + 1))
+        .collect();
+    colours_in(&mut ed, lines[0]..lines[20], false);
+    let before = bracket_work(&ed);
+    let t = std::time::Instant::now();
+    // The root is in every window: typing at the top, a scrollbar at the top, a resize.
+    for rows in 20..320 {
+        let shown = colours_in(&mut ed, lines[0]..lines[rows], false);
+        assert!(!shown.contains('!'), "{shown}");
+    }
+    let each = t.elapsed() / 300;
+    let per_frame = (bracket_work(&ed) - before) / 300;
+    // The rows of the window, not the 128 KiB after them.
+    assert!(
+        per_frame < EXACT_LOOKAHEAD + 16 * 1024,
+        "{per_frame} bytes a frame"
+    );
+    #[cfg(not(debug_assertions))]
+    assert!(
+        each < std::time::Duration::from_millis(2),
+        "{each:?} a frame"
+    );
+    let _ = each;
+}
+
+#[test]
+fn scrolling_prose_with_a_stray_open_paren_stays_inside_the_lookahead_bound() {
+    let text = format!("(\n{}", "some prose goes here, and here\n".repeat(30_000));
+    let mut ed = raw("markdown", &text);
+    let lines: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').take(400).map(|(i, _)| i + 1))
+        .collect();
+    colours_in(&mut ed, lines[0]..lines[40], false);
+    let before = bracket_work(&ed);
+    let t = std::time::Instant::now();
+    for top in 1..100 {
+        colours_in(&mut ed, lines[top]..lines[top + 40], false);
+    }
+    let each = t.elapsed() / 99;
+    let per_frame = (bracket_work(&ed) - before) / 99;
+    assert!(
+        per_frame <= MAX_LOOKAHEAD + 64 * 1024,
+        "{per_frame} bytes a frame"
+    );
+    #[cfg(not(debug_assertions))]
+    assert!(
+        each < std::time::Duration::from_millis(4),
+        "{each:?} a frame"
+    );
+    let _ = each;
+}
+
+// `<span>${price}</span>`: the grammar gives `${` one token only in a template literal.
+#[test]
+fn dollar_brace_in_jsx_text_is_a_dollar_and_a_brace() {
+    let mut ed = lang("typescriptreact", "const a = <span>${price}</span>;\n");
+    assert_eq!(colours(&mut ed), "{0 }0");
+    let mut ed = lang("typescriptreact", "const a = `${price}`;\n");
+    assert_eq!(colours(&mut ed), "");
+    let mut ed = lang("typescriptreact", "const a = <b>${p}</b>, `${(q)}`;\n");
+    assert_eq!(colours(&mut ed), "{0 }0 (0 )0");
 }

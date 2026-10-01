@@ -39,6 +39,7 @@ fn on() -> GuideOptions {
         indentation: true,
         highlight_active: true,
         space_width: 7.2,
+        scale: 1.0,
     }
 }
 
@@ -77,9 +78,9 @@ row 5 y=90.0 n=6 \"}\" [1:punctuation.bracket]
 CurrentLine x=66.0 y=36.0 w=334.0 h=18.0
 IndentGuide { level: 0, active: false } x=66.0 y=18.0 w=1.0 h=18.0
 IndentGuide { level: 0, active: false } x=66.0 y=36.0 w=1.0 h=18.0
-IndentGuide { level: 1, active: true } x=94.8 y=36.0 w=1.0 h=18.0
+IndentGuide { level: 1, active: true } x=95.0 y=36.0 w=1.0 h=18.0
 IndentGuide { level: 0, active: false } x=66.0 y=54.0 w=1.0 h=18.0
-IndentGuide { level: 1, active: true } x=94.8 y=54.0 w=1.0 h=18.0
+IndentGuide { level: 1, active: true } x=95.0 y=54.0 w=1.0 h=18.0
 IndentGuide { level: 0, active: false } x=66.0 y=72.0 w=1.0 h=18.0
 ScrollbarThumb x=386.0 y=0.0 w=14.0 h=58.0 r=4/4/4/4
 ";
@@ -156,7 +157,7 @@ fn guides_move_with_the_horizontal_scroll_and_stop_at_the_right_edge() {
         "{snap}"
     );
     assert!(
-        lines[1].contains(&format!("x={:.1} ", 66.0 - 10.0 + step)),
+        lines[1].contains(&format!("x={:.1} ", (66.0f32 - 10.0 + step).round())),
         "{snap}"
     );
     // 20 levels of 28.8px would reach 576px: the guides stop with the width (400px).
@@ -243,6 +244,49 @@ fn the_guide_work_of_a_hundred_rows_fits_the_frame_budget() {
     let _ = each;
 }
 
+#[test]
+fn guides_sit_on_whole_device_pixels() {
+    // VS Code places a guide at `left: Npx` and the browser snaps it to the pixel grid; a
+    // quad at a fractional x would blur across two device pixels.
+    let ed_for = |scale| {
+        let mut ed = rust("a\n    b\n        c|");
+        let state = ViewState {
+            scroll_x: 10.3,
+            guides: GuideOptions {
+                space_width: 7.1,
+                scale,
+                ..on()
+            },
+            ..ViewState::default()
+        };
+        let snap = plan(&mut ed, &state).snapshot();
+        guide_lines(&snap)
+            .iter()
+            .map(|l| {
+                let x = l.split("x=").nth(1).unwrap().split(' ').next().unwrap();
+                x.parse::<f32>().unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    // text_x 66 - 10.3 scroll = 55.7; a level is 4 x 7.1 = 28.4 further.
+    assert_eq!(ed_for(1.0), [56.0, 56.0, 84.0]);
+    // At 2x a device pixel is half a logical one.
+    assert_eq!(ed_for(2.0), [55.5, 55.5, 84.0]);
+}
+
+#[test]
+fn the_active_guide_reaches_rows_below_the_view() {
+    // Only the first two rows are shown; the block the cursor's line opens runs below them.
+    let mut ed = rust(&CODE.replace("fn a", "|fn a"));
+    let metrics = Metrics { height: 36.0, ..M };
+    let rows = visible_rows(ed.scroll_row(), &metrics, ed.display_row_count());
+    let lines = ed.display_lines(rows);
+    let snap = build_plan(&ed, &lines, &metrics, &MonoMeasure(7.2), &with_guides(on())).snapshot();
+    let guides = guide_lines(&snap);
+    assert_eq!(guides.len(), 1, "{snap}");
+    assert!(guides[0].contains("level: 0, active: true"), "{snap}");
+}
+
 mod style {
     use super::*;
 
@@ -264,6 +308,23 @@ mod style {
         let style = EditorStyle::from_theme(&Theme::builtin("Light Modern").expect("theme"));
         assert_eq!(style.guides.colors.len(), 1);
         assert_eq!(style.guides.color(0, false), Some(hex(0xd3d3d3ff)));
+    }
+
+    #[test]
+    fn a_theme_that_sets_only_the_legacy_keys_gets_them_through_the_registry() {
+        // Monokai sets `editorIndentGuide.background` / `activeBackground`; the numbered
+        // keys default to those (`background1` is registered with the legacy key as its
+        // default).
+        let theme = Theme::from_json(
+            "Monokai",
+            include_str!("../../../core/theme/tests/fixtures/monokai-color-theme.json"),
+            &|_| None,
+        )
+        .expect("theme");
+        assert!(!theme.defines("editorIndentGuide.background1"));
+        let style = EditorStyle::from_theme(&theme);
+        assert_eq!(style.guides.colors, [(hex(0x464741ff), hex(0x767771ff))]);
+        assert_eq!(style.guides.color(0, true), Some(hex(0x767771ff)));
     }
 
     #[test]

@@ -418,6 +418,7 @@ impl Element for EditorElement {
                     indentation: style.guides.indentation,
                     highlight_active: style.guides.highlight_active,
                     space_width: space_width.as_f32(),
+                    scale: window.scale_factor(),
                 },
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();

@@ -40,11 +40,15 @@
 //! incrementally; here the stack at every [`CHECKPOINT_LINES`]th line start is kept, an edit
 //! drops those after it, and a window is read from the nearest one before it. When that is
 //! more than [`MAX_LOOKBACK`] bytes away (a jump far from an earlier edit, or from the top)
-//! the window is read from [`MAX_LOOKBACK`] bytes before it with nothing open, so its depths
-//! can differ from VS Code's where a pair opened further back is still open (it is the cost
-//! of one read, about [`MAX_LOOKBACK`] bytes of text, once: the checkpoints it lays serve the
-//! next frames there, and scrolling on from them is exact again). Whether an opener in the
-//! window is closed is looked up in the text after it, up to [`MAX_LOOKAHEAD`] bytes;
+//! the stack at the window is read from the syntax tree: the brackets among the first
+//! children of the nodes that contain the window's start are the pairs open around it, which
+//! is the stack a scan from the top would hold for code the grammar parsed without
+//! recovery. (A language without a tree reads the window from [`MAX_LOOKBACK`] bytes before
+//! it with nothing open, and leaves a closer that may close what was opened further back
+//! alone rather than calling it unexpected.) The checkpoints that read lays serve the next
+//! frames there, and scrolling on from them is exact again. Whether an opener in the
+//! window is closed is read off the tree when it can be (the closer is the last token of the
+//! opener's node), else looked up in the text after it, up to [`MAX_LOOKAHEAD`] bytes;
 //! further than that it counts as closed. A frame's work is therefore at most the bytes
 //! between the nearest checkpoint and the window's end, plus those two bounds.
 use crate::language_config::BracketConfig;
@@ -57,17 +61,36 @@ use std::{collections::HashMap, ops::Range, rc::Rc};
 pub const MAX_LOOKBACK: usize = 128 * 1024;
 /// How far after a window an opener's closer is searched for, bytes.
 pub const MAX_LOOKAHEAD: usize = 128 * 1024;
+/// How far after a window an opener's closer is searched for in the text before the syntax
+/// tree is asked, bytes.
+pub const EXACT_LOOKAHEAD: usize = 8 * 1024;
 /// A checkpoint is kept at every this many lines.
 pub const CHECKPOINT_LINES: usize = 128;
 /// VS Code's parser reads an opener at nesting level 300 (two levels per pair) as text.
 pub const MAX_PAIR_DEPTH: usize = 150;
-/// Above this the bracket pair tree is off, like syntax (`nv_fs::SYNTAX_SIZE_LIMIT`). (VS Code
-/// itself builds no tree for more than 5e6 UTF-16 units; here the window is bounded instead.)
-pub const MAX_BRACKET_BYTES: usize = 100 * 1024 * 1024;
+/// Above this many UTF-16 units there are no bracket colours, as in VS Code:
+///
+/// ```text
+/// get canBuildAST(){return this.textModel.getValueLength()<=5e6}
+/// ```
+///
+/// (`getBracketsInRange` is empty without the tree.) This is also below the size at which
+/// syntax is off (`nv_fs::SYNTAX_SIZE_LIMIT`), so a bracket colour always has a tree when
+/// the language has a grammar.
+pub const MAX_BRACKET_UTF16: usize = 5_000_000;
 /// `bracket-highlighting-${level % 30}`.
 const CLASSES: usize = 30;
-/// The bracket colours are one class per this many bytes of lookahead per step.
+/// Bytes of text after the window read per step looking for where its open pairs close
+/// (once the tree has been asked).
 const LOOKAHEAD_STEP: usize = 64 * 1024;
+
+/// Whether the text is over [`MAX_BRACKET_UTF16`] UTF-16 units. (A unit is at most three
+/// bytes and at least one.)
+fn too_big(rope: &Rope) -> bool {
+    let len = rope.len_bytes();
+    len > 3 * MAX_BRACKET_UTF16
+        || (len > MAX_BRACKET_UTF16 && rope.byte_to_utf16(len) > MAX_BRACKET_UTF16)
+}
 
 /// How a bracket is coloured: by nesting depth, or as an unexpected bracket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -103,6 +126,8 @@ struct Token {
     /// `<` and `>` of a language that counts only some of them (see
     /// `BracketConfig::angle_parents`).
     angle: bool,
+    /// `${`, which the grammar reads as one token only in a template literal.
+    template_open: bool,
 }
 
 /// A language's brackets: VS Code's `hUt` (`RichEditBrackets`).
@@ -117,6 +142,11 @@ pub(crate) struct Table {
     any_colorized: bool,
     /// Per token: it is an opener every closer of which colorizes it.
     always_colorized: Vec<bool>,
+    /// The pairs (open, close), and the opener's token number of each.
+    pairs: Vec<(&'static str, &'static str)>,
+    pair_open: Vec<u16>,
+    /// The token `{`, which a `${` that is not a template substitution falls back to.
+    brace: Option<u16>,
 }
 
 impl Table {
@@ -129,6 +159,7 @@ impl Table {
                     text,
                     kind: Kind::Open,
                     angle: !config.angle_parents.is_empty() && (text == "<" || text == ">"),
+                    template_open: text == "${",
                 });
                 tokens.len() - 1
             })
@@ -151,9 +182,13 @@ impl Table {
             .iter()
             .map(|p| (p, false))
             .chain(colorized.iter().map(|p| (p, true)));
+        let mut all_pairs: Vec<(&'static str, &'static str)> = Vec::new();
         for (&(open, close), is_colorized) in pairs {
             if open.is_empty() || close.is_empty() {
                 continue;
+            }
+            if !all_pairs.contains(&(open, close)) {
+                all_pairs.push((open, close));
             }
             let o = ensure(&mut tokens, open) as u16;
             let c = ensure(&mut tokens, close);
@@ -188,8 +223,16 @@ impl Table {
                 })
             })
             .collect();
+        let pair_open = all_pairs
+            .iter()
+            .map(|p| tokens.iter().position(|t| t.text == p.0).unwrap_or(0) as u16)
+            .collect();
+        let brace = tokens.iter().position(|t| t.text == "{").map(|t| t as u16);
         Table {
             config,
+            pairs: all_pairs,
+            pair_open,
+            brace,
             any_colorized: tokens
                 .iter()
                 .any(|t| matches!(&t.kind, Kind::Close { colorized, .. } if !colorized.is_empty())),
@@ -251,6 +294,9 @@ struct Machine<'t> {
     marks: Vec<Raw>,
     /// Entries on the stack that are `watched`.
     watched: usize,
+    /// The stack at the start is a guess (nothing open): a closer that closes nothing may
+    /// close what was opened before, so it is not called unexpected.
+    lenient: bool,
 }
 
 impl<'t> Machine<'t> {
@@ -262,6 +308,7 @@ impl<'t> Machine<'t> {
             window,
             marks: Vec::new(),
             watched: 0,
+            lenient: false,
         }
     }
 
@@ -319,7 +366,7 @@ impl<'t> Machine<'t> {
             }
             Kind::Close { opens, colorized } => {
                 let Some(k) = self.stack.iter().rposition(|e| opens.contains(&e.tok)) else {
-                    if in_window {
+                    if in_window && !self.lenient {
                         self.marks.push(Raw {
                             range,
                             tok,
@@ -417,6 +464,8 @@ pub(crate) struct BracketCache {
     /// Checkpoints laid reading a window far from `points`, from a guess of the state at
     /// the start of the read: they save the next frames the same read.
     approx: Vec<Checkpoint>,
+    /// The first of `approx` was read from a guess ([`Machine::lenient`]).
+    approx_lenient: bool,
     has_tree: bool,
     /// Bytes scanned in all (tests check a window's work is bounded).
     pub(crate) scanned: usize,
@@ -557,7 +606,17 @@ impl<'a> Scanner<'a> {
             }
         }
         for ix in 0..self.found.len() {
-            let (at, t) = self.found[ix];
+            let (mut at, mut t) = self.found[ix];
+            if self.table.tokens[t as usize].template_open
+                && let Some(r) = self.regions
+                && r.template_opens.binary_search(&at).is_err()
+            {
+                // Not a template substitution: a `$` and a `{`.
+                match self.table.brace {
+                    Some(brace) => (at, t) = (at + 1, brace),
+                    None => continue,
+                }
+            }
             if self.skipped(at) {
                 continue;
             }
@@ -583,7 +642,7 @@ pub(crate) fn marks(
 ) -> Vec<BracketMark> {
     let len = rope.len_bytes();
     let table = cache.table(config);
-    if len == 0 || len > MAX_BRACKET_BYTES || table.tokens.is_empty() || range.start >= len {
+    if len == 0 || too_big(rope) || table.tokens.is_empty() || range.start >= len {
         return Vec::new();
     }
     let mut syntax = syntax;
@@ -600,7 +659,7 @@ pub(crate) fn marks(
         });
     }
     let angle_parents = table.config.angle_parents;
-    let mut regions_for = |r: Range<usize>| {
+    let regions_for = |syntax: &mut Option<&mut SyntaxState>, r: Range<usize>| {
         syntax
             .as_deref_mut()
             .and_then(|s| s.bracket_regions(r, angle_parents))
@@ -617,8 +676,8 @@ pub(crate) fn marks(
     };
 
     // Where the state at `w0` comes from: the checkpoint before it if that is within
-    // MAX_LOOKBACK (exact), else an approximate one laid by an earlier far read, else nothing
-    // open MAX_LOOKBACK before the window.
+    // MAX_LOOKBACK (exact), else a checkpoint laid by an earlier far read, else the pairs
+    // the tree has open there, else (no tree) nothing open MAX_LOOKBACK before the window.
     let base = cache.points.partition_point(|p| p.offset <= w0) - 1;
     let base_offset = cache.points[base].offset;
     let mut scanned = 0;
@@ -632,15 +691,27 @@ pub(crate) fn marks(
         match near.checked_sub(1).map(|i| &cache.approx[i]) {
             Some(p) if w0 - p.offset <= MAX_LOOKBACK => {
                 machine.restore(&p.stack);
+                machine.lenient = cache.approx_lenient;
                 p.offset
             }
             _ => {
                 cache.approx.clear();
-                rope.line_to_byte(rope.byte_to_line(w0 - MAX_LOOKBACK))
+                let open = syntax
+                    .as_deref_mut()
+                    .and_then(|s| s.open_brackets_at(w0, &table.pairs, angle_parents));
+                cache.approx_lenient = open.is_none();
+                machine.lenient = open.is_none();
+                match open {
+                    Some(open) => {
+                        machine.restore(&seed(&table, &open));
+                        w0
+                    }
+                    None => rope.line_to_byte(rope.byte_to_line(w0 - MAX_LOOKBACK)),
+                }
             }
         }
     };
-    let regions = regions_for(scan_from..w1);
+    let regions = regions_for(&mut syntax, scan_from..w1);
     let mut scanner = Scanner::new(rope, &table, regions.as_ref());
     let (points, approx) = (&mut cache.points, &mut cache.approx);
     scanner.scan(
@@ -661,11 +732,27 @@ pub(crate) fn marks(
         },
         |_| true,
     );
-    // Openers of the window whose pairs are still open: find where they close.
+    // Openers of the window whose pairs are still open: find where they close. The text
+    // after the window is read for EXACT_LOOKAHEAD bytes (a function's worth, whatever the
+    // tree makes of broken code); if they are still open then, the tree says whether each
+    // has its closer, and only if it has not is the text read on, up to MAX_LOOKAHEAD.
     let mut at = w1;
+    let mut asked_tree = false;
     while machine.watched > 0 && at < len && at - w1 < MAX_LOOKAHEAD {
-        let to = (at + LOOKAHEAD_STEP).min(len);
-        let regions = regions_for(at..to);
+        if at - w1 >= EXACT_LOOKAHEAD && !asked_tree {
+            asked_tree = true;
+            if closed_in_tree(&machine, &table, &mut syntax) {
+                machine.watched = 0;
+                break;
+            }
+        }
+        let limit = if asked_tree {
+            LOOKAHEAD_STEP
+        } else {
+            EXACT_LOOKAHEAD
+        };
+        let to = (at + limit).min(len);
+        let regions = regions_for(&mut syntax, at..to);
         let mut scanner = Scanner::new(rope, &table, regions.as_ref());
         scanner.scan(
             &mut machine,
@@ -705,4 +792,45 @@ pub(crate) fn marks(
             },
         })
         .collect()
+}
+
+/// The stack of the pairs `open` (indices into the table's pairs, outermost first), as a
+/// checkpoint holds it.
+fn seed(table: &Table, open: &[usize]) -> Vec<Entry> {
+    let mut counts = vec![0u16; table.tokens.len()];
+    open.iter()
+        .take(MAX_PAIR_DEPTH)
+        .enumerate()
+        .map(|(level, &ix)| {
+            let tok = table.pair_open[ix];
+            let same = counts[tok as usize];
+            counts[tok as usize] += 1;
+            Entry {
+                tok,
+                level: level as u16,
+                same,
+                origin: Origin::Before,
+                watched: false,
+            }
+        })
+        .collect()
+}
+
+/// Whether every opener of the window that is still open has its closer as the last token
+/// of its node in the syntax tree. Only openers all of whose closers colorize them qualify:
+/// which closer ends the pair decides nothing then.
+fn closed_in_tree(machine: &Machine, table: &Table, syntax: &mut Option<&mut SyntaxState>) -> bool {
+    let Some(syntax) = syntax.as_deref_mut() else {
+        return false;
+    };
+    machine
+        .stack
+        .iter()
+        .filter(|e| e.watched)
+        .all(|e| match e.origin {
+            Origin::In(i) if table.always_colorized[e.tok as usize] => {
+                syntax.has_closer(machine.marks[i as usize].range.start, &table.pairs) == Some(true)
+            }
+            _ => false,
+        })
 }

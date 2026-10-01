@@ -18,6 +18,10 @@ pub struct BracketRegions {
     /// VS Code's TypeScript grammar marks every other `<` and `>` (comparisons, shifts,
     /// arrows, JSX tags, type assertions) as an unbalanced bracket scope.
     pub angles: Vec<usize>,
+    /// Sorted offsets of the `${` that open a template substitution. VS Code's tokenizer
+    /// reads `${` as one bracket only where the grammar gives it one token (a template
+    /// literal); `$` before a `{` anywhere else (JSX text) is a `$` and a `{`.
+    pub template_opens: Vec<usize>,
 }
 
 /// What a node kind means to the walk, worked out once per kind id.
@@ -84,6 +88,99 @@ impl Classes {
             *slot = class;
         }
         class
+    }
+}
+
+/// Children of one node read when looking for the brackets open around an offset: a bracket
+/// is among the first few (`a[0]`'s `[` is the second), so a huge list costs no more.
+const MAX_CHILD_SCAN: usize = 64;
+
+impl SyntaxState {
+    /// The bracket pairs open around `offset` (opened before it, closed at or after it), as
+    /// indices into `pairs`, outermost first: the brackets among the first children of the
+    /// nodes that contain `offset`. This is the stack a scan from the start of the text would
+    /// hold there, for code the grammar parsed without recovery. `angle_parents` are the kinds
+    /// whose `<` and `>` count (see [`BracketRegions::angles`]). `None` without a tree.
+    pub fn open_brackets_at(
+        &mut self,
+        offset: usize,
+        pairs: &[(&str, &str)],
+        angle_parents: &[&str],
+    ) -> Option<Vec<usize>> {
+        let tree = self.tree()?;
+        let mut chain = Vec::new();
+        let mut node = Some(tree.root_node().descendant_for_byte_range(offset, offset)?);
+        while let Some(n) = node {
+            chain.push(n);
+            node = n.parent();
+        }
+        let mut open = Vec::new();
+        for ancestor in chain.into_iter().rev() {
+            if ancestor.start_byte() >= offset {
+                continue;
+            }
+            let angled = angle_parents.contains(&ancestor.kind())
+                && ancestor
+                    .parent()
+                    .is_none_or(|p| p.kind() != "type_assertion");
+            let mut mine: Vec<usize> = Vec::new();
+            let mut cursor = ancestor.walk();
+            if !cursor.goto_first_child() {
+                continue;
+            }
+            for _ in 0..MAX_CHILD_SCAN {
+                let child = cursor.node();
+                if child.start_byte() >= offset {
+                    break;
+                }
+                if !child.is_named() && !child.is_missing() {
+                    let kind = child.kind();
+                    let is_angle = kind == "<" || kind == ">";
+                    if !is_angle || angled {
+                        if let Some(ix) = pairs.iter().position(|p| p.0 == kind) {
+                            mine.push(ix);
+                        } else if let Some(at) = mine.iter().rposition(|&ix| pairs[ix].1 == kind) {
+                            mine.truncate(at);
+                        }
+                    }
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+            open.extend(mine);
+        }
+        Some(open)
+    }
+
+    /// Whether the bracket opening at `offset` has its closer as the last token of the node
+    /// it belongs to, the way a parse without recovery has it. `None` without a tree.
+    pub fn has_closer(&mut self, offset: usize, pairs: &[(&str, &str)]) -> Option<bool> {
+        let tree = self.tree()?;
+        let opener = tree
+            .root_node()
+            .descendant_for_byte_range(offset, offset + 1)?;
+        if opener.start_byte() != offset || opener.is_named() {
+            return Some(false);
+        }
+        let Some(parent) = opener.parent() else {
+            return Some(false);
+        };
+        let closes = |close: &str| {
+            let end = parent.end_byte();
+            let from = end.saturating_sub(close.len());
+            from > offset
+                && tree
+                    .root_node()
+                    .descendant_for_byte_range(from, end)
+                    .is_some_and(|c| {
+                        c.kind() == close
+                            && !c.is_missing()
+                            && !c.is_named()
+                            && c.parent().is_some_and(|p| p.id() == parent.id())
+                    })
+        };
+        Some(pairs.iter().any(|p| p.0 == opener.kind() && closes(p.1)))
     }
 }
 
@@ -174,6 +271,9 @@ fn template(
             push_skip(out, at..child.start_byte());
         }
         if child.end_byte() > window.start && child.start_byte() < window.end {
+            if window.contains(&child.start_byte()) {
+                out.template_opens.push(child.start_byte());
+            }
             let mut cursor = child.walk();
             walk_from(&mut cursor, window, angle_parents, classes, out, depth + 1);
         }

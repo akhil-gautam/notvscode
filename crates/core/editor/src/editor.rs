@@ -294,7 +294,7 @@ impl Editor {
 
     /// The brackets of `range` (whole lines are read) with the class each is coloured by,
     /// sorted. `independent` is `editor.bracketPairColorization.independentColorPoolPerBracketType`.
-    /// Empty for a text over [`crate::brackets::MAX_BRACKET_BYTES`].
+    /// Empty for a text over [`crate::brackets::MAX_BRACKET_UTF16`].
     pub fn bracket_marks(
         &mut self,
         range: Range<usize>,
