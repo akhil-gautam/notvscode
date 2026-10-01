@@ -321,6 +321,7 @@ impl Snippet {
                                 }
                                 // Checked before the copy is made.
                                 let (markers, bytes) = size(children);
+                                let bytes = bytes + choice_size(choice);
                                 if markers > budget.markers || bytes > budget.bytes {
                                     budget.markers = 0;
                                     return;
@@ -345,6 +346,15 @@ impl Snippet {
             ms.iter()
                 .map(|m| usize::from(matches!(m, Marker::Placeholder(_))) + count(m.children()))
                 .sum()
+        }
+        /// What a choice's options take: their text and a `String` each.
+        fn choice_size(choice: &Option<Vec<String>>) -> usize {
+            choice.as_ref().map_or(0, |options| {
+                options
+                    .iter()
+                    .map(|o| o.len() + std::mem::size_of::<String>())
+                    .sum()
+            })
         }
         /// Markers in `ms`, nested ones included, and the bytes of their text.
         fn size(ms: &[Marker]) -> (usize, usize) {
@@ -877,11 +887,6 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_transform(&mut self) -> Option<Transform> {
-        self.transforms += 1;
-        if self.transforms > MAX_TRANSFORMS {
-            self.overflow = true;
-            return None;
-        }
         let mut regex = String::new();
         let mut flags = String::new();
         let mut format: Vec<FormatPart> = Vec::new();
@@ -948,8 +953,15 @@ impl<'a> Parser<'a> {
         } else {
             format!("(?{inline}){regex}")
         };
+        // Only a transform that is going to be kept counts; compiling is what costs.
+        if self.transforms >= MAX_TRANSFORMS {
+            self.overflow = true;
+            return None;
+        }
+        let regex = Regex::new(&pattern).ok()?;
+        self.transforms += 1;
         Some(Transform {
-            regex: Regex::new(&pattern).ok()?,
+            regex,
             global: flags.contains('g'),
             format,
         })

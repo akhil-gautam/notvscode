@@ -369,6 +369,38 @@ fn unclosed_transforms_are_parsed_in_linear_time() {
     }
 }
 
+/// Only transforms that compile count against the cap; a run of rejected ones is text.
+#[test]
+fn rejected_transforms_do_not_count_against_the_cap() {
+    let value = format!("${{1:abc}}{}", "${2/(/x/}".repeat(150));
+    assert_eq!(
+        spans(&value),
+        vec![(1, "abc".into()), (0, String::new())],
+        "still a snippet"
+    );
+}
+
+/// Unclosed transforms rescan the rest of the input again and again; the step budget,
+/// not the transform cap (none is accepted here), ends that.
+#[test]
+fn failed_transform_attempts_are_cut_off_by_the_step_budget() {
+    for unit in ["${a/", "${1/(x)/", "${1/(x)/${2:+"] {
+        let value = unit.repeat(60_000 / unit.len());
+        let start = std::time::Instant::now();
+        let s = Snippet::parse(&value, true);
+        let took = start.elapsed();
+        assert_eq!(
+            s.text(),
+            value,
+            "{unit:?} is plain text once the budget is spent"
+        );
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "{unit:?}: {took:?}"
+        );
+    }
+}
+
 #[test]
 fn a_snippet_of_many_transforms_is_plain_text() {
     // Each transform compiles a regex; a snippet is not allowed hundreds of them.
