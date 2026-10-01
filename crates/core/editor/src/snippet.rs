@@ -2,7 +2,7 @@
 //! (`${1:text}`, nestable), choices (`${1|a,b|}`), variables (`$NAME`, `${NAME:default}`)
 //! and transforms (`${1/regex/format/flags}`). Anything that does not parse is text, as in
 //! VS Code; `\$`, `\}` and `\\` escape.
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use std::collections::{HashMap, HashSet};
 
 /// How deep placeholders and variables nest before the snippet is inserted as plain text:
@@ -15,6 +15,11 @@ pub const MAX_MARKERS: usize = 20_000;
 pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 /// The most transforms (each compiles a regex) a snippet may have.
 const MAX_TRANSFORMS: usize = 100;
+/// The most regex compiles a snippet may attempt, accepted or not: a pattern can parse
+/// and still cost time to build before it is refused.
+const MAX_COMPILES: usize = 300;
+/// What one transform's regex may build (the crate's default is 10 MB).
+const REGEX_SIZE_LIMIT: usize = 256 * 1024;
 /// Tokens the parser may read per byte of the snippet, backtracking included, before it
 /// gives up: an input that makes it rescan the rest again and again (`${a/` repeated)
 /// costs time in proportion to its size, not its square.
@@ -356,12 +361,14 @@ impl Snippet {
                     .sum()
             })
         }
-        /// Markers in `ms`, nested ones included, and the bytes of their text.
+        /// Markers in `ms`, nested ones included, and the bytes of their text and choices.
         fn size(ms: &[Marker]) -> (usize, usize) {
             ms.iter().fold((0, 0), |(n, b), m| {
                 let (cn, cb) = size(m.children());
                 let own = match m {
                     Marker::Text(t) => t.len(),
+                    // A copy of the placeholder carries its choice along.
+                    Marker::Placeholder(p) => choice_size(&p.choice),
                     _ => 0,
                 };
                 (n + 1 + cn, b + own + cb)
@@ -532,6 +539,7 @@ struct Parser<'a> {
     steps: usize,
     max_steps: usize,
     transforms: usize,
+    compiles: usize,
     pos: usize,
     token: Token,
     /// How many `parse` calls are open (placeholders and variables nested), and whether
@@ -568,6 +576,7 @@ impl<'a> Parser<'a> {
             steps: 0,
             max_steps: value.len() * STEPS_PER_BYTE + 1000,
             transforms: 0,
+            compiles: 0,
             pos: 0,
             token: Token {
                 kind: Kind::Eof,
@@ -954,11 +963,16 @@ impl<'a> Parser<'a> {
             format!("(?{inline}){regex}")
         };
         // Only a transform that is going to be kept counts; compiling is what costs.
-        if self.transforms >= MAX_TRANSFORMS {
+        self.compiles += 1;
+        if self.transforms >= MAX_TRANSFORMS || self.compiles > MAX_COMPILES {
             self.overflow = true;
             return None;
         }
-        let regex = Regex::new(&pattern).ok()?;
+        let regex = RegexBuilder::new(&pattern)
+            .size_limit(REGEX_SIZE_LIMIT)
+            .dfa_size_limit(REGEX_SIZE_LIMIT)
+            .build()
+            .ok()?;
         self.transforms += 1;
         Some(Transform {
             regex,

@@ -78,3 +78,25 @@ fn mirrors_of_a_choice_of_many_tiny_options_are_refused_before_they_are_copied()
     let peak = PEAK.load(Ordering::Relaxed) - before;
     assert!(peak < 64 * 1024 * 1024, "peak {peak} bytes");
 }
+
+/// A choice nested in a placeholder's default is copied with it, and counts too.
+#[test]
+fn mirrors_of_a_default_holding_a_big_choice_are_refused_before_they_are_copied() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // `${1:${1|...|}}`: the default of 1 is a placeholder with a 400 KB choice.
+    let value = format!(
+        "${{1:${{1|{}|}}}}{}",
+        "a".repeat(400_000),
+        "$1".repeat(2000)
+    );
+    let before = LIVE.load(Ordering::Relaxed);
+    PEAK.store(before, Ordering::Relaxed);
+    let s = Snippet::parse(&value, true);
+    let peak = PEAK.load(Ordering::Relaxed) - before;
+    assert!(
+        s.text().len() <= nv_editor::snippet::MAX_TEXT_BYTES,
+        "{}",
+        s.text().len()
+    );
+    assert!(peak < 32 * 1024 * 1024, "peak {peak} bytes");
+}

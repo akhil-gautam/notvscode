@@ -408,3 +408,22 @@ fn a_snippet_of_many_transforms_is_plain_text() {
     let s = Snippet::parse(&value, true);
     assert_eq!(s.text(), value);
 }
+
+/// A pattern that parses but is too big to compile costs time on every attempt; the
+/// attempts are limited, and what a compile may build is.
+#[test]
+fn transforms_with_huge_patterns_are_cut_off_quickly() {
+    let value = "${1/(a{1000}){1000}/x/}".repeat(3000);
+    let start = std::time::Instant::now();
+    let s = Snippet::parse(&value, true);
+    let took = start.elapsed();
+    assert_eq!(s.text(), value, "plain text");
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}
+
+/// Attempts to compile are limited on their own, whether or not any is accepted.
+#[test]
+fn too_many_compile_attempts_make_the_snippet_plain_text() {
+    let value = format!("${{1:abc}}{}", "${2/(/x/}".repeat(400));
+    assert_eq!(spans(&value), vec![], "plain text");
+}
