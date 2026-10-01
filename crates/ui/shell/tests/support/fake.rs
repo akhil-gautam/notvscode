@@ -150,3 +150,27 @@ pub fn marked(h: &Harness, cx: &mut TestAppContext) -> String {
         })
         .unwrap()
 }
+
+/// Apply `edit` as the servers' requests do, and wait for the outcome.
+pub fn apply_edit(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    edit: &nv_lsp::lsp::WorkspaceEdit,
+) -> Result<(), String> {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.apply_workspace_edit(
+                edit,
+                Box::new(move |_, result, _, _| *out.borrow_mut() = Some(result)),
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    until(cx, "the workspace edit to finish", |_| {
+        slot.borrow().is_some()
+    });
+    slot.borrow_mut().take().unwrap()
+}

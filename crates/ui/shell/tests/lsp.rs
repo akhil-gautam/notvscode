@@ -8,7 +8,9 @@ use gpui::TestAppContext;
 use nv_lsp::{Counts, HubConfig, ProcessLauncher, Registry, SearchPath, ServerSpec};
 use nv_shell::lsp::LspConfig;
 use std::sync::Arc;
-use support::fake::{active_id, counts, ready, server_log, server_text, set_text, setup, until};
+use support::fake::{
+    active_id, apply_edit, counts, ready, server_log, server_text, set_text, setup, until,
+};
 
 #[gpui::test]
 fn diagnostics_squiggle_the_editor_and_count_in_the_status_bar(cx: &mut TestAppContext) {
@@ -174,7 +176,7 @@ fn a_missing_server_leaves_one_notice_while_its_language_is_active(cx: &mut Test
 }
 
 #[gpui::test]
-fn workspace_edits_change_open_editors_and_files_on_disk(cx: &mut TestAppContext) {
+fn workspace_edits_change_open_editors_and_keep_other_files_in_memory(cx: &mut TestAppContext) {
     use nv_lsp::lsp::{Position, Range, TextEdit, WorkspaceEdit};
     let h = setup(cx, &[]);
     let open = h.file("a.rs", "one two\n");
@@ -198,17 +200,25 @@ fn workspace_edits_change_open_editors_and_files_on_disk(cx: &mut TestAppContext
         changes: Some(changes),
         ..Default::default()
     };
-    let result = h
-        .window
-        .update(cx, |wb, _, cx| wb.apply_workspace_edit(&edit, cx))
-        .unwrap();
-    assert_eq!(result, Ok(()));
-    cx.run_until_parked();
+    assert_eq!(apply_edit(&h, cx, &edit), Ok(()));
     assert_eq!(h.text(cx), "one 2\n");
-    assert_eq!(
-        std::fs::read_to_string(&closed).unwrap(),
-        "// alpha\nBETA\n"
-    );
+    // The file nobody had open is a tab with unsaved changes; disk is as it was, and the
+    // editor the user was in stays in front.
+    assert_eq!(std::fs::read_to_string(&closed).unwrap(), "alpha\nbeta\n");
+    assert_eq!(h.tabs(cx), 2);
+    let (shown, dirty) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let doc = wb.doc_for_any_path(&closed).expect("a document");
+            let doc = wb.doc(doc).unwrap();
+            (
+                wb.active_document().unwrap().path.clone(),
+                (doc.is_dirty(cx), doc.view.read(cx).editor().text()),
+            )
+        })
+        .unwrap();
+    assert_eq!(shown.as_deref(), Some(open.as_path()));
+    assert_eq!(dirty, (true, "// alpha\nBETA\n".to_string()));
     until(cx, "the server to see the edit", |cx| {
         server_text(&h, cx, &open).as_deref() == Some("one 2\n")
     });
@@ -301,11 +311,8 @@ fn a_versioned_edit_for_a_changed_document_is_refused(cx: &mut TestAppContext) {
         .unwrap()
         .expect("the hub has the document");
     set_text(&h, cx, "two\n");
-    let apply = |edit, cx: &mut TestAppContext| {
-        h.window
-            .update(cx, |wb, _, cx| wb.apply_workspace_edit(&edit, cx))
-            .unwrap()
-    };
+    let apply =
+        |edit: nv_lsp::lsp::WorkspaceEdit, cx: &mut TestAppContext| apply_edit(&h, cx, &edit);
     // The server computed the edit for the text before the typing: stale.
     let refused = apply(versioned_edit(&p, Some(old), "X"), cx);
     let reason = refused.expect_err("a stale edit is refused");
@@ -337,18 +344,13 @@ fn an_edit_for_a_read_only_editor_is_refused(cx: &mut TestAppContext) {
             })
         })
         .unwrap();
-    let result = h
-        .window
-        .update(cx, |wb, _, cx| {
-            wb.apply_workspace_edit(&versioned_edit(&p, None, "X"), cx)
-        })
-        .unwrap();
+    let result = apply_edit(&h, cx, &versioned_edit(&p, None, "X"));
     assert!(result.is_err(), "{result:?}");
     assert_eq!(h.text(cx), "one\n");
 }
 
 #[gpui::test]
-fn same_position_inserts_keep_their_order_on_disk_too(cx: &mut TestAppContext) {
+fn same_position_inserts_keep_their_order_in_unopened_files_too(cx: &mut TestAppContext) {
     use nv_lsp::lsp::{Position, Range, TextEdit, WorkspaceEdit};
     let h = setup(cx, &[]);
     let open = h.file("a.rs", "x\n");
@@ -369,11 +371,14 @@ fn same_position_inserts_keep_their_order_on_disk_too(cx: &mut TestAppContext) {
         changes: Some(changes),
         ..Default::default()
     };
-    let result = h
-        .window
-        .update(cx, |wb, _, cx| wb.apply_workspace_edit(&edit, cx))
-        .unwrap();
-    assert_eq!(result, Ok(()));
+    assert_eq!(apply_edit(&h, cx, &edit), Ok(()));
     assert_eq!(h.text(cx), "ABx\n");
-    assert_eq!(std::fs::read_to_string(&closed).unwrap(), "ABx\n");
+    let text = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let id = wb.doc_for_any_path(&closed).unwrap();
+            wb.doc(id).unwrap().view.read(cx).editor().text()
+        })
+        .unwrap();
+    assert_eq!(text, "ABx\n");
 }

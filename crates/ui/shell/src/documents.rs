@@ -471,41 +471,96 @@ impl Workbench {
                 first.get_or_insert(id);
                 continue;
             }
-            let options = EditorOptions {
-                read_only: true,
-                ..EditorOptions::default()
-            };
-            let editor = Editor::new(Buffer::new(""), None, options);
-            let id = self.insert_document(
-                Some(path.clone()),
-                None,
-                editor,
-                FileMeta::new_utf8(LineEnding::Lf),
-                window,
-                cx,
-            );
-            if let Some(doc) = self.doc_mut(id) {
-                doc.loading = true;
-            }
-            let replaced = self.groups.open(id, mode, None);
-            self.drop_unshown(replaced);
+            let id = self.start_open(path, mode, create_missing, window, cx);
             first.get_or_insert(id);
-            let task = cx.background_executor().spawn(async move {
-                let loaded = nv_fs::load(&path);
-                (dedupe_key(&path), loaded)
-            });
-            cx.spawn_in(window, async move |this, cx| {
-                let (key, result) = task.await;
-                update_workbench(&this, cx, |wb, window, cx| {
-                    wb.finish_open(id, key, result, create_missing, window, cx)
-                })
-                .await;
-            })
-            .detach();
         }
         if let Some(id) = first {
             self.show_document(id, mode, window, cx);
         }
+    }
+
+    /// A tab for `path` in the active group with its file being read; the text arrives
+    /// when the load finishes ([`Workbench::finish_open`]). Does not activate it.
+    fn start_open(
+        &mut self,
+        path: PathBuf,
+        mode: OpenMode,
+        create_missing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
+        let options = EditorOptions {
+            read_only: true,
+            ..EditorOptions::default()
+        };
+        let editor = Editor::new(Buffer::new(""), None, options);
+        let id = self.insert_document(
+            Some(path.clone()),
+            None,
+            editor,
+            FileMeta::new_utf8(LineEnding::Lf),
+            window,
+            cx,
+        );
+        if let Some(doc) = self.doc_mut(id) {
+            doc.loading = true;
+        }
+        let replaced = self.groups.open(id, mode, None);
+        self.drop_unshown(replaced);
+        let task = cx.background_executor().spawn(async move {
+            let loaded = nv_fs::load(&path);
+            (dedupe_key(&path), loaded)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (key, result) = task.await;
+            update_workbench(&this, cx, |wb, window, cx| {
+                wb.finish_open(id, key, result, create_missing, window, cx);
+                // A workspace edit may be waiting for this text.
+                if let Some(lsp) = &mut wb.lsp {
+                    lsp.edits.loaded();
+                }
+            })
+            .await;
+        })
+        .detach();
+        id
+    }
+
+    /// The document for `path` however it was opened (by name or by resolved key).
+    pub fn doc_for_any_path(&self, path: &Path) -> Option<DocId> {
+        let key = dedupe_key(path);
+        self.documents
+            .iter()
+            .find(|d| {
+                d.path.as_deref() == Some(path)
+                    || d.key.as_deref() == Some(path)
+                    || d.key.as_deref() == Some(key.as_path())
+            })
+            .map(|d| d.id)
+    }
+
+    /// Load `path` as a document in the active group without leaving the editor the user is
+    /// in (a workspace edit changes files nobody has open: they become tabs with unsaved
+    /// changes, as VS Code's bulk edit leaves them in memory).
+    pub(crate) fn open_background(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        if let Some(id) = self.doc_for_any_path(&path) {
+            return id;
+        }
+        let previous = self.groups.active_doc();
+        let group = self.groups.active_index();
+        let id = self.start_open(path, OpenMode::Pinned, false, window, cx);
+        if let Some(previous) = previous
+            && let Some(tab) = self.groups.groups()[group].index_of(previous)
+        {
+            self.groups.activate(group, tab);
+        }
+        id
     }
 
     /// Activate the open document `id` where it is shown (pinning it for a pinned open).

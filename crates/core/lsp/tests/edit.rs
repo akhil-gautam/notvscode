@@ -180,3 +180,100 @@ fn disk_and_editor_paths_apply_edits_identically() {
     assert_eq!(both, "12ab", "array order");
     assert!(apply_text_edits(&rope, &[edit(0, 0, 0, 2, "x"), edit(0, 1, 0, 2, "y")]).is_err());
 }
+
+/// A server's `\n` text takes the file's line ending, in the editor path and on disk.
+#[test]
+fn edits_take_the_line_endings_of_the_text_they_change() {
+    use nv_lsp::apply_text_edits;
+    let crlf = Rope::from_str("one\r\ntwo\r\n");
+    let edits = vec![edit(1, 0, 1, 3, "2a\n2b\r3c\r\n")];
+    assert_eq!(text_edits(&crlf, &edits)[0].new_text, "2a\r\n2b\r\n3c\r\n");
+    assert_eq!(
+        apply_text_edits(&crlf, &edits).unwrap(),
+        "one\r\n2a\r\n2b\r\n3c\r\n\r\n"
+    );
+    // LF text stays LF, and a text with no line break is not touched.
+    let lf = Rope::from_str("one\ntwo\n");
+    assert_eq!(text_edits(&lf, &edits)[0].new_text, "2a\n2b\n3c\n");
+    assert_eq!(text_edits(&crlf, &[edit(0, 0, 0, 0, "x")])[0].new_text, "x");
+}
+
+#[test]
+fn changes_keep_the_order_of_edits_and_file_operations() {
+    use nv_lsp::lsp::{
+        CreateFile, DeleteFile, DocumentChangeOperation, DocumentChanges, OneOf,
+        OptionalVersionedTextDocumentIdentifier, RenameFile, ResourceOp, TextDocumentEdit,
+        WorkspaceEdit,
+    };
+    use nv_lsp::{Change, FileOp};
+    let uri = |p: &str| path_to_uri(std::path::Path::new(p));
+    let edit_of = |p: &str, text: &str| {
+        DocumentChangeOperation::Edit(TextDocumentEdit {
+            text_document: OptionalVersionedTextDocumentIdentifier {
+                uri: uri(p),
+                version: Some(3),
+            },
+            edits: vec![OneOf::Left(TextEdit::new(
+                lsp::Range::new(Position::new(0, 0), Position::new(0, 0)),
+                text.into(),
+            ))],
+        })
+    };
+    let edit = WorkspaceEdit {
+        document_changes: Some(DocumentChanges::Operations(vec![
+            edit_of("/w/a", "1"),
+            edit_of("/w/b", "2"),
+            edit_of("/w/a", "3"),
+            DocumentChangeOperation::Op(ResourceOp::Create(CreateFile {
+                uri: uri("/w/c"),
+                options: None,
+                annotation_id: None,
+            })),
+            edit_of("/w/a", "4"),
+            DocumentChangeOperation::Op(ResourceOp::Rename(RenameFile {
+                old_uri: uri("/w/a"),
+                new_uri: uri("/w/d"),
+                options: None,
+                annotation_id: None,
+            })),
+            DocumentChangeOperation::Op(ResourceOp::Delete(DeleteFile {
+                uri: uri("/w/b"),
+                options: None,
+            })),
+        ])),
+        ..Default::default()
+    };
+    let steps = nv_lsp::workspace_edit_changes(&edit).unwrap();
+    let shape: Vec<String> = steps
+        .iter()
+        .map(|s| match s {
+            Change::Edits(d) => format!("edit {} x{}", d.path.display(), d.edits.len()),
+            Change::Op(FileOp::Create { path, .. }) => format!("create {}", path.display()),
+            Change::Op(FileOp::Rename { from, to, .. }) => {
+                format!("rename {} {}", from.display(), to.display())
+            }
+            Change::Op(FileOp::Delete { path, .. }) => format!("delete {}", path.display()),
+        })
+        .collect();
+    // The two entries for /w/a before the create are one step; the one after is another.
+    assert_eq!(
+        shape,
+        [
+            "edit /w/a x2",
+            "edit /w/b x1",
+            "create /w/c",
+            "edit /w/a x1",
+            "rename /w/a /w/d",
+            "delete /w/b"
+        ]
+    );
+}
+
+#[test]
+fn check_text_edits_refuses_what_apply_would() {
+    let rope = Rope::from_str("héllo\n");
+    let at = |c| Position::new(0, c);
+    let edit = |a, b| TextEdit::new(lsp::Range::new(at(a), at(b)), "x".into());
+    assert!(nv_lsp::check_text_edits(&rope, &[edit(0, 1), edit(2, 3)]).is_ok());
+    assert!(nv_lsp::check_text_edits(&rope, &[edit(0, 3), edit(2, 4)]).is_err());
+}

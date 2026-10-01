@@ -24,7 +24,7 @@
 //! (formatting replaces the whole document), `--no-document-formatting` (range formatting
 //! only), `--format-delay MS` (formatting answers late), `--delay METHOD MS` (that method
 //! answers late), `--include-current` (completions list the word being typed), `--extra-actions N`
-//! (N more rewrites among the code actions), `--die-on-init` (exit when `initialize` arrives), `--never-answer METHOD` (that method's
+//! (N more rewrites among the code actions), `--die-on-init` (exit when `initialize` arrives), `--lf-edits` (whole-document formatting uses `\n`), `--never-answer METHOD` (that method's
 //! requests are never answered), `--lazy-symbols` (workspace symbols without ranges, to resolve).
 
 // lsp-types keys `WorkspaceEdit::changes` by `Uri`, whose hash and equality are its string
@@ -85,6 +85,9 @@ pub struct Options {
     pub bad_delta: bool,
     /// `--die-on-init`: exits (code 1) when `initialize` arrives, without a reply.
     pub die_on_init: bool,
+    /// `--lf-edits`: whole-document formatting is written with `\n` line endings, as gopls
+    /// and pyright do whatever the file uses.
+    pub lf_edits: bool,
 }
 
 impl Options {
@@ -109,6 +112,7 @@ impl Options {
                 "--lazy-symbols" => o.lazy_symbols = true,
                 "--bad-delta" => o.bad_delta = true,
                 "--die-on-init" => o.die_on_init = true,
+                "--lf-edits" => o.lf_edits = true,
                 "--never-answer" => o.never.extend(it.next().map(str::to_string)),
                 "--extra-actions" => {
                     o.extra_actions = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
@@ -733,6 +737,9 @@ impl<W: Write> Server<W> {
                         offset(&text, e.range.start)..offset(&text, e.range.end),
                         "",
                     );
+                }
+                if self.options.lf_edits {
+                    formatted = formatted.replace("\r\n", "\n");
                 }
                 js(&[TextEdit {
                     range: range_of(&text, 0..text.len()),

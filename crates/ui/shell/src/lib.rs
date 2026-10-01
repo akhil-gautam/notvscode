@@ -55,6 +55,7 @@ pub mod user;
 pub mod window;
 pub mod word_highlights;
 pub mod workbench;
+pub mod workspace_edit;
 pub mod workspace_symbols;
 
 pub use folder::load_storage;

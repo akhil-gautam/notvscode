@@ -553,10 +553,19 @@ impl Editor {
         if self.options.read_only || edits.is_empty() {
             return Ok(());
         }
+        // Every edit takes the document's line endings, whoever made it.
+        let eol = self.buffer.line_ending();
+        let edits: Vec<nv_text::TextEdit> = edits
+            .iter()
+            .map(|e| nv_text::TextEdit {
+                range: e.range.clone(),
+                new_text: eol.normalize(&e.new_text).into_owned(),
+            })
+            .collect();
         let (_, mapped) = if joined {
-            self.buffer.apply_edits_joined(edits, &self.selections)?
+            self.buffer.apply_edits_joined(&edits, &self.selections)?
         } else {
-            self.buffer.apply_edits(edits, &self.selections)?
+            self.buffer.apply_edits(&edits, &self.selections)?
         };
         self.selections = clip_selections(self.buffer.rope(), &mapped);
         self.sync_changes();

@@ -186,3 +186,23 @@ fn a_reply_for_text_typed_over_since_is_dropped(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(marked(&h, cx), "z|a  \n");
 }
+
+/// The fake formats a whole document with `\n` endings; a CRLF file keeps CRLF throughout,
+/// whichever way the server describes its edits.
+#[gpui::test]
+fn formatting_a_crlf_file_keeps_crlf(cx: &mut TestAppContext) {
+    for args in [
+        &["--format-whole", "--lf-edits"][..],
+        &["--format-whole"][..],
+        &[][..],
+    ] {
+        let h = setup(cx, args);
+        let p = h.file("a.rs", "a  \r\nbb\r\ncc  \r\n");
+        h.open(cx, &p);
+        ready(&h, cx);
+        cursor_at(&h, cx, 1);
+        keys(&h, cx, "shift-alt-f");
+        until(cx, "the formatting", |cx| h.text(cx) == "a\r\nbb\r\ncc\r\n");
+        assert!(!h.text(cx).replace("\r\n", "").contains('\n'));
+    }
+}

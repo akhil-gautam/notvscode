@@ -363,7 +363,7 @@ impl Workbench {
         });
         cx.spawn_in(window, async move |this, cx| {
             let reply = request.await;
-            update_workbench(&this, cx, move |wb, _, cx| {
+            update_workbench(&this, cx, move |wb, window, cx| {
                 let Some(view) = wb.doc(id).map(|d| d.view.clone()) else {
                     return;
                 };
@@ -390,13 +390,22 @@ impl Workbench {
                                 ))
                             })
                         });
-                        match wb.apply_workspace_edit(&edit, cx) {
-                            Ok(()) => None,
-                            Err(err) => {
-                                tracing::warn!(%err, "rename edit failed");
-                                Some(FAILED_TO_APPLY.to_string())
-                            }
-                        }
+                        let shown = view.clone();
+                        wb.apply_workspace_edit(
+                            &edit,
+                            Box::new(move |_, result, _, cx| {
+                                if let Err(err) = result {
+                                    tracing::warn!(%err, "rename edit failed");
+                                    shown.update(cx, |v, cx| {
+                                        let head = v.editor().selections().primary().head;
+                                        v.show_message(FAILED_TO_APPLY.to_string(), head, cx)
+                                    });
+                                }
+                            }),
+                            window,
+                            cx,
+                        );
+                        None
                     }
                     Ok(None) => Some(NO_RESULT.to_string()),
                     Err(err) if err.is_cancelled() => None,

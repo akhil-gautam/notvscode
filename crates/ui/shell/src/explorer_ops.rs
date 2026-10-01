@@ -323,7 +323,7 @@ impl Workbench {
     }
 
     /// The move that `before` was taken for did not happen: the saves it held back run.
-    fn end_move_of(
+    pub(crate) fn end_move_of(
         &mut self,
         before: &[(crate::documents::DocId, Option<nv_fs::DiskStamp>)],
         window: &mut Window,
@@ -408,7 +408,7 @@ impl Workbench {
     /// not replace the file or put it back at its old path, so it is dropped now, before the
     /// file changes places, and no write of theirs starts until the move is over. Returns
     /// the documents there, with the path to read the stamp from when they know it.
-    fn begin_move(
+    pub(crate) fn begin_move(
         &mut self,
         from: &Path,
         from_key: &Path,
@@ -426,7 +426,7 @@ impl Workbench {
         at
     }
 
-    fn repoint_documents(
+    pub(crate) fn repoint_documents(
         &mut self,
         from: &Path,
         from_key: &Path,
@@ -919,7 +919,7 @@ fn dirty_message(verb: &str, name: &str, is_dir: bool, dirty: usize) -> String {
 
 /// What each document in `known` knows of its file is only current if the file has not
 /// changed since: the stamp each file has right now, read before the file moves.
-fn stamp_documents(
+pub(crate) fn stamp_documents(
     at: Vec<(crate::documents::DocId, Option<PathBuf>)>,
 ) -> Vec<(crate::documents::DocId, Option<nv_fs::DiskStamp>)> {
     at.into_iter()

@@ -75,3 +75,20 @@ fn outside_edits_are_one_undo_step_and_logged() {
     .unwrap();
     assert_eq!(ro.text(), "abc", "read-only editors ignore outside edits");
 }
+
+/// Edits from outside (a server's) take the document's line endings.
+#[test]
+fn outside_edits_take_the_documents_line_endings() {
+    // A CRLF document: everything an edit adds is CRLF.
+    let mut crlf = nv_editor::Editor::new(
+        nv_text::Buffer::new("one\r\ntwo\r\n"),
+        None,
+        nv_editor::EditorOptions::default(),
+    );
+    crlf.apply_edits(&[nv_text::TextEdit {
+        range: 5..5,
+        new_text: "x\ny\n".into(),
+    }])
+    .unwrap();
+    assert_eq!(crlf.rope().to_string(), "one\r\nx\r\ny\r\ntwo\r\n");
+}

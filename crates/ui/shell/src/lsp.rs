@@ -55,6 +55,8 @@ pub struct LspState {
     open: HashMap<DocId, PathBuf>,
     /// Languages whose server is not installed, and that server's name.
     missing: HashMap<String, String>,
+    /// Workspace edits from the servers and the editor features, one at a time.
+    pub(crate) edits: crate::workspace_edit::EditQueue,
     _pump: Task<()>,
 }
 
@@ -87,6 +89,7 @@ impl LspState {
             diagnostics: DiagnosticStore::default(),
             open: HashMap::new(),
             missing: HashMap::new(),
+            edits: Default::default(),
             _pump: pump,
         })
     }
@@ -270,6 +273,8 @@ impl Workbench {
         let before = lsp.diagnostics.version();
         lsp.hub.handle(id, event, Instant::now());
         self.lsp_drain(cx);
+        // Workspace edits the servers asked for start now that there is a window.
+        self.pump_edits(window, cx);
         if self.diagnostics().is_some_and(|d| d.version() != before) {
             self.code_action_markers_changed(window, cx);
         }
@@ -323,7 +328,7 @@ impl Workbench {
                         self.show_error(format!("{server}: {}", params.message));
                     }
                 }
-                HubEvent::Request { server, request } => self.answer(&server, request, cx),
+                HubEvent::Request { server, request } => self.answer(&server, request),
                 // A new or restarted server knows no earlier result.
                 HubEvent::CapabilitiesChanged => refresh = Some(false),
                 HubEvent::Refresh { method, .. } => {
@@ -339,7 +344,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn answer(&mut self, server: &str, request: ServerRequest, cx: &mut Context<Self>) {
+    fn answer(&mut self, server: &str, request: ServerRequest) {
         match request {
             ServerRequest::Configuration(params, reply) => {
                 let values = params
@@ -357,80 +362,26 @@ impl Workbench {
             ServerRequest::ApplyEdit(params, reply) => {
                 let label = params.label.as_deref().unwrap_or("");
                 tracing::debug!(%server, label, "workspace edit");
-                let result = self.apply_workspace_edit(&params.edit, cx);
-                reply.send(ApplyWorkspaceEditResponse {
-                    applied: result.is_ok(),
-                    failure_reason: result.err(),
-                    failed_change: None,
-                });
+                let respond = move |result: Result<(), String>| {
+                    reply.send(ApplyWorkspaceEditResponse {
+                        applied: result.is_ok(),
+                        failure_reason: result.err(),
+                        failed_change: None,
+                    })
+                };
+                match (nv_lsp::workspace_edit_changes(&params.edit), &mut self.lsp) {
+                    (Ok(changes), Some(lsp)) => lsp
+                        .edits
+                        .push(changes, Box::new(move |_, result, _, _| respond(result))),
+                    (Err(err), _) => respond(Err(err.to_string())),
+                    (_, None) => respond(Err("no language server is running".into())),
+                }
             }
             // No notifications yet: the request gets its default answer (no action).
             ServerRequest::ShowMessage(params, _) => {
                 tracing::info!(%server, "{}", params.message);
             }
         }
-    }
-
-    /// Apply a server's workspace edit: open documents change in their editors (one undo
-    /// step each); other files are changed on disk, as VS Code does for a refactoring with
-    /// `files.refactoring.autoSave` on (its default).
-    pub fn apply_workspace_edit(
-        &mut self,
-        edit: &lsp::WorkspaceEdit,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let files = nv_lsp::workspace_edit_documents(edit).map_err(|e| e.to_string())?;
-        // Check every open document first, so a refusal changes nothing.
-        let mut targets = Vec::new();
-        for file in &files {
-            let doc = self
-                .documents
-                .iter()
-                .find(|d| {
-                    d.path.as_deref() == Some(&file.path) || d.key.as_deref() == Some(&file.path)
-                })
-                .filter(|d| !d.loading)
-                .map(|d| (d.id, d.view.clone()));
-            if let Some((id, view)) = &doc {
-                if view.read(cx).editor().options.read_only {
-                    return Err(format!(
-                        "{}: cannot edit in read-only editor",
-                        file.path.display()
-                    ));
-                }
-                if let Some(expected) = file.version {
-                    // What the server heard last must include the user's latest typing.
-                    self.lsp_changed(*id, cx);
-                    if self
-                        .document_version(*id)
-                        .is_some_and(|current| current != expected)
-                    {
-                        return Err(format!(
-                            "{} has changed in the meantime",
-                            nv_lsp::path_to_uri(&file.path).as_str()
-                        ));
-                    }
-                }
-            }
-            targets.push(doc);
-        }
-        for (file, doc) in files.into_iter().zip(targets) {
-            match doc {
-                Some((id, view)) => {
-                    let result = view.update(cx, |v, cx| {
-                        v.update_editor(cx, |ed| {
-                            let byte_edits = nv_lsp::text_edits(ed.rope(), &file.edits);
-                            ed.apply_edits(&byte_edits)
-                        })
-                    });
-                    result.map_err(|e| format!("{}: {e}", file.path.display()))?;
-                    // The server hears of the edit before it hears the edit was applied.
-                    self.lsp_changed(id, cx);
-                }
-                None => write_edits(&file.path, &file.edits)?,
-            }
-        }
-        Ok(())
     }
 
     /// Show the diagnostics of `path` in its editors.
@@ -555,16 +506,6 @@ impl Workbench {
             self.markers_navigation_visible(id),
         );
     }
-}
-
-/// Apply `edits` to a file on disk (not open in an editor).
-fn write_edits(path: &Path, edits: &[lsp::TextEdit]) -> Result<(), String> {
-    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
-    let text = std::fs::read_to_string(path).map_err(fail)?;
-    let rope = nv_text::Rope::from_str(&text);
-    let result =
-        nv_lsp::apply_text_edits(&rope, edits).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::write(path, result).map_err(fail)
 }
 
 pub(crate) fn register_lsp_commands(reg: &mut nv_command::Registry<crate::globals::AppHandler>) {

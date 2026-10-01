@@ -5,13 +5,16 @@ use lsp_types::{DocumentChangeOperation, DocumentChanges, OneOf, TextEdit, Works
 use nv_text::Rope;
 use std::path::PathBuf;
 
-/// `edits` as byte-range edits of `rope`, in the order given.
+/// `edits` as byte-range edits of `rope`, in the order given. Each new text has the line
+/// endings of `rope` (VS Code normalizes every edit to the model's EOL; servers send `\n`
+/// whatever the file uses).
 pub fn text_edits(rope: &Rope, edits: &[TextEdit]) -> Vec<nv_text::TextEdit> {
+    let eol = nv_text::LineEnding::detect(rope);
     edits
         .iter()
         .map(|e| nv_text::TextEdit {
             range: to_byte_range(rope, &e.range),
-            new_text: e.new_text.clone(),
+            new_text: eol.normalize(&e.new_text).into_owned(),
         })
         .collect()
 }
@@ -109,6 +112,151 @@ pub fn workspace_edit_documents(edit: &WorkspaceEdit) -> Result<Vec<DocumentEdit
         }
     }
     Ok(out)
+}
+
+/// A file operation of a workspace edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileOp {
+    Create {
+        path: PathBuf,
+        overwrite: bool,
+        ignore_if_exists: bool,
+    },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+        overwrite: bool,
+        ignore_if_exists: bool,
+    },
+    Delete {
+        path: PathBuf,
+        recursive: bool,
+        ignore_if_not_exists: bool,
+    },
+}
+
+/// One step of a workspace edit.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Edits(DocumentEdits),
+    Op(FileOp),
+}
+
+/// The steps of a workspace edit in the order the server gave them, as the bundle's bulk
+/// edit runs them: text edits and file operations alternate, and the text edits between
+/// two operations are one step (several entries for one file in it are joined).
+pub fn workspace_edit_changes(edit: &WorkspaceEdit) -> Result<Vec<Change>, EditError> {
+    let Some(DocumentChanges::Operations(ops)) = &edit.document_changes else {
+        return Ok(workspace_edit_documents(edit)?
+            .into_iter()
+            .map(Change::Edits)
+            .collect());
+    };
+    let path_of = |uri: &lsp_types::Uri| {
+        uri_to_path(uri).ok_or_else(|| EditError::NotAFile(uri.as_str().to_string()))
+    };
+    let mut out: Vec<Change> = Vec::new();
+    // Where the current run of text edits starts: entries before it are before an operation.
+    let mut run = 0;
+    for op in ops {
+        match op {
+            DocumentChangeOperation::Edit(e) => {
+                let path = path_of(&e.text_document.uri)?;
+                let edits: Vec<TextEdit> = e
+                    .edits
+                    .iter()
+                    .map(|e| match e {
+                        OneOf::Left(t) => t.clone(),
+                        OneOf::Right(a) => a.text_edit.clone(),
+                    })
+                    .collect();
+                let version = e.text_document.version;
+                let same = out[run..].iter_mut().find_map(|c| match c {
+                    Change::Edits(d) if d.path == path => Some(d),
+                    _ => None,
+                });
+                match same {
+                    Some(d) => {
+                        d.version = d.version.or(version);
+                        d.edits.extend(edits);
+                    }
+                    None => out.push(Change::Edits(DocumentEdits {
+                        path,
+                        version,
+                        edits,
+                    })),
+                }
+            }
+            DocumentChangeOperation::Op(op) => {
+                let op = match op {
+                    lsp_types::ResourceOp::Create(c) => FileOp::Create {
+                        path: path_of(&c.uri)?,
+                        overwrite: c
+                            .options
+                            .as_ref()
+                            .and_then(|o| o.overwrite)
+                            .unwrap_or(false),
+                        ignore_if_exists: c
+                            .options
+                            .as_ref()
+                            .and_then(|o| o.ignore_if_exists)
+                            .unwrap_or(false),
+                    },
+                    lsp_types::ResourceOp::Rename(r) => FileOp::Rename {
+                        from: path_of(&r.old_uri)?,
+                        to: path_of(&r.new_uri)?,
+                        overwrite: r
+                            .options
+                            .as_ref()
+                            .and_then(|o| o.overwrite)
+                            .unwrap_or(false),
+                        ignore_if_exists: r
+                            .options
+                            .as_ref()
+                            .and_then(|o| o.ignore_if_exists)
+                            .unwrap_or(false),
+                    },
+                    lsp_types::ResourceOp::Delete(d) => FileOp::Delete {
+                        path: path_of(&d.uri)?,
+                        recursive: d
+                            .options
+                            .as_ref()
+                            .and_then(|o| o.recursive)
+                            .unwrap_or(false),
+                        ignore_if_not_exists: d
+                            .options
+                            .as_ref()
+                            .and_then(|o| o.ignore_if_not_exists)
+                            .unwrap_or(false),
+                    },
+                };
+                out.push(Change::Op(op));
+                run = out.len();
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `edits` apply to `rope`: they must not overlap and must fall on character
+/// boundaries. Nothing is changed; a workspace edit checks every file before it changes
+/// one.
+pub fn check_text_edits(rope: &Rope, edits: &[TextEdit]) -> Result<(), String> {
+    let mut byte_edits = text_edits(rope, edits);
+    byte_edits.sort_by_key(|e| (e.range.start, e.range.end));
+    for w in byte_edits.windows(2) {
+        if w[0].range.end > w[1].range.start {
+            return Err("overlapping edits".to_string());
+        }
+    }
+    for e in &byte_edits {
+        let (start, end) = (e.range.start, e.range.end);
+        let ok = |at: usize| at >= rope.len_bytes() || rope.clip(at, nv_text::Bias::Left) == at;
+        if !(ok(start) && ok(end)) {
+            return Err("an edit does not fall on character boundaries".to_string());
+        }
+    }
+    Ok(())
 }
 
 /// `rope` with `edits` applied, for a file that is not open. Same-position inserts keep the

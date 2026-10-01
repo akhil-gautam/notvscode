@@ -728,15 +728,28 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(edit) = &action.edit
-            && let Err(err) = self.apply_workspace_edit(edit, cx)
-        {
-            tracing::warn!(%err, title = action.title, "code action edit failed");
+        let Some(edit) = &action.edit else {
+            if let Some(command) = &action.command {
+                self.suggest_run_command(id, command, window, cx);
+            }
             return;
-        }
-        if let Some(command) = &action.command {
-            self.suggest_run_command(id, command, window, cx);
-        }
+        };
+        // The command runs once the edit is in, and not at all if it fails.
+        let title = action.title.clone();
+        let command = action.command.clone();
+        self.apply_workspace_edit(
+            edit,
+            Box::new(move |wb, result, window, cx| match result {
+                Err(err) => tracing::warn!(%err, title, "code action edit failed"),
+                Ok(()) => {
+                    if let Some(command) = &command {
+                        wb.suggest_run_command(id, command, window, cx);
+                    }
+                }
+            }),
+            window,
+            cx,
+        );
     }
 
     /// The editor of document `id` changed: the list closes, and the light bulb is worked

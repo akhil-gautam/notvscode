@@ -34,6 +34,39 @@ impl LineEnding {
         }
     }
 
+    /// `text` with every `\r\n`, `\r` and `\n` turned into this ending (VS Code
+    /// normalizes the text of an edit to the model's EOL).
+    pub fn normalize(self, text: &str) -> std::borrow::Cow<'_, str> {
+        let eol = self.as_str();
+        // Already uniform: no copy.
+        let uniform = match self {
+            LineEnding::Lf => !text.contains('\r'),
+            LineEnding::CrLf => {
+                text.matches('\n').count() == text.matches("\r\n").count()
+                    && text.matches('\r').count() == text.matches("\r\n").count()
+            }
+            LineEnding::Cr => !text.contains('\n'),
+        };
+        if uniform {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    out.push_str(eol);
+                }
+                '\n' => out.push_str(eol),
+                c => out.push(c),
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             LineEnding::Lf => "\n",
