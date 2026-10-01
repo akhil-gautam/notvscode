@@ -255,6 +255,29 @@ fn a_right_click_calls_the_menu_hook_and_stops_there(cx: &mut TestAppContext) {
     assert_eq!(calls.borrow().len(), 2);
 }
 
+/// A pointer above or below the text line (in the input's padding) keeps its x: the caret
+/// goes to the character there, not to the start (above) or the end (below).
+#[gpui::test]
+fn a_pointer_above_or_below_the_text_line_points_at_its_x(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px};
+    for y in [1., 29.] {
+        let (window, input, _) = host(cx);
+        let any: AnyWindowHandle = window.into();
+        cx.simulate_input(any, "hello world");
+        let vcx = &mut VisualTestContext::from_window(any, cx);
+        vcx.simulate_mouse_down(
+            point(px(8. + 35.), px(y)),
+            MouseButton::Right,
+            Modifiers::none(),
+        );
+        let caret = input.read_with(cx, |i, _| i.selected_range());
+        assert!(
+            caret.start > 0 && caret.start < 11 && caret.is_empty(),
+            "y {y}: {caret:?}"
+        );
+    }
+}
+
 /// Without a host hook a right click does nothing (and nothing panics).
 #[gpui::test]
 fn a_right_click_without_a_hook_does_nothing(cx: &mut TestAppContext) {

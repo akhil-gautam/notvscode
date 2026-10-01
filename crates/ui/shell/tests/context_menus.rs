@@ -1524,6 +1524,37 @@ fn the_explorer_inline_edit_box_gets_the_text_input_menu_and_keeps_editing(
     assert!(ws.join("src/half-done.rs").exists(), "the edit went on");
 }
 
+/// A pointer above the text line (in the input's padding) keeps its x: the caret goes to the
+/// character there, not to the start. (Below it the box's message covers the padding; the
+/// widget's own test covers that side.)
+#[gpui::test]
+fn a_right_click_above_the_text_sets_the_caret_by_x(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    right_click_selector(&h, cx, "explorer-row-1");
+    cx.simulate_keystrokes(h.any, "down enter"); // New File... in src/
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "abcdefgh");
+    let edit = h.bounds(cx, "explorer-edit").expect("drawn");
+    // Just inside the visible part of the text (the box is narrow in this layout).
+    right_click(&h, cx, point(edit.left() + px(16.), edit.top() - px(2.)));
+    assert!(menu(&h, cx).is_some(), "the input's menu opened");
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.simulate_input(h.any, "X");
+    let typed = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let e = wb.explorer.as_ref()?.edit.as_ref()?;
+            Some(e.input.read(cx).text().to_string())
+        })
+        .unwrap()
+        .unwrap_or_default();
+    assert!(
+        typed.contains('X') && !typed.starts_with('X'),
+        "caret at the pointer, not at the start: {typed:?}"
+    );
+}
+
 #[gpui::test]
 fn the_command_palette_input_gets_the_text_input_menu_and_stays_open(cx: &mut TestAppContext) {
     let h = setup(cx);

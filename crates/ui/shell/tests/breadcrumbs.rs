@@ -753,6 +753,51 @@ fn the_picker_closes_when_the_focus_leaves_it_not_when_its_find_input_takes_it(
     assert!(picker_rows(&h, cx).is_none());
 }
 
+#[gpui::test]
+fn the_picker_stays_open_while_its_find_inputs_menu_is_up(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    h.click(cx, "breadcrumb-0-1");
+    keys(&h, cx, "alt-cmd-f");
+    let at = h
+        .bounds(cx, "breadcrumb-picker-find-input")
+        .unwrap()
+        .center();
+    {
+        let vcx = &mut gpui::VisualTestContext::from_window(h.any, cx);
+        vcx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        vcx.run_until_parked();
+    }
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.context_menu_open())
+            .unwrap(),
+        "the input menu opened"
+    );
+    assert!(
+        picker_rows(&h, cx).is_some(),
+        "the menu took the focus, the picker stays"
+    );
+    // Escape closes the menu and gives the focus back to the input: still open.
+    keys(&h, cx, "escape");
+    assert!(
+        !h.window
+            .update(cx, |wb, _, _| wb.context_menu_open())
+            .unwrap()
+    );
+    assert!(
+        picker_rows(&h, cx).is_some(),
+        "the focus is back in the picker"
+    );
+    // With the menu gone the guard is off: the focus leaving closes the picker.
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_active_editor(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(picker_rows(&h, cx).is_none());
+}
+
 #[test]
 fn the_picker_draws_its_focused_row_as_the_list_focus_not_a_selection() {
     let rgba = |c: Option<nv_theme::Rgba>| c.map(nv_shell::theme_ext::hsla_of);

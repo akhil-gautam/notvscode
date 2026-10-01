@@ -411,12 +411,8 @@ impl TextInput {
         else {
             return 0;
         };
-        if position.y < bounds.top() {
-            return 0;
-        }
-        if position.y > bounds.bottom() {
-            return self.content.len();
-        }
+        // A single line: a pointer above or below it (in the padding, or a drag that left the
+        // box) still points at the character under its x.
         line.closest_index_for_x(position.x - bounds.left())
     }
 
