@@ -127,6 +127,48 @@ fn refs_carry_commit_details() {
 }
 
 #[test]
+fn branches_carry_how_far_they_are_from_their_upstream() {
+    // VS Code's `%(upstream:track)`: ahead and behind counts for a branch with an upstream
+    // (both 0 when it is gone), none without one.
+    use nv_scm::Track;
+    let repo = TestRepo::new();
+    let r = open(&repo);
+    repo.write("a.txt", "one\n");
+    repo.commit_all("first");
+    repo.git(&["branch", "base"]);
+    repo.git(&["branch", "plain"]);
+    repo.git(&["branch", "doomed"]);
+    repo.git(&["branch", "orphaned"]);
+    repo.write("a.txt", "two\n");
+    repo.commit_all("second");
+    repo.git(&["checkout", "-q", "base"]);
+    repo.write("b.txt", "b\n");
+    repo.commit_all("on base");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["branch", "-q", "--set-upstream-to=base", "main"]);
+    repo.git(&["branch", "-q", "--set-upstream-to=doomed", "orphaned"]);
+    repo.git(&["branch", "-q", "-D", "doomed"]);
+    let refs = r.refs().unwrap();
+    let track = |name: &str| refs.iter().find(|x| x.name == name).unwrap().upstream;
+    assert_eq!(
+        track("main"),
+        Some(Track {
+            ahead: 1,
+            behind: 1
+        })
+    );
+    assert_eq!(
+        track("orphaned"),
+        Some(Track {
+            ahead: 0,
+            behind: 0
+        })
+    );
+    assert_eq!(track("plain"), None);
+    assert_eq!(track("base"), None);
+}
+
+#[test]
 fn relative_dates_are_vs_codes_from_now() {
     use nv_scm::from_now;
     let cases = [

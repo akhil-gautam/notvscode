@@ -137,6 +137,9 @@ pub struct QuickPickItem {
     pub label_highlights: Vec<Range<usize>>,
     pub description: Option<String>,
     pub description_highlights: Vec<Range<usize>>,
+    /// A description with inline codicons (`$(name)`), drawn in place of `description`,
+    /// which keeps its text.
+    pub description_parts: Option<Vec<DetailPart>>,
     pub icon: Option<Glyph>,
     pub keybinding: Option<String>,
     /// Starts a group: its label shows on the right and, except on the first row, a border
@@ -441,12 +444,29 @@ impl QuickPick {
             )
             .children(item.description.as_ref().map(|d| {
                 // `.label-description{opacity:.7;margin-left:.5em;font-size:.9em}`.
-                div()
+                let description = div()
                     .ml(px(13. * 0.5))
                     .text_size(px(13. * 0.9))
                     .text_color(st.description)
-                    .opacity(0.7)
-                    .child(highlighted(d, &item.description_highlights, hl))
+                    .opacity(0.7);
+                match &item.description_parts {
+                    Some(parts) => {
+                        description
+                            .flex()
+                            .items_center()
+                            .children(parts.iter().map(|part| {
+                                match part {
+                                    DetailPart::Text(t) => div().flex_none().child(t.clone()),
+                                    DetailPart::Glyph(g) => div()
+                                        .flex_none()
+                                        .font_family(g.font_family.clone())
+                                        .text_color(g.color.unwrap_or(st.description))
+                                        .child(g.character.to_string()),
+                                }
+                            }))
+                    }
+                    None => description.child(highlighted(d, &item.description_highlights, hl)),
+                }
             }))
             .child(div().flex_1())
             .children(

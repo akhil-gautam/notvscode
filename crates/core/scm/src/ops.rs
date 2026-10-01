@@ -37,6 +37,37 @@ pub struct Ref {
     /// The commit's author, date and subject (VS Code's `commitDetails`), when git gave all
     /// of them and the commit has a parent.
     pub details: Option<CommitDetails>,
+    /// A local branch's distance from its upstream, when it has one (`%(upstream:track)`).
+    pub upstream: Option<Track>,
+}
+
+/// Commits a branch has that its upstream lacks (`ahead`), and the other way (`behind`);
+/// both 0 when the upstream is gone, as VS Code reads `[gone]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Track {
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+impl Track {
+    /// `%(upstream:track)`: `[ahead 1, behind 2]`, `[ahead 1]`, `[gone]`; empty (no
+    /// upstream, or none to report) gives `None`.
+    fn parse(field: &str) -> Option<Track> {
+        if field.is_empty() {
+            return None;
+        }
+        let inner = field.trim().trim_start_matches('[').trim_end_matches(']');
+        let mut track = Track::default();
+        for part in inner.split(',') {
+            let count = |word: &str| part.trim().strip_prefix(word)?.trim().parse().ok();
+            if let Some(n) = count("ahead") {
+                track.ahead = n;
+            } else if let Some(n) = count("behind") {
+                track.behind = n;
+            }
+        }
+        Some(track)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,7 +246,7 @@ impl Repository {
             // commit's).
             "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(parent)%00%(*parent)\
              %00%(authorname)%00%(*authorname)%00%(committerdate:unix)\
-             %00%(*committerdate:unix)%00%(subject)%00%(*subject)",
+             %00%(*committerdate:unix)%00%(subject)%00%(*subject)%00%(upstream:track)",
             "refs/heads",
             "refs/remotes",
             "refs/tags",
@@ -235,6 +266,7 @@ impl Repository {
                 if tagged.is_empty() { own } else { tagged }
             };
             let (parents, author, date, subject) = (pair(), pair(), pair(), pair());
+            let track = field();
             let details = (!parents.is_empty() && !author.is_empty() && !subject.is_empty())
                 .then(|| date.parse().ok())
                 .flatten()
@@ -260,6 +292,9 @@ impl Repository {
                 name: short.to_string(),
                 commit: peeled.unwrap_or(object).to_string(),
                 details,
+                upstream: (kind == RefKind::Head)
+                    .then(|| Track::parse(track))
+                    .flatten(),
             });
         }
         Ok(refs)

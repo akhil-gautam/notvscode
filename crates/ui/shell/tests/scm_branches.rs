@@ -182,6 +182,45 @@ fn ref_rows_show_the_commit_date_and_details(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn branch_rows_show_how_far_they_are_from_their_upstream(cx: &mut TestAppContext) {
+    // VS Code's `BranchItem.description`: `{behind}↓ {ahead}↑`, then the date after a
+    // `circle-small-filled` codicon.
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_ago(&h.dir, "first", 4 * 86_400);
+    h.file("a.txt", "two\n");
+    commit_ago(&h.dir, "second", 3 * 86_400);
+    git(&h.dir, &["branch", "base"]);
+    h.file("a.txt", "three\n");
+    commit_ago(&h.dir, "third", 2 * 86_400 + 100);
+    git(&h.dir, &["branch", "-q", "--set-upstream-to=base", "main"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.checkout");
+    let (_, rows) = picker(&h, cx);
+    assert_eq!(rows[3].0, "main");
+    let parts = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let p = wb.quick.as_ref().unwrap().picker.read(cx);
+            p.items()[3].description_parts.clone()
+        })
+        .unwrap()
+        .expect("main's description has a codicon")
+        .iter()
+        .map(|p| match p {
+            nv_palette::DetailPart::Text(t) => t.clone(),
+            nv_palette::DetailPart::Glyph(g) => format!("<{:x}>", g.character as u32),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(parts, ["0↓ 1↑", "<eb8a>", "2 days ago"]);
+    assert_eq!(rows[3].1, "0↓ 1↑ 2 days ago");
+    // `base` has no upstream: the date alone, in plain text.
+    assert_eq!(rows[4].0, "base");
+    assert_eq!(rows[4].1, "3 days ago");
+}
+
+#[gpui::test]
 fn new_branch_names_are_checked_like_vs_code(cx: &mut TestAppContext) {
     let h = setup(cx);
     repo(&h, cx);

@@ -104,6 +104,25 @@ impl CheckoutItem {
         }
     }
 
+    /// A branch's description with its upstream counts (VS Code's `BranchItem`):
+    /// `{behind}↓ {ahead}↑`, then the date after a `circle-small-filled` codicon; `None` for
+    /// the plain-text descriptions of [`Self::parts`].
+    fn description_parts(&self) -> Option<Vec<DetailPart>> {
+        let CheckoutItem::Ref(r) = self else {
+            return None;
+        };
+        let track = r.upstream?;
+        let mut parts = vec![DetailPart::Text(format!(
+            "{}\u{2193} {}\u{2191}",
+            track.behind, track.ahead
+        ))];
+        if let Some(d) = &r.details {
+            parts.push(DetailPart::Glyph(glyph(Icon::CircleSmallFilled)));
+            parts.push(DetailPart::Text(from_now(d.date, unix_now())));
+        }
+        Some(parts)
+    }
+
     /// A ref's second line: `author $(circle-small-filled) hash $(circle-small-filled)
     /// subject`.
     fn detail(&self) -> Option<Vec<DetailPart>> {
@@ -221,6 +240,19 @@ pub fn checkout_rows(items: &[CheckoutItem], query: &str) -> (Vec<QuickPickItem>
     for (ix, highlights) in order {
         let item = &items[*ix];
         let (label, description, i) = item.parts();
+        let description_parts = item.description_parts();
+        // The text of a description with codicons, for reading it out.
+        let description = match &description_parts {
+            Some(parts) => parts
+                .iter()
+                .filter_map(|p| match p {
+                    DetailPart::Text(t) => Some(t.as_str()),
+                    DetailPart::Glyph(_) => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => description,
+        };
         let group = match item {
             CheckoutItem::Ref(r) => Some(r.kind),
             _ => None,
@@ -238,6 +270,7 @@ pub fn checkout_rows(items: &[CheckoutItem], query: &str) -> (Vec<QuickPickItem>
             label,
             label_highlights: highlights.clone(),
             description: (!description.is_empty()).then_some(description),
+            description_parts,
             icon: i.map(glyph),
             detail: item.detail(),
             separator,
