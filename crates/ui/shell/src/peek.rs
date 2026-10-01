@@ -22,7 +22,10 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// `layoutData.heightInLines`.
@@ -35,15 +38,49 @@ const PREVIEW_RATIO: f32 = 0.7;
 /// The largest file read for a preview; a bigger one has none.
 pub const MAX_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
 
+/// The most one peek reads in all, over every file it previews.
+pub const MAX_PEEK_BYTES: u64 = 32 * 1024 * 1024;
+
+/// What the preview shows for a file that was not read.
+pub const TOO_LARGE: &str = "This file is too large to preview.";
+
 /// A file's text, read for a preview: `None` when it is missing, unreadable, not text or
 /// over [`MAX_PREVIEW_BYTES`]. Blocks on the disk, so only from a background task.
 pub(crate) fn read_preview_text(path: &Path) -> Option<Rope> {
-    if std::fs::metadata(path).ok()?.len() > MAX_PREVIEW_BYTES {
-        return None;
+    match read_preview(path, &AtomicU64::new(u64::MAX)) {
+        Preview::Text(rope) => Some(rope),
+        _ => None,
     }
-    std::fs::read_to_string(path)
-        .ok()
-        .map(|t| Rope::from_str(&t))
+}
+
+/// A file read for a preview.
+pub(crate) enum Preview {
+    Text(Rope),
+    /// Over [`MAX_PREVIEW_BYTES`], or over what the peek has left to read.
+    TooLarge,
+    /// Missing, unreadable or not text.
+    Unreadable,
+}
+
+/// Like [`read_preview_text`], taking the file's size from `budget` (what the peek may
+/// still read in all).
+pub(crate) fn read_preview(path: &Path, budget: &AtomicU64) -> Preview {
+    let Ok(len) = std::fs::metadata(path).map(|m| m.len()) else {
+        return Preview::Unreadable;
+    };
+    if len > MAX_PREVIEW_BYTES
+        || budget
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(len)
+            })
+            .is_err()
+    {
+        return Preview::TooLarge;
+    }
+    match std::fs::read_to_string(path) {
+        Ok(t) => Preview::Text(Rope::from_str(&t)),
+        Err(_) => Preview::Unreadable,
+    }
 }
 
 /// A file's text for the preview and the list, and its language.
@@ -107,6 +144,8 @@ pub struct PeekWidget {
     /// `Definitions`, `References`, …
     title: &'static str,
     sources: HashMap<PathBuf, Source>,
+    /// Files left unread for their size ([`TOO_LARGE`] shows in their place).
+    too_large: HashSet<PathBuf>,
     collapsed: HashSet<usize>,
     selected: Option<usize>,
     preview: Entity<EditorView>,
@@ -141,6 +180,7 @@ impl PeekWidget {
             model,
             title,
             sources,
+            too_large: HashSet::new(),
             collapsed: HashSet::new(),
             selected: None,
             preview,
@@ -164,13 +204,29 @@ impl PeekWidget {
             return;
         };
         source.rope = rope;
+        self.refresh_preview(path, cx);
+        cx.notify();
+    }
+
+    /// A file was not read for its size: the preview says so.
+    pub fn set_source_too_large(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.too_large.insert(path.to_path_buf());
+        self.set_source_text(path, Rope::from_str(TOO_LARGE), cx);
+    }
+
+    /// How many files were left unread for their size.
+    pub fn too_large_files(&self) -> usize {
+        self.too_large.len()
+    }
+
+    /// The previewed file's text changed: show it again, leaving the list as the user has it.
+    fn refresh_preview(&mut self, path: &Path, cx: &mut Context<Self>) {
         if self.preview_path.as_deref() == Some(path) {
             self.preview_path = None;
             if let Some(selected) = self.selected {
-                self.select(selected, cx);
+                self.show_preview(selected, cx);
             }
         }
-        cx.notify();
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -210,9 +266,9 @@ impl PeekWidget {
     /// Show location `reference`: selected in the list and in the preview, its file's
     /// locations highlighted (VS Code `setSelection` / `_revealReference`).
     pub fn select(&mut self, reference: usize, cx: &mut Context<Self>) {
-        let Some(r) = self.model.references.get(reference).cloned() else {
+        if self.model.references.get(reference).is_none() {
             return;
-        };
+        }
         self.selected = Some(reference);
         if let Some(g) = self
             .model
@@ -229,6 +285,14 @@ impl PeekWidget {
         {
             self.scroll.scroll_to_item(ix, gpui::ScrollStrategy::Top);
         }
+        self.show_preview(reference, cx);
+    }
+
+    /// The preview of location `reference`: its file's text, the file's locations marked.
+    fn show_preview(&mut self, reference: usize, cx: &mut Context<Self>) {
+        let Some(r) = self.model.references.get(reference).cloned() else {
+            return;
+        };
         let source = self.sources.get(&r.path).cloned();
         let ranges: Vec<lsp::Range> = self
             .model
@@ -272,15 +336,19 @@ impl PeekWidget {
         cx.notify();
     }
 
+    /// Collapse or expand a file's locations.
+    #[doc(hidden)]
+    pub fn toggle_file(&mut self, group: usize, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&group) {
+            self.collapsed.insert(group);
+        }
+        cx.notify();
+    }
+
     fn select_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         match self.rows().get(ix) {
             Some(PeekRow::Reference(r)) => self.select(*r, cx),
-            Some(PeekRow::File(g)) => {
-                if !self.collapsed.remove(g) {
-                    self.collapsed.insert(*g);
-                }
-                cx.notify();
-            }
+            Some(PeekRow::File(g)) => self.toggle_file(*g, cx),
             None => {}
         }
     }
@@ -639,6 +707,18 @@ impl Render for PeekWidget {
                                     div()
                                         .id("peek-tree")
                                         .debug_selector(|| "peek-tree".into())
+                                        // A list that scrolls takes the wheel; the editor
+                                        // under the peek does not follow it.
+                                        .on_scroll_wheel({
+                                            let scroll = self.scroll.clone();
+                                            move |_, _, cx| {
+                                                if scroll.0.borrow().base_handle.max_offset().y
+                                                    > px(0.)
+                                                {
+                                                    cx.stop_propagation();
+                                                }
+                                            }
+                                        })
                                         .track_focus(&self.focus_handle)
                                         .on_key_down(cx.listener(Self::on_key_down))
                                         .h_full()
@@ -783,17 +863,27 @@ impl Workbench {
                 w.select(n, cx);
             }
         });
-        // The files that are not open are read in the background; the rows fill in.
+        // The files that are not open are read in the background; the rows fill in. All
+        // together they may take [`MAX_PEEK_BYTES`].
+        let budget = Arc::new(AtomicU64::new(MAX_PEEK_BYTES));
         for path in unopened {
             let weak = widget.downgrade();
+            let budget = budget.clone();
             cx.spawn_in(window, async move |_, cx| {
                 let reading = path.clone();
-                let rope = cx
-                    .background_spawn(async move { read_preview_text(&reading) })
+                let read = cx
+                    .background_spawn(async move { read_preview(&reading, &budget) })
                     .await;
-                if let Some(rope) = rope {
-                    weak.update(cx, |w, cx| w.set_source_text(&path, rope, cx))
-                        .ok();
+                match read {
+                    Preview::Text(rope) => {
+                        weak.update(cx, |w, cx| w.set_source_text(&path, rope, cx))
+                            .ok();
+                    }
+                    Preview::TooLarge => {
+                        weak.update(cx, |w, cx| w.set_source_too_large(&path, cx))
+                            .ok();
+                    }
+                    Preview::Unreadable => {}
                 }
             })
             .detach();

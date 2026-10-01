@@ -1336,8 +1336,11 @@ impl EditorView {
         }
         let Some(l) = &self.layout else { return };
         let viewport = l.metrics.height / l.metrics.line_height;
-        let row = (mm.row_at(y) - viewport / 2.0).floor();
-        self.update_editor(cx, |ed| ed.set_scroll_row(ed.layout_scroll(row)));
+        let row = mm.row_at(y);
+        // The row is a display row, the viewport counts layout rows: convert first.
+        self.update_editor(cx, |ed| {
+            ed.set_scroll_row((ed.layout_scroll(row) - viewport / 2.0).floor())
+        });
         self.minimap_drag = Some(mm.slider_height / 2.0);
         cx.notify();
     }
@@ -1405,7 +1408,11 @@ impl EditorView {
     /// system turns shift+wheel into a horizontal delta, and VS Code adds no flip of its own
     /// there (`!isMacintosh && shiftKey`).
     /// Alt multiplies both axes by `editor.fastScrollSensitivity`, after the axis is picked.
+    ///
+    /// The editor always takes the wheel over it (`alwaysConsumeMouseWheel`), so an editor
+    /// inside a zone of another scrolls alone.
     fn on_scroll(&mut self, ev: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         let lh = self.style.line_height;
         let fast = if ev.modifiers.alt {
             FAST_SCROLL_SENSITIVITY

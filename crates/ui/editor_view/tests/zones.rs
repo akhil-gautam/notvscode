@@ -216,3 +216,80 @@ fn a_zone_added_before_the_first_layout_renders(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("zone-probe").is_some(), "the zone renders");
 }
+
+#[gpui::test]
+fn the_wheel_over_an_editor_in_a_zone_scrolls_only_that_editor(cx: &mut TestAppContext) {
+    let body: String = (0..200).map(|i| format!("{i}\n")).collect();
+    let (view, cx) = open(cx, &format!("|{body}"));
+    // A peek's preview: an editor of its own inside the zone.
+    let nested = cx.update(|window, cx| {
+        cx.new(|cx| {
+            let style = EditorStyle {
+                minimap: None,
+                ..EditorStyle::from_theme(&Theme::dark_2026())
+            };
+            EditorView::new(editor(&format!("|{body}")), style, window, cx)
+        })
+    });
+    view.update(cx, |v, cx| {
+        v.add_zone_widget(0, 5.0, nested.clone().into(), None, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_event(ScrollWheelEvent {
+        position: point(px(100.0), px(40.0)),
+        delta: ScrollDelta::Lines(point(0., -3.)),
+        ..Default::default()
+    });
+    assert_eq!(nested.read_with(cx, |v, _| v.editor().scroll_row()), 3.0);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.editor().scroll_row()),
+        0.0,
+        "the host does not follow"
+    );
+    // Beside the zone's editor (past it, on the host's own lines) the host scrolls.
+    cx.simulate_event(ScrollWheelEvent {
+        position: point(px(100.0), px(150.0)),
+        delta: ScrollDelta::Lines(point(0., -2.)),
+        ..Default::default()
+    });
+    assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), 2.0);
+}
+
+#[gpui::test]
+fn a_minimap_click_centres_the_row_in_layout_rows(cx: &mut TestAppContext) {
+    // The minimap draws display rows; the viewport is in layout rows, zones included.
+    let body: String = (0..400).map(|i| format!("{i}\n")).collect();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let style = EditorStyle::from_theme(&Theme::dark_2026());
+        EditorView::new(editor(&format!("|{body}")), style, window, cx)
+    });
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    let probe = cx.update(|_, cx| cx.new(|_| Probe));
+    // A zone of 20 rows below display row 85, between the clicked row and the viewport's
+    // upper half.
+    let anchor: usize = (0..85).map(|i| format!("{i}\n").len()).sum();
+    view.update(cx, |v, cx| {
+        v.add_zone_widget(anchor, 20.0, probe.into(), None, cx)
+    });
+    view.update(cx, |v, cx| v.update_editor(cx, |ed| ed.set_scroll_row(0.0)));
+    cx.run_until_parked();
+    let bounds = view.read_with(cx, |v, _| v.last_bounds().unwrap());
+    let viewport = bounds.size.height.as_f32() / 18.0;
+    // Minimap row 100 (2px a row, from the top: the whole file fits).
+    let at = point(bounds.size.width - px(14.0 + 5.0), px(2.0 * 100.0 + 1.0));
+    click(cx, at);
+    let expected = view.read_with(cx, |v, _| {
+        (v.editor().layout_scroll(100.5) - viewport / 2.0).floor()
+    });
+    let got = view.read_with(cx, |v, _| v.editor().scroll_row());
+    assert!(
+        expected > 80.0,
+        "the zone is above the clicked row: {expected}"
+    );
+    assert_eq!(got, expected);
+}

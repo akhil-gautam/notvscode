@@ -207,6 +207,35 @@ fn the_peek_keys_apply_only_while_its_editor_is_the_active_one(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_wheel_over_the_peek_list_scrolls_the_list_not_the_editor(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let body = "foo\n".repeat(80);
+    let p = h.file("a.rs", &body);
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 1);
+    keys(&h, cx, "shift-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    let host = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view().unwrap().read(cx).editor().scroll_row()
+            })
+            .unwrap()
+    };
+    let before = host(cx);
+    let tree = h.bounds(cx, "peek-tree").expect("the list is drawn");
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: tree.center(),
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(host(cx), before, "the editor under the peek stays");
+}
+
+#[gpui::test]
 fn the_preview_of_a_file_that_is_not_open_fills_in_when_it_is_read(cx: &mut TestAppContext) {
     let h = setup(cx, &["--scan-siblings"]);
     let a = h.file("a.rs", "fn foo\nfoo\n");
@@ -238,4 +267,78 @@ fn the_preview_of_a_file_that_is_not_open_fills_in_when_it_is_read(cx: &mut Test
     let (_, _, selected, preview) = peek(&h, cx);
     assert_eq!(selected, Some(3));
     assert!(!preview.contains("foo"), "no preview of a huge file");
+    assert!(
+        preview.contains(nv_shell::peek::TOO_LARGE),
+        "it says why: {preview:?}"
+    );
+}
+
+#[gpui::test]
+fn a_peek_reads_only_so_much_in_all(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--scan-siblings"]);
+    let a = h.file("a.rs", "fn foo\nfoo\n");
+    // Each file is under the per-file cap; together they are over the peek's.
+    let each = nv_shell::peek::MAX_PEEK_BYTES / 4 + 1024;
+    for name in ["b.rs", "c.rs", "d.rs", "e.rs", "f.rs"] {
+        let p = h.file(name, "foo\n");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&p)
+            .unwrap()
+            .set_len(each)
+            .unwrap();
+    }
+    h.open(cx, &a);
+    ready(&h, cx);
+    cursor_at(&h, cx, 8);
+    keys(&h, cx, "shift-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    let skipped = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.peek_widget().unwrap().read(cx).too_large_files()
+            })
+            .unwrap()
+    };
+    // Three fit (four would be over): the other two are left unread.
+    until(cx, "the files to be read", |cx| skipped(cx) == 2);
+    cx.run_until_parked();
+    assert_eq!(skipped(cx), 2);
+}
+
+#[gpui::test]
+fn a_file_arriving_late_does_not_reopen_a_group_the_user_closed(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--scan-siblings"]);
+    let a = h.file("a.rs", "fn foo\nfoo\n");
+    let b = h.file("b.rs", "use foo\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    cursor_at(&h, cx, 8);
+    keys(&h, cx, "shift-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    // Down to b.rs's location, then its file collapsed by the user.
+    keys(&h, cx, "down");
+    until(cx, "b.rs in the preview", |cx| {
+        peek(&h, cx).3 == "use |foo\n"
+    });
+    let rows = |cx: &mut TestAppContext| peek(&h, cx).1;
+    let open_rows = rows(cx);
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.peek_widget()
+                .unwrap()
+                .update(cx, |w, cx| w.toggle_file(1, cx))
+        })
+        .unwrap();
+    let closed_rows = rows(cx);
+    assert_eq!(closed_rows.len(), open_rows.len() - 1);
+    // The read of b.rs finishes now (again): the preview shows it, the list stays as it is.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.peek_widget().unwrap().update(cx, |w, cx| {
+                w.set_source_text(&b, nv_text::Rope::from_str("use foo\n"), cx)
+            })
+        })
+        .unwrap();
+    assert_eq!(rows(cx), closed_rows);
 }
