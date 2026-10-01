@@ -6,7 +6,10 @@ use crate::{globals::AppHandler, workbench::Workbench};
 use gpui::{Context, Window};
 use nv_command::{Args, Registry};
 use nv_workspace::EntryKind;
-use std::{path::PathBuf, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 /// What Cut or Copy took, until it is pasted (a cut) or replaced (a copy).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,14 +52,17 @@ impl Workbench {
         }
     }
 
-    /// The folder a paste goes into: the one given, the folder of a file given, or the
-    /// selection's (the workspace folder when nothing is selected).
-    fn paste_folder(&self, path: Option<PathBuf>) -> Option<PathBuf> {
+    /// The folder a paste of `source` goes into (`Lln`): the one given, the folder of a
+    /// file given, or the selection's (the workspace folder when nothing is selected); when
+    /// the selection is the pasted entry itself, its parent, so it lands beside itself.
+    fn paste_folder(&self, path: Option<PathBuf>, source: &Path) -> Option<PathBuf> {
         let tree = &self.explorer.as_ref()?.tree;
         let path = path.or_else(|| tree.selected().map(Into::into));
+        let beside = |p: &Path| p.parent().unwrap_or(tree.root()).to_path_buf();
         Some(match path {
+            Some(p) if p == source => beside(&p),
             Some(p) if p == tree.root() || tree.kind(&p) == Some(EntryKind::Dir) => p,
-            Some(p) => p.parent().unwrap_or(tree.root()).to_path_buf(),
+            Some(p) => beside(&p),
             None => tree.root().to_path_buf(),
         })
     }
@@ -71,30 +77,40 @@ impl Workbench {
         let Some(clip) = self.explorer_clipboard.clone() else {
             return;
         };
-        let Some(target) = self.paste_folder(path) else {
-            return;
-        };
         for from in clip.paths {
+            let Some(target) = self.paste_folder(path.clone(), &from) else {
+                return;
+            };
             // Gone since (renamed, deleted): nothing to paste.
             if std::fs::symlink_metadata(&from).is_err() {
                 continue;
             }
             if clip.cut {
-                self.move_entry(from, target.clone(), None, window, cx);
+                self.move_entry(from, target, None, true, window, cx);
             } else {
                 match nv_workspace::copy_into(&from, &target) {
                     Ok(to) => {
                         if let Some(e) = &mut self.explorer {
                             e.tree.expand(&target);
-                            e.pending_reveal = Some(to);
+                            e.pending_reveal = Some(to.clone());
                         }
-                        self.load_dir(target.clone(), window, cx);
+                        self.load_dir(target, window, cx);
+                        self.open_pasted(to, window, cx);
                     }
                     Err(err) => self.show_op_error(err, window, cx),
                 }
             }
         }
         cx.notify();
+    }
+
+    /// A pasted file opens pinned, the tree keeping focus (`openEditor({ pinned: true,
+    /// preserveFocus: true })`); a folder is only selected.
+    pub(crate) fn open_pasted(&mut self, to: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if to.is_file() {
+            self.preserve_focus = true;
+            self.open_path(to, window, cx);
+        }
     }
 
     /// `explorer.openToSide` (Ctrl+Enter): the file opens in the group right of the active
@@ -122,6 +138,10 @@ impl Workbench {
         {
             self.groups.move_to_group(doc, from, side, None);
             self.focus_active_editor(window, cx);
+        }
+        // A group made for a file that did not open is not kept.
+        if self.groups.groups().get(side).is_some_and(|g| g.is_empty()) {
+            self.groups.close_group(side);
         }
         cx.notify();
     }

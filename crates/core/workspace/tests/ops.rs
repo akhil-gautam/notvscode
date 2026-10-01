@@ -334,8 +334,12 @@ mod copy {
         std::fs::create_dir_all(dir.join("src/inner")).unwrap();
         assert!(matches!(
             copy_into(&dir.join("src"), &dir.join("src/inner")),
-            Err(OpError::IntoItself { .. })
+            Err(OpError::PasteIntoAncestor)
         ));
+        assert_eq!(
+            OpError::PasteIntoAncestor.to_string(),
+            "File to paste is an ancestor of the destination folder"
+        );
         assert!(!dir.join("src/inner/src").exists());
     }
 

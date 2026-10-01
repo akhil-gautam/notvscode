@@ -202,3 +202,276 @@ fn open_to_the_side_opens_the_file_in_the_next_group(cx: &mut TestAppContext) {
     assert_eq!(groups, [vec!["A.txt"], vec!["b.txt"]]);
     assert_eq!(h.title(cx), "b.txt — ws");
 }
+
+/// Click the Explorer row of `rel` (relative to the workspace folder).
+fn click_row(h: &Harness, cx: &mut TestAppContext, rel: &str) {
+    let rel = rel.to_string();
+    let ix = h
+        .window
+        .update(cx, |wb, _, _| {
+            let e = wb.explorer.as_ref().unwrap();
+            let path = e.tree.root().join(&rel);
+            e.tree.rows().iter().position(|r| r.path == path)
+        })
+        .unwrap()
+        .unwrap_or_else(|| panic!("no row {rel}"));
+    let selector: &'static str = format!("explorer-row-{ix}").leak();
+    h.click(cx, selector);
+}
+
+/// Every open document as (path relative to `ws`, dirty, text).
+fn documents(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    ws: &std::path::Path,
+) -> Vec<(String, bool, String)> {
+    let ws = ws.to_path_buf();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.documents
+                .iter()
+                .map(|d| {
+                    let rel = d
+                        .path
+                        .as_deref()
+                        .and_then(|p| p.strip_prefix(&ws).ok())
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    (rel, d.is_dirty(cx), d.view.read(cx).editor().text())
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+fn selected(h: &Harness, cx: &mut TestAppContext, ws: &std::path::Path) -> Option<String> {
+    let ws = ws.to_path_buf();
+    h.window
+        .update(cx, |wb, _, _| {
+            let sel = wb.explorer.as_ref()?.tree.selected()?;
+            Some(sel.strip_prefix(&ws).ok()?.display().to_string())
+        })
+        .unwrap()
+}
+
+/// A replace that would drop the unsaved text of the replaced file's editor says so first
+/// (as Delete does), and a cancelled one keeps the file, its editor and the text.
+#[gpui::test]
+fn replacing_a_file_with_unsaved_changes_warns_and_keeps_them_on_cancel(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::write(ws.join("src/b.txt"), "dest").unwrap();
+    h.open(cx, &ws.join("src/b.txt"));
+    cx.simulate_input(h.any, "EDIT ");
+    keys(&h, cx, "shift-cmd-e");
+    click_row(&h, cx, "b.txt");
+    keys(&h, cx, "cmd-x");
+    click_row(&h, cx, "src");
+    keys(&h, cx, "cmd-v");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "You are replacing b.txt with unsaved changes. Do you want to continue?".to_string(),
+            "Your changes will be lost if you don't save them.".to_string()
+        ))
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(ws.join("src/b.txt")).unwrap(),
+        "dest"
+    );
+    assert!(ws.join("b.txt").exists());
+    assert!(
+        documents(&h, cx, &ws).contains(&("src/b.txt".to_string(), true, "EDIT dest".to_string())),
+        "the unsaved text is still in its editor"
+    );
+    // Confirmed, it is the user's choice: the file and its editor are replaced.
+    keys(&h, cx, "cmd-v");
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(ws.join("src/b.txt")).unwrap(),
+        "b.txt"
+    );
+}
+
+/// An editor that only became unsaved while the question was up was not warned about: the
+/// replace then leaves everything as it is.
+#[gpui::test]
+fn text_typed_while_the_replace_question_is_up_is_not_dropped(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::write(ws.join("src/b.txt"), "dest").unwrap();
+    h.open(cx, &ws.join("src/b.txt"));
+    keys(&h, cx, "shift-cmd-e");
+    click_row(&h, cx, "b.txt");
+    keys(&h, cx, "cmd-x");
+    click_row(&h, cx, "src");
+    keys(&h, cx, "cmd-v");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("A file or folder with the name 'b.txt' already exists in the destination folder. Do you want to replace it?".to_string())
+    );
+    h.open(cx, &ws.join("src/b.txt"));
+    cx.simulate_input(h.any, "LATE ");
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(ws.join("src/b.txt")).unwrap(),
+        "dest"
+    );
+    assert!(ws.join("b.txt").exists());
+    assert!(documents(&h, cx, &ws).contains(&(
+        "src/b.txt".to_string(),
+        true,
+        "LATE dest".to_string()
+    )));
+}
+
+/// `Lln`: the paste target is the selection's folder, but when the selection is the copied
+/// entry itself it is that entry's parent, so copying a folder and pasting right away makes
+/// `src copy` instead of an error.
+#[gpui::test]
+fn pasting_with_the_copied_folder_selected_copies_it_beside_itself(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    click_row(&h, cx, "src");
+    keys(&h, cx, "cmd-c");
+    keys(&h, cx, "cmd-v");
+    assert!(!cx.has_pending_prompt(), "no error");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("src copy/main.rs")).unwrap(),
+        "src/main.rs"
+    );
+    assert!(ws.join("src/main.rs").exists());
+    // The same for a file.
+    click_row(&h, cx, "b.txt");
+    keys(&h, cx, "cmd-c");
+    keys(&h, cx, "cmd-v");
+    assert!(ws.join("b copy.txt").is_file());
+    // A cut folder pasted onto itself stays where it is.
+    click_row(&h, cx, "docs");
+    keys(&h, cx, "cmd-x");
+    keys(&h, cx, "cmd-v");
+    assert!(!cx.has_pending_prompt());
+    assert!(ws.join("docs/guide.md").exists());
+}
+
+/// A copied folder pasted into one of its own subfolders is refused with VS Code's text
+/// (`fileToPasteAncestor`), and nothing is created.
+#[gpui::test]
+fn pasting_a_folder_into_its_own_subfolder_says_it_is_an_ancestor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::create_dir_all(ws.join("src/deep")).unwrap();
+    click_row(&h, cx, "src");
+    keys(&h, cx, "cmd-c");
+    keys(&h, cx, "right"); // expand
+    cx.run_until_parked();
+    click_row(&h, cx, "src/deep");
+    keys(&h, cx, "cmd-v");
+    let message = h
+        .window
+        .update(cx, |wb, _, _| wb.status_message())
+        .unwrap()
+        .expect("an error is shown");
+    assert_eq!(
+        message,
+        "File to paste is an ancestor of the destination folder"
+    );
+    assert!(!ws.join("src/deep/src").exists());
+}
+
+/// After pasting a single file it is selected and opened (pinned, focus stays in the tree),
+/// for a cut as for a copy; a pasted folder is only selected.
+#[gpui::test]
+fn a_pasted_file_is_selected_and_opened(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    click_row(&h, cx, "b.txt");
+    keys(&h, cx, "cmd-c");
+    click_row(&h, cx, "docs");
+    keys(&h, cx, "cmd-v");
+    assert_eq!(selected(&h, cx, &ws).as_deref(), Some("docs/b.txt"));
+    assert!(documents(&h, cx, &ws).iter().any(|d| d.0 == "docs/b.txt"));
+    assert!(h.context_true(cx, "explorerViewletFocus"), "focus stays");
+    // A cut file opens at its new place too.
+    click_row(&h, cx, "A.txt");
+    keys(&h, cx, "cmd-x");
+    click_row(&h, cx, "src");
+    keys(&h, cx, "cmd-v");
+    assert!(documents(&h, cx, &ws).iter().any(|d| d.0 == "src/A.txt"),);
+    // A folder is only selected.
+    let before = documents(&h, cx, &ws).len();
+    click_row(&h, cx, "docs");
+    keys(&h, cx, "cmd-c");
+    click_row(&h, cx, "src");
+    keys(&h, cx, "cmd-v");
+    assert_eq!(selected(&h, cx, &ws).as_deref(), Some("src/docs"));
+    assert_eq!(documents(&h, cx, &ws).len(), before);
+}
+
+/// `explorerResourceReadonly` follows the folder's real permissions, so Paste is off in
+/// one that cannot be written (and Cut off on a read-only entry).
+#[cfg(unix)]
+#[gpui::test]
+fn paste_is_off_in_a_read_only_folder(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    click_row(&h, cx, "b.txt");
+    keys(&h, cx, "cmd-c");
+    click_row(&h, cx, "docs");
+    assert!(!h.context_true(cx, "explorerResourceReadonly"));
+    std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    click_row(&h, cx, "src");
+    click_row(&h, cx, "docs");
+    assert!(h.context_true(cx, "explorerResourceReadonly"));
+    std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Cut a file, delete it, paste: nothing happens and no error is shown.
+#[gpui::test]
+fn pasting_a_cut_file_that_was_deleted_does_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    click_row(&h, cx, "b.txt");
+    keys(&h, cx, "cmd-x");
+    std::fs::remove_file(ws.join("b.txt")).unwrap();
+    click_row(&h, cx, "src");
+    keys(&h, cx, "cmd-v");
+    assert!(!cx.has_pending_prompt());
+    assert!(!ws.join("src/b.txt").exists());
+}
+
+/// Cutting a file and pasting it into its own folder changes nothing.
+#[gpui::test]
+fn pasting_a_cut_file_into_its_own_folder_changes_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    click_row(&h, cx, "src");
+    keys(&h, cx, "right");
+    click_row(&h, cx, "src/main.rs");
+    keys(&h, cx, "cmd-x");
+    click_row(&h, cx, "src");
+    keys(&h, cx, "cmd-v");
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(
+        std::fs::read_to_string(ws.join("src/main.rs")).unwrap(),
+        "src/main.rs"
+    );
+}
+
+/// Open to the Side on a file that cannot be read leaves no empty group behind.
+#[gpui::test]
+fn open_to_the_side_of_a_vanished_file_leaves_no_empty_group(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    click_row(&h, cx, "b.txt");
+    std::fs::remove_file(ws.join("b.txt")).unwrap();
+    keys(&h, cx, "ctrl-enter");
+    cx.run_until_parked();
+    let groups = h.window.update(cx, |wb, _, _| wb.groups.len()).unwrap();
+    assert_eq!(groups, 1);
+}

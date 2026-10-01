@@ -1069,7 +1069,10 @@ impl Workbench {
         keys.set_bool("listHasSelectionOrFocus", !is_root);
         keys.set_bool("explorerResourceIsFolder", is_dir);
         keys.set_bool("explorerResourceIsRoot", is_root);
-        keys.set_bool("explorerResourceReadonly", false);
+        keys.set_bool(
+            "explorerResourceReadonly",
+            crate::explorer::is_read_only(&path),
+        );
         self.show_context_menu(
             MenuRequest {
                 menu: EXPLORER_CONTEXT,

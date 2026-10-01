@@ -362,25 +362,11 @@ impl Workbench {
         };
         let is_dir = tree.kind(&path) == Some(EntryKind::Dir);
         let name = crate::folder::folder_name(&path);
-        let dirty: Vec<DocId> = self
-            .documents_under(&path)
-            .into_iter()
-            .filter(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
-            .collect();
+        let dirty = self.dirty_documents_under(&path, cx);
         let button = if trash { "Move to Trash" } else { "Delete" };
         let (message, detail, level) = if !dirty.is_empty() {
             (
-                match (is_dir, dirty.len()) {
-                    (false, _) => format!(
-                        "You are deleting {name} with unsaved changes. Do you want to continue?"
-                    ),
-                    (true, 1) => format!(
-                        "You are deleting a folder {name} with unsaved changes in 1 file. Do you want to continue?"
-                    ),
-                    (true, n) => format!(
-                        "You are deleting a folder {name} with unsaved changes in {n} files. Do you want to continue?"
-                    ),
-                },
+                dirty_message("deleting", &name, is_dir, dirty.len()),
                 "Your changes will be lost if you don't save them.",
                 PromptLevel::Warning,
             )
@@ -466,16 +452,18 @@ impl Workbench {
             crate::folder::folder_name(&target)
         );
         let answer = window.prompt(PromptLevel::Info, &message, None, &["Move", "Cancel"], cx);
-        self.move_entry(from, target, Some(answer), window, cx);
+        self.move_entry(from, target, Some(answer), false, window, cx);
     }
 
     /// Move `from` into folder `target` once `confirmed` (when there is one) is answered
-    /// "Move"; asks again before replacing an entry of the same name.
+    /// "Move"; asks again before replacing an entry of the same name. A `pasted` file
+    /// opens afterwards, as after a paste in VS Code.
     pub(crate) fn move_entry(
         &mut self,
         from: PathBuf,
         target: PathBuf,
         confirmed: Option<futures::channel::oneshot::Receiver<usize>>,
+        pasted: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -490,16 +478,38 @@ impl Workbench {
                 let from_key = crate::documents::entry_key(&from);
                 match nv_workspace::move_into(&from, &target, false, &workspace) {
                     Ok(to) => {
-                        wb.after_move(&from, &from_key, &target, to, window, cx);
+                        wb.after_move(&from, &from_key, &target, to.clone(), window, cx);
+                        if pasted {
+                            wb.open_pasted(to, window, cx);
+                        }
                         None
                     }
-                    Err(OpError::Conflict { name, .. }) => Some(window.prompt(
-                        PromptLevel::Warning,
-                        &format!("A file or folder with the name '{name}' already exists in the destination folder. Do you want to replace it?"),
-                        Some("This action is irreversible!"),
-                        &["Replace", "Cancel"],
-                        cx,
-                    )),
+                    Err(OpError::Conflict { name, .. }) => {
+                        // Unsaved editors of the entry that would be replaced are lost with
+                        // it: say so, as Delete does.
+                        let at = target.join(&name);
+                        let dirty = wb.dirty_documents_under(&at, cx);
+                        let is_dir = at.is_dir();
+                        let (message, detail) = if dirty.is_empty() {
+                            (
+                                format!("A file or folder with the name '{name}' already exists in the destination folder. Do you want to replace it?"),
+                                "This action is irreversible!",
+                            )
+                        } else {
+                            (
+                                dirty_message("replacing", &name, is_dir, dirty.len()),
+                                "Your changes will be lost if you don't save them.",
+                            )
+                        };
+                        let prompt = window.prompt(
+                            PromptLevel::Warning,
+                            &message,
+                            Some(detail),
+                            &["Replace", "Cancel"],
+                            cx,
+                        );
+                        Some((prompt, dirty))
+                    }
                     Err(err) => {
                         wb.show_op_error(err, window, cx);
                         None
@@ -508,7 +518,9 @@ impl Workbench {
             })
             .await
             .flatten();
-            let Some(replace) = conflict else { return };
+            let Some((replace, warned)) = conflict else {
+                return;
+            };
             if replace.await != Ok(0) {
                 return;
             }
@@ -520,6 +532,13 @@ impl Workbench {
                     .file_name()
                     .map(|name| wb.documents_under(&target.join(name)))
                     .unwrap_or_default();
+                // Edits made while the question was up were not warned about: keep them.
+                let unwarned = replaced.iter().any(|id| {
+                    !warned.contains(id) && wb.doc(*id).is_some_and(|d| d.is_dirty(cx))
+                });
+                if unwarned {
+                    return;
+                }
                 let from_key = crate::documents::entry_key(&from);
                 match nv_workspace::move_into(&from, &target, true, &workspace) {
                     Ok(to) => {
@@ -528,7 +547,10 @@ impl Workbench {
                         for id in replaced {
                             wb.forget_document(id);
                         }
-                        wb.after_move(&from, &from_key, &target, to, window, cx)
+                        wb.after_move(&from, &from_key, &target, to.clone(), window, cx);
+                        if pasted {
+                            wb.open_pasted(to, window, cx);
+                        }
                     }
                     Err(err) => wb.show_op_error(err, window, cx),
                 }
@@ -551,6 +573,14 @@ impl Workbench {
                     || d.key.as_deref().is_some_and(|k| k.starts_with(&key))
             })
             .map(|d| d.id)
+            .collect()
+    }
+
+    /// The unsaved ones among the documents at or under `path`.
+    fn dirty_documents_under(&self, path: &Path, cx: &App) -> Vec<DocId> {
+        self.documents_under(path)
+            .into_iter()
+            .filter(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
             .collect()
     }
 
@@ -649,4 +679,20 @@ pub fn register_file_op_commands(reg: &mut Registry<AppHandler>) {
         None,
         |wb, w, cx| wb.delete_selected(false, w, cx),
     );
+}
+
+/// VS Code's `dirtyMessageFileDelete` / `dirtyMessageFolderOneDelete` /
+/// `dirtyMessageFolderDelete`, for whatever `verb` loses the changes.
+fn dirty_message(verb: &str, name: &str, is_dir: bool, dirty: usize) -> String {
+    match (is_dir, dirty) {
+        (false, _) => {
+            format!("You are {verb} {name} with unsaved changes. Do you want to continue?")
+        }
+        (true, 1) => format!(
+            "You are {verb} a folder {name} with unsaved changes in 1 file. Do you want to continue?"
+        ),
+        (true, n) => format!(
+            "You are {verb} a folder {name} with unsaved changes in {n} files. Do you want to continue?"
+        ),
+    }
 }

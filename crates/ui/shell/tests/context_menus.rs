@@ -1386,3 +1386,31 @@ fn search_and_explorer_menu_commands_are_not_in_the_command_palette(cx: &mut Tes
         .collect();
     assert!(leaked.is_empty(), "{leaked:?}");
 }
+
+/// A folder the owner cannot write: Paste, New File, Cut and Rename are greyed
+/// (`explorerResourceReadonly`, from the real permissions); a writable one has them on.
+#[cfg(unix)]
+#[gpui::test]
+fn the_explorer_menu_of_a_read_only_folder_greys_paste(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.explorer_take(Some(ws.join("b.txt")), false, cx)
+        })
+        .unwrap();
+    right_click_selector(&h, cx, "explorer-row-1"); // src/
+    assert!(menu(&h, cx).unwrap().contains(&"Paste ⌘V".to_string()));
+    cx.simulate_keystrokes(h.any, "escape");
+    std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    right_click_selector(&h, cx, "explorer-row-0"); // docs/
+    let entries = menu(&h, cx).expect("a menu opened");
+    std::fs::set_permissions(ws.join("docs"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    for greyed in ["New File...~", "Cut ⌘X~", "Paste ⌘V~", "Rename... Enter~"] {
+        assert!(
+            entries.contains(&greyed.to_string()),
+            "{greyed}: {entries:?}"
+        );
+    }
+}

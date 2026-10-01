@@ -65,6 +65,9 @@ pub enum OpError {
         source_path: PathBuf,
         target: PathBuf,
     },
+    /// VS Code nls 17980 (`fileToPasteAncestor`): a folder copied into a folder inside it.
+    #[error("File to paste is an ancestor of the destination folder")]
+    PasteIntoAncestor,
     /// VS Code nls 3227: `target` (the entry that would be replaced) holds `source_path`.
     #[error("Unable to move/copy '{}' into '{}' since a file would replace the folder it is contained in.", .source_path.display(), .target.display())]
     ReplacesAncestor {
@@ -397,10 +400,7 @@ pub fn copy_into(source: &Path, target: &Path) -> Result<PathBuf, OpError> {
         .into_owned();
     let meta = std::fs::symlink_metadata(source).map_err(io_err(source))?;
     if meta.is_dir() && is_equal_or_parent(target, source) {
-        return Err(OpError::IntoItself {
-            source_path: source.to_path_buf(),
-            target: target.to_path_buf(),
-        });
+        return Err(OpError::PasteIntoAncestor);
     }
     let mut candidate = name;
     for _ in 0..10_000 {

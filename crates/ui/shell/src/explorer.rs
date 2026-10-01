@@ -23,7 +23,11 @@ use nv_fs::watch::{WatchBatch, Watcher};
 use nv_icons::{Icon, icon};
 use nv_keymap::ContextKeys;
 use nv_workspace::{EntryKind, ExcludeSet, FileTree, GitIgnore, OpenMode, read_dir_entries};
-use std::{path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 /// VS Code's welcome text in the Explorer without a folder.
 pub const NO_FOLDER_MESSAGE: &str = "You have not yet opened a folder.";
@@ -295,7 +299,10 @@ impl Workbench {
         );
         ctx.set_bool("explorerResourceIsFolder", is_dir);
         ctx.set_bool("explorerResourceIsRoot", false);
-        ctx.set_bool("explorerResourceReadonly", false);
+        ctx.set_bool(
+            "explorerResourceReadonly",
+            selected.is_some_and(|(_, p)| is_read_only(p)),
+        );
         ctx.set_bool("explorerResourceMoveableToTrash", true);
         ctx.set_bool("viewContainer.workbench.view.explorer.enabled", true);
         ctx.set_bool("treeElementCanCollapse", expanded);
@@ -1073,4 +1080,18 @@ pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
             }
         },
     );
+}
+
+/// VS Code's `stat.readonly`: the owner may not write the entry. (A name that cannot be
+/// read is not called read-only; the operation will say what is wrong.)
+pub(crate) fn is_read_only(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o200 == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly())
+    }
 }

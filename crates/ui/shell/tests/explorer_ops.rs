@@ -303,8 +303,8 @@ fn a_drop_that_replaces_asks_again_and_closes_the_replaced_editor(cx: &mut TestA
     assert_eq!(
         cx.pending_prompt(),
         Some((
-            "A file or folder with the name 'b.txt' already exists in the destination folder. Do you want to replace it?".to_string(),
-            "This action is irreversible!".to_string()
+            "You are replacing b.txt with unsaved changes. Do you want to continue?".to_string(),
+            "Your changes will be lost if you don't save them.".to_string()
         ))
     );
     // Cancel keeps both.
