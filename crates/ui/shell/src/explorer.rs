@@ -94,6 +94,14 @@ struct RowColors {
     sel_fg: gpui::Hsla,
 }
 
+impl Explorer {
+    /// How far the list is scrolled, pixels (negative: down). For tests.
+    #[doc(hidden)]
+    pub fn scroll_offset_y(&self) -> f32 {
+        f32::from(self.scroll.0.borrow().base_handle.offset().y)
+    }
+}
+
 pub struct Explorer {
     pub tree: FileTree,
     pub(crate) scroll: UniformListScrollHandle,
@@ -293,6 +301,10 @@ impl Workbench {
     }
 
     fn scroll_explorer_to_selection(&mut self) {
+        // `explorer.autoReveal: "focusNoScroll"`: selected, not scrolled to.
+        if std::mem::take(&mut self.reveal_without_scroll) {
+            return;
+        }
         if let Some(e) = &self.explorer
             && let Some(sel) = e.tree.selected()
             && let Some(ix) = e.tree.rows_shared().iter().position(|r| r.path == sel)

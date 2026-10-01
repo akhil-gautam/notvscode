@@ -101,6 +101,8 @@ pub struct Workbench {
     pub quick: Option<crate::quick_input::QuickInput>,
     /// Quick Open's index of the folder's files.
     pub(crate) file_index: Option<crate::quick_open::FileIndexState>,
+    /// The reveal in progress follows `explorer.autoReveal: "focusNoScroll"`.
+    pub(crate) reveal_without_scroll: bool,
     /// A `file:line:column` picked in Quick Open, applied once the file is active.
     pub(crate) pending_goto: Option<crate::quick_open::PendingGoto>,
     /// The Explorer's folder tree (with a folder open).
@@ -156,6 +158,8 @@ pub(crate) enum MessageSource {
     Save(crate::documents::DocId),
     /// The open folder's `.vscode/settings.json` could not be applied; applying it clears it.
     WorkspaceSettings,
+    /// The user's `settings.json` could not be applied; applying it clears it.
+    UserSettings,
     /// Anything else (settings, file operations): the next open or save clears it.
     Other,
 }
@@ -253,7 +257,15 @@ impl Workbench {
         if let Err(err) = settings.set_user(crate::settings::user_settings_text(cx).as_deref()) {
             tracing::warn!(%err, "user settings not applied");
         }
+        let message = cx
+            .try_global::<crate::settings::UserSettings>()
+            .and_then(|u| u.error.clone())
+            .map(|text| StatusMessage {
+                text,
+                source: MessageSource::UserSettings,
+            });
         Self {
+            message,
             focus_handle: cx.focus_handle(),
             sidebar_visible: true,
             panel_visible: false,
@@ -276,7 +288,6 @@ impl Workbench {
             title: "notvscode".to_string(),
             edited: false,
             close_confirmed: false,
-            message: None,
             keybindings_message: cx
                 .try_global::<crate::user::UserKeybindingsMessage>()
                 .and_then(|m| m.0.clone()),
@@ -288,6 +299,7 @@ impl Workbench {
             workspace_watcher: None,
             quick: None,
             file_index: None,
+            reveal_without_scroll: false,
             pending_goto: None,
             explorer: None,
             explorer_focus,
@@ -330,6 +342,13 @@ impl Workbench {
     }
 
     /// Clear the error `source` set, if it is the one shown.
+    pub(crate) fn show_user_settings_error(&mut self, text: &str) {
+        self.message = Some(StatusMessage {
+            text: text.to_string(),
+            source: MessageSource::UserSettings,
+        });
+    }
+
     pub(crate) fn clear_message(&mut self, source: &MessageSource) {
         if self
             .message

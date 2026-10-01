@@ -323,3 +323,31 @@ fn detect_indentation_guesses_and_other_changes_leave_it_alone(cx: &mut TestAppC
     cx.run_until_parked();
     assert_eq!(indent(&h, cx), (8, true));
 }
+
+/// A user `settings.json` that cannot be parsed keeps the last good settings and says so in
+/// the status bar, until the file is fixed.
+#[gpui::test]
+fn a_broken_user_settings_file_reports_to_the_status_bar(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = with_user_settings(cx, &h, r#"{ "editor.fontSize": 16 }"#);
+    let status = |h: &Harness, cx: &mut TestAppContext| {
+        h.window.update(cx, |wb, _, _| wb.status_message()).unwrap()
+    };
+    assert_eq!(status(&h, cx), None);
+    std::fs::write(&path, "{ \"editor.fontSize\": ").unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    let message = status(&h, cx).expect("a message");
+    assert!(
+        message.starts_with("Unable to apply the user settings in '"),
+        "{message}"
+    );
+    // A window opened meanwhile shows it too.
+    let second = cx.add_window(nv_shell::Workbench::new);
+    let m2 = second.update(cx, |wb, _, _| wb.status_message()).unwrap();
+    assert_eq!(m2.as_deref(), Some(message.as_str()));
+    std::fs::write(&path, r#"{ "editor.fontSize": 18 }"#).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert_eq!(status(&h, cx), None);
+}

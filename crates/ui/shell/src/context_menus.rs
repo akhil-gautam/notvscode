@@ -1182,7 +1182,10 @@ impl Workbench {
         keys.set_bool("multipleEditorsSelectedInGroup", false);
         keys.set_bool("activeEditorIsDirty", doc.is_dirty(cx));
         keys.set_bool("isFileSystemResource", doc.path.is_some());
-        keys.set_bool("config.workbench.editor.enablePreview", true);
+        keys.set_bool(
+            "config.workbench.editor.enablePreview",
+            self.settings.settings().workbench.enable_preview,
+        );
         keys.set_bool("activeEditorIsNotPreview", !preview);
         keys.set_bool("activeEditorIsPinned", sticky);
         keys.set_bool("splitEditorsVertically", false);

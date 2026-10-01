@@ -341,6 +341,12 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // `workbench.editor.enablePreview: false`: every open pins.
+        let mode = if self.settings.settings().workbench.enable_preview {
+            mode
+        } else {
+            OpenMode::Pinned
+        };
         let mut first = None;
         for path in paths {
             let path = std::path::absolute(&path).unwrap_or(path);
@@ -648,13 +654,23 @@ impl Workbench {
             .and_then(|d| Some((d.id, d.path.clone()?)));
         if active.is_some() && active != self.revealed_editor {
             self.revealed_editor = active.clone();
-            if let Some((_, path)) = active
+            let auto_reveal = self.settings.settings().explorer.auto_reveal;
+            if auto_reveal != nv_settings::AutoReveal::Off
+                && let Some((_, path)) = active
                 && self
                     .explorer
                     .as_ref()
                     .is_some_and(|e| e.tree.selected() != Some(path.as_path()))
             {
+                self.reveal_without_scroll = auto_reveal == nv_settings::AutoReveal::FocusNoScroll;
                 self.reveal_in_explorer(path, window, cx);
+                if self
+                    .explorer
+                    .as_ref()
+                    .is_none_or(|e| e.pending_reveal.is_none())
+                {
+                    self.reveal_without_scroll = false;
+                }
             }
         }
         if let Some(id) = self.groups.active_doc() {

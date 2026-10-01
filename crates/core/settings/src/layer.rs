@@ -88,6 +88,7 @@ impl Layer {
             "workbench.colorTheme": "Dark 2026",
             "workbench.iconTheme": "vs-seti",
             "workbench.editor.preventPinnedEditorClose": "keyboardAndMouse",
+            "workbench.editor.enablePreview": true,
             "files.autoSave": "off",
             "files.autoSaveDelay": 1000,
             "files.eol": "auto",
@@ -113,7 +114,9 @@ impl Layer {
                 "**/*.code-search": true
             },
             "search.useIgnoreFiles": true,
-            "explorer.excludeGitIgnore": false
+            "search.searchOnTypeDebouncePeriod": 300,
+            "explorer.excludeGitIgnore": false,
+            "explorer.autoReveal": true
         });
         // Language defaults: the workbench's `registerDefaultConfigurations` and the
         // built-in extensions' `configurationDefaults` (1.139.1), merged per language.

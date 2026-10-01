@@ -42,6 +42,15 @@ pub enum AutoSave {
     OnWindowChange,
 }
 
+/// `explorer.autoReveal`: `true`, `false` or `"focusNoScroll"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoReveal {
+    On,
+    Off,
+    /// Select the active editor's file without scrolling the tree to it.
+    FocusNoScroll,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Eol {
     Lf,
@@ -102,6 +111,8 @@ pub struct WorkbenchSettings {
     pub color_theme: String,
     /// `None` when the setting is `null` (no file icons).
     pub icon_theme: Option<String>,
+    /// `workbench.editor.enablePreview`: a single click opens a replaceable preview tab.
+    pub enable_preview: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,11 +130,14 @@ pub struct FilesSettings {
 pub struct SearchSettings {
     pub exclude: Vec<(String, ExcludeValue)>,
     pub use_ignore_files: bool,
+    /// `search.searchOnTypeDebouncePeriod`, milliseconds.
+    pub search_on_type_debounce_period: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExplorerSettings {
     pub exclude_git_ignore: bool,
+    pub auto_reveal: AutoReveal,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -301,6 +315,7 @@ impl Settings {
                 Some(Value::Null) => None,
                 _ => Some(r.string("workbench.iconTheme")),
             },
+            enable_preview: r.bool("workbench.editor.enablePreview"),
         };
         let files = FilesSettings {
             auto_save: r.one_of(
@@ -323,9 +338,17 @@ impl Settings {
         let search = SearchSettings {
             exclude: r.excludes("search.exclude"),
             use_ignore_files: r.bool("search.useIgnoreFiles"),
+            search_on_type_debounce_period: r.num("search.searchOnTypeDebouncePeriod").max(0.0)
+                as u64,
         };
         let explorer = ExplorerSettings {
             exclude_git_ignore: r.bool("explorer.excludeGitIgnore"),
+            auto_reveal: r.get("explorer.autoReveal", |v| match v {
+                Value::Bool(true) => Some(AutoReveal::On),
+                Value::Bool(false) => Some(AutoReveal::Off),
+                Value::String(s) if s == "focusNoScroll" => Some(AutoReveal::FocusNoScroll),
+                _ => None,
+            }),
         };
         Settings {
             editor,

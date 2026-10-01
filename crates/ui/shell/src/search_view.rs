@@ -424,8 +424,14 @@ impl Workbench {
         let Some(s) = &mut self.search else { return };
         s.epoch += 1;
         let (epoch, window) = (s.epoch, self.window);
+        let delay = Duration::from_millis(
+            self.settings
+                .settings()
+                .search
+                .search_on_type_debounce_period,
+        );
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SEARCH_ON_TYPE_DELAY).await;
+            cx.background_executor().timer(delay).await;
             busy::update_when_free(window, &this, cx, |wb, cx| {
                 if wb.search.as_ref().is_some_and(|s| s.epoch == epoch) {
                     wb.run_search(cx);

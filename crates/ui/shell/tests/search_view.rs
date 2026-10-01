@@ -776,3 +776,32 @@ fn a_search_reads_an_editor_as_it_was_when_it_started(cx: &mut TestAppContext) {
         "{rows:?}"
     );
 }
+
+/// `search.searchOnTypeDebouncePeriod` sets how long typing waits before searching.
+#[gpui::test]
+fn the_search_on_type_delay_is_a_setting(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    std::fs::create_dir_all(ws.join(".vscode")).unwrap();
+    std::fs::write(
+        ws.join(".vscode/settings.json"),
+        r#"{ "search.searchOnTypeDebouncePeriod": 1000 }"#,
+    )
+    .unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.reload_workspace_settings(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "needle");
+    cx.executor().advance_clock(SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    assert!(results(&h, cx).is_empty(), "300ms is not enough now");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    assert!(!results(&h, cx).is_empty());
+}

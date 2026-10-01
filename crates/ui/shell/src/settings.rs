@@ -2,7 +2,10 @@
 //! change (and on save from inside the app); each window merges it with its folder's
 //! `.vscode/settings.json`. Applying settings restyles every open editor and switches the
 //! color theme, like VS Code's configuration change events.
-use crate::{globals::ThemeGlobal, workbench::Workbench};
+use crate::{
+    globals::ThemeGlobal,
+    workbench::{MessageSource, Workbench},
+};
 use futures::StreamExt;
 use gpui::{AnyWindowHandle, App, AsyncApp, Context, Global, Window, px};
 use nv_editor_view::{EditorStyle, MinimapStyle};
@@ -28,6 +31,8 @@ const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
 pub struct UserSettings {
     pub path: Option<PathBuf>,
     pub text: Option<String>,
+    /// Why the file could not be applied (the status bar says so), until it can.
+    pub error: Option<String>,
     watch: Option<SettingsWatch>,
 }
 impl Global for UserSettings {}
@@ -87,6 +92,7 @@ pub fn load_user_settings(cx: &mut App, path: PathBuf) {
     cx.set_global(UserSettings {
         path: Some(path),
         text: None,
+        error: None,
         watch: Some(watch),
     });
     reload_user_settings(cx);
@@ -271,13 +277,26 @@ pub fn reload_user_settings(cx: &mut App) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => {
             tracing::warn!(path = %path.display(), %err, "cannot read user settings");
+            report_user_settings_error(cx, &path, &err.to_string());
             return;
         }
     };
     let mut store = SettingsStore::new();
     if let Err(err) = store.set_user(text.as_deref()) {
         tracing::warn!(path = %path.display(), %err, "user settings not applied");
+        let err = err.to_string();
+        report_user_settings_error(
+            cx,
+            &path,
+            err.strip_prefix("settings.json: ").unwrap_or(&err),
+        );
         return;
+    }
+    if cx.global_mut::<UserSettings>().error.take().is_some() {
+        for_each_workbench(cx, |wb, _, cx| {
+            wb.clear_message(&MessageSource::UserSettings);
+            cx.notify();
+        });
     }
     if cx
         .try_global::<UserSettings>()
@@ -293,6 +312,20 @@ pub fn reload_user_settings(cx: &mut App) {
             tracing::warn!(%err, "user settings not applied");
         }
         wb.apply_settings(window, cx);
+    });
+}
+
+/// The user's settings file cannot be read or parsed: the last good settings stay and every
+/// window's status bar says why, until the file is fixed.
+fn report_user_settings_error(cx: &mut App, path: &Path, detail: &str) {
+    let text = format!(
+        "Unable to apply the user settings in '{}': {detail}",
+        crate::folder::tildify(path)
+    );
+    cx.global_mut::<UserSettings>().error = Some(text.clone());
+    for_each_workbench(cx, move |wb, _, cx| {
+        wb.show_user_settings_error(&text);
+        cx.notify();
     });
 }
 

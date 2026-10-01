@@ -6,8 +6,9 @@ mod typed;
 
 pub use layer::{Layer, SettingsError};
 pub use typed::{
-    AutoSave, CursorBlinking, EditorSettings, Eol, ExcludeValue, ExplorerSettings, FilesSettings,
-    MinimapSettings, RenderWhitespace, SearchSettings, Settings, WordWrap, WorkbenchSettings,
+    AutoReveal, AutoSave, CursorBlinking, EditorSettings, Eol, ExcludeValue, ExplorerSettings,
+    FilesSettings, MinimapSettings, RenderWhitespace, SearchSettings, Settings, WordWrap,
+    WorkbenchSettings,
 };
 
 use serde_json::Value;

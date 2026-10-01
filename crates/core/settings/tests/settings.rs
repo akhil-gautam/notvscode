@@ -303,3 +303,34 @@ fn prevent_pinned_editor_close_defaults_to_keyboard_and_mouse() {
         .expect("valid user settings");
     assert_eq!(store.value(key), Some(json!("never")));
 }
+
+/// `explorer.autoReveal`, `search.searchOnTypeDebouncePeriod` and
+/// `workbench.editor.enablePreview` are typed settings with VS Code's defaults.
+#[test]
+fn reveal_debounce_and_preview_settings_are_typed() {
+    use nv_settings::AutoReveal;
+    let s = Settings::default();
+    assert_eq!(s.explorer.auto_reveal, AutoReveal::On);
+    assert_eq!(s.search.search_on_type_debounce_period, 300);
+    assert!(s.workbench.enable_preview);
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(
+            r#"{"explorer.autoReveal": "focusNoScroll", "search.searchOnTypeDebouncePeriod": 50,
+                "workbench.editor.enablePreview": false}"#,
+        ))
+        .unwrap();
+    let s = store.settings();
+    assert_eq!(s.explorer.auto_reveal, AutoReveal::FocusNoScroll);
+    assert_eq!(s.search.search_on_type_debounce_period, 50);
+    assert!(!s.workbench.enable_preview);
+    store
+        .set_user(Some(r#"{"explorer.autoReveal": false}"#))
+        .unwrap();
+    assert_eq!(store.settings().explorer.auto_reveal, AutoReveal::Off);
+    // A bad value falls back to the default.
+    store
+        .set_user(Some(r#"{"explorer.autoReveal": "sometimes"}"#))
+        .unwrap();
+    assert_eq!(store.settings().explorer.auto_reveal, AutoReveal::On);
+}

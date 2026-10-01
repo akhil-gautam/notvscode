@@ -489,3 +489,87 @@ fn hiding_the_sidebar_moves_focus_to_the_editor(cx: &mut TestAppContext) {
     assert!(!h.context_true(cx, "listFocus"));
     assert!(h.context_true(cx, "editorTextFocus"));
 }
+
+fn workspace_setting(h: &Harness, cx: &mut TestAppContext, ws: &std::path::Path, json: &str) {
+    std::fs::create_dir_all(ws.join(".vscode")).unwrap();
+    std::fs::write(ws.join(".vscode/settings.json"), json).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.reload_workspace_settings(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// `workbench.editor.enablePreview: false`: a single click in the tree opens a pinned tab.
+#[gpui::test]
+fn without_enable_preview_a_single_click_pins(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select_rel(&h, cx, "b.txt");
+    cx.simulate_keystrokes(h.any, "space");
+    cx.run_until_parked();
+    assert_eq!(active_tab(&h, cx), Some(("b.txt".into(), true)));
+    workspace_setting(
+        &h,
+        cx,
+        &ws,
+        r#"{ "workbench.editor.enablePreview": false }"#,
+    );
+    select_rel(&h, cx, "A.txt");
+    cx.simulate_keystrokes(h.any, "space");
+    cx.run_until_parked();
+    assert_eq!(active_tab(&h, cx), Some(("A.txt".into(), false)));
+}
+
+fn select_rel(h: &Harness, cx: &mut TestAppContext, rel: &str) {
+    let rel = rel.to_string();
+    h.window
+        .update(cx, |wb, _, _| {
+            let e = wb.explorer.as_mut().unwrap();
+            let p = e.tree.root().join(&rel);
+            e.tree.select(&p);
+        })
+        .unwrap();
+}
+
+/// `explorer.autoReveal`: `false` leaves the tree alone when the editor changes;
+/// `"focusNoScroll"` selects without scrolling.
+#[gpui::test]
+fn auto_reveal_can_be_turned_off_or_made_not_to_scroll(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    select_rel(&h, cx, "docs");
+    workspace_setting(&h, cx, &ws, r#"{ "explorer.autoReveal": false }"#);
+    h.open(cx, &ws.join("A.txt"));
+    cx.run_until_parked();
+    assert_eq!(selected(&h, cx).as_deref(), Some("docs"));
+    workspace_setting(&h, cx, &ws, r#"{ "explorer.autoReveal": "focusNoScroll" }"#);
+    for i in 0..80 {
+        std::fs::write(ws.join(format!("f{i:02}.txt")), "").unwrap();
+    }
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&[], true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let offset = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.explorer.as_ref().unwrap().scroll_offset_y()
+            })
+            .unwrap()
+    };
+    let before = offset(&h, cx);
+    h.open(cx, &ws.join("f79.txt"));
+    cx.run_until_parked();
+    assert_eq!(selected(&h, cx).as_deref(), Some("f79.txt"));
+    assert_eq!(offset(&h, cx), before, "not scrolled to it");
+    workspace_setting(&h, cx, &ws, r#"{ "explorer.autoReveal": true }"#);
+    h.open(cx, &ws.join("f78.txt"));
+    cx.run_until_parked();
+    assert_ne!(offset(&h, cx), before, "scrolled to it");
+}
