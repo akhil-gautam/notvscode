@@ -364,10 +364,17 @@ fn a_panic_in_the_connection_still_reports_exited() {
     };
     let _server =
         LanguageServer::start(ServerId(9), &fake_command(&[]), options, &launcher, tx).unwrap();
-    let ServerEvent::Exited(_) = wait_for(&rx, "exit", |e| matches!(e, ServerEvent::Exited(_)))
+    let ServerEvent::Exited(info) = wait_for(&rx, "exit", |e| matches!(e, ServerEvent::Exited(_)))
     else {
         unreachable!()
     };
+    // The panic reached the loop's thread (the blocking pool hands it to whoever awaits the
+    // read), and the guard turned it into this report: without it the thread would die
+    // silently and no `Exited` would come.
+    assert_eq!(
+        info.error.as_deref(),
+        Some("the language server connection panicked")
+    );
 }
 
 /// The spec forbids advertising what the client refuses: no resource operations, no change
