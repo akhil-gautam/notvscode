@@ -210,20 +210,15 @@ impl TerminalView {
         let ch = px(g.cell_height_pt());
         let delta = ev.delta.pixel_delta(ch).y.as_f32();
         let b = self.style.behavior;
-        let fast = |on: bool| on.then_some(b.fast_wheel_sensitivity);
-        // xterm.js speeds up a wheel sent to the program with alt or ctrl; VS Code's
-        // scrollbar, which scrolls the history, only with alt.
-        let held = ev.modifiers;
+        // Alt is the fast modifier both for VS Code's scrollbar and for a wheel sent to the
+        // program (xterm.js `fastScrollModifier`, which VS Code leaves at "alt").
+        let fast = ev.modifiers.alt.then_some(b.fast_wheel_sensitivity);
         let lines = if self.terminal.wheel_reports() {
-            self.wheel.report_lines(
-                delta,
-                ch.as_f32(),
-                b.wheel_sensitivity,
-                fast(held.alt || held.control),
-            )
+            self.wheel
+                .report_lines(delta, ch.as_f32(), b.wheel_sensitivity, fast)
         } else {
             self.wheel
-                .lines(delta, ch.as_f32(), b.wheel_sensitivity, fast(held.alt))
+                .lines(delta, ch.as_f32(), b.wheel_sensitivity, fast)
         };
         if lines == 0 {
             return;

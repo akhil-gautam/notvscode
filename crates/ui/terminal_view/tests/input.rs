@@ -198,9 +198,10 @@ fn the_wheel_scrolls_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn ctrl_or_alt_makes_a_wheel_sent_to_the_program_fast(cx: &mut TestAppContext) {
+fn alt_makes_a_wheel_sent_to_the_program_fast(cx: &mut TestAppContext) {
     // xterm.js `_applyScrollModifier`: on the alternate screen a one-line notch is damped
-    // to nothing, and alt or ctrl multiplies it by the fast sensitivity.
+    // to nothing, and `fastScrollModifier` (VS Code leaves xterm's "alt") multiplies it by
+    // the fast sensitivity. Ctrl does nothing.
     let (view, cx) = open(cx);
     feed(&view, cx, b"\x1b[?1049h");
     let at = cell(&view, cx, 1, 1);
@@ -214,9 +215,8 @@ fn ctrl_or_alt_makes_a_wheel_sent_to_the_program_fast(cx: &mut TestAppContext) {
         written(&view, cx)
     };
     assert_eq!(notch(Modifiers::default(), cx), b"");
-    for modifiers in [Modifiers::control(), Modifiers::alt()] {
-        assert_eq!(notch(modifiers, cx), b"\x1b[A", "{modifiers:?}");
-    }
+    assert_eq!(notch(Modifiers::control(), cx), b"");
+    assert_eq!(notch(Modifiers::alt(), cx), b"\x1b[A");
 }
 
 #[gpui::test]
