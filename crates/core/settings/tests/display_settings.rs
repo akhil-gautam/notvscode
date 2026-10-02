@@ -1,7 +1,7 @@
 //! The display settings: folding, wrapping, sticky scroll, rulers, cursor and highlights.
 use nv_settings::{
-    CursorStyle, DisplaySettings, FoldingStrategy, LineNumbers, MatchBrackets, MinimapAutohide,
-    MinimapSide, MinimapSize, RenderFinalNewline, RenderLineHighlight, Ruler,
+    CursorStyle, DisplaySettings, FoldingStrategy, IndentSize, LineNumbers, MatchBrackets,
+    MinimapAutohide, MinimapSide, MinimapSize, RenderFinalNewline, RenderLineHighlight, Ruler,
     SelectedTextMatchMode, SettingsStore, ShowFoldingControls, StickyModel, StickyScrollSettings,
     WordBreak, WrappingIndent, WrappingStrategy,
 };
@@ -52,6 +52,8 @@ fn defaults_are_vs_codes() {
         render_final_newline: RenderFinalNewline::Dimmed,
         overview_ruler_border: true,
         hide_cursor_in_overview_ruler: false,
+        indent_size: IndentSize::TabSize,
+        scroll_beyond_last_line: true,
     };
     assert_eq!(SettingsStore::new().settings().editor.display, expected);
     assert_eq!(SettingsStore::new().settings().problems, 0);
@@ -203,4 +205,38 @@ fn an_unknown_line_numbers_value_is_off_like_vs_code() {
         with_user(r#"{"editor.lineNumbers": "interval"}"#).line_numbers,
         LineNumbers::Interval
     );
+}
+
+#[test]
+fn indent_size_is_tab_size_or_a_column_count() {
+    let size = |text: &str| with_user(text).indent_size;
+    assert_eq!(
+        size(r#"{ "editor.indentSize": "tabSize" }"#),
+        IndentSize::TabSize
+    );
+    assert_eq!(
+        size(r#"{ "editor.indentSize": 2 }"#),
+        IndentSize::Columns(2)
+    );
+    assert_eq!(
+        size(r#"{ "editor.indentSize": 3.9 }"#),
+        IndentSize::Columns(3)
+    );
+    // Below the schema's minimum, or any other string or type: the default.
+    assert_eq!(size(r#"{ "editor.indentSize": 0 }"#), IndentSize::TabSize);
+    assert_eq!(
+        size(r#"{ "editor.indentSize": "wide" }"#),
+        IndentSize::TabSize
+    );
+    assert_eq!(
+        size(r#"{ "editor.indentSize": true }"#),
+        IndentSize::TabSize
+    );
+}
+
+#[test]
+fn scroll_beyond_last_line_defaults_to_on_and_reads_a_boolean() {
+    assert!(with_user("{}").scroll_beyond_last_line);
+    assert!(!with_user(r#"{ "editor.scrollBeyondLastLine": false }"#).scroll_beyond_last_line);
+    assert!(with_user(r#"{ "editor.scrollBeyondLastLine": "no" }"#).scroll_beyond_last_line);
 }

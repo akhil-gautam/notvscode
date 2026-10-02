@@ -9,8 +9,8 @@ mod terminal;
 mod typed;
 
 pub use display_settings::{
-    CursorStyle, DisplaySettings, FoldingStrategy, LineNumbers, MatchBrackets, MinimapAutohide,
-    MinimapSide, MinimapSize, RenderFinalNewline, RenderLineHighlight, Ruler,
+    CursorStyle, DisplaySettings, FoldingStrategy, IndentSize, LineNumbers, MatchBrackets,
+    MinimapAutohide, MinimapSide, MinimapSize, RenderFinalNewline, RenderLineHighlight, Ruler,
     SelectedTextMatchMode, ShowFoldingControls, StickyModel, StickyScrollSettings, WordBreak,
     WrappingIndent, WrappingStrategy,
 };

@@ -13,6 +13,13 @@ pub enum ShowFoldingControls {
     Mouseover,
 }
 
+/// `editor.indentSize`: the string "tabSize" (follow `editor.tabSize`) or a number of columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndentSize {
+    TabSize,
+    Columns(u32),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldingStrategy {
     Auto,
@@ -162,6 +169,8 @@ pub struct DisplaySettings {
     pub render_final_newline: RenderFinalNewline,
     pub overview_ruler_border: bool,
     pub hide_cursor_in_overview_ruler: bool,
+    pub indent_size: IndentSize,
+    pub scroll_beyond_last_line: bool,
 }
 
 impl Default for DisplaySettings {
@@ -329,6 +338,16 @@ pub(crate) fn read(r: &mut Reader) -> DisplaySettings {
         ),
         overview_ruler_border: r.bool("editor.overviewRulerBorder"),
         hide_cursor_in_overview_ruler: r.bool("editor.hideCursorInOverviewRuler"),
+        // The schema is `"tabSize" | number >= 1`; a number is cut to an integer.
+        indent_size: r.get("editor.indentSize", |v| match v {
+            Value::String(s) if s == "tabSize" => Some(IndentSize::TabSize),
+            Value::Number(n) => n
+                .as_f64()
+                .filter(|n| *n >= 1.0)
+                .map(|n| IndentSize::Columns((n.trunc() as i64).min(MAX_INT) as u32)),
+            _ => None,
+        }),
+        scroll_beyond_last_line: r.bool("editor.scrollBeyondLastLine"),
     }
 }
 
@@ -362,6 +381,8 @@ fn rulers(v: &Value) -> Option<Vec<Ruler>> {
 pub(crate) fn defaults() -> Map<String, Value> {
     let Value::Object(map) = json!({
         "editor.folding": true,
+        "editor.indentSize": "tabSize",
+        "editor.scrollBeyondLastLine": true,
         "editor.foldingStrategy": "auto",
         "editor.foldingHighlight": true,
         "editor.foldingImportsByDefault": false,
