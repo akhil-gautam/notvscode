@@ -106,6 +106,8 @@ pub struct Workbench {
     pub(crate) trust: crate::trust::TrustModel,
     /// The trust prompts on screen and who waits on them.
     pub(crate) trust_prompts: crate::trust::TrustPrompts,
+    /// Waiting for the window to be focused to show the startup trust dialog.
+    pub(crate) startup_modal_wait: Option<gpui::Subscription>,
     /// What the agent launcher reads: the window's trust, for the thread that starts agents.
     pub(crate) trust_flag: crate::trust::TrustFlag,
     /// The files the window was started with, for the trust of an empty window.
@@ -396,6 +398,7 @@ impl Workbench {
             trust,
             trust_flag,
             trust_prompts: Default::default(),
+            startup_modal_wait: None,
             startup_files: Vec::new(),
             settings_applied: 0,
             dialog: None,

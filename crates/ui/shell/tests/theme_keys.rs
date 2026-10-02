@@ -14,6 +14,7 @@ const NOT_COLOR_KEYS: &[&str] = &[
     // A status bar entry id.
     "status.workspaceTrust",
     "terminal.integrated.allowInUntrustedWorkspace",
+    "security.workspace.trust.untrustedFiles",
     "settings.json",
     "terminal.integrated.allowedLinkSchemes",
     "workbench.colorTheme",

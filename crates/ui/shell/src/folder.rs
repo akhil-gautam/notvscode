@@ -209,12 +209,9 @@ impl Workbench {
             .into_iter()
             .map(|p| std::path::absolute(&p).unwrap_or(p))
             .collect();
-        for file in &files {
-            let file = file.clone();
-            update_storage(cx, |s| s.add_recent_file(file));
-        }
         if !files.is_empty() {
-            self.open_paths(files, create_missing, window, cx);
+            // Files outside the trusted set may need the user's say (Workspace Trust).
+            self.open_files_with_trust(files, create_missing, window, cx);
         }
     }
 
@@ -229,8 +226,7 @@ impl Workbench {
             self.open_folder(path, window, cx);
         } else {
             let abs = std::path::absolute(&path).unwrap_or(path);
-            update_storage(cx, |s| s.add_recent_file(abs.clone()));
-            self.open_path(abs, window, cx);
+            self.open_files_with_trust(vec![abs], false, window, cx);
         }
     }
 
@@ -259,11 +255,19 @@ impl Workbench {
 
     fn open_folder_now(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         update_storage(cx, |s| s.add_recent_folder(folder.clone()));
+        let switching = self.folder.as_ref() != Some(&folder);
         self.folder = Some(folder.clone());
-        // Workspace Trust is decided from the store before anything the folder controls
-        // starts: its settings, its language servers, Git and terminals.
+        // Review Focus 2: Workspace Trust is decided from the store before anything the
+        // folder controls starts or is read: its settings, its language servers, Git and
+        // terminals. A different folder first closes every gate and forgets the old folder's
+        // settings, so nothing of the old folder runs under the new one's trust.
+        if switching {
+            self.fence_folder_switch(window, cx);
+        }
         self.refresh_trust(window, cx);
-        self.lsp_folder_changed(cx);
+        if !switching {
+            self.lsp_folder_changed(cx);
+        }
         self.context.set("workbenchState", "folder");
         let settings = nv_settings::workspace_settings_path(&folder);
         self.workspace_watcher = Some(SettingsWatch::new(
@@ -274,6 +278,19 @@ impl Workbench {
         self.reload_workspace_settings(window, cx);
         self.on_folder_changed(window, cx);
         self.sync_editor_state(window, cx);
+        // The window has the new folder and its trust: the startup dialog, if the rules ask.
+        self.show_modal_on_start(window, cx);
+    }
+
+    /// The folder is about to change: no gate is open, the old folder's workspace settings
+    /// are gone and the language servers are rooted at the new folder, all before its trust
+    /// is decided. Trust then reopens the gates for the folder it is granted to.
+    fn fence_folder_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_trust_closed(window, cx);
+        if let Err(err) = self.settings.set_workspace(None) {
+            tracing::warn!(%err, "workspace settings not applied");
+        }
+        self.lsp_folder_changed(cx);
     }
 
     /// `workbench.action.closeFolder`: close the editors (asking for dirty ones) and go
@@ -298,9 +315,10 @@ impl Workbench {
     /// Back to an empty window once the folder's editors are closed.
     fn forget_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.folder = None;
-        // An empty window follows `security.workspace.trust.emptyWindow`.
+        // The folder's gates close and its settings go first; an empty window then follows
+        // `security.workspace.trust.emptyWindow`.
+        self.fence_folder_switch(window, cx);
         self.refresh_trust(window, cx);
-        self.lsp_folder_changed(cx);
         self.workspace_watcher = None;
         self.context.set("workbenchState", "empty");
         self.clear_workspace_settings(window, cx);
