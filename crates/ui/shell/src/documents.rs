@@ -653,7 +653,7 @@ impl Workbench {
             view
         });
         let subscription = cx.subscribe_in(&view, window, move |wb, _, ev, window, cx| {
-            wb.on_editor_event(id, *ev, window, cx);
+            wb.on_editor_event(id, ev.clone(), window, cx);
         });
         let mut doc = Document {
             id,

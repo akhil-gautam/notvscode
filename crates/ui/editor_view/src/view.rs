@@ -48,7 +48,7 @@ pub const CONTEXT_KEYS: [&str; 11] = [
     "messageVisible",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EditorEvent {
     Focused,
     Blurred,
@@ -73,6 +73,11 @@ pub enum EditorEvent {
     /// The pointer rests over this buffer offset with no button down (`None`: it left the
     /// text or a button went down), for the hover.
     MouseHover(Option<usize>),
+    /// The pointer is over an inline decoration with a tooltip (`None`: it left it).
+    InlineHover {
+        tooltip: Option<gpui::SharedString>,
+        position: Point<Pixels>,
+    },
 }
 
 /// What the rows of a frame depend on: a frame with the same key reuses the last one's rows
@@ -87,6 +92,8 @@ pub(crate) struct RowsKey {
     pub diagnostics: u64,
     pub semantic: u64,
     pub link: Option<Range<usize>>,
+    /// Inline decorations changed or moved.
+    pub injections: u64,
 }
 
 /// What a frame's minimap rows were gathered from (its rows follow the scroll, its columns
@@ -254,6 +261,10 @@ pub struct EditorView {
     pub(crate) highlights: Vec<Range<usize>>,
     /// [`EditorView::set_word_highlights`].
     pub(crate) word_highlights: Vec<(Range<usize>, crate::plan::WordHighlight)>,
+    /// [`EditorView::set_inline_decorations`]: tooltips and click actions by injection id.
+    pub(crate) inline_items: std::collections::HashMap<u64, crate::inline::InlineItem>,
+    /// The item whose tooltip the last [`EditorEvent::InlineHover`] reported.
+    pub(crate) inline_hover: Option<u64>,
     /// The paints the editor's semantic tokens' style numbers index.
     pub(crate) semantic_palette: Vec<crate::style::SemanticPaint>,
     /// The colour of each zone's arrow.
@@ -303,6 +314,8 @@ impl EditorView {
             message: None,
             content_widgets: Vec::new(),
             mouse_hover: None,
+            inline_items: Default::default(),
+            inline_hover: None,
             highlights: Vec::new(),
             word_highlights: Vec::new(),
             semantic_palette: Vec::new(),
@@ -414,6 +427,8 @@ impl EditorView {
     pub fn set_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
         self.editor = editor;
         // The zones, link and message were the old editor's.
+        self.inline_items.clear();
+        self.inline_hover = None;
         self.zone_views.clear();
         self.zone_arrows.clear();
         self.link = None;
@@ -976,6 +991,7 @@ impl EditorView {
             self.scrollbars.mouse_leave(now);
             self.pointer = None;
             self.minimap_hover = false;
+            self.inline_mouse_leave(cx);
             self.report_mouse_hover(None, cx);
         }
         self.sync_hide_timer(cx);
@@ -992,6 +1008,7 @@ impl EditorView {
             self.text_offset_at(ev.position)
         };
         self.report_mouse_hover(hover, cx);
+        self.inline_mouse_move(ev.position, ev.pressed_button.is_some(), cx);
         if self.message.is_some() {
             let row = self
                 .editor
@@ -1394,6 +1411,10 @@ impl EditorView {
         if let Some((bar, pointer)) = self.scrollbar_at(ev.position) {
             self.autoscroll = None;
             self.start_slider_drag(bar, pointer, cx);
+            return;
+        }
+        // A hint with an action takes the press: the cursor stays where it is.
+        if self.inline_click(ev.position, window, cx) {
             return;
         }
         // A click commits a composition: gpui_macos hands the mouse-down to the input context

@@ -1,6 +1,6 @@
 //! One frame of the editor as plain data (no gpui types), so layout is snapshot-tested
 //! headlessly. Coordinates are pixels relative to the element's top-left corner.
-use nv_display::{ColumnRun, DisplayLine};
+use nv_display::{ColumnRun, DisplayLine, InjectStyle, InlayKind};
 use nv_editor::{
     BracketClass, BracketMark, DiagnosticDecoration, Editor, InlineStyle, SemanticToken, Squiggle,
     ZoneId,
@@ -381,6 +381,8 @@ pub struct ViewState {
     pub brackets: Rc<[BracketMark]>,
     /// Indent guides. Off by default: the view turns them on from the settings.
     pub guides: GuideOptions,
+    /// The font size of inlay hints (`EditorStyle::inlay_paint`); 0 is the editor's.
+    pub inlay_font_size: f32,
 }
 
 /// What the plan needs to draw the indent guides (`editor.guides.indentation` and
@@ -485,6 +487,8 @@ pub enum RectKind {
     WordHighlight,
     WordHighlightStrong,
     WordHighlightText,
+    /// The background of an inlay hint (`editorInlayHint.*Background`, by kind).
+    InlayBackground(InlayKind),
     /// A snippet placeholder (`snippet-placeholder`), at least 2px wide.
     SnippetTabstop,
     /// The final tabstop (`finish-snippet-placeholder`).
@@ -584,6 +588,16 @@ pub struct Run {
     pub semantic: Option<u32>,
     /// A bracket's pair colour, over everything but the link.
     pub bracket: Option<BracketClass>,
+    /// The run is injected text (not in the buffer) of this style.
+    pub inject: Option<InjectStyle>,
+}
+
+/// How an inlay hint paints (`_fillInColors`, `_getLayoutInfo`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InlayPaint {
+    pub background: Option<gpui::Hsla>,
+    pub foreground: gpui::Hsla,
+    pub font_size: f32,
 }
 
 /// The squiggle under one row's part of a diagnostic, `x`..`x + w` wide and
@@ -855,11 +869,29 @@ pub fn runs_with(
                     InlineStyle::Bracket(c) => Some(c),
                     _ => None,
                 }),
+                inject: None,
             });
             at = to;
             if at >= r.end {
                 break;
             }
+        }
+    }
+    // Chunks split at every injected span, so a run is inside one or outside all of them.
+    let mut at = 0;
+    let mut span = 0;
+    for run in &mut runs {
+        let start = at;
+        at += run.len;
+        while span < line.injected.len() && line.injected[span].text_range.end <= start {
+            span += 1;
+        }
+        if let Some(s) = line
+            .injected
+            .get(span)
+            .filter(|s| s.text_range.start <= start)
+        {
+            run.inject = Some(s.style);
         }
     }
     runs
@@ -1331,6 +1363,55 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             ));
         }
     }
+    // Inlay hints' backgrounds. With `editor.inlayHints.padding` the label gets
+    // `padding: 1px max(1, fontSize/4)px` and `border-radius: fontSize/4` (whole pixels);
+    // without it neither. The following text is not pushed aside by the padding: the box
+    // grows over it.
+    let hint_size = if state.inlay_font_size > 0.0 {
+        state.inlay_font_size
+    } else {
+        m.line_height / 1.5
+    };
+    for l in lines.iter().filter(|l| in_view(l.row)) {
+        for span in &l.injected {
+            let InjectStyle::Inlay { kind, padding } = span.style else {
+                continue;
+            };
+            let x0 = measure.x_for_index(l, span.text_range.start);
+            let x1 = measure.x_for_index(l, span.text_range.end);
+            if x1 <= x0 {
+                continue;
+            }
+            let side = if padding {
+                (hint_size / 4.0).trunc().max(1.0)
+            } else {
+                0.0
+            };
+            let radius = if padding {
+                (hint_size / 4.0).trunc()
+            } else {
+                0.0
+            };
+            let height =
+                ((hint_size * 1.2).round() + if padding { 2.0 } else { 0.0 }).min(m.line_height);
+            let top = y_of(l.row) + ((m.line_height - height) / 2.0).floor();
+            rects.push(Rect {
+                radii: Corners {
+                    top_left: radius,
+                    top_right: radius,
+                    bottom_right: radius,
+                    bottom_left: radius,
+                },
+                ..Rect::new(
+                    RectKind::InlayBackground(kind),
+                    origin_x + x0 - side,
+                    top,
+                    x1 - x0 + 2.0 * side,
+                    height,
+                )
+            });
+        }
+    }
     // The text area in text coordinates, so a mark costs by what shows of it.
     let visible_x = (scroll_x, scroll_x + (m.width - text_x).max(0.0));
     let squiggles = squiggles(
@@ -1653,7 +1734,7 @@ impl RenderPlan {
                 .iter()
                 .map(|run| {
                     format!(
-                        "{}:{}{}{}{}{}{}{}",
+                        "{}:{}{}{}{}{}{}{}{}",
                         run.len,
                         run.highlight.map(|h| h.name()).unwrap_or("-"),
                         if run.underline { "_" } else { "" },
@@ -1661,6 +1742,7 @@ impl RenderPlan {
                         if run.struck { "/" } else { "" },
                         if run.link { "@" } else { "" },
                         run.semantic.map(|n| format!("${n}")).unwrap_or_default(),
+                        if run.inject.is_some() { "+" } else { "" },
                         match run.bracket {
                             Some(BracketClass::Level(n)) => format!("#{n}"),
                             Some(BracketClass::Unexpected) => "#!".to_string(),

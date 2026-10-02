@@ -14,6 +14,8 @@ pub struct LayoutKey {
     pub marked: Option<(usize, usize)>,
     /// Diagnostics' faded and struck-through text on the row, as text indices.
     pub inline: Vec<(usize, usize, nv_editor::InlineStyle)>,
+    /// Inline decorations changed or moved ([`nv_editor::Editor::injection_generation`]).
+    pub injections: u64,
 }
 
 #[derive(Debug)]

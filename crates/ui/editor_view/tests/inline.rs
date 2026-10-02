@@ -1,0 +1,387 @@
+//! Inline decorations (inlay hints): in the row text, flagged runs, the caret and selections
+//! around them, colours by kind, padding, hover and click. The test platform's text system
+//! advances every char by 0.6 × 12px = 7.2px, so the gutter is 66px wide and rows are 18px.
+use gpui::{
+    Entity, Focusable, Hsla, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+    Rgba, TestAppContext, VisualTestContext, point, px,
+};
+use nv_display::{InjectSide, InjectStyle, InlayKind};
+use nv_editor::{
+    Editor, InjectOwner,
+    testing::{editor, marked},
+};
+use nv_editor_view::{
+    DecorationOwner, EditorEvent, EditorStyle, EditorView, InlineDecoration,
+    plan::{Metrics, MonoMeasure, RectKind, RenderPlan, ViewState, build_plan, visible_rows},
+};
+use nv_theme::Theme;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+const M: Metrics = Metrics {
+    line_height: 18.0,
+    digit_width: 7.2,
+    width: 400.0,
+    height: 54.0,
+    cursor_width: 2.0,
+    minimap_width: 0.0,
+    folding: true,
+    glyph_margin: true,
+};
+const TEXT_X: f32 = 66.0;
+const CHAR: f32 = 7.2;
+
+fn hex(rgba: u32) -> Hsla {
+    Hsla::from(Rgba {
+        r: (rgba >> 24) as f32 / 255.0,
+        g: ((rgba >> 16) & 0xff) as f32 / 255.0,
+        b: ((rgba >> 8) & 0xff) as f32 / 255.0,
+        a: (rgba & 0xff) as f32 / 255.0,
+    })
+}
+
+fn hint(offset: usize, side: InjectSide, text: &str, style: InjectStyle) -> nv_display::Injection {
+    nv_display::Injection {
+        offset,
+        text: text.into(),
+        side,
+        style,
+        id: 1,
+    }
+}
+
+fn parameter(padding: bool) -> InjectStyle {
+    InjectStyle::Inlay {
+        kind: InlayKind::Parameter,
+        padding,
+    }
+}
+
+fn plan(ed: &mut Editor, state: &ViewState) -> RenderPlan {
+    let rows = visible_rows(ed.scroll_row(), &M, ed.display_row_count());
+    let lines = ed.display_lines(rows);
+    build_plan(ed, &lines, &M, &MonoMeasure(7.2), state)
+}
+
+fn focused() -> ViewState {
+    ViewState {
+        focused: true,
+        cursor_visible: true,
+        inlay_font_size: 12.0,
+        ..ViewState::default()
+    }
+}
+
+#[test]
+fn an_inlay_hint_is_in_the_row_text_and_its_run_is_flagged() {
+    let mut ed = editor("f(1, 2)|");
+    ed.set_injections(
+        InjectOwner::INLAY_HINTS,
+        vec![hint(2, InjectSide::Before, "a: ", parameter(false))],
+    );
+    let plan = plan(&mut ed, &focused());
+    assert_eq!(plan.rows[0].text, "f(a: 1, 2)");
+    let flagged: Vec<_> = plan.rows[0]
+        .runs
+        .iter()
+        .filter(|r| r.inject.is_some())
+        .collect();
+    assert_eq!(flagged.len(), 1);
+    assert_eq!(flagged[0].inject, Some(parameter(false)));
+    assert_eq!(flagged[0].len, 3);
+    assert_eq!(
+        plan.rows[0].runs.iter().map(|r| r.len).sum::<usize>(),
+        plan.rows[0].text.len()
+    );
+}
+
+#[test]
+fn a_hint_widens_the_row_but_not_the_buffer_columns() {
+    let mut ed = editor("f(1|, 2)");
+    ed.set_injections(
+        InjectOwner::INLAY_HINTS,
+        vec![hint(2, InjectSide::Before, "a: ", parameter(false))],
+    );
+    let plan = plan(&mut ed, &focused());
+    let cursor = plan
+        .rects
+        .iter()
+        .find(|r| r.kind == RectKind::Cursor)
+        .expect("a cursor");
+    // "f(a: 1" is six chars before the cursor.
+    assert_eq!(cursor.x, TEXT_X + (CHAR * 6.0).round());
+    assert_eq!(ed.display_point(3).column, 3);
+}
+
+#[test]
+fn the_caret_is_drawn_after_a_before_hint_and_before_an_after_hint() {
+    let cursor_x = |side| {
+        let mut ed = editor("f(|1, 2)");
+        ed.set_injections(
+            InjectOwner::INLAY_HINTS,
+            vec![hint(2, side, "a: ", parameter(false))],
+        );
+        let plan = plan(&mut ed, &focused());
+        plan.rects
+            .iter()
+            .find(|r| r.kind == RectKind::Cursor)
+            .expect("a cursor")
+            .x
+    };
+    assert_eq!(cursor_x(InjectSide::Before), TEXT_X + (CHAR * 5.0).round());
+    assert_eq!(cursor_x(InjectSide::After), TEXT_X + (CHAR * 2.0).round());
+}
+
+#[test]
+fn a_selection_across_a_hint_includes_the_hints_width() {
+    let mut ed = editor("f«(1|», 2)");
+    ed.set_injections(
+        InjectOwner::INLAY_HINTS,
+        vec![hint(2, InjectSide::Before, "a: ", parameter(false))],
+    );
+    let plan = plan(&mut ed, &focused());
+    let selections: Vec<_> = plan
+        .rects
+        .iter()
+        .filter(|r| r.kind == RectKind::Selection)
+        .collect();
+    assert_eq!(selections.len(), 1);
+    assert_eq!(selections[0].w, (CHAR * (2.0 + 3.0)).round());
+}
+
+#[test]
+fn inlay_colours_follow_the_kind() {
+    let theme = Theme::dark_2026();
+    let style = EditorStyle::from_theme(&theme);
+    let color = |key: &str| theme.color(key).map(nv_editor_view::style::hsla);
+    let p = style.inlay_paint(InlayKind::Parameter);
+    assert_eq!(
+        Some(p.foreground),
+        color("editorInlayHint.parameterForeground")
+    );
+    assert_eq!(p.background, color("editorInlayHint.parameterBackground"));
+    let t = style.inlay_paint(InlayKind::Type);
+    assert_eq!(Some(t.foreground), color("editorInlayHint.typeForeground"));
+    assert_eq!(t.background, color("editorInlayHint.typeBackground"));
+    let o = style.inlay_paint(InlayKind::Other);
+    assert_eq!(Some(o.foreground), color("editorInlayHint.foreground"));
+    assert_eq!(o.background, color("editorInlayHint.background"));
+    assert_eq!(o.foreground, hex(0x969696ff));
+    // The plan's rect for a hint takes its kind's background.
+    assert_eq!(
+        style.rect_color(RectKind::InlayBackground(InlayKind::Type), true),
+        t.background
+    );
+}
+
+#[test]
+fn the_hint_font_size_is_the_editor_size_unless_the_setting_is_between_5_and_the_editor_size() {
+    let mut style = EditorStyle::from_theme(&Theme::dark_2026());
+    style.font_size = px(12.0);
+    let size = |style: &mut EditorStyle, n: f32| {
+        style.inlay.font_size = Some(n);
+        style.inlay_paint(InlayKind::Other).font_size
+    };
+    assert_eq!(size(&mut style, 0.0), 12.0);
+    assert_eq!(size(&mut style, 4.0), 12.0);
+    assert_eq!(size(&mut style, 13.0), 12.0);
+    assert_eq!(size(&mut style, 9.0), 9.0);
+    assert_eq!(size(&mut style, 5.0), 5.0);
+    style.inlay.font_size = None;
+    assert_eq!(style.inlay_paint(InlayKind::Other).font_size, 12.0);
+}
+
+#[test]
+fn padding_adds_a_quarter_em_on_each_side_of_a_single_label() {
+    let width = |padding| {
+        let mut ed = editor("f(1|, 2)");
+        ed.set_injections(
+            InjectOwner::INLAY_HINTS,
+            vec![hint(2, InjectSide::Before, "a: ", parameter(padding))],
+        );
+        let plan = plan(&mut ed, &focused());
+        let backgrounds: Vec<_> = plan
+            .rects
+            .iter()
+            .filter(|r| matches!(r.kind, RectKind::InlayBackground(_)))
+            .collect();
+        assert_eq!(backgrounds.len(), 1);
+        (
+            backgrounds[0].x,
+            backgrounds[0].w,
+            backgrounds[0].radii.top_left,
+        )
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let (x, w, radius) = width(false);
+    assert!(near(x, TEXT_X + CHAR * 2.0) && near(w, CHAR * 3.0) && radius == 0.0);
+    let (x, w, radius) = width(true);
+    // max(1, 12 / 4) = 3 px inside on both sides, border-radius 12 / 4.
+    assert!(near(x, TEXT_X + CHAR * 2.0 - 3.0), "{x}");
+    assert!(near(w, CHAR * 3.0 + 6.0), "{w}");
+    assert_eq!(radius, 3.0);
+}
+
+#[test]
+fn the_fold_placeholder_uses_the_fold_placeholder_colour() {
+    let style = EditorStyle::from_theme(&Theme::dark_2026());
+    assert_eq!(style.fold_placeholder, hex(0x808080ff));
+    assert_eq!(
+        style.inject_color(InjectStyle::FoldPlaceholder),
+        style.fold_placeholder
+    );
+    assert_eq!(style.inject_color(InjectStyle::Plain), style.foreground);
+    // The placeholder's run is flagged in the plan.
+    let mut ed = editor("ab|");
+    ed.set_injections(
+        InjectOwner::FOLDING,
+        vec![hint(
+            2,
+            InjectSide::After,
+            "\u{22ef}",
+            InjectStyle::FoldPlaceholder,
+        )],
+    );
+    let plan = plan(&mut ed, &focused());
+    assert_eq!(plan.rows[0].text, "ab\u{22ef}");
+    assert_eq!(
+        plan.rows[0].runs.last().and_then(|r| r.inject),
+        Some(InjectStyle::FoldPlaceholder)
+    );
+}
+
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (Entity<EditorView>, &'a mut VisualTestContext) {
+    let text = text.to_string();
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        let style = EditorStyle {
+            minimap: None,
+            ..EditorStyle::from_theme(&Theme::dark_2026())
+        };
+        EditorView::new(editor(&text), style, window, cx)
+    });
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn at(row: u32, col: f32) -> Point<Pixels> {
+    point(px(TEXT_X + col * CHAR + 1.0), px(row as f32 * 18.0 + 5.0))
+}
+
+fn decoration(offset: usize, text: &str) -> InlineDecoration {
+    InlineDecoration {
+        offset,
+        side: InjectSide::Before,
+        text: text.to_string().into(),
+        style: parameter(false),
+        tooltip: None,
+        on_click: None,
+    }
+}
+
+fn repaint(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn set_inline_decorations_replaces_only_that_owners_items(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "f(1|, 2)");
+    view.update(cx, |v, cx| {
+        v.set_inline_decorations(DecorationOwner::INLAY_HINTS, vec![decoration(2, "a: ")], cx);
+        v.set_inline_decorations(
+            DecorationOwner(7),
+            vec![decoration(5, "b: "), decoration(6, "c")],
+            cx,
+        );
+    });
+    let count = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| v.editor().injections().len())
+    };
+    assert_eq!(count(&view, cx), 3);
+    view.update(cx, |v, cx| {
+        v.set_inline_decorations(DecorationOwner(7), vec![], cx)
+    });
+    assert_eq!(count(&view, cx), 1);
+    repaint(cx);
+    let text = view.read_with(cx, |v, _| {
+        v.last_plan().expect("painted").rows[0].text.clone()
+    });
+    assert_eq!(text, "f(a: 1, 2)");
+}
+
+#[gpui::test]
+fn clicking_a_hint_runs_its_on_click_and_does_not_move_the_cursor(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "f(1, 2)|");
+    let clicks = Rc::new(Cell::new(0));
+    let counter = clicks.clone();
+    view.update(cx, |v, cx| {
+        let mut d = decoration(2, "a: ");
+        d.on_click = Some(Rc::new(move |_, _| counter.set(counter.get() + 1)));
+        v.set_inline_decorations(DecorationOwner::INLAY_HINTS, vec![d], cx);
+    });
+    repaint(cx);
+    let before = view.read_with(cx, |v, _| marked(v.editor()));
+    // "f(a: 1, 2)": the hint covers chars 2..5.
+    let position = at(0, 3.0);
+    cx.simulate_event(MouseDownEvent {
+        position,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 1,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 1,
+    });
+    assert_eq!(clicks.get(), 1);
+    assert_eq!(view.read_with(cx, |v, _| marked(v.editor())), before);
+    // A click on the text beside it moves the cursor as usual and runs nothing.
+    cx.simulate_event(MouseDownEvent {
+        position: at(0, 6.0),
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 1,
+        first_mouse: false,
+    });
+    assert_eq!(clicks.get(), 1);
+    assert_ne!(view.read_with(cx, |v, _| marked(v.editor())), before);
+}
+
+#[gpui::test]
+fn hovering_a_hint_reports_its_tooltip_and_leaving_clears_it(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "f(1, 2)|");
+    view.update(cx, |v, cx| {
+        let mut d = decoration(2, "a: ");
+        d.tooltip = Some("x".into());
+        v.set_inline_decorations(DecorationOwner::INLAY_HINTS, vec![d], cx);
+    });
+    repaint(cx);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
+            if let EditorEvent::InlineHover { tooltip, .. } = ev {
+                sink.borrow_mut().push(tooltip.clone());
+            }
+        })
+        .detach()
+    });
+    cx.simulate_mouse_move(at(0, 3.0), None, Modifiers::default());
+    cx.simulate_mouse_move(at(0, 4.0), None, Modifiers::default());
+    assert_eq!(events.borrow().as_slice(), [Some("x".into())]);
+    cx.simulate_mouse_move(at(0, 8.0), None, Modifiers::default());
+    assert_eq!(events.borrow().as_slice(), [Some("x".into()), None]);
+}

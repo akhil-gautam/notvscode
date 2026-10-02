@@ -5,6 +5,7 @@ pub mod cache;
 mod content_widget;
 mod element;
 pub mod find_widget;
+mod inline;
 mod input;
 mod link;
 mod message;
@@ -16,9 +17,10 @@ mod zones;
 
 pub use content_widget::{ContentWidget, LineBox, Placement, WidgetPlacement};
 pub use element::EditorElement;
+pub use inline::{DecorationOwner, InjectSide, InjectStyle, InlayKind, InlineDecoration};
 pub use plan::WordHighlight;
 pub use style::{
-    BracketStyle, DiffStyle, EditorStyle, FindStyle, GuideStyle, MessageStyle, MinimapStyle,
-    SemanticPaint, TokenPaint,
+    BracketStyle, DiffStyle, EditorStyle, FindStyle, GuideStyle, InlayStyle, MessageStyle,
+    MinimapStyle, SemanticPaint, TokenPaint,
 };
 pub use view::{CONTEXT_KEYS, EditorEvent, EditorView};

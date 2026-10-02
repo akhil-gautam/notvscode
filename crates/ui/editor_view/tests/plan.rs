@@ -668,6 +668,7 @@ fn runs_with_reference(
                     InlineStyle::Bracket(c) if within(m) => Some(*c),
                     _ => None,
                 }),
+                inject: None,
             });
         }
     }

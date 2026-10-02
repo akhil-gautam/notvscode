@@ -79,6 +79,43 @@ pub struct EditorStyle {
     pub snippet_final_border: Option<Hsla>,
     pub brackets: BracketStyle,
     pub guides: GuideStyle,
+    /// `editorInlayHint.*` and `editor.inlayHints.fontSize`.
+    pub inlay: InlayStyle,
+    /// `editor.foldPlaceholderForeground`: the folded range's `⋯`.
+    pub fold_placeholder: Hsla,
+}
+
+/// The colours of inlay hints by kind, as (background, foreground), and
+/// `editor.inlayHints.fontSize` (`None` or 0: the editor's).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlayStyle {
+    pub base: (Option<Hsla>, Hsla),
+    pub type_: (Option<Hsla>, Hsla),
+    pub parameter: (Option<Hsla>, Hsla),
+    pub font_size: Option<f32>,
+}
+
+impl InlayStyle {
+    pub fn from_theme(theme: &Theme, foreground: Hsla) -> Self {
+        let pair = |bg: &str, fg: &str| {
+            (
+                theme.color(bg).map(hsla),
+                theme.color(fg).map(hsla).unwrap_or(foreground),
+            )
+        };
+        Self {
+            base: pair("editorInlayHint.background", "editorInlayHint.foreground"),
+            type_: pair(
+                "editorInlayHint.typeBackground",
+                "editorInlayHint.typeForeground",
+            ),
+            parameter: pair(
+                "editorInlayHint.parameterBackground",
+                "editorInlayHint.parameterForeground",
+            ),
+            font_size: None,
+        }
+    }
 }
 
 /// Bracket pair colourization: `editor.bracketPairColorization.*` and the
@@ -471,6 +508,42 @@ impl EditorStyle {
                 .map(hsla),
             brackets: BracketStyle::from_theme(theme),
             guides: GuideStyle::from_theme(theme),
+            inlay: InlayStyle::from_theme(theme, foreground),
+            fold_placeholder: theme
+                .color("editor.foldPlaceholderForeground")
+                .map(hsla)
+                .unwrap_or(foreground),
+        }
+    }
+
+    /// How an inlay hint of `kind` paints. VS Code `_fillInColors` picks the pair by kind;
+    /// `_getLayoutInfo` takes `editor.inlayHints.fontSize` only from 5 up to the editor's size.
+    pub fn inlay_paint(&self, kind: nv_display::InlayKind) -> crate::plan::InlayPaint {
+        use nv_display::InlayKind::*;
+        let (background, foreground) = match kind {
+            Type => self.inlay.type_,
+            Parameter => self.inlay.parameter,
+            Other => self.inlay.base,
+        };
+        let editor = self.font_size.as_f32();
+        let font_size = match self.inlay.font_size {
+            Some(n) if n >= 5.0 && n <= editor => n,
+            _ => editor,
+        };
+        crate::plan::InlayPaint {
+            background,
+            foreground,
+            font_size,
+        }
+    }
+
+    /// The colour of injected text of `style`.
+    pub fn inject_color(&self, style: nv_display::InjectStyle) -> Hsla {
+        use nv_display::InjectStyle::*;
+        match style {
+            FoldPlaceholder => self.fold_placeholder,
+            Inlay { kind, .. } => self.inlay_paint(kind).foreground,
+            Plain => self.foreground,
         }
     }
 
@@ -492,6 +565,7 @@ impl EditorStyle {
             WordHighlightStrong => Some(self.word_highlight_strong),
             WordHighlightText => Some(self.word_highlight_text),
             SnippetTabstop | SnippetFinalTabstop => None,
+            InlayBackground(kind) => self.inlay_paint(kind).background,
             IndentGuide { level, active } => self.guides.color(level, active),
             Cursor => Some(self.cursor),
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),

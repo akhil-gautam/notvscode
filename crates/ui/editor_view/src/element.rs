@@ -47,6 +47,8 @@ pub struct Prepaint {
     /// The slider's colour when it shows (hovered, dragged or `showSlider: always`).
     slider: Option<Hsla>,
     lines: Vec<ShapedLine>,
+    /// Hints at a font size of their own, with their x (from the text start) and row y.
+    hints: Vec<(ShapedLine, f32, f32)>,
     numbers: Vec<(ShapedLine, f32)>,
     style: EditorStyle,
     focused: bool,
@@ -83,6 +85,17 @@ fn run_font(style: &EditorStyle, bold: bool, italic: bool) -> Font {
     f
 }
 
+/// A hint whose font size is not the editor's: shaped rows have one size, so its text is
+/// shaped and painted on its own (see [`Prepaint::hints`]).
+fn hint_font_differs(style: &EditorStyle, inject: nv_display::InjectStyle) -> bool {
+    match inject {
+        nv_display::InjectStyle::Inlay { kind, .. } => {
+            style.inlay_paint(kind).font_size != style.font_size.as_f32()
+        }
+        _ => false,
+    }
+}
+
 fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run]) -> Vec<TextRun> {
     runs.iter()
         .map(|r| {
@@ -96,6 +109,15 @@ fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run])
                 struck |= p.strikethrough.unwrap_or(false);
             }
             let mut color = t.color.unwrap_or(style.foreground);
+            // Injected text has its own colour; a hint at a smaller font size is painted
+            // over its slot (the shaped row keeps the editor's advance), so it is clear here.
+            if let Some(inject) = r.inject {
+                color = if hint_font_differs(style, inject) {
+                    gpui::transparent_black()
+                } else {
+                    style.inject_color(inject)
+                };
+            }
             // `.bracket-highlighting-N { color }`, a decoration class over the token's.
             if let Some(c) = r.bracket.and_then(|c| style.brackets.color(c)) {
                 color = c;
@@ -224,6 +246,46 @@ fn paint_squiggles(
     }
 }
 
+/// The text of hints that have their own font size, shaped at it, with the x they sit at
+/// and their row's y. `lines` are the shaped rows of `plan.rows`, in order.
+fn hint_lines(
+    window: &mut Window,
+    style: &EditorStyle,
+    plan: &RenderPlan,
+    lines: &[ShapedLine],
+) -> Vec<(ShapedLine, f32, f32)> {
+    let mut out = Vec::new();
+    for (row, shaped) in plan.rows.iter().zip(lines) {
+        let mut at = 0;
+        for run in &row.runs {
+            let start = at;
+            at += run.len;
+            let Some(inject @ nv_display::InjectStyle::Inlay { kind, .. }) = run.inject else {
+                continue;
+            };
+            if !hint_font_differs(style, inject) {
+                continue;
+            }
+            let paint = style.inlay_paint(kind);
+            let Some(text) = row.text.get(start..at) else {
+                continue;
+            };
+            let text_run = TextRun {
+                color: paint.foreground,
+                ..plain_run(style, text.len(), paint.foreground)
+            };
+            let line = window.text_system().shape_line(
+                SharedString::from(text.to_string()),
+                px(paint.font_size),
+                &[text_run],
+                None,
+            );
+            out.push((line, shaped.x_for_index(start).as_f32(), row.y));
+        }
+    }
+    out
+}
+
 impl IntoElement for EditorElement {
     type Element = Self;
     fn into_element(self) -> Self {
@@ -304,6 +366,7 @@ impl Element for EditorElement {
                 diagnostics: view.editor.diagnostics_generation(),
                 semantic: view.editor.semantic_generation(),
                 link: view.link.clone(),
+                injections: view.editor.injection_generation(),
             };
             // A blink or a repaint reuses the last frame's rows: no row text, highlight query
             // or shaping (and the line cache keeps its generations).
@@ -351,6 +414,7 @@ impl Element for EditorElement {
                                         .iter()
                                         .map(|(r, s)| (r.start, r.end, *s))
                                         .collect(),
+                                    injections: key.injections,
                                 };
                                 let s = view.cache.get_or_insert_with(cache_key, || {
                                     let runs = text_runs(
@@ -414,6 +478,7 @@ impl Element for EditorElement {
                 highlights: view.highlights.clone(),
                 word_highlights: view.word_highlights.clone(),
                 brackets: brackets.clone(),
+                inlay_font_size: style.inlay_paint(nv_display::InlayKind::Other).font_size,
                 guides: plan::GuideOptions {
                     indentation: style.guides.indentation,
                     highlight_active: style.guides.highlight_active,
@@ -476,11 +541,12 @@ impl Element for EditorElement {
             };
             let slider = view.minimap_slider_color();
             // The plan's rows are the shaped rows inside the viewport, in order.
-            let lines_out = shaped
+            let lines_out: Vec<ShapedLine> = shaped
                 .iter()
                 .filter(|(l, _)| plan.rows.iter().any(|r| r.row == l.row))
                 .map(|(_, s)| s.clone())
                 .collect();
+            let hints = hint_lines(window, &style, &plan, &lines_out);
             // The find widget fits the editor's width: draw it again once that changes.
             if view.editor.find_state().revealed
                 && view.layout.as_ref().map(|l| l.bounds.size.width) != Some(bounds.size.width)
@@ -536,6 +602,7 @@ impl Element for EditorElement {
                 minimap,
                 slider,
                 lines: lines_out,
+                hints,
                 numbers,
                 style,
                 focused: state.focused,
@@ -630,6 +697,7 @@ impl Element for EditorElement {
                 if matches!(
                     r.kind,
                     RectKind::CurrentLine
+                        | RectKind::InlayBackground(_)
                         | RectKind::Selection
                         | RectKind::SelectionCutout
                         | RectKind::IndentGuide { .. }
@@ -692,6 +760,15 @@ impl Element for EditorElement {
                 );
                 if let Err(err) = line.paint(at, lh, TextAlign::Left, None, window, cx) {
                     tracing::warn!(%err, "failed to paint line");
+                }
+            }
+            for (hint, x, y) in &prepaint.hints {
+                let at = point(
+                    origin.x + px(plan.text_x - plan.scroll_x + x),
+                    origin.y + px(*y),
+                );
+                if let Err(err) = hint.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint an inlay hint");
                 }
             }
             for r in plan.rects.iter().filter(|r| r.kind == RectKind::Cursor) {
@@ -842,6 +919,7 @@ mod tests {
             link,
             semantic: None,
             bracket,
+            inject: None,
         }
     }
 
