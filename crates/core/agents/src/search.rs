@@ -15,6 +15,16 @@ pub fn login_shell_path(shell: &Path, timeout: Duration) -> Option<String> {
     env.remove("PATH").filter(|path| !path.is_empty())
 }
 
+/// The app's capture of the login shell's environment has started and not ended.
+pub fn login_capture_pending() -> bool {
+    nv_shell_env::global().pending()
+}
+
+/// Wait for the app's capture to end (it ends by its own deadline at the latest).
+pub fn wait_for_login_capture() {
+    nv_shell_env::global().wait();
+}
+
 /// The directories searched for agent binaries, in order, without duplicates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchPath {

@@ -37,6 +37,22 @@ impl Agents {
     }
 }
 
+impl Agents {
+    /// The login shell's capture was still running when [`Agents::detect`] stopped waiting for
+    /// it, so the `PATH` it used lacks what the shell's rc files add: look again once it
+    /// ends ([`Agents::detect_after_capture`]).
+    pub fn capture_pending() -> bool {
+        nv_agents::login_capture_pending()
+    }
+
+    /// [`Agents::detect`] once the login shell's capture has ended (it ends by its own
+    /// deadline at the latest). Blocks: run it off the UI thread.
+    pub fn detect_after_capture() -> Agents {
+        nv_agents::wait_for_login_capture();
+        Agents::detect()
+    }
+}
+
 pub trait Launcher {
     /// Start `agent` in `cwd` on `thread` (a new thread, or one from history to continue).
     fn start(

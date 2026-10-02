@@ -205,6 +205,11 @@ pub struct AgentPanel {
     pub(crate) worktrees: bool,
     /// New chats start in a worktree of their own (the isolation picker).
     pub(crate) isolate: bool,
+    /// Agents are being looked for ([`AgentPanel::detect_agents`]).
+    detecting: bool,
+    /// The panel finds its agents itself ([`AgentPanel::detect_agents`] was asked for), so it
+    /// looks again; one given its agents ([`AgentPanel::set_agents`]) keeps them.
+    detects_agents: bool,
     /// Approve-everything modes the user confirmed this session ([`AgentPanel::pick`]).
     pub(crate) enabled_modes: HashSet<String>,
     /// [`AgentPanel::detect_worktrees`] was asked for: a new cwd is checked again.
@@ -296,6 +301,8 @@ impl AgentPanel {
             preparations: 0,
             stopped_preparation: None,
             enabled_modes: HashSet::new(),
+            detecting: false,
+            detects_agents: false,
             workspace: None,
             worktree_warning: None,
             page: Page::Chat,
@@ -316,15 +323,33 @@ impl AgentPanel {
     }
 
     /// Find the installed agents in the background ([`Agents::detect`]), and whether chats
-    /// can have worktrees.
+    /// can have worktrees. When the login shell's capture ends after detection stopped
+    /// waiting for it, they are looked for again with its `PATH`; so they are when the window
+    /// is activated (a CLI installed meanwhile), as VS Code refreshes its agents.
     pub fn detect_agents(&mut self, cx: &mut Context<Self>) {
-        let task = cx.background_spawn(async { Agents::detect() });
+        self.detects_agents = true;
+        self.refresh_agents(cx);
+        self.detect_worktrees(cx);
+    }
+
+    fn refresh_agents(&mut self, cx: &mut Context<Self>) {
+        if self.detecting {
+            return;
+        }
+        self.detecting = true;
+        let task = cx.background_spawn(async { (Agents::detect(), Agents::capture_pending()) });
         cx.spawn(async move |this, cx| {
-            let agents = task.await;
+            let (agents, late) = task.await;
             let _ = this.update(cx, |this, cx| this.set_agents(agents, cx));
+            if late {
+                let again = cx
+                    .background_spawn(async { Agents::detect_after_capture() })
+                    .await;
+                let _ = this.update(cx, |this, cx| this.set_agents(again, cx));
+            }
+            let _ = this.update(cx, |this, _| this.detecting = false);
         })
         .detach();
-        self.detect_worktrees(cx);
     }
 
     /// Find out in the background whether the cwd is a repository a chat's worktree can
@@ -377,7 +402,13 @@ impl AgentPanel {
     }
 
     pub fn set_agents(&mut self, agents: Agents, cx: &mut Context<Self>) {
-        for w in &agents.warnings {
+        // A second look at the same agents.json says its problems once.
+        let known = self.agents.as_ref().map(|a| a.warnings.clone());
+        for w in agents
+            .warnings
+            .iter()
+            .filter(|w| known.as_ref().is_none_or(|k| !k.contains(w)))
+        {
             self.notices.push(PanelNotice {
                 level: NoticeLevel::Warning,
                 text: format!("agents.json: {w}"),
@@ -452,6 +483,11 @@ impl AgentPanel {
 
     pub fn store(&self) -> Option<&ThreadStore> {
         self.store.as_ref()
+    }
+
+    /// The agents found so far ([`AgentPanel::detect_agents`]); `None` until the first look.
+    pub fn agents(&self) -> Option<&Agents> {
+        self.agents.as_ref()
     }
 
     /// The agent the picker shows.
@@ -1000,6 +1036,11 @@ impl AgentPanel {
             }),
             cx.on_focus(&input, window, Self::sync_focus),
             cx.on_blur(&input, window, Self::sync_focus),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() && this.detects_agents {
+                    this.refresh_agents(cx);
+                }
+            }),
         ]);
         self.sync_focus(window, cx);
     }

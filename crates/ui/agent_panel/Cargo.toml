@@ -25,6 +25,7 @@ tracing.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 nv_fake_agent.workspace = true
 nv_jsonrpc.workspace = true
+nv_shell_env.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 

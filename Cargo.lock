@@ -3781,6 +3781,7 @@ dependencies = [
  "nv_jsonrpc",
  "nv_keymap",
  "nv_review",
+ "nv_shell_env",
  "nv_text",
  "nv_theme",
  "nv_threads",
