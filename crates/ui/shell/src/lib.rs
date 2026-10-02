@@ -8,6 +8,7 @@ pub mod commands;
 mod completion;
 pub mod context_menus;
 pub mod definition;
+pub mod dialog;
 pub mod diff_editor;
 pub mod documents;
 pub mod editor_commands;

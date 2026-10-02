@@ -8,6 +8,7 @@
 //! workspace-controlled starts**, and "not decided" is "not trusted". A window starts
 //! restricted, a missing or damaged `storage.json` leaves it restricted, and a folder that
 //! cannot be resolved is restricted.
+use crate::dialog::{DialogAnswer, DialogButton, DialogIcon, DialogSpec};
 use crate::{
     commands::register_on_workbench,
     folder::{self, update_storage},
@@ -15,12 +16,16 @@ use crate::{
     workbench::Workbench,
 };
 use crate::{globals::ThemeExt, theme_ext::color};
-use gpui::{AnyElement, App, Context, Global, Hsla, Window, div, prelude::*, px};
+use futures::channel::oneshot;
+use gpui::{AnyElement, App, Context, Global, Hsla, Task, Window, div, prelude::*, px};
 use nv_command::Registry;
 use nv_icons::{Icon, icon};
 use nv_settings::{BannerMode, SettingsStore};
 use nv_workspace::TrustStore;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 /// The bundle's nls strings used by Workspace Trust, verbatim (`out/nls.messages.json`).
 pub mod strings {
@@ -51,6 +56,41 @@ pub mod strings {
     pub const BANNER_ARIA_WORKSPACE: &str = "Restricted Mode is intended for safe code browsing. Trust this workspace to enable all features. Use navigation keys to access banner actions."; // nls 24620
     pub const BANNER_MANAGE: &str = "Manage"; // nls 24622
     pub const BANNER_LEARN_MORE: &str = "Learn More"; // nls 24621
+
+    // The prompts (Task 4).
+    pub const PROMPT_MESSAGE: &str = "Do you trust the authors of the files in this folder?"; // nls 24599
+    pub const STARTUP_DETAIL: &str =
+        "{0} provides features that may automatically execute files in this folder."; // nls 24598
+    pub const STARTUP_DETAIL_RECOMMEND: &str = "If you don't trust the authors of these files, we recommend to continue in restricted mode as the files may be malicious. See [our docs](https://aka.ms/vscode-workspace-trust) to learn more."; // nls 24628
+    pub const STARTUP_PARENT_CHECKBOX: &str =
+        "Trust the authors of all files in the parent folder '{0}'"; // nls 24593
+    pub const STARTUP_YES: &str = "&&Yes, I trust the authors"; // nls 24637
+    pub const STARTUP_YES_DETAIL: &str = "Trust folder and enable all features"; // nls 24636
+    pub const STARTUP_NO: &str = "&&No, I don't trust the authors"; // nls 24596
+    pub const STARTUP_NO_DETAIL: &str = "Open folder in restricted mode"; // nls 24595
+    pub const REQUEST_DETAIL: &str = "A feature you are trying to use may be a security risk if you do not trust the source of the files or folders you currently have open."; // nls 24603
+    pub const REQUEST_DETAIL_WARN: &str = "If you don't trust the authors of these files, we do not recommend continuing as the files may be malicious. See [our docs](https://aka.ms/vscode-workspace-trust) to learn more."; // nls 24602
+    pub const REQUEST_TRUST: &str = "&&Trust Folder & Continue"; // nls 24600
+    pub const REQUEST_MANAGE: &str = "&&Manage"; // nls 24605
+    pub const CANCEL: &str = "Cancel"; // nls 24592
+    pub const RESOURCE_MESSAGE: &str = "Do you trust the authors of the files in this folder?"; // nls 24617
+    pub const RESOURCE_DETAIL: &str =
+        "You are trying to open an untrusted folder. Do you trust the authors of this content?"; // nls 24615
+    pub const RESOURCE_DETAIL_WARN: &str = "If you don't trust the authors of these files, we recommend not continuing as the files may be malicious. See [our docs](https://aka.ms/vscode-workspace-trust) to learn more."; // nls 24616
+    pub const RESOURCE_TRUST: &str = "&&Trust Folder & Continue"; // nls 24638
+    pub const OPEN_FILES_MESSAGE_WORKSPACE: &str =
+        "Do you want to allow untrusted files in this workspace?"; // nls 24614
+    pub const OPEN_FILES_MESSAGE_WINDOW: &str =
+        "Do you want to allow untrusted files in this window?"; // nls 24611
+    pub const OPEN_FILES_DETAIL_WORKSPACE: &str =
+        "You are trying to open untrusted files in a workspace which is trusted."; // nls 24613
+    pub const OPEN_FILES_DETAIL_WINDOW: &str =
+        "You are trying to open untrusted files in a window which is trusted."; // nls 24610
+    pub const OPEN_FILES_DETAIL_WARN: &str = "If you don't want to open untrusted files, we recommend to open them in Restricted Mode in a new window as the files may be malicious. See [our docs](https://aka.ms/vscode-workspace-trust) to learn more."; // nls 24609
+    pub const OPEN_FILES_REMEMBER: &str = "Remember my decision for all workspaces"; // nls 24612
+    pub const OPEN_FILES_OPEN: &str = "&&Open"; // nls 24608
+    pub const OPEN_FILES_RESTRICTED: &str = "Open in &&Restricted Mode"; // nls 24606
+    pub const TERMINAL_TRUST: &str = "Creating a terminal process requires executing code"; // nls 22342
 }
 
 /// The command a link or button runs to open the Manage Workspace Trust editor.
@@ -348,6 +388,7 @@ impl Workbench {
 
     /// `workbench.trust.manage`: the Manage Workspace Trust editor.
     pub fn manage_workspace_trust(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.trust_prompts.manage_calls += 1;
         // The editor arrives with the Workspace Trust editor task; until then the status bar
         // says where things stand.
         cx.notify();
@@ -476,4 +517,356 @@ impl Workbench {
             bg,
         ))
     }
+}
+
+// The prompts (Task 4): VS Code's `workbench.contrib.workspaceTrustRequestHandler` and the
+// request service (`Qft`). They use the custom dialog even though `window.dialogStyle` is
+// `native`.
+
+/// What a feature asks of `request_workspace_trust`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrustRequest {
+    /// Replaces the first detail ("A feature you are trying to use ...").
+    pub message: Option<String>,
+    /// Replaces the default buttons.
+    pub buttons: Option<Vec<RequestButton>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestButton {
+    pub label: String,
+    pub kind: RequestButtonKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestButtonKind {
+    ContinueWithTrust,
+    ContinueWithoutTrust,
+    Manage,
+    Cancel,
+}
+
+/// The waiters of the prompts on screen, so a second request shares the first one's dialog.
+#[derive(Default)]
+pub(crate) struct TrustPrompts {
+    /// Waiting on the workspace request dialog (`Some` while one is open).
+    workspace: Option<Vec<oneshot::Sender<bool>>>,
+    /// Waiting on a resource dialog, one dialog per path.
+    resources: HashMap<PathBuf, Vec<oneshot::Sender<bool>>>,
+    /// How often Manage Workspace Trust was asked for.
+    manage_calls: u32,
+}
+
+fn button(id: u32, label: &str, sublabel: Option<&str>) -> DialogButton {
+    DialogButton {
+        label: label.to_string(),
+        sublabel: sublabel.map(str::to_string),
+        id,
+    }
+}
+
+/// The path as a Markdown code span, as `getWorkspaceLabel` is shown.
+fn code_span(path: &Path) -> String {
+    format!("`{}`", path.display())
+}
+
+/// The startup dialog (`FFt.doShowModal`): ids 0 (yes) and 1 (no).
+pub fn startup_dialog_spec(folder: &Path, app_name: &str) -> DialogSpec {
+    let checkbox = TrustStore::can_set_parent_folder_trust(folder)
+        .then(|| folder.parent())
+        .flatten()
+        .map(|parent| {
+            let name = parent
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| parent.display().to_string());
+            (
+                strings::STARTUP_PARENT_CHECKBOX.replace("{0}", &name),
+                false,
+            )
+        });
+    DialogSpec {
+        message: strings::PROMPT_MESSAGE.to_string(),
+        details: vec![
+            strings::STARTUP_DETAIL.replace("{0}", app_name),
+            strings::STARTUP_DETAIL_RECOMMEND.to_string(),
+            code_span(folder),
+        ],
+        icon: Some(DialogIcon::Shield),
+        buttons: vec![
+            button(0, strings::STARTUP_YES, Some(strings::STARTUP_YES_DETAIL)),
+            button(1, strings::STARTUP_NO, Some(strings::STARTUP_NO_DETAIL)),
+        ],
+        cancel: None,
+        checkbox,
+        disable_close: true,
+    }
+}
+
+/// The request's buttons: the regular ones, and the one Cancel answers with.
+fn request_buttons(req: &TrustRequest) -> (Vec<RequestButton>, RequestButton) {
+    let cancel = RequestButton {
+        label: strings::CANCEL.to_string(),
+        kind: RequestButtonKind::Cancel,
+    };
+    let Some(buttons) = &req.buttons else {
+        return (
+            vec![
+                RequestButton {
+                    label: strings::REQUEST_TRUST.to_string(),
+                    kind: RequestButtonKind::ContinueWithTrust,
+                },
+                RequestButton {
+                    label: strings::REQUEST_MANAGE.to_string(),
+                    kind: RequestButtonKind::Manage,
+                },
+            ],
+            cancel,
+        );
+    };
+    let own = buttons
+        .iter()
+        .find(|b| b.kind == RequestButtonKind::Cancel)
+        .cloned();
+    let regular = buttons
+        .iter()
+        .filter(|b| b.kind != RequestButtonKind::Cancel)
+        .cloned()
+        .collect();
+    (regular, own.unwrap_or(cancel))
+}
+
+/// The on-demand request dialog (`onDidInitiateWorkspaceTrustRequest`): the regular buttons
+/// have ids 0.., the cancel button the next one.
+pub fn request_dialog_spec(req: &TrustRequest) -> DialogSpec {
+    let (regular, cancel) = request_buttons(req);
+    let cancel_id = regular.len() as u32;
+    DialogSpec {
+        message: strings::PROMPT_MESSAGE.to_string(),
+        details: vec![
+            req.message
+                .clone()
+                .unwrap_or_else(|| strings::REQUEST_DETAIL.to_string()),
+            strings::REQUEST_DETAIL_WARN.to_string(),
+        ],
+        icon: Some(DialogIcon::Shield),
+        buttons: regular
+            .iter()
+            .enumerate()
+            .map(|(i, b)| button(i as u32, &b.label, None))
+            .collect(),
+        cancel: Some(button(cancel_id, &cancel.label, None)),
+        checkbox: None,
+        disable_close: false,
+    }
+}
+
+/// Which of the request's buttons `answer` pressed (a dismissed dialog is Cancel).
+fn request_outcome(req: &TrustRequest, answer: &DialogAnswer) -> RequestButtonKind {
+    let (regular, _) = request_buttons(req);
+    answer
+        .button
+        .and_then(|id| regular.get(id as usize))
+        .map_or(RequestButtonKind::Cancel, |b| b.kind)
+}
+
+/// The resource dialog (`onDidInitiateResourcesTrustRequest`): id 0 trusts, Cancel is 1.
+pub fn resource_dialog_spec(path: &Path, message: Option<&str>) -> DialogSpec {
+    DialogSpec {
+        message: strings::RESOURCE_MESSAGE.to_string(),
+        details: vec![
+            message.unwrap_or(strings::RESOURCE_DETAIL).to_string(),
+            strings::RESOURCE_DETAIL_WARN.to_string(),
+            code_span(path),
+        ],
+        icon: Some(DialogIcon::Shield),
+        buttons: vec![button(0, strings::RESOURCE_TRUST, None)],
+        cancel: Some(button(1, strings::CANCEL, None)),
+        checkbox: None,
+        disable_close: false,
+    }
+}
+
+/// The open-files dialog (`onDidInitiateOpenFilesTrustRequest`): Open is 1, Open in
+/// Restricted Mode 2, Cancel 3 (the bundle's answers).
+pub fn open_files_dialog_spec(empty_window: bool) -> DialogSpec {
+    let (message, detail) = if empty_window {
+        (
+            strings::OPEN_FILES_MESSAGE_WINDOW,
+            strings::OPEN_FILES_DETAIL_WINDOW,
+        )
+    } else {
+        (
+            strings::OPEN_FILES_MESSAGE_WORKSPACE,
+            strings::OPEN_FILES_DETAIL_WORKSPACE,
+        )
+    };
+    DialogSpec {
+        message: message.to_string(),
+        details: vec![
+            detail.to_string(),
+            strings::OPEN_FILES_DETAIL_WARN.to_string(),
+        ],
+        icon: Some(DialogIcon::Shield),
+        buttons: vec![
+            button(1, strings::OPEN_FILES_OPEN, None),
+            button(2, strings::OPEN_FILES_RESTRICTED, None),
+        ],
+        cancel: Some(button(3, strings::CANCEL, None)),
+        checkbox: Some((strings::OPEN_FILES_REMEMBER.to_string(), false)),
+        disable_close: false,
+    }
+}
+
+impl Workbench {
+    /// How often Manage Workspace Trust was asked for (the editor itself is a later task).
+    pub fn trust_manage_calls(&self) -> u32 {
+        self.trust_prompts.manage_calls
+    }
+
+    /// `requestWorkspaceTrust`: true at once when the window is trusted; otherwise one dialog
+    /// (a second request while it is open shares it). Resolves true when trust was granted,
+    /// false when the user cancelled, chose Manage, or the window went away.
+    pub fn request_workspace_trust(
+        &mut self,
+        req: TrustRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        if self.is_workspace_trusted() {
+            return Task::ready(true);
+        }
+        let (tx, rx) = oneshot::channel();
+        if let Some(waiters) = &mut self.trust_prompts.workspace {
+            waiters.push(tx);
+        } else {
+            self.trust_prompts.workspace = Some(vec![tx]);
+            let answer = self.show_dialog(request_dialog_spec(&req), window, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let answer = answer.await;
+                let kind = request_outcome(&req, &answer);
+                // The window may be gone: the waiters are dropped with it and read "false".
+                this.update_in(cx, |wb, window, cx| {
+                    wb.finish_workspace_request(kind, window, cx)
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.spawn(async move |_, _| rx.await.unwrap_or(false))
+    }
+
+    fn finish_workspace_request(
+        &mut self,
+        kind: RequestButtonKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waiters = self.trust_prompts.workspace.take().unwrap_or_default();
+        match kind {
+            RequestButtonKind::ContinueWithTrust => self.set_workspace_trust(true, window, cx),
+            RequestButtonKind::Manage => self.manage_workspace_trust(window, cx),
+            RequestButtonKind::ContinueWithoutTrust | RequestButtonKind::Cancel => {}
+        }
+        let granted = kind == RequestButtonKind::ContinueWithTrust && self.is_workspace_trusted();
+        for waiter in waiters {
+            waiter.send(granted).ok();
+        }
+    }
+
+    /// `requestResourcesTrust`: true at once when `path` is trusted (or trust is off); else
+    /// the resource dialog, one per path. Trusting writes the path to the trust store.
+    pub fn request_resource_trust(
+        &mut self,
+        path: PathBuf,
+        message: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        if !self.is_workspace_trust_enabled() || path_trusted(&path, cx) {
+            return Task::ready(true);
+        }
+        let (tx, rx) = oneshot::channel();
+        if let Some(waiters) = self.trust_prompts.resources.get_mut(&path) {
+            waiters.push(tx);
+        } else {
+            self.trust_prompts.resources.insert(path.clone(), vec![tx]);
+            let answer =
+                self.show_dialog(resource_dialog_spec(&path, message.as_deref()), window, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let answer = answer.await;
+                this.update_in(cx, |wb, window, cx| {
+                    wb.finish_resource_request(path, answer.button == Some(0), window, cx)
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.spawn(async move |_, _| rx.await.unwrap_or(false))
+    }
+
+    fn finish_resource_request(
+        &mut self,
+        path: PathBuf,
+        trust: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waiters = self
+            .trust_prompts
+            .resources
+            .remove(&path)
+            .unwrap_or_default();
+        if trust {
+            let paths = [path.clone()];
+            update_storage(cx, |s| s.workspace_trust.set_paths_trust(&paths, true));
+            // The path may be the open folder or one of its parents.
+            self.refresh_trust(window, cx);
+        }
+        let granted = trust && path_trusted(&path, cx);
+        for waiter in waiters {
+            waiter.send(granted).ok();
+        }
+    }
+
+    /// The startup dialog (`FFt.doShowModal`) for the open folder; Task 7 decides when it is
+    /// shown. Yes trusts the folder (or, with the checkbox, its parent); No leaves it
+    /// restricted. Either way the folder is remembered as asked.
+    pub fn show_startup_trust_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        let answer = self.show_dialog(startup_dialog_spec(&folder, strings::APP_NAME), window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            this.update_in(cx, |wb, window, cx| {
+                wb.finish_startup_dialog(&folder, &answer, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_startup_dialog(
+        &mut self,
+        folder: &Path,
+        answer: &DialogAnswer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if answer.button == Some(0) {
+            if answer.checkbox {
+                update_storage(cx, |s| s.workspace_trust.set_parent_folder_trust(folder));
+                self.refresh_trust(window, cx);
+            } else {
+                self.set_workspace_trust(true, window, cx);
+            }
+        }
+        update_storage(cx, |s| s.flags_mut(folder).trust_prompt_shown = true);
+    }
+}
+
+/// `path` is trusted by the store (longest prefix); an unresolvable path is not.
+fn path_trusted(path: &Path, cx: &App) -> bool {
+    folder::storage(cx).is_some_and(|s| s.workspace_trust.is_path_trusted(path))
 }

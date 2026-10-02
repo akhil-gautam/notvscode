@@ -1384,5 +1384,6 @@ impl Render for Workbench {
                     .child(p)
             }))
             .children(context_menu)
+            .children(self.render_dialog())
     }
 }

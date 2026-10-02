@@ -104,10 +104,15 @@ pub struct Workbench {
     pub settings: SettingsStore,
     /// Whether the window is trusted (Workspace Trust); restricted until decided.
     pub(crate) trust: crate::trust::TrustModel,
+    /// The trust prompts on screen and who waits on them.
+    pub(crate) trust_prompts: crate::trust::TrustPrompts,
     /// The files the window was started with, for the trust of an empty window.
     pub(crate) startup_files: Vec<PathBuf>,
     /// How many times the settings were applied. For tests.
     pub(crate) settings_applied: u64,
+    /// The modal dialog on screen, and those waiting for it.
+    pub(crate) dialog: Option<crate::dialog::ActiveDialog>,
+    pub(crate) dialog_queue: crate::dialog::DialogQueue,
     /// The open folder (VS Code's single-folder workspace).
     pub folder: Option<PathBuf>,
     pub(crate) workspace_watcher: Option<crate::settings::SettingsWatch>,
@@ -382,8 +387,11 @@ impl Workbench {
             window: window.window_handle(),
             settings,
             trust,
+            trust_prompts: Default::default(),
             startup_files: Vec::new(),
             settings_applied: 0,
+            dialog: None,
+            dialog_queue: Default::default(),
             folder: None,
             workspace_watcher: None,
             quick: None,
