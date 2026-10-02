@@ -26,6 +26,7 @@ pub mod snippet;
 mod snippet_session;
 pub mod testing;
 pub mod words;
+mod wrapping;
 pub mod zones;
 
 pub use brackets::{BracketClass, BracketMark};

@@ -65,11 +65,20 @@ impl SelRange {
                 cs.map(self.head, end_assoc),
             )
         };
+        // An edit at the head is a new position on whichever row the text lands.
+        let touched = cs
+            .changed_ranges()
+            .iter()
+            .any(|r| r.start <= h && h <= r.end);
         SelRange {
             anchor: a,
             head: h,
             goal_x: None,
-            affinity: self.affinity,
+            affinity: if touched {
+                Affinity::After
+            } else {
+                self.affinity
+            },
         }
     }
 }

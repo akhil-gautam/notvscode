@@ -161,6 +161,8 @@ pub struct Editor {
     pub(crate) provider_ranges: Option<Vec<crate::folding::FoldRange>>,
     pub(crate) known_rows: u32,
     pub(crate) folding_refreshes: u64,
+    /// `editor.action.toggleWordWrap`: this document's own wrap state, over the setting.
+    pub(crate) word_wrap_override: Option<bool>,
     /// Snippet mode, while a snippet's placeholders are being filled in.
     pub(crate) snippet: Option<crate::snippet_session::SnippetSession>,
 }
@@ -210,6 +212,7 @@ impl Editor {
             provider_ranges: None,
             known_rows,
             folding_refreshes: 0,
+            word_wrap_override: None,
             snippet: None,
         }
     }
@@ -271,6 +274,9 @@ impl Editor {
     pub fn set_tab_size(&mut self, tab_size: u32) {
         self.options.tab_size = tab_size.clamp(1, MAX_TAB_SIZE);
         self.display_map.set_tab_size(self.options.tab_size);
+        if let Some(spec) = self.wrap_spec() {
+            self.set_wrap(Some(spec));
+        }
         self.refresh_folding();
     }
 
@@ -452,7 +458,7 @@ impl Editor {
 
     /// Scroll so the primary cursor's row is visible.
     pub fn reveal_primary(&mut self) {
-        let row = self.layout_row(self.display_point(self.selections.primary().head).row);
+        let row = self.layout_row(self.cursor_display_point().row);
         let rows = self.viewport_rows as f32;
         if row < self.scroll_row {
             self.set_scroll_row(row);
@@ -474,9 +480,11 @@ impl Editor {
     /// VS Code's status bar position of the primary cursor: 1-based line and visual column.
     pub fn cursor_position(&self) -> (u32, u32) {
         let head = self.selections.primary().head;
-        let p = self.display_point(head);
-        // The line is the buffer's: folded rows still count.
-        (self.rope().byte_to_line(head) as u32 + 1, p.column + 1)
+        // The line and column are the buffer's: folded and wrapped rows do not count.
+        (
+            self.rope().byte_to_line(head) as u32 + 1,
+            self.buffer_visual_column(head) + 1,
+        )
     }
 
     pub(crate) fn row_of(&self, offset: usize) -> usize {

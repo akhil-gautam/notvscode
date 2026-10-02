@@ -1,7 +1,6 @@
 //! Go to Line/Column (`:` in Quick Open, Ctrl+G): VS Code `GotoLineQuickAccessProvider`
 //! parsing and messages. `::N` goes to a character offset.
 use crate::Editor;
-use nv_display::DisplayPoint;
 use nv_text::{Bias, SelRange, Selections};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +52,7 @@ impl Editor {
         let line = line.clamp(1, lines);
         let row = (line - 1) as usize;
         let end = self.line_range(row).end;
-        let max_column = self.display_point(end).column as i64 + 1;
+        let max_column = self.buffer_visual_column(end) as i64 + 1;
         let column = parts.get(1).and_then(|p| parse_int(p));
         let Some(mut column) = column else {
             let label = if parts.len() < 2 {
@@ -75,10 +74,7 @@ impl Editor {
             column += max_column;
         }
         let column = column.clamp(1, max_column);
-        let target = self.offset_at(
-            DisplayPoint::new(row as u32, (column - 1) as u32),
-            Bias::Left,
-        );
+        let target = self.offset_at_buffer_column(row, (column - 1) as u32, Bias::Left);
         GotoLine {
             target: Some(target),
             label: format!("Press 'Enter' to go to line {line} at column {column}."),
@@ -102,13 +98,12 @@ impl Editor {
         }
         let utf16 = offset.clamp(0, len) as usize;
         let target = self.rope().utf16_to_byte(utf16);
-        let p = self.display_point(target);
         GotoLine {
             target: Some(target),
             label: format!(
                 "Press 'Enter' to go to line {} at column {}.",
                 self.rope().byte_to_line(target) + 1,
-                p.column + 1
+                self.buffer_visual_column(target) + 1
             ),
             offset_mode: true,
         }

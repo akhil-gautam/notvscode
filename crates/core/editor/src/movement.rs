@@ -3,7 +3,7 @@
 use crate::{Editor, EditorError, words};
 use nv_command::Args;
 use nv_display::DisplayPoint;
-use nv_text::{Bias, SelRange, Selections};
+use nv_text::{Affinity, Bias, SelRange, Selections};
 use unicode_segmentation::UnicodeSegmentation;
 
 type R = Result<(), EditorError>;
@@ -46,20 +46,36 @@ pub(crate) fn next_grapheme(ed: &Editor, offset: usize) -> usize {
             .unwrap_or(line.len())
 }
 
-/// Replace every range with `f(range)` = (new head, goal). `select` keeps anchors.
+/// Replace every range with `f(range)` = (new head, goal). `select` keeps anchors. The
+/// affinity of a moved head is `After`.
 fn move_each(
     ed: &mut Editor,
     select: bool,
     f: impl Fn(&Editor, &SelRange) -> (usize, Option<f32>),
+) {
+    move_each_affine(ed, select, |ed, r| {
+        let (head, goal) = f(ed, r);
+        (head, goal, Affinity::After)
+    });
+}
+
+/// [`move_each`] where the move also says which row a head on a wrap boundary belongs to.
+fn move_each_affine(
+    ed: &mut Editor,
+    select: bool,
+    f: impl Fn(&Editor, &SelRange) -> (usize, Option<f32>, Affinity),
 ) {
     let ranges: Vec<SelRange> = ed
         .selections
         .ranges()
         .iter()
         .map(|r| {
-            let (head, goal) = f(ed, r);
+            let (head, goal, affinity) = f(ed, r);
             let anchor = if select { r.anchor } else { head };
-            SelRange::new(anchor, head).with_goal_x(goal)
+            SelRange {
+                affinity,
+                ..SelRange::new(anchor, head).with_goal_x(goal)
+            }
         })
         .collect();
     ed.selections = Selections::from_ranges(ranges, ed.selections.primary_index());
@@ -85,38 +101,58 @@ fn horizontal(ed: &mut Editor, select: bool, left: bool) -> R {
 pub(crate) fn vertical(ed: &mut Editor, select: bool, delta: i64) -> R {
     let last_row = ed.display_map.row_count(ed.rope()).saturating_sub(1) as i64;
     let len = ed.rope().len_bytes();
-    move_each(ed, select, |ed, r| {
-        let from = match (select || r.is_empty(), delta < 0) {
-            (true, _) => r.head,
-            (false, true) => r.start(),
-            (false, false) => r.end(),
+    move_each_affine(ed, select, |ed, r| {
+        let (from, affinity) = match (select || r.is_empty(), delta < 0) {
+            (true, _) => (r.head, r.affinity),
+            (false, true) => (r.start(), Affinity::After),
+            (false, false) => (r.end(), Affinity::After),
         };
-        let p = ed.display_point(from);
+        let p = ed.display_point_with(from, affinity);
         let goal = r.goal_x.unwrap_or(p.column as f32);
         let row = p.row as i64 + delta;
         if row < 0 {
-            return (0, (from != 0).then_some(goal));
+            return (0, (from != 0).then_some(goal), Affinity::After);
         }
         if row > last_row {
-            return (len, (from != len).then_some(goal));
+            return (len, (from != len).then_some(goal), Affinity::After);
         }
-        (nearest_offset(ed, row as u32, goal), Some(goal))
+        let (offset, affinity) = nearest_offset(ed, row as u32, goal);
+        (offset, Some(goal), affinity)
     });
     Ok(())
 }
 
 /// The boundary on display `row` nearest to visual column `goal`, ties to the left (VS Code
-/// `columnFromVisibleColumn`).
-pub(crate) fn nearest_offset(ed: &Editor, row: u32, goal: f32) -> usize {
+/// `columnFromVisibleColumn`), and the affinity that keeps a landing on the row's end on that
+/// row: a vertical move's result is a view position.
+pub(crate) fn nearest_offset(ed: &Editor, row: u32, goal: f32) -> (usize, Affinity) {
     let target = DisplayPoint::new(row, goal.round() as u32);
     let left = ed.offset_at(target, Bias::Left);
     let right = ed.offset_at(target, Bias::Right);
-    let column = |o: usize| ed.display_point(o).column as f32;
-    if right != left && column(right) - goal < goal - column(left) {
+    // The column of `o` as drawn on `row`: the row's end is also the next row's start.
+    let column = |o: usize| {
+        let p = ed.display_point_with(o, Affinity::After);
+        let p = if p.row == row {
+            p
+        } else {
+            ed.display_point_with(o, Affinity::Before)
+        };
+        p.column as f32
+    };
+    let offset = if right != left && column(right) - goal < goal - column(left) {
         right
     } else {
         left
-    }
+    };
+    let ends_row = offset == ed.display_map.row_range(ed.rope(), row).end && ed.row_continues(row);
+    (
+        offset,
+        if ends_row {
+            Affinity::Before
+        } else {
+            Affinity::After
+        },
+    )
 }
 
 fn word(ed: &mut Editor, select: bool, left: bool) -> R {
@@ -144,23 +180,67 @@ fn word(ed: &mut Editor, select: bool, left: bool) -> R {
     Ok(())
 }
 
-/// VS Code "smart home": first non-whitespace char, or column 0 when already there.
+/// The first blank-skipping boundary of `range`: its first char that is not a space or tab,
+/// if it has one.
+fn first_non_blank(ed: &Editor, range: &std::ops::Range<usize>) -> Option<usize> {
+    let mut at = range.start;
+    for chunk in ed.rope().chunks_in(range.clone()) {
+        for c in chunk.chars() {
+            if c != ' ' && c != '\t' {
+                return Some(at);
+            }
+            at += 1;
+        }
+    }
+    None
+}
+
+/// Chars of the buffer between two offsets.
+fn chars_between(ed: &Editor, from: usize, to: usize) -> usize {
+    ed.rope()
+        .chunks_in(from.min(to)..to)
+        .map(|c| c.chars().count())
+        .sum()
+}
+
+/// VS Code `_moveToLineStart` and "smart home". With `i` the view column of the head, `n` its
+/// model column and `c` the first non-blank column of its row: a head not on the first row of
+/// its line (`i != n`) and not at the row's first non-blank (`i != c`) goes to the first
+/// non-blank of the row, or to the row's start when it is there. Anything else works on the
+/// buffer line: its first non-blank, or its start when the head is there.
 fn home(ed: &mut Editor, select: bool) -> R {
     move_each(ed, select, |ed, r| {
-        let row = ed.row_of(r.head);
-        let start = ed.line_start(row);
-        let line = ed.line_text(row);
-        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
-        let first = if indent == line.len() { 0 } else { indent };
-        let col = r.head - start;
-        (start + if col == first { 0 } else { first }, None)
+        let p = ed.display_point_with(r.head, r.affinity);
+        let range = ed.display_map.row_range(ed.rope(), p.row);
+        let indent = ed.display_map.lines(ed.rope(), p.row..p.row + 1, &[])[0].indent as usize;
+        let line = ed.line_range(ed.row_of(r.head));
+        let view_column = indent + chars_between(ed, range.start, r.head);
+        let model_column = chars_between(ed, line.start, r.head);
+        let row_first = first_non_blank(ed, &range);
+        let row_first_column = row_first.map(|o| indent + chars_between(ed, range.start, o));
+        if view_column != model_column && Some(view_column) != row_first_column {
+            let first = row_first.unwrap_or(range.start);
+            return (if r.head == first { range.start } else { first }, None);
+        }
+        let first = first_non_blank(ed, &line).unwrap_or(line.start);
+        (if r.head == first { line.start } else { first }, None)
     });
     Ok(())
 }
 
+/// VS Code `_moveToLineEnd`: a head at its row's end, or on the last row of its line, goes to
+/// the end of the buffer line; otherwise to the end of the row (the break), where it stays
+/// drawn.
 fn end(ed: &mut Editor, select: bool) -> R {
-    move_each(ed, select, |ed, r| {
-        (ed.line_range(ed.row_of(r.head)).end, None)
+    move_each_affine(ed, select, |ed, r| {
+        let p = ed.display_point_with(r.head, r.affinity);
+        let row_end = ed.display_map.row_range(ed.rope(), p.row).end;
+        let line_end = ed.line_range(ed.row_of(r.head)).end;
+        if r.head == row_end || row_end == line_end {
+            (line_end, None, Affinity::After)
+        } else {
+            (row_end, None, Affinity::Before)
+        }
     });
     Ok(())
 }
