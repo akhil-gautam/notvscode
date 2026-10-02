@@ -204,7 +204,12 @@ fn reload_clean(
         })
     });
     match result {
-        Ok(version) => wb.adopt_disk_text(id, version, loaded.meta, loaded.stamp, cx),
+        Ok(version) => {
+            if let Some(d) = wb.doc_mut(id) {
+                d.agent_version = Some(version);
+            }
+            wb.adopt_disk_text(id, version, loaded.meta, loaded.stamp, cx)
+        }
         Err(err) => tracing::warn!(%err, "reload after an agent change"),
     }
 }
@@ -236,7 +241,9 @@ impl Documents for WorkbenchDocuments {
                 return Err(format!("{} is read-only", doc.file_name()));
             }
             let (id, view) = (doc.id, doc.view.clone());
-            let dirty = doc.has_unsaved_edits(cx);
+            // Not all the agent's (VS Code's `allEditsAreFromUs`): the user's typing, saved or
+            // not, is theirs to save.
+            let dirty = doc.has_unsaved_edits(cx) || doc.user_edited;
             if !dirty && let Err(refused) = wb.check_agent_write(id) {
                 if refused.stale {
                     // The editor takes the file's text now, so the agent's next read of it
@@ -245,14 +252,35 @@ impl Documents for WorkbenchDocuments {
                 }
                 return Err(refused.message);
             }
-            view.update(cx, |v, cx| v.update_editor(cx, |ed| ed.apply_edits(edits)))
+            let version = view
+                .update(cx, |v, cx| {
+                    v.update_editor(cx, |ed| {
+                        ed.apply_edits(edits).map(|()| ed.alternative_version())
+                    })
+                })
                 .map_err(|e| e.to_string())?;
+            if let Some(d) = wb.doc_mut(id) {
+                d.agent_version = Some(version);
+            }
             if !dirty {
                 wb.save_agent_edit(id, cx);
             }
             cx.notify();
             Ok(())
         })
+    }
+
+    /// The agent's changes to these files are decided: the next ones start afresh.
+    fn settled(&self, paths: &[PathBuf], cx: &mut App) {
+        let Some(wb) = self.0.upgrade() else { return };
+        wb.update(cx, |wb, _| {
+            for doc in &mut wb.documents {
+                if paths.iter().any(|p| holds(doc, p)) {
+                    doc.agent_version = None;
+                    doc.user_edited = false;
+                }
+            }
+        });
     }
 
     /// Files the agent changed on disk take their new text in clean editors, as edits to

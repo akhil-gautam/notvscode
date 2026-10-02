@@ -9,7 +9,7 @@ use gpui::{
 use nv_acp::schema::v1::PermissionOptionKind;
 use nv_agent_host::{PermissionPrompt, ReviewDecision};
 use nv_chat::working_set::{self, ChangedFile};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Lines of a hunk the list shows before eliding.
 const HUNK_LINES: usize = 8;
@@ -155,12 +155,26 @@ impl AgentPanel {
     /// Carry out a Keep or Undo; files it rewrote on disk reload in their editors.
     pub fn review(&mut self, decision: ReviewDecision, cx: &mut Context<Self>) {
         let docs = self.docs();
-        let result = {
+        let (result, decided) = {
             let Some(session) = self.session_mut() else {
                 return;
             };
-            session.review_decision(decision, &mut crate::panel::delegate(&*docs, cx))
+            let before: Vec<PathBuf> = session
+                .review()
+                .files
+                .iter()
+                .map(|f| f.path.clone())
+                .collect();
+            let result = session.review_decision(decision, &mut crate::panel::delegate(&*docs, cx));
+            let decided: Vec<PathBuf> = before
+                .into_iter()
+                .filter(|p| session.review().file(p).is_none())
+                .collect();
+            (result, decided)
         };
+        if !decided.is_empty() {
+            docs.settled(&decided, cx);
+        }
         match result {
             Ok(changed) => {
                 if !changed.is_empty() {

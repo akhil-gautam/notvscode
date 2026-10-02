@@ -71,6 +71,12 @@ pub struct Document {
     /// [`Editor::alternative_version`] of the text last written to (or read from) disk, so
     /// undoing back to it reads clean like VS Code.
     pub saved_version: u64,
+    /// [`Editor::alternative_version`] after the agent's last edit to this document.
+    pub(crate) agent_version: Option<u64>,
+    /// The user edited the document after the agent did, and the agent's changes to it are
+    /// not decided yet: VS Code's `allEditsAreFromUs`, which stays false even after the user
+    /// saves. The agent's edits (and a review Undo) are then never saved for the user.
+    pub(crate) user_edited: bool,
     /// The tab label, kept current by [`Workbench::refresh_name`].
     name: String,
     saves: Saves,
@@ -662,6 +668,8 @@ impl Workbench {
             name: String::new(),
             saves: Saves::default(),
             autosave_epoch: 0,
+            agent_version: None,
+            user_edited: false,
             indentation: None,
             _subscription: subscription,
         };
@@ -1100,6 +1108,19 @@ impl Workbench {
             };
             done.await.unwrap_or(false)
         })
+    }
+
+    /// An edit reached document `id`'s editor: unless it is the agent's own (its version is
+    /// the one the agent's last edit left), the user made it.
+    fn note_user_edit(&mut self, id: DocId, cx: &App) {
+        let Some(doc) = self.doc_mut(id) else { return };
+        if doc.loading || doc.agent_version.is_none() {
+            return;
+        }
+        let version = doc.view.read(cx).editor().alternative_version();
+        if Some(version) != doc.agent_version && version != doc.saved_version {
+            doc.user_edited = true;
+        }
     }
 
     /// Whether an agent may write document `id`'s file through its editor: not while a save
@@ -1983,6 +2004,7 @@ impl Workbench {
             _ => {}
         }
         if ev == EditorEvent::Changed {
+            self.note_user_edit(id, cx);
             self.hover_hide(cx);
             self.lsp_changed(id, cx);
             self.suggest_changed(id, window, cx);

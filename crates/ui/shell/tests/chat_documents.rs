@@ -261,6 +261,34 @@ fn undo_keeps_the_users_typing_and_saves_nothing(cx: &mut TestAppContext) {
     });
 }
 
+/// VS Code's `allEditsAreFromUs` is sticky: once the user has edited the document during the
+/// agent session, Undo never saves it, even after the user saved their typing (the document
+/// is clean again, but not all the agent's).
+#[gpui::test]
+fn undo_after_the_user_edited_and_saved_is_still_not_saved(cx: &mut TestAppContext) {
+    let (h, file) = agent(cx, false);
+    send(&h, cx, "go");
+    finished(&h, cx);
+    focus_editor(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-down");
+    cx.simulate_input(h.any, "typed");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    h.until(cx, "the user's save", |_, _| {
+        fs::read_to_string(&file).unwrap() == format!("{AFTER}typed")
+    });
+    assert!(!wb_doc(&h, cx, |d, cx| d.is_dirty(cx)), "clean again");
+    cx.simulate_keystrokes(h.any, "ctrl-cmd-i cmd-backspace");
+    cx.simulate_prompt_answer("Yes");
+    h.until(cx, "undone", |p, _| pending(p) == 0);
+    assert_eq!(h.text(cx), BEFORE, "the editor took the undo");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        format!("{AFTER}typed"),
+        "but nothing was saved for the user"
+    );
+    assert!(wb_doc(&h, cx, |d, cx| d.is_dirty(cx)), "left unsaved");
+}
+
 /// R-I1: with every edit the agent's, the undo is saved.
 #[gpui::test]
 fn undo_of_a_clean_document_is_saved(cx: &mut TestAppContext) {
