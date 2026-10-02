@@ -172,6 +172,24 @@ fn an_empty_window_is_open_by_default(cx: &mut TestAppContext) {
     assert!(trusted(&h, cx));
     let p = h.file("a.rs", "x\n");
     h.open(cx, &p);
+    // The window is trusted, but a server is rooted at its file's folder, and that folder's
+    // trust is its own.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(
+        c.servers.load(SeqCst),
+        0,
+        "the file's folder is not trusted"
+    );
+    let dir = h.dir.clone();
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, move |s| {
+            s.workspace_trust.set_paths_trust(&[dir], true)
+        })
+    });
+    h.window
+        .update(cx, |wb, window, cx| wb.refresh_trust(window, cx))
+        .unwrap();
     support::fake::ready(&h, cx);
     assert_eq!(c.servers.load(SeqCst), 1);
 }

@@ -118,3 +118,102 @@ fn distrusting_shuts_the_servers_down() {
     hub.open(Path::new("/ws/b.fake"), "fake", &Rope::from_str("y"));
     assert_eq!(launches.load(Ordering::SeqCst), 1);
 }
+
+// Trust per root: a server is rooted at a directory, and that directory's trust decides.
+
+fn rooted_hub(trusted_dirs: Arc<std::sync::Mutex<Vec<PathBuf>>>) -> (LspHub, Arc<AtomicUsize>) {
+    let (mut hub, launches) = counted_hub();
+    hub.set_root_trust(Arc::new(move |dir: &Path| {
+        trusted_dirs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| dir.starts_with(t))
+    }));
+    (hub, launches)
+}
+
+#[test]
+fn a_file_outside_the_workspace_gets_no_server_unless_its_folder_is_trusted() {
+    let dirs = Arc::new(std::sync::Mutex::new(vec![PathBuf::from("/trusted")]));
+    let (mut hub, launches) = rooted_hub(dirs);
+    let untrusted = PathBuf::from("/untrusted/x.fake");
+    hub.open(&untrusted, "fake", &Rope::from_str("x"));
+    assert_eq!(launches.load(Ordering::SeqCst), 0, "no server for U");
+    assert!(hub.document(&untrusted).is_some(), "the document is kept");
+    let trusted = PathBuf::from("/trusted/y.fake");
+    hub.open(&trusted, "fake", &Rope::from_str("y"));
+    assert_eq!(launches.load(Ordering::SeqCst), 1, "a server for T");
+    // The running outside server is not borrowed for a file of an untrusted folder.
+    hub.open(Path::new("/untrusted/z.fake"), "fake", &Rope::from_str("z"));
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+    assert!(hub.server_for(Path::new("/untrusted/z.fake")).is_none());
+}
+
+#[test]
+fn an_untrusted_workspace_still_serves_an_outside_trusted_folder() {
+    let dirs = Arc::new(std::sync::Mutex::new(vec![PathBuf::from("/trusted")]));
+    let (mut hub, launches) = rooted_hub(dirs);
+    hub.set_trusted(false);
+    hub.open(Path::new("/ws/a.fake"), "fake", &Rope::from_str("a"));
+    assert_eq!(
+        launches.load(Ordering::SeqCst),
+        0,
+        "the workspace is blocked"
+    );
+    hub.open(Path::new("/trusted/b.fake"), "fake", &Rope::from_str("b"));
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn trusting_the_workspace_does_not_start_a_server_at_an_untrusted_outside_root() {
+    let dirs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (mut hub, launches) = rooted_hub(dirs);
+    hub.set_trusted(false);
+    let outside = PathBuf::from("/untrusted/x.fake");
+    hub.open(&outside, "fake", &Rope::from_str("x"));
+    hub.open(Path::new("/ws/a.fake"), "fake", &Rope::from_str("a"));
+    hub.set_trusted(true);
+    assert_eq!(launches.load(Ordering::SeqCst), 1, "only the workspace's");
+    assert!(hub.server_for(&outside).is_none());
+}
+
+#[test]
+fn rechecking_follows_the_trusted_folders() {
+    let dirs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (mut hub, launches) = rooted_hub(dirs.clone());
+    let outside = PathBuf::from("/other/x.fake");
+    hub.open(&outside, "fake", &Rope::from_str("x"));
+    assert_eq!(launches.load(Ordering::SeqCst), 0);
+    // Trusting its folder attaches the server.
+    dirs.lock().unwrap().push(PathBuf::from("/other"));
+    hub.recheck_roots();
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+    pump(&mut hub, "the server to initialize", |h, _| {
+        h.server_for(&outside).is_some()
+    });
+    // Distrusting it stops the server; the document stays, without one.
+    dirs.lock().unwrap().clear();
+    hub.recheck_roots();
+    assert!(hub.server_for(&outside).is_none());
+    assert!(hub.running().is_empty());
+    assert!(hub.document(&outside).is_some());
+}
+
+#[test]
+fn changing_the_workspace_drops_the_documents_outside_it() {
+    let dirs = Arc::new(std::sync::Mutex::new(vec![PathBuf::from("/trusted")]));
+    let (mut hub, launches) = rooted_hub(dirs);
+    let old = PathBuf::from("/ws/a.fake");
+    let outside = PathBuf::from("/trusted/b.fake");
+    hub.open(&old, "fake", &Rope::from_str("a"));
+    hub.open(&outside, "fake", &Rope::from_str("b"));
+    assert_eq!(launches.load(Ordering::SeqCst), 2);
+    hub.set_workspace(Some(PathBuf::from("/ws2")));
+    assert!(hub.document(&old).is_none());
+    assert!(hub.document(&outside).is_none());
+    let mut dropped = hub.take_dropped_documents();
+    dropped.sort();
+    assert_eq!(dropped, [outside, old]);
+    assert_eq!(launches.load(Ordering::SeqCst), 2, "nothing restarted");
+}

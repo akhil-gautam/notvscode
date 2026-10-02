@@ -551,7 +551,15 @@ fn changing_the_folder_clears_the_old_servers_diagnostics_at_once(cx: &mut TestA
         })
         .unwrap();
     assert_eq!(after, Counts::default());
-    // The document opened again in a server for the new root, which reports it afresh.
+    // The old document is outside the new folder: its tab stays, but no server takes it
+    // again (its folder's trust was decided for another window).
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(counts(&h, cx), Counts::default());
+    // A document of the new folder gets the new folder's server, which reports it.
+    let q = other.path().join("b.rs");
+    std::fs::write(&q, "let error = 1;\n").unwrap();
+    h.open(cx, &q);
     until(cx, "diagnostics again", |cx| counts(&h, cx).errors == 1);
 }
 

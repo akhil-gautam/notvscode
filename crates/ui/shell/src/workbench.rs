@@ -360,6 +360,13 @@ impl Workbench {
             // The hub starts blocked (`LspState::new`); only a trusted window opens it.
             lsp.hub.set_trusted(trust.is_trusted());
         }
+        if let Some(lsp) = &lsp {
+            let all = !trust.is_enabled() || trust.forced() == Some(true);
+            let store = crate::folder::storage(cx)
+                .map(|s| s.workspace_trust.clone())
+                .unwrap_or_default();
+            lsp.root_trust.set(all, store);
+        }
         let agent_panel = crate::chat::new_panel(window, cx, trust_flag.clone());
         context.set_bool("isWorkspaceTrustEnabled", trust.is_enabled());
         context.set_bool("isWorkspaceTrusted", trust.is_trusted());

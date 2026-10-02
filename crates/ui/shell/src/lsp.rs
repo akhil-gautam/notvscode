@@ -53,6 +53,8 @@ pub const PROVIDER_KEYS: [&str; 9] = [
 /// A window's language servers and the problems they reported.
 pub struct LspState {
     pub hub: LspHub,
+    /// What the hub asks about directories outside the workspace folder (Workspace Trust).
+    pub(crate) root_trust: crate::trust::RootTrustState,
     pub diagnostics: DiagnosticStore,
     /// The documents the hub has, and the path it has each under.
     open: HashMap<DocId, PathBuf>,
@@ -80,6 +82,11 @@ impl LspState {
         let mut hub = LspHub::new(config);
         // Blocked until the window's trust is known: a server runs what the workspace names.
         hub.set_trusted(false);
+        // A server is rooted at a directory, and that directory's trust decides, not the
+        // window's: closed until the shell has read the trust store.
+        let root_trust = crate::trust::RootTrustState::default();
+        let asked = root_trust.clone();
+        hub.set_root_trust(Arc::new(move |dir: &Path| asked.allows(dir)));
         let rx = hub.server_events();
         let pump = cx.spawn_in(window, async move |this, cx| {
             while let Ok((id, event)) = rx.recv().await {
@@ -110,6 +117,7 @@ impl LspState {
         });
         Some(Self {
             hub,
+            root_trust,
             diagnostics: DiagnosticStore::default(),
             open: HashMap::new(),
             missing: HashSet::new(),
@@ -277,6 +285,10 @@ impl Workbench {
     pub(crate) fn lsp_folder_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(lsp) = &mut self.lsp {
             lsp.hub.set_workspace(self.folder.clone());
+            // The hub dropped the documents outside the new folder: their tabs stay as plain
+            // text, and a later open of one asks the trust rules again.
+            let dropped = lsp.hub.take_dropped_documents();
+            lsp.open.retain(|_, path| !dropped.contains(path));
         }
         // The old servers' problems go now, not with the next server event.
         self.lsp_drain(cx);

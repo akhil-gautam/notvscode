@@ -316,11 +316,10 @@ fn open_folder_decides_trust_before_workspace_settings_and_servers(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_switch_that_grants_trust_starts_servers_at_the_new_root_only(cx: &mut TestAppContext) {
+fn a_switch_that_grants_trust_restarts_the_servers_at_the_new_root(cx: &mut TestAppContext) {
     let (h, env) = window(cx, "{}");
     // An untrusted folder, and a file of the (trusted) folder we are about to open, open
-    // already: when trust flips on, the server for it must find the new folder as the root,
-    // not the old one's (it would root such a file at its own directory).
+    // already: when the folder is opened the server for it is rooted at the new folder.
     let (a, _) = other_folder(&env, "a");
     open_folder(&h, cx, &a);
     assert!(!trusted(&h, cx));
@@ -330,11 +329,16 @@ fn a_switch_that_grants_trust_starts_servers_at_the_new_root_only(cx: &mut TestA
     std::fs::write(&file, "fn x() {}\n").unwrap();
     h.open(cx, &file);
     cx.run_until_parked();
-    assert!(env.roots().is_empty());
+    // Its folder (the harness's) is trusted, so the default client serves it already,
+    // rooted at its own directory.
+    support::fake::until(cx, "the default client to start", |_| {
+        !env.roots().is_empty()
+    });
+    assert_eq!(env.roots(), std::slice::from_ref(&sub));
     git::open_folder(&h, cx, &h.dir);
     assert!(trusted(&h, cx));
-    support::fake::until(cx, "the server to start", |_| !env.roots().is_empty());
-    assert_eq!(env.roots(), std::slice::from_ref(&h.dir));
+    support::fake::until(cx, "the server to start", |_| env.roots().len() == 2);
+    assert_eq!(env.roots(), [sub.clone(), h.dir.clone()]);
 }
 
 #[gpui::test]

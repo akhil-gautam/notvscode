@@ -266,6 +266,30 @@ impl TrustModel {
     }
 }
 
+/// What the language servers' hub asks about a directory outside the workspace folder: is it
+/// trusted? A snapshot of the trust store (and whether trust applies at all) that the
+/// window refreshes whenever trust is decided again.
+#[derive(Clone, Default)]
+pub(crate) struct RootTrustState(std::sync::Arc<std::sync::Mutex<(bool, TrustStore)>>);
+
+impl RootTrustState {
+    pub(crate) fn set(&self, all_trusted: bool, store: TrustStore) {
+        if let Ok(mut state) = self.0.lock() {
+            *state = (all_trusted, store);
+        }
+    }
+
+    /// Whether `dir` is trusted: by the store (the real path, as `evaluate` looks it up), or
+    /// because trust is off. Closed when the state cannot be read.
+    pub(crate) fn allows(&self, dir: &Path) -> bool {
+        let Ok(state) = self.0.lock() else {
+            return false;
+        };
+        let (all_trusted, store) = &*state;
+        *all_trusted || store.is_path_trusted(&canonical_folder(dir))
+    }
+}
+
 /// `path` as the trust store knows it: canonical when it can be, else as given.
 fn canonical_folder(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
@@ -406,8 +430,25 @@ impl Workbench {
         );
         self.trust.enabled = next.enabled;
         self.write_trust_context();
+        // The servers' roots follow the store whether or not this window's own trust moved.
+        self.sync_root_trust(cx);
         self.apply_trust(next.trusted, window, cx);
+        if let Some(lsp) = &mut self.lsp {
+            lsp.hub.recheck_roots();
+        }
+        self.lsp_drain(cx);
         self.sync_trust_editor(cx);
+    }
+
+    /// Hand the language servers the trust store as it is now.
+    pub(crate) fn sync_root_trust(&mut self, cx: &App) {
+        let all = !self.trust.is_enabled() || self.trust.forced == Some(true);
+        let store = folder::storage(cx)
+            .map(|s| s.workspace_trust.clone())
+            .unwrap_or_default();
+        if let Some(lsp) = &self.lsp {
+            lsp.root_trust.set(all, store);
+        }
     }
 
     /// The user's decision: writes `Storage::workspace_trust`, then recomputes (a folder that
