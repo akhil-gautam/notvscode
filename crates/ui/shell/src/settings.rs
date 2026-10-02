@@ -330,6 +330,9 @@ pub fn reload_user_settings(cx: &mut App) {
         }
         wb.apply_settings(window, cx);
         wb.lsp_settings_changed();
+        // `security.workspace.trust.enabled` and `emptyWindow` decide the window's trust: it
+        // follows them live, in both directions (a no-op when nothing changed).
+        wb.refresh_trust(window, cx);
     });
 }
 

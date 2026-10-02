@@ -497,3 +497,48 @@ fn the_gated_launcher_never_calls_the_inner_one_while_untrusted() {
     assert_eq!(start(&launcher).to_string(), "inner launcher reached");
     assert_eq!(calls.load(SeqCst), 1);
 }
+
+fn write_user_setting(cx: &mut TestAppContext, key: &str, value: &str) {
+    cx.update(|cx| nv_shell::settings::write_user_setting(cx, key, value).unwrap());
+    cx.run_until_parked();
+}
+
+fn servers_trusted(h: &Harness, cx: &mut TestAppContext) -> Option<bool> {
+    h.window
+        .update(cx, |wb, _, _| wb.language_servers_trusted())
+        .unwrap()
+}
+
+#[gpui::test]
+fn turning_trust_on_in_the_user_settings_closes_the_gates_of_a_live_window(
+    cx: &mut TestAppContext,
+) {
+    let (h, _c) = untrusted(cx, Some(r#"{ "security.workspace.trust.enabled": false }"#));
+    git::init_repo(&h.dir);
+    h.file("main.rs", "fn main() {}\n");
+    git::commit_all(&h.dir, "first");
+    open_folder(&h, cx);
+    // Trust is off: everything is open, though nothing was ever trusted.
+    assert!(trusted(&h, cx));
+    assert_eq!(servers_trusted(&h, cx), Some(true));
+    // The user turns it on while the window is open: it is restricted at once.
+    write_user_setting(cx, "security.workspace.trust.enabled", "true");
+    assert!(!trusted(&h, cx));
+    assert_eq!(servers_trusted(&h, cx), Some(false));
+    assert_eq!(scm_status(&h, cx), ScmStatus::Restricted);
+    // And off again opens it.
+    write_user_setting(cx, "security.workspace.trust.enabled", "false");
+    assert!(trusted(&h, cx));
+    assert_eq!(servers_trusted(&h, cx), Some(true));
+}
+
+#[gpui::test]
+fn the_empty_window_setting_applies_to_a_live_window(cx: &mut TestAppContext) {
+    let (h, _c) = untrusted(cx, Some("{}"));
+    assert!(trusted(&h, cx), "empty windows are trusted by default");
+    write_user_setting(cx, "security.workspace.trust.emptyWindow", "false");
+    assert!(!trusted(&h, cx));
+    assert_eq!(servers_trusted(&h, cx), Some(false));
+    write_user_setting(cx, "security.workspace.trust.emptyWindow", "true");
+    assert!(trusted(&h, cx));
+}
