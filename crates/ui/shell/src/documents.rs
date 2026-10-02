@@ -1135,7 +1135,11 @@ impl Workbench {
     /// or an Explorer move of the file is under way, and not when the file changed on disk
     /// since the document read or wrote it (the editor's text is not what the agent saw).
     /// `Err` says why not.
-    pub(crate) fn check_agent_write(&self, id: DocId) -> Result<(), AgentWriteRefused> {
+    pub(crate) fn check_agent_write(
+        &self,
+        id: DocId,
+        by_user: bool,
+    ) -> Result<(), AgentWriteRefused> {
         let refuse = |message: String, stale: bool| Err(AgentWriteRefused { message, stale });
         let Some(doc) = self.doc(id) else {
             return refuse("the file is not open".to_string(), false);
@@ -1153,10 +1157,14 @@ impl Workbench {
             && let Some(now) = nv_fs::stamp(path)
             && Some(now) != doc.disk
         {
+            // The agent is told to read the file again; the user, to repeat their Undo.
+            let advice = if by_user {
+                "Undo again to revert the agent's changes to what is there now"
+            } else {
+                "read it again"
+            };
             return refuse(
-                format!(
-                    "{name} changed on disk since it was opened; it was reloaded, read it again"
-                ),
+                format!("{name} changed on disk since it was opened; it was reloaded, {advice}"),
                 true,
             );
         }

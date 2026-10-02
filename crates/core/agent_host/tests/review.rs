@@ -286,6 +286,28 @@ fn undo_follows_a_file_the_user_moved_in_the_app() {
     assert!(!a.exists(), "the old name is not recreated");
 }
 
+/// X1 re-review M-C: the review is keyed by canonical paths, while the Explorer moves paths as
+/// the user sees them. A workspace opened through a symlink still follows the move.
+#[test]
+fn undo_follows_a_move_made_through_a_symlinked_workspace() {
+    let mut h = Harness::new(
+        &[("a.txt", BEFORE)],
+        |cwd| json!([{"do": "write", "path": cwd.join("a.txt"), "content": AFTER}]),
+    );
+    h.turn();
+    let links = tempfile::tempdir().expect("tempdir");
+    let link = links.path().join("project");
+    std::os::unix::fs::symlink(&h.cwd, &link).expect("symlink");
+    let (seen_from, seen_to) = (link.join("a.txt"), link.join("moved.txt"));
+    fs::rename(h.path("a.txt"), h.path("moved.txt")).expect("rename");
+    h.session.path_moved(&seen_from, &seen_to);
+    h.session
+        .review_decision(ReviewDecision::UndoAll, &mut h.docs)
+        .expect("undo");
+    assert_eq!(h.read("moved.txt"), BEFORE, "the moved file is reverted");
+    assert!(!h.path("a.txt").exists(), "the old name is not recreated");
+}
+
 #[test]
 fn undo_follows_a_folder_the_user_moved_in_the_app() {
     let mut h = Harness::new(

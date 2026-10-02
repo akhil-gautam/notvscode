@@ -289,6 +289,26 @@ fn undo_after_the_user_edited_and_saved_is_still_not_saved(cx: &mut TestAppConte
     assert!(wb_doc(&h, cx, |d, cx| d.is_dirty(cx)), "left unsaved");
 }
 
+/// X1 re-review M-E: an Undo on a clean document whose file changed on disk is refused after
+/// the editor took the file's text, and says so to the user, not "read it again" (which is
+/// addressed to the agent).
+#[gpui::test]
+fn undo_of_a_document_stale_on_disk_says_so_to_the_user(cx: &mut TestAppContext) {
+    let (h, file) = agent(cx, false);
+    send(&h, cx, "go");
+    finished(&h, cx);
+    fs::write(&file, "external change!\n").unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-backspace");
+    cx.simulate_prompt_answer("Yes");
+    h.until(cx, "the refusal", |p, _| !p.notices().is_empty());
+    let notice = h
+        .panel(cx)
+        .read_with(cx, |p, _| p.notices()[0].text.clone());
+    assert!(notice.contains("changed on disk"), "{notice}");
+    assert!(!notice.contains("read it again"), "{notice}");
+    assert!(notice.contains("Undo"), "it says what to do: {notice}");
+}
+
 /// R-I1: with every edit the agent's, the undo is saved.
 #[gpui::test]
 fn undo_of_a_clean_document_is_saved(cx: &mut TestAppContext) {

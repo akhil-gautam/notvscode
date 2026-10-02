@@ -18,12 +18,16 @@ pub struct Binding {
     pub layer: Layer,
 }
 
-/// Whether every branch of the `when` clause `when` needs `terminalFocus`.
+/// Whether every branch of the `when` clause `when` needs `terminalFocus`: some `&&` term of
+/// it is the bare key (or `== true`). A branch that has it only negated (`!terminalFocus`,
+/// `terminalFocus == false`) holds everywhere else, so it is not one.
 fn needs_terminal(when: &str) -> bool {
     when.split("||").all(|branch| {
-        branch
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| word == "terminalFocus")
+        branch.split("&&").any(|term| {
+            let term = term.trim().trim_matches(|c| c == '(' || c == ')').trim();
+            let term = term.strip_suffix("== true").map_or(term, str::trim_end);
+            term == "terminalFocus"
+        })
     })
 }
 
@@ -194,7 +198,7 @@ impl Keymap {
             tracing::warn!(
                 dropped_unregistered = report.dropped_unregistered,
                 dropped_invalid = report.dropped_invalid,
-                "keymap layer had bindings that were skipped"
+                "keymap layer had bindings for commands that are not implemented (dropped, or kept for the terminal only), or invalid"
             );
         }
         tracing::info!(?report, "keymap layer loaded");

@@ -88,6 +88,15 @@ pub trait Documents {
     fn open_text(&self, path: &Path, cx: &App) -> Option<String>;
     /// Apply `edits` to the open document for `path`, and save it.
     fn edit_open(&self, path: &Path, edits: &[TextEdit], cx: &mut App) -> Result<(), String>;
+    /// [`Documents::edit_open`] for the user's own Undo: a refusal is worded for the user.
+    fn edit_open_for_review(
+        &self,
+        path: &Path,
+        edits: &[TextEdit],
+        cx: &mut App,
+    ) -> Result<(), String> {
+        self.edit_open(path, edits, cx)
+    }
     /// The open editor for `path` has unsaved changes.
     fn is_dirty(&self, _path: &Path, _cx: &App) -> bool {
         false
@@ -130,6 +139,9 @@ impl HostDelegate for Delegate<'_> {
     }
     fn edit_open(&mut self, path: &Path, edits: &[TextEdit]) -> Result<(), String> {
         self.docs.edit_open(path, edits, self.cx)
+    }
+    fn edit_open_for_review(&mut self, path: &Path, edits: &[TextEdit]) -> Result<(), String> {
+        self.docs.edit_open_for_review(path, edits, self.cx)
     }
     fn is_dirty(&mut self, path: &Path) -> bool {
         self.docs.is_dirty(path, self.cx)

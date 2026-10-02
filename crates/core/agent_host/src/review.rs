@@ -119,7 +119,8 @@ fn apply(action: ReviewAction, docs: &mut dyn HostDelegate) -> Result<Option<Pat
     match action {
         ReviewAction::Edit { path, edits } => {
             if docs.open_text(&path).is_some() {
-                docs.edit_open(&path, &edits).map_err(|e| fail(&path, e))?;
+                docs.edit_open_for_review(&path, &edits)
+                    .map_err(|e| fail(&path, e))?;
                 return Ok(None);
             }
             let text = std::fs::read_to_string(&path).map_err(|e| fail(&path, e.to_string()))?;
@@ -265,7 +266,12 @@ impl AgentSession {
     /// The user moved `from` (a file or a folder) to `to`: its entries in the working set
     /// follow it.
     pub fn path_moved(&mut self, from: &Path, to: &Path) {
-        self.review_mut().path_moved(from, to);
+        // The entries are keyed by canonical paths ([`crate::session::canonical`]); the Explorer's are
+        // as the user sees them (a workspace opened through a symlink, `/tmp`).
+        self.review_mut().path_moved(
+            &crate::session::canonical(from),
+            &crate::session::canonical(to),
+        );
     }
 
     /// An undo that could not be written leaves `path`'s entry as it was before it.

@@ -1025,7 +1025,7 @@ impl Drop for AgentSession {
 
 /// `path` with its directory resolved, so review entries from `fs/write_text_file` and from
 /// git (which reports the canonical root) meet.
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     match (
         path.parent().and_then(|d| std::fs::canonicalize(d).ok()),
         path.file_name(),

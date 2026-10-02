@@ -46,10 +46,20 @@ fn keymap_reports_loaded_bindings_only_for_registered_commands(cx: &mut TestAppC
         // Only the registered commands' bindings load: about 270 today, far fewer than the
         // default keymap's 2000+. The ceiling leaves room for a few more commands, not for
         // loading bindings of unregistered ones.
+        // The keymap also keeps default bindings of unimplemented terminal commands (they
+        // shadow global ones while the terminal has the focus), so the count is of the
+        // bindings loaded for registered commands, as the load reports it.
+        let registered = cx.global::<nv_shell::Commands>();
+        let mut fresh = nv_keymap::Keymap::new();
+        let report = fresh.load_layer(
+            nv_keymap::Layer::Default,
+            nv_keymap::Keymap::default_macos_json(),
+            &|id| registered.0.contains(id),
+        );
         assert!(
-            km.keymap.len() >= 60 && km.keymap.len() < 400,
-            "len = {}",
-            km.keymap.len()
+            report.loaded >= 60 && report.loaded < 400,
+            "loaded = {}",
+            report.loaded
         );
         assert_eq!(
             km.keymap

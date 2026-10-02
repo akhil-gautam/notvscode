@@ -292,7 +292,11 @@ const TERMINAL: &str = r#"[
     "when": "terminalFocus && terminalTextSelected" },
   { "key": "cmd+j", "command": "other.notImplemented", "when": "editorTextFocus" },
   { "key": "cmd+j", "command": "mixed.notImplemented",
-    "when": "terminalFocus || editorTextFocus" }
+    "when": "terminalFocus || editorTextFocus" },
+  { "key": "shift+cmd+c", "command": "negated.notImplemented",
+    "when": "!isSessionsWindow && !terminalFocus" },
+  { "key": "shift+cmd+c", "command": "equals.notImplemented",
+    "when": "terminalFocus == false" }
 ]"#;
 
 fn implemented(id: &str) -> bool {
@@ -306,7 +310,7 @@ fn implemented(id: &str) -> bool {
 fn an_unimplemented_terminal_binding_still_shadows_the_global_one() {
     let mut km = Keymap::new();
     let report = km.load_layer(Layer::Default, TERMINAL, &implemented);
-    assert_eq!((report.loaded, report.dropped_unregistered), (2, 4));
+    assert_eq!((report.loaded, report.dropped_unregistered), (2, 6));
     let resolve = |ctx: &ContextKeys, key: &str| match km.resolve(&[], &chord(key), ctx) {
         Resolution::Match { command, .. } => command,
         other => format!("{other:?}"),
@@ -324,10 +328,13 @@ fn an_unimplemented_terminal_binding_still_shadows_the_global_one() {
     let mut ctx = ContextKeys::new();
     ctx.set_bool("editorTextFocus", true);
     assert!(resolve(&ctx, "cmd+j").contains("NoMatch"));
+    // Nor one that holds where the terminal does not have the focus: it would claim its key
+    // everywhere else, to no command.
+    assert!(resolve(&ctx, "shift+cmd+c").contains("NoMatch"));
     // And so is any in the user's layer (the user's own keybindings.json).
     let mut user = Keymap::new();
     let report = user.load_layer(Layer::User, TERMINAL, &implemented);
-    assert_eq!((report.loaded, report.dropped_unregistered), (2, 4));
+    assert_eq!((report.loaded, report.dropped_unregistered), (2, 6));
     assert!(matches!(
         user.resolve(&[], &chord("ctrl+cmd+left"), &{
             let mut c = ContextKeys::new();

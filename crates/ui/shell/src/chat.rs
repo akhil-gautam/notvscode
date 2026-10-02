@@ -165,6 +165,52 @@ impl WorkbenchDocuments {
         let ix = wb.read(cx).documents.iter().position(|d| holds(d, path))?;
         Some((wb, ix))
     }
+
+    /// [`Documents::edit_open`] for the agent (`by_user` false) or for the user's Undo.
+    fn edit_open_as(
+        &self,
+        path: &Path,
+        edits: &[TextEdit],
+        by_user: bool,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        let (wb, ix) = self
+            .find(path, cx)
+            .ok_or_else(|| format!("{} is not open", path.display()))?;
+        wb.update(cx, |wb, cx| {
+            let doc = &wb.documents[ix];
+            if doc.meta.read_only {
+                return Err(format!("{} is read-only", doc.file_name()));
+            }
+            let (id, view) = (doc.id, doc.view.clone());
+            // Not all the agent's (VS Code's `allEditsAreFromUs`): the user's typing, saved or
+            // not, is theirs to save.
+            let dirty = doc.has_unsaved_edits(cx) || doc.user_edited;
+            if !dirty && let Err(refused) = wb.check_agent_write(id, by_user) {
+                if refused.stale {
+                    // The editor takes the file's text now, so the agent's next read of it
+                    // (answered from the editor) is the real one and its retry can go through.
+                    reload_clean(wb, id, path, cx);
+                }
+                return Err(refused.message);
+            }
+            let version = view
+                .update(cx, |v, cx| {
+                    v.update_editor(cx, |ed| {
+                        ed.apply_edits(edits).map(|()| ed.alternative_version())
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            if let Some(d) = wb.doc_mut(id) {
+                d.agent_version = Some(version);
+            }
+            if !dirty {
+                wb.save_agent_edit(id, cx);
+            }
+            cx.notify();
+            Ok(())
+        })
+    }
 }
 
 /// Put the cursor at the start of `line` (1-based) and scroll to it.
@@ -232,42 +278,16 @@ impl Documents for WorkbenchDocuments {
     /// servers. A document with unsaved changes of the user's is not written (their typing
     /// would reach the disk unasked): it keeps the edit, dirty, for the user or auto save.
     fn edit_open(&self, path: &Path, edits: &[TextEdit], cx: &mut App) -> Result<(), String> {
-        let (wb, ix) = self
-            .find(path, cx)
-            .ok_or_else(|| format!("{} is not open", path.display()))?;
-        wb.update(cx, |wb, cx| {
-            let doc = &wb.documents[ix];
-            if doc.meta.read_only {
-                return Err(format!("{} is read-only", doc.file_name()));
-            }
-            let (id, view) = (doc.id, doc.view.clone());
-            // Not all the agent's (VS Code's `allEditsAreFromUs`): the user's typing, saved or
-            // not, is theirs to save.
-            let dirty = doc.has_unsaved_edits(cx) || doc.user_edited;
-            if !dirty && let Err(refused) = wb.check_agent_write(id) {
-                if refused.stale {
-                    // The editor takes the file's text now, so the agent's next read of it
-                    // (answered from the editor) is the real one and its retry can go through.
-                    reload_clean(wb, id, path, cx);
-                }
-                return Err(refused.message);
-            }
-            let version = view
-                .update(cx, |v, cx| {
-                    v.update_editor(cx, |ed| {
-                        ed.apply_edits(edits).map(|()| ed.alternative_version())
-                    })
-                })
-                .map_err(|e| e.to_string())?;
-            if let Some(d) = wb.doc_mut(id) {
-                d.agent_version = Some(version);
-            }
-            if !dirty {
-                wb.save_agent_edit(id, cx);
-            }
-            cx.notify();
-            Ok(())
-        })
+        self.edit_open_as(path, edits, false, cx)
+    }
+
+    fn edit_open_for_review(
+        &self,
+        path: &Path,
+        edits: &[TextEdit],
+        cx: &mut App,
+    ) -> Result<(), String> {
+        self.edit_open_as(path, edits, true, cx)
     }
 
     /// The agent's changes to these files are decided: the next ones start afresh.
