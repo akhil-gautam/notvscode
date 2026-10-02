@@ -337,11 +337,7 @@ fn render_node(node: &Node, style: &MarkdownStyle, id: &str) -> AnyElement {
     }
 }
 
-/// Only web and mail links leave the app.
+/// Only web and mail links leave the app (the same rule as the chat's links).
 fn open_link(target: &str, cx: &mut App) {
-    let lower = target.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
-    {
-        cx.open_url(target);
-    }
+    nv_agent_panel::open_web_link(target, cx);
 }

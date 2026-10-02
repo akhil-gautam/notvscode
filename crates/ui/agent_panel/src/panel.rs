@@ -94,6 +94,8 @@ pub trait Documents {
     }
     /// These files changed on disk: reload their editors.
     fn reload(&self, paths: &[PathBuf], cx: &mut App);
+    /// The agent's changes to these files are decided (kept or undone).
+    fn settled(&self, _paths: &[PathBuf], _cx: &mut App) {}
     /// Show `path` in an editor, at `line` (1-based) when given.
     fn open(&self, path: &Path, line: Option<u32>, window: &mut Window, cx: &mut App);
 }
@@ -189,6 +191,8 @@ pub struct AgentPanel {
     pub(crate) worktrees: bool,
     /// New chats start in a worktree of their own (the isolation picker).
     pub(crate) isolate: bool,
+    /// Approve-everything modes the user confirmed this session ([`AgentPanel::pick`]).
+    pub(crate) enabled_modes: HashSet<String>,
     /// [`AgentPanel::detect_worktrees`] was asked for: a new cwd is checked again.
     detects_worktrees: bool,
     /// The cwd's repository check has answered.
@@ -277,6 +281,7 @@ impl AgentPanel {
             preparing: None,
             preparations: 0,
             stopped_preparation: None,
+            enabled_modes: HashSet::new(),
             worktree_warning: None,
             page: Page::Chat,
             scroll: ScrollHandle::new(),
@@ -675,11 +680,15 @@ impl AgentPanel {
         cx.notify();
     }
 
-    /// Open a link from the agent's markdown: a URL in the browser, a path (`src/main.rs:12`)
-    /// in an editor.
+    /// Open a link from the agent's markdown: a web or mail URL in the system, a path
+    /// (`src/main.rs:12`) in an editor.
     pub fn open_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if link.contains("://") && !link.starts_with("file://") {
-            cx.open_url(link);
+        // A link with a scheme is a URL, not a path: web and mail links open, the rest
+        // (`smb://`, an app's own scheme) are not opened at all.
+        if (link.contains("://") && !link.starts_with("file://"))
+            || link.to_ascii_lowercase().starts_with("mailto:")
+        {
+            crate::links::open_web_link(link, cx);
             return;
         }
         let link = link.strip_prefix("file://").unwrap_or(link);

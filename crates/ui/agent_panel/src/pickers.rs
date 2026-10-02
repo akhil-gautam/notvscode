@@ -226,8 +226,15 @@ impl AgentPanel {
     }
 
     /// Choose `option` in `picker`; one the picker does not offer now (disabled, or gone) is
-    /// ignored.
-    pub fn pick(&mut self, picker: &PickerId, option: &str, cx: &mut Context<Self>) {
+    /// ignored. Switching to a mode that approves every tool call asks first
+    /// ([`approves_everything`]).
+    pub fn pick(
+        &mut self,
+        picker: &PickerId,
+        option: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = None;
         let offered = self.pickers().into_iter().any(|p| {
             p.id == *picker && !p.disabled && p.options.iter().any(|o| o.id == option && o.enabled)
@@ -239,11 +246,7 @@ impl AgentPanel {
         match picker {
             PickerId::Agent => self.set_agent(option, cx),
             PickerId::Isolation => self.isolate = option == WORKTREE,
-            PickerId::Mode => {
-                if let Some(s) = self.session_mut() {
-                    s.set_mode(option);
-                }
-            }
+            PickerId::Mode => self.pick_mode(option, window, cx),
             PickerId::Config(id) => {
                 if let Some(s) = self.session_mut() {
                     s.set_config_option(id, option);
@@ -253,8 +256,59 @@ impl AgentPanel {
         cx.notify();
     }
 
+    /// Switch the agent's mode; to one that approves every tool call, only after the user
+    /// enables it (once per mode and session).
+    fn pick_mode(&mut self, option: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let confirmed = self.enabled_modes.contains(option);
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        let name = session
+            .modes()
+            .and_then(|m| m.available_modes.iter().find(|x| x.id.0.as_ref() == option))
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| option.to_string());
+        let current = session.modes().map(|m| m.current_mode_id.0.to_string());
+        if !approves_everything(option) || current.as_deref() == Some(option) || confirmed {
+            session.set_mode(option);
+            return;
+        }
+        // VS Code's `v4e` (chatPermissionWarnings): "Enable {level}?", its detail, and
+        // "Enable" / "Cancel". The "Don't show again" checkbox has no native prompt here;
+        // the answer is remembered for the session instead.
+        let detail = format!(
+            "{name} will auto-approve all tool calls without asking for confirmation. This \
+             includes file edits, terminal commands, and external tool calls."
+        );
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("Enable {name}?"),
+            Some(&detail),
+            &["Enable", "Cancel"],
+            cx,
+        );
+        let option = option.to_string();
+        cx.spawn(async move |this, cx| {
+            if answer.await.ok() == Some(0) {
+                let _ = this.update(cx, |this, cx| {
+                    this.enabled_modes.insert(option.clone());
+                    if let Some(s) = this.session_mut() {
+                        s.set_mode(&option);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Up, down, enter and escape while a menu is open.
-    pub(crate) fn menu_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn menu_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(menu) = self.menu.clone() else {
             return;
         };
@@ -282,7 +336,7 @@ impl AgentPanel {
             "enter" => {
                 if let Some(o) = picker.options.get(menu.highlighted).filter(|o| o.enabled) {
                     let id = o.id.clone();
-                    self.pick(&picker.id, &id, cx);
+                    self.pick(&picker.id, &id, window, cx);
                 }
             }
             _ => return,
@@ -415,11 +469,20 @@ impl AgentPanel {
                     }))
                     .child(SharedString::from(option.name.clone()))
                     .when(option.enabled, |d| {
-                        d.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| this.pick(&pid, &oid, cx)))
+                        d.cursor_pointer().on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.pick(&pid, &oid, window, cx)
+                            }),
+                        )
                     }),
             );
         }
         deferred(list).with_priority(1).into_any_element()
     }
+}
+
+/// Modes that make the agent act without asking: Claude's `bypassPermissions`, Codex's
+/// `full-access` and Gemini's `yolo`.
+pub fn approves_everything(mode_id: &str) -> bool {
+    matches!(mode_id, "bypassPermissions" | "full-access" | "yolo")
 }

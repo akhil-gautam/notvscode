@@ -196,6 +196,60 @@ fn pickers_switch_agent_mode_and_model(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn approving_everything_asks_first(cx: &mut TestAppContext) {
+    let mut script = steps(json!([{"do": "text", "text": "hi"}]));
+    script.modes = vec![
+        ("default".into(), "Default".into()),
+        ("bypassPermissions".into(), "Bypass Permissions".into()),
+    ];
+    let mut h = setup(cx, script);
+    send(&mut h, "hello");
+    h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
+    let mode = |h: &mut Harness| {
+        h.read(|p, _| {
+            p.pickers()
+                .into_iter()
+                .find(|x| format!("{:?}", x.id).contains("Mode"))
+                .map(|x| x.label())
+        })
+    };
+    assert_eq!(mode(&mut h), Some("Default".into()));
+
+    h.click("chat-mode-picker");
+    h.click("chat-picker-option-bypassPermissions");
+    assert!(h.cx.has_pending_prompt(), "the switch asks first");
+    h.cx.simulate_prompt_answer("Cancel");
+    h.cx.run_until_parked();
+    assert_eq!(
+        mode(&mut h),
+        Some("Default".into()),
+        "Cancel keeps the mode"
+    );
+
+    h.click("chat-mode-picker");
+    h.click("chat-picker-option-bypassPermissions");
+    h.cx.simulate_prompt_answer("Enable");
+    h.until("the mode switches", |p, _| {
+        p.pickers()
+            .into_iter()
+            .any(|x| x.label() == "Bypass Permissions")
+    });
+
+    h.click("chat-mode-picker");
+    h.click("chat-picker-option-default");
+    assert!(!h.cx.has_pending_prompt(), "leaving it needs no question");
+    h.until("the mode switches back", |p, _| {
+        p.pickers().into_iter().any(|x| x.label() == "Default")
+    });
+    h.click("chat-mode-picker");
+    h.click("chat-picker-option-bypassPermissions");
+    assert!(
+        !h.cx.has_pending_prompt(),
+        "once enabled, the session does not ask again"
+    );
+}
+
+#[gpui::test]
 fn the_confirmation_offers_the_agents_own_options(cx: &mut TestAppContext) {
     let mut h = setup(
         cx,

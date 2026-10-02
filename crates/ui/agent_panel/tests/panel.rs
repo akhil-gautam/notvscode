@@ -226,7 +226,7 @@ fn outside_a_repository_there_is_no_isolation_picker(cx: &mut TestAppContext) {
     h.until("the check is done", |p, _| p.worktrees_checked());
     assert!(h.bounds("chat-isolation-picker").is_none());
     // Not offered, so not taken.
-    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
+    h.cx.update(|w, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", w, cx)));
     h.type_text("hello");
     h.keys("enter");
     h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
@@ -320,7 +320,7 @@ fn the_worktree_is_made_off_the_ui_thread(cx: &mut TestAppContext) {
     let panel = h.panel.clone();
     h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
     h.until("the repository is found", |p, _| p.worktrees_checked());
-    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
+    h.cx.update(|w, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", w, cx)));
     h.type_text("hello");
     let (made, busy) = h.cx.update(|_, cx| {
         panel.update(cx, |p, cx| {
@@ -365,7 +365,7 @@ fn a_worktree_that_cannot_be_made_is_never_claimed(cx: &mut TestAppContext) {
     let panel = h.panel.clone();
     h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
     h.until("the repository is found", |p, _| p.worktrees_checked());
-    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
+    h.cx.update(|w, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", w, cx)));
     // The worktree goes next to the repository: there it cannot be made.
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).expect("chmod");
     h.type_text("hello");
@@ -412,7 +412,7 @@ fn a_new_folder_starts_in_the_workspace_and_a_stale_check_is_dropped(cx: &mut Te
     let panel = h.panel.clone();
     h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
     h.until("the repository is found", |p, _| p.worktrees_checked());
-    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
+    h.cx.update(|w, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", w, cx)));
     // The repository's check is still out when the folder changes: its answer is not the
     // new folder's.
     h.cx.update(|_, cx| {
@@ -463,7 +463,7 @@ fn a_disabled_picker_ignores_picks(cx: &mut TestAppContext) {
     h.keys("enter");
     h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
     // The running chat's picker is disabled: a pick there changes nothing, now or later.
-    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
+    h.cx.update(|w, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", w, cx)));
     h.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_chat(window, cx)));
     let picker = h.read(|p, _| {
         p.pickers()
@@ -490,7 +490,7 @@ fn repo_panel_set_to_a_worktree(cx: &mut TestAppContext) -> Harness {
     let panel = h.panel.clone();
     h.cx.update(|_, cx| panel.update(cx, |p, cx| p.detect_worktrees(cx)));
     h.until("the repository is found", |p, _| p.worktrees_checked());
-    h.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", cx)));
+    h.cx.update(|w, cx| panel.update(cx, |p, cx| p.pick(&PickerId::Isolation, "worktree", w, cx)));
     h
 }
 
@@ -734,4 +734,37 @@ fn sending_again_after_stop_waits_for_the_same_worktree(cx: &mut TestAppContext)
     assert_eq!(worktrees(&h), 2);
     // One preparation served both sends: it does not depend on a second one failing.
     assert_eq!(h.read(|p, _| p.worktree_preparations()), 1);
+}
+
+/// X2-I6: a link in the agent's markdown leaves the app only as http, https or mailto, as in
+/// the Markdown view. Agent output (or a page it summarised) can name any scheme: `smb://`
+/// and `vnc://` mount or connect, an app's own scheme runs the app.
+#[gpui::test]
+fn chat_links_open_only_web_and_mail_schemes(cx: &mut TestAppContext) {
+    let mut h = setup(cx, steps(json!([])));
+    let panel = h.panel.clone();
+    let open = |h: &mut Harness, link: &str| {
+        let panel = panel.clone();
+        h.cx.update(|window, cx| panel.update(cx, |p, cx| p.open_link(link, window, cx)));
+        h.cx.run_until_parked();
+    };
+    for link in [
+        "smb://host/share",
+        "vnc://host",
+        "ssh://host",
+        "x-apple.systempreferences://com.apple.preference",
+        "vscode://file/etc/passwd",
+        "ftp://host/file",
+    ] {
+        open(&mut h, link);
+        assert_eq!(cx.opened_url(), None, "{link} is not opened");
+    }
+    for link in [
+        "https://example.com/a?b=c",
+        "HTTP://example.com",
+        "mailto:someone@example.com",
+    ] {
+        open(&mut h, link);
+        assert_eq!(cx.opened_url().as_deref(), Some(link), "{link} is opened");
+    }
 }
