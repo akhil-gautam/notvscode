@@ -635,6 +635,21 @@ impl Editor {
             .unwrap_or_default()
     }
 
+    /// Move every piece of view state that is anchored in the text across one change:
+    /// find scope, diagnostics, semantic tokens, zones, inline injections, the snippet
+    /// session and the folds. The one place a new kind of view state is added; remote
+    /// changes go through here too. `text_after` is the text once `changes` applied (the
+    /// folds and injections re-derive rows from it).
+    pub fn map_view_state(&mut self, changes: &ChangeSet, text_after: &Rope) {
+        self.map_find_scope(changes);
+        self.map_diagnostics(changes);
+        self.map_semantic_tokens(changes);
+        self.map_zones(changes);
+        self.map_injections(changes, text_after);
+        self.map_snippet(changes);
+        self.fold_after_change(changes, text_after);
+    }
+
     /// Feed buffer changes to the syntax tree and remap auto-closed positions. Any change
     /// empties the cursor history, as VS Code's `CursorUndoRedoController` does on
     /// `onDidChangeModelContent`.
@@ -657,13 +672,7 @@ impl Editor {
             // A closer whose own char was deleted is gone, even if another closer moves in.
             self.autoclosed
                 .retain(|&pos| !deletes(&change.changes, pos));
-            self.map_find_scope(&change.changes);
-            self.map_diagnostics(&change.changes);
-            self.map_semantic_tokens(&change.changes);
-            self.map_zones(&change.changes);
-            self.map_injections(&change.changes, &change.text_after);
-            self.map_snippet(&change.changes);
-            self.fold_after_change(&change.changes, &change.text_after);
+            self.map_view_state(&change.changes, &change.text_after);
             for pos in &mut self.autoclosed {
                 *pos = change.changes.map(*pos, Assoc::After);
             }
