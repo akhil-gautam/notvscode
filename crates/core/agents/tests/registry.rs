@@ -135,6 +135,44 @@ mod unix {
             .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
     }
 
+    /// XFIX-2 R-I1: detection with its probe injected runs nothing of its own: with only an
+    /// empty directory searched no binary is found and no probe is made, so a test can search
+    /// where it likes without ever running an installed CLI.
+    #[test]
+    fn detection_with_nothing_to_find_probes_nothing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let search = SearchPath::new([dir.path().as_os_str()], []);
+        let probed = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = probed.clone();
+        let found = Registry::default().detect_with(&search, move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Some("9.9.9".to_string())
+        });
+        assert_eq!(found.len(), 4);
+        assert!(
+            found
+                .iter()
+                .all(|d| d.binary.is_none() && d.version.is_none())
+        );
+        assert_eq!(probed.load(Ordering::SeqCst), 0, "no process was started");
+        // And what is found is the only thing probed.
+        let bin = script(dir.path(), "claude", "echo 1.0.0");
+        let probed_paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = probed_paths.clone();
+        let found = Registry::default().detect_with(&search, move |binary| {
+            seen.lock().expect("lock").push(binary.to_path_buf());
+            Some("2.0.0".to_string())
+        });
+        assert_eq!(*probed_paths.lock().expect("lock"), vec![bin.clone()]);
+        let claude = found
+            .iter()
+            .find(|d| d.spec.id == "claude")
+            .expect("claude");
+        assert_eq!(claude.binary.as_deref(), Some(bin.as_path()));
+        assert_eq!(claude.version.as_deref(), Some("2.0.0"));
+    }
+
     #[test]
     fn resolve_finds_executables_only() {
         let dir = tempfile::tempdir().expect("tempdir");

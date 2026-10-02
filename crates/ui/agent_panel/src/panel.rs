@@ -5,14 +5,16 @@
 use crate::{
     colors::ChatColors,
     input::{ChatInput, ChatInputEvent, ChatInputStyle},
-    launcher::{Agents, Launcher},
+    launcher::{Agents, Detection, Launcher},
     pickers::OpenMenu,
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, ScrollHandle,
     Subscription, Task, WeakEntity, Window, px,
 };
-use nv_agent_host::{AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, Status};
+use nv_agent_host::{
+    AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, QUIT_GRACE, Status,
+};
 use nv_chat::markdown::Block;
 use nv_keymap::ContextKeys;
 use nv_text::TextEdit;
@@ -27,9 +29,6 @@ use std::{
 
 /// Parsed markdown by (entry, block): the text length it was parsed at, the blocks.
 pub(crate) type MarkdownCache = HashMap<(usize, usize), (usize, Rc<Vec<Block>>)>;
-
-/// How long an agent gets to exit on EOF when the app quits, before its group is killed.
-const QUIT_GRACE: Duration = Duration::from_millis(500);
 
 /// The app's panels, stopped together when it quits ([`stop_on_quit`]).
 #[derive(Default)]
@@ -210,6 +209,9 @@ pub struct AgentPanel {
     /// The panel finds its agents itself ([`AgentPanel::detect_agents`] was asked for), so it
     /// looks again; one given its agents ([`AgentPanel::set_agents`]) keeps them.
     detects_agents: bool,
+    detection: Detection,
+    /// When agents were last looked for.
+    detected_at: Option<Instant>,
     /// Approve-everything modes the user confirmed this session ([`AgentPanel::pick`]).
     pub(crate) enabled_modes: HashSet<String>,
     /// [`AgentPanel::detect_worktrees`] was asked for: a new cwd is checked again.
@@ -303,6 +305,8 @@ impl AgentPanel {
             enabled_modes: HashSet::new(),
             detecting: false,
             detects_agents: false,
+            detection: Detection::default(),
+            detected_at: None,
             workspace: None,
             worktree_warning: None,
             page: Page::Chat,
@@ -332,18 +336,28 @@ impl AgentPanel {
         self.detect_worktrees(cx);
     }
 
+    /// How [`AgentPanel::detect_agents`] looks (tests: only where their fakes are).
+    pub fn set_detection(&mut self, detection: Detection) {
+        self.detection = detection;
+    }
+
     fn refresh_agents(&mut self, cx: &mut Context<Self>) {
         if self.detecting {
             return;
         }
         self.detecting = true;
-        let task = cx.background_spawn(async { (Agents::detect(), Agents::capture_pending()) });
+        self.detected_at = Some(Instant::now());
+        let detection = self.detection.clone();
+        let again = detection.clone();
+        let task = cx.background_spawn(async move {
+            (Agents::detect_with(&detection), Agents::capture_pending())
+        });
         cx.spawn(async move |this, cx| {
             let (agents, late) = task.await;
             let _ = this.update(cx, |this, cx| this.set_agents(agents, cx));
             if late {
                 let again = cx
-                    .background_spawn(async { Agents::detect_after_capture() })
+                    .background_spawn(async move { Agents::detect_after_capture(&again) })
                     .await;
                 let _ = this.update(cx, |this, cx| this.set_agents(again, cx));
             }
@@ -1037,7 +1051,11 @@ impl AgentPanel {
             cx.on_focus(&input, window, Self::sync_focus),
             cx.on_blur(&input, window, Self::sync_focus),
             cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() && this.detects_agents {
+                // Not on every Cmd+Tab back: each look runs every installed CLI.
+                let due = this
+                    .detected_at
+                    .is_none_or(|at| at.elapsed() >= this.detection.refresh_every);
+                if window.is_window_active() && this.detects_agents && due {
                     this.refresh_agents(cx);
                 }
             }),

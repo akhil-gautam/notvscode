@@ -12,6 +12,10 @@ mod worktree;
 pub use delegate::{HostDelegate, NoDocuments, match_line_endings, read_lines};
 /// Stop every agent process, whoever holds its session ([`nv_jsonrpc::stop_all`]): the quit.
 pub use nv_jsonrpc::stop_all as stop_all_agents;
+
+/// How long agents get to exit on EOF when the app quits, before their process groups are
+/// killed.
+pub const QUIT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 pub use review::{ReviewDecision, apply_text_edits};
 pub use session::{
     AgentRef, AgentSession, HostEvent, Input, PermissionChoice, PermissionOptionInfo,

@@ -18,6 +18,6 @@ mod view;
 
 pub use colors::ChatColors;
 pub use input::{ChatInput, ChatInputEvent, ChatInputStyle};
-pub use launcher::{Agents, Launcher, ProcessLauncher};
+pub use launcher::{Agents, Detection, Launcher, ProcessLauncher};
 pub use links::{is_web_link, open_web_link};
 pub use panel::{AgentPanel, AgentPanelEvent, Documents, NoEditors, Page, PanelNotice};

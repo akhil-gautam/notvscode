@@ -227,17 +227,29 @@ impl Registry {
     /// `timeout`). Blocks: call it off the UI thread.
     pub fn detect(&self, search: &SearchPath, timeout: Duration) -> Vec<Detected> {
         let path_var = search.to_var();
+        self.detect_with(search, move |binary| {
+            probe_version(binary, &path_var, timeout)
+        })
+    }
+
+    /// [`Registry::detect`] with the version probe in the caller's hands: `probe` is called
+    /// (in parallel) with each binary found, and only with those. Tests give one that never
+    /// starts an installed CLI.
+    pub fn detect_with(
+        &self,
+        search: &SearchPath,
+        probe: impl Fn(&Path) -> Option<String> + Send + Sync + 'static,
+    ) -> Vec<Detected> {
+        let probe = std::sync::Arc::new(probe);
         let handles: Vec<_> = self
             .agents
             .iter()
             .cloned()
             .map(|spec| {
                 let binary = search.resolve(&spec.command);
-                let path_var = path_var.clone();
+                let probe = probe.clone();
                 thread::spawn(move || {
-                    let version = binary
-                        .as_deref()
-                        .and_then(|b| probe_version(b, &path_var, timeout));
+                    let version = binary.as_deref().and_then(|b| probe(b));
                     Detected {
                         spec,
                         binary,

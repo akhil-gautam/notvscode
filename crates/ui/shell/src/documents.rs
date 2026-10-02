@@ -378,10 +378,6 @@ pub fn quit(cx: &mut App) {
     quit_windows(windows, cx);
 }
 
-/// How long agents get to exit on EOF when the app quits, before their process groups are
-/// killed (the agent panel's own quit stop uses the same).
-const AGENT_QUIT_GRACE: Duration = Duration::from_millis(500);
-
 /// Quit once the language servers have had [`nv_lsp::QUIT_WAIT`] to shut down; the
 /// windows' own stops started when they closed.
 fn finish_quit(cx: &mut App) {
@@ -395,7 +391,7 @@ pub fn finish_quit_with(cx: &mut App, quit: impl FnOnce(&mut App)) {
     // The windows are gone, and their agent panels with them: each agent was only told to
     // exit, with its kill scheduled seconds ahead. Finish it here, in one short grace (plan
     // 4's quit stop, which walks the panels, finds none left).
-    nv_agent_host::stop_all_agents(AGENT_QUIT_GRACE);
+    nv_agent_host::stop_all_agents(nv_agent_host::QUIT_GRACE);
     nv_lsp::wait_for_stops(nv_lsp::QUIT_WAIT);
     quit(cx);
 }

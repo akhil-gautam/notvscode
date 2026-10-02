@@ -3,7 +3,12 @@
 use nv_agent_host::{AgentSession, Input};
 use nv_agents::{Detected, Registry, SearchPath, agents_config_path};
 use nv_threads::{Thread, ThreadStore};
-use std::{io, path::PathBuf, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 /// The agents the panel offers, and the `PATH` their processes get.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -27,17 +32,32 @@ impl Agents {
     /// Find the user's agents: the login shell's `PATH`, `agents.json`, each CLI's
     /// `--version`. Blocks for up to a few seconds: run it off the UI thread.
     pub fn detect() -> Agents {
-        let search = SearchPath::detect(Duration::from_secs(3));
-        let (registry, warnings) = Registry::load(agents_config_path().as_deref());
+        Agents::detect_with(&Detection::default())
+    }
+
+    /// [`Agents::detect`] as `detection` says.
+    pub fn detect_with(detection: &Detection) -> Agents {
+        let search = SearchPath::detect_with(Duration::from_secs(3), detection.fallback.clone());
+        let config = match &detection.config {
+            Some(path) => Some(path.clone()),
+            None => agents_config_path(),
+        };
+        let (registry, warnings) = Registry::load(config.as_deref());
+        let path_var = search.to_var();
+        let list = match &detection.probe {
+            Some(probe) => {
+                let probe = probe.clone();
+                registry.detect_with(&search, move |binary| probe(binary))
+            }
+            None => registry.detect(&search, Duration::from_secs(3)),
+        };
         Agents {
-            list: registry.detect(&search, Duration::from_secs(3)),
-            path_var: search.to_var(),
+            list,
+            path_var,
             warnings,
         }
     }
-}
 
-impl Agents {
     /// The login shell's capture was still running when [`Agents::detect`] stopped waiting for
     /// it, so the `PATH` it used lacks what the shell's rc files add: look again once it
     /// ends ([`Agents::detect_after_capture`]).
@@ -45,11 +65,41 @@ impl Agents {
         nv_agents::login_capture_pending()
     }
 
-    /// [`Agents::detect`] once the login shell's capture has ended (it ends by its own
+    /// [`Agents::detect_with`] once the login shell's capture has ended (it ends by its own
     /// deadline at the latest). Blocks: run it off the UI thread.
-    pub fn detect_after_capture() -> Agents {
+    pub fn detect_after_capture(detection: &Detection) -> Agents {
         nv_agents::wait_for_login_capture();
-        Agents::detect()
+        Agents::detect_with(detection)
+    }
+}
+
+/// Runs in place of `<binary> --version`.
+pub type VersionProbe = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
+/// Where and how agents are looked for. The default is the app's: the user's `agents.json`,
+/// the usual directories after the `PATH`s, each CLI run with `--version`. Tests give their
+/// own, so that detection never reaches a CLI installed on the machine.
+#[derive(Clone)]
+pub struct Detection {
+    /// The directories searched after the login shell's and the process's `PATH` (`None`: the
+    /// usual ones, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` ...).
+    pub fallback: Option<Vec<PathBuf>>,
+    /// The `agents.json` to read (`None`: the user's).
+    pub config: Option<PathBuf>,
+    /// Runs in place of `<binary> --version`; it gets each binary found.
+    pub probe: Option<VersionProbe>,
+    /// The least time between two looks the window's activation asks for.
+    pub refresh_every: Duration,
+}
+
+impl Default for Detection {
+    fn default() -> Self {
+        Detection {
+            fallback: None,
+            config: None,
+            probe: None,
+            refresh_every: Duration::from_secs(30),
+        }
     }
 }
 
