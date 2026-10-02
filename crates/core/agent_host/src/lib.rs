@@ -10,6 +10,8 @@ mod session;
 mod worktree;
 
 pub use delegate::{HostDelegate, NoDocuments, match_line_endings, read_lines};
+/// Stop every agent process, whoever holds its session ([`nv_jsonrpc::stop_all`]): the quit.
+pub use nv_jsonrpc::stop_all as stop_all_agents;
 pub use review::{ReviewDecision, apply_text_edits};
 pub use session::{
     AgentRef, AgentSession, HostEvent, Input, PermissionChoice, PermissionOptionInfo,

@@ -232,6 +232,50 @@ fn dropping_the_peer_kills_a_child_that_ignores_eof() {
     assert!(gone(pid, Duration::from_secs(10)), "killed after the grace");
 }
 
+/// X2-I1: an app that quits drops its windows (and with them the peers' owners, which only
+/// schedule the stop 2 s ahead) and exits at once. `stop_all` finishes every peer's stop, owned
+/// or not, within the grace it is given.
+#[test]
+fn stop_all_ends_the_children_of_peers_already_dropped() {
+    let _serial = serial();
+    let (peer, rx) = Peer::spawn(sh("trap '' HUP; sleep 30; true")).unwrap();
+    let _cleanup = Cleanup::of(&peer);
+    let pid = peer.pid().expect("pid");
+    drop(peer);
+    drop(rx);
+    let started = Instant::now();
+    nv_jsonrpc::stop_all(Duration::from_millis(300));
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "one grace, not the peer's own 2 s: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        gone(pid, Duration::from_millis(500)),
+        "killed when it returned"
+    );
+}
+
+/// The same for a peer still owned: it is told to exit and gets the grace, and a child that
+/// exits on EOF is not killed.
+#[test]
+fn stop_all_lets_a_polite_child_exit_and_kills_the_rest_together() {
+    let _serial = serial();
+    let (polite, _rx1) = Peer::spawn(Command::new("cat")).unwrap();
+    let (stubborn, _rx2) = Peer::spawn(sh("trap '' HUP; sleep 30; true")).unwrap();
+    let (c1, c2) = (Cleanup::of(&polite), Cleanup::of(&stubborn));
+    let (p1, p2) = (polite.pid().unwrap(), stubborn.pid().unwrap());
+    let started = Instant::now();
+    nv_jsonrpc::stop_all(Duration::from_millis(400));
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "one shared grace"
+    );
+    assert!(gone(p1, Duration::from_millis(500)));
+    assert!(gone(p2, Duration::from_millis(500)));
+    drop((c1, c2));
+}
+
 #[test]
 fn kill_stops_what_the_child_started() {
     let _serial = serial();

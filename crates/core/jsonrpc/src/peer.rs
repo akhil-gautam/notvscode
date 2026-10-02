@@ -20,7 +20,7 @@ use std::{
     pin::Pin,
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
         mpsc,
     },
@@ -337,6 +337,7 @@ impl Peer {
             .name("jsonrpc-reader".into())
             .spawn(move || read_loop(reader, reader_inner, events_tx))
             .expect("spawn jsonrpc reader thread");
+        register(&inner);
         let owner = Arc::new(Owner(inner.clone()));
         (
             Peer {
@@ -512,11 +513,52 @@ impl Peer {
     }
 }
 
-fn shutdown(inner: &Arc<Inner>) {
+/// The peers with a process behind them, so quitting can stop them all ([`stop_all`]) whether
+/// or not whoever held them is still there.
+static LIVE: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
+
+fn register(inner: &Arc<Inner>) {
+    if inner.pid.is_none() && inner.stop.is_none() {
+        return;
+    }
+    let mut live = LIVE.lock().unwrap_or_else(|p| p.into_inner());
+    live.retain(|w| w.strong_count() > 0);
+    live.push(Arc::downgrade(inner));
+}
+
+/// Stop every peer's process, for when the app quits: each is told to exit (stdin closed),
+/// then all share one `grace` to do so before what is left is killed with its process group.
+/// Returns when they are gone. A peer whose owner was dropped already (its own stop is
+/// scheduled seconds ahead, on a thread the exiting process would not wait for) is stopped
+/// here too.
+pub fn stop_all(grace: Duration) {
+    let peers: Vec<Arc<Inner>> = LIVE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect();
+    let deadline = Instant::now() + grace;
+    for inner in &peers {
+        close_input(inner);
+    }
+    for inner in &peers {
+        stop_by(inner, deadline);
+        if let Some(stop) = &inner.stop {
+            stop.stop_by(deadline);
+        }
+    }
+}
+
+fn close_input(inner: &Inner) {
     let _ = inner.out.send(Outgoing::CloseInput);
     if let Some(stop) = &inner.stop {
         stop.close();
     }
+}
+
+fn shutdown(inner: &Arc<Inner>) {
+    close_input(inner);
     if inner.pid.is_none() && inner.stop.is_none() {
         return;
     }
