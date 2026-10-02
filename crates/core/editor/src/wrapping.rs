@@ -75,6 +75,11 @@ impl Editor {
         self.word_wrap_override
     }
 
+    /// Carries a document's Alt+Z state over to a replacement editor.
+    pub fn set_word_wrap_override(&mut self, state: Option<bool>) {
+        self.word_wrap_override = state;
+    }
+
     /// VS Code `ToggleWordWrapAction.run`: clears the override if there is one, else sets it
     /// to the opposite of the current state.
     pub fn toggle_word_wrap(&mut self) {

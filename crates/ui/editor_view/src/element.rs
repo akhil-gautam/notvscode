@@ -51,6 +51,8 @@ pub struct Prepaint {
     hints: Vec<(ShapedLine, f32, f32)>,
     /// The folding controls' chevrons with their x and y.
     fold_icons: Vec<(ShapedLine, f32, f32)>,
+    /// The wrap indicator of each row that has one, with its x and y in the element.
+    wrap_indicators: Vec<(ShapedLine, f32, f32)>,
     numbers: Vec<(ShapedLine, f32)>,
     style: EditorStyle,
     focused: bool,
@@ -279,6 +281,24 @@ fn fold_icons(
         .collect()
 }
 
+/// The `↩` of each planned row that continues, with its x and y in the element.
+fn wrap_indicators(
+    window: &mut Window,
+    style: &EditorStyle,
+    plan: &RenderPlan,
+) -> Vec<(ShapedLine, f32, f32)> {
+    if plan.rows.iter().all(|r| r.indicator_x.is_none()) {
+        return Vec::new();
+    }
+    let text = plan::WRAP_INDICATOR.to_string();
+    let run = plain_run(style, text.len(), style.word_wrap_indicator_color);
+    let shaped = shape(window, style, text, &[run]);
+    plan.rows
+        .iter()
+        .filter_map(|r| Some((shaped.clone(), r.indicator_x?, r.y)))
+        .collect()
+}
+
 fn hint_lines(
     window: &mut Window,
     style: &EditorStyle,
@@ -392,6 +412,39 @@ impl Element for EditorElement {
                 metrics.minimap_width =
                     plan::MinimapLayout::new(&metrics, text_x, total, scroll, max).width;
             }
+            // Wrap at what the text area holds (after the minimap's width): the document's own
+            // Alt+Z state wins over the setting. The rows below are the wrapped ones.
+            let mode = match view.editor.word_wrap_override() {
+                Some(true) => nv_settings::WordWrap::On,
+                Some(false) => nv_settings::WordWrap::Off,
+                None => style.word_wrap,
+            };
+            view.viewport_wrapping = plan::is_viewport_wrapping(mode);
+            let spec = metrics
+                .wrapping_column(
+                    lines,
+                    mode,
+                    style.word_wrap_column,
+                    style.display.word_wrap_indicator,
+                )
+                .map(|column| nv_display::WrapSpec {
+                    column,
+                    indent: match style.display.wrapping_indent {
+                        nv_settings::WrappingIndent::None => nv_display::WrapIndent::None,
+                        nv_settings::WrappingIndent::Same => nv_display::WrapIndent::Same,
+                        nv_settings::WrappingIndent::Indent => nv_display::WrapIndent::Indent,
+                        nv_settings::WrappingIndent::DeepIndent => {
+                            nv_display::WrapIndent::DeepIndent
+                        }
+                    },
+                    word_break: match style.display.word_break {
+                        nv_settings::WordBreak::Normal => nv_display::WordBreak::Normal,
+                        nv_settings::WordBreak::KeepAll => nv_display::WordBreak::KeepAll,
+                    },
+                    tab_size: view.editor.options.tab_size,
+                });
+            view.editor.set_wrap(spec);
+            let total = view.editor.display_row_count();
             let rows = plan::editor_rows_to_shape(&view.editor, &metrics);
             let marked = view.marked.clone();
             let key = RowsKey {
@@ -477,7 +530,10 @@ impl Element for EditorElement {
                 .filter(|(l, _)| visible.contains(&l.row))
                 .map(|(_, s)| s.width().as_f32().ceil())
                 .fold(0.0, f32::max);
-            view.max_line_width = if visible.start == 0 && visible.end == total {
+            view.max_line_width = if view.viewport_wrapping {
+                // Wrapped text never scrolls sideways.
+                0.0
+            } else if visible.start == 0 && visible.end == total {
                 widest
             } else {
                 view.max_line_width.max(widest)
@@ -488,7 +544,7 @@ impl Element for EditorElement {
             view.scroll_x = view
                 .scroll_x
                 .trunc()
-                .clamp(0.0, metrics.max_scroll_x(lines, view.max_line_width));
+                .clamp(0.0, view.max_scroll_x_in(&metrics));
 
             let (find_matches, current_match, find_scope) = if view.editor.find_state().revealed {
                 (
@@ -523,6 +579,7 @@ impl Element for EditorElement {
                 fold_controls: style.display.show_folding_controls,
                 fold_highlight: style.display.folding_highlight,
                 font_size: style.font_size.as_f32(),
+                wrap_indicator: style.display.word_wrap_indicator,
                 guides: plan::GuideOptions {
                     indentation: style.guides.indentation,
                     highlight_active: style.guides.highlight_active,
@@ -592,6 +649,7 @@ impl Element for EditorElement {
                 .collect();
             let hints = hint_lines(window, &style, &plan, &lines_out);
             let fold_icons = fold_icons(window, &style, &plan);
+            let wrap_indicators = wrap_indicators(window, &style, &plan);
             // The find widget fits the editor's width: draw it again once that changes.
             if view.editor.find_state().revealed
                 && view.layout.as_ref().map(|l| l.bounds.size.width) != Some(bounds.size.width)
@@ -649,6 +707,7 @@ impl Element for EditorElement {
                 lines: lines_out,
                 hints,
                 fold_icons,
+                wrap_indicators,
                 numbers,
                 style,
                 focused: state.focused,
@@ -807,6 +866,12 @@ impl Element for EditorElement {
                 );
                 if let Err(err) = line.paint(at, lh, TextAlign::Left, None, window, cx) {
                     tracing::warn!(%err, "failed to paint line");
+                }
+            }
+            for (indicator, x, y) in &prepaint.wrap_indicators {
+                let at = point(origin.x + px(*x), origin.y + px(*y));
+                if let Err(err) = indicator.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint a wrap indicator");
                 }
             }
             for (hint, x, y) in &prepaint.hints {

@@ -373,3 +373,24 @@ fn editor_style_carries_the_display_settings(cx: &mut TestAppContext) {
     with_user_settings(cx, &h, r#"{ "editor.showFoldingControls": "always" }"#);
     assert_eq!(shows(&h, cx), nv_settings::ShowFoldingControls::Always);
 }
+
+#[gpui::test]
+fn editor_style_carries_the_wrap_settings(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let rs = h.file("main.rs", "fn main() {}\n");
+    h.open(cx, &rs);
+    with_user_settings(
+        cx,
+        &h,
+        r#"{ "editor.wordWrap": "bounded", "editor.wordWrapColumn": 100 }"#,
+    );
+    let (mode, column) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let style = wb.active_view().unwrap().read(cx).style().clone();
+            (style.word_wrap, style.word_wrap_column)
+        })
+        .unwrap();
+    assert_eq!(mode, nv_settings::WordWrap::Bounded);
+    assert_eq!(column, 100);
+}

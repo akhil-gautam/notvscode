@@ -6,8 +6,9 @@ use nv_editor::{
     BracketClass, BracketMark, DiagnosticDecoration, Editor, InlineStyle, SemanticToken, Squiggle,
     ZoneId,
 };
-use nv_settings::ShowFoldingControls;
+use nv_settings::{ShowFoldingControls, WordWrap};
 use nv_syntax::HighlightId;
+use nv_text::Affinity;
 use std::{borrow::Borrow, fmt::Write as _, ops::Range, rc::Rc};
 
 /// VS Code `glyphMarginDecorationLaneCount` with no glyph decorations (`Loe`:
@@ -46,6 +47,16 @@ pub const SLIDER_RADIUS: f32 = 4.0;
 pub const ROUNDED_PIECE_WIDTH: f32 = 10.0;
 /// The squiggle images are 3px tall, drawn at the bottom of the decoration's line box.
 pub const SQUIGGLE_HEIGHT: f32 = 3.0;
+
+/// The character `editor.wordWrapIndicator` draws at the wrapping column of rows that
+/// continue (`_Kt`, U+21A9).
+pub const WRAP_INDICATOR: char = '\u{21a9}';
+
+/// Whether `mode` wraps at the viewport's edge (VS Code `isViewportWrapping`): no horizontal
+/// scrolling.
+pub fn is_viewport_wrapping(mode: WordWrap) -> bool {
+    matches!(mode, WordWrap::On | WordWrap::Bounded)
+}
 
 /// A quick diff mark's place in the line decorations lane (`.dirty-diff-glyph{margin-left:5px}`)
 /// and width (`scm.diffDecorationsGutterWidth`, 3).
@@ -260,6 +271,28 @@ impl Metrics {
         self.gutter(total_rows).content_left
     }
 
+    /// VS Code `computeLayout`'s wrapping column; `None` when the mode does not wrap. `lines`
+    /// is the number of buffer lines. The room is the text area less the vertical scrollbar
+    /// and 2px, in typical half-width chars.
+    pub fn wrapping_column(
+        &self,
+        lines: u32,
+        mode: WordWrap,
+        word_wrap_column: u32,
+        indicator: bool,
+    ) -> Option<u32> {
+        let viewport = ((self.content_width(lines) - SCROLLBAR_WIDTH - 2.0) / self.digit_width)
+            .floor() as i64
+            - i64::from(indicator);
+        let viewport = viewport.clamp(1, i64::from(u32::MAX)) as u32;
+        match mode {
+            WordWrap::Off => None,
+            WordWrap::On => Some(viewport),
+            WordWrap::Bounded => Some(viewport.min(word_wrap_column)),
+            WordWrap::WordWrapColumn => Some(word_wrap_column),
+        }
+    }
+
     /// Rows that fit entirely (page moves, reveal).
     pub fn full_rows(&self) -> u32 {
         ((self.height / self.line_height).floor() as u32).max(1)
@@ -392,6 +425,8 @@ pub struct ViewState {
     pub fold_highlight: bool,
     /// The editor's font size; 0 derives it from the line height (1.5 times the size).
     pub font_size: f32,
+    /// `editor.wordWrapIndicator`: continued rows get a `↩` at the wrapping column.
+    pub wrap_indicator: bool,
 }
 
 /// What the plan needs to draw the indent guides (`editor.guides.indentation` and
@@ -631,6 +666,10 @@ pub struct PlannedRow {
     pub active: bool,
     pub text: String,
     pub runs: Vec<Run>,
+    /// Another row of the same buffer line follows.
+    pub continues: bool,
+    /// Where the wrap indicator is drawn (the element's x), on rows that continue.
+    pub indicator_x: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1002,8 +1041,18 @@ fn indent_guide_rects(
     let (Some(&(_, first)), Some(&(_, last))) = (shown.first(), shown.last()) else {
         return;
     };
-    let rows: Vec<usize> = shown.iter().map(|&(_, r)| r).collect();
-    let counts = editor.indent_guides(&rows);
+    // The rows of a wrapped line repeat its buffer row: the guides are worked out once.
+    let mut rows: Vec<usize> = shown.iter().map(|&(_, r)| r).collect();
+    rows.dedup();
+    let counts_once = editor.indent_guides(&rows);
+    let mut counts = Vec::with_capacity(shown.len());
+    let mut unique = 0;
+    for (i, &(_, r)) in shown.iter().enumerate() {
+        if i > 0 && shown[i - 1].1 != r {
+            unique += 1;
+        }
+        counts.push(counts_once[unique]);
+    }
     // The guide of the primary cursor's line, looked for over the rows shown and one more.
     let active = state.guides.highlight_active.then(|| {
         let line = editor
@@ -1096,6 +1145,22 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         let ix = lines.partition_point(|l| l.buffer_start <= offset);
         (ix > 0 && offset <= ends[ix - 1]).then(|| ix - 1)
     };
+    // The row a cursor is drawn on: on a wrap boundary, `Before` is the end of the row above.
+    let line_at = |offset: usize, affinity: Affinity| {
+        let ix = line_of(offset)?;
+        let above = ix.checked_sub(1).map(|a| lines[a]);
+        Some(match above {
+            Some(a)
+                if affinity == Affinity::Before
+                    && a.continues
+                    && lines[ix].buffer_start == offset
+                    && a.buffer_row == lines[ix].buffer_row =>
+            {
+                ix - 1
+            }
+            _ => ix,
+        })
+    };
     // Selections are sorted: only those touching `lines` matter.
     let (first_byte, last_byte) = match (lines.first(), ends.last()) {
         (Some(l), Some(&e)) => (l.buffer_start, e),
@@ -1107,21 +1172,27 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             .iter()
             .take_while(move |s| !lines.is_empty() && s.start() <= last_byte)
     };
-    let primary_row = line_of(editor.selections().primary().head).map(|ix| lines[ix].row);
+    // The active number is the first row of the primary cursor's buffer line.
+    let primary_line = editor
+        .rope()
+        .byte_to_line(editor.selections().primary().head) as u32;
 
+    let wrap_column = editor.wrap_spec().map(|w| w.column);
     let rows: Vec<PlannedRow> = lines
         .iter()
         .filter(|l| in_view(l.row))
         .map(|l| PlannedRow {
             row: l.row,
             y: y_of(l.row),
-            number: match &state.decorations.numbers {
-                Some(numbers) => l
+            // Only a line's first row has a number.
+            number: match (&state.decorations.numbers, l.wrap_index) {
+                (_, 1..) => None,
+                (Some(numbers), _) => l
                     .buffer_row
                     .and_then(|r| numbers.get(r as usize).copied().flatten()),
-                None => l.buffer_row.map(|r| r + 1),
+                (None, _) => l.buffer_row.map(|r| r + 1),
             },
-            active: primary_row == Some(l.row),
+            active: l.wrap_index == 0 && l.buffer_row == Some(primary_line),
             text: l.text.clone(),
             runs: runs_with(
                 l,
@@ -1134,6 +1205,10 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                     state.link.as_ref(),
                 ),
             ),
+            continues: l.continues,
+            indicator_x: wrap_column
+                .filter(|_| state.wrap_indicator && l.continues)
+                .map(|c| origin_x + c as f32 * m.digit_width),
         })
         .collect();
 
@@ -1201,7 +1276,9 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     if sels.iter().all(|s| s.is_empty()) {
         let mut highlighted: Vec<u32> = Vec::new();
         for s in touching() {
-            let Some(ix) = line_of(s.head) else { continue };
+            let Some(ix) = line_at(s.head, s.affinity) else {
+                continue;
+            };
             let row = lines[ix].row;
             if highlighted.contains(&row) || !in_view(row) {
                 continue;
@@ -1226,12 +1303,17 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             if s.end() < start || s.start() > end {
                 continue;
             }
+            // A selection that only touches a wrap boundary has nothing on the row it does
+            // not cover.
+            if (l.wrap_index > 0 && s.end() <= start) || (l.continues && s.start() >= end) {
+                continue;
+            }
             let a = s.start().max(start) - start;
             let b = s.end().min(end) - start;
             let x0 = measure.x_for_index(l, l.text_index(a));
             let mut x1 = measure.x_for_index(l, l.text_index(b));
             // A selected line break shows as one typical half-width char.
-            if s.end() > end {
+            if s.end() > end && !l.continues {
                 x1 += m.digit_width;
             }
             let left = x0.round();
@@ -1351,7 +1433,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             }
             let x0 = measure.x_for_index(l, l.text_index(r.start.max(start) - start));
             let mut x1 = measure.x_for_index(l, l.text_index(r.end.min(end) - start));
-            if r.end > end {
+            if r.end > end && !l.continues {
                 x1 += m.digit_width;
             }
             if x1 > x0 {
@@ -1530,7 +1612,9 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     .collect();
     if state.focused && state.cursor_visible {
         for s in touching() {
-            let Some(ix) = line_of(s.head) else { continue };
+            let Some(ix) = line_at(s.head, s.affinity) else {
+                continue;
+            };
             let l = &lines[ix];
             if !in_view(l.row) {
                 continue;
@@ -1582,7 +1666,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     };
     let fold_marks: Vec<FoldMark> = lines
         .iter()
-        .filter(|l| controls && in_view(l.row))
+        .filter(|l| controls && l.wrap_index == 0 && in_view(l.row))
         .filter_map(|l| {
             let region = header(l.buffer_row?)?;
             Some(FoldMark {
@@ -1723,6 +1807,10 @@ fn squiggles(
             if d.range.end == start && d.range.start < start {
                 continue;
             }
+            // And one starting at a break lies wholly on the next row.
+            if l.continues && d.range.start >= end && d.range.end > d.range.start {
+                continue;
+            }
             let x0 = measure.x_for_index(l, l.text_index(d.range.start.max(start) - start));
             let x1 = measure.x_for_index(l, l.text_index(d.range.end.min(end) - start));
             let (mut x, mut w) = (x0.round(), (x1 - x0).round());
@@ -1857,10 +1945,20 @@ fn slider_size_and_ratio(visible: f32, opposite: f32, scroll_size: f32) -> Optio
     Some((available, size, ratio))
 }
 
-/// Byte length of the whole buffer line behind `l` (not just its rendered part).
+/// Byte length of the buffer text behind `l`, from its start (not just its rendered part): to
+/// the end of the line, or to the break of a row that continues.
 fn line_full_len(editor: &Editor, l: &DisplayLine) -> usize {
     match l.buffer_row {
-        Some(r) => editor.rope().line_range(r as usize).len(),
+        Some(_) if l.continues => editor
+            .display_map()
+            .row_range(editor.rope(), l.row)
+            .end
+            .saturating_sub(l.buffer_start),
+        Some(r) => editor
+            .rope()
+            .line_range(r as usize)
+            .end
+            .saturating_sub(l.buffer_start),
         None => l.buffer_len,
     }
 }

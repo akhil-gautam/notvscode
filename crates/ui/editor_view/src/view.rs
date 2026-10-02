@@ -14,7 +14,7 @@ use nv_command::Args;
 use nv_display::{DisplayLine, DisplayPoint};
 use nv_editor::{ClickKind, ClipboardPayload, Editor};
 use nv_keymap::ContextKeys;
-use nv_text::{Bias, SelRange, Selections};
+use nv_text::{Affinity, Bias, SelRange, Selections};
 use nv_widgets::busy::{self, Unavailable};
 use std::{
     ops::Range,
@@ -34,7 +34,7 @@ const REVEAL_LEFT_PADDING: f32 = 30.0;
 const REVEAL_RIGHT_PADDING: f32 = 15.0;
 
 /// Context keys an editor owns; the shell clears them all when no editor has focus.
-pub const CONTEXT_KEYS: [&str; 12] = [
+pub const CONTEXT_KEYS: [&str; 16] = [
     "editorTextFocus",
     "editorFocus",
     "textInputFocus",
@@ -43,6 +43,10 @@ pub const CONTEXT_KEYS: [&str; 12] = [
     "editorLangId",
     "editorReadonly",
     "foldingEnabled",
+    "editorWordWrap",
+    "canToggleWordWrap",
+    "isWordWrapMinified",
+    "isDominatedByLongLines",
     "findWidgetVisible",
     "findInputFocussed",
     "replaceInputFocussed",
@@ -223,6 +227,8 @@ pub struct EditorView {
     pub(crate) scroll_x: f32,
     /// VS Code `_maxLineWidth`: the widest line painted since the last full view.
     pub(crate) max_line_width: f32,
+    /// The last frame wrapped at the viewport's edge (`on` or `bounded`): no horizontal scroll.
+    pub(crate) viewport_wrapping: bool,
     /// The selections changed: scroll the primary into view horizontally at the next frame.
     pub(crate) reveal_x: bool,
     autoscroll: Option<Autoscroll>,
@@ -346,6 +352,7 @@ impl EditorView {
             cursor_visible: true,
             scroll_x: 0.0,
             max_line_width: 0.0,
+            viewport_wrapping: false,
             reveal_x: false,
             autoscroll: None,
             slider_drag: None,
@@ -490,6 +497,8 @@ impl EditorView {
             .map(|r| SelRange::new(map(r.anchor), map(r.head)))
             .collect();
         editor.set_selections(Selections::from_ranges(ranges, selections.primary_index()));
+        // Alt+Z belongs to the document, whichever editor holds it.
+        editor.set_word_wrap_override(self.editor.word_wrap_override());
         self.editor = editor;
         self.cache.clear();
         self.forget_rows();
@@ -506,10 +515,17 @@ impl EditorView {
 
     /// How far the text scrolls right, as of the last frame (0 before one).
     pub fn max_scroll_x(&self) -> f32 {
-        self.layout.as_ref().map_or(0.0, |l| {
-            l.metrics
-                .max_scroll_x(plan::line_count(&self.editor), self.max_line_width)
-        })
+        self.layout
+            .as_ref()
+            .map_or(0.0, |l| self.max_scroll_x_in(&l.metrics))
+    }
+
+    /// [`Self::max_scroll_x`] for `m`: none while the text wraps at the viewport's edge.
+    pub(crate) fn max_scroll_x_in(&self, m: &Metrics) -> f32 {
+        if self.viewport_wrapping {
+            return 0.0;
+        }
+        m.max_scroll_x(plan::line_count(&self.editor), self.max_line_width)
     }
 
     /// Scroll to `row` (clamped to the rows) and `x` (whole pixels up to
@@ -603,10 +619,7 @@ impl EditorView {
 
     /// Scroll horizontally, clamped to what the widest painted line allows.
     pub fn set_scroll_x(&mut self, x: f32, cx: &mut Context<Self>) {
-        let max = self.layout.as_ref().map_or(0.0, |l| {
-            l.metrics
-                .max_scroll_x(plan::line_count(&self.editor), self.max_line_width)
-        });
+        let max = self.max_scroll_x();
         let x = x.trunc().clamp(0.0, max);
         if x != self.scroll_x {
             self.scroll_x = x;
@@ -766,6 +779,12 @@ impl EditorView {
         ctx.set("editorLangId", self.editor.language().id);
         ctx.set_bool("editorReadonly", self.editor.options.read_only);
         ctx.set_bool("foldingEnabled", self.editor.folding_enabled());
+        ctx.set_bool("editorWordWrap", self.editor.wrap_spec().is_some());
+        // Only a focused editor writes its keys, and every editor here can toggle its wrap.
+        ctx.set_bool("canToggleWordWrap", true);
+        // The minified-file heuristics are not ported.
+        ctx.set_bool("isWordWrapMinified", false);
+        ctx.set_bool("isDominatedByLongLines", false);
         ctx.set_bool("messageVisible", self.message.is_some());
         let snippet = self.editor.in_snippet_mode();
         ctx.set_bool("inSnippetMode", snippet);
@@ -845,29 +864,47 @@ impl EditorView {
     /// Buffer offset under a window position (clamped into the text area), at the current
     /// scroll position (which a drag autoscroll moves between frames).
     pub(crate) fn offset_for_position(&self, position: Point<Pixels>) -> usize {
+        self.hit_test(position).0
+    }
+
+    /// The offset under a window position and which row a boundary offset belongs to: a
+    /// pointer past the last char of a row that continues is on that row (`Before`), anywhere
+    /// else the offset belongs to the row below it.
+    pub(crate) fn hit_test(&self, position: Point<Pixels>) -> (usize, Affinity) {
         let Some(l) = &self.layout else {
-            return self.editor.selections().primary().head;
+            return (self.editor.selections().primary().head, Affinity::After);
         };
         let local_y = (position.y - l.bounds.origin.y).as_f32();
         let row_f = self.editor.scroll_row() + local_y / l.metrics.line_height;
         let last = self.editor.display_row_count().saturating_sub(1);
         if row_f < 0.0 {
-            return 0;
+            return (0, Affinity::After);
         }
         if row_f >= self.editor.layout_row(last) + 1.0 {
-            return self.editor.rope().len_bytes();
+            return (self.editor.rope().len_bytes(), Affinity::After);
         }
         let row = self.editor.row_at_layout(row_f);
         let x = (position.x - l.bounds.origin.x).as_f32() - l.text_x + self.scroll_x;
         match l.rows.iter().find(|(line, _)| line.row == row) {
             Some((line, shaped)) => {
                 let ix = closest_text_index(line, shaped, gpui::px(x.max(0.0)));
-                line.buffer_start + line.buffer_col(ix, Bias::Left)
+                let affinity = if line.continues && ix >= line.text.len() {
+                    Affinity::Before
+                } else {
+                    Affinity::After
+                };
+                (
+                    line.buffer_start + line.buffer_col(ix, Bias::Left),
+                    affinity,
+                )
             }
             None => {
                 let col = (x.max(0.0) / l.metrics.digit_width).round() as u32;
-                self.editor
-                    .offset_at(DisplayPoint::new(row, col), Bias::Left)
+                (
+                    self.editor
+                        .offset_at(DisplayPoint::new(row, col), Bias::Left),
+                    Affinity::After,
+                )
             }
         }
     }
@@ -1213,8 +1250,11 @@ impl EditorView {
             }
             None => {
                 self.autoscroll = None;
-                let offset = self.offset_for_position(position);
-                self.update_editor(cx, |ed| ed.mouse_drag(offset));
+                let (offset, affinity) = self.hit_test(position);
+                self.update_editor(cx, |ed| {
+                    ed.mouse_drag(offset);
+                    ed.set_primary_affinity(affinity_at(ed, offset, affinity));
+                });
             }
         }
     }
@@ -1314,7 +1354,7 @@ impl EditorView {
         let scroll = self.editor.scroll_row();
         let offset = if below {
             let total = plan::line_count(&self.editor);
-            let long_lines = m.max_scroll_x(total, self.max_line_width) > 0.0;
+            let long_lines = self.max_scroll_x_in(&m) > 0.0;
             let bar = if long_lines {
                 plan::HORIZONTAL_SCROLLBAR_HEIGHT
             } else {
@@ -1460,10 +1500,13 @@ impl EditorView {
         // first, so the IME has finished; the text stays and is no longer marked.
         self.marked = None;
         self.autoscroll = None;
-        let offset = self.offset_for_position(ev.position);
+        let (offset, affinity) = self.hit_test(ev.position);
         let kind = ClickKind::from_count(ev.click_count);
         let (shift, alt) = (ev.modifiers.shift, ev.modifiers.alt);
-        self.update_editor(cx, |ed| ed.mouse_down(offset, kind, shift, alt));
+        self.update_editor(cx, |ed| {
+            ed.mouse_down(offset, kind, shift, alt);
+            ed.set_primary_affinity(affinity_at(ed, offset, affinity));
+        });
         if kind == ClickKind::Single {
             self.link_mouse_down(ev.modifiers, offset);
         } else {
@@ -1549,6 +1592,16 @@ pub(crate) fn reveal_x(
         (box_end - len).max(0.0)
     } else {
         scroll_x
+    }
+}
+
+/// The affinity a click or drag that landed on `offset` gives the cursor: `Before` only counts
+/// where the cursor really is.
+fn affinity_at(ed: &Editor, offset: usize, affinity: Affinity) -> Affinity {
+    if ed.selections().primary().head == offset {
+        affinity
+    } else {
+        Affinity::After
     }
 }
 

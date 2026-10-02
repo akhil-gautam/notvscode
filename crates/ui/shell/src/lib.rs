@@ -78,7 +78,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 106] = [
+pub const CONTEXT_KEYS: [&str; 110] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -97,6 +97,10 @@ pub const CONTEXT_KEYS: [&str; 106] = [
     "editorLangId",
     "editorReadonly",
     "foldingEnabled",
+    "editorWordWrap",
+    "canToggleWordWrap",
+    "isWordWrapMinified",
+    "isDominatedByLongLines",
     "findWidgetVisible",
     "findInputFocussed",
     "replaceInputFocussed",

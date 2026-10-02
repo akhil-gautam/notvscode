@@ -34,6 +34,7 @@ fn display_commands_are_exactly_these_ids() {
             "editor.createFoldingRangeFromSelection",
             "editor.removeManualFoldingRanges",
             "editor.toggleImportFold",
+            "editor.action.toggleWordWrap",
         ]
     );
 }

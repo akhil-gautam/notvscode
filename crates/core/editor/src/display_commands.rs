@@ -125,6 +125,12 @@ pub const DISPLAY_COMMANDS: &[EditorCommand] = &[
         Movement,
         toggle_import_fold,
     ),
+    cmd(
+        "editor.action.toggleWordWrap",
+        "View: Toggle Word Wrap",
+        Movement,
+        toggle_word_wrap,
+    ),
 ];
 
 // ---- the helpers (`GIe`, `Dpt`, `sKi`, `GKo`, `qKo`, `aKi`, `Ojt`) -----------------------
@@ -329,6 +335,11 @@ fn fold_all(ed: &mut Editor, _: &Args) -> R {
 
 fn unfold_all(ed: &mut Editor, _: &Args) -> R {
     act(ed, |ed| collapse_levels(ed.folding(), false, u32::MAX, &[]))
+}
+
+fn toggle_word_wrap(ed: &mut Editor, _: &Args) -> R {
+    ed.toggle_word_wrap();
+    Ok(())
 }
 
 fn fold_level(ed: &mut Editor, args: &Args, level: u32) -> R {

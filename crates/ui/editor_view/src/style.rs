@@ -89,6 +89,11 @@ pub struct EditorStyle {
     pub fold_control: Hsla,
     /// The folding, wrapping, ruler, cursor and highlight settings the view reads.
     pub display: nv_settings::DisplaySettings,
+    /// `editor.wordWrap` and `editor.wordWrapColumn`; Alt+Z overrides them per document.
+    pub word_wrap: nv_settings::WordWrap,
+    pub word_wrap_column: u32,
+    /// `editorWordWrapIndicator.foreground`: the `↩` of `editor.wordWrapIndicator`.
+    pub word_wrap_indicator_color: Hsla,
 }
 
 /// The colours of inlay hints by kind, as (background, foreground), and
@@ -522,6 +527,13 @@ impl EditorStyle {
             fold_background: color("editor.foldBackground"),
             fold_control: color("editorGutter.foldingControlForeground"),
             display: nv_settings::DisplaySettings::default(),
+            word_wrap: nv_settings::WordWrap::Off,
+            word_wrap_column: 80,
+            word_wrap_indicator_color: theme
+                .color("editorWordWrapIndicator.foreground")
+                .or_else(|| theme.color("editorWhitespace.foreground"))
+                .map(hsla)
+                .unwrap_or(foreground),
         }
     }
 
