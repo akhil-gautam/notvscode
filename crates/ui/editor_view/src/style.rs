@@ -83,6 +83,8 @@ pub struct EditorStyle {
     pub inlay: InlayStyle,
     /// `editor.foldPlaceholderForeground`: the folded range's `⋯`.
     pub fold_placeholder: Hsla,
+    /// The folding, wrapping, ruler, cursor and highlight settings the view reads.
+    pub display: nv_settings::DisplaySettings,
 }
 
 /// The colours of inlay hints by kind, as (background, foreground), and
@@ -513,6 +515,7 @@ impl EditorStyle {
                 .color("editor.foldPlaceholderForeground")
                 .map(hsla)
                 .unwrap_or(foreground),
+            display: nv_settings::DisplaySettings::default(),
         }
     }
 

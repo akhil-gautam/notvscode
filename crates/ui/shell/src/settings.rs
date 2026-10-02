@@ -393,6 +393,7 @@ pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
     let mut style = EditorStyle::from_theme(&cx.global::<ThemeGlobal>().0);
     style.font_family = resolve_font_family(&settings.editor.font_family, names).into();
     style.font_size = px(settings.editor.font_size);
+    style.display = settings.editor.display.clone();
     style.line_height = px(settings.editor.line_height);
     let brackets = &settings.editor.bracket_pair_colorization;
     style.brackets.enabled = brackets.enabled;

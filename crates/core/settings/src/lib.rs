@@ -3,10 +3,17 @@
 //! reads. No UI dependencies; the shell loads the files and watches them.
 // `Layer::defaults` is one big `json!` literal; every setting adds a macro step.
 #![recursion_limit = "256"]
+mod display_settings;
 mod layer;
 mod terminal;
 mod typed;
 
+pub use display_settings::{
+    CursorStyle, DisplaySettings, FoldingStrategy, LineNumbers, MatchBrackets, MinimapAutohide,
+    MinimapSide, MinimapSize, RenderFinalNewline, RenderLineHighlight, Ruler,
+    SelectedTextMatchMode, ShowFoldingControls, StickyModel, StickyScrollSettings, WordBreak,
+    WrappingIndent, WrappingStrategy,
+};
 pub use layer::{Layer, SettingsError};
 pub use terminal::{
     DetectLocale, InactiveCursorStyle, MultiLinePasteWarning, SplitCwd, TabsHideCondition,

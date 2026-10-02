@@ -220,6 +220,9 @@ impl Layer {
         {
             all.extend(terminal);
         }
+        if let Value::Object(all) = &mut defaults {
+            all.extend(crate::display_settings::defaults());
+        }
         Self::from_value(defaults).expect("defaults are an object")
     }
 

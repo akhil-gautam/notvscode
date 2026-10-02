@@ -351,3 +351,25 @@ fn a_broken_user_settings_file_reports_to_the_status_bar(cx: &mut TestAppContext
     cx.run_until_parked();
     assert_eq!(status(&h, cx), None);
 }
+
+#[gpui::test]
+fn editor_style_carries_the_display_settings(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let rs = h.file("main.rs", "fn main() {}\n");
+    h.open(cx, &rs);
+    let shows = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view()
+                    .unwrap()
+                    .read(cx)
+                    .style()
+                    .display
+                    .show_folding_controls
+            })
+            .unwrap()
+    };
+    assert_eq!(shows(&h, cx), nv_settings::ShowFoldingControls::Mouseover);
+    with_user_settings(cx, &h, r#"{ "editor.showFoldingControls": "always" }"#);
+    assert_eq!(shows(&h, cx), nv_settings::ShowFoldingControls::Always);
+}

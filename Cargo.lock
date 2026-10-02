@@ -3859,6 +3859,7 @@ dependencies = [
  "nv_editor",
  "nv_icons",
  "nv_keymap",
+ "nv_settings",
  "nv_syntax",
  "nv_text",
  "nv_theme",
