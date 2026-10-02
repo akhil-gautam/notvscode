@@ -1,0 +1,570 @@
+//! Soft wrap: the break algorithm and the wrapped row mapping.
+#![allow(clippy::single_range_in_vec_init)]
+use nv_display::wrap::scans;
+use nv_display::{
+    BREAK_AFTER, BREAK_BEFORE, DisplayMap, DisplayPoint, InjectSide, InjectStyle, Injection,
+    WordBreak, WrapIndent, WrapSpec, can_break, char_class, char_columns, compute_breaks,
+    wrap_indent_columns,
+};
+use nv_text::{Affinity, Bias, Rope};
+use proptest::prelude::*;
+
+fn spec(column: u32) -> WrapSpec {
+    WrapSpec {
+        column,
+        indent: WrapIndent::None,
+        word_break: WordBreak::Normal,
+        tab_size: 4,
+    }
+}
+
+fn offsets(text: &str, spec: &WrapSpec) -> Option<Vec<u32>> {
+    compute_breaks(text, spec).map(|b| b.offsets)
+}
+
+#[test]
+fn a_line_that_fits_has_no_breaks() {
+    assert_eq!(offsets("abcde", &spec(5)), None);
+    assert_eq!(offsets("", &spec(1)), None);
+    assert_eq!(offsets("a", &spec(1)), None);
+    assert_eq!(
+        offsets("abcdef", &spec(0)),
+        None,
+        "a column below 1 never wraps"
+    );
+}
+
+#[test]
+fn breaks_after_a_space_so_the_space_stays_on_the_upper_row() {
+    assert_eq!(offsets("hello world", &spec(8)), Some(vec![6]));
+}
+
+#[test]
+fn a_word_longer_than_the_column_breaks_every_column_chars() {
+    assert_eq!(offsets("abcdefghijklmnop", &spec(5)), Some(vec![5, 10, 15]));
+}
+
+#[test]
+fn the_last_opportunity_wins() {
+    assert_eq!(offsets("aaaa bbbb cccc", &spec(10)), Some(vec![10]));
+}
+
+#[test]
+fn breaks_before_an_opening_bracket() {
+    assert_eq!(offsets("foo(bar)", &spec(5)), Some(vec![3]));
+}
+
+#[test]
+fn breaks_after_a_comma() {
+    assert_eq!(offsets("foo,bar", &spec(5)), Some(vec![4]));
+}
+
+#[test]
+fn tabs_count_to_the_next_tab_stop() {
+    assert_eq!(offsets("ab\tcd ef", &spec(6)), Some(vec![3]));
+}
+
+#[test]
+fn fullwidth_chars_take_two_columns_and_cjk_may_break_between_chars() {
+    assert_eq!(offsets("日本語日本語", &spec(5)), Some(vec![6, 12]));
+}
+
+#[test]
+fn keep_all_stops_breaking_between_cjk_characters() {
+    let normal = spec(7);
+    let keep = WrapSpec {
+        word_break: WordBreak::KeepAll,
+        ..normal
+    };
+    assert_eq!(offsets("ab日本cdef", &normal), Some(vec![8]));
+    assert_eq!(offsets("ab日本cdef", &keep), Some(vec![9]));
+}
+
+#[test]
+fn a_non_bmp_char_is_two_columns_and_never_split() {
+    let text = "a😀😀😀";
+    let breaks = offsets(text, &spec(4)).unwrap();
+    assert!(breaks.iter().all(|&o| text.is_char_boundary(o as usize)));
+    let mut rows = Vec::new();
+    let mut start = 0;
+    for &o in breaks.iter().chain([&(text.len() as u32)]) {
+        rows.push(&text[start..o as usize]);
+        start = o as usize;
+    }
+    assert_eq!(rows, ["a😀", "😀😀"]);
+}
+
+#[test]
+fn the_wrap_indent_follows_the_setting() {
+    let with = |indent| WrapSpec { indent, ..spec(80) };
+    let all = [
+        WrapIndent::None,
+        WrapIndent::Same,
+        WrapIndent::Indent,
+        WrapIndent::DeepIndent,
+    ];
+    let columns = |text: &str| all.map(|i| wrap_indent_columns(text, &with(i)));
+    assert_eq!(columns("    x"), [0, 4, 8, 12]);
+    assert_eq!(columns("  x"), [0, 2, 4, 8]);
+    assert_eq!(wrap_indent_columns("\t\tx", &with(WrapIndent::Same)), 8);
+    assert_eq!(columns("   "), [0, 0, 0, 0], "a blank line has no indent");
+    assert_eq!(columns(""), [0, 0, 0, 0]);
+    let narrow = WrapSpec {
+        indent: WrapIndent::DeepIndent,
+        ..spec(9)
+    };
+    assert_eq!(wrap_indent_columns("  x", &narrow), 0, "8 + 2 > 9");
+}
+
+#[test]
+fn continuation_rows_have_the_narrower_width_and_the_indent() {
+    let same = WrapSpec {
+        indent: WrapIndent::Same,
+        ..spec(10)
+    };
+    let b = compute_breaks("    abcdefghij kl", &same).unwrap();
+    assert_eq!(b.offsets, [10, 15]);
+    assert_eq!(b.indent, 4);
+}
+
+#[test]
+fn an_opportunity_further_back_than_a_continuation_row_is_ignored() {
+    let same = WrapSpec {
+        indent: WrapIndent::Same,
+        ..spec(10)
+    };
+    assert_eq!(offsets("    abcdefghij kl", &same), Some(vec![10, 15]));
+    assert_eq!(offsets("    abcdefghij kl", &spec(10)), Some(vec![4, 14]));
+}
+
+#[test]
+fn a_column_of_one_still_makes_progress() {
+    assert_eq!(offsets("abc", &spec(1)), Some(vec![1, 2]));
+    assert_eq!(offsets("日本", &spec(1)), Some(vec![3]));
+}
+
+#[test]
+fn a_bigger_tab_size_than_the_column_still_terminates() {
+    let s = WrapSpec {
+        tab_size: 100,
+        ..spec(3)
+    };
+    let breaks = offsets("\t\t\tx", &s).unwrap();
+    assert!(breaks.windows(2).all(|w| w[0] < w[1]));
+}
+
+fn any_char() -> impl Strategy<Value = char> {
+    prop_oneof![
+        8 => proptest::char::range('a', 'z'),
+        3 => Just(' '),
+        2 => Just('\t'),
+        2 => prop::sample::select(vec!['(', ')', ',', '/', '日', '本', 'ー', '\u{1}', '\u{301}', '😀', '𝄞', 'é']),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn any_text_wraps_without_panicking_and_every_break_is_inside_the_line(
+        text in proptest::collection::vec(any_char(), 0..120).prop_map(|v| v.into_iter().collect::<String>()),
+        column in 1u32..40,
+        indent in 0usize..4,
+        keep_all in any::<bool>(),
+        tab_size in 1u32..8,
+    ) {
+        let s = WrapSpec {
+            column,
+            indent: [WrapIndent::None, WrapIndent::Same, WrapIndent::Indent, WrapIndent::DeepIndent][indent],
+            word_break: if keep_all { WordBreak::KeepAll } else { WordBreak::Normal },
+            tab_size,
+        };
+        let Some(b) = compute_breaks(&text, &s) else { return Ok(()) };
+        prop_assert!(!b.offsets.is_empty());
+        prop_assert!(b.offsets.windows(2).all(|w| w[0] < w[1]));
+        prop_assert!(b.offsets.iter().all(|&o| o >= 1 && (o as usize) < text.len() && text.is_char_boundary(o as usize)));
+        if !text.contains('\t') {
+            let mut start = 0;
+            for (n, &o) in b.offsets.iter().chain([&(text.len() as u32)]).enumerate() {
+                let row = &text[start..o as usize];
+                let width: u32 = row.chars().map(|c| char_columns(c, 0, tab_size)).sum();
+                let allowed = if n == 0 { column } else { column - b.indent };
+                prop_assert!(width <= allowed || row.chars().count() == 1, "row {row:?} is {width} wide, limit {allowed}");
+                start = o as usize;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_line_that_cannot_reach_the_column_is_not_scanned() {
+    let before = scans();
+    // 5 bytes * max(4, 2) = 20 <= 20.
+    assert_eq!(offsets("abcde", &spec(20)), None);
+    assert_eq!(scans(), before);
+    // The same text at a narrower column is scanned.
+    assert_eq!(offsets("abcde", &spec(4)), Some(vec![4]));
+    assert_eq!(scans(), before + 1);
+    let rope = Rope::from_str("abcde\nfg");
+    let mut map = DisplayMap::new(4);
+    let before = scans();
+    map.set_wrap(&rope, Some(spec(20)));
+    assert_eq!(scans(), before, "short lines skip the scan");
+    assert_eq!(map.lines_wrapped(), 2, "but they are counted");
+}
+
+#[test]
+fn a_10_mb_line_wraps_in_one_pass() {
+    let text = "ab ".repeat(10 * 1024 * 1024 / 3);
+    let before = scans();
+    let b = compute_breaks(&text, &spec(80)).unwrap();
+    assert!(b.offsets.len() > 100_000);
+    assert!((*b.offsets.last().unwrap() as usize) < text.len());
+    assert_eq!(scans(), before + 1);
+}
+
+#[test]
+fn the_break_tables_match_the_bundle_defaults() {
+    assert_eq!(BREAK_AFTER.chars().count(), 100);
+    assert_eq!(BREAK_BEFORE.chars().count(), 22);
+    assert_eq!(BREAK_AFTER.chars().next(), Some(' '));
+    assert_eq!(BREAK_AFTER.chars().last(), Some('\u{ff63}'));
+    assert_eq!(BREAK_BEFORE.chars().next(), Some('('));
+    assert_eq!(BREAK_BEFORE.chars().last(), Some('\u{ff0b}'));
+    assert!(BREAK_AFTER.chars().all(|c| char_class(c) == 2));
+    assert!(BREAK_BEFORE.chars().all(|c| char_class(c) == 1));
+    assert_eq!(char_class('日'), 3);
+    assert_eq!(char_class('a'), 0);
+    assert!(can_break(' ', 'a', false));
+    assert!(!can_break('a', ' ', false));
+}
+
+// Display mapping.
+
+const W: &str = "aaaa bbbb cccc\nxy";
+
+fn wrapped(text: &str, column: u32, indent: WrapIndent) -> (Rope, DisplayMap) {
+    let rope = Rope::from_str(text);
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(
+        &rope,
+        Some(WrapSpec {
+            indent,
+            ..spec(column)
+        }),
+    );
+    (rope, map)
+}
+
+#[test]
+fn a_wrapped_line_takes_several_display_rows() {
+    let (rope, map) = wrapped(W, 10, WrapIndent::None);
+    assert_eq!(map.row_count(&rope), 3);
+    let lines = map.lines(&rope, 0..3, &[]);
+    assert_eq!(
+        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        ["aaaa bbbb ", "cccc", "xy"]
+    );
+    assert_eq!(
+        lines.iter().map(|l| l.buffer_row).collect::<Vec<_>>(),
+        [Some(0), Some(0), Some(1)]
+    );
+    assert_eq!(
+        lines.iter().map(|l| l.wrap_index).collect::<Vec<_>>(),
+        [0, 1, 0]
+    );
+    assert_eq!(
+        lines.iter().map(|l| l.continues).collect::<Vec<_>>(),
+        [true, false, false]
+    );
+    assert_eq!(
+        lines.iter().map(|l| l.buffer_start).collect::<Vec<_>>(),
+        [0, 10, 15]
+    );
+    assert_eq!(map.row_range(&rope, 1), 10..14);
+}
+
+const INDENTED: &str = "    abcdefghij kl";
+
+#[test]
+fn a_continuation_row_is_prefixed_by_the_indent() {
+    let (rope, map) = wrapped(INDENTED, 10, WrapIndent::Same);
+    let lines = map.lines(&rope, 0..3, &[]);
+    assert_eq!(lines[0].text, &INDENTED[..10]);
+    assert_eq!(lines[2].text, "    kl");
+    assert_eq!(lines[1].text, "    ghij ");
+    assert_eq!(lines[1].indent, 4);
+    assert_eq!(lines[1].buffer_start, 10);
+    assert_eq!(lines[1].text_index(0), 4);
+    assert_eq!(lines[1].buffer_col(4, Bias::Left), 0);
+    assert_eq!(lines[1].buffer_col(2, Bias::Left), 0, "inside the indent");
+}
+
+#[test]
+fn columns_on_a_continuation_row_include_the_indent() {
+    let (rope, map) = wrapped(INDENTED, 10, WrapIndent::Same);
+    // 'i' is the third char of "ghij " on the second row.
+    assert_eq!(map.to_display(&rope, 12), DisplayPoint::new(1, 6));
+    assert_eq!(map.to_display(&rope, 10), DisplayPoint::new(1, 4));
+}
+
+#[test]
+fn an_offset_on_a_break_follows_its_affinity() {
+    let (rope, map) = wrapped(W, 10, WrapIndent::None);
+    assert_eq!(
+        map.to_display_with(&rope, 10, Affinity::After),
+        DisplayPoint::new(1, 0)
+    );
+    assert_eq!(
+        map.to_display_with(&rope, 10, Affinity::Before),
+        DisplayPoint::new(0, 10)
+    );
+    assert_eq!(
+        map.to_display_with(&rope, 9, Affinity::After),
+        DisplayPoint::new(0, 9)
+    );
+    assert_eq!(
+        map.to_display_with(&rope, 9, Affinity::Before),
+        DisplayPoint::new(0, 9)
+    );
+    assert_eq!(map.to_display(&rope, 10), DisplayPoint::new(1, 0));
+}
+
+#[test]
+fn to_buffer_clamps_a_column_past_the_row_end_to_the_break() {
+    let (rope, map) = wrapped(W, 10, WrapIndent::None);
+    assert_eq!(
+        map.to_buffer(&rope, DisplayPoint::new(0, 99), Bias::Left),
+        10
+    );
+    assert_eq!(
+        map.to_buffer(&rope, DisplayPoint::new(1, 99), Bias::Left),
+        14
+    );
+    assert_eq!(
+        map.to_buffer(&rope, DisplayPoint::new(9, 0), Bias::Left),
+        15,
+        "past the last row: the last row"
+    );
+}
+
+#[test]
+fn to_buffer_on_a_column_inside_the_indent_answers_the_rows_first_char() {
+    let (rope, map) = wrapped(INDENTED, 10, WrapIndent::Same);
+    for column in 0..=4 {
+        assert_eq!(
+            map.to_buffer(&rope, DisplayPoint::new(1, column), Bias::Left),
+            10
+        );
+    }
+    assert_eq!(
+        map.to_buffer(&rope, DisplayPoint::new(1, 5), Bias::Left),
+        11
+    );
+}
+
+proptest! {
+    #[test]
+    fn to_buffer_inverts_to_display_on_every_row(
+        text in proptest::collection::vec(prop::sample::select(vec!['a', 'b', ' ', ' ', 'c', '(', ',', '日', '\n', '😀']), 0..80)
+            .prop_map(|v| v.into_iter().collect::<String>()),
+        column in 1u32..14,
+        indent in 0usize..4,
+    ) {
+        let (rope, map) = wrapped(&text, column, [WrapIndent::None, WrapIndent::Same, WrapIndent::Indent, WrapIndent::DeepIndent][indent]);
+        for o in 0..=rope.len_bytes() {
+            if !rope.is_boundary(o) { continue; }
+            let p = map.to_display_with(&rope, o, Affinity::After);
+            prop_assert!(p.row < map.row_count(&rope));
+            prop_assert_eq!(map.to_buffer(&rope, p, Bias::Left), o, "offset {} -> {:?}", o, p);
+        }
+    }
+}
+
+#[test]
+fn tabs_on_a_continuation_row_restart_at_the_row_edge() {
+    let (rope, map) = wrapped("aaaa\tbbbbbbbb\tc", 8, WrapIndent::None);
+    let lines = map.lines(&rope, 0..map.row_count(&rope), &[]);
+    // Row 0 is "aaaa\tbbb" up to the break; find the row holding the second tab.
+    let second = lines.iter().find(|l| l.text.contains("c")).unwrap();
+    let before_c = &second.text[..second.text.find('c').unwrap()];
+    assert_eq!(before_c.chars().count() % 4, 0, "{:?}", second.text);
+    let tab_at = rope.len_bytes() - 2;
+    let p = map.to_display(&rope, tab_at + 1);
+    assert_eq!(p.column % 4, 0);
+}
+
+#[test]
+fn buffer_visual_column_ignores_wrapping() {
+    let (rope, map) = wrapped(W, 10, WrapIndent::None);
+    assert_eq!(map.buffer_visual_column(&rope, 10), 10);
+    assert_eq!(map.buffer_visual_column(&rope, 16), 1);
+    let tabbed = Rope::from_str("\tab");
+    assert_eq!(map.buffer_visual_column(&tabbed, 2), 5);
+}
+
+#[test]
+fn offset_at_buffer_column_inverts_it() {
+    let (rope, mut map) = wrapped(W, 10, WrapIndent::None);
+    let at = |map: &DisplayMap, row, col| map.offset_at_buffer_column(&rope, row, col, Bias::Left);
+    assert_eq!(at(&map, 0, 12), 12);
+    assert_eq!(at(&map, 0, 99), 14);
+    assert_eq!(at(&map, 1, 1), 16);
+    map.set_hidden(&rope, vec![1..2]);
+    assert_eq!(at(&map, 0, 12), 12, "buffer rows, not display rows");
+    assert_eq!(at(&map, 1, 1), 16);
+}
+
+fn hundred_lines() -> String {
+    (0..100).map(|i| format!("{:0>40}\n", i)).collect()
+}
+
+#[test]
+fn an_edit_re_wraps_only_the_lines_it_touched() {
+    let text = hundred_lines();
+    let mut rope = Rope::from_str(&text);
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(&rope, Some(spec(20)));
+    let n = map.lines_wrapped();
+    assert_eq!(n, 101, "every line once, plus the empty last");
+    let at = rope.line_to_byte(7);
+    rope.remove(at..at + 5).unwrap();
+    rope.insert(at, "zz").unwrap();
+    map.lines_replaced(&rope, 7, 1, 1);
+    assert_eq!(map.lines_wrapped(), n + 1);
+    let at = rope.line_to_byte(7);
+    rope.insert(at, "a\nb\nc\n").unwrap();
+    map.lines_replaced(&rope, 7, 0, 3);
+    assert_eq!(map.lines_wrapped(), n + 4);
+    let (a, b) = (rope.line_to_byte(7), rope.line_to_byte(10));
+    rope.remove(a..b).unwrap();
+    map.lines_replaced(&rope, 7, 3, 0);
+    assert_eq!(map.lines_wrapped(), n + 4, "a deletion wraps nothing");
+    // Still consistent with a wrap from scratch.
+    let mut fresh = DisplayMap::new(4);
+    fresh.set_wrap(&rope, Some(spec(20)));
+    assert_eq!(map.row_count(&rope), fresh.row_count(&rope));
+    let all = |m: &DisplayMap| m.lines(&rope, 0..m.row_count(&rope), &[]);
+    assert_eq!(all(&map), all(&fresh));
+}
+
+#[test]
+fn wrapped_rows_and_hidden_rows_compose() {
+    // Row 0 can never be hidden (the display would be empty), so row 1 is.
+    let rope = Rope::from_str("h\nx\nbbbb bbbb\nc");
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(&rope, Some(spec(6)));
+    assert_eq!(map.row_count(&rope), 5);
+    map.set_hidden(&rope, vec![1..2]);
+    assert_eq!(map.row_count(&rope), 4);
+    assert_eq!(map.buffer_row_of(&rope, 1), 2);
+    assert_eq!(map.buffer_row_of(&rope, 2), 2);
+    assert_eq!(map.buffer_row_of(&rope, 3), 3);
+    assert_eq!(map.first_row_of(&rope, 3), 3);
+    assert_eq!(
+        map.first_row_of(&rope, 1),
+        0,
+        "a hidden row answers with the row above"
+    );
+}
+
+#[test]
+fn a_hidden_row_after_a_wrapped_header_maps_to_the_headers_last_row() {
+    let rope = Rope::from_str("bbbb bbbb\nhidden\nc");
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(&rope, Some(spec(6)));
+    map.set_hidden(&rope, vec![1..2]);
+    assert_eq!(map.row_count(&rope), 3);
+    assert_eq!(
+        map.to_display(&rope, rope.line_to_byte(1) + 2),
+        DisplayPoint::new(1, 4)
+    );
+    assert_eq!(map.first_row_of(&rope, 2), 2);
+}
+
+#[test]
+fn set_wrap_none_restores_the_identity() {
+    let (rope, mut map) = wrapped(W, 10, WrapIndent::None);
+    assert!(map.set_wrap(&rope, None));
+    assert_eq!(map.row_count(&rope), rope.len_lines() as u32);
+    assert!(!map.set_wrap(&rope, None));
+    assert!(map.wrap().is_none());
+}
+
+#[test]
+fn setting_the_same_wrap_twice_changes_nothing() {
+    let (rope, mut map) = wrapped(W, 10, WrapIndent::None);
+    let generation = map.generation();
+    let n = map.lines_wrapped();
+    assert!(!map.set_wrap(&rope, Some(spec(10))));
+    assert_eq!((map.generation(), map.lines_wrapped()), (generation, n));
+    assert!(map.set_wrap(&rope, Some(spec(11))));
+    assert!(map.generation() > generation);
+}
+
+#[test]
+fn lines_that_all_fit_keep_the_identity_path() {
+    let rope = Rope::from_str("ab\ncd");
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(&rope, Some(spec(10)));
+    assert_eq!(map.row_count(&rope), 2);
+    assert_eq!(map.lines_wrapped(), 2);
+    assert_eq!(map.to_display(&rope, 4), DisplayPoint::new(1, 1));
+}
+
+#[test]
+fn a_tab_size_change_rewraps() {
+    let rope = Rope::from_str("\t\t\t\tabc");
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(&rope, Some(spec(20)));
+    assert_eq!(map.row_count(&rope), 1, "16 + 3 columns fit in 20");
+    map.set_tab_size(8);
+    map.set_wrap(&rope, Some(spec(20)));
+    assert_eq!(map.tab_size(), 8);
+    assert_eq!(map.wrap().unwrap().tab_size, 8);
+    assert_eq!(map.row_count(&rope), 2, "32 + 3 columns do not");
+}
+
+#[test]
+fn injected_text_does_not_take_part_in_wrapping() {
+    let rope = Rope::from_str("hello");
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(&rope, Some(spec(10)));
+    let inj = Injection {
+        offset: 2,
+        side: InjectSide::After,
+        text: "x".repeat(30),
+        style: InjectStyle::Plain,
+        id: 1,
+    };
+    assert_eq!(map.row_count(&rope), 1);
+    let lines = map.lines_with(&rope, 0..1, &[], &[inj]);
+    assert_eq!(lines[0].text.len(), 35);
+}
+
+#[test]
+fn injections_follow_the_wrapped_row_that_holds_their_offset() {
+    let rope = Rope::from_str("aaaa bbbb cccc");
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(&rope, Some(spec(10)));
+    let inj = |offset, id| Injection {
+        offset,
+        side: InjectSide::After,
+        text: "<>".to_string(),
+        style: InjectStyle::Plain,
+        id,
+    };
+    let lines = map.lines_with(&rope, 0..2, &[], &[inj(2, 1), inj(10, 2), inj(14, 3)]);
+    assert_eq!(lines[0].text, "aa<>aa bbbb ");
+    assert_eq!(
+        lines[1].text, "<>cccc<>",
+        "a break offset belongs to the next row"
+    );
+    assert_eq!(lines[1].injected.len(), 2);
+}
+
+#[test]
+fn column_runs_start_after_the_wrap_indent() {
+    let (rope, map) = wrapped(INDENTED, 10, WrapIndent::Same);
+    let runs = map.column_runs(&rope, 1..2, &[], 100);
+    assert_eq!(runs[0][0].start, 4);
+    assert_eq!(map.render_range(&rope, 1..2), 10..15);
+}

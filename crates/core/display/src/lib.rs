@@ -1,19 +1,24 @@
 //! Buffer ↔ display coordinates and the rows the editor view paints.
 //!
-//! Tab expansion and hidden (folded) rows. `DisplayMap` is the only type the editor and the
-//! view talk to: soft wrap and block rows slot in as further layers inside it without changing
-//! this API, which is why callers must never assume display row == buffer row.
+//! Tab expansion, hidden (folded) rows and soft wrap. `DisplayMap` is the only type the editor
+//! and the view talk to: block rows slot in as a further layer inside it without changing this
+//! API, which is why callers must never assume display row == buffer row.
 mod fold;
 mod inject;
 mod rows;
+pub mod wrap;
 
 pub use fold::HiddenRows;
 pub use inject::{InjectSide, InjectStyle, InjectedSpan, Injection, InlayKind};
 use nv_syntax::HighlightId;
-use nv_text::{Bias, Rope};
+use nv_text::{Affinity, Bias, Rope};
 use rows::RowIndex;
 use smallvec::SmallVec;
 use std::ops::Range;
+pub use wrap::{
+    BREAK_AFTER, BREAK_BEFORE, FULLWIDTH_COLUMNS, LineBreaks, WordBreak, WrapIndent, WrapSpec,
+    can_break, char_class, char_columns, compute_breaks, is_fullwidth, wrap_indent_columns,
+};
 
 /// VS Code's `editor.stopRenderingLineAfter` default, in UTF-16 code units like VS Code:
 /// longer lines are cut for painting (at the char boundary at or before the limit).
@@ -80,6 +85,12 @@ pub struct DisplayLine {
     pub truncated: bool,
     /// Injected text in `text`, in text order.
     pub injected: SmallVec<[InjectedSpan; 1]>,
+    /// 0 for the first row of a buffer line, then 1, 2, ... for its wrapped rows.
+    pub wrap_index: u32,
+    /// Columns of blank prefix: `text[..indent]` are that many spaces, not buffer text.
+    pub indent: u32,
+    /// Another row of the same buffer line follows (`getViewLineContinuesWithWrappedLine`).
+    pub continues: bool,
     substs: SmallVec<[Subst; 4]>,
 }
 
@@ -92,7 +103,7 @@ impl DisplayLine {
         let col = buffer_col.min(self.buffer_len);
         let mut first_after = None;
         let mut last_before = None;
-        let mut injected_before = 0;
+        let mut injected_before = self.indent as usize;
         for span in &self.injected {
             if span.buffer_col < col {
                 injected_before += span.text_range.len();
@@ -144,7 +155,11 @@ impl DisplayLine {
                 Bias::Right => text_ix += 1,
             }
         }
-        let mut delta: isize = 0;
+        // The wrap indent is blank prefix: the row's first char.
+        if text_ix <= self.indent as usize {
+            return 0;
+        }
+        let mut delta = self.indent as isize;
         for span in &self.injected {
             if text_ix <= span.text_range.start {
                 break;
@@ -196,14 +211,36 @@ fn render_len(rope: &Rope, range: Range<usize>) -> (usize, bool) {
     (bytes, false)
 }
 
+/// The wrapped lines: `lines[buffer_row]` is `None` for a line that fits.
+#[derive(Clone, Debug)]
+struct WrapState {
+    spec: WrapSpec,
+    lines: Vec<Option<Box<LineBreaks>>>,
+    /// How many lines have breaks.
+    broken: usize,
+}
+
+impl WrapState {
+    fn weight(&self, buffer_row: usize) -> u32 {
+        1 + self
+            .lines
+            .get(buffer_row)
+            .and_then(|l| l.as_deref())
+            .map_or(0, |b| b.offsets.len() as u32)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DisplayMap {
     tab_size: u32,
     hidden: HiddenRows,
-    /// Present only while rows are hidden; with none, every method takes the identity path.
+    wrap: Option<WrapState>,
+    /// Present only while rows are hidden or wrapped; with neither, every method takes the
+    /// identity path.
     index: Option<RowIndex>,
     generation: u64,
     replacements: u64,
+    lines_wrapped: u64,
 }
 
 impl DisplayMap {
@@ -211,9 +248,11 @@ impl DisplayMap {
         Self {
             tab_size: tab_size.clamp(1, MAX_TAB_SIZE),
             hidden: HiddenRows::default(),
+            wrap: None,
             index: None,
             generation: 0,
             replacements: 0,
+            lines_wrapped: 0,
         }
     }
 
@@ -221,6 +260,8 @@ impl DisplayMap {
         self.tab_size
     }
 
+    /// Changes the tab stops. Wrapped rows are measured with them: a caller that wraps calls
+    /// [`DisplayMap::set_wrap`] with the new tab size after this.
     pub fn set_tab_size(&mut self, tab_size: u32) {
         self.tab_size = tab_size.clamp(1, MAX_TAB_SIZE);
     }
@@ -251,8 +292,16 @@ impl DisplayMap {
     }
 
     fn rebuild_index(&mut self, rope: &Rope) {
-        self.index = (!self.hidden.is_empty()).then(|| {
-            let mut weights = vec![1u32; rope.len_lines()];
+        let n = rope.len_lines();
+        let wrap = self
+            .wrap
+            .as_ref()
+            .filter(|w| w.broken > 0 && w.lines.len() == n);
+        self.index = (!self.hidden.is_empty() || wrap.is_some()).then(|| {
+            let mut weights = match wrap {
+                Some(w) => (0..n).map(|r| w.weight(r)).collect(),
+                None => vec![1u32; n],
+            };
             for r in self.hidden.ranges() {
                 weights[r.start as usize..r.end as usize].fill(0);
             }
@@ -268,29 +317,114 @@ impl DisplayMap {
         self.hidden.contains(buffer_row)
     }
 
-    /// Bumped whenever the mapping between display rows and buffer rows changes; caches key on
-    /// it.
     /// How often [`DisplayMap::lines_replaced`] ran (tests check it runs once per change).
     pub fn replacements(&self) -> u64 {
         self.replacements
     }
 
+    /// Bumped whenever the mapping between display rows and buffer rows changes; caches key on
+    /// it.
     pub fn generation(&self) -> u64 {
         self.generation
     }
 
+    /// How wrapping is set, if it is.
+    pub fn wrap(&self) -> Option<WrapSpec> {
+        self.wrap.as_ref().map(|w| w.spec)
+    }
+
+    /// How many lines the break computer was asked about, ever: a full wrap asks every line,
+    /// an edit only the lines it replaced.
+    pub fn lines_wrapped(&self) -> u64 {
+        self.lines_wrapped
+    }
+
+    fn compute_line(
+        &mut self,
+        rope: &Rope,
+        row: usize,
+        spec: &WrapSpec,
+    ) -> Option<Box<LineBreaks>> {
+        self.lines_wrapped += 1;
+        wrap::compute_breaks(&rope.line_text(row), spec).map(Box::new)
+    }
+
+    /// Wrap every line at `spec` (`None`: no wrap). The tab size is the map's. Returns whether
+    /// anything changed.
+    pub fn set_wrap(&mut self, rope: &Rope, spec: Option<WrapSpec>) -> bool {
+        let spec = spec.map(|s| WrapSpec {
+            tab_size: self.tab_size,
+            ..s
+        });
+        if spec == self.wrap() {
+            return false;
+        }
+        self.wrap = None;
+        if let Some(spec) = spec {
+            let n = rope.len_lines();
+            let mut lines = Vec::with_capacity(n);
+            let mut broken = 0;
+            for row in 0..n {
+                let line = self.compute_line(rope, row, &spec);
+                broken += usize::from(line.is_some());
+                lines.push(line);
+            }
+            self.wrap = Some(WrapState {
+                spec,
+                lines,
+                broken,
+            });
+        }
+        self.rebuild_index(rope);
+        self.generation += 1;
+        true
+    }
+
     /// Rows `first..first + old_len` of the previous text are now `first..first + new_len`.
-    /// Called by `Editor::sync_changes` before it recomputes the folds.
+    /// Called by `Editor::sync_changes` before it recomputes the folds. Only the `new_len` rows
+    /// are wrapped again.
     pub fn lines_replaced(&mut self, rope: &Rope, first: u32, old_len: u32, new_len: u32) {
         self.replacements += 1;
-        if self.hidden.is_empty() {
+        if self.hidden.is_empty() && self.wrap.is_none() {
             return;
+        }
+        let mut rows_changed = old_len != new_len;
+        if let Some(mut wrap) = self.wrap.take() {
+            let n = wrap.lines.len();
+            let from = (first as usize).min(n);
+            let to = from.saturating_add(old_len as usize).min(n);
+            let removed: Vec<u32> = (from..to).map(|r| wrap.weight(r)).collect();
+            let count = (new_len as usize).min(rope.len_lines().saturating_sub(from));
+            let added: Vec<Option<Box<LineBreaks>>> = (from..from + count)
+                .map(|row| self.compute_line(rope, row, &wrap.spec))
+                .collect();
+            wrap.broken -= wrap.lines[from..to].iter().filter(|l| l.is_some()).count();
+            wrap.broken += added.iter().filter(|l| l.is_some()).count();
+            let added_weights: Vec<u32> = added
+                .iter()
+                .map(|l| 1 + l.as_deref().map_or(0, |b| b.offsets.len() as u32))
+                .collect();
+            rows_changed |= removed != added_weights;
+            wrap.lines.splice(from..to, added);
+            self.wrap = Some(wrap);
+            if self
+                .wrap
+                .as_ref()
+                .is_some_and(|w| w.lines.len() != rope.len_lines())
+            {
+                // The caller's rows do not add up: wrap everything again.
+                let spec = self.wrap().expect("wrap is set");
+                self.wrap = None;
+                self.set_wrap(rope, Some(spec));
+                rows_changed = true;
+            }
         }
         let before = self.hidden.clone();
         self.hidden.shift(first, old_len, new_len);
         self.hidden.clamp_to(rope.len_lines() as u32);
+        let hidden_changed = self.hidden != before;
         self.rebuild_index(rope);
-        if self.hidden != before || old_len != new_len {
+        if hidden_changed || rows_changed {
             self.generation += 1;
         }
     }
@@ -302,21 +436,74 @@ impl DisplayMap {
         }
     }
 
-    /// The buffer row shown on display row `display_row` (clamped to the last).
-    pub fn buffer_row_of(&self, rope: &Rope, display_row: u32) -> u32 {
+    /// The line's breaks, when wrapping describes `rope`.
+    fn breaks(&self, rope: &Rope, buffer_row: u32) -> Option<&LineBreaks> {
+        self.wrap
+            .as_ref()
+            .filter(|w| w.lines.len() == rope.len_lines())?
+            .lines
+            .get(buffer_row as usize)?
+            .as_deref()
+    }
+
+    /// The buffer row and the wrap index within it of display row `display_row` (clamped to
+    /// the last).
+    fn locate(&self, rope: &Rope, display_row: u32) -> (u32, u32) {
         match self.active(rope) {
             Some(index) => {
                 let row = display_row.min(index.total().saturating_sub(1));
-                index
-                    .find(row)
-                    .map_or(Self::last_buffer_row(rope), |(buffer_row, _)| buffer_row)
+                index.find(row).unwrap_or((Self::last_buffer_row(rope), 0))
             }
-            None => display_row.min(Self::last_buffer_row(rope)),
+            None => (display_row.min(Self::last_buffer_row(rope)), 0),
         }
     }
 
+    /// The bytes of buffer row `buffer_row` that its wrap row `wrap_index` shows (no
+    /// newline), the blank columns it starts with, and whether another row of the line
+    /// follows.
+    fn segment(&self, rope: &Rope, buffer_row: u32, wrap_index: u32) -> (Range<usize>, u32, bool) {
+        let range = rope.line_range(buffer_row as usize);
+        let Some(b) = self.breaks(rope, buffer_row) else {
+            return (range, 0, false);
+        };
+        let w = wrap_index as usize;
+        let start = match w {
+            0 => range.start,
+            _ => range.start + b.offsets[(w - 1).min(b.offsets.len() - 1)] as usize,
+        };
+        let end = b
+            .offsets
+            .get(w)
+            .map_or(range.end, |&o| range.start + o as usize);
+        (
+            start..end,
+            if w == 0 { 0 } else { b.indent },
+            w < b.offsets.len(),
+        )
+    }
+
+    /// The row after (`buffer_row`, `wrap_index`), skipping hidden rows.
+    fn step(&self, rope: &Rope, buffer_row: u32, wrap_index: u32) -> (u32, u32) {
+        match self.breaks(rope, buffer_row) {
+            Some(b) if (wrap_index as usize) < b.offsets.len() => (buffer_row, wrap_index + 1),
+            _ => (self.next_visible(rope, buffer_row), 0),
+        }
+    }
+
+    /// The buffer row shown on display row `display_row` (clamped to the last).
+    pub fn buffer_row_of(&self, rope: &Rope, display_row: u32) -> u32 {
+        self.locate(rope, display_row).0
+    }
+
+    /// The buffer bytes shown on display row `row` (clamped to the last), no newline.
+    pub fn row_range(&self, rope: &Rope, row: u32) -> Range<usize> {
+        let (buffer_row, wrap_index) = self.locate(rope, row);
+        self.segment(rope, buffer_row, wrap_index).0
+    }
+
     /// The display row where buffer row `buffer_row` starts; a hidden row answers with the
-    /// display row of the visible row above it (its fold header).
+    /// display row of the visible row above it (its fold header), which is the last row of
+    /// that line when it wraps.
     pub fn first_row_of(&self, rope: &Rope, buffer_row: u32) -> u32 {
         let buffer_row = buffer_row.min(Self::last_buffer_row(rope));
         match self.active(rope) {
@@ -363,44 +550,105 @@ impl DisplayMap {
         }
     }
 
+    /// The visual column after the chars of `range`, starting at column `from`.
+    fn width_of(&self, rope: &Rope, range: Range<usize>, from: u32) -> u32 {
+        rope.chunks_in(range)
+            .flat_map(str::chars)
+            .fold(from, |c, ch| self.advance(c, ch))
+    }
+
     /// The display point of a buffer offset. An offset inside a char or a `\r\n` pair is
     /// clipped left first. An offset on a hidden row maps to the end of the visible row above.
+    /// On a wrap boundary it is on the row below.
     pub fn to_display(&self, rope: &Rope, offset: usize) -> DisplayPoint {
+        self.to_display_with(rope, offset, Affinity::After)
+    }
+
+    /// Like [`DisplayMap::to_display`]; an offset exactly on a wrap boundary is at the start
+    /// of the next row for `After` and at the end of the previous row for `Before`.
+    pub fn to_display_with(&self, rope: &Rope, offset: usize, affinity: Affinity) -> DisplayPoint {
         let p = rope.offset_to_point(rope.clip(offset, Bias::Left));
         let buffer_row = p.row as u32;
         let visible = self.visible_at_or_above(rope, buffer_row);
-        let line = rope.line_text(visible as usize);
+        let range = rope.line_range(visible as usize);
         let col = if visible == buffer_row {
-            p.col.min(line.len())
+            p.col.min(range.len())
         } else {
-            line.len()
+            range.len()
         };
-        let column = line[..col].chars().fold(0, |c, ch| self.advance(c, ch));
-        DisplayPoint::new(self.first_row_of(rope, visible), column)
+        let (wrap_index, from, indent) = match self.breaks(rope, visible) {
+            Some(b) => {
+                let w = match affinity {
+                    Affinity::After => b.offsets.partition_point(|&o| o as usize <= col),
+                    Affinity::Before => b.offsets.partition_point(|&o| (o as usize) < col),
+                };
+                let from = if w == 0 { 0 } else { b.offsets[w - 1] as usize };
+                (w as u32, from, if w == 0 { 0 } else { b.indent })
+            }
+            None => (0, 0, 0),
+        };
+        let column = self.width_of(rope, range.start + from..range.start + col, indent);
+        DisplayPoint::new(self.first_row_of(rope, visible) + wrap_index, column)
+    }
+
+    /// The visual column of `offset` in its buffer line: tabs to stops, one column per char
+    /// otherwise, wrapping ignored.
+    pub fn buffer_visual_column(&self, rope: &Rope, offset: usize) -> u32 {
+        let p = rope.offset_to_point(rope.clip(offset, Bias::Left));
+        let range = rope.line_range(p.row);
+        self.width_of(rope, range.start..range.start + p.col.min(range.len()), 0)
+    }
+
+    /// The offset on buffer row `buffer_row` (clamped) at visual column `column` of the whole
+    /// line. A column inside a tab resolves to the tab's start (`Left`) or end (`Right`); a
+    /// column past the end resolves to the line end.
+    pub fn offset_at_buffer_column(
+        &self,
+        rope: &Rope,
+        buffer_row: u32,
+        column: u32,
+        bias: Bias,
+    ) -> usize {
+        let row = buffer_row.min(Self::last_buffer_row(rope));
+        self.offset_in(rope, rope.line_range(row as usize), 0, column, bias)
+    }
+
+    /// The offset in `range` (a line or a piece of one) at `column`, with `range` starting at
+    /// column `from`.
+    fn offset_in(
+        &self,
+        rope: &Rope,
+        range: Range<usize>,
+        from: u32,
+        column: u32,
+        bias: Bias,
+    ) -> usize {
+        let (mut abs, mut at) = (range.start, from);
+        for ch in rope.chunks_in(range.clone()).flat_map(str::chars) {
+            if at >= column {
+                return abs;
+            }
+            let next = self.advance(at, ch);
+            if next > column {
+                return match bias {
+                    Bias::Left => abs,
+                    Bias::Right => abs + ch.len_utf8(),
+                };
+            }
+            at = next;
+            abs += ch.len_utf8();
+        }
+        range.end
     }
 
     /// The buffer offset at a display point. A column inside a tab resolves to the tab's
-    /// start (`Left`) or end (`Right`); a column past the end resolves to the line end; a row
-    /// past the end resolves to the last row.
+    /// start (`Left`) or end (`Right`); a column past the end resolves to the row end (for a
+    /// wrapped row, the break); a column inside the wrap indent resolves to the row's first
+    /// char; a row past the end resolves to the last row.
     pub fn to_buffer(&self, rope: &Rope, point: DisplayPoint, bias: Bias) -> usize {
-        let row = self.buffer_row_of(rope, point.row) as usize;
-        let range = rope.line_range(row);
-        let line = rope.line_text(row);
-        let mut column = 0;
-        for (i, ch) in line.char_indices() {
-            if column >= point.column {
-                return range.start + i;
-            }
-            let next = self.advance(column, ch);
-            if next > point.column {
-                return match bias {
-                    Bias::Left => range.start + i,
-                    Bias::Right => range.start + i + ch.len_utf8(),
-                };
-            }
-            column = next;
-        }
-        range.end
+        let (buffer_row, wrap_index) = self.locate(rope, point.row);
+        let (range, indent, _) = self.segment(rope, buffer_row, wrap_index);
+        self.offset_in(rope, range, indent, point.column, bias)
     }
 
     /// Byte range the rows `rows` render, for fetching highlights once per frame.
@@ -409,9 +657,9 @@ impl DisplayMap {
         if rows.start >= last {
             return 0..0;
         }
-        let start = rope.line_to_byte(self.buffer_row_of(rope, rows.start) as usize);
-        let end_line = rope.line_range(self.buffer_row_of(rope, last - 1) as usize);
-        start..end_line.start + render_len(rope, end_line).0
+        let start = self.row_range(rope, rows.start).start;
+        let end_row = self.row_range(rope, last - 1);
+        start..end_row.start + render_len(rope, end_row).0
     }
 
     /// Byte range the first `columns` visual columns of `rows` cover, for fetching their
@@ -421,9 +669,10 @@ impl DisplayMap {
         if rows.start >= last {
             return 0..0;
         }
-        let start = rope.line_to_byte(self.buffer_row_of(rope, rows.start) as usize);
-        let end_line = rope.line_range(self.buffer_row_of(rope, last - 1) as usize);
-        start..self.columns_of(rope, end_line, columns, |_, _, _| {})
+        let start = self.row_range(rope, rows.start).start;
+        let (buffer_row, wrap_index) = self.locate(rope, last - 1);
+        let (end_row, indent, _) = self.segment(rope, buffer_row, wrap_index);
+        start..self.columns_of(rope, end_row, indent, columns, |_, _, _| {})
     }
 
     /// For each of `rows` (clamped to the document), the runs of its first `columns` visual
@@ -438,55 +687,51 @@ impl DisplayMap {
     ) -> Vec<ColumnRuns> {
         let end = rows.end.min(self.row_count(rope));
         let mut span_ix = 0;
-        let mut buffer_row = self.buffer_row_of(rope, rows.start);
+        let (mut buffer_row, mut wrap_index) = self.locate(rope, rows.start);
         (rows.start..end.max(rows.start))
             .map(|_| {
-                let row = buffer_row;
-                buffer_row = self.next_visible(rope, row);
+                let (range, indent, _) = self.segment(rope, buffer_row, wrap_index);
+                (buffer_row, wrap_index) = self.step(rope, buffer_row, wrap_index);
                 let mut runs = ColumnRuns::new();
-                self.columns_of(
-                    rope,
-                    rope.line_range(row as usize),
-                    columns,
-                    |abs, column, ch| {
-                        if ch == '\t' || (substitute(ch).is_none() && ch.is_whitespace()) {
-                            return;
+                self.columns_of(rope, range, indent, columns, |abs, column, ch| {
+                    if ch == '\t' || (substitute(ch).is_none() && ch.is_whitespace()) {
+                        return;
+                    }
+                    while span_ix < highlights.len() && highlights[span_ix].0.end <= abs {
+                        span_ix += 1;
+                    }
+                    let highlight = highlights
+                        .get(span_ix)
+                        .filter(|(r, _)| r.start <= abs)
+                        .map(|(_, id)| *id);
+                    match runs.last_mut() {
+                        Some(r) if r.highlight == highlight && r.start + r.len == column => {
+                            r.len += 1
                         }
-                        while span_ix < highlights.len() && highlights[span_ix].0.end <= abs {
-                            span_ix += 1;
-                        }
-                        let highlight = highlights
-                            .get(span_ix)
-                            .filter(|(r, _)| r.start <= abs)
-                            .map(|(_, id)| *id);
-                        match runs.last_mut() {
-                            Some(r) if r.highlight == highlight && r.start + r.len == column => {
-                                r.len += 1
-                            }
-                            _ => runs.push(ColumnRun {
-                                start: column,
-                                len: 1,
-                                highlight,
-                            }),
-                        }
-                    },
-                );
+                        _ => runs.push(ColumnRun {
+                            start: column,
+                            len: 1,
+                            highlight,
+                        }),
+                    }
+                });
                 runs
             })
             .collect()
     }
 
-    /// Calls `f(byte offset, visual column, char)` for each char of the line at `range` that
-    /// starts before column `columns` (and within the render limit), and returns the byte
-    /// offset after the last one.
+    /// Calls `f(byte offset, visual column, char)` for each char of the piece of a line at
+    /// `range` (starting at column `from`) that starts before column `columns` (and within the
+    /// render limit), and returns the byte offset after the last one.
     fn columns_of(
         &self,
         rope: &Rope,
         range: Range<usize>,
+        from: u32,
         columns: u32,
         mut f: impl FnMut(usize, u32, char),
     ) -> usize {
-        let (mut abs, mut column, mut units) = (range.start, 0, 0);
+        let (mut abs, mut column, mut units) = (range.start, from, 0);
         for chunk in rope.chunks_in(range) {
             for ch in chunk.chars() {
                 units += ch.len_utf16();
@@ -523,11 +768,18 @@ impl DisplayMap {
     ) -> Vec<DisplayLine> {
         let end = rows.end.min(self.row_count(rope));
         let mut span_ix = 0;
-        let mut buffer_row = self.buffer_row_of(rope, rows.start);
+        let (mut buffer_row, mut wrap_index) = self.locate(rope, rows.start);
         (rows.start..end.max(rows.start))
             .map(|row| {
-                let line = self.line(rope, row, buffer_row, highlights, &mut span_ix, injections);
-                buffer_row = self.next_visible(rope, buffer_row);
+                let line = self.line(
+                    rope,
+                    row,
+                    (buffer_row, wrap_index),
+                    highlights,
+                    &mut span_ix,
+                    injections,
+                );
+                (buffer_row, wrap_index) = self.step(rope, buffer_row, wrap_index);
                 line
             })
             .collect()
@@ -537,22 +789,24 @@ impl DisplayMap {
         &self,
         rope: &Rope,
         row: u32,
-        buffer_row: u32,
+        (buffer_row, wrap_index): (u32, u32),
         spans: &[(Range<usize>, HighlightId)],
         span_ix: &mut usize,
         injections: &[Injection],
     ) -> DisplayLine {
-        let range = rope.line_range(buffer_row as usize);
+        let (range, indent, continues) = self.segment(rope, buffer_row, wrap_index);
         let (end, truncated) = render_len(rope, range.clone());
         let line = rope.slice(range.start..range.start + end);
-        let mut injections = row_injections(rope, buffer_row, range.start, injections).iter();
+        let upto = continues.then_some(range.end);
+        let mut injections = row_injections(rope, buffer_row, range.start, upto, injections).iter();
         let mut pending = injections.next();
         let mut group: SmallVec<[&Injection; 2]> = SmallVec::new();
-        let mut text = String::with_capacity(end);
+        let mut text = String::with_capacity(end + indent as usize);
+        text.extend(std::iter::repeat_n(' ', indent as usize));
         let mut chunks: SmallVec<[Chunk; 8]> = SmallVec::new();
         let mut substs: SmallVec<[Subst; 4]> = SmallVec::new();
         let mut injected: SmallVec<[InjectedSpan; 1]> = SmallVec::new();
-        let mut column = 0;
+        let mut column = indent;
         // The chunk after injected text starts afresh, whatever its highlight.
         let mut after_injection = false;
         for (i, ch) in line.char_indices() {
@@ -628,17 +882,22 @@ impl DisplayMap {
             chunks,
             truncated,
             injected,
+            wrap_index,
+            indent,
+            continues,
             substs,
         }
     }
 }
 
-/// The injections attached to buffer row `buffer_row` (offsets from its start up to the next
-/// row's; every later offset on the last row).
+/// The injections attached to the row of buffer row `buffer_row` that starts at `start`: those
+/// from `start` up to `upto` (a wrapped row ends at its break), else up to the next buffer
+/// row's start; every later offset on the last row.
 fn row_injections<'a>(
     rope: &Rope,
     buffer_row: u32,
     start: usize,
+    upto: Option<usize>,
     injections: &'a [Injection],
 ) -> &'a [Injection] {
     if injections.is_empty() {
@@ -646,7 +905,9 @@ fn row_injections<'a>(
     }
     let first = injections.partition_point(|i| i.offset < start);
     let row = buffer_row as usize;
-    let last = if row + 1 < rope.len_lines() {
+    let last = if let Some(end) = upto {
+        injections.partition_point(|i| i.offset < end)
+    } else if row + 1 < rope.len_lines() {
         let next = rope.line_to_byte(row + 1);
         injections.partition_point(|i| i.offset < next)
     } else {
