@@ -260,7 +260,7 @@ fn a_click_on_a_match_previews_it_selected_and_f4_steps(cx: &mut TestAppContext)
             let group = wb.groups.active_group();
             let tab = &group.tabs()[group.active_index().unwrap()];
             let doc = wb.doc(tab.doc).unwrap();
-            let ed = doc.view.read(cx).editor();
+            let ed = doc.primary_view().read(cx).editor();
             let r = ed.selections().primary().range();
             (doc.file_name(), tab.preview, r)
         })
@@ -274,7 +274,13 @@ fn a_click_on_a_match_previews_it_selected_and_f4_steps(cx: &mut TestAppContext)
         .window
         .update(cx, |wb, _, cx| {
             let doc = wb.active_document().unwrap();
-            let r = doc.view.read(cx).editor().selections().primary().range();
+            let r = doc
+                .primary_view()
+                .read(cx)
+                .editor()
+                .selections()
+                .primary()
+                .range();
             (doc.file_name(), r)
         })
         .unwrap();
@@ -436,7 +442,7 @@ fn insert_at_start(h: &Harness, cx: &mut TestAppContext, name: &str, text: &str)
                 .documents
                 .iter()
                 .find(|d| d.file_name() == name)
-                .map(|d| d.view.clone())
+                .map(|d| d.primary_view().clone())
                 .unwrap();
             view.update(cx, |v, cx| {
                 v.update_editor(cx, |e| e.apply_replacements(&[(0..0, text)]).unwrap())
@@ -553,7 +559,7 @@ fn replace_all_after_an_edit_replaces_only_shown_matches(cx: &mut TestAppContext
             wb.documents
                 .iter()
                 .find(|d| d.file_name() == "b.txt")
-                .map(|d| d.view.read(cx).editor().text())
+                .map(|d| d.primary_view().read(cx).editor().text())
         })
         .unwrap();
     assert_eq!(b.as_deref(), Some("pin pin needle nothing here\n"));
@@ -622,7 +628,12 @@ fn untitled_editors_are_searched(cx: &mut TestAppContext) {
             let doc = wb.active_document()?;
             Some((
                 doc.untitled,
-                doc.view.read(cx).editor().selections().primary().range(),
+                doc.primary_view()
+                    .read(cx)
+                    .editor()
+                    .selections()
+                    .primary()
+                    .range(),
             ))
         })
         .unwrap();

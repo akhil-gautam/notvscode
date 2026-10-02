@@ -183,6 +183,8 @@ pub const SASH_WIDTH: f32 = 4.;
 #[derive(Clone)]
 pub struct DraggedTab {
     pub doc: DocId,
+    /// The group (index) the tab was dragged from: a document can be a tab of several.
+    pub group: usize,
     pub label: SharedString,
     pub path: std::path::PathBuf,
 }
@@ -739,6 +741,7 @@ impl Workbench {
                 let name = doc.file_name();
                 let dragged = DraggedTab {
                     doc: id,
+                    group: gi,
                     label: name.clone().into(),
                     path: doc.icon_path().to_path_buf(),
                 };
@@ -864,7 +867,7 @@ impl Workbench {
                         ))
                         .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
                             let pointer = window.mouse_position();
-                            wb.drop_tab_at(tab.doc, gi, pointer, window, cx)
+                            wb.drop_tab_at(tab.group, tab.doc, gi, pointer, window, cx)
                         })),
                 )
             })
@@ -914,7 +917,7 @@ impl Workbench {
                     )
                     .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
                         let pointer = window.mouse_position();
-                        wb.drop_tab_at(tab.doc, gi, pointer, window, cx)
+                        wb.drop_tab_at(tab.group, tab.doc, gi, pointer, window, cx)
                     })),
             )
             .child(
@@ -972,7 +975,7 @@ impl Workbench {
             .min_h_0()
             .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop_bg))
             .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
-                wb.drop_tab(tab.doc, gi, None, window, cx)
+                wb.drop_tab_from(tab.group, tab.doc, gi, None, window, cx)
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -998,7 +1001,9 @@ impl Workbench {
                 .child(match (&doc.diff, &doc.pane) {
                     (_, Some(pane)) => body.child(pane.view.clone()),
                     (Some(diff), None) => body.child(diff.editor.clone()),
-                    (None, None) => body.child(doc.view.clone()),
+                    (None, None) => {
+                        body.child(doc.view_in(group.id).unwrap_or(doc.primary_view()).clone())
+                    }
                 }),
             None => column.child(body),
         }

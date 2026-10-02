@@ -122,7 +122,7 @@ impl Workbench {
     /// Open quick access with `prefix` typed (`""` files, `">"` commands, `":"`, `"@"`).
     pub fn quick_access(&mut self, prefix: &str, window: &mut Window, cx: &mut Context<Self>) {
         let restore = self.active_document().map(|d| {
-            let ed = d.view.read(cx).editor();
+            let ed = d.cursor_view().read(cx).editor();
             (d.id, ed.selections().clone(), ed.scroll_row())
         });
         let access = Access {
@@ -422,7 +422,7 @@ impl Workbench {
             return;
         };
         if let Some(doc) = self.doc(id) {
-            doc.view.update(cx, |v, cx| {
+            doc.cursor_view().update(cx, |v, cx| {
                 v.update_editor(cx, |e| {
                     e.set_selections(selections);
                     e.set_scroll_row(scroll);
@@ -493,7 +493,7 @@ impl Workbench {
         let Some((path, view)) = self
             .active_document()
             .filter(|d| !d.loading)
-            .and_then(|d| Some((d.path.clone()?, d.view.clone())))
+            .and_then(|d| Some((d.path.clone()?, d.cursor_view().clone())))
         else {
             return;
         };

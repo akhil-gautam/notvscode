@@ -856,7 +856,7 @@ impl Workbench {
         let (Some(crumb), Some(bounds)) = (crumbs.get(item), self.crumb_bounds(group, item)) else {
             return;
         };
-        let (doc_id, view) = (doc.id, doc.view.clone());
+        let (doc_id, view) = (doc.id, doc.cursor_view().clone());
         let frame = picker_frame(bounds, click_x, window.viewport_size());
         // An open one is hidden without a pick (its preview undone before this one's
         // starts).
@@ -1000,7 +1000,7 @@ impl Workbench {
             Some(NodeId::Symbol(path)) => t.symbol(&path).map(|s| s.range.clone()),
             _ => None,
         };
-        if let Some(view) = self.doc(p.doc).map(|d| d.view.clone()) {
+        if let Some(view) = self.doc(p.doc).map(|d| d.cursor_view().clone()) {
             view.update(cx, |v, cx| {
                 if let Some(r) = &range {
                     v.update_editor(cx, |e| e.reveal_range_center_if_outside(r.clone()));
@@ -1018,7 +1018,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Option<BreadcrumbPicker> {
         let p = self.breadcrumb_picker.take()?;
-        if let Some(view) = self.doc(p.doc).map(|d| d.view.clone()) {
+        if let Some(view) = self.doc(p.doc).map(|d| d.cursor_view().clone()) {
             view.update(cx, |v, cx| {
                 v.set_range_highlight(None, cx);
                 if let (false, Some((row, x))) = (picked, p.view_state) {
@@ -1334,7 +1334,7 @@ impl Workbench {
                 };
                 let doc = p.doc;
                 self.take_breadcrumb_picker(true, cx);
-                if let Some(view) = self.doc(doc).map(|d| d.view.clone()) {
+                if let Some(view) = self.doc(doc).map(|d| d.cursor_view().clone()) {
                     view.update(cx, |v, cx| {
                         v.update_editor(cx, |e| e.select_and_reveal(start..start))
                     });

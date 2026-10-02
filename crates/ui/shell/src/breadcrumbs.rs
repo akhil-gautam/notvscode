@@ -103,7 +103,7 @@ impl Workbench {
         }
         let mut stale = Vec::new();
         for id in visible {
-            let Some(view) = self.doc(id).map(|d| d.view.clone()) else {
+            let Some(view) = self.doc(id).map(|d| d.cursor_view().clone()) else {
                 continue;
             };
             let (path, version) = view.update(cx, |v, cx| {

@@ -499,17 +499,22 @@ impl Workbench {
         docs
     }
 
-    /// Split with the tab `target`'s editor: right of its group, or left. The group it
-    /// leaves keeps its active tab.
+    /// Split with the tab `target`'s editor: a new group right of its group, or left, shows it
+    /// too (VS Code copies the editor; the source group keeps all its tabs and its active
+    /// one).
     fn split_target(&mut self, target: Target, left: bool, w: &mut Window, cx: &mut Context<Self>) {
         match target.doc {
             Some(doc) => {
-                if self.groups.split_doc(target.group, doc, !left).is_some() {
+                if self
+                    .groups
+                    .split_doc_copy(target.group, doc, !left)
+                    .is_some()
+                {
                     self.focus_active_editor(w, cx);
                 }
             }
             None if left => {
-                self.groups.split_left_moving();
+                self.groups.split_left();
                 self.focus_active_editor(w, cx);
             }
             None => self.split_editor(w, cx),
@@ -539,11 +544,10 @@ impl Workbench {
             .unwrap_or_default()
     }
 
-    /// `workbench.action.splitEditor`. A document shows in one group at a time here, so the
-    /// active editor moves into the new group to the right when its group has other editors;
-    /// otherwise the new group starts empty (VS Code shows the same file in both).
+    /// `workbench.action.splitEditor`: a new group right of the active one shows the active
+    /// editor too, with a view of its own on the same text.
     pub fn split_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.groups.split_right_moving();
+        self.groups.split_right();
         self.focus_active_editor(window, cx);
     }
 
@@ -734,6 +738,7 @@ impl Workbench {
     /// A dragged tab was dropped on group `to`'s tab strip at `pointer`.
     pub fn drop_tab_at(
         &mut self,
+        from: usize,
         doc: DocId,
         to: usize,
         pointer: gpui::Point<gpui::Pixels>,
@@ -743,7 +748,7 @@ impl Workbench {
         let index = self.tab_drop_index(to, pointer);
         self.tab_drag_pointer = None;
         self.tab_bounds.clear();
-        self.drop_tab(doc, to, index, window, cx);
+        self.drop_tab_from(from, doc, to, index, window, cx);
     }
 
     /// Drop a dragged tab: before tab `index` of group `to` (`None`: at the end).
@@ -758,6 +763,29 @@ impl Workbench {
         let Some(from) = self.groups.groups().iter().position(|g| g.contains(doc)) else {
             return;
         };
+        self.drop_tab_from(from, doc, to, index, window, cx);
+    }
+
+    /// [`Workbench::drop_tab`] for a tab dragged from group `from` (a document can be a tab
+    /// of several groups). The group may be gone or no longer hold the tab by the time it is
+    /// dropped: then nothing moves.
+    pub fn drop_tab_from(
+        &mut self,
+        from: usize,
+        doc: DocId,
+        to: usize,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .groups
+            .groups()
+            .get(from)
+            .is_some_and(|g| g.contains(doc))
+        {
+            return;
+        }
         if from == to {
             let Some(at) = self.groups.groups()[from].index_of(doc) else {
                 return;

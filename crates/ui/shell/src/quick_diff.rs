@@ -145,7 +145,7 @@ impl Workbench {
         else {
             return;
         };
-        let view = doc.view.clone();
+        let view = doc.primary_view().clone();
         let opened = doc.path.clone();
         let path = doc.key.clone().or_else(|| doc.path.clone());
         let (Some(repo), Some(state), Some(path), false) = (
@@ -154,8 +154,8 @@ impl Workbench {
             path,
             doc.loading,
         ) else {
+            doc.for_each_view(cx, |v, cx| v.set_decorations(Decorations::default(), cx));
             self.quick_diffs.originals.remove(&id);
-            view.update(cx, |v, cx| v.set_decorations(Decorations::default(), cx));
             return;
         };
         let has = |kind| state.group(kind).iter().any(|r| r.path == path);
@@ -184,15 +184,18 @@ impl Workbench {
                     return;
                 }
                 wb.quick_diffs.originals.insert(id, originals);
-                view.update(cx, |v, cx| {
-                    v.set_decorations(
-                        Decorations {
-                            marks,
-                            ..Decorations::default()
-                        },
-                        cx,
-                    )
-                });
+                // Every view of the document shows the marks.
+                if let Some(doc) = wb.doc(id) {
+                    doc.for_each_view(cx, |v, cx| {
+                        v.set_decorations(
+                            Decorations {
+                                marks: marks.clone(),
+                                ..Decorations::default()
+                            },
+                            cx,
+                        )
+                    });
+                }
             })
             .await;
         })

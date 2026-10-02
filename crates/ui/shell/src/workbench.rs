@@ -146,6 +146,9 @@ pub struct Workbench {
     pub(crate) read_only_cache: std::cell::RefCell<Option<(u64, std::path::PathBuf, bool)>>,
     /// The next editor to open does not take focus (a single click in the tree).
     pub(crate) preserve_focus: bool,
+    /// The (document, group) pairs the groups showed when the documents' views were last
+    /// brought in line with them ([`Workbench::sync_views`]).
+    pub(crate) synced_views: Vec<(DocId, nv_workspace::GroupId)>,
     /// The tab whose pin button the pointer is on (a dirty pinned tab shows the plain pin).
     pub(crate) pin_hover: Option<DocId>,
     /// The active editor the tree last revealed: `explorer.autoReveal` follows changes of
@@ -418,6 +421,7 @@ impl Workbench {
             read_only_lookups: Default::default(),
             read_only_cache: Default::default(),
             preserve_focus: false,
+            synced_views: Vec::new(),
             pin_hover: None,
             revealed_editor: None,
             sidebar_view: Default::default(),
@@ -557,12 +561,13 @@ impl Workbench {
         self.write_scm_context(&mut view);
         self.write_peek_context(&mut view);
         self.write_references_context(&mut view);
-        if let Some(doc) = self
-            .documents
-            .iter()
-            .find(|d| d.view.read(cx).contains_focus())
-        {
-            doc.view.read(cx).write_context(&mut view);
+        if let Some((doc, focused)) = self.documents.iter().find_map(|d| {
+            d.views()
+                .map(|(_, v)| v)
+                .find(|v| v.read(cx).contains_focus())
+                .map(|v| (d, v))
+        }) {
+            focused.read(cx).write_context(&mut view);
             self.write_lsp_context(doc.id, &mut view);
             self.write_suggest_context(doc.id, &mut view, cx);
             self.write_parameter_hints_context(doc.id, &mut view);

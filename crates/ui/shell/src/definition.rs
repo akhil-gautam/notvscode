@@ -206,7 +206,7 @@ impl Workbench {
         if !kind.supported(server.capabilities) {
             return None;
         }
-        let editor = doc.view.read(cx).editor();
+        let editor = doc.cursor_view().read(cx).editor();
         let params = GotoDefinitionParams {
             text_document_position_params: TextDocumentPositionParams {
                 text_document: TextDocumentIdentifier {
@@ -229,7 +229,7 @@ impl Workbench {
 
     fn origin_current(&self, origin: &Origin, cx: &gpui::App) -> bool {
         self.doc(origin.doc).is_some_and(|d| {
-            let editor = d.view.read(cx).editor();
+            let editor = d.cursor_view().read(cx).editor();
             editor.version() == origin.version && editor.selections().primary().head == origin.head
         })
     }
@@ -240,7 +240,13 @@ impl Workbench {
             return;
         };
         let id = doc.id;
-        let head = doc.view.read(cx).editor().selections().primary().head;
+        let head = doc
+            .cursor_view()
+            .read(cx)
+            .editor()
+            .selections()
+            .primary()
+            .head;
         self.goto_location_at(kind, id, head, Nav::default(), window, cx);
     }
 
@@ -250,7 +256,13 @@ impl Workbench {
             return;
         };
         let id = doc.id;
-        let head = doc.view.read(cx).editor().selections().primary().head;
+        let head = doc
+            .cursor_view()
+            .read(cx)
+            .editor()
+            .selections()
+            .primary()
+            .head;
         let nav = Nav {
             peek: true,
             ..Nav::default()
@@ -286,7 +298,7 @@ impl Workbench {
     /// The editor's "No definition found" message for the word at `offset`.
     fn show_no_result(&self, kind: GotoKind, id: DocId, offset: usize, cx: &mut Context<Self>) {
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         view.update(cx, |v, cx| {
             let word = word_at(v.editor(), offset).map(|w| v.editor().rope().slice(w).into_owned());
             let head = v.editor().selections().primary().head;
@@ -326,7 +338,7 @@ impl Workbench {
         };
         let position = self
             .doc(origin.doc)
-            .map(|d| nv_lsp::to_position(&d.view.read(cx).editor().rope(), origin.head));
+            .map(|d| nv_lsp::to_position(&d.cursor_view().read(cx).editor().rope(), origin.head));
         let at_origin = position.is_some_and(|p| model.reference_at(&origin.path, p).is_some());
         if model.references.len() == 1
             && at_origin
@@ -377,7 +389,7 @@ impl Workbench {
             return;
         };
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let word = word_at(view.read(cx).editor(), offset);
         let Some(word) = word else {
             self.link_request += 1;
@@ -429,7 +441,7 @@ impl Workbench {
                     return;
                 };
                 let none = ReferencesModel::from_response(response).is_empty();
-                doc.view.update(cx, |v, cx| {
+                doc.cursor_view().update(cx, |v, cx| {
                     if none {
                         v.set_link(None, cx);
                         return;
@@ -456,7 +468,7 @@ impl Workbench {
         self.link_task = None;
         self.link_word = None;
         if let Some(doc) = self.doc(id) {
-            doc.view.update(cx, |v, cx| v.set_link(None, cx));
+            doc.cursor_view().update(cx, |v, cx| v.set_link(None, cx));
         }
         let nav = Nav {
             mute: true,

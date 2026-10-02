@@ -685,6 +685,16 @@ impl EditorView {
         result
     }
 
+    /// Another view of the same file edited the shared text: follow it (selections, folds,
+    /// decorations) and repaint. Announces nothing: the editing view already did.
+    pub fn catch_up(&mut self, cx: &mut Context<Self>) {
+        if self.editor.catch_up() {
+            // Offsets of an IME composition belong to the text it started in.
+            self.marked = None;
+        }
+        cx.notify();
+    }
+
     /// Run an editor command by VS Code id. False when `id` is not an editor command.
     pub fn run_command(&mut self, id: &str, args: &Args, cx: &mut Context<Self>) -> bool {
         self.marked = None;

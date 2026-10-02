@@ -147,8 +147,10 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
             // keybinding dispatch skips composition events), whatever gpui_macos sends here.
             let wb = root.read(cx);
             let composing = wb.documents.iter().any(|d| {
-                let view = d.view.read(cx);
-                view.is_focused() && view.marked_range().is_some()
+                d.views().any(|(_, v)| {
+                    let view = v.read(cx);
+                    view.is_focused() && view.marked_range().is_some()
+                })
             }) || wb
                 .terminals
                 .focused(cx)

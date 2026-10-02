@@ -193,7 +193,7 @@ impl Workbench {
     /// the cursor and show the result in the References view.
     pub fn find_all(&mut self, kind: GotoKind, window: &mut Window, cx: &mut Context<Self>) {
         let Some((path, position)) = self.active_document().and_then(|d| {
-            let editor = d.view.read(cx).editor();
+            let editor = d.cursor_view().read(cx).editor();
             let head = editor.selections().primary().head;
             Some((d.path.clone()?, nv_lsp::to_position(&editor.rope(), head)))
         }) else {
@@ -280,7 +280,7 @@ impl Workbench {
                 .documents
                 .iter()
                 .find(|d| !d.loading && d.path.as_deref() == Some(path.as_path()))
-                .map(|d| d.view.read(cx).editor().rope().clone());
+                .map(|d| d.cursor_view().read(cx).editor().rope().clone());
             match open {
                 Some(rope) => {
                     for i in group {
@@ -385,7 +385,7 @@ impl Workbench {
     /// (else the location nearest the cursor) to the next location, which opens.
     pub fn references_next(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.active_document().and_then(|d| {
-            let editor = d.view.read(cx).editor();
+            let editor = d.cursor_view().read(cx).editor();
             Some((
                 d.path.clone()?,
                 nv_lsp::to_position(&editor.rope(), editor.selections().primary().head),

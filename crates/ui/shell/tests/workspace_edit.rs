@@ -59,7 +59,7 @@ fn text_of(h: &Harness, cx: &mut TestAppContext, path: &Path) -> Option<String> 
     h.window
         .update(cx, |wb, _, cx| {
             let id = wb.doc_for_any_path(path)?;
-            Some(wb.doc(id)?.view.read(cx).editor().text())
+            Some(wb.doc(id)?.primary_view().read(cx).editor().text())
         })
         .unwrap()
 }
@@ -355,7 +355,7 @@ fn undoing_a_workspace_edit_restores_every_document(cx: &mut TestAppContext) {
         h.window
             .update(cx, |wb, _, cx| {
                 let id = wb.doc_for_any_path(f).unwrap();
-                let view = wb.doc(id).unwrap().view.clone();
+                let view = wb.doc(id).unwrap().primary_view().clone();
                 view.update(cx, |v, cx| {
                     v.update_editor(cx, |e| e.run("undo", &nv_command::Args::none()).unwrap())
                 });

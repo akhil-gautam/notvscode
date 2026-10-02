@@ -132,7 +132,7 @@ impl Workbench {
         let Some(doc) = self.active_document().filter(|d| !d.loading) else {
             return;
         };
-        let (id, view) = (doc.id, doc.view.clone());
+        let (id, view) = (doc.id, doc.cursor_view().clone());
         let Some(path) = doc.path.clone() else { return };
         let (rope, head, word, read_only) = {
             let editor = view.read(cx).editor();
@@ -180,7 +180,7 @@ impl Workbench {
             let reply = request.await;
             update_workbench(&this, cx, move |wb, window, cx| {
                 let Some(doc) = wb.doc(id) else { return };
-                let editor = doc.view.read(cx).editor();
+                let editor = doc.cursor_view().read(cx).editor();
                 if editor.version() != version || editor.selections().primary().head != head {
                     return;
                 }
@@ -205,7 +205,7 @@ impl Workbench {
                 match resolved {
                     Ok((range, text)) => wb.rename_show(id, position, range, text, window, cx),
                     Err(reason) => {
-                        let view = doc.view.clone();
+                        let view = doc.cursor_view().clone();
                         view.update(cx, |v, cx| v.show_message(reason, head, cx));
                     }
                 }
@@ -225,7 +225,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let (style, selection, columns) = {
             let v = view.read(cx);
             let editor = v.editor();
@@ -350,7 +350,7 @@ impl Workbench {
         // `EditorStateCancellationTokenSource(Value | Position, wordRange)`: the reply is for
         // this text, and is dropped if it changed meanwhile or the cursor left the word.
         let state = self.doc(id).map(|d| {
-            let editor = d.view.read(cx).editor();
+            let editor = d.cursor_view().read(cx).editor();
             let head = editor.selections().primary().head;
             (
                 editor.version(),
@@ -371,7 +371,7 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let reply = request.await;
             update_workbench(&this, cx, move |wb, window, cx| {
-                let Some(view) = wb.doc(id).map(|d| d.view.clone()) else {
+                let Some(view) = wb.doc(id).map(|d| d.cursor_view().clone()) else {
                     return;
                 };
                 let editor = view.read(cx).editor();

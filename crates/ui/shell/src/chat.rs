@@ -205,7 +205,7 @@ impl WorkbenchDocuments {
             if doc.meta.read_only {
                 return Err(format!("{} is read-only", doc.file_name()));
             }
-            let (id, view) = (doc.id, doc.view.clone());
+            let (id, view) = (doc.id, doc.primary_view().clone());
             // Not all the agent's (VS Code's `allEditsAreFromUs`): the user's typing, saved or
             // not, is theirs to save.
             let dirty = doc.has_unsaved_edits(cx) || doc.user_edited;
@@ -255,7 +255,7 @@ fn reload_clean(
     path: &Path,
     cx: &mut Context<Workbench>,
 ) {
-    let Some(view) = wb.doc(id).map(|d| d.view.clone()) else {
+    let Some(view) = wb.doc(id).map(|d| d.primary_view().clone()) else {
         return;
     };
     let loaded = match nv_fs::load(path) {
@@ -286,7 +286,13 @@ fn reload_clean(
 impl Documents for WorkbenchDocuments {
     fn open_text(&self, path: &Path, cx: &App) -> Option<String> {
         let (wb, ix) = self.find(path, cx)?;
-        Some(wb.read(cx).documents[ix].view.read(cx).editor().text())
+        Some(
+            wb.read(cx).documents[ix]
+                .primary_view()
+                .read(cx)
+                .editor()
+                .text(),
+        )
     }
 
     fn is_dirty(&self, path: &Path, cx: &App) -> bool {
@@ -355,7 +361,7 @@ impl Documents for WorkbenchDocuments {
         wb.update(cx, |wb, cx| wb.open_path(target.clone(), window, cx));
         if let Some((_, ix)) = self.find(path, cx) {
             if let Some(line) = line {
-                let view = wb.read(cx).documents[ix].view.clone();
+                let view = wb.read(cx).documents[ix].cursor_view().clone();
                 reveal_line(&view, line, cx);
             }
             return;
@@ -373,7 +379,7 @@ impl Documents for WorkbenchDocuments {
                 .documents
                 .iter()
                 .find(|d| holds(d, &target))
-                .map(|d| d.view.clone());
+                .map(|d| d.cursor_view().clone());
             let failed = wb.read(cx).message.is_some();
             if let Some(view) = &found {
                 reveal_line(view, line, cx);

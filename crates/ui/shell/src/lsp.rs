@@ -203,13 +203,13 @@ impl Workbench {
             return;
         };
         // Too large to sync: no server hears of it, and its edits are not tracked or copied.
-        if doc.view.read(cx).editor().rope().len_bytes() > nv_lsp::MAX_SYNC_BYTES {
+        if doc.primary_view().read(cx).editor().rope().len_bytes() > nv_lsp::MAX_SYNC_BYTES {
             if let Some(old) = lsp.open.remove(&id) {
                 lsp.hub.close(&old);
             }
             return;
         }
-        let (language, rope) = doc.view.update(cx, |v, cx| {
+        let (language, rope) = doc.primary_view().update(cx, |v, cx| {
             let language = language_id(&path, v.editor());
             v.update_editor(cx, |ed| {
                 ed.track_changes();
@@ -237,7 +237,9 @@ impl Workbench {
         let Some(doc) = self.documents.iter().find(|d| d.id == id) else {
             return;
         };
-        let (changes, rope) = doc.view.update(cx, |v, cx| {
+        let (changes, rope) = doc.primary_view().update(cx, |v, cx| {
+            // The primary tracks the edits the other views made too, once it has caught up.
+            v.catch_up(cx);
             let changes = v.update_editor(cx, |ed| ed.take_changes());
             (changes, v.editor().rope().clone())
         });
@@ -458,7 +460,7 @@ impl Workbench {
                 continue;
             }
             let markers = lsp.diagnostics.markers(path);
-            doc.view.update(cx, |v, cx| {
+            doc.for_each_view(cx, |v, cx| {
                 let rope = v.editor().rope().clone();
                 let diagnostics: Vec<nv_editor::Diagnostic> = markers
                     .iter()
@@ -551,7 +553,7 @@ impl Workbench {
         let Some((path, view)) = self
             .active_document()
             .filter(|d| !d.loading)
-            .and_then(|d| Some((d.path.clone()?, d.view.clone())))
+            .and_then(|d| Some((d.path.clone()?, d.cursor_view().clone())))
         else {
             return;
         };
@@ -578,14 +580,14 @@ impl Workbench {
         let lsp = self.lsp.as_ref()?;
         let doc = self.active_document()?;
         let path = doc.path.as_deref()?;
-        let language = language_id(path, doc.view.read(cx).editor());
+        let language = language_id(path, doc.primary_view().read(cx).editor());
         let server = lsp.hub.server_name(&language)?;
         if !lsp.missing.contains(server) {
             return None;
         }
         Some(format!(
             "{server} is not installed: {} has syntax highlighting only",
-            doc.view.read(cx).editor().language().name
+            doc.primary_view().read(cx).editor().language().name
         ))
     }
 

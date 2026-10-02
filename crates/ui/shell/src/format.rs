@@ -49,7 +49,7 @@ impl Workbench {
         let path = doc.path.clone()?;
         let server = self.server_for(id)?;
         let caps = server.capabilities;
-        let editor = doc.view.read(cx).editor();
+        let editor = doc.primary_view().read(cx).editor();
         let text_document = TextDocumentIdentifier {
             uri: nv_lsp::path_to_uri(&path),
         };
@@ -131,7 +131,7 @@ impl Workbench {
             return true;
         };
         let id = doc.id;
-        let editor = doc.view.read(cx).editor();
+        let editor = doc.cursor_view().read(cx).editor();
         let head = editor.selections().primary().head;
         let ranges = selection.then(|| {
             let selections: Vec<_> = editor
@@ -177,7 +177,7 @@ impl Workbench {
         let Some(doc) = self.doc(origin.doc) else {
             return;
         };
-        let view = doc.view.clone();
+        let view = doc.primary_view().clone();
         view.update(cx, |v, cx| {
             let editor = v.editor();
             if editor.version() != origin.version
@@ -223,7 +223,7 @@ impl Workbench {
             }
             return;
         }
-        let language = doc.view.read(cx).editor().language().id;
+        let language = doc.primary_view().read(cx).editor().language().id;
         let message = format!("There is no formatter for '{language}' files installed.");
         // VS Code offers `Install Formatter...` (an extension search); there are no
         // extensions here.
@@ -244,7 +244,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<()>> {
         let doc = self.doc(id)?;
-        let language = doc.view.read(cx).editor().language().id;
+        let language = doc.primary_view().read(cx).editor().language().id;
         if !self.settings.for_language(language).editor.format_on_save {
             return None;
         }

@@ -233,7 +233,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let language = view.read(cx).editor().language().id;
         let settings = self.settings.for_language(language).editor.hover;
         let Some(offset) = offset else {
@@ -281,7 +281,13 @@ impl Workbench {
             return;
         };
         let id = doc.id;
-        let head = doc.view.read(cx).editor().selections().primary().head;
+        let head = doc
+            .cursor_view()
+            .read(cx)
+            .editor()
+            .selections()
+            .primary()
+            .head;
         self.hover_hide(cx);
         self.hover_compute(id, head, window, cx);
     }
@@ -300,7 +306,7 @@ impl Workbench {
         let Some(doc) = self.doc(id).filter(|d| !d.loading) else {
             return;
         };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let path = doc.path.clone();
         let (rope, version) = {
             let editor = view.read(cx).editor();
@@ -375,7 +381,7 @@ impl Workbench {
                 if wb.hover.epoch != epoch
                     || wb
                         .doc(id)
-                        .is_none_or(|d| d.view.read(cx).editor().version() != version)
+                        .is_none_or(|d| d.cursor_view().read(cx).editor().version() != version)
                 {
                     return;
                 }
@@ -394,7 +400,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let (rope, word, language, editor_style) = {
             let v = view.read(cx);
             let editor = v.editor();

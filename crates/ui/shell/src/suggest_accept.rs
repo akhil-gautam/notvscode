@@ -171,7 +171,7 @@ impl Workbench {
         let Some(doc) = self.doc(session.doc) else {
             return;
         };
-        let (view, path) = (doc.view.clone(), doc.path.clone());
+        let (view, path) = (doc.cursor_view().clone(), doc.path.clone());
         let language = view.read(cx).editor().language().id;
         let replace = self.settings.for_language(language).editor.suggest.replace != alternative;
         let provider = self
@@ -334,7 +334,7 @@ impl Workbench {
             return;
         };
         let edits = edits.unwrap_or_default();
-        doc.view.clone().update(cx, |v, cx| {
+        doc.cursor_view().clone().update(cx, |v, cx| {
             v.update_editor(cx, |e| {
                 if e.version() != late.version {
                     return;

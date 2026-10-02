@@ -261,7 +261,10 @@ fn workspace_edits_change_open_editors_and_keep_other_files_in_memory(cx: &mut T
             let doc = wb.doc(doc).unwrap();
             (
                 wb.active_document().unwrap().path.clone(),
-                (doc.is_dirty(cx), doc.view.read(cx).editor().text()),
+                (
+                    doc.is_dirty(cx),
+                    doc.primary_view().read(cx).editor().text(),
+                ),
             )
         })
         .unwrap();
@@ -425,7 +428,7 @@ fn same_position_inserts_keep_their_order_in_unopened_files_too(cx: &mut TestApp
         .window
         .update(cx, |wb, _, cx| {
             let id = wb.doc_for_any_path(&closed).unwrap();
-            wb.doc(id).unwrap().view.read(cx).editor().text()
+            wb.doc(id).unwrap().primary_view().read(cx).editor().text()
         })
         .unwrap();
     assert_eq!(text, "ABx\n");
@@ -456,7 +459,7 @@ fn a_file_over_the_sync_limit_is_never_sent_to_the_server(cx: &mut TestAppContex
     let (server, tracked) = h
         .window
         .update(cx, |wb, _, cx| {
-            let tracked = wb.doc(id).unwrap().view.update(cx, |v, cx| {
+            let tracked = wb.doc(id).unwrap().primary_view().update(cx, |v, cx| {
                 v.update_editor(cx, |ed| ed.take_changes().len())
             });
             (wb.server_for(id).is_some(), tracked)
@@ -611,7 +614,7 @@ fn a_reload_does_not_restart_the_versions(cx: &mut TestAppContext) {
             .update(cx, |wb, _, cx| {
                 let doc = wb.active_document().unwrap();
                 (
-                    doc.view.read(cx).editor().version(),
+                    doc.primary_view().read(cx).editor().version(),
                     wb.document_version(doc.id),
                 )
             })

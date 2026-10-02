@@ -251,7 +251,7 @@ impl Workbench {
                     self.check_document(id, file, cx)?;
                     if touched.contains(&file.path) {
                         // A later move carries these edits along.
-                        let view = self.doc(id).map(|d| d.view.clone());
+                        let view = self.doc(id).map(|d| d.primary_view().clone());
                         if let Some(view) = view {
                             let rope = view.read(cx).editor().rope().clone();
                             if let Ok(text) = nv_lsp::apply_text_edits(&rope, &file.edits) {
@@ -314,7 +314,7 @@ impl Workbench {
     /// The text of the file at `path`: its document's, else what is on disk.
     fn text_of(&self, path: &Path, cx: &mut Context<Self>) -> Option<String> {
         if let Some(id) = self.loaded_document(path) {
-            return Some(self.doc(id)?.view.read(cx).editor().text());
+            return Some(self.doc(id)?.primary_view().read(cx).editor().text());
         }
         std::fs::read_to_string(path).ok()
     }
@@ -326,7 +326,7 @@ impl Workbench {
         file: &DocumentEdits,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some(view) = self.doc(id).map(|d| d.view.clone()) else {
+        let Some(view) = self.doc(id).map(|d| d.primary_view().clone()) else {
             return Err(format!("{}: the file was closed", file.path.display()));
         };
         if view.read(cx).editor().options.read_only {
@@ -385,7 +385,7 @@ impl Workbench {
                         });
                     }
                     self.check_document(id, file, cx)?;
-                    let Some(view) = self.doc(id).map(|d| d.view.clone()) else {
+                    let Some(view) = self.doc(id).map(|d| d.primary_view().clone()) else {
                         return Err(format!("{}: the file was closed", file.path.display()));
                     };
                     let result = view.update(cx, |v, cx| {

@@ -237,7 +237,11 @@ fn documents(
                         .and_then(|p| p.strip_prefix(&ws).ok())
                         .map(|p| p.display().to_string())
                         .unwrap_or_default();
-                    (rel, d.is_dirty(cx), d.view.read(cx).editor().text())
+                    (
+                        rel,
+                        d.is_dirty(cx),
+                        d.primary_view().read(cx).editor().text(),
+                    )
                 })
                 .collect()
         })

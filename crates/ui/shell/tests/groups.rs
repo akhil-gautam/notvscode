@@ -85,18 +85,20 @@ fn split_focus_and_move_between_groups(cx: &mut TestAppContext) {
     let h = setup(cx);
     open_all(&h, cx, &["a.txt", "b.txt"]);
     keys(&h, cx, "cmd-\\");
-    assert_eq!(show(&h, cx), "[*a.txt] >[*b.txt]");
+    // The split copies the active editor into the new group.
+    assert_eq!(show(&h, cx), "[a.txt *b.txt] >[*b.txt]");
     assert_eq!(h.title(cx), "b.txt");
     assert!(h.context_true(cx, "editorTextFocus"));
     keys(&h, cx, "cmd-1");
-    assert_eq!(show(&h, cx), ">[*a.txt] [*b.txt]");
-    assert_eq!(h.title(cx), "a.txt");
-    // Typing goes to the focused group's editor.
+    assert_eq!(show(&h, cx), ">[a.txt *b.txt] [*b.txt]");
+    assert_eq!(h.title(cx), "b.txt");
+    // Typing goes to the focused group's editor and shows in the other: one text.
     cx.simulate_input(h.any, "1");
-    assert_eq!(h.text(cx), "1a.txt");
+    assert_eq!(h.text(cx), "1b.txt");
     keys(&h, cx, "cmd-2");
-    assert_eq!(h.text(cx), "b.txt");
-    // ctrl+cmd+left moves the editor into the previous group; the emptied group closes.
+    assert_eq!(h.text(cx), "1b.txt");
+    // ctrl+cmd+left moves the editor into the previous group, which shows it already; the
+    // emptied group closes.
     keys(&h, cx, "ctrl-cmd-left");
     assert_eq!(show(&h, cx), ">[a.txt *b.txt]");
     // ctrl+cmd+right into the next group, creating it.
@@ -115,18 +117,22 @@ fn split_focus_and_move_between_groups(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn splitting_a_single_editor_opens_an_empty_group(cx: &mut TestAppContext) {
+fn splitting_a_single_editor_shows_it_in_both_groups(cx: &mut TestAppContext) {
     let h = setup(cx);
     open_all(&h, cx, &["a.txt"]);
     keys(&h, cx, "cmd-\\");
-    assert_eq!(show(&h, cx), "[*a.txt] >[]");
-    assert_eq!(h.title(cx), "notvscode");
+    assert_eq!(show(&h, cx), "[*a.txt] >[*a.txt]");
+    assert_eq!(h.title(cx), "a.txt");
     // A file opened now lands in the focused (new) group.
     open_all(&h, cx, &["b.txt"]);
-    assert_eq!(show(&h, cx), "[*a.txt] >[*b.txt]");
-    // Opening a file shown in another group switches to it there.
+    assert_eq!(show(&h, cx), "[*a.txt] >[a.txt *b.txt]");
+    // Opening a file the active group shows switches to it there.
     open_all(&h, cx, &["a.txt"]);
-    assert_eq!(show(&h, cx), ">[*a.txt] [*b.txt]");
+    assert_eq!(show(&h, cx), "[*a.txt] >[*a.txt b.txt]");
+    // Opening one only another group shows switches to it there.
+    keys(&h, cx, "cmd-1");
+    open_all(&h, cx, &["b.txt"]);
+    assert_eq!(show(&h, cx), "[*a.txt] >[a.txt *b.txt]");
 }
 
 #[gpui::test]
@@ -179,14 +185,14 @@ fn close_all_across_groups_stops_on_cancel(cx: &mut TestAppContext) {
     keys(&h, cx, "cmd-\\");
     open_all(&h, cx, &["c.txt", "d.txt"]);
     cx.simulate_input(h.any, "y");
-    assert_eq!(show(&h, cx), "[*a.txt] >[b.txt c.txt *d.txt]");
+    assert_eq!(show(&h, cx), "[a.txt *b.txt] >[b.txt c.txt *d.txt]");
     keys(&h, cx, "cmd-k cmd-w");
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     // Cancel keeps every editor, clean ones too, in every group.
     assert!(!cx.has_pending_prompt(), "one prompt for both groups");
-    assert_eq!(show(&h, cx), "[*a.txt] >[b.txt c.txt *d.txt]");
+    assert_eq!(show(&h, cx), "[a.txt *b.txt] >[b.txt c.txt *d.txt]");
     // Save All saves both and closes everything.
     keys(&h, cx, "cmd-k cmd-w");
     cx.simulate_prompt_answer("Save All");
@@ -268,9 +274,9 @@ fn clicking_and_dragging_tabs(cx: &mut TestAppContext) {
 
     // Drag a tab onto the other group's editor to move it there.
     keys(&h, cx, "cmd-\\");
-    // The source group activates its most recently used remaining tab.
-    assert_eq!(show(&h, cx), "[*a.txt b.txt] >[*c.txt]");
-    let from = h.bounds(cx, "tab-0").unwrap().center();
+    // The split copies the active editor: the source group keeps all its tabs.
+    assert_eq!(show(&h, cx), "[*c.txt a.txt b.txt] >[*c.txt]");
+    let from = h.bounds(cx, "tab-1").unwrap().center();
     let to = h.bounds(cx, "group-1").unwrap().center();
     let mut vcx = VisualTestContext::from_window(h.any, cx);
     vcx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
@@ -278,7 +284,7 @@ fn clicking_and_dragging_tabs(cx: &mut TestAppContext) {
     vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
     vcx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
     vcx.run_until_parked();
-    assert_eq!(show(&h, cx), "[*b.txt] >[c.txt *a.txt]");
+    assert_eq!(show(&h, cx), "[*c.txt b.txt] >[c.txt *a.txt]");
 }
 
 #[gpui::test]
@@ -396,10 +402,13 @@ fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
 #[gpui::test]
 fn focus_left_and_right_stop_at_the_ends_next_and_previous_wrap(cx: &mut TestAppContext) {
     let h = setup(cx);
-    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
-    keys(&h, cx, "cmd-\\");
-    keys(&h, cx, "cmd-1");
-    keys(&h, cx, "cmd-\\");
+    open_all(&h, cx, &["a.txt"]);
+    // Cmd+2 and Cmd+3 make empty groups, which the next files open in.
+    keys(&h, cx, "cmd-2");
+    open_all(&h, cx, &["b.txt"]);
+    keys(&h, cx, "cmd-3");
+    open_all(&h, cx, &["c.txt"]);
+    keys(&h, cx, "cmd-2");
     assert_eq!(show(&h, cx), "[*a.txt] >[*b.txt] [*c.txt]");
     run(&h, cx, "workbench.action.focusRightGroup");
     run(&h, cx, "workbench.action.focusRightGroup");
@@ -527,7 +536,7 @@ fn close_others_asks_most_recently_used_first_and_a_cancel_closes_nothing(cx: &m
             wb.documents
                 .iter()
                 .find(|d| d.file_name() == "c.txt")
-                .map(|d| (d.view.read(cx).editor().text(), d.is_dirty(cx)))
+                .map(|d| (d.primary_view().read(cx).editor().text(), d.is_dirty(cx)))
         })
         .unwrap();
     assert_eq!(kept, Some(("xc.txt".to_string(), true)));
@@ -583,7 +592,7 @@ fn a_tab_edited_during_a_slow_save_is_asked_about_not_closed(cx: &mut TestAppCon
                 .documents
                 .iter()
                 .find(|d| d.file_name() == "b.txt")
-                .map(|d| d.view.clone())
+                .map(|d| d.primary_view().clone())
                 .unwrap();
             view.update(cx, |v, cx| v.update_editor(cx, |e| e.input_text(None, "y")))
                 .ok();
@@ -639,7 +648,7 @@ fn a_tab_edited_after_dont_save_is_asked_again(cx: &mut TestAppContext) {
                 .documents
                 .iter()
                 .find(|d| d.file_name() == declined)
-                .map(|d| d.view.clone())
+                .map(|d| d.primary_view().clone())
                 .unwrap();
             view.update(cx, |v, cx| v.update_editor(cx, |e| e.input_text(None, "y")))
                 .ok();

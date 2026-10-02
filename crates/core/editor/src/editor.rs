@@ -662,11 +662,12 @@ impl Editor {
     }
 
     /// Pull the changes other editors made to the shared text and map this editor's state
-    /// through them. A no-op when nothing changed. Safe to call at any time.
-    pub fn catch_up(&mut self) {
+    /// through them. A no-op when nothing changed. Safe to call at any time. Returns whether
+    /// anything changed.
+    pub fn catch_up(&mut self) -> bool {
         let changes = self.buf_mut().read_changes(self.reader);
         if changes.is_empty() {
-            return;
+            return false;
         }
         for change in changes {
             self.apply_remote(&change);
@@ -674,6 +675,7 @@ impl Editor {
         self.settle_autoclosed();
         // The text may have shrunk under the viewport.
         self.set_scroll_row(self.scroll_row);
+        true
     }
 
     /// A change another editor made: the selections follow like VS Code's tracked selection
