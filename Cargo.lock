@@ -3842,6 +3842,7 @@ dependencies = [
  "nv_regex",
  "nv_syntax",
  "nv_text",
+ "proptest 1.11.0",
  "regex",
  "serde",
  "serde_json",

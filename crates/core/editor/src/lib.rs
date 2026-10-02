@@ -7,6 +7,7 @@ pub mod diagnostics;
 mod editing;
 mod editor;
 pub mod find;
+pub mod folding;
 mod goto;
 pub mod guides;
 mod history;
