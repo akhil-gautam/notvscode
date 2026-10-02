@@ -768,3 +768,24 @@ fn chat_links_open_only_web_and_mail_schemes(cx: &mut TestAppContext) {
         assert_eq!(cx.opened_url().as_deref(), Some(link), "{link} is opened");
     }
 }
+
+#[gpui::test]
+fn a_worktree_made_before_trust_was_revoked_is_left_alone(cx: &mut TestAppContext) {
+    let mut h = repo_panel_set_to_a_worktree(cx);
+    let panel = h.panel.clone();
+    h.type_text("hello");
+    h.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.submit(cx);
+            // Trust goes before the worktree is ready: the preparation is forgotten.
+            p.set_trusted(false, cx);
+        })
+    });
+    h.cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    h.cx.run_until_parked();
+    assert!(h.launcher.started.borrow().is_empty(), "no agent started");
+    // No `git worktree remove` ran in a repository that is no longer trusted: the worktree
+    // it made while trusted stays for the user to prune.
+    assert_eq!(worktrees(&h), 2);
+}

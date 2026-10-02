@@ -286,6 +286,17 @@ pub fn apply(cmd: &mut Command) -> bool {
     }
 }
 
+/// Where the programs this crate and its users probe with run: the user's home directory,
+/// else `/`. Never the process's own directory, which may be an untrusted repository the
+/// app was started in (`notvscode .`): the user's rc files, and tools that read version files
+/// at shell start, would read it before any trust decision.
+pub fn neutral_dir() -> std::path::PathBuf {
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|home| home.is_absolute() && home.is_dir())
+        .unwrap_or_else(|| std::path::PathBuf::from("/"))
+}
+
 /// Run `shell` as an interactive login shell with `VSCODE_RESOLVING_ENVIRONMENT=1`, and read
 /// the environment its rc files leave, between markers so their output is ignored. Once
 /// the environment is read the shell is killed (what its rc files started lives on, as in
@@ -298,6 +309,7 @@ pub fn resolve(shell: &Path, timeout: Duration) -> Result<BTreeMap<String, Strin
         .args(probe_args(shell))
         .env("VSCODE_RESOLVING_ENVIRONMENT", "1")
         .env("NV_RESOLVING_ENVIRONMENT", "1")
+        .current_dir(neutral_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

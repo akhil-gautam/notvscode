@@ -973,7 +973,9 @@ impl AgentPanel {
             // Its chat was replaced, or the user stopped it: nothing will work there.
             self.stopped_preparation
                 .take_if(|(stopped, _)| *stopped == generation);
-            if result.is_ok() {
+            // Not while untrusted: `git` would run in a repository whose configuration is
+            // not trusted. The worktree stays, for the user to prune.
+            if result.is_ok() && self.trusted {
                 cx.background_spawn(async move {
                     if let Err(e) = nv_agent_host::remove_worktree(&thread) {
                         tracing::warn!("removing an unused worktree: {e}");

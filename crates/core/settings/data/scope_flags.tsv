@@ -1,4 +1,4 @@
-# rows: 241
+# rows: 259
 # key	scope	restricted
 accessibility.dimUnfocused.enabled	1	0
 accessibility.dimUnfocused.opacity	1	0
@@ -29,6 +29,7 @@ chat.agent.sandbox.fileSystem.linux	4	1
 chat.agent.sandbox.fileSystem.mac	4	1
 chat.agent.sandbox.fileSystem.windows	4	1
 chat.agent.sandbox.retryWithAllowNetworkRequests	4	1
+chat.agentFilesLocations	4	1
 chat.agentHost.agentOrchestrationLimits	1	0
 chat.agentHost.allowSignedOutWhenUsable	1	0
 chat.agentHost.cloudSandbox.enabled	1	0
@@ -62,6 +63,7 @@ chat.agentMerge.resolveConflicts	1	0
 chat.agentSessions.autoDeleteMarkedAsDoneMergedSessionsAfterDays	1	0
 chat.agentSessions.autoMarkAsDoneMergedSessionsAfterDays	1	0
 chat.agentSessions.migrateLegacyCopilotCli	1	0
+chat.agentSkillsLocations	4	1
 chat.artifactTools.enabled	1	0
 chat.autoReply	3	0
 chat.copilot.claudeAdvisor.enabled	1	0
@@ -72,17 +74,24 @@ chat.customizations.copilotConnectors.enabled	1	0
 chat.customizations.strictPluginOnlyCustomization	1	0
 chat.editing.confirmEditRequestRemoval	1	0
 chat.editing.confirmEditRequestRetry	1	0
+chat.experimental.useSkillAdherencePrompt	4	1
+chat.hookFilesLocations	4	1
 chat.hooks.allowManagedOnly	1	0
+chat.includeApplyingInstructions	4	1
+chat.includeReferencedInstructions	4	1
+chat.instructionsFilesLocations	4	1
 chat.mcp.allowManagedServersOnly	1	0
 chat.mcp.allowedServers	1	0
 chat.mcp.deniedServers	1	0
 chat.mcp.gallery.serviceUrl	1	0
 chat.microsoftAuthentication.enabled	1	0
+chat.modeFilesLocations	4	1
 chat.pluginLocations	2	1
 chat.plugins.enabledPlugins	1	0
 chat.plugins.extraMarketplaces	1	0
 chat.plugins.marketplaces	1	0
 chat.plugins.strictMarketplaces	1	1
+chat.promptFilesLocations	4	1
 chat.remoteAgentHostsEnabled	1	1
 chat.tips.enabled	1	0
 chat.tools.edits.autoApprove	1	0
@@ -101,6 +110,13 @@ chat.tools.terminal.outputDeltas	4	1
 chat.tools.terminal.terminalProfile.linux	4	1
 chat.tools.terminal.terminalProfile.osx	4	1
 chat.tools.terminal.terminalProfile.windows	4	1
+chat.useAgentSkills	4	1
+chat.useAgentsMdFile	4	1
+chat.useClaudeHooks	4	1
+chat.useClaudeMdFile	4	1
+chat.useCustomizationsInParentRepositories	4	1
+chat.useHooks	4	1
+chat.useNestedAgentsMdFiles	4	1
 editor.renderControlCharacters	4	1
 editor.unicodeHighlight.allowedCharacters	4	1
 editor.unicodeHighlight.allowedLocales	4	1
@@ -140,6 +156,8 @@ keyboard.dispatch	1	0
 keyboard.mapAltGrToCtrlAlt	1	0
 mcp.enterpriseManagedAuth.idp	1	0
 network.meteredConnection	1	0
+remote.tunnels.access.hostNameOverride	1	0
+remote.tunnels.access.preventSleep	1	0
 security.allowedUNCHosts	3	0
 security.promptForLocalFileProtocolHandling	1	0
 security.promptForRemoteFileProtocolHandling	1	0

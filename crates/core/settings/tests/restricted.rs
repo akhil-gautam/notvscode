@@ -427,3 +427,28 @@ fn a_language_block_path_restarts_inside_the_block() {
     );
     assert_eq!(out, json!({"[rust]": {"editor.tabSize": 2}}));
 }
+
+#[test]
+fn the_keys_that_name_hooks_and_instruction_files_are_restricted() {
+    // They were missing while the generator could not resolve `ia.*` members.
+    for key in [
+        "chat.useHooks",
+        "chat.useClaudeHooks",
+        "chat.hookFilesLocations",
+        "chat.instructionsFilesLocations",
+        "chat.promptFilesLocations",
+        "chat.modeFilesLocations",
+        "chat.agentFilesLocations",
+        "chat.agentSkillsLocations",
+        "chat.useAgentsMdFile",
+        "chat.useNestedAgentsMdFiles",
+        "chat.useClaudeMdFile",
+        "chat.useAgentSkills",
+        "chat.includeApplyingInstructions",
+        "chat.includeReferencedInstructions",
+        "chat.useCustomizationsInParentRepositories",
+        "chat.experimental.useSkillAdherencePrompt",
+    ] {
+        assert!(is_restricted(key), "{key}");
+    }
+}

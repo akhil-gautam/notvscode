@@ -494,3 +494,37 @@ fn the_editor_metrics_are_the_bundles() {
     assert_eq!(SELECTED_OUTLINE_OFFSET, -2.0);
     assert_eq!(strings::EDITOR_TITLE, "Workspace Trust Editor");
 }
+
+#[gpui::test]
+fn a_symlinked_folder_is_stored_by_its_real_path(cx: &mut TestAppContext) {
+    let d = Dirs::new();
+    let ws = d.folder("ws");
+    let real = d.folder("real");
+    let link = d.root.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let h = start(cx, d.storage_path());
+    open_folder(&h, cx, &ws);
+    let p = link.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.add_trusted_folder(p, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    // What `evaluate` looks up is the real path, so that is what is stored.
+    assert_eq!(on_disk(&d), vec![real.clone()]);
+    // Editing a row to a link does the same; a path that does not exist stays as typed.
+    let (from, to) = (real.clone(), link);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.edit_trusted_path(&from, to, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(on_disk(&d), vec![real]);
+    let missing = d.root.join("not-yet");
+    let p = missing.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.add_trusted_folder(p, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(on_disk(&d).contains(&missing));
+}

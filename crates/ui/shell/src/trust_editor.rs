@@ -391,7 +391,9 @@ impl Workbench {
             self.show_error(format!("The path must be absolute: {}", path.display()));
             return None;
         }
-        Some(path)
+        // The window's trust is looked up by real path (`evaluate`), so a symlinked or
+        // aliased entry would never match: store the real path when there is one.
+        Some(path.canonicalize().unwrap_or(path))
     }
 
     /// The Add Folder button and Open File Picker: the folder panel; the answer is trusted,

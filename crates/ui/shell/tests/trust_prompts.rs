@@ -461,3 +461,20 @@ fn a_dialog_answered_after_the_window_closes_does_not_panic(cx: &mut TestAppCont
     // The waiter learns the request ended without trust.
     assert_eq!(*slot.borrow(), Some(false));
 }
+
+#[test]
+fn a_folder_name_cannot_break_out_of_the_code_span() {
+    let detail = |p: &str| resource_dialog_spec(Path::new(p), None).details[2].clone();
+    assert_eq!(detail("/a/b"), "`/a/b`");
+    // The fence is one longer than the longest run of backticks in the name.
+    assert_eq!(
+        detail("/a/x` [click](https://evil.example) `y"),
+        "``/a/x` [click](https://evil.example) `y``"
+    );
+    assert_eq!(detail("/a/``b"), "```/a/``b```");
+    // A name that starts or ends with a backtick is padded, as CommonMark asks.
+    assert_eq!(detail("`/a"), "`` `/a ``");
+    // A line break (legal in a macOS name) cannot start a new paragraph or block.
+    assert_eq!(detail("/a/b\n\n# heading"), "`/a/b  # heading`");
+    assert!(!startup_dialog_spec(Path::new("/a/b\nc"), "x").details[2].contains('\n'));
+}

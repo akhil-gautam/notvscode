@@ -23,8 +23,8 @@ Columns of the TSV: key, scope, restricted (0/1). Only rows with `restricted == 
 
 Usage: scripts/gen_restricted_settings.py [--check] [-v] [bundle] [out]
   -v       list every key or value the reader could not resolve
-  --check  regenerate in memory and fail when the checked-in file differs, or when a MUST_HAVE
-           row is missing (needs the VS Code app, like gen_palette_fixture.py)
+  --check  regenerate in memory and fail when the checked-in file differs, when a MUST_HAVE
+           row is missing, or when a flagged property's key cannot be resolved (needs the VS Code app, like gen_palette_fixture.py)
 """
 import argparse
 import re
@@ -226,6 +226,7 @@ class Bundle:
         self.verbose = verbose
         self._idents = {}
         self._objects = {}
+        self._members = {}
         self.unresolved = []
 
     def note(self, msg):
@@ -234,7 +235,15 @@ class Bundle:
     def ident_value(self, name):
         if name not in self._idents:
             m = re.search(r'(?<![\w$.])' + re.escape(name) + r'="([^"\\]*)"', self.s)
-            self._idents[name] = m.group(1) if m else None
+            value = m.group(1) if m else None
+            if value is None:
+                # `IDENT=OTHER+".suffix"`: a constant built on another (`nMo=ZMi+".hostNameOverride"`).
+                m = re.search(
+                    r'(?<![\w$.])' + re.escape(name) + r'=([\w$]+)\+"([^"\\]*)"', self.s
+                )
+                base = self.ident_value(m.group(1)) if m else None
+                value = base + m.group(2) if base is not None else None
+            self._idents[name] = value
         return self._idents[name]
 
     def object_of(self, vs):
@@ -285,20 +294,29 @@ class Bundle:
         else:
             value = self.member_value(ident, member)
         if value is None or "." not in value:
-            if self.verbose:
-                self.note("computed key %s" % text)
+            # Only objects that carry `restricted:!0` or a scope of 1 to 3 get here: a key the
+            # reader cannot resolve is a row missing from the table (`--check` fails on it).
+            self.note("computed key %s" % text)
             return []
         return [value]
 
     def member_value(self, ident, member):
         obj = self.object_of_name(ident)
-        if obj is None:
-            return None
-        for mk, mvs, mve in self.sc.entries(obj):
-            if mk == member:
-                v = self.s[mvs:mve].strip()
-                return v[1:-1] if v[:1] in "\"'" else None
-        return None
+        if obj is not None:
+            for mk, mvs, mve in self.sc.entries(obj):
+                if mk == member:
+                    v = self.s[mvs:mve].strip()
+                    return v[1:-1] if v[:1] in "\"'" else None
+        # A namespace the bundle fills in an IIFE (`var ia;(k=>{k.X_KEY="a.b",...})(ia||={})`):
+        # the member's assignment, when every spelling of it in the bundle agrees.
+        if member not in self._members:
+            found = set(
+                re.findall(
+                    r'(?<![\w$])[\w$]+\.' + re.escape(member) + r'="([^"\\]*\.[^"\\]*)"', self.s
+                )
+            )
+            self._members[member] = found.pop() if len(found) == 1 else None
+        return self._members[member]
 
     def object_of_name(self, name):
         if name not in self._objects:
@@ -373,6 +391,11 @@ def main():
                 missing.append(key)
         if missing:
             print("MUST_HAVE rows missing or wrong: %s" % ", ".join(missing), file=sys.stderr)
+            return 1
+        computed = [n for n in bundle.unresolved if n.startswith("computed key")]
+        if computed:
+            print("properties with a restricted or application flag whose key is unresolved: %s"
+                  % "; ".join(computed), file=sys.stderr)
             return 1
         if Path(args.out).read_text() != out:
             print("%s is out of date; run scripts/gen_restricted_settings.py" % args.out, file=sys.stderr)

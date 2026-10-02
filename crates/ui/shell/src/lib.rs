@@ -55,6 +55,7 @@ pub mod theme_ext;
 pub mod theme_picker;
 pub mod trust;
 pub mod trust_editor;
+mod trust_lifecycle;
 pub mod user;
 pub mod window;
 pub mod word_highlights;

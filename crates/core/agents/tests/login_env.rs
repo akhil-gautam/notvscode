@@ -61,3 +61,18 @@ fn an_agent_starts_with_the_login_environment_and_not_its_probe_markers() {
         "the agent's PATH and the spec's variables win over the login shell's"
     );
 }
+
+#[test]
+fn the_version_probe_runs_in_the_neutral_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        "agent",
+        "pwd -P > \"$(dirname \"$0\")/cwd\"; echo 1.2.3",
+    );
+    let version = nv_agents::probe_version(&binary, "/usr/bin:/bin", Duration::from_secs(30));
+    assert_eq!(version.as_deref(), Some("1.2.3"));
+    let cwd = fs::read_to_string(dir.path().join("cwd")).unwrap();
+    let neutral = nv_shell_env::neutral_dir().canonicalize().unwrap();
+    assert_eq!(cwd.trim(), neutral.to_str().unwrap());
+}
