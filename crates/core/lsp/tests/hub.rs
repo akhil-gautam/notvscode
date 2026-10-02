@@ -847,13 +847,12 @@ fn a_server_that_closes_stdout_but_stays_alive_is_reported_and_can_be_restarted(
     let launches = std::sync::atomic::AtomicUsize::new(0);
     let launcher = move |command: &nv_lsp::ServerCommand, root: &Path| {
         if launches.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-            Command::new("sh")
-                .args(["-c", "exec 1>&-; sleep 60"])
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "exec 1>&-; sleep 60"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map(nv_lsp::Transport::Process)
+                .stderr(Stdio::piped());
+            nv_process::spawn(&mut cmd).map(nv_lsp::Transport::Process)
         } else {
             common::fake_launcher(command, root)
         }

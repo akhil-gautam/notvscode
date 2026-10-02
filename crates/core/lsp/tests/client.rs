@@ -596,13 +596,12 @@ fn replies_that_beat_the_first_poll_are_not_lost() {
 fn a_server_that_closes_stdout_but_stays_alive_is_killed_and_reported() {
     use std::process::{Command, Stdio};
     let launcher = |_: &nv_lsp::ServerCommand, _: &std::path::Path| {
-        Command::new("sh")
-            .args(["-c", "exec 1>&-; sleep 60"])
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exec 1>&-; sleep 60"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map(Transport::Process)
+            .stderr(Stdio::piped());
+        nv_process::spawn(&mut cmd).map(Transport::Process)
     };
     let (tx, rx) = async_channel::unbounded();
     let options = StartOptions {
@@ -626,4 +625,81 @@ fn a_server_that_closes_stdout_but_stays_alive_is_killed_and_reported() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// Whether process `pid` exists (a zombie counts).
+fn alive(pid: u32) -> bool {
+    std::process::Command::new("/bin/ps")
+        .args(["-o", "pid=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+}
+
+/// X2-I5: a server is the leader of its own process group, and the process it started (the
+/// `tsserver` behind `typescript-language-server`) goes with it, whether the server is
+/// killed (a restart, an idle stop, a failed initialize) or stopped and does not answer.
+#[test]
+fn what_a_server_started_is_killed_with_it() {
+    for stop in [false, true] {
+        let dir = std::env::temp_dir().join(format!(
+            "nv-lsp-group-{}-{}",
+            std::process::id(),
+            if stop { "stop" } else { "kill" }
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidfile = dir.join("child");
+        let script = format!("sleep 60 & echo $! > '{}'; wait", pidfile.display());
+        let launcher = move |_: &nv_lsp::ServerCommand, _: &std::path::Path| {
+            nv_lsp::Launcher::launch(
+                &nv_lsp::ProcessLauncher,
+                &nv_lsp::ServerCommand {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), script.clone()],
+                },
+                &PathBuf::from("/"),
+            )
+        };
+        let (tx, rx) = async_channel::unbounded();
+        let options = StartOptions {
+            name: "forking".into(),
+            root: PathBuf::from("/ws"),
+            initialization_options: None,
+        };
+        let server =
+            LanguageServer::start(ServerId(4), &fake_command(&[]), options, &launcher, tx).unwrap();
+        let child = loop {
+            if let Some(pid) = std::fs::read_to_string(&pidfile)
+                .ok()
+                .and_then(|t| t.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(alive(child));
+        // The server never answers, so a stop takes the timeouts and ends in the kill.
+        if stop {
+            server.stop();
+        } else {
+            server.kill();
+        }
+        wait_for(&rx, "exited", |e| matches!(e, ServerEvent::Exited(_)));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while alive(child) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let survived = alive(child);
+        if survived {
+            // Not left behind by the failing test.
+            let _ = std::process::Command::new("/bin/kill")
+                .arg(child.to_string())
+                .status();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !survived,
+            "the server's child outlived it ({})",
+            if stop { "stop" } else { "kill" }
+        );
+    }
 }

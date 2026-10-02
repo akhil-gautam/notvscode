@@ -3976,6 +3976,7 @@ dependencies = [
  "futures",
  "lsp-types 0.97.0",
  "nv_fake_lsp",
+ "nv_process",
  "nv_shell_env",
  "nv_text",
  "proptest 1.11.0",

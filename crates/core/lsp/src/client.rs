@@ -248,7 +248,7 @@ pub struct LanguageServer {
     request_timeout_ms: Arc<std::sync::atomic::AtomicU64>,
     timers: crate::pending::Timers,
     log: Log,
-    child: Option<Arc<Mutex<std::process::Child>>>,
+    child: Option<Arc<Mutex<nv_process::GroupChild>>>,
     stopping: Arc<Mutex<bool>>,
 }
 
@@ -284,11 +284,10 @@ impl LanguageServer {
         let transport = launcher.launch(command, &options.root)?;
         let (reader, writer, stderr, child) = match transport {
             Transport::Process(mut child) => {
-                let stdout = child.stdout.take().ok_or_else(missing_pipe)?;
-                let stdin = child.stdin.take().ok_or_else(missing_pipe)?;
+                let stdout = child.take_stdout().ok_or_else(missing_pipe)?;
+                let stdin = child.take_stdin().ok_or_else(missing_pipe)?;
                 let stderr = child
-                    .stderr
-                    .take()
+                    .take_stderr()
                     .map(|s| Box::new(s) as Box<dyn Read + Send>);
                 (
                     Box::new(stdout) as Box<dyn Read + Send>,
@@ -531,7 +530,7 @@ impl LanguageServer {
                         }
                         std::thread::sleep(Duration::from_millis(10));
                     }
-                    let _ = lock(child).kill();
+                    lock(child).kill();
                 } else {
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -548,13 +547,15 @@ impl LanguageServer {
     pub fn kill(&self) {
         *self.stopping.lock().unwrap_or_else(|e| e.into_inner()) = true;
         if let Some(child) = &self.child {
-            let _ = lock(child).kill();
+            lock(child).kill();
         }
         let _ = self.socket.emit(Stop);
     }
 }
 
-fn lock(child: &Mutex<std::process::Child>) -> std::sync::MutexGuard<'_, std::process::Child> {
+fn lock(
+    child: &Mutex<nv_process::GroupChild>,
+) -> std::sync::MutexGuard<'_, nv_process::GroupChild> {
     child.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -564,7 +565,7 @@ fn missing_pipe() -> std::io::Error {
 
 /// The exit code of a process whose output closed, killing it if it does not exit within
 /// [`STOP_TIMEOUT`].
-fn reap(child: &Mutex<std::process::Child>) -> Option<i32> {
+fn reap(child: &Mutex<nv_process::GroupChild>) -> Option<i32> {
     let deadline = Instant::now() + STOP_TIMEOUT;
     loop {
         // Its own statement: a guard held by the `match` scrutinee would still be alive in
@@ -574,7 +575,7 @@ fn reap(child: &Mutex<std::process::Child>) -> Option<i32> {
             Ok(Some(status)) => return status.code(),
             Ok(None) if Instant::now() < deadline => {}
             Ok(None) => {
-                let _ = lock(child).kill();
+                lock(child).kill();
                 return lock(child).wait().ok().and_then(|s| s.code());
             }
             Err(_) => return None,

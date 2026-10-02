@@ -15,8 +15,10 @@ pub struct ServerCommand {
 
 /// The server's end of a connection.
 pub enum Transport {
-    /// A child process with stdin, stdout and stderr piped.
-    Process(std::process::Child),
+    /// A child process with stdin, stdout and stderr piped, the leader of its own process
+    /// group: killing it kills what it started (`tsserver` behind
+    /// `typescript-language-server`).
+    Process(nv_process::GroupChild),
     /// Any byte streams (tests run a fake server over pipes).
     Streams {
         reader: Box<dyn Read + Send>,
@@ -29,7 +31,8 @@ pub trait Launcher: Send + Sync {
     fn launch(&self, command: &ServerCommand, root: &Path) -> std::io::Result<Transport>;
 }
 
-/// Runs the command as a child process in the workspace folder.
+/// Runs the command as a child process in the workspace folder, in a process group of its
+/// own.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProcessLauncher;
 
@@ -40,7 +43,7 @@ impl Launcher for ProcessLauncher {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        cmd.spawn().map(Transport::Process)
+        nv_process::spawn(&mut cmd).map(Transport::Process)
     }
 }
 
