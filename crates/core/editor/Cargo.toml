@@ -9,6 +9,7 @@ publish.workspace = true
 nv_command.workspace = true
 nv_display.workspace = true
 nv_regex.workspace = true
+nv_settings.workspace = true
 nv_syntax.workspace = true
 nv_text.workspace = true
 regex.workspace = true

@@ -117,7 +117,7 @@ pub struct Editor {
     pub options: EditorOptions,
     pub(crate) display_map: DisplayMap,
     syntax: Option<SyntaxState>,
-    language: LanguageInfo,
+    pub(crate) language: LanguageInfo,
     scroll_row: f32,
     viewport_rows: u32,
     pub(crate) cursor_history: Vec<CursorState>,
@@ -153,6 +153,14 @@ pub struct Editor {
     pub(crate) injections: Vec<(crate::InjectOwner, nv_display::Injection)>,
     pub(crate) injection_flat: Vec<nv_display::Injection>,
     pub(crate) injection_generation: u64,
+    /// Code folding: the regions, the settings that shape them, the language server's
+    /// ranges when there are any, the buffer rows before the last change and how often the
+    /// provider has run.
+    pub(crate) folding: crate::folding::FoldingModel,
+    pub(crate) fold_options: crate::folding::FoldingOptions,
+    pub(crate) provider_ranges: Option<Vec<crate::folding::FoldRange>>,
+    pub(crate) known_rows: u32,
+    pub(crate) folding_refreshes: u64,
     /// Snippet mode, while a snippet's placeholders are being filled in.
     pub(crate) snippet: Option<crate::snippet_session::SnippetSession>,
 }
@@ -166,6 +174,7 @@ impl Editor {
             ..options
         };
         let syntax = language.map(|l| SyntaxState::new(l, buffer.rope()));
+        let known_rows = buffer.rope().len_lines() as u32;
         Self {
             buffer,
             selections: Selections::single(SelRange::cursor(0)),
@@ -196,6 +205,11 @@ impl Editor {
             injections: Vec::new(),
             injection_flat: Vec::new(),
             injection_generation: 0,
+            folding: Default::default(),
+            fold_options: Default::default(),
+            provider_ranges: None,
+            known_rows,
+            folding_refreshes: 0,
             snippet: None,
         }
     }
@@ -211,6 +225,7 @@ impl Editor {
         self.syntax = language.map(|l| SyntaxState::new(l, self.buffer.rope()));
         self.symbols = None;
         self.brackets.reset();
+        self.refresh_folding();
     }
 
     /// A plain-text editor with default options (tests, scratch buffers).
@@ -256,6 +271,7 @@ impl Editor {
     pub fn set_tab_size(&mut self, tab_size: u32) {
         self.options.tab_size = tab_size.clamp(1, MAX_TAB_SIZE);
         self.display_map.set_tab_size(self.options.tab_size);
+        self.refresh_folding();
     }
 
     /// Replace the selections as a cursor change: recorded for `cursorUndo`, ends the current
@@ -457,8 +473,10 @@ impl Editor {
 
     /// VS Code's status bar position of the primary cursor: 1-based line and visual column.
     pub fn cursor_position(&self) -> (u32, u32) {
-        let p = self.display_point(self.selections.primary().head);
-        (p.row + 1, p.column + 1)
+        let head = self.selections.primary().head;
+        let p = self.display_point(head);
+        // The line is the buffer's: folded rows still count.
+        (self.rope().byte_to_line(head) as u32 + 1, p.column + 1)
     }
 
     pub(crate) fn row_of(&self, offset: usize) -> usize {
@@ -621,6 +639,7 @@ impl Editor {
     /// empties the cursor history, as VS Code's `CursorUndoRedoController` does on
     /// `onDidChangeModelContent`.
     pub(crate) fn sync_changes(&mut self) {
+        let mut changed = false;
         for change in self.buffer.take_changes() {
             // An edit is a selection change the Cmd+D session did not make.
             self.find_session = None;
@@ -644,9 +663,14 @@ impl Editor {
             self.map_zones(&change.changes);
             self.map_injections(&change.changes, &change.text_after);
             self.map_snippet(&change.changes);
+            self.fold_after_change(&change.changes, &change.text_after);
             for pos in &mut self.autoclosed {
                 *pos = change.changes.map(*pos, Assoc::After);
             }
+            changed = true;
+        }
+        if changed {
+            self.fold_settle();
         }
         let rope = self.buffer.rope().clone();
         let brackets = self.language.brackets;

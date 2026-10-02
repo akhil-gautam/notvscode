@@ -107,7 +107,7 @@ impl Editor {
             target: Some(target),
             label: format!(
                 "Press 'Enter' to go to line {} at column {}.",
-                p.row + 1,
+                self.rope().byte_to_line(target) + 1,
                 p.column + 1
             ),
             offset_mode: true,

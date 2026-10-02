@@ -203,6 +203,7 @@ pub struct DisplayMap {
     /// Present only while rows are hidden; with none, every method takes the identity path.
     index: Option<RowIndex>,
     generation: u64,
+    replacements: u64,
 }
 
 impl DisplayMap {
@@ -212,6 +213,7 @@ impl DisplayMap {
             hidden: HiddenRows::default(),
             index: None,
             generation: 0,
+            replacements: 0,
         }
     }
 
@@ -268,6 +270,11 @@ impl DisplayMap {
 
     /// Bumped whenever the mapping between display rows and buffer rows changes; caches key on
     /// it.
+    /// How often [`DisplayMap::lines_replaced`] ran (tests check it runs once per change).
+    pub fn replacements(&self) -> u64 {
+        self.replacements
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -275,6 +282,7 @@ impl DisplayMap {
     /// Rows `first..first + old_len` of the previous text are now `first..first + new_len`.
     /// Called by `Editor::sync_changes` before it recomputes the folds.
     pub fn lines_replaced(&mut self, rope: &Rope, first: u32, old_len: u32, new_len: u32) {
+        self.replacements += 1;
         if self.hidden.is_empty() {
             return;
         }

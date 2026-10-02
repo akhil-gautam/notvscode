@@ -3840,6 +3840,7 @@ dependencies = [
  "nv_display",
  "nv_keymap",
  "nv_regex",
+ "nv_settings",
  "nv_syntax",
  "nv_text",
  "proptest 1.11.0",

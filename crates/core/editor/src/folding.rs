@@ -2,7 +2,10 @@
 //! ranges on every update and moved through edits. Ports VS Code's `FoldingRegions` (`uk`),
 //! `FoldingModel` (`Njt`) and `HiddenRangeModel` (`Wjt`). Rows are 0-based buffer rows and
 //! `end` is inclusive.
-use nv_text::{Assoc, ChangeSet, Rope};
+use crate::{Editor, InjectOwner};
+use nv_display::{InjectSide, InjectStyle, Injection};
+pub use nv_settings::FoldingStrategy;
+use nv_text::{Assoc, ChangeSet, Rope, SelRange, Selections};
 use std::ops::Range;
 
 /// VS Code `MAX_FOLDING_REGIONS` (`zKo`).
@@ -430,6 +433,486 @@ impl Candidate {
             collapsed: r.collapsed,
             source: r.source,
             kind: r.kind,
+        }
+    }
+}
+
+// ---- the indentation provider ------------------------------------------------------------
+
+/// What a language's `language-configuration.json` says about folding (VS Code 1.140.0's
+/// bundled extensions).
+#[derive(Debug)]
+pub struct FoldLanguage {
+    pub id: &'static str,
+    /// `folding.offSide`: blank lines end a block.
+    pub off_side: bool,
+    /// `folding.markers.start` and `.end`.
+    pub markers: Option<(&'static str, &'static str)>,
+    pub block_comment_start: Option<&'static str>,
+}
+
+const SLASH_MARKERS: Option<(&str, &str)> =
+    Some((r"^\s*//\s*#?region\b", r"^\s*//\s*#?endregion\b"));
+
+const fn slashes(id: &'static str) -> FoldLanguage {
+    FoldLanguage {
+        id,
+        off_side: false,
+        markers: SLASH_MARKERS,
+        block_comment_start: Some("/*"),
+    }
+}
+
+pub const FOLD_LANGUAGES: &[FoldLanguage] = &[
+    slashes("rust"),
+    slashes("typescript"),
+    slashes("typescriptreact"),
+    slashes("javascript"),
+    slashes("javascriptreact"),
+    slashes("json"),
+    FoldLanguage {
+        id: "python",
+        off_side: true,
+        markers: Some((r"^\s*#\s*region\b", r"^\s*#\s*endregion\b")),
+        block_comment_start: Some("\"\"\""),
+    },
+    FoldLanguage {
+        id: "markdown",
+        off_side: true,
+        markers: Some((
+            r"^\s*<!--\s*#?region\b.*-->",
+            r"^\s*<!--\s*#?endregion\b.*-->",
+        )),
+        block_comment_start: Some("<!--"),
+    },
+];
+
+/// TOML, plain text and anything unlisted.
+pub const NO_FOLD_LANGUAGE: FoldLanguage = FoldLanguage {
+    id: "",
+    off_side: false,
+    markers: None,
+    block_comment_start: None,
+};
+
+pub fn fold_language(id: &str) -> &'static FoldLanguage {
+    FOLD_LANGUAGES
+        .iter()
+        .find(|l| l.id == id)
+        .unwrap_or(&NO_FOLD_LANGUAGE)
+}
+
+/// `(start|end)` as one expression: the first group matches a start marker.
+fn marker_regex(lang: &FoldLanguage) -> Option<&'static regex::Regex> {
+    static CACHE: std::sync::OnceLock<Vec<(&'static str, regex::Regex)>> =
+        std::sync::OnceLock::new();
+    let (_, _) = lang.markers?;
+    CACHE
+        .get_or_init(|| {
+            FOLD_LANGUAGES
+                .iter()
+                .filter_map(|l| {
+                    let (start, end) = l.markers?;
+                    let re = regex::Regex::new(&format!("({start})|(?:{end})")).ok()?;
+                    Some((l.id, re))
+                })
+                .collect()
+        })
+        .iter()
+        .find(|(id, _)| *id == lang.id)
+        .map(|(_, re)| re)
+}
+
+/// Leading width of `line` with tabs going to the next tab stop; `-1` for a blank line
+/// (VS Code `computeIndentLevel`).
+fn indent_level(line: &str, tab_size: u32) -> i64 {
+    let mut width = 0u32;
+    for c in line.chars() {
+        match c {
+            ' ' => width += 1,
+            '\t' => width = width - width % tab_size + tab_size,
+            _ => return i64::from(width),
+        }
+    }
+    -1
+}
+
+struct IndentEntry {
+    indent: i64,
+    end_above: u32,
+    line: u32,
+}
+
+/// `mYn`: the folding ranges of the text by indentation, with region markers. Rows are
+/// 0-based; the algorithm itself runs on 1-based lines as in VS Code. `limit` is
+/// `editor.foldingMaximumRegions`.
+pub fn indentation_ranges(
+    rope: &Rope,
+    tab_size: u32,
+    lang: &FoldLanguage,
+    limit: usize,
+) -> Vec<FoldRange> {
+    let tab_size = tab_size.max(1);
+    let lines = rope.len_lines() as u32;
+    let markers = marker_regex(lang);
+    let marker_lead = lang
+        .markers
+        .and_then(|(start, _)| start.trim_start_matches("^\\s*").chars().next());
+    // Found regions as (start, end, indent) on 1-based lines, in descending start order.
+    let mut found: Vec<(u32, u32, i64)> = Vec::new();
+    let mut stack = vec![IndentEntry {
+        indent: -1,
+        end_above: lines + 1,
+        line: lines + 1,
+    }];
+    for p in (1..=lines).rev() {
+        let text = rope.line_text(p as usize - 1);
+        let g = indent_level(&text, tab_size);
+        if g == -1 {
+            if let (true, Some(top)) = (lang.off_side, stack.last_mut()) {
+                top.end_above = p;
+            }
+            continue;
+        }
+        let (mut is_start, mut is_end) = (false, false);
+        let leads = text.trim_start().chars().next() == marker_lead;
+        if let Some(caps) = markers.filter(|_| leads).and_then(|re| re.captures(&text)) {
+            is_start = caps.get(1).is_some();
+            is_end = !is_start;
+        }
+        if is_start {
+            // The nearest open end marker above in the stack pairs with this start.
+            if let Some(y) = (1..stack.len()).rev().find(|&y| stack[y].indent == -2) {
+                stack.truncate(y + 1);
+                let entry = &mut stack[y];
+                found.push((p, entry.line, g));
+                entry.line = p;
+                entry.indent = g;
+                entry.end_above = p;
+                continue;
+            }
+        } else if is_end {
+            stack.push(IndentEntry {
+                indent: -2,
+                end_above: p,
+                line: p,
+            });
+            continue;
+        }
+        if stack.last().is_some_and(|top| top.indent > g) {
+            while stack.last().is_some_and(|top| top.indent > g) {
+                stack.pop();
+            }
+            if let Some(top) = stack.last() {
+                let y = top.end_above - 1;
+                if y.saturating_sub(p) >= 1 {
+                    found.push((p, y, g));
+                }
+            }
+        }
+        match stack.last_mut() {
+            Some(top) if top.indent == g => top.end_above = p,
+            _ => stack.push(IndentEntry {
+                indent: g,
+                end_above: p,
+                line: p,
+            }),
+        }
+    }
+    found.retain(|&(s, e, _)| s <= MAX_FOLD_LINE && e <= MAX_FOLD_LINE);
+    let kept = limit_by_indent(&found, limit);
+    kept.into_iter()
+        .rev()
+        .map(|(start, end, _)| FoldRange {
+            start: start - 1,
+            end: end - 1,
+            kind: None,
+        })
+        .collect()
+}
+
+/// `toIndentRanges`: more regions than `limit` keep the ones with the smallest indent,
+/// and of the first indent that does not fit entirely, the earliest in the document.
+/// `found` and the result are in descending start order.
+fn limit_by_indent(found: &[(u32, u32, i64)], limit: usize) -> Vec<(u32, u32, i64)> {
+    if found.len() <= limit {
+        return found.to_vec();
+    }
+    // `indentOccurrences` only counts indents below 1000.
+    let mut occurrences: Vec<usize> = Vec::new();
+    for &(_, _, indent) in found {
+        if (0..1000).contains(&indent) {
+            let i = indent as usize;
+            if occurrences.len() <= i {
+                occurrences.resize(i + 1, 0);
+            }
+            occurrences[i] += 1;
+        }
+    }
+    let mut below = 0;
+    let mut cut = occurrences.len() as i64;
+    for (indent, &n) in occurrences.iter().enumerate() {
+        if n > 0 {
+            if n + below > limit {
+                cut = indent as i64;
+                break;
+            }
+            below += n;
+        }
+    }
+    let mut taken_at_cut = below;
+    let mut out = Vec::with_capacity(limit);
+    // Document order is the reverse of `found`.
+    for &(s, e, indent) in found.iter().rev() {
+        let keep = indent < cut
+            || (indent == cut && {
+                taken_at_cut += 1;
+                taken_at_cut - 1 < limit
+            });
+        if keep {
+            out.push((s, e, indent));
+        }
+    }
+    out.reverse();
+    out
+}
+
+// ---- the editor integration --------------------------------------------------------------
+
+/// What the settings say about folding (`editor.folding*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FoldingOptions {
+    pub enabled: bool,
+    pub strategy: FoldingStrategy,
+    pub maximum_regions: u32,
+    pub imports_by_default: bool,
+}
+
+impl Default for FoldingOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            strategy: FoldingStrategy::Auto,
+            maximum_regions: 5000,
+            imports_by_default: false,
+        }
+    }
+}
+
+/// U+22EF, what `.inline-folded::after` renders.
+const PLACEHOLDER: &str = "\u{22ef}";
+
+impl Editor {
+    pub fn set_folding_options(&mut self, options: FoldingOptions) {
+        self.fold_options = options;
+        if options.enabled {
+            self.refresh_folding();
+        } else {
+            self.folding = FoldingModel::default();
+            self.push_hidden();
+        }
+    }
+
+    pub fn folding_options(&self) -> FoldingOptions {
+        self.fold_options
+    }
+
+    /// `editor.folding` and not a file too large for tokenization (Task 20).
+    pub fn folding_enabled(&self) -> bool {
+        self.fold_options.enabled
+    }
+
+    pub fn folding(&self) -> &FoldingModel {
+        &self.folding
+    }
+
+    pub fn folding_refreshes(&self) -> u64 {
+        self.folding_refreshes
+    }
+
+    /// Recompute the provider ranges (indentation, or the language server's unless the
+    /// strategy is `Indentation`) and merge them with the current regions. Returns whether
+    /// the display changed.
+    pub fn refresh_folding(&mut self) -> bool {
+        if !self.folding_enabled() {
+            return false;
+        }
+        self.folding_refreshes += 1;
+        let rope = self.buffer.rope().clone();
+        let provided = self
+            .provider_ranges
+            .as_deref()
+            .filter(|_| self.fold_options.strategy != FoldingStrategy::Indentation);
+        let ranges = match provided {
+            Some(ranges) => ranges.to_vec(),
+            None => indentation_ranges(
+                &rope,
+                self.options.tab_size,
+                fold_language(self.language.id),
+                self.fold_options.maximum_regions as usize,
+            ),
+        };
+        let starts: Vec<u32> = self
+            .selections
+            .ranges()
+            .iter()
+            .map(|r| rope.byte_to_line(r.start()) as u32)
+            .collect();
+        let hidden_changed = self.folding.update(&rope, &ranges, &starts);
+        let injected = self.push_hidden();
+        if hidden_changed {
+            self.adjust_selections(true);
+        }
+        hidden_changed || injected
+    }
+
+    /// 7D: the folding ranges of a language server (`None`: back to the indentation
+    /// provider). Sorted by start, then by end descending, as the merge expects.
+    pub fn set_provider_fold_ranges(&mut self, ranges: Option<Vec<FoldRange>>) {
+        self.provider_ranges = ranges.map(|mut r| {
+            r.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+            r
+        });
+    }
+
+    /// Toggle regions: hides or shows their rows, and moves selections out of hidden rows.
+    pub fn fold_toggle(&mut self, regions: &[usize]) {
+        if self.folding.toggle(regions) {
+            self.push_hidden();
+            self.adjust_selections(true);
+        } else {
+            self.push_hidden();
+        }
+    }
+
+    /// Set the collapsed state of regions (the fold and unfold commands).
+    pub fn fold_set_collapsed(&mut self, regions: &[usize], collapsed: bool) {
+        if self.folding.set_collapsed(regions, collapsed) {
+            self.push_hidden();
+            self.adjust_selections(true);
+        } else {
+            self.push_hidden();
+        }
+    }
+
+    /// Collapsed regions as (start, end) rows, for saved view state.
+    pub fn folded_ranges(&self) -> Vec<(u32, u32)> {
+        self.folding
+            .regions()
+            .iter()
+            .filter(|r| r.collapsed)
+            .map(|r| (r.start, r.end))
+            .collect()
+    }
+
+    /// Collapse the regions that have exactly these rows; others are ignored.
+    pub fn apply_folded_ranges(&mut self, ranges: &[(u32, u32)]) {
+        let hit: Vec<usize> = self
+            .folding
+            .regions()
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| ranges.contains(&(r.start, r.end)))
+            .map(|(i, _)| i)
+            .collect();
+        self.fold_set_collapsed(&hit, true);
+    }
+
+    /// After one edit: shift the display's hidden rows and move the regions through it.
+    /// `rope_after` is the text right after this change; `known_rows` counts the rows before
+    /// it. [`Editor::fold_settle`] publishes the result once all changes are in.
+    pub(crate) fn fold_after_change(&mut self, changes: &ChangeSet, rope_after: &Rope) {
+        let total = rope_after.len_lines() as u32;
+        let old_total = std::mem::replace(&mut self.known_rows, total);
+        let ranges = changes.changed_ranges();
+        let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+            return;
+        };
+        let top = rope_after.byte_to_line(first.start) as u32;
+        let tail = total.saturating_sub(1 + rope_after.byte_to_line(last.end) as u32);
+        self.display_map.lines_replaced(
+            rope_after,
+            top,
+            old_total.saturating_sub(top + tail),
+            total.saturating_sub(top + tail),
+        );
+        self.folding.map_through(rope_after, changes);
+    }
+
+    /// After the changes of a batch: hidden rows, placeholders and selections follow the
+    /// model.
+    pub(crate) fn fold_settle(&mut self) {
+        self.push_hidden();
+        self.adjust_selections(false);
+    }
+
+    /// Hand the model's hidden rows and the placeholder injections to the display. Returns
+    /// whether either changed.
+    fn push_hidden(&mut self) -> bool {
+        let rope = self.buffer.rope().clone();
+        let ranges = if self.folding_enabled() {
+            self.folding.hidden_ranges()
+        } else {
+            Vec::new()
+        };
+        let hidden = self.display_map.set_hidden(&rope, ranges);
+        let injections: Vec<Injection> = if self.folding_enabled() {
+            self.folding
+                .regions()
+                .iter()
+                .filter(|r| r.collapsed && !self.folding.is_hidden(r.start))
+                .map(|r| Injection {
+                    offset: rope.line_range(r.start as usize).end,
+                    text: PLACEHOLDER.to_string(),
+                    side: InjectSide::After,
+                    style: InjectStyle::FoldPlaceholder,
+                    id: u64::from(r.start),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let before = self.injection_generation;
+        self.set_injections(InjectOwner::FOLDING, injections);
+        hidden || self.injection_generation != before
+    }
+
+    /// `Wjt.adjustSelections`: an end of a selection inside a hidden range goes to the end of
+    /// the row above the range.
+    fn adjust_selections(&mut self, record: bool) {
+        let rope = self.buffer.rope().clone();
+        let hidden = self.display_map.hidden().to_vec();
+        if hidden.is_empty() {
+            return;
+        }
+        let fix = |offset: usize| {
+            let row = rope.byte_to_line(offset) as u32;
+            match hidden.iter().find(|r| r.start <= row && row < r.end) {
+                Some(r) => rope.line_range(r.start as usize - 1).end,
+                None => offset,
+            }
+        };
+        let ranges: Vec<SelRange> = self
+            .selections
+            .ranges()
+            .iter()
+            .map(|r| {
+                let (anchor, head) = (fix(r.anchor), fix(r.head));
+                if (anchor, head) == (r.anchor, r.head) {
+                    *r
+                } else {
+                    SelRange::new(anchor, head)
+                }
+            })
+            .collect();
+        let selections = Selections::from_ranges(ranges, self.selections.primary_index());
+        if selections == self.selections {
+            return;
+        }
+        if record {
+            self.set_selections(selections);
+        } else {
+            self.selections = selections;
         }
     }
 }
