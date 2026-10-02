@@ -1,11 +1,15 @@
 //! Buffer ↔ display coordinates and the rows the editor view paints.
 //!
-//! v1 has one layer, tab expansion, so display row == buffer row. `DisplayMap` is the only type
-//! the editor and the view talk to: folding (`FoldMap`), soft wrap (`WrapMap`) and block rows
-//! (`BlockMap`) slot in as further layers inside it without changing this API, which is why
-//! callers must never assume the row mapping is the identity.
+//! Tab expansion and hidden (folded) rows. `DisplayMap` is the only type the editor and the
+//! view talk to: soft wrap and block rows slot in as further layers inside it without changing
+//! this API, which is why callers must never assume display row == buffer row.
+mod fold;
+mod rows;
+
+pub use fold::HiddenRows;
 use nv_syntax::HighlightId;
 use nv_text::{Bias, Rope};
+use rows::RowIndex;
 use smallvec::SmallVec;
 use std::ops::Range;
 
@@ -156,12 +160,19 @@ fn render_len(rope: &Rope, range: Range<usize>) -> (usize, bool) {
 #[derive(Clone, Debug)]
 pub struct DisplayMap {
     tab_size: u32,
+    hidden: HiddenRows,
+    /// Present only while rows are hidden; with none, every method takes the identity path.
+    index: Option<RowIndex>,
+    generation: u64,
 }
 
 impl DisplayMap {
     pub fn new(tab_size: u32) -> Self {
         Self {
             tab_size: tab_size.clamp(1, MAX_TAB_SIZE),
+            hidden: HiddenRows::default(),
+            index: None,
+            generation: 0,
         }
     }
 
@@ -173,8 +184,128 @@ impl DisplayMap {
         self.tab_size = tab_size.clamp(1, MAX_TAB_SIZE);
     }
 
+    /// The index, when it describes `rope` (a caller that forgot `lines_replaced` gets the
+    /// identity mapping instead of a panic).
+    fn active(&self, rope: &Rope) -> Option<&RowIndex> {
+        self.index
+            .as_ref()
+            .filter(|i| i.len() as usize == rope.len_lines())
+    }
+
+    fn last_buffer_row(rope: &Rope) -> u32 {
+        rope.len_lines().saturating_sub(1) as u32
+    }
+
+    /// Replace the hidden rows (clamped to the text). Returns whether the display changed.
+    pub fn set_hidden(&mut self, rope: &Rope, hidden: Vec<Range<u32>>) -> bool {
+        let mut hidden = HiddenRows::new(hidden);
+        hidden.clamp_to(rope.len_lines() as u32);
+        if hidden == self.hidden {
+            return false;
+        }
+        self.hidden = hidden;
+        self.rebuild_index(rope);
+        self.generation += 1;
+        true
+    }
+
+    fn rebuild_index(&mut self, rope: &Rope) {
+        self.index = (!self.hidden.is_empty()).then(|| {
+            let mut weights = vec![1u32; rope.len_lines()];
+            for r in self.hidden.ranges() {
+                weights[r.start as usize..r.end as usize].fill(0);
+            }
+            RowIndex::build(weights)
+        });
+    }
+
+    pub fn hidden(&self) -> &[Range<u32>] {
+        self.hidden.ranges()
+    }
+
+    pub fn is_hidden(&self, buffer_row: u32) -> bool {
+        self.hidden.contains(buffer_row)
+    }
+
+    /// Bumped whenever the mapping between display rows and buffer rows changes; caches key on
+    /// it.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Rows `first..first + old_len` of the previous text are now `first..first + new_len`.
+    /// Called by `Editor::sync_changes` before it recomputes the folds.
+    pub fn lines_replaced(&mut self, rope: &Rope, first: u32, old_len: u32, new_len: u32) {
+        if self.hidden.is_empty() {
+            return;
+        }
+        let before = self.hidden.clone();
+        self.hidden.shift(first, old_len, new_len);
+        self.hidden.clamp_to(rope.len_lines() as u32);
+        self.rebuild_index(rope);
+        if self.hidden != before || old_len != new_len {
+            self.generation += 1;
+        }
+    }
+
     pub fn row_count(&self, rope: &Rope) -> u32 {
-        rope.len_lines() as u32
+        match self.active(rope) {
+            Some(index) => index.total().max(1),
+            None => rope.len_lines() as u32,
+        }
+    }
+
+    /// The buffer row shown on display row `display_row` (clamped to the last).
+    pub fn buffer_row_of(&self, rope: &Rope, display_row: u32) -> u32 {
+        match self.active(rope) {
+            Some(index) => {
+                let row = display_row.min(index.total().saturating_sub(1));
+                index
+                    .find(row)
+                    .map_or(Self::last_buffer_row(rope), |(buffer_row, _)| buffer_row)
+            }
+            None => display_row.min(Self::last_buffer_row(rope)),
+        }
+    }
+
+    /// The display row where buffer row `buffer_row` starts; a hidden row answers with the
+    /// display row of the visible row above it (its fold header).
+    pub fn first_row_of(&self, rope: &Rope, buffer_row: u32) -> u32 {
+        let buffer_row = buffer_row.min(Self::last_buffer_row(rope));
+        match self.active(rope) {
+            Some(index) => {
+                let before = index.prefix(buffer_row);
+                if self.hidden.contains(buffer_row) {
+                    before.saturating_sub(1)
+                } else {
+                    before
+                }
+            }
+            None => buffer_row,
+        }
+    }
+
+    /// The visible buffer row at or above `buffer_row`.
+    fn visible_at_or_above(&self, rope: &Rope, buffer_row: u32) -> u32 {
+        match self
+            .active(rope)
+            .and_then(|_| self.hidden.range_containing(buffer_row))
+        {
+            Some(range) => range.start - 1,
+            None => buffer_row,
+        }
+    }
+
+    /// The displayed buffer row after `buffer_row`.
+    fn next_visible(&self, rope: &Rope, buffer_row: u32) -> u32 {
+        let next = buffer_row + 1;
+        match self
+            .active(rope)
+            .and_then(|_| self.hidden.range_containing(next))
+        {
+            Some(range) => range.end,
+            None => next,
+        }
     }
 
     fn advance(&self, column: u32, c: char) -> u32 {
@@ -186,20 +317,26 @@ impl DisplayMap {
     }
 
     /// The display point of a buffer offset. An offset inside a char or a `\r\n` pair is
-    /// clipped left first.
+    /// clipped left first. An offset on a hidden row maps to the end of the visible row above.
     pub fn to_display(&self, rope: &Rope, offset: usize) -> DisplayPoint {
         let p = rope.offset_to_point(rope.clip(offset, Bias::Left));
-        let line = rope.line_text(p.row);
-        let col = p.col.min(line.len());
+        let buffer_row = p.row as u32;
+        let visible = self.visible_at_or_above(rope, buffer_row);
+        let line = rope.line_text(visible as usize);
+        let col = if visible == buffer_row {
+            p.col.min(line.len())
+        } else {
+            line.len()
+        };
         let column = line[..col].chars().fold(0, |c, ch| self.advance(c, ch));
-        DisplayPoint::new(p.row as u32, column)
+        DisplayPoint::new(self.first_row_of(rope, visible), column)
     }
 
     /// The buffer offset at a display point. A column inside a tab resolves to the tab's
     /// start (`Left`) or end (`Right`); a column past the end resolves to the line end; a row
     /// past the end resolves to the last row.
     pub fn to_buffer(&self, rope: &Rope, point: DisplayPoint, bias: Bias) -> usize {
-        let row = (point.row as usize).min(rope.len_lines().saturating_sub(1));
+        let row = self.buffer_row_of(rope, point.row) as usize;
         let range = rope.line_range(row);
         let line = rope.line_text(row);
         let mut column = 0;
@@ -225,8 +362,8 @@ impl DisplayMap {
         if rows.start >= last {
             return 0..0;
         }
-        let start = rope.line_to_byte(rows.start as usize);
-        let end_line = rope.line_range(last as usize - 1);
+        let start = rope.line_to_byte(self.buffer_row_of(rope, rows.start) as usize);
+        let end_line = rope.line_range(self.buffer_row_of(rope, last - 1) as usize);
         start..end_line.start + render_len(rope, end_line).0
     }
 
@@ -237,8 +374,8 @@ impl DisplayMap {
         if rows.start >= last {
             return 0..0;
         }
-        let start = rope.line_to_byte(rows.start as usize);
-        let end_line = rope.line_range(last as usize - 1);
+        let start = rope.line_to_byte(self.buffer_row_of(rope, rows.start) as usize);
+        let end_line = rope.line_range(self.buffer_row_of(rope, last - 1) as usize);
         start..self.columns_of(rope, end_line, columns, |_, _, _| {})
     }
 
@@ -254,8 +391,11 @@ impl DisplayMap {
     ) -> Vec<ColumnRuns> {
         let end = rows.end.min(self.row_count(rope));
         let mut span_ix = 0;
+        let mut buffer_row = self.buffer_row_of(rope, rows.start);
         (rows.start..end.max(rows.start))
-            .map(|row| {
+            .map(|_| {
+                let row = buffer_row;
+                buffer_row = self.next_visible(rope, row);
                 let mut runs = ColumnRuns::new();
                 self.columns_of(
                     rope,
@@ -324,8 +464,13 @@ impl DisplayMap {
     ) -> Vec<DisplayLine> {
         let end = rows.end.min(self.row_count(rope));
         let mut span_ix = 0;
+        let mut buffer_row = self.buffer_row_of(rope, rows.start);
         (rows.start..end.max(rows.start))
-            .map(|row| self.line(rope, row, highlights, &mut span_ix))
+            .map(|row| {
+                let line = self.line(rope, row, buffer_row, highlights, &mut span_ix);
+                buffer_row = self.next_visible(rope, buffer_row);
+                line
+            })
             .collect()
     }
 
@@ -333,10 +478,11 @@ impl DisplayMap {
         &self,
         rope: &Rope,
         row: u32,
+        buffer_row: u32,
         spans: &[(Range<usize>, HighlightId)],
         span_ix: &mut usize,
     ) -> DisplayLine {
-        let range = rope.line_range(row as usize);
+        let range = rope.line_range(buffer_row as usize);
         let (end, truncated) = render_len(rope, range.clone());
         let line = rope.slice(range.start..range.start + end);
         let mut text = String::with_capacity(end);
@@ -386,7 +532,7 @@ impl DisplayMap {
         }
         DisplayLine {
             row,
-            buffer_row: Some(row),
+            buffer_row: Some(buffer_row),
             buffer_start: range.start,
             buffer_len: end,
             text,
