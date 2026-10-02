@@ -303,6 +303,74 @@ fn the_agents_file_and_terminal_requests_stay_inside_the_workspace() {
     );
 }
 
+/// XFIX-2 R-I3: a symlink is followed whether or not its target exists yet (the agent made
+/// it with a terminal command): a dangling one that points out is as outside as one that
+/// exists, through a chain too; one that points inside is inside.
+#[test]
+fn dangling_symlinks_are_resolved_before_the_containment_check() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    let outside = tempfile::tempdir().expect("tempdir");
+    let out = outside.path().canonicalize().expect("canonical");
+    fs::write(out.join("existing.txt"), "secret\n").expect("write");
+    // Dangling, out: the target is not there yet.
+    symlink(out.join("not-yet.txt"), cwd.join("dangling")).expect("symlink");
+    // A chain: relative link -> link -> dangling target outside.
+    symlink(out.join("chain-end.txt"), cwd.join("hop2")).expect("symlink");
+    symlink("hop2", cwd.join("hop1")).expect("symlink");
+    // A relative link that climbs out, and one whose directory is a dangling link.
+    symlink(
+        format!(
+            "../{}/climbed.txt",
+            out.file_name().expect("name").to_string_lossy()
+        ),
+        cwd.join("climb"),
+    )
+    .expect("symlink");
+    symlink(out.join("not-a-dir"), cwd.join("dir-link")).expect("symlink");
+    // Dangling, in: allowed.
+    symlink(cwd.join("made-inside.txt"), cwd.join("inlink")).expect("symlink");
+    fs::write(cwd.join("existing-inside.txt"), "inside\n").expect("write");
+    symlink("existing-inside.txt", cwd.join("inside-existing-link")).expect("symlink");
+    symlink("loop2", cwd.join("loop1")).expect("symlink");
+    symlink("loop1", cwd.join("loop2")).expect("symlink");
+    let script = steps(json!([
+        {"do": "read", "path": cwd.join("loop1"), "echo": true},
+        {"do": "write", "path": cwd.join("dangling"), "content": "x"},
+        {"do": "read", "path": cwd.join("dangling"), "echo": true},
+        {"do": "write", "path": cwd.join("hop1"), "content": "x"},
+        {"do": "read", "path": cwd.join("hop1"), "echo": true},
+        {"do": "write", "path": cwd.join("climb"), "content": "x"},
+        {"do": "write", "path": cwd.join("dir-link/f.txt"), "content": "x"},
+        {"do": "write", "path": cwd.join("inlink"), "content": "in\n"},
+        {"do": "read", "path": cwd.join("inside-existing-link"), "echo": true}
+    ]));
+    let mut h = Harness::start(script, dir, None, None);
+    h.turn("go");
+    let said = h.said();
+    // The four writes and two reads through links that lead out are refused as outside.
+    assert_eq!(
+        said.matches("is outside the workspace").count(),
+        6,
+        "{said:?}"
+    );
+    assert!(
+        said.ends_with("inside\n"),
+        "a link to a file inside reads: {said:?}"
+    );
+    for name in ["not-yet.txt", "chain-end.txt", "climbed.txt", "not-a-dir"] {
+        assert!(!out.join(name).exists(), "{name} was created outside");
+    }
+    // The dangling link that points inside is not refused as outside (whatever else a write
+    // through a dangling link meets).
+    let inlink = said.find("inlink").map(|i| &said[i..]).unwrap_or("");
+    assert!(
+        !inlink.starts_with("inlink") || !inlink.contains("outside"),
+        "{said:?}"
+    );
+}
+
 /// Another workspace folder of the window is inside the workspace too.
 #[test]
 fn another_workspace_folder_is_inside_the_workspace() {

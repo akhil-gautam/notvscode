@@ -616,7 +616,9 @@ impl AgentSession {
                 path.display()
             )));
         }
-        let resolved = resolve(path);
+        let resolved = resolve(path).ok_or_else(|| {
+            RpcError::invalid_params(format!("{} has too many symbolic links", path.display()))
+        })?;
         let inside = [&self.cwd, &self.folder]
             .into_iter()
             .chain(self.workspace.iter().flatten())
@@ -1112,31 +1114,71 @@ impl Drop for AgentSession {
     }
 }
 
-/// `path` with its directory resolved, so review entries from `fs/write_text_file` and from
-/// git (which reports the canonical root) meet.
-/// `path` with `..` and symlinks resolved as far as it exists (the rest of it, not there
-/// yet, as written).
-fn resolve(path: &Path) -> PathBuf {
+/// A path's pieces, for [`resolve`] to take one at a time.
+enum Piece {
+    Root,
+    Parent,
+    Name(std::ffi::OsString),
+}
+
+fn pieces(path: &Path) -> Vec<Piece> {
     use std::path::Component;
+    path.components()
+        .filter_map(|c| match c {
+            Component::Prefix(_) | Component::RootDir => Some(Piece::Root),
+            Component::CurDir => None,
+            Component::ParentDir => Some(Piece::Parent),
+            Component::Normal(name) => Some(Piece::Name(name.to_owned())),
+        })
+        .collect()
+}
+
+/// The most symlinks [`resolve`] follows, as the kernel's limit.
+const MAX_LINKS: usize = 40;
+
+/// `path` with `..` and symlinks resolved, one component at a time: a link is read and its
+/// target walked in its place, whether or not the target exists (a dangling link names the
+/// place a write would create). `None` for more links than [`MAX_LINKS`], a loop.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    let mut todo: std::collections::VecDeque<Piece> = pieces(path).into();
     let mut resolved = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
+    let mut links = 0;
+    while let Some(piece) = todo.pop_front() {
+        match piece {
+            Piece::Root => resolved = PathBuf::from("/"),
+            Piece::Parent => {
                 resolved.pop();
             }
-            Component::Normal(name) => {
+            Piece::Name(name) => {
                 resolved.push(name);
-                if let Ok(real) = std::fs::canonicalize(&resolved) {
-                    resolved = real;
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        links += 1;
+                        if links > MAX_LINKS {
+                            return None;
+                        }
+                        let target = std::fs::read_link(&resolved).ok()?;
+                        resolved.pop();
+                        for piece in pieces(&target).into_iter().rev() {
+                            todo.push_front(piece);
+                        }
+                    }
+                    // What is there, as the file system spells it (case).
+                    Ok(_) => {
+                        if let Ok(real) = std::fs::canonicalize(&resolved) {
+                            resolved = real;
+                        }
+                    }
+                    Err(_) => {}
                 }
             }
         }
     }
-    resolved
+    Some(resolved)
 }
 
+/// `path` with its directory resolved, so review entries from `fs/write_text_file` and from
+/// git (which reports the canonical root) meet.
 pub(crate) fn canonical(path: &Path) -> PathBuf {
     match (
         path.parent().and_then(|d| std::fs::canonicalize(d).ok()),
