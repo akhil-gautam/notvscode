@@ -5,6 +5,7 @@ pub mod cache;
 mod content_widget;
 mod element;
 pub mod find_widget;
+mod fold;
 mod inline;
 mod input;
 mod link;

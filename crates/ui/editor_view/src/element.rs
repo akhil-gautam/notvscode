@@ -49,6 +49,8 @@ pub struct Prepaint {
     lines: Vec<ShapedLine>,
     /// Hints at a font size of their own, with their x (from the text start) and row y.
     hints: Vec<(ShapedLine, f32, f32)>,
+    /// The folding controls' chevrons with their x and y.
+    fold_icons: Vec<(ShapedLine, f32, f32)>,
     numbers: Vec<(ShapedLine, f32)>,
     style: EditorStyle,
     focused: bool,
@@ -248,6 +250,35 @@ fn paint_squiggles(
 
 /// The text of hints that have their own font size, shaped at it, with the x they sit at
 /// and their row's y. `lines` are the shaped rows of `plan.rows`, in order.
+/// The chevrons of the folding controls in view, shaped, with their x and y in the element.
+fn fold_icons(
+    window: &mut Window,
+    style: &EditorStyle,
+    plan: &RenderPlan,
+) -> Vec<(ShapedLine, f32, f32)> {
+    plan.fold_marks
+        .iter()
+        .filter(|mark| mark.visible)
+        .map(|mark| {
+            let icon = if mark.collapsed {
+                nv_icons::Icon::ChevronRight
+            } else {
+                nv_icons::Icon::ChevronDown
+            };
+            let text: SharedString = icon.glyph().to_string().into();
+            let run = TextRun {
+                font: font(nv_icons::FONT_FAMILY),
+                ..plain_run(style, text.len(), style.fold_control)
+            };
+            let shaped = window
+                .text_system()
+                .shape_line(text, px(mark.size), &[run], None);
+            let x = mark.x_center - shaped.width().as_f32() / 2.0;
+            (shaped, x, mark.y)
+        })
+        .collect()
+}
+
 fn hint_lines(
     window: &mut Window,
     style: &EditorStyle,
@@ -344,14 +375,19 @@ impl Element for EditorElement {
                 height: bounds.size.height.as_f32(),
                 cursor_width: style.cursor_width.as_f32(),
                 minimap_width: 0.0,
-                folding: style.folding,
+                folding: style.folding
+                    && style.display.folding
+                    && style.display.show_folding_controls
+                        != nv_settings::ShowFoldingControls::Never,
                 glyph_margin: style.glyph_margin,
             };
             view.editor.set_viewport_rows(metrics.full_rows());
             let total = view.editor.display_row_count();
+            // The number column follows the document's lines, not the rows folds leave.
+            let lines = plan::line_count(&view.editor);
             let minimap_max_column = style.minimap.as_ref().map(|m| m.max_column);
             if let Some(max) = minimap_max_column {
-                let text_x = metrics.text_x(total);
+                let text_x = metrics.text_x(lines);
                 let scroll = view.editor.display_scroll(view.editor.scroll_row());
                 metrics.minimap_width =
                     plan::MinimapLayout::new(&metrics, text_x, total, scroll, max).width;
@@ -367,6 +403,7 @@ impl Element for EditorElement {
                 semantic: view.editor.semantic_generation(),
                 link: view.link.clone(),
                 injections: view.editor.injection_generation(),
+                display: view.editor.display_generation(),
             };
             // A blink or a repaint reuses the last frame's rows: no row text, highlight query
             // or shaping (and the line cache keeps its generations).
@@ -415,6 +452,7 @@ impl Element for EditorElement {
                                         .map(|(r, s)| (r.start, r.end, *s))
                                         .collect(),
                                     injections: key.injections,
+                                    display: key.display,
                                 };
                                 let s = view.cache.get_or_insert_with(cache_key, || {
                                     let runs = text_runs(
@@ -450,7 +488,7 @@ impl Element for EditorElement {
             view.scroll_x = view
                 .scroll_x
                 .trunc()
-                .clamp(0.0, metrics.max_scroll_x(total, view.max_line_width));
+                .clamp(0.0, metrics.max_scroll_x(lines, view.max_line_width));
 
             let (find_matches, current_match, find_scope) = if view.editor.find_state().revealed {
                 (
@@ -479,6 +517,12 @@ impl Element for EditorElement {
                 word_highlights: view.word_highlights.clone(),
                 brackets: brackets.clone(),
                 inlay_font_size: style.inlay_paint(nv_display::InlayKind::Other).font_size,
+                fold: plan::FoldViewState {
+                    controls_hover: view.fold_hover,
+                },
+                fold_controls: style.display.show_folding_controls,
+                fold_highlight: style.display.folding_highlight,
+                font_size: style.font_size.as_f32(),
                 guides: plan::GuideOptions {
                     indentation: style.guides.indentation,
                     highlight_active: style.guides.highlight_active,
@@ -547,6 +591,7 @@ impl Element for EditorElement {
                 .map(|(_, s)| s.clone())
                 .collect();
             let hints = hint_lines(window, &style, &plan, &lines_out);
+            let fold_icons = fold_icons(window, &style, &plan);
             // The find widget fits the editor's width: draw it again once that changes.
             if view.editor.find_state().revealed
                 && view.layout.as_ref().map(|l| l.bounds.size.width) != Some(bounds.size.width)
@@ -578,7 +623,7 @@ impl Element for EditorElement {
                 height: metrics.height,
                 scroll_height: plan::scroll_height(&view.editor, &metrics),
                 width: metrics.width,
-                scroll_width: metrics.scroll_width(total, view.max_line_width),
+                scroll_width: metrics.scroll_width(lines, view.max_line_width),
             };
             let has = |kind| plan.rects.iter().any(|r| r.kind == kind);
             let needed = (
@@ -603,6 +648,7 @@ impl Element for EditorElement {
                 slider,
                 lines: lines_out,
                 hints,
+                fold_icons,
                 numbers,
                 style,
                 focused: state.focused,
@@ -697,6 +743,7 @@ impl Element for EditorElement {
                 if matches!(
                     r.kind,
                     RectKind::CurrentLine
+                        | RectKind::FoldedBackground
                         | RectKind::InlayBackground(_)
                         | RectKind::Selection
                         | RectKind::SelectionCutout
@@ -837,7 +884,28 @@ impl Element for EditorElement {
                     tracing::warn!(%err, "failed to paint line number");
                 }
             }
+            for (icon, x, y) in &prepaint.fold_icons {
+                let at = point(origin.x + px(*x), origin.y + px(*y));
+                if let Err(err) = icon.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint a folding control");
+                }
+            }
             if let Some(mm) = &plan.minimap {
+                // Folded headers tint their minimap rows, under the characters.
+                for mark in &plan.minimap_marks {
+                    let columns = mm.columns();
+                    let (from, to) = (mark.start_col.min(columns), mark.end_col.min(columns));
+                    if to > from && mark.row >= mm.start_row {
+                        let r = plan::Rect::new(
+                            RectKind::FoldedBackground,
+                            mm.x + plan::MINIMAP_GUTTER + from as f32 * plan::MINIMAP_CHAR_WIDTH,
+                            (mark.row - mm.start_row) as f32 * plan::MINIMAP_LINE_HEIGHT,
+                            (to - from) as f32 * plan::MINIMAP_CHAR_WIDTH,
+                            plan::MINIMAP_LINE_HEIGHT,
+                        );
+                        paint(window, &r);
+                    }
+                }
                 let runs = (mm.start_row..)
                     .zip(prepaint.minimap.iter())
                     .flat_map(|(row, runs)| runs.iter().map(move |r| mm.place(row, r)));
@@ -896,8 +964,16 @@ impl Element for EditorElement {
         });
         let view = self.view.clone();
         window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-            if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            if ev.button == MouseButton::Left {
                 view.update(cx, |v, cx| v.end_drag(cx));
+            }
+            if matches!(ev.button, MouseButton::Left | MouseButton::Middle) {
+                view.update(cx, |v, cx| {
+                    v.fold_mouse_up(ev.position, ev.button, ev.modifiers, cx)
+                });
             }
         });
     }

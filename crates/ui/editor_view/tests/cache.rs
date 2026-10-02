@@ -9,6 +9,7 @@ fn key(version: u64, row: u32) -> LayoutKey {
         marked: None,
         inline: Vec::new(),
         injections: 0,
+        display: 0,
     }
 }
 

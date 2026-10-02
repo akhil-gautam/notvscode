@@ -83,6 +83,10 @@ pub struct EditorStyle {
     pub inlay: InlayStyle,
     /// `editor.foldPlaceholderForeground`: the folded range's `⋯`.
     pub fold_placeholder: Hsla,
+    /// `editor.foldBackground`: a collapsed header's row (and its minimap tint).
+    pub fold_background: Hsla,
+    /// `editorGutter.foldingControlForeground`: the chevrons.
+    pub fold_control: Hsla,
     /// The folding, wrapping, ruler, cursor and highlight settings the view reads.
     pub display: nv_settings::DisplaySettings,
 }
@@ -515,6 +519,8 @@ impl EditorStyle {
                 .color("editor.foldPlaceholderForeground")
                 .map(hsla)
                 .unwrap_or(foreground),
+            fold_background: color("editor.foldBackground"),
+            fold_control: color("editorGutter.foldingControlForeground"),
             display: nv_settings::DisplaySettings::default(),
         }
     }
@@ -569,6 +575,7 @@ impl EditorStyle {
             WordHighlightText => Some(self.word_highlight_text),
             SnippetTabstop | SnippetFinalTabstop => None,
             InlayBackground(kind) => self.inlay_paint(kind).background,
+            FoldedBackground => Some(self.fold_background),
             IndentGuide { level, active } => self.guides.color(level, active),
             Cursor => Some(self.cursor),
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),

@@ -95,6 +95,8 @@ pub(crate) struct RowsKey {
     pub link: Option<Range<usize>>,
     /// Inline decorations changed or moved.
     pub injections: u64,
+    /// Folds changed the rows without a text change.
+    pub display: u64,
 }
 
 /// What a frame's minimap rows were gathered from (its rows follow the scroll, its columns
@@ -266,6 +268,14 @@ pub struct EditorView {
     pub(crate) inline_items: std::collections::HashMap<u64, crate::inline::InlineItem>,
     /// The item whose tooltip the last [`EditorEvent::InlineHover`] reported.
     pub(crate) inline_hover: Option<u64>,
+    /// The pointer is over the gutter: expanded folding controls show.
+    pub(crate) fold_hover: bool,
+    /// The press a release may complete into a fold toggle.
+    pub(crate) fold_press: Option<crate::fold::FoldPress>,
+    /// Bumped by every change the 200ms schedulers wait out; a timer that finds its number
+    /// stale does nothing.
+    pub(crate) fold_reveal_epoch: u64,
+    pub(crate) fold_refresh_epoch: u64,
     /// The paints the editor's semantic tokens' style numbers index.
     pub(crate) semantic_palette: Vec<crate::style::SemanticPaint>,
     /// The colour of each zone's arrow.
@@ -300,7 +310,7 @@ impl EditorView {
             }),
         ];
         let find_widget = crate::find_widget::FindWidget::new(&style.find, window, cx);
-        Self {
+        let mut this = Self {
             editor,
             focus_handle,
             find_widget,
@@ -317,6 +327,10 @@ impl EditorView {
             mouse_hover: None,
             inline_items: Default::default(),
             inline_hover: None,
+            fold_hover: false,
+            fold_press: None,
+            fold_reveal_epoch: 0,
+            fold_refresh_epoch: 0,
             highlights: Vec::new(),
             word_highlights: Vec::new(),
             semantic_palette: Vec::new(),
@@ -347,7 +361,9 @@ impl EditorView {
             blinking: true,
             blink_epoch: 0,
             _subscriptions: subs,
-        }
+        };
+        this.sync_folding_options();
+        this
     }
 
     pub fn editor(&self) -> &Editor {
@@ -363,6 +379,9 @@ impl EditorView {
     pub fn set_style(&mut self, style: EditorStyle, cx: &mut Context<Self>) {
         self.find_widget.set_style(&style.find, cx);
         self.style = style;
+        if self.editor.folding_options() != self.folding_options() {
+            self.sync_folding_options();
+        }
         self.cache.clear();
         self.forget_rows();
         self.digit_width = None;
@@ -427,6 +446,8 @@ impl EditorView {
     /// version, so a shaped row of the old one would otherwise be reused.
     pub fn set_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
         self.editor = editor;
+        self.fold_press = None;
+        self.sync_folding_options();
         // The zones, link and message were the old editor's.
         self.inline_items.clear();
         self.inline_hover = None;
@@ -487,7 +508,7 @@ impl EditorView {
     pub fn max_scroll_x(&self) -> f32 {
         self.layout.as_ref().map_or(0.0, |l| {
             l.metrics
-                .max_scroll_x(self.editor.display_row_count(), self.max_line_width)
+                .max_scroll_x(plan::line_count(&self.editor), self.max_line_width)
         })
     }
 
@@ -584,7 +605,7 @@ impl EditorView {
     pub fn set_scroll_x(&mut self, x: f32, cx: &mut Context<Self>) {
         let max = self.layout.as_ref().map_or(0.0, |l| {
             l.metrics
-                .max_scroll_x(self.editor.display_row_count(), self.max_line_width)
+                .max_scroll_x(plan::line_count(&self.editor), self.max_line_width)
         });
         let x = x.trunc().clamp(0.0, max);
         if x != self.scroll_x {
@@ -679,14 +700,22 @@ impl EditorView {
             self.editor.version(),
             self.editor.selections().clone(),
             self.editor.scroll_row(),
+            self.editor.display_generation(),
         );
         let result = f(&mut self.editor);
         let after = (
             self.editor.version(),
             self.editor.selections().clone(),
             self.editor.scroll_row(),
+            self.editor.display_generation(),
         );
         if before != after {
+            if before.0 != after.0 {
+                self.schedule_fold_refresh(cx);
+            }
+            if before.1 != after.1 {
+                self.schedule_fold_reveal(cx);
+            }
             if before.0 != after.0 && self.marked.is_some() {
                 self.marked = None;
             }
@@ -893,7 +922,7 @@ impl EditorView {
                     gpui::size(px(plan::SCROLLBAR_WIDTH), px(m.height)),
                 )
             });
-        let total = self.editor.display_row_count();
+        let total = plan::line_count(&self.editor);
         let horizontal = (self.scrollbars.horizontal().is_visible()
             && has(RectKind::HorizontalScrollbarThumb))
         .then(|| {
@@ -992,6 +1021,7 @@ impl EditorView {
         } else {
             self.scrollbars.mouse_leave(now);
             self.pointer = None;
+            self.fold_pointer_moved(None);
             self.minimap_hover = false;
             self.inline_mouse_leave(cx);
             self.report_mouse_hover(None, cx);
@@ -1011,6 +1041,9 @@ impl EditorView {
         };
         self.report_mouse_hover(hover, cx);
         self.inline_mouse_move(ev.position, ev.pressed_button.is_some(), cx);
+        if self.fold_pointer_moved(Some(ev.position)) {
+            cx.notify();
+        }
         if self.message.is_some() {
             let row = self
                 .editor
@@ -1039,7 +1072,7 @@ impl EditorView {
         if !(0.0..m.width).contains(&x) || !(0.0..m.height).contains(&y) {
             return None;
         }
-        let total = self.editor.display_row_count();
+        let total = plan::line_count(&self.editor);
         if x >= m.width - plan::SCROLLBAR_WIDTH {
             // Every row plus a viewport below the last (scrollBeyondLastLine), as painted.
             let bar = Bar {
@@ -1248,7 +1281,7 @@ impl EditorView {
             m.line_height
         };
         let viewport = if horizontal {
-            m.content_width(self.editor.display_row_count())
+            m.content_width(plan::line_count(&self.editor))
         } else {
             m.height
         };
@@ -1280,7 +1313,7 @@ impl EditorView {
         });
         let scroll = self.editor.scroll_row();
         let offset = if below {
-            let total = self.editor.display_row_count();
+            let total = plan::line_count(&self.editor);
             let long_lines = m.max_scroll_x(total, self.max_line_width) > 0.0;
             let bar = if long_lines {
                 plan::HORIZONTAL_SCROLLBAR_HEIGHT
@@ -1419,6 +1452,10 @@ impl EditorView {
         if self.inline_click(ev.position, window, cx) {
             return;
         }
+        // So does a folding control.
+        if self.fold_mouse_down(ev.position) {
+            return;
+        }
         // A click commits a composition: gpui_macos hands the mouse-down to the input context
         // first, so the IME has finished; the text stays and is no longer marked.
         self.marked = None;
@@ -1432,6 +1469,11 @@ impl EditorView {
         } else {
             self.link_down = None;
         }
+    }
+
+    /// The middle button toggles folds like shift does; it never touches the text.
+    fn on_middle_mouse_down(&mut self, ev: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.fold_mouse_down(ev.position);
     }
 
     /// VS Code's wheel: the predominant axis only (`scrollPredominantAxis`). On macOS the
@@ -1495,7 +1537,7 @@ pub(crate) fn reveal_x(
     };
     let box_start = (x_of(sel.start()) - REVEAL_LEFT_PADDING).max(0.0);
     let box_end = x_of(sel.end()) + REVEAL_RIGHT_PADDING;
-    let width = m.content_width(editor.display_row_count());
+    let width = m.content_width(plan::line_count(editor));
     if box_end - box_start > width {
         return scroll_x;
     }
@@ -1560,6 +1602,7 @@ impl Render for EditorView {
                     .size_full()
                     .on_key_down(cx.listener(Self::on_key_down))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_mouse_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
                     // VS Code's scrollable element listens on the whole editor
                     // (`listenOnDomNode`); typing must not count as the pointer leaving.

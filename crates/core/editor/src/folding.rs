@@ -781,6 +781,12 @@ impl Editor {
         self.fold_options.enabled
     }
 
+    /// Bumped whenever the rows on screen change without the text changing (folds); view
+    /// caches key on it.
+    pub fn display_generation(&self) -> u64 {
+        self.display_map.generation()
+    }
+
     pub fn folding(&self) -> &FoldingModel {
         &self.folding
     }

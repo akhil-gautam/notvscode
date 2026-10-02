@@ -1,10 +1,12 @@
 //! One frame of the editor as plain data (no gpui types), so layout is snapshot-tested
 //! headlessly. Coordinates are pixels relative to the element's top-left corner.
 use nv_display::{ColumnRun, DisplayLine, InjectStyle, InlayKind};
+use nv_editor::folding::FoldSource;
 use nv_editor::{
     BracketClass, BracketMark, DiagnosticDecoration, Editor, InlineStyle, SemanticToken, Squiggle,
     ZoneId,
 };
+use nv_settings::ShowFoldingControls;
 use nv_syntax::HighlightId;
 use std::{borrow::Borrow, fmt::Write as _, ops::Range, rc::Rc};
 
@@ -383,6 +385,13 @@ pub struct ViewState {
     pub guides: GuideOptions,
     /// The font size of inlay hints (`EditorStyle::inlay_paint`); 0 is the editor's.
     pub inlay_font_size: f32,
+    pub fold: FoldViewState,
+    /// `editor.showFoldingControls`.
+    pub fold_controls: ShowFoldingControls,
+    /// `editor.foldingHighlight`: collapsed headers get `editor.foldBackground`.
+    pub fold_highlight: bool,
+    /// The editor's font size; 0 derives it from the line height (1.5 times the size).
+    pub font_size: f32,
 }
 
 /// What the plan needs to draw the indent guides (`editor.guides.indentation` and
@@ -489,6 +498,8 @@ pub enum RectKind {
     WordHighlightText,
     /// The background of an inlay hint (`editorInlayHint.*Background`, by kind).
     InlayBackground(InlayKind),
+    /// A collapsed header's row (`.folded-background`).
+    FoldedBackground,
     /// A snippet placeholder (`snippet-placeholder`), at least 2px wide.
     SnippetTabstop,
     /// The final tabstop (`finish-snippet-placeholder`).
@@ -625,6 +636,10 @@ pub struct PlannedRow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderPlan {
     pub minimap: Option<MinimapLayout>,
+    /// The folding controls of the rows in view, top to bottom.
+    pub fold_marks: Vec<FoldMark>,
+    /// Tints the minimap takes from the rows it draws (a folded header's `foldBackground`).
+    pub minimap_marks: Vec<MinimapMark>,
     pub rows: Vec<PlannedRow>,
     /// Paint order: diff line backgrounds, current-line highlights, selection joins
     /// (selection and cutout pieces, in order), selections, find scope, changed characters,
@@ -638,6 +653,50 @@ pub struct RenderPlan {
     pub text_x: f32,
     /// Text starts at `text_x - scroll_x`; everything in the text area is clipped at `text_x`.
     pub scroll_x: f32,
+}
+
+/// A folding control in the line decorations lane (VS Code `.codicon-folding-*`): the chevron
+/// of the region that starts on `row`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FoldMark {
+    /// Display row.
+    pub row: u32,
+    /// The row's top.
+    pub y: f32,
+    /// The glyph's centre: `margin-left: 2px` and `justify-content: center` in a box as wide
+    /// as the lane.
+    pub x_center: f32,
+    /// `font-size: 140%` of the editor's.
+    pub size: f32,
+    pub collapsed: bool,
+    /// A region made by Create Folding Range from Selection.
+    pub manual: bool,
+    /// Expanded controls show on hover only (`editor.showFoldingControls: mouseover`).
+    pub visible: bool,
+}
+
+/// What a minimap row is tinted for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinimapMarkKind {
+    /// A collapsed header, with `editor.foldingHighlight` on.
+    Fold,
+}
+
+/// A tint on a minimap row, in text columns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MinimapMark {
+    /// Display row.
+    pub row: u32,
+    pub kind: MinimapMarkKind,
+    pub start_col: u32,
+    pub end_col: u32,
+}
+
+/// The pointer-dependent part of the folding controls.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FoldViewState {
+    /// The pointer is over the gutter (`.margin-view-overlays:hover`).
+    pub controls_hover: bool,
 }
 
 /// Where a view zone's widget goes: the full height of the zone, from the editor's left.
@@ -982,6 +1041,23 @@ fn indent_guide_rects(
     }
 }
 
+/// The document's lines: what the number column's width follows (not the rows left by folds).
+pub fn line_count(editor: &Editor) -> u32 {
+    editor.rope().len_lines() as u32
+}
+
+/// Columns a line takes with tabs going to the next tab stop.
+fn visual_width(text: &str, tab_size: u32) -> u32 {
+    let tab = tab_size.max(1);
+    text.chars().fold(0, |col, c| {
+        if c == '\t' {
+            col - col % tab + tab
+        } else {
+            col + 1
+        }
+    })
+}
+
 pub fn build_plan<L: Borrow<DisplayLine>>(
     editor: &Editor,
     lines: &[L],
@@ -992,8 +1068,10 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     let lines: Vec<&DisplayLine> = lines.iter().map(Borrow::borrow).collect();
     let lines = lines.as_slice();
     let total = editor.display_row_count();
-    let number_right = m.number_right(total);
-    let text_x = m.text_x(total);
+    // The number column's width follows the document's lines, not the rows left by folds.
+    let line_count = self::line_count(editor);
+    let number_right = m.number_right(line_count);
+    let text_x = m.text_x(line_count);
     let scroll = editor.scroll_row();
     let scroll_x = state.scroll_x;
     // Where x 0 of the text is.
@@ -1061,7 +1139,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
 
     let mut rects = Vec::new();
     let decorations = &state.decorations;
-    let gutter = m.gutter(total);
+    let gutter = m.gutter(line_count);
     // A diff pane's line backgrounds, under everything (the margin's `gutter-insert` and the
     // content's `line-insert` make one band).
     for (range, kind) in &decorations.lines {
@@ -1094,6 +1172,27 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                         m.line_height,
                     ));
                 }
+            }
+        }
+    }
+    // Collapsed headers: `.folded-background` over the text area.
+    let regions = editor.folding().regions();
+    let header = |buffer_row: u32| {
+        regions
+            .binary_search_by_key(&buffer_row, |r| r.start)
+            .ok()
+            .map(|i| &regions[i])
+    };
+    if state.fold_highlight {
+        for l in lines.iter().filter(|l| in_view(l.row)) {
+            if l.buffer_row.and_then(header).is_some_and(|r| r.collapsed) {
+                rects.push(Rect::new(
+                    RectKind::FoldedBackground,
+                    text_x,
+                    y_of(l.row),
+                    (content_right - text_x).max(0.0),
+                    m.line_height,
+                ));
             }
         }
     }
@@ -1462,8 +1561,8 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     }
     // Horizontal: the text area's width, less the vertical scrollbar's (VS Code
     // `oppositeScrollbarSize`), over the scroll width.
-    let visible = m.content_width(total);
-    let scroll_width = m.scroll_width(total, state.max_line_width);
+    let visible = m.content_width(line_count);
+    let scroll_width = m.scroll_width(line_count, state.max_line_width);
     if let Some((w, x)) = slider(visible, SCROLLBAR_WIDTH, scroll_width, scroll_x) {
         rects.push(Rect::slider(
             RectKind::HorizontalScrollbarThumb,
@@ -1472,6 +1571,53 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             w,
             HORIZONTAL_SCROLLBAR_HEIGHT,
         ));
+    }
+    // The folding controls: one per visible row that starts a region.
+    let controls =
+        m.folding && editor.folding_enabled() && state.fold_controls != ShowFoldingControls::Never;
+    let font_size = if state.font_size > 0.0 {
+        state.font_size
+    } else {
+        m.line_height / 1.5
+    };
+    let fold_marks: Vec<FoldMark> = lines
+        .iter()
+        .filter(|l| controls && in_view(l.row))
+        .filter_map(|l| {
+            let region = header(l.buffer_row?)?;
+            Some(FoldMark {
+                row: l.row,
+                y: y_of(l.row),
+                x_center: gutter.decorations_left + 2.0 + gutter.decorations_width / 2.0,
+                size: 1.4 * font_size,
+                collapsed: region.collapsed,
+                manual: region.source == FoldSource::Manual,
+                visible: region.collapsed
+                    || state.fold_controls == ShowFoldingControls::Always
+                    || state.fold.controls_hover,
+            })
+        })
+        .collect();
+    // The minimap tints every collapsed header it draws, not only those in view.
+    let mut minimap_marks = Vec::new();
+    if let (Some(mm), true, true) = (minimap, state.fold_highlight, editor.folding_enabled()) {
+        let drawn = mm.rows(m, total);
+        let map = editor.display_map();
+        for r in regions.iter().filter(|r| r.collapsed) {
+            if map.is_hidden(r.start) {
+                continue;
+            }
+            let row = map.first_row_of(editor.rope(), r.start);
+            if drawn.contains(&row) {
+                let text = editor.rope().line_text(r.start as usize);
+                minimap_marks.push(MinimapMark {
+                    row,
+                    kind: MinimapMarkKind::Fold,
+                    start_col: 0,
+                    end_col: visual_width(&text, editor.options.tab_size),
+                });
+            }
+        }
     }
     let zones = editor
         .zones()
@@ -1495,6 +1641,8 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         .collect();
     RenderPlan {
         minimap,
+        fold_marks,
+        minimap_marks,
         rows,
         rects,
         squiggles,

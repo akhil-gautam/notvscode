@@ -5,10 +5,11 @@
 use crate::typed::Reader;
 use serde_json::{Map, Value, json};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShowFoldingControls {
     Always,
     Never,
+    #[default]
     Mouseover,
 }
 
