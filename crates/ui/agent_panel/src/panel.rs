@@ -195,6 +195,8 @@ pub struct AgentPanel {
     docs: Rc<dyn Documents>,
     store: Option<ThreadStore>,
     cwd: PathBuf,
+    /// The window's workspace folders, when the shell says ([`AgentPanel::set_workspace`]).
+    workspace: Option<Vec<PathBuf>>,
     conversation: Conversation,
     /// `workbench.action.chat.queueMessage`: sent when the running turn ends.
     pub(crate) queued: Option<String>,
@@ -294,6 +296,7 @@ impl AgentPanel {
             preparations: 0,
             stopped_preparation: None,
             enabled_modes: HashSet::new(),
+            workspace: None,
             worktree_warning: None,
             page: Page::Chat,
             scroll: ScrollHandle::new(),
@@ -361,6 +364,16 @@ impl AgentPanel {
             self.detect_worktrees(cx);
         }
         self.clear_thread(cx);
+    }
+
+    /// The folders open in the window (none: no folder is). Sessions started after this keep
+    /// to them ([`AgentSession::set_workspace`]).
+    pub fn set_workspace(&mut self, folders: Vec<PathBuf>) {
+        self.workspace = Some(folders);
+    }
+
+    pub fn workspace(&self) -> Option<&[PathBuf]> {
+        self.workspace.as_deref()
     }
 
     pub fn set_agents(&mut self, agents: Agents, cx: &mut Context<Self>) {
@@ -799,7 +812,8 @@ impl AgentPanel {
             thread,
             self.store.clone(),
         ) {
-            Ok((session, rx)) => {
+            Ok((mut session, rx)) => {
+                session.set_workspace(self.workspace.clone());
                 self.notices.clear();
                 self.notices.extend(warning);
                 self.conversation = Conversation::Live(session);

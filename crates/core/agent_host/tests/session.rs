@@ -254,6 +254,69 @@ fn reads_see_unsaved_editor_text_and_disk_files() {
     assert!(said.starts_with("unsaved\ntwo\nread failed:"), "{said:?}");
 }
 
+/// X2-M1: `fs/*` and `terminal/create` take paths inside the session's directory (or a
+/// workspace folder) only: not an absolute one elsewhere, a relative one, `..`, or a symlink
+/// that leads out.
+#[test]
+fn the_agents_file_and_terminal_requests_stay_inside_the_workspace() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    let outside = tempfile::tempdir().expect("tempdir");
+    let out = outside.path().canonicalize().expect("canonical");
+    fs::write(out.join("secret.txt"), "secret\n").expect("write");
+    std::os::unix::fs::symlink(&out, cwd.join("link")).expect("symlink");
+    fs::write(cwd.join("inside.txt"), "inside\n").expect("write");
+    let dotdot = cwd
+        .join("..")
+        .join(out.file_name().expect("name"))
+        .join("secret.txt");
+    let script = steps(json!([
+        {"do": "read", "path": out.join("secret.txt"), "echo": true},
+        {"do": "read", "path": cwd.join("link/secret.txt"), "echo": true},
+        {"do": "read", "path": dotdot, "echo": true},
+        {"do": "read", "path": "inside.txt", "echo": true},
+        {"do": "write", "path": out.join("new.txt"), "content": "x"},
+        {"do": "write", "path": cwd.join("link/new.txt"), "content": "x"},
+        {"do": "write", "path": "relative.txt", "content": "x"},
+        {"do": "terminal", "id": "t1", "command": "pwd", "cwd": out, "echo": true},
+        {"do": "read", "path": cwd.join("inside.txt"), "echo": true},
+        {"do": "write", "path": cwd.join("sub/new.txt"), "content": "new\n"},
+        {"do": "terminal", "id": "t2", "command": "pwd", "cwd": cwd.join("sub"), "echo": true}
+    ]));
+    let mut h = Harness::start(script, dir, None, None);
+    h.turn("go");
+    let said = h.said();
+    assert_eq!(said.matches("read failed").count(), 4, "{said:?}");
+    assert_eq!(said.matches("write failed").count(), 3, "{said:?}");
+    assert_eq!(said.matches("terminal failed").count(), 1, "{said:?}");
+    assert!(said.contains("inside\n"), "a file inside is read: {said:?}");
+    assert!(!said.contains("secret\n"), "{said:?}");
+    assert!(!out.join("new.txt").exists());
+    assert!(!cwd.join("relative.txt").exists());
+    assert_eq!(
+        fs::read_to_string(cwd.join("sub/new.txt")).expect("read"),
+        "new\n"
+    );
+    assert!(
+        said.contains(&cwd.join("sub").to_string_lossy().into_owned()),
+        "{said:?}"
+    );
+}
+
+/// Another workspace folder of the window is inside the workspace too.
+#[test]
+fn another_workspace_folder_is_inside_the_workspace() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let other = tempfile::tempdir().expect("tempdir");
+    let other_dir = other.path().canonicalize().expect("canonical");
+    fs::write(other_dir.join("a.txt"), "other\n").expect("write");
+    let script = steps(json!([{"do": "read", "path": other_dir.join("a.txt"), "echo": true}]));
+    let mut h = Harness::start(script, dir, None, None);
+    h.session.set_workspace(Some(vec![other_dir]));
+    h.turn("go");
+    assert_eq!(h.said(), "other\n");
+}
+
 #[test]
 fn writes_go_through_open_documents_and_join_the_review() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -643,6 +706,78 @@ fn a_thread_with_a_worktree_works_there() {
         e,
         Entry::Notice { level: NoticeLevel::Warning, text, .. } if text.contains("is gone")
     )));
+}
+
+/// X2-M4: a thread's worktree is of the whole repository; an agent started for the opened
+/// subfolder works in the same subfolder of the worktree.
+#[test]
+fn a_worktree_starts_the_agent_in_the_opened_subfolder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().canonicalize().expect("canonical").join("repo");
+    fs::create_dir_all(repo.join("packages/app")).expect("mkdir");
+    git_repo(&repo);
+    fs::write(repo.join("packages/app/a.rs"), "a\n").expect("write");
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .expect("git")
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "app"]);
+    let folder = repo.join("packages/app");
+    let mut thread = Thread::with_id(
+        "0123abcd-0000-0000-0000-000000000001".into(),
+        folder.clone(),
+        1,
+    );
+    let info = nv_agent_host::create_worktree(&mut thread).expect("worktree");
+    let (reader, writer) = in_process(Script::default());
+    let (peer, peer_rx) = Peer::from_streams(reader, writer);
+    let (session, _rx) = AgentSession::connect(fake(), peer, peer_rx, folder, thread.clone(), None);
+    assert_eq!(session.cwd(), info.path.join("packages/app"));
+    nv_agent_host::remove_worktree(&thread).expect("remove");
+}
+
+/// X2-M3: with no folder open (the agent's directory is `$HOME` or wherever the app was
+/// started) the turn's checkpoint, which hashes every untracked file of the repository
+/// holding it, is not taken; inside an opened folder it is.
+#[test]
+fn no_checkpoint_is_taken_outside_every_opened_folder() {
+    let run = |roots: fn(&Path) -> Option<Vec<PathBuf>>| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path().canonicalize().expect("canonical");
+        git_repo(&cwd);
+        let target = cwd.join("main.rs");
+        let mut h = Harness::start(
+            steps(json!([{"do": "disk", "path": target, "content": "fn main() { run() }\n"}])),
+            dir,
+            None,
+            None,
+        );
+        h.session.set_workspace(roots(&cwd));
+        h.turn("edit");
+        h.until("the diff", |s| !s.turn_diff_pending());
+        !h.session.review().is_empty()
+    };
+    assert!(
+        !run(|_| Some(Vec::new())),
+        "no folder is open: no checkpoint"
+    );
+    assert!(
+        run(|cwd| Some(vec![cwd.to_path_buf()])),
+        "inside the opened folder"
+    );
+    assert!(
+        run(|cwd| Some(vec![cwd.parent().expect("parent").to_path_buf()])),
+        "inside an ancestor"
+    );
 }
 
 #[test]

@@ -195,6 +195,11 @@ pub struct AgentSession {
     agent: AgentRef,
     client: AcpClient,
     cwd: PathBuf,
+    /// The folder the session was opened for (canonical): [`AgentSession::cwd`] unless the
+    /// thread works in a worktree of the repository holding it.
+    folder: PathBuf,
+    /// The window's workspace folders, when the shell says ([`AgentSession::set_workspace`]).
+    workspace: Option<Vec<PathBuf>>,
     thread: Thread,
     store: Option<ThreadStore>,
     log: Option<ThreadLog>,
@@ -290,9 +295,24 @@ impl AgentSession {
         // A thread with its own worktree works there, unless the worktree was deleted.
         let worktree = thread.worktree.as_ref().map(|w| w.path.clone());
         let lost = worktree.as_ref().filter(|p| !p.is_dir()).cloned();
-        let cwd = worktree.filter(|p| p.is_dir()).unwrap_or(cwd);
         // Canonical, so the agent's paths and git's agree (macOS: /var is /private/var).
-        let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+        let folder = std::fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
+        // The worktree is of the whole repository: for a folder inside it, the same folder
+        // of the worktree.
+        let cwd = match worktree.filter(|p| p.is_dir()) {
+            Some(wt) => {
+                let inside = Repo::discover(&folder)
+                    .and_then(|r| {
+                        let root = std::fs::canonicalize(r.root())
+                            .unwrap_or_else(|_| r.root().to_path_buf());
+                        folder.strip_prefix(&root).ok().map(Path::to_path_buf)
+                    })
+                    .map(|rel| wt.join(rel))
+                    .filter(|p| p.is_dir());
+                std::fs::canonicalize(inside.as_ref().unwrap_or(&wt)).unwrap_or(wt)
+            }
+            None => folder.clone(),
+        };
         let resume = thread
             .current_agent()
             .filter(|run| run.agent_id == agent.id)
@@ -303,6 +323,8 @@ impl AgentSession {
             client: AcpClient::new(peer),
             agent,
             cwd,
+            folder,
+            workspace: None,
             thread,
             store,
             log: None,
@@ -565,6 +587,50 @@ impl AgentSession {
         self.client.peer().stop_by(deadline);
     }
 
+    /// The window's workspace folders (`None`: unknown, the default). The agent's file and
+    /// terminal requests may reach into them besides the session's own directory, and with a
+    /// list given, a session whose folder is in none of them (no folder open: the agent works
+    /// in `$HOME`) takes no per-turn checkpoint, which would hash every file of the
+    /// repository holding it.
+    pub fn set_workspace(&mut self, roots: Option<Vec<PathBuf>>) {
+        let roots = roots.map(|r| {
+            r.into_iter()
+                .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
+                .collect::<Vec<_>>()
+        });
+        if let Some(roots) = &roots
+            && !roots.iter().any(|r| self.folder.starts_with(r))
+        {
+            self.repo = None;
+        }
+        self.workspace = roots;
+    }
+
+    /// `path`, resolved, if it lies inside the session's directory, its folder or a workspace
+    /// folder; else an error for the agent. Relative paths, `..` and symlinks leading out are
+    /// not inside.
+    fn inside_workspace(&self, path: &Path) -> Result<PathBuf, RpcError> {
+        if !path.is_absolute() {
+            return Err(RpcError::invalid_params(format!(
+                "{} is not an absolute path",
+                path.display()
+            )));
+        }
+        let resolved = resolve(path);
+        let inside = [&self.cwd, &self.folder]
+            .into_iter()
+            .chain(self.workspace.iter().flatten())
+            .any(|root| resolved.starts_with(root));
+        if inside {
+            Ok(resolved)
+        } else {
+            Err(RpcError::invalid_params(format!(
+                "{} is outside the workspace",
+                path.display()
+            )))
+        }
+    }
+
     /// The agent's process id (`None` for an agent bridged in process or connected over
     /// streams).
     pub fn pid(&self) -> Option<u32> {
@@ -677,11 +743,30 @@ impl AgentSession {
         docs: &mut dyn HostDelegate,
         out: &mut Vec<HostEvent>,
     ) {
+        let req = match req {
+            AgentRequest::CreateTerminal(r, reply) => {
+                let dir = match &r.cwd {
+                    Some(p) if p.is_absolute() => p.clone(),
+                    Some(p) => self.cwd.join(p),
+                    None => self.cwd.clone(),
+                };
+                if let Err(e) = self.inside_workspace(&dir) {
+                    reply.respond(Err(e));
+                    return;
+                }
+                AgentRequest::CreateTerminal(r, reply)
+            }
+            other => other,
+        };
         let Some(req) = self.terminals.handle(req, &self.cwd) else {
             return;
         };
         match req {
             AgentRequest::ReadTextFile(r, reply) => {
+                if let Err(e) = self.inside_workspace(&r.path) {
+                    reply.respond(Err(e));
+                    return;
+                }
                 let text = match docs.open_text(&r.path) {
                     Some(t) => Ok(t),
                     None => std::fs::read_to_string(&r.path).map_err(|e| {
@@ -696,6 +781,10 @@ impl AgentSession {
                 );
             }
             AgentRequest::WriteTextFile(r, reply) => {
+                if let Err(e) = self.inside_workspace(&r.path) {
+                    reply.respond(Err(e));
+                    return;
+                }
                 reply.respond(
                     self.write_file(&r.path, &r.content, docs)
                         .map(|()| WriteTextFileResponse::new()),
@@ -1025,6 +1114,29 @@ impl Drop for AgentSession {
 
 /// `path` with its directory resolved, so review entries from `fs/write_text_file` and from
 /// git (which reports the canonical root) meet.
+/// `path` with `..` and symlinks resolved as far as it exists (the rest of it, not there
+/// yet, as written).
+fn resolve(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                resolved.push(name);
+                if let Ok(real) = std::fs::canonicalize(&resolved) {
+                    resolved = real;
+                }
+            }
+        }
+    }
+    resolved
+}
+
 pub(crate) fn canonical(path: &Path) -> PathBuf {
     match (
         path.parent().and_then(|d| std::fs::canonicalize(d).ok()),

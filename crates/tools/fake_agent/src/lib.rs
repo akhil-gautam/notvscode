@@ -152,6 +152,9 @@ pub enum Step {
         command: String,
         #[serde(default)]
         args: Vec<String>,
+        /// The request's `cwd`.
+        #[serde(default)]
+        cwd: Option<PathBuf>,
         #[serde(default)]
         echo: bool,
     },
@@ -664,13 +667,15 @@ impl Agent {
                 id,
                 command,
                 args,
+                cwd,
                 echo,
             } => {
                 let created: Result<CreateTerminalResponse, String> = self.call(
                     "terminal/create",
                     to_value(
                         &CreateTerminalRequest::new(session.to_string(), command.clone())
-                            .args(args),
+                            .args(args)
+                            .cwd(cwd),
                     ),
                 );
                 let terminal = match created {

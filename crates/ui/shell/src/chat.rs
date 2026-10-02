@@ -66,6 +66,8 @@ pub(crate) fn new_panel(window: &mut Window, cx: &mut Context<Workbench>) -> Ent
     let cwd = agent_cwd(None, cx);
     let panel = cx.new(|cx| {
         let mut p = AgentPanel::new(colors, cwd, store, launcher, docs, cx);
+        // A new window has no folder open.
+        p.set_workspace(Vec::new());
         p.watch_focus(window, cx);
         match agents {
             Some(agents) => p.set_agents(agents, cx),
@@ -122,7 +124,11 @@ pub(crate) fn confirm_workspace_change(
 /// The window opened or closed a folder: the chat starts over there.
 pub(crate) fn folder_changed(wb: &mut Workbench, cx: &mut Context<Workbench>) {
     let cwd = agent_cwd(wb.folder.as_deref(), cx);
-    wb.agent_panel.update(cx, |p, cx| p.set_cwd(cwd, cx));
+    let folders: Vec<PathBuf> = wb.folder.iter().cloned().collect();
+    wb.agent_panel.update(cx, |p, cx| {
+        p.set_workspace(folders);
+        p.set_cwd(cwd, cx)
+    });
 }
 
 /// A title bar button with a codicon, like the card's other toolbar buttons.

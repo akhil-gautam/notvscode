@@ -47,9 +47,34 @@ fn agent(cx: &mut TestAppContext, via_disk: bool) -> (support::Harness, PathBuf)
     init_repo(&h.dir);
     let file = h.file("a.rs", BEFORE);
     commit_all(&h.dir, "init");
+    // With no folder open the agent takes no checkpoint (X2-M3), so a file it writes
+    // itself is not reviewed: the project is open, as a user's would be.
+    let folder = h.dir.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(folder, window, cx))
+        .unwrap();
+    cx.run_until_parked();
     h.open(cx, &file);
     ready(&h, cx);
     (h, file)
+}
+
+/// X2-M3 in the shell: a new window has no folder, so its sessions take no checkpoint; the
+/// panel learns the folder when one is opened.
+#[gpui::test]
+fn the_chat_knows_which_folders_are_open(cx: &mut TestAppContext) {
+    let h = support::fake::setup_chat(cx, |_| support::steps(json!([])));
+    let workspace = |h: &support::Harness, cx: &mut TestAppContext| {
+        h.panel(cx)
+            .read_with(cx, |p, _| p.workspace().map(<[PathBuf]>::to_vec))
+    };
+    assert_eq!(workspace(&h, cx), Some(Vec::new()), "no folder is open");
+    let folder = h.dir.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(folder, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(workspace(&h, cx), Some(vec![h.dir.clone()]));
 }
 
 fn focus_editor(h: &support::Harness, cx: &mut TestAppContext) {
