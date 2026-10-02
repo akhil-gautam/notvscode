@@ -1,6 +1,7 @@
 //! What notvscode remembers between sessions (VS Code's `storage.json` / state database):
 //! recently opened folders and files (File > Open Recent, `workbench.action.openRecent`)
 //! and each folder's editor history (Quick Open's "recently opened").
+use crate::trust::TrustStore;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -25,6 +26,40 @@ pub struct Storage {
     pub recent_commands: Vec<String>,
     /// `expandSuggestionDocs`: the suggest widget shows the focused item's documentation.
     pub expand_suggestion_docs: bool,
+    /// Workspace Trust: the trusted folders and the two small flags VS Code keeps beside them.
+    /// Read leniently, so a damaged value costs the trust list and nothing else.
+    pub workspace_trust: TrustStore,
+    /// Per-folder flags (VS Code's WORKSPACE-scope storage).
+    #[serde(deserialize_with = "lenient_flags")]
+    workspace_flags: BTreeMap<PathBuf, WorkspaceFlags>,
+}
+
+/// Per-folder flags VS Code keeps in WORKSPACE-scope storage (`store(key, true, 1, 1)`):
+/// `workspace.trust.startupPrompt.shown` (`Ezn`) and `workbench.banner.restrictedMode.dismissed`
+/// (`_zn`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkspaceFlags {
+    pub trust_prompt_shown: bool,
+    pub restricted_banner_dismissed: bool,
+}
+
+/// Entries with a relative path or the wrong shape are skipped; a non-object value is empty.
+fn lenient_flags<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<PathBuf, WorkspaceFlags>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(object) = value.as_object() else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(object
+        .iter()
+        .filter(|(path, _)| Path::new(path.as_str()).is_absolute())
+        .filter_map(|(path, flags)| {
+            let flags = serde_json::from_value(flags.clone()).ok()?;
+            Some((PathBuf::from(path), flags))
+        })
+        .collect())
 }
 
 fn push_front(list: &mut Vec<PathBuf>, path: PathBuf, cap: usize) {
@@ -121,6 +156,20 @@ impl Storage {
             self.editor_history
                 .retain(|f, _| keep.contains(f) || f == folder);
         }
+    }
+
+    /// The Workspace Trust flags of `folder` (all false when none were stored).
+    pub fn flags(&self, folder: &Path) -> WorkspaceFlags {
+        self.workspace_flags
+            .get(folder)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn flags_mut(&mut self, folder: &Path) -> &mut WorkspaceFlags {
+        self.workspace_flags
+            .entry(folder.to_path_buf())
+            .or_default()
     }
 
     /// How many folders have a history.
