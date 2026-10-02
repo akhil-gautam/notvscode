@@ -11,7 +11,7 @@ impl Editor {
         let range = self.display_map.render_range(self.rope(), rows.clone());
         let highlights = self.highlights(range);
         self.display_map
-            .lines(self.buffer.rope(), rows, &highlights)
+            .lines_with(self.buffer.rope(), rows, &highlights, &self.injection_flat)
     }
 
     /// The painted columns of `rows` within their first `columns` (the minimap's view of

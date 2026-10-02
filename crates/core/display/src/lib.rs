@@ -4,9 +4,11 @@
 //! view talk to: soft wrap and block rows slot in as further layers inside it without changing
 //! this API, which is why callers must never assume display row == buffer row.
 mod fold;
+mod inject;
 mod rows;
 
 pub use fold::HiddenRows;
+pub use inject::{InjectSide, InjectStyle, InjectedSpan, Injection, InlayKind};
 use nv_syntax::HighlightId;
 use nv_text::{Bias, Rope};
 use rows::RowIndex;
@@ -76,26 +78,53 @@ pub struct DisplayLine {
     pub text: String,
     pub chunks: SmallVec<[Chunk; 8]>,
     pub truncated: bool,
+    /// Injected text in `text`, in text order.
+    pub injected: SmallVec<[InjectedSpan; 1]>,
     substs: SmallVec<[Subst; 4]>,
 }
 
 impl DisplayLine {
     /// Index into `text` for a byte column of the buffer line. Past the rendered part →
-    /// `text.len()`.
-    /// A column inside a char maps to that char's start.
+    /// `text.len()`. A column inside a char maps to that char's start. Where text is injected
+    /// the caret goes after the last `Before` injection at the column, else before the first
+    /// `After` one.
     pub fn text_index(&self, buffer_col: usize) -> usize {
+        let col = buffer_col.min(self.buffer_len);
+        let mut first_after = None;
+        let mut last_before = None;
+        let mut injected_before = 0;
+        for span in &self.injected {
+            if span.buffer_col < col {
+                injected_before += span.text_range.len();
+            } else if span.buffer_col == col {
+                match span.side {
+                    InjectSide::After => {
+                        first_after.get_or_insert(span.text_range.start);
+                    }
+                    InjectSide::Before => last_before = Some(span.text_range.end),
+                }
+            } else {
+                break;
+            }
+        }
+        if let Some(end) = last_before {
+            return end;
+        }
+        if let Some(start) = first_after {
+            return start;
+        }
         if buffer_col >= self.buffer_len {
             return self.text.len();
         }
-        let mut delta: isize = 0;
+        let mut delta = injected_before as isize;
         for s in &self.substs {
             if s.buffer_col >= buffer_col {
                 break;
             }
             delta += s.text_len as isize - s.buffer_len as isize;
         }
-        // Outside substitutions `text` repeats the buffer bytes, so its char boundaries are
-        // the buffer's.
+        // Outside substitutions and injections `text` repeats the buffer bytes, so its char
+        // boundaries are the buffer's.
         let mut ix = ((buffer_col as isize + delta) as usize).min(self.text.len());
         while !self.text.is_char_boundary(ix) {
             ix -= 1;
@@ -105,7 +134,8 @@ impl DisplayLine {
 
     /// Byte column of the buffer line for an index into `text`. Inside a tab or control-char
     /// substitution, or inside any other char, `Bias::Left` gives the char's start and
-    /// `Bias::Right` its end.
+    /// `Bias::Right` its end. Inside injected text it is where the text is attached, for
+    /// either bias: the cursor never enters it.
     pub fn buffer_col(&self, text_ix: usize, bias: Bias) -> usize {
         let mut text_ix = text_ix.min(self.text.len());
         while !self.text.is_char_boundary(text_ix) {
@@ -115,6 +145,15 @@ impl DisplayLine {
             }
         }
         let mut delta: isize = 0;
+        for span in &self.injected {
+            if text_ix <= span.text_range.start {
+                break;
+            }
+            if text_ix < span.text_range.end {
+                return span.buffer_col;
+            }
+            delta += span.text_range.len() as isize;
+        }
         for s in &self.substs {
             if text_ix <= s.text_col {
                 break;
@@ -462,12 +501,24 @@ impl DisplayMap {
         rows: Range<u32>,
         highlights: &[(Range<usize>, HighlightId)],
     ) -> Vec<DisplayLine> {
+        self.lines_with(rope, rows, highlights, &[])
+    }
+
+    /// Like [`DisplayMap::lines`], with text injected into the rows. `injections` are sorted by
+    /// offset; their offsets are clamped to the line and to char boundaries.
+    pub fn lines_with(
+        &self,
+        rope: &Rope,
+        rows: Range<u32>,
+        highlights: &[(Range<usize>, HighlightId)],
+        injections: &[Injection],
+    ) -> Vec<DisplayLine> {
         let end = rows.end.min(self.row_count(rope));
         let mut span_ix = 0;
         let mut buffer_row = self.buffer_row_of(rope, rows.start);
         (rows.start..end.max(rows.start))
             .map(|row| {
-                let line = self.line(rope, row, buffer_row, highlights, &mut span_ix);
+                let line = self.line(rope, row, buffer_row, highlights, &mut span_ix, injections);
                 buffer_row = self.next_visible(rope, buffer_row);
                 line
             })
@@ -481,16 +532,32 @@ impl DisplayMap {
         buffer_row: u32,
         spans: &[(Range<usize>, HighlightId)],
         span_ix: &mut usize,
+        injections: &[Injection],
     ) -> DisplayLine {
         let range = rope.line_range(buffer_row as usize);
         let (end, truncated) = render_len(rope, range.clone());
         let line = rope.slice(range.start..range.start + end);
+        let mut injections = row_injections(rope, buffer_row, range.start, injections).iter();
+        let mut pending = injections.next();
+        let mut group: SmallVec<[&Injection; 2]> = SmallVec::new();
         let mut text = String::with_capacity(end);
         let mut chunks: SmallVec<[Chunk; 8]> = SmallVec::new();
         let mut substs: SmallVec<[Subst; 4]> = SmallVec::new();
+        let mut injected: SmallVec<[InjectedSpan; 1]> = SmallVec::new();
         let mut column = 0;
+        // The chunk after injected text starts afresh, whatever its highlight.
+        let mut after_injection = false;
         for (i, ch) in line.char_indices() {
             let abs = range.start + i;
+            // Injections attached before this char: those inside the char snap to its start.
+            while let Some(inj) = pending.filter(|inj| inj.offset < abs + ch.len_utf8()) {
+                group.push(inj);
+                pending = injections.next();
+            }
+            if !group.is_empty() {
+                push_injections(&mut text, &mut chunks, &mut injected, &mut group, i);
+                after_injection = true;
+            }
             while *span_ix < spans.len() && spans[*span_ix].0.end <= abs {
                 *span_ix += 1;
             }
@@ -521,7 +588,9 @@ impl DisplayMap {
             }
             column = self.advance(column, ch);
             match chunks.last_mut() {
-                Some(c) if c.highlight == highlight && c.range.end == text_col => {
+                Some(c)
+                    if !after_injection && c.highlight == highlight && c.range.end == text_col =>
+                {
                     c.range.end = text.len()
                 }
                 _ => chunks.push(Chunk {
@@ -529,6 +598,18 @@ impl DisplayMap {
                     highlight,
                 }),
             }
+            after_injection = false;
+        }
+        // The rest sit at the end of the rendered text; past a cut line's rendered prefix they
+        // are dropped.
+        while let Some(inj) = pending {
+            if !truncated || inj.offset <= range.start + end {
+                group.push(inj);
+            }
+            pending = injections.next();
+        }
+        if !group.is_empty() {
+            push_injections(&mut text, &mut chunks, &mut injected, &mut group, end);
         }
         DisplayLine {
             row,
@@ -538,7 +619,62 @@ impl DisplayMap {
             text,
             chunks,
             truncated,
+            injected,
             substs,
         }
     }
+}
+
+/// The injections attached to buffer row `buffer_row` (offsets from its start up to the next
+/// row's; every later offset on the last row).
+fn row_injections<'a>(
+    rope: &Rope,
+    buffer_row: u32,
+    start: usize,
+    injections: &'a [Injection],
+) -> &'a [Injection] {
+    if injections.is_empty() {
+        return injections;
+    }
+    let first = injections.partition_point(|i| i.offset < start);
+    let row = buffer_row as usize;
+    let last = if row + 1 < rope.len_lines() {
+        let next = rope.line_to_byte(row + 1);
+        injections.partition_point(|i| i.offset < next)
+    } else {
+        injections.len()
+    };
+    &injections[first..last.max(first)]
+}
+
+/// Append the injections of one position to the row: `After` ones, then `Before` ones, each
+/// in the order given, every one as a chunk of its own with no highlight.
+fn push_injections(
+    text: &mut String,
+    chunks: &mut SmallVec<[Chunk; 8]>,
+    injected: &mut SmallVec<[InjectedSpan; 1]>,
+    group: &mut SmallVec<[&Injection; 2]>,
+    buffer_col: usize,
+) {
+    for side in [InjectSide::After, InjectSide::Before] {
+        for inj in group.iter().filter(|i| i.side == side) {
+            let start = text.len();
+            text.push_str(&inj.text);
+            if text.len() == start {
+                continue;
+            }
+            chunks.push(Chunk {
+                range: start..text.len(),
+                highlight: None,
+            });
+            injected.push(InjectedSpan {
+                text_range: start..text.len(),
+                buffer_col,
+                side,
+                style: inj.style,
+                id: inj.id,
+            });
+        }
+    }
+    group.clear();
 }

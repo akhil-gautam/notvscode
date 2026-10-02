@@ -148,6 +148,11 @@ pub struct Editor {
     pub(crate) semantic_generation: u64,
     pub(crate) zones: Vec<crate::zones::Zone>,
     pub(crate) next_zone: u64,
+    /// Injected text, ordered by (offset, side, owner), and the same without owners for the
+    /// display layer.
+    pub(crate) injections: Vec<(crate::InjectOwner, nv_display::Injection)>,
+    pub(crate) injection_flat: Vec<nv_display::Injection>,
+    pub(crate) injection_generation: u64,
     /// Snippet mode, while a snippet's placeholders are being filled in.
     pub(crate) snippet: Option<crate::snippet_session::SnippetSession>,
 }
@@ -188,6 +193,9 @@ impl Editor {
             semantic_generation: 0,
             zones: Vec::new(),
             next_zone: 0,
+            injections: Vec::new(),
+            injection_flat: Vec::new(),
+            injection_generation: 0,
             snippet: None,
         }
     }
@@ -634,6 +642,7 @@ impl Editor {
             self.map_diagnostics(&change.changes);
             self.map_semantic_tokens(&change.changes);
             self.map_zones(&change.changes);
+            self.map_injections(&change.changes, &change.text_after);
             self.map_snippet(&change.changes);
             for pos in &mut self.autoclosed {
                 *pos = change.changes.map(*pos, Assoc::After);
