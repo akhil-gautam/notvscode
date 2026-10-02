@@ -1119,15 +1119,16 @@ impl Workbench {
     pub(crate) fn show_editor_context_menu(
         &mut self,
         id: crate::documents::DocId,
+        from: gpui::EntityId,
         position: gpui::Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The group of the view that was clicked, not the first that shows the document.
         if let Some(group) = self
-            .groups
-            .groups()
-            .iter()
-            .position(|g| g.active_doc() == Some(id))
+            .doc(id)
+            .and_then(|d| d.group_of_view(from))
+            .and_then(|g| self.groups.index_of_group(g))
         {
             self.groups.focus_group(group);
         }

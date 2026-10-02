@@ -228,12 +228,14 @@ impl Workbench {
     pub(crate) fn hover_mouse(
         &mut self,
         id: DocId,
+        from: gpui::EntityId,
         offset: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.cursor_view().clone();
+        // The view the pointer is over, which the active group need not show.
+        let view = doc.view_by_id(from).unwrap_or(doc.cursor_view()).clone();
         let language = view.read(cx).editor().language().id;
         let settings = self.settings.for_language(language).editor.hover;
         let Some(offset) = offset else {
@@ -247,7 +249,8 @@ impl Workbench {
             return;
         }
         if let Some(s) = &self.hover.shown {
-            if s.doc == id && (s.range.contains(&offset) || s.range.end == offset) {
+            if s.doc == id && s.view == view && (s.range.contains(&offset) || s.range.end == offset)
+            {
                 self.hover.hide_epoch += 1;
                 self.hover.pending = None;
                 return;
@@ -267,7 +270,7 @@ impl Workbench {
             update_workbench(&this, cx, move |wb, window, cx| {
                 if wb.hover.epoch == epoch {
                     wb.hover.pending = None;
-                    wb.hover_compute(id, offset, window, cx);
+                    wb.hover_compute(id, view, offset, window, cx);
                 }
             })
             .await;
@@ -281,21 +284,17 @@ impl Workbench {
             return;
         };
         let id = doc.id;
-        let head = doc
-            .cursor_view()
-            .read(cx)
-            .editor()
-            .selections()
-            .primary()
-            .head;
+        let view = doc.cursor_view().clone();
+        let head = view.read(cx).editor().selections().primary().head;
         self.hover_hide(cx);
-        self.hover_compute(id, head, window, cx);
+        self.hover_compute(id, view, head, window, cx);
     }
 
     /// Ask for what to show at `offset` and show it when the answer comes.
     fn hover_compute(
         &mut self,
         id: DocId,
+        view: Entity<EditorView>,
         offset: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -306,7 +305,6 @@ impl Workbench {
         let Some(doc) = self.doc(id).filter(|d| !d.loading) else {
             return;
         };
-        let view = doc.cursor_view().clone();
         let path = doc.path.clone();
         let (rope, version) = {
             let editor = view.read(cx).editor();
@@ -379,13 +377,14 @@ impl Workbench {
             };
             update_workbench(&this, cx, move |wb, _, cx| {
                 if wb.hover.epoch != epoch
-                    || wb
-                        .doc(id)
-                        .is_none_or(|d| d.cursor_view().read(cx).editor().version() != version)
+                    || wb.doc(id).is_none_or(|d| {
+                        d.view_by_id(view.entity_id()).is_none()
+                            || view.read(cx).editor().version() != version
+                    })
                 {
                     return;
                 }
-                wb.hover_show(id, offset, markers, reply, cx);
+                wb.hover_show(id, view, offset, markers, reply, cx);
             })
             .await;
         }));
@@ -394,13 +393,12 @@ impl Workbench {
     fn hover_show(
         &mut self,
         id: DocId,
+        view: Entity<EditorView>,
         offset: usize,
         markers: Vec<HoverPart>,
         reply: Option<Hover>,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.doc(id) else { return };
-        let view = doc.cursor_view().clone();
         let (rope, word, language, editor_style) = {
             let v = view.read(cx);
             let editor = v.editor();

@@ -21,4 +21,4 @@ pub use style::{
     BracketStyle, DiffStyle, EditorStyle, FindStyle, GuideStyle, MessageStyle, MinimapStyle,
     SemanticPaint, TokenPaint,
 };
-pub use view::{CONTEXT_KEYS, EditorEvent, EditorView};
+pub use view::{CONTEXT_KEYS, DecorationState, EditorEvent, EditorView};

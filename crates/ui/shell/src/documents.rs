@@ -218,6 +218,11 @@ impl Document {
         self.views().find(|(g, _)| *g == group).map(|(_, v)| v)
     }
 
+    /// The view with entity id `id`, if it is one of the document's.
+    pub fn view_by_id(&self, id: gpui::EntityId) -> Option<&Entity<EditorView>> {
+        self.views().map(|(_, v)| v).find(|v| v.entity_id() == id)
+    }
+
     /// Every view with the group that shows it, primary first.
     pub fn views(&self) -> impl Iterator<Item = (GroupId, &Entity<EditorView>)> {
         std::iter::once(&self.primary)
@@ -244,7 +249,7 @@ impl Document {
     }
 
     /// The group whose view `view` is.
-    fn group_of_view(&self, view: gpui::EntityId) -> Option<GroupId> {
+    pub(crate) fn group_of_view(&self, view: gpui::EntityId) -> Option<GroupId> {
         self.views()
             .find(|(_, v)| v.entity_id() == view)
             .map(|(g, _)| g)
@@ -252,20 +257,22 @@ impl Document {
 
     /// Keep the views whose group is in `shown` (the groups that show the document). When the
     /// primary's group is not among them another view becomes primary; when none is, the
-    /// primary moves to the first shown group.
-    fn prune_views(&mut self, shown: &[GroupId]) {
+    /// primary moves to the first shown group. Whether another view became primary.
+    fn prune_views(&mut self, shown: &[GroupId]) -> bool {
         if shown.is_empty() {
-            return;
+            return false;
         }
         self.others.retain(|v| shown.contains(&v.group));
         if shown.contains(&self.primary.group) {
-            return;
+            return false;
         }
         if self.others.is_empty() {
             self.primary.group = shown[0];
+            false
         } else {
             let promoted = self.others.remove(0);
             self.primary = promoted;
+            true
         }
     }
 
@@ -851,14 +858,19 @@ impl Workbench {
         };
         let made = self.make_view(doc, group, editor, window, cx);
         let view = made.view.clone();
-        view.update(cx, |v, cx| v.set_scroll_x(scroll_x, cx));
+        // The owners of the decorations (semantic tokens, quick diff) keep every view's alike.
+        let state = self.doc(doc)?.primary_view().read(cx).decoration_state();
+        view.update(cx, |v, cx| {
+            v.set_scroll_x(scroll_x, cx);
+            v.set_decoration_state(state, cx);
+        });
         self.doc_mut(doc)?.others.push(made);
         Some(view)
     }
 
     /// Drop the views of `doc` whose group no longer shows it; promote a view to primary if
     /// the primary's group dropped it.
-    pub(crate) fn prune_views(&mut self, doc: DocId, _cx: &mut Context<Self>) {
+    pub(crate) fn prune_views(&mut self, doc: DocId, cx: &mut Context<Self>) {
         let shown: Vec<GroupId> = self
             .groups
             .groups()
@@ -866,8 +878,16 @@ impl Workbench {
             .filter(|g| g.contains(doc))
             .map(|g| g.id)
             .collect();
-        if let Some(d) = self.doc_mut(doc) {
-            d.prune_views(&shown);
+        // The servers hear the edits the outgoing primary tracked before it goes.
+        let promoting = self.doc(doc).is_some_and(|d| {
+            !shown.is_empty() && !shown.contains(&d.primary.group) && !d.others.is_empty()
+        });
+        if promoting {
+            self.lsp_changed(doc, cx);
+        }
+        let promoted = self.doc_mut(doc).is_some_and(|d| d.prune_views(&shown));
+        if promoted {
+            self.lsp_retrack(doc, cx);
         }
     }
 
@@ -2286,18 +2306,24 @@ impl Workbench {
             self.catch_up_views(id, from, cx);
         }
         if let EditorEvent::ContextMenu(position) = ev {
-            self.show_editor_context_menu(id, position, window, cx);
+            self.show_editor_context_menu(id, from, position, window, cx);
             return;
         }
         match ev {
-            EditorEvent::LinkHover(offset) => return self.link_hover(id, offset, window, cx),
-            EditorEvent::LinkClick(offset) => return self.link_click(id, offset, window, cx),
+            EditorEvent::LinkHover(offset) => {
+                return self.link_hover(id, from, offset, window, cx);
+            }
+            EditorEvent::LinkClick(offset) => {
+                return self.link_click(id, from, offset, window, cx);
+            }
             EditorEvent::Typed => {
                 self.hover_hide(cx);
                 self.parameter_hints_typed(id, window, cx);
                 return self.suggest_typed(id, window, cx);
             }
-            EditorEvent::MouseHover(offset) => return self.hover_mouse(id, offset, window, cx),
+            EditorEvent::MouseHover(offset) => {
+                return self.hover_mouse(id, from, offset, window, cx);
+            }
             EditorEvent::Blurred => {
                 self.suggest_cancel(cx);
                 self.hover_hide(cx);
@@ -2315,7 +2341,7 @@ impl Workbench {
             self.suggest_choice_changed(id, cx);
             self.parameter_hints_changed(id, window, cx);
             self.code_action_changed(id, window, cx);
-            self.word_highlight_changed(id, window, cx);
+            self.word_highlight_changed(id, from, window, cx);
             self.marker_cursor_moved(id, cx);
             self.refresh_name(id, cx);
             self.schedule_quick_diff(id, window, cx);
@@ -2329,7 +2355,7 @@ impl Workbench {
             }
         }
         if ev == EditorEvent::Focused {
-            self.word_highlight_focused(id, window, cx);
+            self.word_highlight_focused(id, from, window, cx);
         }
         if ev == EditorEvent::Focused
             && let Some(group) = self

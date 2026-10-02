@@ -261,6 +261,13 @@ pub struct EditorView {
     _subscriptions: Vec<Subscription>,
 }
 
+/// See [`EditorView::decoration_state`].
+#[derive(Clone)]
+pub struct DecorationState {
+    palette: Vec<crate::style::SemanticPaint>,
+    decorations: Rc<Decorations>,
+}
+
 impl EventEmitter<EditorEvent> for EditorView {}
 
 impl EditorView {
@@ -380,6 +387,23 @@ impl EditorView {
             self.cache.clear();
         }
         self.editor.set_semantic_tokens(tokens);
+        cx.notify();
+    }
+
+    /// What this view shows of its text beyond the editor's state: the paints its semantic
+    /// tokens index and its gutter decorations. A new view of a document starts like the
+    /// views the document's owners already decorated ([`EditorView::set_decoration_state`]).
+    pub fn decoration_state(&self) -> DecorationState {
+        DecorationState {
+            palette: self.semantic_palette.clone(),
+            decorations: self.decorations.clone(),
+        }
+    }
+
+    pub fn set_decoration_state(&mut self, state: DecorationState, cx: &mut Context<Self>) {
+        self.semantic_palette = state.palette;
+        self.decorations = state.decorations;
+        self.cache.clear();
         cx.notify();
     }
 

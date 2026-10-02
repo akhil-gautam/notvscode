@@ -1,7 +1,7 @@
 //! One document shown in several groups: one buffer, one editor view per group.
 mod support;
 
-use gpui::TestAppContext;
+use gpui::{Modifiers, MouseMoveEvent, TestAppContext, VisualTestContext, point, px};
 use nv_workspace::OpenMode;
 use support::setup;
 
@@ -334,4 +334,256 @@ fn a_stale_drag_source_moves_nothing(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(groups(&h, cx), [vec!["a.txt"]]);
+}
+
+fn close_left_group(h: &support::Harness, cx: &mut TestAppContext) {
+    cx.simulate_keystrokes(h.any, "cmd-1");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.closeGroup", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn version(h: &support::Harness, cx: &mut TestAppContext) -> Option<i32> {
+    let id = support::fake::active_id(h, cx);
+    h.window
+        .update(cx, |wb, _, _| wb.document_version(id))
+        .unwrap()
+}
+
+#[gpui::test]
+fn edits_still_reach_the_server_after_the_primary_view_is_promoted(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &[]);
+    let p = h.file("a.rs", "fn a() {}\n");
+    h.open(cx, &p);
+    support::fake::ready(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    close_left_group(&h, cx);
+    assert_eq!(shape(&h, cx), (1, vec![1]));
+    let before = version(&h, cx).unwrap();
+    cx.simulate_input(h.any, "// x\n");
+    support::fake::until(cx, "the server to hear the edit", |cx| {
+        support::fake::server_text(&h, cx, &p).as_deref() == Some("// x\nfn a() {}\n")
+    });
+    assert!(version(&h, cx).unwrap() > before, "a didChange went out");
+    cx.simulate_input(h.any, "// y\n");
+    support::fake::until(cx, "the server to hear the second edit", |cx| {
+        support::fake::server_text(&h, cx, &p).as_deref() == Some("// x\n// y\nfn a() {}\n")
+    });
+}
+
+#[gpui::test]
+fn two_views_send_one_change_per_edit(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &[]);
+    let p = h.file("a.rs", "fn a() {}\n");
+    h.open(cx, &p);
+    support::fake::ready(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    let v0 = version(&h, cx).unwrap();
+    cx.simulate_input(h.any, "1");
+    cx.run_until_parked();
+    // Back in the left group's view: its edit is one change too.
+    cx.simulate_keystrokes(h.any, "cmd-1");
+    cx.simulate_input(h.any, "2");
+    cx.run_until_parked();
+    assert_eq!(version(&h, cx).unwrap(), v0 + 2);
+    support::fake::until(cx, "the server to hear both", |cx| {
+        support::fake::server_text(&h, cx, &p).is_some_and(|t| t.contains('1') && t.contains('2'))
+    });
+}
+
+#[gpui::test]
+fn a_promotion_with_a_format_on_save_pending_keeps_the_server_in_step(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &["--format-delay", "300"]);
+    let p = h.file("a.rs", "fn a() {}\n");
+    h.open(cx, &p);
+    support::fake::ready(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "// z\n");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    close_left_group(&h, cx);
+    cx.simulate_input(h.any, "// w\n");
+    support::fake::until(cx, "the server to hear every edit", |cx| {
+        let live = h
+            .window
+            .update(cx, |wb, _, cx| {
+                wb.active_view().unwrap().read(cx).editor().text()
+            })
+            .unwrap();
+        support::fake::server_text(&h, cx, &p).as_deref() == Some(live.as_str())
+    });
+}
+
+#[gpui::test]
+fn a_view_split_off_after_the_tokens_arrived_paints_them(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &[]);
+    let p = h.file("a.rs", "fn main() {}\nlet x = 1;\n");
+    h.open(cx, &p);
+    support::fake::ready(&h, cx);
+    support::fake::until(cx, "the tokens", |cx| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                !wb.active_view()
+                    .unwrap()
+                    .read(cx)
+                    .editor()
+                    .semantic_tokens()
+                    .is_empty()
+            })
+            .unwrap()
+    });
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    // Every token's style number indexes the palette its own view paints with.
+    let per_view: Vec<(usize, usize)> = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_document()
+                .unwrap()
+                .views()
+                .map(|(_, v)| {
+                    let v = v.read(cx);
+                    let max = v
+                        .editor()
+                        .semantic_tokens()
+                        .iter()
+                        .map(|t| t.style as usize)
+                        .max();
+                    (
+                        v.editor().semantic_tokens().len(),
+                        max.map_or(0, |m| m + 1)
+                            .saturating_sub(v.semantic_palette().len()),
+                    )
+                })
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(per_view[0].0, per_view[1].0);
+    assert_eq!(per_view, [(per_view[0].0, 0), (per_view[0].0, 0)]);
+}
+
+/// Where `offset` is on screen in the view of the group at `index`.
+fn point_in_group(
+    h: &support::Harness,
+    cx: &mut TestAppContext,
+    index: usize,
+    offset: usize,
+) -> gpui::Point<gpui::Pixels> {
+    let _ = h.bounds(cx, "hover-widget");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb
+                .active_document()
+                .unwrap()
+                .views()
+                .nth(index)
+                .unwrap()
+                .1
+                .clone();
+            let v = view.read(cx);
+            let origin = v.last_bounds().unwrap().origin;
+            let l = v.line_box(offset).unwrap();
+            origin + point(px(l.x + 2.0), px((l.top + l.bottom) / 2.0))
+        })
+        .unwrap()
+}
+
+/// Per view of the active document, in `views()` order: whether it holds the hover widget.
+fn hover_in_views(h: &support::Harness, cx: &mut TestAppContext) -> Vec<bool> {
+    let _ = h.bounds(cx, "hover-widget");
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_document()
+                .unwrap()
+                .views()
+                .map(|(_, v)| {
+                    v.read(cx)
+                        .content_widget_placement("editor.contrib.resizableContentHoverWidget")
+                        .is_some()
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_hover_over_the_unfocused_half_of_a_split_shows_in_that_half(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    support::fake::ready(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    // The new right group has the focus; the pointer rests on a word in the left view.
+    let at = point_in_group(&h, cx, 0, 16);
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(at, None, Modifiers::none());
+    vcx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    support::fake::until(cx, "the hover", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.hover_widget().is_some())
+            .unwrap()
+    });
+    assert_eq!(hover_in_views(&h, cx), [true, false]);
+}
+
+#[gpui::test]
+fn a_link_over_the_unfocused_half_of_a_split_is_underlined_there(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &[]);
+    let p = h.file("a.rs", "let value = 1\nvalue plain\n");
+    h.open(cx, &p);
+    support::fake::ready(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    let at = point_in_group(&h, cx, 0, 16);
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_event(MouseMoveEvent {
+        position: at,
+        pressed_button: None,
+        modifiers: Modifiers::command(),
+    });
+    let links = |cx: &mut TestAppContext| -> Vec<bool> {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_document()
+                    .unwrap()
+                    .views()
+                    .map(|(_, v)| v.read(cx).link().is_some())
+                    .collect()
+            })
+            .unwrap()
+    };
+    support::fake::until(cx, "the link", |cx| links(cx).contains(&true));
+    assert_eq!(links(cx), [true, false]);
+}
+
+#[gpui::test]
+fn a_right_click_in_a_split_view_focuses_the_group_it_is_in(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    support::fake::ready(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    let active = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.groups.active_index())
+            .unwrap()
+    };
+    assert_eq!(active(cx), 1, "the split group has the focus");
+    for index in [0, 1, 0] {
+        let at = point_in_group(&h, cx, index, 16);
+        let mut vcx = VisualTestContext::from_window(h.any, cx);
+        vcx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
+        vcx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(active(cx), index, "right click in group {index}");
+    }
 }

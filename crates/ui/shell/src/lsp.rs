@@ -258,6 +258,25 @@ impl Workbench {
         }
     }
 
+    /// The primary view changed hands: the new one tracks the edits from here on. The hub
+    /// holds the text as of the last `lsp_changed`, which is what the new primary has seen.
+    pub(crate) fn lsp_retrack(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let Some(lsp) = &self.lsp else { return };
+        if !lsp.open.contains_key(&id) {
+            return;
+        }
+        let Some(doc) = self.documents.iter().find(|d| d.id == id) else {
+            return;
+        };
+        doc.primary_view().update(cx, |v, cx| {
+            v.catch_up(cx);
+            v.update_editor(cx, |ed| {
+                ed.track_changes();
+                ed.take_changes();
+            });
+        });
+    }
+
     /// A document was written; saved under a new path it opens again there.
     pub(crate) fn lsp_saved(&mut self, id: DocId, cx: &mut Context<Self>) {
         let Some(lsp) = &mut self.lsp else { return };

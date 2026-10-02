@@ -192,7 +192,12 @@ pub struct Workbench {
     /// The cmd+hover lookup in flight: dropping it cancels the request at the server.
     pub(crate) link_task: Option<gpui::Task<()>>,
     /// The word the last cmd+hover lookup was for.
-    pub(crate) link_word: Option<(crate::documents::DocId, std::ops::Range<usize>, String)>,
+    pub(crate) link_word: Option<(
+        crate::documents::DocId,
+        gpui::EntityId,
+        std::ops::Range<usize>,
+        String,
+    )>,
     /// The peek (Peek Definition, Go to References), if it is open.
     pub(crate) peek: Option<crate::peek::PeekSession>,
     /// F4 opened another file: the peek opens there with these locations.

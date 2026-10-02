@@ -118,3 +118,28 @@ fn edits_are_diffed_once_they_pause(cx: &mut TestAppContext) {
     run(&h, cx, "git.refresh");
     assert!(marks(&h, cx).is_empty());
 }
+
+#[gpui::test]
+fn a_view_split_off_after_the_marks_arrived_shows_them_too(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\nthree\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "one\nTWO\nthree\n");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    pause(cx);
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    let per_view: Vec<usize> = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_document()
+                .unwrap()
+                .views()
+                .map(|(_, v)| v.read(cx).decorations().marks.len())
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(per_view, [1, 1]);
+}

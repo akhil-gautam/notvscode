@@ -7,7 +7,8 @@
 //! as a link when it has a definition.
 use crate::{documents::DocId, documents::update_workbench, workbench::Workbench};
 use futures::future::BoxFuture;
-use gpui::{Context, Window};
+use gpui::{Context, Entity, Window};
+use nv_editor_view::EditorView;
 use nv_lsp::lsp::{
     self, GotoDefinitionParams, GotoDefinitionResponse, ReferenceContext, ReferenceParams,
     ServerCapabilities, TextDocumentIdentifier, TextDocumentPositionParams,
@@ -185,10 +186,19 @@ struct Nav {
 #[derive(Clone, Debug)]
 struct Origin {
     doc: DocId,
+    /// The view that asked: it, not the active group's view, is where the answer lands.
+    view: gpui::EntityId,
     path: std::path::PathBuf,
     offset: usize,
     version: u64,
     head: usize,
+}
+
+/// Where a location request is asked: the offset in the view the user acted in.
+struct Spot {
+    doc: DocId,
+    view: Entity<EditorView>,
+    offset: usize,
 }
 
 impl Workbench {
@@ -197,6 +207,7 @@ impl Workbench {
         &self,
         kind: GotoKind,
         id: DocId,
+        view: &Entity<EditorView>,
         offset: usize,
         cx: &gpui::App,
     ) -> Option<(Origin, BoxFuture<'static, Reply>)> {
@@ -206,7 +217,7 @@ impl Workbench {
         if !kind.supported(server.capabilities) {
             return None;
         }
-        let editor = doc.cursor_view().read(cx).editor();
+        let editor = view.read(cx).editor();
         let params = GotoDefinitionParams {
             text_document_position_params: TextDocumentPositionParams {
                 text_document: TextDocumentIdentifier {
@@ -219,6 +230,7 @@ impl Workbench {
         };
         let origin = Origin {
             doc: id,
+            view: view.entity_id(),
             path,
             offset,
             version: editor.version(),
@@ -228,10 +240,15 @@ impl Workbench {
     }
 
     fn origin_current(&self, origin: &Origin, cx: &gpui::App) -> bool {
-        self.doc(origin.doc).is_some_and(|d| {
-            let editor = d.cursor_view().read(cx).editor();
+        self.origin_view(origin).is_some_and(|view| {
+            let editor = view.read(cx).editor();
             editor.version() == origin.version && editor.selections().primary().head == origin.head
         })
+    }
+
+    /// The view an origin was asked in, if the document still has it.
+    fn origin_view(&self, origin: &Origin) -> Option<Entity<EditorView>> {
+        self.doc(origin.doc)?.view_by_id(origin.view).cloned()
     }
 
     /// `editor.action.revealDefinition` and its siblings, at the cursor.
@@ -240,14 +257,14 @@ impl Workbench {
             return;
         };
         let id = doc.id;
-        let head = doc
-            .cursor_view()
-            .read(cx)
-            .editor()
-            .selections()
-            .primary()
-            .head;
-        self.goto_location_at(kind, id, head, Nav::default(), window, cx);
+        let view = doc.cursor_view().clone();
+        let head = view.read(cx).editor().selections().primary().head;
+        let spot = Spot {
+            doc: id,
+            view,
+            offset: head,
+        };
+        self.goto_location_at(kind, spot, Nav::default(), window, cx);
     }
 
     /// The Peek commands: the locations always open in the peek.
@@ -256,31 +273,31 @@ impl Workbench {
             return;
         };
         let id = doc.id;
-        let head = doc
-            .cursor_view()
-            .read(cx)
-            .editor()
-            .selections()
-            .primary()
-            .head;
+        let view = doc.cursor_view().clone();
+        let head = view.read(cx).editor().selections().primary().head;
         let nav = Nav {
             peek: true,
             ..Nav::default()
         };
-        self.goto_location_at(kind, id, head, nav, window, cx);
+        let spot = Spot {
+            doc: id,
+            view,
+            offset: head,
+        };
+        self.goto_location_at(kind, spot, nav, window, cx);
     }
 
     /// Go to `kind`'s location for `offset` in `id`.
     fn goto_location_at(
         &mut self,
         kind: GotoKind,
-        id: DocId,
-        offset: usize,
+        spot: Spot,
         nav: Nav,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((origin, request)) = self.location_request(kind, id, offset, cx) else {
+        let Spot { doc, view, offset } = spot;
+        let Some((origin, request)) = self.location_request(kind, doc, &view, offset, cx) else {
             // No provider (the server is starting, or has none): VS Code disables the
             // command, so it does nothing and says nothing.
             return;
@@ -296,9 +313,11 @@ impl Workbench {
     }
 
     /// The editor's "No definition found" message for the word at `offset`.
-    fn show_no_result(&self, kind: GotoKind, id: DocId, offset: usize, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc(id) else { return };
-        let view = doc.cursor_view().clone();
+    fn show_no_result(&self, kind: GotoKind, origin: &Origin, cx: &mut Context<Self>) {
+        let Some(view) = self.origin_view(origin) else {
+            return;
+        };
+        let offset = origin.offset;
         view.update(cx, |v, cx| {
             let word = word_at(v.editor(), offset).map(|w| v.editor().rope().slice(w).into_owned());
             let head = v.editor().selections().primary().head;
@@ -332,14 +351,15 @@ impl Workbench {
         let model = ReferencesModel::from_response(response);
         let Some(first) = model.first_reference().cloned() else {
             if !nav.mute {
-                self.show_no_result(kind, origin.doc, origin.offset, cx);
+                self.show_no_result(kind, &origin, cx);
             }
             return;
         };
-        let position = self
-            .doc(origin.doc)
-            .map(|d| nv_lsp::to_position(&d.cursor_view().read(cx).editor().rope(), origin.head));
-        let at_origin = position.is_some_and(|p| model.reference_at(&origin.path, p).is_some());
+        let Some(origin_view) = self.origin_view(&origin) else {
+            return;
+        };
+        let position = nv_lsp::to_position(&origin_view.read(cx).editor().rope(), origin.head);
+        let at_origin = model.reference_at(&origin.path, position).is_some();
         if model.references.len() == 1
             && at_origin
             && !nav.alternative
@@ -350,7 +370,12 @@ impl Workbench {
                 alternative: true,
                 ..Nav::default()
             };
-            self.goto_location_at(alternative, origin.doc, origin.offset, nav, window, cx);
+            let spot = Spot {
+                doc: origin.doc,
+                view: origin_view,
+                offset: origin.offset,
+            };
+            self.goto_location_at(alternative, spot, nav, window, cx);
             return;
         }
         if nav.peek || model.references.len() > 1 {
@@ -378,6 +403,7 @@ impl Workbench {
     pub(crate) fn link_hover(
         &mut self,
         id: DocId,
+        from: gpui::EntityId,
         offset: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -389,7 +415,8 @@ impl Workbench {
             return;
         };
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.cursor_view().clone();
+        // The view the pointer is over, which the active group need not show.
+        let view = doc.view_by_id(from).unwrap_or(doc.cursor_view()).clone();
         let word = word_at(view.read(cx).editor(), offset);
         let Some(word) = word else {
             self.link_request += 1;
@@ -409,15 +436,16 @@ impl Workbench {
         if self
             .link_word
             .as_ref()
-            .is_some_and(|(d, w, t)| (*d, w, t) == (id, &word, &text))
+            .is_some_and(|(d, v, w, t)| (*d, *v, w, t) == (id, view.entity_id(), &word, &text))
         {
             return;
         }
         self.link_request += 1;
         self.link_task = None;
-        self.link_word = Some((id, word.clone(), text));
+        self.link_word = Some((id, view.entity_id(), word.clone(), text));
         // No answer for the new word, from whatever cause, removes the old word's link.
-        let Some((origin, request)) = self.location_request(GotoKind::Definition, id, offset, cx)
+        let Some((origin, request)) =
+            self.location_request(GotoKind::Definition, id, &view, offset, cx)
         else {
             view.update(cx, |v, cx| v.set_link(None, cx));
             return;
@@ -437,11 +465,11 @@ impl Workbench {
                     }
                     _ => None,
                 };
-                let Some(doc) = wb.doc(origin.doc) else {
+                let Some(view) = wb.origin_view(&origin) else {
                     return;
                 };
                 let none = ReferencesModel::from_response(response).is_empty();
-                doc.cursor_view().update(cx, |v, cx| {
+                view.update(cx, |v, cx| {
                     if none {
                         v.set_link(None, cx);
                         return;
@@ -460,6 +488,7 @@ impl Workbench {
     pub(crate) fn link_click(
         &mut self,
         id: DocId,
+        from: gpui::EntityId,
         offset: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -467,14 +496,19 @@ impl Workbench {
         self.link_request += 1;
         self.link_task = None;
         self.link_word = None;
-        if let Some(doc) = self.doc(id) {
-            doc.cursor_view().update(cx, |v, cx| v.set_link(None, cx));
-        }
+        let Some(doc) = self.doc(id) else { return };
+        let view = doc.view_by_id(from).unwrap_or(doc.cursor_view()).clone();
+        view.update(cx, |v, cx| v.set_link(None, cx));
         let nav = Nav {
             mute: true,
             ..Nav::default()
         };
-        self.goto_location_at(GotoKind::Definition, id, offset, nav, window, cx);
+        let spot = Spot {
+            doc: id,
+            view,
+            offset,
+        };
+        self.goto_location_at(GotoKind::Definition, spot, nav, window, cx);
     }
 }
 

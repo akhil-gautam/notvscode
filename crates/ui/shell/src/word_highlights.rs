@@ -122,11 +122,17 @@ impl Workbench {
     pub(crate) fn word_highlight_changed(
         &mut self,
         id: DocId,
+        from: gpui::EntityId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.doc(id) else { return };
-        let version = doc.cursor_view().read(cx).editor().version();
+        let version = doc
+            .view_by_id(from)
+            .unwrap_or(doc.cursor_view())
+            .read(cx)
+            .editor()
+            .version();
         let edited = self
             .word_highlight
             .seen
@@ -136,22 +142,29 @@ impl Workbench {
             self.word_highlight_stop(cx);
             return;
         }
-        self.word_highlight_schedule(id, window, cx);
+        self.word_highlight_schedule(id, from, window, cx);
     }
 
     /// The editor of document `id` gained focus (`onDidFocusEditorText`).
     pub(crate) fn word_highlight_focused(
         &mut self,
         id: DocId,
+        from: gpui::EntityId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.word_highlight.running {
-            self.word_highlight_schedule(id, window, cx);
+            self.word_highlight_schedule(id, from, window, cx);
         }
     }
 
-    fn word_highlight_schedule(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+    fn word_highlight_schedule(
+        &mut self,
+        id: DocId,
+        from: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.word_highlight.epoch += 1;
         self.word_highlight.running = true;
         self.word_highlight.moved_at = Some(cx.background_executor().now());
@@ -160,7 +173,7 @@ impl Workbench {
             cx.background_executor().timer(RUN_DELAY).await;
             update_workbench(&this, cx, move |wb, window, cx| {
                 if wb.word_highlight.epoch == epoch {
-                    wb.word_highlight_run(id, window, cx);
+                    wb.word_highlight_run(id, from, window, cx);
                 }
             })
             .await;
@@ -170,21 +183,34 @@ impl Workbench {
 
     /// `editor.action.wordHighlight.trigger`.
     pub fn trigger_word_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.active_document().map(|d| d.id) {
+        if let Some((id, from)) = self
+            .active_document()
+            .map(|d| (d.id, d.cursor_view().entity_id()))
+        {
             self.word_highlight.shown = None;
             self.word_highlight.moved_at = None;
-            self.word_highlight_run(id, window, cx);
+            self.word_highlight_run(id, from, window, cx);
         }
     }
 
     /// `_run`: the word under a one-line selection, unless the cursor is still in one of
     /// the marked occurrences.
-    fn word_highlight_run(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+    fn word_highlight_run(
+        &mut self,
+        id: DocId,
+        from: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.word_highlight.running = false;
         let Some(doc) = self.doc(id).filter(|d| !d.loading) else {
             return;
         };
-        let view = doc.cursor_view().clone();
+        // The view that moved or gained focus; the highlights land there, whichever group is
+        // active by the time the answer comes.
+        let Some(view) = doc.view_by_id(from).cloned() else {
+            return;
+        };
         let path = doc.path.clone();
         let (rope, head, word, version, language, separators) = {
             let v = view.read(cx);
@@ -288,7 +314,8 @@ impl Workbench {
             update_workbench(&this, cx, move |wb, _, cx| {
                 let Some(doc) = wb.doc(id) else { return };
                 if wb.word_highlight.epoch != epoch
-                    || doc.cursor_view().read(cx).editor().version() != version
+                    || doc.view_by_id(view.entity_id()).is_none()
+                    || view.read(cx).editor().version() != version
                 {
                     return;
                 }
@@ -301,7 +328,7 @@ impl Workbench {
                         .collect(),
                     None => scanned.unwrap_or_default(),
                 };
-                wb.word_highlight_show(id, highlights, cx);
+                wb.word_highlight_show(id, view, highlights, cx);
             })
             .await;
         }));
@@ -310,11 +337,10 @@ impl Workbench {
     fn word_highlight_show(
         &mut self,
         id: DocId,
+        view: Entity<EditorView>,
         highlights: Vec<(Range<usize>, WordHighlight)>,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.doc(id) else { return };
-        let view = doc.cursor_view().clone();
         let mut ranges: Vec<Range<usize>> = highlights.iter().map(|(r, _)| r.clone()).collect();
         ranges.sort_by_key(|r| (r.start, r.end));
         view.update(cx, |v, cx| v.set_word_highlights(highlights, cx));
