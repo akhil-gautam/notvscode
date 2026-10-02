@@ -30,6 +30,9 @@ pub enum ScmStatus {
     ParentRepository(Repository),
     /// There is no `git` on `PATH` (`view.workbench.scm.missing.mac`).
     GitMissing,
+    /// The window is not trusted: no `git` runs (a repository's own configuration can run
+    /// programs), and the view says so (`view.workbench.scm.untrusted`, nls 21101).
+    Restricted,
     /// The repository and its last status.
     Open { repo: Repository, state: RepoState },
 }
@@ -171,6 +174,10 @@ impl Workbench {
             self.scm.status = ScmStatus::NoFolder;
             return;
         };
+        if !self.is_workspace_trusted() {
+            self.restrict_scm(window, cx);
+            return;
+        }
         self.scm.status = ScmStatus::Scanning;
         self.scm.rediscovering = false;
         let generation = self.scm.generation;
@@ -190,12 +197,30 @@ impl Workbench {
         .detach();
     }
 
+    /// Workspace Trust is missing: forget the repository, drop what a running discovery or
+    /// status read finds, and stop showing git's data.
+    pub(crate) fn restrict_scm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scm.generation += 1;
+        self.scm.refreshing = false;
+        self.scm.refresh_again = false;
+        self.scm.rediscovering = false;
+        if self.folder.is_none() {
+            self.scm.status = ScmStatus::NoFolder;
+        } else {
+            self.scm.status = ScmStatus::Restricted;
+        }
+        self.sync_scm_input(cx);
+        self.refresh_quick_diffs(window, cx);
+        self.refresh_diffs(window, cx);
+        cx.notify();
+    }
+
     /// Look for the folder's repository again, keeping what is shown while it runs: after a
     /// failed `git status`, a change under a `.git` folder while there is no repository (a
     /// `git init` or `git clone` in the terminal), and on window focus (VS Code's
     /// `onPossibleGitRepositoryChange`). Only one runs at a time.
     pub(crate) fn rediscover_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scm.rediscovering {
+        if self.scm.rediscovering || !self.is_workspace_trusted() {
             return;
         }
         let Some(folder) = self.folder.clone() else {
@@ -300,7 +325,7 @@ impl Workbench {
         let Some(folder) = self.folder.clone() else {
             return;
         };
-        if self.scm.status != ScmStatus::NoRepository {
+        if self.scm.status != ScmStatus::NoRepository || !self.is_workspace_trusted() {
             return;
         }
         let task = cx
@@ -325,6 +350,9 @@ impl Workbench {
         let ScmStatus::ParentRepository(repo) = &self.scm.status else {
             return;
         };
+        if !self.is_workspace_trusted() {
+            return;
+        }
         self.scm.status = ScmStatus::Open {
             repo: repo.clone(),
             state: RepoState::default(),

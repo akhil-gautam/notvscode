@@ -531,6 +531,13 @@ fn changing_the_folder_clears_the_old_servers_diagnostics_at_once(cx: &mut TestA
     until(cx, "diagnostics", |cx| counts(&h, cx).errors == 1);
     let other = tempfile::tempdir().unwrap();
     let dir = other.path().to_path_buf();
+    // Servers start only in a trusted folder.
+    let trusted = dir.canonicalize().unwrap();
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, move |s| {
+            s.workspace_trust.set_paths_trust(&[trusted], true)
+        })
+    });
     // Straight after the change: the old servers are gone, and their problems with them,
     // before the new servers have said anything.
     let after = h

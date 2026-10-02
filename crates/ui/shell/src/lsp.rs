@@ -77,7 +77,9 @@ impl LspState {
     /// by [`Workbench::on_server_event`].
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Workbench>) -> Option<Self> {
         let config = cx.try_global::<LspConfig>()?.0.clone();
-        let hub = LspHub::new(config);
+        let mut hub = LspHub::new(config);
+        // Blocked until the window's trust is known: a server runs what the workspace names.
+        hub.set_trusted(false);
         let rx = hub.server_events();
         let pump = cx.spawn_in(window, async move |this, cx| {
             while let Ok((id, event)) = rx.recv().await {
@@ -263,6 +265,12 @@ impl Workbench {
         }
     }
 
+    /// Whether the window's language servers may start (`None`: it has none). For tests.
+    #[doc(hidden)]
+    pub fn language_servers_trusted(&self) -> Option<bool> {
+        self.lsp.as_ref().map(|l| l.hub.is_trusted())
+    }
+
     /// The folder opened or closed: servers restart for the new roots.
     pub(crate) fn lsp_folder_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(lsp) = &mut self.lsp {
@@ -333,7 +341,7 @@ impl Workbench {
         }
     }
 
-    fn lsp_drain(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn lsp_drain(&mut self, cx: &mut Context<Self>) {
         let Some(lsp) = &mut self.lsp else { return };
         let events = lsp.hub.take_events();
         if events.is_empty() {

@@ -166,7 +166,14 @@ pub enum Page {
 pub enum AgentPanelEvent {
     /// The panel's state changed in a way the workbench's context keys see.
     ContextChanged,
+    /// A chat could not start because the window is not trusted (Workspace Trust): the
+    /// shell may ask the user to trust it.
+    TrustRequired,
 }
+
+/// nls 10220: what a chat says when the window is not trusted.
+pub const UNTRUSTED_NOTICE: &str =
+    "AI features are currently only supported in trusted workspaces.";
 
 /// A new chat's first message, waiting for the chat's worktree (made off the UI thread).
 struct Preparing {
@@ -218,6 +225,9 @@ pub struct AgentPanel {
     detects_worktrees: bool,
     /// The cwd's repository check has answered.
     pub(crate) worktrees_checked: bool,
+    /// The window is trusted (Workspace Trust). While it is not, no chat starts and no `git`
+    /// runs in the folder (a repository's own configuration can run programs).
+    trusted: bool,
     /// A new chat's worktree is being made (off the UI thread); its message is sent after.
     preparing: Option<Preparing>,
     /// Worktree preparations started, numbering them.
@@ -299,6 +309,7 @@ impl AgentPanel {
             isolate: false,
             detects_worktrees: false,
             worktrees_checked: false,
+            trusted: true,
             preparing: None,
             preparations: 0,
             stopped_preparation: None,
@@ -370,6 +381,10 @@ impl AgentPanel {
     /// branch from; the isolation picker shows once it is.
     pub fn detect_worktrees(&mut self, cx: &mut Context<Self>) {
         self.detects_worktrees = true;
+        if !self.trusted {
+            self.worktrees = false;
+            return;
+        }
         let cwd = self.cwd.clone();
         let checked = cwd.clone();
         let task = cx.background_spawn(async move { nv_agent_host::worktree_available(&checked) });
@@ -385,6 +400,28 @@ impl AgentPanel {
             });
         })
         .detach();
+    }
+
+    /// Workspace Trust changed. Losing trust stops the running chat (its thread stays) and
+    /// the repository checks; gaining it looks for the repository again.
+    pub fn set_trusted(&mut self, trusted: bool, cx: &mut Context<Self>) {
+        if self.trusted == trusted {
+            return;
+        }
+        self.trusted = trusted;
+        if trusted {
+            self.notices.retain(|n| n.text != UNTRUSTED_NOTICE);
+            if self.detects_worktrees {
+                self.detect_worktrees(cx);
+            }
+        } else {
+            self.worktrees = false;
+            self.worktrees_checked = false;
+            self.isolate = false;
+            self.preparing = None;
+            self.stop_session();
+        }
+        cx.notify();
     }
 
     /// The folder agents work in changed (the window opened or closed a folder): start
@@ -816,6 +853,18 @@ impl AgentPanel {
     fn ensure_session(&mut self, cx: &mut Context<Self>) -> bool {
         if self.session().is_some_and(|s| s.status() != Status::Closed) {
             return true;
+        }
+        if !self.trusted {
+            // Before anything else: a worktree is made with `git`.
+            if !self.notices.iter().any(|n| n.text == UNTRUSTED_NOTICE) {
+                self.notices.push(PanelNotice {
+                    level: NoticeLevel::Error,
+                    text: UNTRUSTED_NOTICE.to_string(),
+                });
+            }
+            cx.emit(AgentPanelEvent::TrustRequired);
+            cx.notify();
+            return false;
         }
         self.stop_session();
         let Some(agent) = self.agent().cloned() else {

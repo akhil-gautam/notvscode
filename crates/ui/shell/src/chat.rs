@@ -51,7 +51,11 @@ impl AgentHostGlobal {
 }
 
 /// The workbench's chat view, following the theme.
-pub(crate) fn new_panel(window: &mut Window, cx: &mut Context<Workbench>) -> Entity<AgentPanel> {
+pub(crate) fn new_panel(
+    window: &mut Window,
+    cx: &mut Context<Workbench>,
+    trusted: crate::trust::TrustFlag,
+) -> Entity<AgentPanel> {
     let docs: Rc<dyn Documents> = Rc::new(WorkbenchDocuments(cx.entity().downgrade()));
     let colors = ChatColors::from_theme(cx.theme());
     let (launcher, agents, store) = match cx.try_global::<AgentHostGlobal>() {
@@ -62,10 +66,16 @@ pub(crate) fn new_panel(window: &mut Window, cx: &mut Context<Workbench>) -> Ent
             None,
         ),
     };
+    // Whatever starts the agents asks the window's trust first (Workspace Trust).
+    let launcher: Rc<dyn Launcher> = Rc::new(crate::trust::TrustGatedLauncher::new(
+        launcher,
+        trusted.clone(),
+    ));
     // A new window has no folder open yet.
     let cwd = agent_cwd(None, cx);
     let panel = cx.new(|cx| {
         let mut p = AgentPanel::new(colors, cwd, store, launcher, docs, cx);
+        p.set_trusted(trusted.get(), cx);
         // A new window has no folder open.
         p.set_workspace(Vec::new());
         p.watch_focus(window, cx);
@@ -78,6 +88,13 @@ pub(crate) fn new_panel(window: &mut Window, cx: &mut Context<Workbench>) -> Ent
     cx.observe_global::<ThemeGlobal>(|wb, cx| {
         let colors = ChatColors::from_theme(cx.theme());
         wb.agent_panel.update(cx, |p, cx| p.set_colors(colors, cx));
+    })
+    .detach();
+    // A chat that could not start for want of trust: ask the user.
+    cx.subscribe_in(&panel, window, |wb, _, event, window, cx| {
+        if matches!(event, nv_agent_panel::AgentPanelEvent::TrustRequired) {
+            wb.ask_for_ai_trust(window, cx);
+        }
     })
     .detach();
     panel

@@ -450,3 +450,28 @@ fn the_status_entry_and_the_banner_are_drawn_while_untrusted(cx: &mut TestAppCon
     assert!(h.bounds(cx, "status-restricted-mode").is_none());
     assert!(h.bounds(cx, "restricted-banner").is_none());
 }
+
+#[gpui::test]
+fn trusting_a_folder_opened_through_a_symlink_trusts_it(cx: &mut TestAppContext) {
+    let d = Dirs::new();
+    let ws = d.folder("ws");
+    let link = d.root.join("link");
+    std::os::unix::fs::symlink(&ws, &link).unwrap();
+    let storage = d.storage_path();
+    let h = start(cx, storage.clone());
+    open_folder(&h, cx, &link);
+    assert!(!trusted(&h, cx));
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.set_workspace_trust(true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        trusted(&h, cx),
+        "the decision is stored under the real path"
+    );
+    let store = Storage::load(&storage).workspace_trust;
+    assert!(store.is_path_trusted(&ws));
+    assert_eq!(store.trusted_paths(), vec![ws]);
+}

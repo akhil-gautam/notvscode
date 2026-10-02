@@ -184,6 +184,9 @@ pub struct LspHub {
     missing: HashSet<usize>,
     /// A thread waits for the login environment, to tell the hub when it is there.
     awaiting_env: bool,
+    /// Workspace Trust: while `false` no server starts (a server runs code the workspace
+    /// names). A bare hub trusts; the shell distrusts it until the window is decided.
+    trusted: bool,
     events: Vec<HubEvent>,
 }
 
@@ -211,6 +214,7 @@ impl LspHub {
             failed: HashSet::new(),
             missing: HashSet::new(),
             awaiting_env: false,
+            trusted: true,
             events: Vec::new(),
         }
     }
@@ -243,6 +247,41 @@ impl LspHub {
             let server = self.server_of(&path, &language);
             if let Some(doc) = self.documents.get_mut(&path) {
                 doc.server = server;
+            }
+        }
+        self.events.push(HubEvent::CapabilitiesChanged);
+    }
+
+    /// Whether servers may start (Workspace Trust).
+    pub fn is_trusted(&self) -> bool {
+        self.trusted
+    }
+
+    /// While `false`, no server starts: `open` records the document and nothing more.
+    /// Switching to `false` stops every server (as `shutdown` does); switching to `true`
+    /// starts the servers for the documents already open.
+    pub fn set_trusted(&mut self, trusted: bool) {
+        if self.trusted == trusted {
+            return;
+        }
+        self.trusted = trusted;
+        if !trusted {
+            self.shutdown();
+            self.failed.clear();
+            self.missing.clear();
+            self.events.push(HubEvent::CapabilitiesChanged);
+            return;
+        }
+        let docs: Vec<(PathBuf, String)> = self
+            .documents
+            .iter()
+            .map(|(p, d)| (p.clone(), d.language.clone()))
+            .collect();
+        for (path, language) in docs {
+            let server = self.server_of(&path, &language);
+            if let Some(doc) = self.documents.get_mut(&path) {
+                doc.server = server;
+                doc.opened = false;
             }
         }
         self.events.push(HubEvent::CapabilitiesChanged);
@@ -779,6 +818,9 @@ impl LspHub {
 
     /// The server for a document of `language` at `path`, started if needed.
     fn server_of(&mut self, path: &Path, language: &str) -> Option<ServerId> {
+        if !self.trusted {
+            return None;
+        }
         let spec = self.config.registry.spec_for(language)?;
         let root = self.root_for(path, spec);
         if self.failed.contains(&(spec, root.clone())) {
@@ -826,6 +868,11 @@ impl LspHub {
     /// Start the spec's server at `root`. `None` when its program is missing, or it could
     /// not be launched (then the server is marked failed).
     fn start(&mut self, spec: usize, root: &Path) -> Option<ServerId> {
+        // Every path that starts a server ends here: the gate holds even for a caller that
+        // forgot it.
+        if !self.trusted {
+            return None;
+        }
         let s = &self.config.registry.specs[spec];
         let command = self.config.search.resolve(s)?;
         let id = ServerId(self.next_id);

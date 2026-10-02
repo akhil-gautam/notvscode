@@ -106,6 +106,8 @@ pub struct Workbench {
     pub(crate) trust: crate::trust::TrustModel,
     /// The trust prompts on screen and who waits on them.
     pub(crate) trust_prompts: crate::trust::TrustPrompts,
+    /// What the agent launcher reads: the window's trust, for the thread that starts agents.
+    pub(crate) trust_flag: crate::trust::TrustFlag,
     /// The files the window was started with, for the trust of an empty window.
     pub(crate) startup_files: Vec<PathBuf>,
     /// How many times the settings were applied. For tests.
@@ -332,7 +334,7 @@ impl Workbench {
         ];
         let mut context = ContextKeys::new();
         context.set("workbenchState", "empty");
-        let lsp = crate::lsp::LspState::new(window, cx);
+        let mut lsp = crate::lsp::LspState::new(window, cx);
         let mut settings = SettingsStore::new();
         if let Err(err) = settings.set_user(crate::settings::user_settings_text(cx).as_deref()) {
             tracing::warn!(%err, "user settings not applied");
@@ -344,11 +346,16 @@ impl Workbench {
                 text,
                 source: MessageSource::UserSettings,
             });
-        let agent_panel = crate::chat::new_panel(window, cx);
         // Trust is decided before anything workspace-controlled starts. A window has no folder
         // yet, so this is the empty-window rule; opening a folder decides again.
         let trust = Self::initial_trust(&settings, cx);
         settings.set_workspace_trusted(trust.is_trusted());
+        let trust_flag = crate::trust::TrustFlag::new(trust.is_trusted());
+        if let Some(lsp) = &mut lsp {
+            // The hub starts blocked (`LspState::new`); only a trusted window opens it.
+            lsp.hub.set_trusted(trust.is_trusted());
+        }
+        let agent_panel = crate::chat::new_panel(window, cx, trust_flag.clone());
         context.set_bool("isWorkspaceTrustEnabled", trust.is_enabled());
         context.set_bool("isWorkspaceTrusted", trust.is_trusted());
         Self {
@@ -387,6 +394,7 @@ impl Workbench {
             window: window.window_handle(),
             settings,
             trust,
+            trust_flag,
             trust_prompts: Default::default(),
             startup_files: Vec::new(),
             settings_applied: 0,

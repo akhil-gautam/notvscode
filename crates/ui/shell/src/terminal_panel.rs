@@ -225,6 +225,20 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u32> {
+        // Workspace Trust: a terminal runs code. Untrusted, the user is asked first
+        // (`TerminalInstance._trust`), and the terminal comes after the answer.
+        if !self.terminal_allowed() {
+            let trust = self.ensure_terminal_trust(window, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let granted = trust.await;
+                crate::documents::update_workbench(&this, cx, move |wb, window, cx| {
+                    wb.create_terminal_after_trust(granted, split, window, cx)
+                })
+                .await;
+            })
+            .detach();
+            return None;
+        }
         let probe = cx
             .try_global::<ShellEnvProbe>()
             .map(|p| p.0.clone())
@@ -264,6 +278,26 @@ impl Workbench {
         Some(id)
     }
 
+    /// The trust question about a new terminal was answered: a terminal when granted (or
+    /// allowed meanwhile), else a tab that says why no process runs and starts none.
+    fn create_terminal_after_trust(
+        &mut self,
+        granted: bool,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if granted && self.terminal_allowed() {
+            self.create_terminal(split, window, cx);
+            return;
+        }
+        let options = TerminalOptions::from_settings(&self.settings.settings().terminal);
+        let mut terminal = Terminal::new_test(INITIAL_SIZE, options);
+        terminal.feed(format!("{}\r\n", crate::trust::strings::TERMINAL_DENIED).as_bytes());
+        let launch = Launch::default().allowed(false);
+        self.add_terminal(terminal, launch, None, split, window, cx);
+    }
+
     /// The launch for a new terminal, from the login shell's environment when it has been
     /// read, and the home folder links resolve `~` against.
     fn terminal_launch(&self, cx: &App) -> (Launch, Option<std::path::PathBuf>) {
@@ -273,7 +307,8 @@ impl Workbench {
         };
         let ctx = LaunchContext::with_env(self.folder.clone(), env!("CARGO_PKG_VERSION"), env);
         (
-            default_launch(&self.settings.settings().terminal, &ctx),
+            default_launch(&self.settings.settings().terminal, &ctx)
+                .allowed(self.terminal_allowed()),
             ctx.home,
         )
     }
@@ -285,6 +320,10 @@ impl Workbench {
         options: TerminalOptions,
         cx: &App,
     ) -> Result<Terminal, nv_terminal::SpawnError> {
+        // The last gate: nothing below runs for a launch Workspace Trust refused.
+        if !launch.is_allowed() || !self.terminal_allowed() {
+            return Err(nv_terminal::SpawnError::Untrusted);
+        }
         if let Some(started) = cx.try_global::<StartedShells>() {
             started.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }

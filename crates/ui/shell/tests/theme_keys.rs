@@ -13,6 +13,7 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "keybindings.json",
     // A status bar entry id.
     "status.workspaceTrust",
+    "terminal.integrated.allowInUntrustedWorkspace",
     "settings.json",
     "terminal.integrated.allowedLinkSchemes",
     "workbench.colorTheme",

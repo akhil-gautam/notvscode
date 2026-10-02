@@ -18,13 +18,23 @@ use crate::{
 use crate::{globals::ThemeExt, theme_ext::color};
 use futures::channel::oneshot;
 use gpui::{AnyElement, App, Context, Global, Hsla, Task, Window, div, prelude::*, px};
+use nv_agent_host::{AgentSession, Input};
+use nv_agent_panel::Launcher;
+use nv_agents::Detected;
 use nv_command::Registry;
 use nv_icons::{Icon, icon};
 use nv_settings::{BannerMode, SettingsStore};
+use nv_threads::{Thread, ThreadStore};
 use nv_workspace::TrustStore;
 use std::{
     collections::HashMap,
+    io,
     path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// The bundle's nls strings used by Workspace Trust, verbatim (`out/nls.messages.json`).
@@ -91,6 +101,8 @@ pub mod strings {
     pub const OPEN_FILES_OPEN: &str = "&&Open"; // nls 24608
     pub const OPEN_FILES_RESTRICTED: &str = "Open in &&Restricted Mode"; // nls 24606
     pub const TERMINAL_TRUST: &str = "Creating a terminal process requires executing code"; // nls 22342
+    pub const TERMINAL_DENIED: &str = "Cannot launch a terminal process in an untrusted workspace"; // nls 22351
+    pub const AI_TRUST: &str = "AI features are currently only supported in trusted workspaces."; // nls 10220
 }
 
 /// The command a link or button runs to open the Manage Workspace Trust editor.
@@ -194,6 +206,11 @@ impl TrustModel {
             forced: None,
         }
     }
+}
+
+/// `path` as the trust store knows it: canonical when it can be, else as given.
+fn canonical_folder(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// `path` canonicalised; a file that does not exist yet (a new file named on the command
@@ -302,8 +319,11 @@ impl Workbench {
     }
 
     /// The folders the trust store is asked about: the open folder, or none (an empty window).
+    ///
+    /// The store is keyed by real paths: the folder is canonicalised as `evaluate` does, so
+    /// what the user trusts is what is looked up (a symlink or case alias of it included).
     pub(crate) fn trust_folders(&self) -> Vec<PathBuf> {
-        self.folder.iter().cloned().collect()
+        self.folder.iter().map(|f| canonical_folder(f)).collect()
     }
 
     /// The window's trust model at creation: an empty window, decided from the store.
@@ -374,8 +394,27 @@ impl Workbench {
         self.settings.set_workspace_trusted(trusted);
         self.write_trust_context();
         self.apply_settings(window, cx);
+        self.trust_changed(trusted, window, cx);
         self.lsp_settings_changed();
         cx.notify();
+    }
+
+    /// The gates of everything workspace-controlled follow the one transition: language
+    /// servers (and, through them, `workspace/configuration`), Git, and agents. Terminals
+    /// already open stay open (VS Code leaves them; new ones are gated).
+    fn trust_changed(&mut self, trusted: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.trust_flag.set(trusted);
+        if let Some(lsp) = &mut self.lsp {
+            lsp.hub.set_trusted(trusted);
+        }
+        self.lsp_drain(cx);
+        self.agent_panel
+            .update(cx, |panel, cx| panel.set_trusted(trusted, cx));
+        if trusted {
+            self.discover_repository(window, cx);
+        } else {
+            self.restrict_scm(window, cx);
+        }
     }
 
     /// `isWorkspaceTrustEnabled` and `isWorkspaceTrusted`.
@@ -818,7 +857,7 @@ impl Workbench {
             .remove(&path)
             .unwrap_or_default();
         if trust {
-            let paths = [path.clone()];
+            let paths = [canonical_folder(&path)];
             update_storage(cx, |s| s.workspace_trust.set_paths_trust(&paths, true));
             // The path may be the open folder or one of its parents.
             self.refresh_trust(window, cx);
@@ -854,6 +893,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let folder = canonical_folder(folder);
+        let folder = folder.as_path();
         if answer.button == Some(0) {
             if answer.checkbox {
                 update_storage(cx, |s| s.workspace_trust.set_parent_folder_trust(folder));
@@ -868,5 +909,112 @@ impl Workbench {
 
 /// `path` is trusted by the store (longest prefix); an unresolvable path is not.
 fn path_trusted(path: &Path, cx: &App) -> bool {
-    folder::storage(cx).is_some_and(|s| s.workspace_trust.is_path_trusted(path))
+    let real = canonical_folder(path);
+    folder::storage(cx).is_some_and(|s| s.workspace_trust.is_path_trusted(&real))
+}
+
+// The gates (Task 5).
+
+/// The window's trust as the threads that start things read it. False until the window is
+/// trusted; the workbench sets it on every transition.
+#[derive(Clone, Debug)]
+pub struct TrustFlag(Arc<AtomicBool>);
+
+impl TrustFlag {
+    pub fn new(trusted: bool) -> Self {
+        Self(Arc::new(AtomicBool::new(trusted)))
+    }
+
+    pub fn get(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// The workbench sets it on every transition.
+    pub fn set(&self, trusted: bool) {
+        self.0.store(trusted, Ordering::SeqCst);
+    }
+}
+
+/// An agent launcher that starts nothing while the window is not trusted: the inner
+/// launcher is never called, and the error says why.
+pub struct TrustGatedLauncher<L: Launcher + ?Sized> {
+    inner: Rc<L>,
+    trusted: TrustFlag,
+}
+
+impl<L: Launcher + ?Sized> TrustGatedLauncher<L> {
+    pub fn new(inner: Rc<L>, trusted: TrustFlag) -> Self {
+        Self { inner, trusted }
+    }
+}
+
+impl<L: Launcher + ?Sized> Launcher for TrustGatedLauncher<L> {
+    fn start(
+        &self,
+        agent: &Detected,
+        path_var: &str,
+        cwd: PathBuf,
+        thread: Thread,
+        store: Option<ThreadStore>,
+    ) -> io::Result<(AgentSession, async_channel::Receiver<Input>)> {
+        if !self.trusted.get() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                strings::AI_TRUST,
+            ));
+        }
+        self.inner.start(agent, path_var, cwd, thread, store)
+    }
+}
+
+impl Workbench {
+    /// `terminal.integrated.allowInUntrustedWorkspace`: the user's own switch (the user layer
+    /// alone sets it: the workspace cannot, see `nv_settings::restricted`).
+    pub(crate) fn terminal_in_untrusted_allowed(&self) -> bool {
+        self.settings
+            .value("terminal.integrated.allowInUntrustedWorkspace")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// A terminal process may start: the window is trusted, or the user allowed it.
+    pub(crate) fn terminal_allowed(&self) -> bool {
+        self.is_workspace_trusted() || self.terminal_in_untrusted_allowed()
+    }
+
+    /// `TerminalInstance._trust`: true at once when terminals are allowed; otherwise ask,
+    /// with "Creating a terminal process requires executing code".
+    pub fn ensure_terminal_trust(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        if self.terminal_allowed() {
+            return Task::ready(true);
+        }
+        let req = TrustRequest {
+            message: Some(strings::TERMINAL_TRUST.to_string()),
+            buttons: None,
+        };
+        self.request_workspace_trust(req, window, cx)
+    }
+
+    /// `_ensureFoldersTrusted` of the chat: true at once when trusted; otherwise ask, with
+    /// "AI features are currently only supported in trusted workspaces."
+    pub fn ensure_ai_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if self.is_workspace_trusted() {
+            return Task::ready(true);
+        }
+        let req = TrustRequest {
+            message: Some(strings::AI_TRUST.to_string()),
+            buttons: None,
+        };
+        self.request_workspace_trust(req, window, cx)
+    }
+
+    /// A chat could not start for want of trust: ask. Granting clears the notice; the
+    /// message stays in the input to be sent again.
+    pub(crate) fn ask_for_ai_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_ai_trust(window, cx).detach();
+    }
 }

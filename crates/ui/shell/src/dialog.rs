@@ -17,8 +17,8 @@ use crate::{
 };
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, Keystroke,
-    Render, Task, Window, div, prelude::*, px, rgba,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    Keystroke, Render, Task, Window, div, prelude::*, px, rgba,
 };
 use nv_icons::{Icon, icon};
 use std::collections::VecDeque;
@@ -287,6 +287,13 @@ impl Workbench {
     /// A dialog is on screen.
     pub fn dialog_open(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    /// The Markdown details of the dialog on screen. For tests.
+    #[doc(hidden)]
+    pub fn dialog_details(&self, cx: &App) -> Option<Vec<String>> {
+        let active = self.dialog.as_ref()?;
+        Some(active.entity.read(cx).spec.details.clone())
     }
 
     fn open_dialog(

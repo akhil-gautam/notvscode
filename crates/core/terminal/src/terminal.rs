@@ -139,6 +139,9 @@ pub enum SpawnError {
     CwdDoesNotExist(PathBuf),
     #[error("Starting directory (cwd) \"{}\" is not a directory", .0.display())]
     CwdNotDirectory(PathBuf),
+    /// nls 22351. Nothing was started.
+    #[error("Cannot launch a terminal process in an untrusted workspace")]
+    Untrusted,
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
@@ -189,6 +192,10 @@ impl Terminal {
         size: TerminalSize,
         options: TerminalOptions,
     ) -> Result<Terminal, SpawnError> {
+        // Workspace Trust first: a refused launch checks nothing and starts nothing.
+        if launch.untrusted {
+            return Err(SpawnError::Untrusted);
+        }
         if let Some(cwd) = &launch.cwd {
             // Only a missing folder is reported; one that cannot be read goes on to the spawn.
             match std::fs::metadata(cwd) {
