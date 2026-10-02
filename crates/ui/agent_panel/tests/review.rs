@@ -249,6 +249,44 @@ fn approving_everything_asks_first(cx: &mut TestAppContext) {
     );
 }
 
+/// XFIX-2 review: an answer to the question that comes after the chat was replaced belongs to
+/// the chat it was asked in, not to the one that is there now.
+#[gpui::test]
+fn an_enable_answered_after_a_new_chat_does_not_reach_the_new_chat(cx: &mut TestAppContext) {
+    let mut script = steps(json!([{"do": "text", "text": "hi"}]));
+    script.modes = vec![
+        ("default".into(), "Default".into()),
+        ("bypassPermissions".into(), "Bypass Permissions".into()),
+    ];
+    let mut h = setup(cx, script);
+    send(&mut h, "hello");
+    h.until("the turn ends", |p, _| !p.is_busy() && said(p) == "hi");
+    h.click("chat-mode-picker");
+    h.click("chat-picker-option-bypassPermissions");
+    assert!(h.cx.has_pending_prompt());
+    let panel = h.panel.clone();
+    h.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_chat(window, cx)));
+    send(&mut h, "again");
+    h.until("the new chat's turn ends", |p, _| {
+        !p.is_busy() && p.thread().user_messages().count() == 1 && said(p) == "hi"
+    });
+    h.cx.simulate_prompt_answer("Enable");
+    h.cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    h.cx.run_until_parked();
+    let label = h.read(|p, _| {
+        p.pickers()
+            .into_iter()
+            .find(|x| format!("{:?}", x.id).contains("Mode"))
+            .map(|x| x.label())
+    });
+    assert_eq!(
+        label,
+        Some("Default".into()),
+        "the new chat is not in bypass mode"
+    );
+}
+
 #[gpui::test]
 fn the_confirmation_offers_the_agents_own_options(cx: &mut TestAppContext) {
     let mut h = setup(

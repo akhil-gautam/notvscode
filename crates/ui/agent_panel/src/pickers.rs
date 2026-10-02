@@ -288,9 +288,14 @@ impl AgentPanel {
             cx,
         );
         let option = option.to_string();
+        // The answer is for the chat it was asked in.
+        let thread = self.thread().id.clone();
         cx.spawn(async move |this, cx| {
             if answer.await.ok() == Some(0) {
                 let _ = this.update(cx, |this, cx| {
+                    if this.thread().id != thread {
+                        return;
+                    }
                     this.enabled_modes.insert(option.clone());
                     if let Some(s) = this.session_mut() {
                         s.set_mode(&option);
