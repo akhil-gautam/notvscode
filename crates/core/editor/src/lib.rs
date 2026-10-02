@@ -4,6 +4,7 @@ pub mod brackets;
 mod clipboard;
 mod commands;
 pub mod diagnostics;
+mod display_commands;
 mod editing;
 mod editor;
 pub mod find;
@@ -31,6 +32,7 @@ pub use brackets::{BracketClass, BracketMark};
 pub use clipboard::ClipboardPayload;
 pub use commands::{COMMANDS, CommandFn, CommandKind, EditorCommand, find_command, registry};
 pub use diagnostics::{Diagnostic, DiagnosticDecoration, InlineStyle, Severity, Squiggle};
+pub use display_commands::DISPLAY_COMMANDS;
 pub use editor::{
     DEFAULT_WORD_SEPARATORS, Editor, EditorError, EditorOptions, LanguageInfo, PLAIN_TEXT,
 };

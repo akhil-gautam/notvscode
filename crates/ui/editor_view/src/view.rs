@@ -34,7 +34,7 @@ const REVEAL_LEFT_PADDING: f32 = 30.0;
 const REVEAL_RIGHT_PADDING: f32 = 15.0;
 
 /// Context keys an editor owns; the shell clears them all when no editor has focus.
-pub const CONTEXT_KEYS: [&str; 11] = [
+pub const CONTEXT_KEYS: [&str; 12] = [
     "editorTextFocus",
     "editorFocus",
     "textInputFocus",
@@ -42,6 +42,7 @@ pub const CONTEXT_KEYS: [&str; 11] = [
     "editorHasMultipleSelections",
     "editorLangId",
     "editorReadonly",
+    "foldingEnabled",
     "findWidgetVisible",
     "findInputFocussed",
     "replaceInputFocussed",
@@ -735,6 +736,7 @@ impl EditorView {
         ctx.set_bool("editorHasMultipleSelections", focused && sels.len() > 1);
         ctx.set("editorLangId", self.editor.language().id);
         ctx.set_bool("editorReadonly", self.editor.options.read_only);
+        ctx.set_bool("foldingEnabled", self.editor.folding_enabled());
         ctx.set_bool("messageVisible", self.message.is_some());
         let snippet = self.editor.in_snippet_mode();
         ctx.set_bool("inSnippetMode", snippet);

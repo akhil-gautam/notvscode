@@ -156,6 +156,39 @@ fn a_provider_range_a_manual_region_sticks_out_of_is_dropped() {
 }
 
 #[test]
+fn a_manual_range_drops_a_provider_range_it_sticks_out_of() {
+    let rope = text(10);
+    let mut m = model(&rope, &[(1, 5), (6, 8)]);
+    assert!(!m.add_manual(&rope, 3, 8, false));
+    assert_eq!(spans(&m), [(3, 8), (6, 8)]);
+    // The same start: the manual region replaces the provider's.
+    let mut m = model(&rope, &[(2, 6)]);
+    collapse(&mut m, 2, 6);
+    m.add_manual(&rope, 2, 4, true);
+    assert_eq!(spans(&m), [(2, 4)]);
+    assert_eq!(m.regions()[0].source, FoldSource::Manual);
+}
+
+#[test]
+fn removing_manual_regions_by_selection_follows_the_bundle() {
+    let rope = text(10);
+    let mut m = model(&rope, &[(0, 9)]);
+    m.add_manual(&rope, 2, 4, true);
+    m.add_manual(&rope, 6, 8, true);
+    // A cursor inside a manual region removes that region.
+    assert!(m.remove_manual_at(&[(7, 7, true)]));
+    assert_eq!(spans(&m), [(0, 9), (2, 4)]);
+    // A selection removes the manual regions it touches.
+    assert!(!m.remove_manual_at(&[(5, 8, false)]));
+    assert!(m.remove_manual_at(&[(3, 3, false)]));
+    assert_eq!(spans(&m), [(0, 9)]);
+    // A cursor with only provider regions around it clears every manual region.
+    m.add_manual(&rope, 2, 4, true);
+    assert!(m.remove_manual_at(&[(0, 0, true)]));
+    assert_eq!(spans(&m), [(0, 9)]);
+}
+
+#[test]
 fn hidden_ranges_skip_regions_inside_a_collapsed_one() {
     let mut m = model(&text(10), TREE);
     collapse(&mut m, 0, 9);

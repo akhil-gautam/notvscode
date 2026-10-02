@@ -23,7 +23,10 @@ pub fn is_editor_command(id: &str) -> bool {
 }
 
 pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
-    for cmd in nv_editor::COMMANDS {
+    for cmd in nv_editor::COMMANDS
+        .iter()
+        .chain(nv_editor::DISPLAY_COMMANDS)
+    {
         let id = cmd.meta.id.0;
         reg.register(
             cmd.meta,

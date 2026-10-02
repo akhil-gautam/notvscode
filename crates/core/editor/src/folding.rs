@@ -237,63 +237,17 @@ impl FoldingModel {
                 ..Candidate::from_region(r)
             })
             .collect();
-        let (mut pi, mut ci) = (0, 0);
-        let mut merged = Vec::new();
-        while pi < provider.len() || ci < current.len() {
-            let p = provider.get(pi);
-            let c = current.get(ci);
-            let take_current = match (p, c) {
-                (_, None) => false,
-                (None, Some(_)) => true,
-                (Some(p), Some(c)) => p.start >= c.start,
-            };
-            let pick = match (p, c) {
-                (_, Some(c)) if take_current => {
-                    if let Some(p) = p.filter(|p| p.start == c.start) {
-                        pi += 1;
-                        ci += 1;
-                        if c.source == FoldSource::Manual {
-                            Some(c.clone())
-                        } else {
-                            Some(Candidate {
-                                start: p.start,
-                                end: p.end,
-                                collapsed: c.collapsed
-                                    && (c.end == p.end || !starts_inside(p.start + 1, p.end + 1)),
-                                source: FoldSource::Provider,
-                                kind: p.kind,
-                            })
-                        }
-                    } else {
-                        ci += 1;
-                        let mut cand = c.clone();
-                        if c.collapsed && c.source == FoldSource::Provider {
-                            cand.source = FoldSource::Recovered;
-                        }
-                        Some(cand)
-                    }
-                }
-                (Some(p), _) => {
-                    pi += 1;
-                    // Dropped when a manual region starts inside it and ends after it.
-                    let clash = current[ci..]
-                        .iter()
-                        .take_while(|c| c.start <= p.end)
-                        .any(|c| c.source == FoldSource::Manual && c.end > p.end);
-                    (!clash).then_some(Candidate {
-                        start: p.start,
-                        end: p.end,
-                        collapsed: false,
-                        source: FoldSource::Provider,
-                        kind: p.kind,
-                    })
-                }
-                _ => break,
-            };
-            if let Some(cand) = pick {
-                merged.push(cand);
-            }
-        }
+        let provider: Vec<Candidate> = provider
+            .iter()
+            .map(|p| Candidate {
+                start: p.start,
+                end: p.end,
+                collapsed: false,
+                source: FoldSource::Provider,
+                kind: p.kind,
+            })
+            .collect();
+        let merged = merge(&provider, &current, &starts_inside);
         self.install(rope, merged, max_row);
         self.hidden_ranges() != before
     }
@@ -333,26 +287,29 @@ impl FoldingModel {
 
     /// Add a manual region over `start..=end`, replacing the region that starts on `start`.
     pub fn add_manual(&mut self, rope: &Rope, start: u32, end: u32, collapsed: bool) -> bool {
+        self.add_manuals(rope, &[(start, end)], collapsed)
+    }
+
+    /// `editor.createFoldingRangeFromSelection`: the existing regions act as the provider's
+    /// ranges and the new ones as current manual regions, so a manual region wins over a
+    /// region with its start and drops one it sticks into.
+    pub fn add_manuals(&mut self, rope: &Rope, ranges: &[(u32, u32)], collapsed: bool) -> bool {
         let before = self.hidden_ranges();
         let max_row = (rope.len_lines() as u32).saturating_sub(1);
-        let mut cands: Vec<Candidate> = self
-            .regions
+        let mut manual: Vec<Candidate> = ranges
             .iter()
-            .filter(|r| r.start != start)
-            .map(Candidate::from_region)
-            .collect();
-        let at = cands.partition_point(|c| c.start < start);
-        cands.insert(
-            at,
-            Candidate {
+            .map(|&(start, end)| Candidate {
                 start,
                 end,
                 collapsed,
                 source: FoldSource::Manual,
                 kind: None,
-            },
-        );
-        self.install(rope, cands, max_row);
+            })
+            .collect();
+        manual.sort_by_key(|c| c.start);
+        let existing: Vec<Candidate> = self.regions.iter().map(Candidate::from_region).collect();
+        let merged = merge(&existing, &manual, &|_, _| false);
+        self.install(rope, merged, max_row);
         self.hidden_ranges() != before
     }
 
@@ -366,6 +323,51 @@ impl FoldingModel {
                     .iter()
                     .any(|x| x.start < x.end && x.start <= r.end && r.start < x.end)
         });
+        if self.regions.len() == len {
+            return false;
+        }
+        self.link_parents();
+        self.hidden_ranges() != before
+    }
+
+    /// `removeManualRanges`: `selections` as (first row, last row, empty). A cursor removes
+    /// the manual region around it, or every manual and recovered region when the regions
+    /// around it all come from the provider; a selection removes the ones it touches.
+    pub fn remove_manual_at(&mut self, selections: &[(u32, u32, bool)]) -> bool {
+        let before = self.hidden_ranges();
+        let mut around: Vec<usize> = Vec::new();
+        let mut all = false;
+        for &(first, _, empty) in selections {
+            if !empty {
+                continue;
+            }
+            let mut at = self.region_at_line(first);
+            while let Some(i) = at.filter(|&i| self.regions[i].source == FoldSource::Provider) {
+                at = self.regions[i].parent;
+            }
+            match at {
+                Some(i) => around.push(i),
+                None => all = true,
+            }
+        }
+        let touches = |r: &FoldRegion| {
+            selections
+                .iter()
+                .any(|&(first, last, empty)| !empty && first <= r.end && r.start <= last)
+        };
+        let mut index = 0;
+        let len = self.regions.len();
+        let keep: Vec<bool> = self
+            .regions
+            .iter()
+            .map(|r| {
+                let i = index;
+                index += 1;
+                r.source == FoldSource::Provider || (!all && !around.contains(&i) && !touches(r))
+            })
+            .collect();
+        let mut keep = keep.into_iter();
+        self.regions.retain(|_| keep.next().unwrap_or(true));
         if self.regions.len() == len {
             return false;
         }
@@ -423,6 +425,63 @@ impl FoldingModel {
             stack.push(i);
         }
     }
+}
+
+/// `sanitizeAndMerge` without the nesting filter: two cursors over `provider` and `current`,
+/// both ordered by start row.
+fn merge(
+    provider: &[Candidate],
+    current: &[Candidate],
+    starts_inside: &dyn Fn(u32, u32) -> bool,
+) -> Vec<Candidate> {
+    let (mut pi, mut ci) = (0, 0);
+    let mut merged = Vec::new();
+    while pi < provider.len() || ci < current.len() {
+        let p = provider.get(pi);
+        let c = current.get(ci);
+        let take_current = match (p, c) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(p), Some(c)) => p.start >= c.start,
+        };
+        let pick = match (p, c) {
+            (_, Some(c)) if take_current => {
+                if let Some(p) = p.filter(|p| p.start == c.start) {
+                    pi += 1;
+                    ci += 1;
+                    if c.source == FoldSource::Manual {
+                        Some(c.clone())
+                    } else {
+                        Some(Candidate {
+                            collapsed: c.collapsed
+                                && (c.end == p.end || !starts_inside(p.start + 1, p.end + 1)),
+                            source: FoldSource::Provider,
+                            ..p.clone()
+                        })
+                    }
+                } else {
+                    ci += 1;
+                    let mut cand = c.clone();
+                    if c.collapsed && c.source == FoldSource::Provider {
+                        cand.source = FoldSource::Recovered;
+                    }
+                    Some(cand)
+                }
+            }
+            (Some(p), _) => {
+                pi += 1;
+                // Dropped when a manual region starts inside it and ends after it.
+                let clash = current[ci..]
+                    .iter()
+                    .take_while(|c| c.start <= p.end)
+                    .any(|c| c.source == FoldSource::Manual && c.end > p.end);
+                (!clash).then(|| p.clone())
+            }
+            _ => break,
+        };
+        merged.extend(pick);
+    }
+    merged
 }
 
 impl Candidate {
@@ -793,6 +852,47 @@ impl Editor {
         } else {
             self.push_hidden();
         }
+    }
+
+    /// `editor.createFoldingRangeFromSelection`: collapsed manual regions over these rows.
+    pub(crate) fn fold_add_manuals(&mut self, ranges: &[(u32, u32)]) {
+        let rope = self.buffer.rope().clone();
+        if self.folding.add_manuals(&rope, ranges, true) {
+            self.adjust_selections(true);
+        }
+        self.push_hidden();
+    }
+
+    /// `editor.removeManualFoldingRanges`: see [`FoldingModel::remove_manual_at`].
+    pub(crate) fn fold_remove_manual_at(&mut self, selections: &[(u32, u32, bool)]) {
+        self.folding.remove_manual_at(selections);
+        self.push_hidden();
+    }
+
+    /// `revealCursor`: expand the collapsed regions that hide a selection's anchor row, then
+    /// reveal the primary cursor. Returns whether any expanded.
+    pub fn reveal_cursor_folds(&mut self) -> bool {
+        if !self.folding_enabled() {
+            return false;
+        }
+        let rope = self.buffer.rope().clone();
+        let mut regions = Vec::new();
+        for r in self.selections.ranges() {
+            let anchor = rope.byte_to_line(r.anchor) as u32;
+            if self.folding.is_hidden(anchor) {
+                regions.extend(
+                    self.folding
+                        .all_regions_at_line(anchor, &|c, _| c.collapsed && anchor > c.start),
+                );
+            }
+        }
+        if regions.is_empty() {
+            return false;
+        }
+        self.fold_toggle(&regions);
+        let head = self.selections.primary().head;
+        self.reveal_offset_center_if_outside(head);
+        true
     }
 
     /// Collapsed regions as (start, end) rows, for saved view state.
