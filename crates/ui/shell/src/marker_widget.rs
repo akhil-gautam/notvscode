@@ -560,7 +560,7 @@ impl Workbench {
             })
             .and_then(|l| l.arrow)
         {
-            session.position = nv_lsp::to_position(view.read(cx).editor().rope(), arrow);
+            session.position = nv_lsp::to_position(&view.read(cx).editor().rope(), arrow);
         }
         let widget = session.widget.clone();
         match session.nav.find(&path, session.position) {
@@ -582,7 +582,7 @@ impl Workbench {
         }
         let Some(doc) = self.doc(id) else { return };
         let editor = doc.view.read(cx).editor();
-        let cursor = nv_lsp::to_position(editor.rope(), editor.selections().primary().head);
+        let cursor = nv_lsp::to_position(&editor.rope(), editor.selections().primary().head);
         let key = |p: lsp::Position| (p.line, p.character);
         let inside = session.nav.selected().is_some_and(|s| {
             key(s.marker.range.start) <= key(cursor) && key(cursor) <= key(s.marker.range.end)

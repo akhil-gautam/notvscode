@@ -348,7 +348,7 @@ impl Workbench {
                 ));
             }
         }
-        nv_lsp::check_text_edits(view.read(cx).editor().rope(), &file.edits)
+        nv_lsp::check_text_edits(&view.read(cx).editor().rope(), &file.edits)
             .map_err(|e| format!("{}: {e}", file.path.display()))
     }
 
@@ -390,7 +390,7 @@ impl Workbench {
                     };
                     let result = view.update(cx, |v, cx| {
                         v.update_editor(cx, |ed| {
-                            let byte_edits = nv_lsp::text_edits(ed.rope(), &file.edits);
+                            let byte_edits = nv_lsp::text_edits(&ed.rope(), &file.edits);
                             ed.apply_edits(&byte_edits)
                         })
                     });

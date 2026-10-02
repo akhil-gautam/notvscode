@@ -78,14 +78,14 @@ impl Editor {
         }
         let edits: Vec<(Range<usize>, String)> =
             merged.into_iter().map(|r| (r, String::new())).collect();
-        self.buffer.break_undo_group();
+        self.buf_mut().break_undo_group();
         let offsets = vec![0; edits.len()];
         let primary = self
             .selections
             .primary_index()
             .min(edits.len().saturating_sub(1));
         self.edit_placing(&edits, &offsets, primary, UndoGroup::Break)?;
-        self.buffer.break_undo_group();
+        self.buf_mut().break_undo_group();
         self.reveal_primary();
         Ok(payload)
     }
@@ -127,7 +127,7 @@ impl Editor {
             let lines = split_lines(trimmed);
             (lines.len() == n).then_some(lines)
         };
-        self.buffer.break_undo_group();
+        self.buf_mut().break_undo_group();
         match distributed {
             Some(pieces) => {
                 let edits: Vec<(Range<usize>, String)> = self
@@ -141,7 +141,7 @@ impl Editor {
             }
             None => self.simple_paste(&normalize_eol(text, eol), on_new_line)?,
         }
-        self.buffer.break_undo_group();
+        self.buf_mut().break_undo_group();
         self.reveal_primary();
         Ok(())
     }

@@ -359,10 +359,10 @@ impl PeekWidget {
             let (start, highlights) = {
                 let rope = v.editor().rope();
                 (
-                    nv_lsp::to_offset(rope, r.range.start),
+                    nv_lsp::to_offset(&rope, r.range.start),
                     ranges
                         .iter()
-                        .map(|x| nv_lsp::to_byte_range(rope, x))
+                        .map(|x| nv_lsp::to_byte_range(&rope, x))
                         .collect::<Vec<_>>(),
                 )
             };
@@ -989,7 +989,7 @@ impl Workbench {
             if let Some(doc) = self.doc(id) {
                 let view = doc.view.clone();
                 let offset = view.update(cx, |v, cx| {
-                    let offset = nv_lsp::to_offset(v.editor().rope(), r.range.start);
+                    let offset = nv_lsp::to_offset(&v.editor().rope(), r.range.start);
                     v.update_editor(cx, |e| {
                         e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(
                             offset,

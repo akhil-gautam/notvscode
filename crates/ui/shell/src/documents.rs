@@ -2137,7 +2137,7 @@ impl Workbench {
                 v.set_cursor_blinking(blinks, cx);
                 if reindent {
                     v.update_editor(cx, |ed| {
-                        let (tab_size, insert_spaces) = indentation.resolve(ed.rope());
+                        let (tab_size, insert_spaces) = indentation.resolve(&ed.rope());
                         ed.set_tab_size(tab_size);
                         ed.options.insert_spaces = insert_spaces;
                     });
@@ -2202,7 +2202,7 @@ impl Workbench {
         } else {
             format!("Tab Size: {}", ed.options.tab_size)
         };
-        let eol = match ed.buffer().line_ending() {
+        let eol = match ed.line_ending() {
             LineEnding::CrLf => "CRLF",
             LineEnding::Cr => "CR",
             LineEnding::Lf => "LF",

@@ -83,7 +83,7 @@ fn horizontal(ed: &mut Editor, select: bool, left: bool) -> R {
 /// direction of travel. Past the first row → document start; past the last → document end,
 /// keeping the goal unless the move started at that document edge (VS Code `vertical`).
 pub(crate) fn vertical(ed: &mut Editor, select: bool, delta: i64) -> R {
-    let last_row = ed.display_map.row_count(ed.rope()).saturating_sub(1) as i64;
+    let last_row = ed.display_map.row_count(&ed.rope()).saturating_sub(1) as i64;
     let len = ed.rope().len_bytes();
     move_each(ed, select, |ed, r| {
         let from = match (select || r.is_empty(), delta < 0) {

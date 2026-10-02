@@ -567,7 +567,7 @@ impl Workbench {
         };
         view.update(cx, |v, cx| {
             v.update_editor(cx, |e| {
-                let bytes = nv_lsp::to_byte_range(e.rope(), &range);
+                let bytes = nv_lsp::to_byte_range(&e.rope(), &range);
                 e.select_and_reveal(bytes);
             })
         });

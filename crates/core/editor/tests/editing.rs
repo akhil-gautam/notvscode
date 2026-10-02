@@ -351,7 +351,7 @@ fn edits_keep_syntax_in_sync() {
         nv_syntax::LanguageRegistry::builtin()
             .by_id("rust")
             .unwrap(),
-        ed.rope(),
+        &ed.rope(),
     );
     let mut fresh = fresh;
     let len = ed.rope().len_bytes();

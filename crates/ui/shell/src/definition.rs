@@ -212,7 +212,7 @@ impl Workbench {
                 text_document: TextDocumentIdentifier {
                     uri: nv_lsp::path_to_uri(&path),
                 },
-                position: nv_lsp::to_position(editor.rope(), offset),
+                position: nv_lsp::to_position(&editor.rope(), offset),
             },
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
@@ -326,7 +326,7 @@ impl Workbench {
         };
         let position = self
             .doc(origin.doc)
-            .map(|d| nv_lsp::to_position(d.view.read(cx).editor().rope(), origin.head));
+            .map(|d| nv_lsp::to_position(&d.view.read(cx).editor().rope(), origin.head));
         let at_origin = position.is_some_and(|p| model.reference_at(&origin.path, p).is_some());
         if model.references.len() == 1
             && at_origin
@@ -435,7 +435,7 @@ impl Workbench {
                         return;
                     }
                     let range = origin_range
-                        .map(|r| nv_lsp::to_byte_range(v.editor().rope(), &r))
+                        .map(|r| nv_lsp::to_byte_range(&v.editor().rope(), &r))
                         .unwrap_or(word);
                     v.set_link(Some(range), cx);
                 });

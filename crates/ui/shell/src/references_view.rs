@@ -195,7 +195,7 @@ impl Workbench {
         let Some((path, position)) = self.active_document().and_then(|d| {
             let editor = d.view.read(cx).editor();
             let head = editor.selections().primary().head;
-            Some((d.path.clone()?, nv_lsp::to_position(editor.rope(), head)))
+            Some((d.path.clone()?, nv_lsp::to_position(&editor.rope(), head)))
         }) else {
             return;
         };
@@ -388,7 +388,7 @@ impl Workbench {
             let editor = d.view.read(cx).editor();
             Some((
                 d.path.clone()?,
-                nv_lsp::to_position(editor.rope(), editor.selections().primary().head),
+                nv_lsp::to_position(&editor.rope(), editor.selections().primary().head),
             ))
         });
         let Some(view) = &self.references else { return };

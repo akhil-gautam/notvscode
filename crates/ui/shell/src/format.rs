@@ -70,7 +70,7 @@ impl Workbench {
         };
         let whole = lsp::Range::new(
             lsp::Position::new(0, 0),
-            nv_lsp::to_position(editor.rope(), editor.rope().len_bytes()),
+            nv_lsp::to_position(&editor.rope(), editor.rope().len_bytes()),
         );
         let request: BoxFuture<'static, Edits> = match ranges {
             None if enabled(&caps.document_formatting_provider) => {
@@ -140,7 +140,7 @@ impl Workbench {
                 .iter()
                 .map(|s| s.range())
                 .collect();
-            nv_lsp::format::selection_ranges(editor.rope(), &selections)
+            nv_lsp::format::selection_ranges(&editor.rope(), &selections)
         });
         let Some((version, request)) = self.format_request(id, ranges, cx) else {
             return false;
@@ -188,8 +188,8 @@ impl Workbench {
                 return;
             }
             let edits = nv_lsp::format::minimal_edits(
-                editor.rope(),
-                nv_lsp::text_edits(editor.rope(), &edits),
+                &editor.rope(),
+                nv_lsp::text_edits(&editor.rope(), &edits),
             );
             if edits.is_empty() {
                 return;
