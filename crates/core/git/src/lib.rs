@@ -1,10 +1,14 @@
 //! The git operations agent sessions need, through the user's `git` CLI: checkpoints (the
 //! working tree as a tree object, taken without touching the user's index or history) to
 //! review what an agent changed on disk, and worktrees to give a session its own checkout.
+mod run;
+
+pub use run::{command, output};
+
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Output,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -64,23 +68,20 @@ fn run_in(
     env: &[(&str, &OsStr)],
     timeout: Duration,
 ) -> Result<Output, GitError> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["-c", "core.quotepath=off"])
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0");
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
+    let mut full: Vec<&OsStr> = vec![
+        OsStr::new("-C"),
+        dir.as_os_str(),
+        OsStr::new("-c"),
+        OsStr::new("core.quotepath=off"),
+    ];
+    full.extend_from_slice(args);
     let joined = || {
         args.iter()
             .map(|a| a.to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let out = match nv_process::output(cmd, timeout) {
+    let out = match run::output(None, &full, env, None, timeout) {
         Ok(out) => out,
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
             return Err(GitError::Timeout {

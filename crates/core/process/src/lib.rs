@@ -159,12 +159,39 @@ struct Captured {
 /// prompt, a login shell stuck in an rc file, git waiting on a lock). Output is collected
 /// until `timeout` at most, even after the command exits: a process spawned at the same
 /// moment elsewhere can inherit the pipes (macOS sets close-on-exec after creating them) and
-/// hold them open long after this command is gone.
-pub fn output(mut cmd: Command, timeout: Duration) -> io::Result<Output> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+/// hold them open long after this command is gone. Output still open [`EXIT_GRACE`] after
+/// the command exits is left unread (a daemon the command started in a session of its own
+/// holds the pipes, and must not hold the caller with them).
+pub fn output(cmd: Command, timeout: Duration) -> io::Result<Output> {
+    output_with_input(cmd, None, timeout)
+}
+
+/// How long [`output`] reads on after the command exits. Everything the command wrote is in
+/// the pipes by then, so only a holder of the pipes other than the command is waited for.
+pub const EXIT_GRACE: Duration = Duration::from_secs(2);
+
+/// [`output`], with `input` written to the command's stdin (which is then closed) from a
+/// thread of its own, so a command that never reads it cannot hold the call past `timeout`.
+pub fn output_with_input(
+    mut cmd: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> io::Result<Output> {
+    cmd.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     let mut child = spawn(&mut cmd)?;
+    if let (Some(input), Some(mut stdin)) = (input, child.take_stdin()) {
+        let input = input.to_vec();
+        thread::spawn(move || {
+            // The command exiting before it reads its input shows in its exit status.
+            let _ = io::Write::write_all(&mut stdin, &input);
+        });
+    }
     let read = |pipe: Option<Box<dyn Read + Send>>| {
         let captured = Arc::new(Mutex::new(Captured::default()));
         let sink = captured.clone();
@@ -209,7 +236,8 @@ pub fn output(mut cmd: Command, timeout: Duration) -> io::Result<Output> {
         }
     };
     let done = |c: &Arc<Mutex<Captured>>| c.lock().unwrap_or_else(|e| e.into_inner()).done;
-    while !(done(&stdout) && done(&stderr)) && Instant::now() < deadline {
+    let drain_until = deadline.min(Instant::now() + EXIT_GRACE);
+    while !(done(&stdout) && done(&stderr)) && Instant::now() < drain_until {
         thread::sleep(Duration::from_millis(5));
     }
     let take = |c: &Arc<Mutex<Captured>>| {

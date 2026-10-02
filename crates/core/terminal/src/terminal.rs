@@ -538,11 +538,6 @@ pub(crate) fn find_executable(
         };
     }
     let dirs = path.map(std::env::split_paths).into_iter().flatten();
-    for dir in dirs {
-        let candidate = dir.join(program);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    Err(SpawnError::ExecutableDoesNotExist(program.to_string()))
+    nv_shell_env::search::find_in(dirs, Path::new(program), |p| p.is_file())
+        .ok_or_else(|| SpawnError::ExecutableDoesNotExist(program.to_string()))
 }

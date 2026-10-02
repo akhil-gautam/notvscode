@@ -1,14 +1,13 @@
-//! Running `git`: each call is `git <args>` in the repository with VS Code's environment
-//! (`LC_ALL=en_US.UTF-8` so messages parse, `GIT_PAGER=cat`) plus literal pathspecs, and a
-//! failure keeps git's output for the "Git: …" message VS Code shows.
+//! Running `git`: each call is `git <args>` in the repository through the app's one git
+//! runner (`nv_git::output`: the login shell's environment, VS Code's `LC_ALL` and
+//! `GIT_PAGER`, literal pathspecs), and a failure keeps git's output for the "Git: …"
+//! message VS Code shows.
 use crate::status::{self, Head, RepoState};
 use std::{
     ffi::OsStr,
-    io::{ErrorKind, Read, Write},
-    os::unix::process::CommandExt,
+    io::ErrorKind,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// How long a git command may run before it is killed, so a hung helper or hook cannot stall
@@ -92,70 +91,22 @@ fn subcommand(args: &[String]) -> String {
     String::new()
 }
 
-/// [`git`], killed (with everything it started) after `timeout`.
+/// [`git`], killed (with everything it started) after `timeout`. Run by the app's one git
+/// runner (`nv_git::output`): the login shell's environment, a process group of its own,
+/// and output read for a moment after git exits at most.
 pub(crate) fn git_with_timeout<S: AsRef<OsStr>>(
     cwd: &Path,
     args: &[S],
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Vec<u8>, ScmError> {
-    let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
-        .env("LC_ALL", "en_US.UTF-8")
-        .env("LANG", "en_US.UTF-8")
-        .env("GIT_PAGER", "cat")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        // Paths are file names, never patterns: `[id].txt` must not also match `i.txt`.
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        // Nothing can answer a credential prompt (VS Code sets this too).
-        .env("GIT_TERMINAL_PROMPT", "0")
-        // Its own process group, so a timeout also ends the hooks and helpers it started.
-        .process_group(0)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
+    let out = match nv_git::output(Some(cwd), args, &[], input, timeout) {
+        Ok(out) => out,
         // A missing working folder is also `NotFound`; only a missing program is `GitMissing`.
         Err(e) if e.kind() == ErrorKind::NotFound && cwd.is_dir() => {
             return Err(ScmError::GitMissing);
         }
-        Err(e) => return Err(e.into()),
-    };
-    fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut buf);
-            }
-            buf
-        })
-    }
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        // git exiting before it reads stdin is reported by its exit status below.
-        if let Err(e) = stdin.write_all(input)
-            && e.kind() != ErrorKind::BrokenPipe
-        {
-            return Err(e.into());
-        }
-    }
-    let deadline = Instant::now() + timeout;
-    let mut pause = Duration::from_millis(1);
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            // SAFETY: `killpg` only sends a signal to the group `process_group(0)` made.
-            unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
-            let _ = child.wait();
+        Err(e) if e.kind() == ErrorKind::TimedOut => {
             let err = ScmError::Timeout {
                 command: subcommand(&arg_strings(args)),
                 secs: timeout.as_secs(),
@@ -163,19 +114,16 @@ pub(crate) fn git_with_timeout<S: AsRef<OsStr>>(
             tracing::warn!(args = ?arg_strings(args), %err, "git timed out");
             return Err(err);
         }
-        std::thread::sleep(pause);
-        pause = (pause * 2).min(Duration::from_millis(20));
+        Err(e) => return Err(e.into()),
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
-    if status.success() {
-        return Ok(stdout);
+    if out.status.success() {
+        return Ok(out.stdout);
     }
     let err = ScmError::Git {
         args: arg_strings(args),
-        code: status.code(),
-        stdout: String::from_utf8_lossy(&stdout).trim_end().to_string(),
-        stderr: String::from_utf8_lossy(&stderr).trim_end().to_string(),
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
     };
     tracing::debug!(args = ?arg_strings(args), %err, "git failed");
     Err(err)
@@ -289,6 +237,7 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn git_never_prompts_for_credentials() {

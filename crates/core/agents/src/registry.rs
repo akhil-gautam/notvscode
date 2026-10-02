@@ -46,9 +46,11 @@ impl AgentSpec {
     }
 
     /// The command that starts this agent from `binary`, working in `cwd`, with `path_var` as
-    /// its `PATH`. The environment is otherwise inherited, so each CLI finds its own login.
+    /// its `PATH`. The environment is the login shell's (the user's own variables, such as
+    /// the key an agent signs in with, as in a terminal tab), then `PATH`, then the spec's.
     pub fn command(&self, binary: &Path, cwd: &Path, path_var: &str) -> Command {
         let mut cmd = Command::new(binary);
+        nv_shell_env::apply(&mut cmd);
         cmd.args(&self.args).current_dir(cwd).env("PATH", path_var);
         for (k, v) in &self.env {
             cmd.env(k, v);

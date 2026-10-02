@@ -410,3 +410,28 @@ fn git_messages_are_vs_codes() {
     );
     assert_eq!(failed("", ""), "Git error");
 }
+
+/// X2-I4: a `post-commit` hook that leaves a process running (it keeps git's output open)
+/// does not hold the commit, or the status after it, until that process ends.
+#[test]
+fn a_hook_that_leaves_a_process_running_does_not_freeze_the_view() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = TestRepo::new();
+    let hooks = tempfile::tempdir().unwrap();
+    let hook = hooks.path().join("post-commit");
+    std::fs::write(&hook, "#!/bin/sh\nsleep 20 &\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    repo.git(&["config", "core.hooksPath", hooks.path().to_str().unwrap()]);
+    let r = open(&repo);
+    let a = repo.write("a.txt", "one\n");
+    r.stage(std::slice::from_ref(&a)).unwrap();
+    let started = std::time::Instant::now();
+    r.commit("first", false).unwrap();
+    let state = r.state().unwrap();
+    assert!(state.index.is_empty() && state.working_tree.is_empty());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}

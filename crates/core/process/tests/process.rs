@@ -179,3 +179,44 @@ fn a_group_killed_while_it_forks_leaves_nothing_behind() {
     }
     assert!(escaped.is_empty(), "outlived the kill: {escaped:?}");
 }
+
+/// X2-I3/I4: the input is written to the command's stdin, which is then closed.
+#[test]
+fn output_with_input_feeds_stdin() {
+    let out = nv_process::output_with_input(
+        Command::new("/bin/cat"),
+        Some(b"a message\nover two lines\n"),
+        Duration::from_secs(60),
+    )
+    .expect("ran");
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"a message\nover two lines\n");
+}
+
+/// X2-I4: something that left the command's group but kept its output open (a hook's
+/// daemon that started its own session) does not hold the call until its deadline: the
+/// output stops being read a moment after the command exits.
+#[test]
+fn a_daemon_that_keeps_the_output_open_does_not_hold_the_call() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ready = dir.path().join("ready");
+    let started = Instant::now();
+    // The command waits until the daemon has left its group, or the group kill at the
+    // command's exit would take the daemon with it.
+    let out = nv_process::output(
+        sh(&format!(
+            "perl -MPOSIX -e 'POSIX::setsid(); open F, q(>{0}); close F; exec q(sleep), q(20)' & \
+             while [ ! -e '{0}' ]; do sleep 0.05; done; echo done",
+            ready.display()
+        )),
+        Duration::from_secs(30),
+    )
+    .expect("ran");
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"done\n");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+}

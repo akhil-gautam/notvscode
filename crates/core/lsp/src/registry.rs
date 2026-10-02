@@ -2,6 +2,7 @@
 //! these from extensions; notvscode builds them in. A server whose program is not found is
 //! simply not started: the language keeps its syntax highlighting.
 use crate::launch::ServerCommand;
+use nv_shell_env::search::is_executable;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -125,31 +126,13 @@ impl SearchPath {
     }
 
     fn with_path(path: Option<std::ffi::OsString>) -> Self {
-        let mut all: Vec<PathBuf> = path
-            .map(|p| std::env::split_paths(&p).collect())
-            .unwrap_or_default();
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            for d in [
-                ".cargo/bin",
-                "go/bin",
-                ".local/bin",
-                ".npm-global/bin",
-                ".volta/bin",
-                ".bun/bin",
-            ] {
-                all.push(home.join(d));
-            }
-        }
-        for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
-            all.push(PathBuf::from(d));
-        }
-        let mut dirs = Vec::new();
-        for d in all {
-            if !dirs.contains(&d) {
-                dirs.push(d);
-            }
-        }
-        SearchPath::Dirs(dirs)
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        SearchPath::Dirs(nv_shell_env::search::search_dirs(
+            path.as_deref(),
+            home.as_deref()
+                .map(nv_shell_env::search::fallback_dirs)
+                .unwrap_or_default(),
+        ))
     }
 
     /// The app's search path: the login shell's `PATH` (see [`crate::shell_env`]) in place
@@ -194,10 +177,7 @@ impl SearchPath {
                 if program.is_absolute() {
                     return is_executable(program).then(|| program.to_path_buf());
                 }
-                self.dirs()
-                    .iter()
-                    .map(|d| d.join(program))
-                    .find(|p| is_executable(p))
+                nv_shell_env::search::find_in(self.dirs(), program, is_executable)
             }
         }
     }
@@ -210,20 +190,5 @@ impl SearchPath {
                 args: c.args.clone(),
             })
         })
-    }
-}
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
     }
 }

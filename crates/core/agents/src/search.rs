@@ -1,3 +1,4 @@
+use nv_shell_env::search::{find_in, is_executable};
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
@@ -14,28 +15,6 @@ pub fn login_shell_path(shell: &Path, timeout: Duration) -> Option<String> {
     env.remove("PATH").filter(|path| !path.is_empty())
 }
 
-/// Where agent installers put binaries when the shell's `PATH` does not say.
-pub fn fallback_dirs(home: &Path) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = [
-        ".local/bin",
-        ".claude/local",
-        ".opencode/bin",
-        ".bun/bin",
-        ".npm-global/bin",
-        ".cargo/bin",
-        ".volta/bin",
-    ]
-    .iter()
-    .map(|d| home.join(d))
-    .collect();
-    dirs.extend(
-        ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-            .iter()
-            .map(PathBuf::from),
-    );
-    dirs
-}
-
 /// The directories searched for agent binaries, in order, without duplicates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchPath {
@@ -48,17 +27,9 @@ impl SearchPath {
         paths: impl IntoIterator<Item = &'a OsStr>,
         extra: impl IntoIterator<Item = PathBuf>,
     ) -> SearchPath {
-        let mut dirs = Vec::new();
-        for dir in paths
-            .into_iter()
-            .flat_map(std::env::split_paths)
-            .chain(extra)
-        {
-            if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
+        SearchPath {
+            dirs: nv_shell_env::search::search_dirs(paths, extra),
         }
-        SearchPath { dirs }
     }
 
     /// The login shell's `PATH`, this process's `PATH`, then [`fallback_dirs`]. The login
@@ -92,7 +63,9 @@ impl SearchPath {
                 .map(OsStr::new)
                 .into_iter()
                 .chain(process.as_deref()),
-            home.as_deref().map(fallback_dirs).unwrap_or_default(),
+            home.as_deref()
+                .map(nv_shell_env::search::fallback_dirs)
+                .unwrap_or_default(),
         )
     }
 
@@ -114,24 +87,6 @@ impl SearchPath {
             let p = PathBuf::from(command);
             return is_executable(&p).then_some(p);
         }
-        self.dirs
-            .iter()
-            .map(|d| d.join(command))
-            .find(|p| is_executable(p))
-    }
-}
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
+        find_in(self.dirs.iter().cloned(), Path::new(command), is_executable)
     }
 }

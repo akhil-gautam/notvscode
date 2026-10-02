@@ -1,0 +1,55 @@
+//! The one way the app runs `git`, for Source Control (`nv_scm`) and the agent's checkpoints
+//! and worktrees ([`crate::Repo`]).
+//!
+//! It starts from the login shell's environment (`nv_shell_env`), like the terminals: an app
+//! started from the Dock has launchd's `PATH`, which has neither the `node` a husky hook
+//! needs, nor Homebrew's `git-lfs` and `gpg`. VS Code's Git extension runs in the extension
+//! host with that environment too. On top of it go the settings every call needs: English
+//! messages to parse, no pager, no optional locks, no credential prompt nobody could
+//! answer, literal pathspecs (`[id].txt` is a file name, not a pattern).
+//!
+//! The call is [`nv_process::output_with_input`]: git leads its own process group, which is
+//! killed with everything a hook started when git times out or exits, and its output is
+//! read until a short grace after git exits at most, so a hook's daemon holding the pipes
+//! open cannot freeze the caller.
+use std::{
+    ffi::OsStr,
+    io,
+    path::Path,
+    process::{Command, Output},
+    time::Duration,
+};
+
+/// `git`, in `dir` when given, with the environment described above.
+pub fn command(dir: Option<&Path>) -> Command {
+    let mut cmd = Command::new("git");
+    nv_shell_env::apply(&mut cmd);
+    cmd.env("LC_ALL", "en_US.UTF-8")
+        .env("LANG", "en_US.UTF-8")
+        .env("GIT_PAGER", "cat")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    cmd
+}
+
+/// Run `git args` (in `dir` when given, with `env` besides [`command`]'s) feeding `input` to
+/// its stdin, and collect its output. Fails with [`io::ErrorKind::TimedOut`] after
+/// `timeout`, with the whole group killed.
+pub fn output<S: AsRef<OsStr>>(
+    dir: Option<&Path>,
+    args: &[S],
+    env: &[(&str, &OsStr)],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> io::Result<Output> {
+    let mut cmd = command(dir);
+    cmd.args(args);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    nv_process::output_with_input(cmd, input, timeout)
+}

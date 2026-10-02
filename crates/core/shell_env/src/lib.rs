@@ -8,6 +8,8 @@
 //! the shell's output is read on a thread of its own and waited for through a channel with a
 //! timeout, and past the deadline (or when its output stays open after it exits) the shell's
 //! whole process group is killed, so nothing the profile backgrounded outlives a failed read.
+pub mod search;
+
 use std::{
     collections::BTreeMap,
     io::Read,
@@ -266,6 +268,22 @@ pub fn start(shell: impl FnOnce() -> Option<String>) -> Option<Arc<Probe>> {
 /// The login shell's environment, once [`start`] has read one.
 pub fn resolved() -> Option<&'static BTreeMap<String, String>> {
     PROBE.get()?.env()
+}
+
+/// Start `cmd` from the login shell's environment, once [`start`] has read one: every
+/// variable it has is set on top of the process's own. Whatever the caller sets after this
+/// (`PATH`, a spec's variables) wins. The probe's own markers are not in it. False when
+/// there is no login environment (the read is pending, failed or was skipped) and `cmd`
+/// keeps the process's. The app only passes the user's own environment on; it reads no
+/// secret of its own.
+pub fn apply(cmd: &mut Command) -> bool {
+    match resolved() {
+        Some(env) => {
+            cmd.envs(env);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Run `shell` as an interactive login shell with `VSCODE_RESOLVING_ENVIRONMENT=1`, and read

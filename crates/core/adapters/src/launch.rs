@@ -19,7 +19,8 @@ pub trait Launch: Send + Sync + 'static {
     fn launch(&self, args: &[String], cwd: &Path) -> io::Result<Transport>;
 }
 
-/// The user's installed CLI, with the agent's configured arguments and environment.
+/// The user's installed CLI, with the agent's configured arguments and environment, started
+/// from the login shell's environment.
 #[derive(Clone, Debug)]
 pub struct ProcessLaunch {
     pub binary: PathBuf,
@@ -31,6 +32,9 @@ pub struct ProcessLaunch {
 impl Launch for ProcessLaunch {
     fn launch(&self, args: &[String], cwd: &Path) -> io::Result<Transport> {
         let mut cmd = Command::new(&self.binary);
+        // The user's login environment (the sign-in variables of their rc files), then the
+        // agent's own `PATH` and variables on top.
+        nv_shell_env::apply(&mut cmd);
         cmd.args(&self.args)
             .args(args)
             .current_dir(cwd)

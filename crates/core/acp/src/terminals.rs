@@ -172,6 +172,9 @@ impl Terminals {
             Some(p) => default_cwd.join(p),
             None => default_cwd.to_path_buf(),
         };
+        // The login shell's environment (`JAVA_HOME`, `GOPATH`, proxies: what a terminal tab
+        // has), then the agent's `PATH` and the request's variables.
+        nv_shell_env::apply(&mut cmd);
         cmd.current_dir(&cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

@@ -6,6 +6,7 @@ mod process;
 mod registry;
 mod search;
 
+pub use nv_shell_env::search::fallback_dirs;
 pub use process::{output_with_timeout, parse_version, probe_version};
 pub use registry::{AgentSpec, Detected, Protocol, Registry, agents_config_path, builtin_agents};
-pub use search::{SearchPath, fallback_dirs, login_shell_path};
+pub use search::{SearchPath, login_shell_path};

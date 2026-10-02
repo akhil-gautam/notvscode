@@ -3718,6 +3718,7 @@ dependencies = [
  "nv_fake_agent",
  "nv_jsonrpc",
  "nv_process",
+ "nv_shell_env",
  "serde",
  "serde_json",
  "tempfile",
@@ -3735,6 +3736,7 @@ dependencies = [
  "nv_acp",
  "nv_jsonrpc",
  "nv_process",
+ "nv_shell_env",
  "serde",
  "serde_json",
  "tempfile",
@@ -3907,6 +3909,7 @@ name = "nv_git"
 version = "0.1.0"
 dependencies = [
  "nv_process",
+ "nv_shell_env",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -4030,7 +4033,7 @@ dependencies = [
 name = "nv_scm"
 version = "0.1.0"
 dependencies = [
- "libc",
+ "nv_git",
  "regex",
  "similar",
  "tempfile",
