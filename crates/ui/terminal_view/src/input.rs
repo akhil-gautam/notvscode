@@ -108,12 +108,18 @@ impl TerminalView {
         self.paste_text(&text, cx);
     }
 
+    /// Whether a paste is sent bracketed: the program asked for it and the setting does not
+    /// ignore that.
+    pub fn bracketed_paste(&self) -> bool {
+        self.terminal.mode().contains(TermMode::BRACKETED_PASTE)
+            && !self.style.behavior.ignore_bracketed_paste
+    }
+
     pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if text.is_empty() {
             return;
         }
-        let bracketed = self.terminal.mode().contains(TermMode::BRACKETED_PASTE)
-            && !self.style.behavior.ignore_bracketed_paste;
+        let bracketed = self.bracketed_paste();
         self.send_input(paste_bytes(text, bracketed), cx);
     }
 

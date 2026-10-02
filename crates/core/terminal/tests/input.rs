@@ -207,3 +207,54 @@ fn bracketed_paste_neutralises_every_escape() {
     // Unbracketed pastes go through as typed, like xterm.js.
     assert_eq!(paste_bytes("a\x1b[Ab", false), b"a\x1b[Ab");
 }
+
+/// X2-M2: `terminal.integrated.enableMultiLinePasteWarning`, as VS Code's `shouldPasteMultiline`
+/// (`terminalClipboard.ts`): one line is always pasted; `auto` skips the warning when the
+/// shell takes a bracketed paste, and drops the newline a copied line ends with; the warning
+/// previews three lines of 30 characters.
+#[test]
+fn a_multi_line_paste_asks_as_vs_code_does() {
+    use nv_settings::MultiLinePasteWarning::{Always, Auto, Never};
+    use nv_terminal::input::{PasteCheck, paste_check};
+    // One line, whatever the mode.
+    for mode in [Auto, Always, Never] {
+        assert_eq!(paste_check("ls -la", mode, false), PasteCheck::Paste);
+    }
+    // `never` pastes everything; `auto` does when the shell has bracketed paste.
+    assert_eq!(paste_check("a\nb\nc", Never, false), PasteCheck::Paste);
+    assert_eq!(paste_check("a\nb\nc", Auto, true), PasteCheck::Paste);
+    // A copied line with its newline is one line: pasted without it (`auto`).
+    assert_eq!(
+        paste_check("echo hi\n", Auto, false),
+        PasteCheck::PasteInstead("echo hi".into())
+    );
+    assert_eq!(
+        paste_check("echo hi\r\n  ", Auto, false),
+        PasteCheck::PasteInstead("echo hi".into())
+    );
+    // `always` asks even for that, and with bracketed paste.
+    let PasteCheck::Ask(ask) = paste_check("echo hi\n", Always, true) else {
+        panic!("asks");
+    };
+    assert_eq!(
+        ask.message,
+        "Are you sure you want to paste 2 lines of text into the terminal?"
+    );
+    assert_eq!(ask.detail, "Preview:\necho hi\n");
+    let long = "x".repeat(40);
+    let text = format!("one\r\n{long}\ntwo\nthree\nfour");
+    let PasteCheck::Ask(ask) = paste_check(&text, Auto, false) else {
+        panic!("asks");
+    };
+    assert_eq!(
+        ask.message,
+        "Are you sure you want to paste 5 lines of text into the terminal?"
+    );
+    assert_eq!(
+        ask.detail,
+        format!("Preview:\none\n{}\u{2026}\ntwo\n\u{2026}", "x".repeat(30))
+    );
+    // "Paste as one line" removes the line breaks.
+    assert_eq!(ask.as_one_line(), format!("one{long}twothreefour"));
+    assert_eq!(ask.text, text);
+}

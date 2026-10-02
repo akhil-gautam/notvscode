@@ -225,6 +225,84 @@ pub fn prepare_text(text: &str) -> String {
     text.replace("\r\n", "\r").replace('\n', "\r")
 }
 
+/// What to do with a paste before it is sent (VS Code `shouldPasteMultiline`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PasteCheck {
+    /// Paste the text as it is.
+    Paste,
+    /// Paste this instead (a copied line's trailing line break dropped).
+    PasteInstead(String),
+    /// Ask first.
+    Ask(PasteWarning),
+}
+
+/// The multi-line paste warning dialog's text. Its buttons are "Paste", "Paste as one line"
+/// ([`PasteWarning::as_one_line`]) and Cancel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasteWarning {
+    /// "Are you sure you want to paste {n} lines of text into the terminal?"
+    pub message: String,
+    /// "Preview:" and the first three lines, each cut at 30 characters.
+    pub detail: String,
+    /// The text to paste.
+    pub text: String,
+}
+
+impl PasteWarning {
+    /// The text with its line breaks removed ("Paste as one line").
+    pub fn as_one_line(&self) -> String {
+        self.text.replace("\r\n", "").replace('\n', "")
+    }
+}
+
+/// `terminal.integrated.enableMultiLinePasteWarning` for pasting `text`, when the program has
+/// (`bracketed`) or has not turned on bracketed paste. One line is always pasted; `auto` also
+/// pastes without asking when the shell takes a bracketed paste, and drops the line break a
+/// copied line ends with; the preview counts characters where VS Code counts UTF-16 units.
+pub fn paste_check(
+    text: &str,
+    mode: nv_settings::MultiLinePasteWarning,
+    bracketed: bool,
+) -> PasteCheck {
+    use nv_settings::MultiLinePasteWarning::{Auto, Never};
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    if lines.len() == 1 || mode == Never {
+        return PasteCheck::Paste;
+    }
+    if mode == Auto {
+        if bracketed {
+            return PasteCheck::Paste;
+        }
+        if lines.len() == 2 && lines[1].trim().is_empty() {
+            return PasteCheck::PasteInstead(lines[0].to_string());
+        }
+    }
+    let mut detail = String::from("Preview:");
+    for line in lines.iter().take(3) {
+        detail.push('\n');
+        if line.chars().count() > 30 {
+            detail.extend(line.chars().take(30));
+            detail.push('\u{2026}');
+        } else {
+            detail.push_str(line);
+        }
+    }
+    if lines.len() > 3 {
+        detail.push_str("\n\u{2026}");
+    }
+    PasteCheck::Ask(PasteWarning {
+        message: format!(
+            "Are you sure you want to paste {} lines of text into the terminal?",
+            lines.len()
+        ),
+        detail,
+        text: text.to_string(),
+    })
+}
+
 /// Pasted text: line breaks become `\r`, wrapped in `ESC[200~ … ESC[201~` when the program
 /// turned on bracketed paste (and the setting does not ignore it). Inside the brackets every
 /// ESC becomes `␛` (U+241B, xterm.js 6.1's `bracketTextForPaste`), so pasted text can neither

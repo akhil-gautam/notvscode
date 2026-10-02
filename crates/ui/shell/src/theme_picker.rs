@@ -108,12 +108,45 @@ impl Workbench {
     /// target would write to the workspace settings when they set the theme, but the theme
     /// here is the app's, from the user settings only.)
     fn save_color_theme(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        // Only the loaded file (the app loads it at startup; tests may not).
+        let Some(path) = self.user_settings_to_write(cx)? else {
+            return Ok(());
+        };
+        let changed = write_color_theme(&path, id).map_err(write_error_text)?;
+        if changed {
+            settings::reload_user_settings(cx);
+        }
+        Ok(())
+    }
+
+    /// Write `key` (a JSON `value`) to the user settings, the same way: refused when the
+    /// file has unsaved changes or is broken, comments and other settings kept.
+    pub(crate) fn save_user_setting(
+        &mut self,
+        key: &str,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(path) = self.user_settings_to_write(cx)? else {
+            return Ok(());
+        };
+        let changed = write_setting(&path, key, value).map_err(write_error_text)?;
+        if changed {
+            settings::reload_user_settings(cx);
+        }
+        Ok(())
+    }
+
+    /// The user's `settings.json` when there is one loaded (the app loads it at startup;
+    /// tests may not) and it can be written: not while it is open with unsaved changes.
+    fn user_settings_to_write(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<std::path::PathBuf>, String> {
         let Some(path) = cx
             .try_global::<settings::UserSettings>()
             .and_then(|u| u.path.clone())
         else {
-            return Ok(());
+            return Ok(None);
         };
         let key = crate::documents::dedupe_key(&path);
         if self.documents.iter().any(|d| {
@@ -121,14 +154,14 @@ impl Workbench {
         }) {
             return Err("Unable to write into user settings because the file has unsaved changes. Please save the user settings file first and then try again.".to_string());
         }
-        let changed = write_color_theme(&path, id).map_err(|err| match err {
-            WriteError::Invalid => "Unable to write into user settings. Please open the user settings to correct errors/warnings in it and try again.".to_string(),
-            WriteError::Io(err) => format!("Unable to write into user settings. {err}"),
-        })?;
-        if changed {
-            settings::reload_user_settings(cx);
-        }
-        Ok(())
+        Ok(Some(path))
+    }
+}
+
+fn write_error_text(err: WriteError) -> String {
+    match err {
+        WriteError::Invalid => "Unable to write into user settings. Please open the user settings to correct errors/warnings in it and try again.".to_string(),
+        WriteError::Io(err) => format!("Unable to write into user settings. {err}"),
     }
 }
 
@@ -193,7 +226,22 @@ fn write_color_theme(path: &std::path::Path, id: &str) -> Result<bool, WriteErro
         let value = format!("\"{}\"", id.replace('\\', "\\\\").replace('"', "\\\""));
         nv_jsonc::set_top_level_property(&text, COLOR_THEME_KEY, &value)
     };
-    let edited = edited.ok_or(WriteError::Invalid)?;
+    commit(path, &text, edited.ok_or(WriteError::Invalid)?)
+}
+
+/// Save `key` as the JSON `value` in the `settings.json` at `path`. Whether the file changed.
+fn write_setting(path: &std::path::Path, key: &str, value: &str) -> Result<bool, WriteError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(WriteError::Io(err.to_string())),
+    };
+    let edited = nv_jsonc::set_top_level_property(&text, key, value).ok_or(WriteError::Invalid)?;
+    commit(path, &text, edited)
+}
+
+/// Replace the settings file's `text` with `edited`, if they differ.
+fn commit(path: &std::path::Path, text: &str, edited: String) -> Result<bool, WriteError> {
     if edited == text {
         return Ok(false);
     }
@@ -240,5 +288,39 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names.len(), 2, "{names:?}");
+    }
+
+    /// X2-I7: an allowed link scheme is saved as the setting's whole list, as VS Code does
+    /// (`[...allowedLinkSchemes, scheme]`), keeping the user's comments and settings.
+    #[test]
+    fn a_setting_is_written_keeping_comments_and_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{\n  // mine\n  \"editor.fontSize\": 14\n}\n").unwrap();
+        let list = r#"["file","http","smb"]"#;
+        assert!(matches!(
+            write_setting(&path, "terminal.integrated.allowedLinkSchemes", list),
+            Ok(true)
+        ));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// mine") && text.contains("\"editor.fontSize\": 14"));
+        assert!(
+            text.contains(&format!(
+                "\"terminal.integrated.allowedLinkSchemes\": {list}"
+            )),
+            "{text}"
+        );
+        // The same value again writes nothing.
+        assert!(matches!(
+            write_setting(&path, "terminal.integrated.allowedLinkSchemes", list),
+            Ok(false)
+        ));
+        // A file that is not an object is refused, not overwritten.
+        std::fs::write(&path, "[1, 2]").unwrap();
+        assert!(matches!(
+            write_setting(&path, "a", "1"),
+            Err(WriteError::Invalid)
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1, 2]");
     }
 }

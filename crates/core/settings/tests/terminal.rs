@@ -151,3 +151,45 @@ fn environment_cwd_and_skip_list_are_read() {
     assert_eq!(t.tabs_hide_condition, TabsHideCondition::Never);
     assert!(t.tabs_location_left);
 }
+
+/// X2-I7: `terminal.integrated.allowedLinkSchemes` and X2-M2 `enableMultiLinePasteWarning`,
+/// with VS Code 1.140.0's defaults and its handling of the paste setting's old boolean form.
+#[test]
+fn link_schemes_and_the_multi_line_paste_warning() {
+    use nv_settings::MultiLinePasteWarning;
+    let t = SettingsStore::new().settings().terminal.clone();
+    assert_eq!(
+        t.allowed_link_schemes,
+        [
+            "file",
+            "http",
+            "https",
+            "mailto",
+            "vscode",
+            "vscode-insiders"
+        ]
+    );
+    assert_eq!(
+        t.enable_multi_line_paste_warning,
+        MultiLinePasteWarning::Auto
+    );
+    let t = terminal(r#"{"terminal.integrated.allowedLinkSchemes": ["https", "ssh"]}"#);
+    assert_eq!(t.allowed_link_schemes, ["https", "ssh"]);
+    // Only an array of strings is a list.
+    let t = terminal(r#"{"terminal.integrated.allowedLinkSchemes": "ssh"}"#);
+    assert_eq!(t.allowed_link_schemes.len(), 6);
+    for (value, mode) in [
+        (r#""always""#, MultiLinePasteWarning::Always),
+        (r#""never""#, MultiLinePasteWarning::Never),
+        (r#""auto""#, MultiLinePasteWarning::Auto),
+        // The setting was a boolean once: `true` is `auto`, `false` is `never`.
+        ("true", MultiLinePasteWarning::Auto),
+        ("false", MultiLinePasteWarning::Never),
+        (r#""sometimes""#, MultiLinePasteWarning::Auto),
+    ] {
+        let t = terminal(&format!(
+            r#"{{"terminal.integrated.enableMultiLinePasteWarning": {value}}}"#
+        ));
+        assert_eq!(t.enable_multi_line_paste_warning, mode, "{value}");
+    }
+}

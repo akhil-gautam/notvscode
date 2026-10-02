@@ -693,6 +693,9 @@ fn select_copy_paste_and_clear(cx: &mut TestAppContext) {
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("echo 1\nx".into()));
     cx.simulate_keystrokes(h.any, "cmd-v");
     cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "several lines ask first");
+    cx.simulate_prompt_answer("Paste");
+    cx.run_until_parked();
     assert_eq!(written(&h, cx), b"echo 1\rx");
     cx.simulate_keystrokes(h.any, "cmd-k");
     cx.run_until_parked();
@@ -929,4 +932,132 @@ fn terminal_chords_that_are_not_implemented_do_not_run_the_global_commands(
         active_focused(&h, cx),
         "Find in Files ran over the selection"
     );
+}
+
+fn click_link(h: &Harness, cx: &mut TestAppContext, url: &str) {
+    use nv_terminal::links::LinkTarget;
+    let url = url.to_string();
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.terminals.active().unwrap().view.clone();
+            view.update(cx, |_, cx| {
+                cx.emit(nv_terminal_view::TerminalViewEvent::OpenLink(
+                    LinkTarget::Url(url),
+                ))
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// X2-I7: a terminal link (an OSC 8 hyperlink, a URL in the output) opens without asking only
+/// for a scheme in `terminal.integrated.allowedLinkSchemes`; any other asks first, in VS
+/// Code's words, and "Allow" remembers the scheme.
+#[gpui::test]
+fn terminal_links_open_only_allowed_schemes_or_after_a_prompt(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    click_link(&h, cx, "https://example.com/a");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
+
+    // A scheme that is not allowed asks, and Cancel opens nothing.
+    click_link(&h, cx, "smb://evil/share");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0).as_deref(),
+        Some(
+            "Opening URIs can be insecure, do you want to allow opening links with the scheme smb?"
+        )
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
+
+    // Allow opens it, and the scheme is not asked about again.
+    click_link(&h, cx, "smb://evil/share");
+    cx.simulate_prompt_answer("Allow smb");
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("smb://evil/share"));
+    click_link(&h, cx, "smb://other/share");
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.opened_url().as_deref(), Some("smb://other/share"));
+
+    // A scheme the user listed is allowed from the start.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.settings
+                .set_user(Some(
+                    r#"{ "terminal.integrated.allowedLinkSchemes": ["ssh"] }"#,
+                ))
+                .unwrap();
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    click_link(&h, cx, "ssh://host");
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.opened_url().as_deref(), Some("ssh://host"));
+    // The default list is replaced, not added to (as in VS Code).
+    click_link(&h, cx, "https://example.com/b");
+    assert_eq!(
+        cx.pending_prompt()
+            .map(|p| p.0)
+            .as_deref()
+            .map(|m| m.ends_with("scheme https?")),
+        Some(true)
+    );
+    cx.simulate_prompt_answer("Cancel");
+}
+
+/// X2-M2: pasting several lines into a shell that has not turned on bracketed paste asks
+/// first (`terminal.integrated.enableMultiLinePasteWarning`, `auto`), with VS Code's text and
+/// buttons; "Paste as one line" removes the line breaks and Cancel pastes nothing.
+#[gpui::test]
+fn pasting_several_lines_asks_first(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    written(&h, cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("one\ntwo\nthree".into()));
+    run(&h, cx, "workbench.action.terminal.paste");
+    let (message, detail) = cx.pending_prompt().expect("asks");
+    assert_eq!(
+        message,
+        "Are you sure you want to paste 3 lines of text into the terminal?"
+    );
+    assert_eq!(detail, "Preview:\none\ntwo\nthree");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(written(&h, cx), b"", "cancelled");
+
+    run(&h, cx, "workbench.action.terminal.paste");
+    cx.simulate_prompt_answer("Paste as one line");
+    cx.run_until_parked();
+    assert_eq!(written(&h, cx), b"onetwothree");
+
+    run(&h, cx, "workbench.action.terminal.paste");
+    cx.simulate_prompt_answer("Paste");
+    cx.run_until_parked();
+    assert_eq!(written(&h, cx), b"one\rtwo\rthree");
+
+    // A copied line with its newline is one line, without a prompt.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("ls\n".into()));
+    run(&h, cx, "workbench.action.terminal.paste");
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(written(&h, cx), b"ls");
+
+    // With the warning off, several lines paste at once.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.settings
+                .set_user(Some(
+                    r#"{ "terminal.integrated.enableMultiLinePasteWarning": "never" }"#,
+                ))
+                .unwrap();
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("one\ntwo".into()));
+    run(&h, cx, "workbench.action.terminal.paste");
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(written(&h, cx), b"one\rtwo");
 }

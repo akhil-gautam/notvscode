@@ -26,6 +26,15 @@ pub enum DetectLocale {
     On,
 }
 
+/// `terminal.integrated.enableMultiLinePasteWarning`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MultiLinePasteWarning {
+    /// Warn, except where the shell takes a multi-line paste natively (bracketed paste).
+    Auto,
+    Always,
+    Never,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitCwd {
     WorkspaceRoot,
@@ -94,6 +103,10 @@ pub struct TerminalSettings {
     /// `terminal.integrated.fontLigatures.enabled`.
     pub font_ligatures: bool,
     pub hide_on_last_closed: bool,
+    /// `terminal.integrated.allowedLinkSchemes`: the URI schemes a terminal link opens
+    /// without asking.
+    pub allowed_link_schemes: Vec<String>,
+    pub enable_multi_line_paste_warning: MultiLinePasteWarning,
 }
 
 impl TerminalSettings {
@@ -142,7 +155,9 @@ pub(crate) fn defaults() -> Value {
         "terminal.integrated.tabs.location": "right",
         "terminal.integrated.ignoreBracketedPasteMode": false,
         "terminal.integrated.fontLigatures.enabled": false,
-        "terminal.integrated.hideOnLastClosed": true
+        "terminal.integrated.hideOnLastClosed": true,
+        "terminal.integrated.allowedLinkSchemes": ["file", "http", "https", "mailto", "vscode", "vscode-insiders"],
+        "terminal.integrated.enableMultiLinePasteWarning": "auto"
     })
 }
 
@@ -295,5 +310,20 @@ pub(crate) fn read(r: &mut Reader) -> TerminalSettings {
         ignore_bracketed_paste_mode: r.bool(&key("ignoreBracketedPasteMode")),
         font_ligatures: r.bool(&key("fontLigatures.enabled")),
         hide_on_last_closed: r.bool(&key("hideOnLastClosed")),
+        allowed_link_schemes: r.get(&key("allowedLinkSchemes"), |v| {
+            v.as_array().map(|_| strings(Some(v)))
+        }),
+        // A boolean was this setting before it had modes: `true` is `auto`, `false` `never`.
+        enable_multi_line_paste_warning: r.get(&key("enableMultiLinePasteWarning"), |v| match v {
+            Value::Bool(true) => Some(MultiLinePasteWarning::Auto),
+            Value::Bool(false) => Some(MultiLinePasteWarning::Never),
+            Value::String(s) => match s.as_str() {
+                "auto" => Some(MultiLinePasteWarning::Auto),
+                "always" => Some(MultiLinePasteWarning::Always),
+                "never" => Some(MultiLinePasteWarning::Never),
+                _ => None,
+            },
+            _ => None,
+        }),
     }
 }

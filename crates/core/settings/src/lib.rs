@@ -9,8 +9,8 @@ mod typed;
 
 pub use layer::{Layer, SettingsError};
 pub use terminal::{
-    DetectLocale, InactiveCursorStyle, SplitCwd, TabsHideCondition, TerminalCursorStyle,
-    TerminalProfileSetting, TerminalSettings,
+    DetectLocale, InactiveCursorStyle, MultiLinePasteWarning, SplitCwd, TabsHideCondition,
+    TerminalCursorStyle, TerminalProfileSetting, TerminalSettings,
 };
 pub use typed::{
     AcceptOnEnter, AutoReveal, AutoSave, BracketPairColorization, CursorBlinking, EditorSettings,

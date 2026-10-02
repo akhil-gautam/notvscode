@@ -144,6 +144,9 @@ pub struct Terminals {
     next_id: u32,
     /// A terminal was created in this window (`terminalHasBeenCreated`).
     pub created: bool,
+    /// Link schemes the user allowed in this session when asked, whether or not the setting
+    /// could be written.
+    allowed_schemes: Vec<String>,
 }
 
 impl Terminals {
@@ -811,6 +814,49 @@ impl Workbench {
         }
     }
 
+    /// `workbench.action.terminal.paste`: the clipboard's text into the active terminal, after
+    /// `terminal.integrated.enableMultiLinePasteWarning` (VS Code `shouldPasteMultiline`):
+    /// several lines ask first, with "Paste", "Paste as one line" and Cancel. (The dialog's
+    /// "Do not ask me again" checkbox is not offered: the platform prompt has none; the
+    /// setting is in the user settings.)
+    pub fn paste_into_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use nv_terminal::input::{PasteCheck, paste_check};
+        let Some(view) = self.terminals.active().map(|t| t.view.clone()) else {
+            return;
+        };
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return;
+        };
+        let mode = self
+            .settings
+            .settings()
+            .terminal
+            .enable_multi_line_paste_warning;
+        let bracketed = view.read(cx).bracketed_paste();
+        match paste_check(&text, mode, bracketed) {
+            PasteCheck::Paste => view.update(cx, |v, cx| v.paste_text(&text, cx)),
+            PasteCheck::PasteInstead(text) => view.update(cx, |v, cx| v.paste_text(&text, cx)),
+            PasteCheck::Ask(ask) => {
+                let answer = window.prompt(
+                    gpui::PromptLevel::Warning,
+                    &ask.message,
+                    Some(&ask.detail),
+                    &["Paste", "Paste as one line", "Cancel"],
+                    cx,
+                );
+                cx.spawn(async move |_, cx| {
+                    let text = match answer.await.ok() {
+                        Some(0) => ask.text.clone(),
+                        Some(1) => ask.as_one_line(),
+                        _ => return,
+                    };
+                    view.update(cx, |v, cx| v.paste_text(&text, cx));
+                })
+                .detach();
+            }
+        }
+    }
+
     /// `workbench.action.terminal.killAll`: every terminal closes.
     pub fn kill_all_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<u32> = self.terminals.all().map(|t| t.id).collect();
@@ -833,6 +879,55 @@ impl Workbench {
         }
     }
 
+    /// Open a cmd+clicked URL if its scheme is in `terminal.integrated.allowedLinkSchemes`,
+    /// else after asking (VS Code's `linkHandler.activate`): "Allow {scheme}" opens it and
+    /// adds the scheme to the setting.
+    fn open_terminal_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((scheme, _)) = url.split_once(':') else {
+            tracing::warn!(%url, "a terminal link without a scheme");
+            return;
+        };
+        let scheme = scheme.to_string();
+        // Schemes are case-insensitive (RFC 3986); VS Code compares the text as it is.
+        let allowed = |list: &[String]| list.iter().any(|s| s.eq_ignore_ascii_case(&scheme));
+        if allowed(&self.settings.settings().terminal.allowed_link_schemes)
+            || allowed(&self.terminals.allowed_schemes)
+        {
+            cx.open_url(&url);
+            return;
+        }
+        let allow = format!("Allow {scheme}");
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!(
+                "Opening URIs can be insecure, do you want to allow opening links with the scheme {scheme}?"
+            ),
+            None,
+            &[allow.as_str(), "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() != Some(0) {
+                return;
+            }
+            crate::documents::update_workbench(&this, cx, |wb, _, cx| {
+                wb.terminals.allowed_schemes.push(scheme.clone());
+                let mut list = wb.settings.settings().terminal.allowed_link_schemes.clone();
+                list.push(scheme.clone());
+                let json = serde_json::to_string(&list).expect("strings serialize");
+                if let Err(err) =
+                    wb.save_user_setting("terminal.integrated.allowedLinkSchemes", &json, cx)
+                {
+                    tracing::warn!(%err, "terminal.integrated.allowedLinkSchemes not saved");
+                    wb.show_error(err);
+                }
+            })
+            .await;
+            let _ = cx.update(|_, cx| cx.open_url(&url));
+        })
+        .detach();
+    }
+
     /// Open a cmd+clicked link: a URL in the browser, a file in the editor at its line and
     /// column, a folder of the workspace in the Explorer (VS Code's "Focus folder in
     /// explorer"); a folder outside it is shown in Finder, where VS Code opens a new window.
@@ -843,7 +938,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         match target {
-            LinkTarget::Url(url) => cx.open_url(&url),
+            LinkTarget::Url(url) => self.open_terminal_url(url, window, cx),
             LinkTarget::File { path, line, col } => {
                 if let Some(line) = line {
                     let col = col.unwrap_or(1).saturating_sub(1) as usize;
@@ -951,11 +1046,11 @@ pub fn register_terminal_commands(reg: &mut Registry<AppHandler>) {
             v.copy_selection(cx);
         },
     );
-    on_view(
+    register(
         reg,
         "workbench.action.terminal.paste",
         "Paste into Active Terminal",
-        TerminalView::paste,
+        Workbench::paste_into_terminal,
     );
     on_view(
         reg,
