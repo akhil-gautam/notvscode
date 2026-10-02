@@ -11,6 +11,8 @@ use std::{
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
     "keybindings.json",
+    // A status bar entry id.
+    "status.workspaceTrust",
     "settings.json",
     "terminal.integrated.allowedLinkSchemes",
     "workbench.colorTheme",

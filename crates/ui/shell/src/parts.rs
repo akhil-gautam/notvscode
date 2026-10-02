@@ -1177,6 +1177,7 @@ impl Workbench {
         // One status item: the item box, then its label box (margin, padding).
         let item = |selector: String,
                     child: AnyElement,
+                    background: Option<Hsla>,
                     item_pad: (f32, f32),
                     margin: f32,
                     pad: (f32, f32)| {
@@ -1189,6 +1190,7 @@ impl Workbench {
                     .pr(px(pad.1))
                     .flex()
                     .items_center()
+                    .when_some(background, |d, bg| d.bg(bg))
                     .child(child),
             )
         };
@@ -1227,10 +1229,16 @@ impl Workbench {
                     wb.toggle_panel_view(crate::panel::PanelView::Problems, window, cx);
                 }
             }));
-        let mut left = vec![ic(Icon::Remote, "status-remote-icon")];
+        let mut left: Vec<(AnyElement, Option<Hsla>)> =
+            vec![(ic(Icon::Remote, "status-remote-icon"), None)];
+        // Restricted Mode (`status.workspaceTrust`) comes right after the remote indicator.
+        left.extend(
+            self.restricted_status(cx)
+                .map(|(entry, background)| (entry, Some(background))),
+        );
         // The checkout item (`$(git-branch) main*`) comes before the problems.
         if let Some((i, label)) = self.scm_branch() {
-            left.push(
+            left.push((
                 div()
                     .id("status-branch")
                     .debug_selector(|| "status-branch".into())
@@ -1242,10 +1250,11 @@ impl Workbench {
                     .child(ic(i, "status-branch-icon"))
                     .child(format!(" {label}"))
                     .into_any_element(),
-            );
+                None,
+            ));
         }
-        left.push(problems.into_any_element());
-        left.extend(message.map(|m| m.into_any_element()));
+        left.push((problems.into_any_element(), None));
+        left.extend(message.map(|m| (m.into_any_element(), None)));
         let mut right: Vec<AnyElement> = self
             .status_items(cx)
             .into_iter()
@@ -1270,19 +1279,20 @@ impl Workbench {
                 div()
                     .h_full()
                     .flex()
-                    .children(left.into_iter().enumerate().map(|(i, child)| {
+                    .children(left.into_iter().enumerate().map(|(i, (child, bg))| {
                         let selector = format!("status-left-{i}");
                         if i == 0 {
                             let first = l::STATUS_FIRST_ITEM_PADDING;
                             item(
                                 selector,
                                 child,
+                                bg,
                                 (first, 0.),
                                 0.,
                                 (first, l::STATUS_EDGE_LABEL_PADDING),
                             )
                         } else {
-                            item(selector, child, (0., 0.), m, (p, p))
+                            item(selector, child, bg, (0., 0.), m, (p, p))
                         }
                     })),
             )
@@ -1297,12 +1307,13 @@ impl Workbench {
                             item(
                                 selector,
                                 child,
+                                None,
                                 (0., l::STATUS_LAST_ITEM_PADDING),
                                 0.,
                                 (edge, edge),
                             )
                         } else {
-                            item(selector, child, (0., 0.), m, (p, p))
+                            item(selector, child, None, (0., 0.), m, (p, p))
                         }
                     })),
             )
@@ -1314,6 +1325,7 @@ impl Render for Workbench {
         self.renders += 1;
         self.sync_context_menu(window, cx);
         let c = self.shell_colors(window, cx);
+        let banner = self.render_restricted_banner(cx);
         let title_bar = self.render_title_bar(&c, window, cx);
         let left = self.render_left_card(&c, window, cx);
         let editor = self.render_editor_card(&c, cx);
@@ -1333,6 +1345,7 @@ impl Render for Workbench {
             .bg(hsla_of(c.shell))
             .font_family(".SystemUIFont")
             .text_size(px(13.))
+            .children(banner)
             .child(title_bar)
             .child(
                 div()

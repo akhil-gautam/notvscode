@@ -260,6 +260,9 @@ impl Workbench {
     fn open_folder_now(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         update_storage(cx, |s| s.add_recent_folder(folder.clone()));
         self.folder = Some(folder.clone());
+        // Workspace Trust is decided from the store before anything the folder controls
+        // starts: its settings, its language servers, Git and terminals.
+        self.refresh_trust(window, cx);
         self.lsp_folder_changed(cx);
         self.context.set("workbenchState", "folder");
         let settings = nv_settings::workspace_settings_path(&folder);
@@ -295,6 +298,8 @@ impl Workbench {
     /// Back to an empty window once the folder's editors are closed.
     fn forget_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.folder = None;
+        // An empty window follows `security.workspace.trust.emptyWindow`.
+        self.refresh_trust(window, cx);
         self.lsp_folder_changed(cx);
         self.workspace_watcher = None;
         self.context.set("workbenchState", "empty");

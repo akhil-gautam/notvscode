@@ -96,8 +96,9 @@ pub fn get(id: &str) -> Option<&'static VsCodeCommand> {
 pub const NOT_VS_CODES_COMMAND: [&str; 1] = ["~remote.forwardedPorts"];
 
 /// Commands whose palette entry has a `precondition` (VS Code lists an entry only while it
-/// holds): the symbol navigation actions, until the language server provides them.
-pub const REQUIRES_CONTEXT: [(&str, &str); 6] = [
+/// holds): the symbol navigation actions, until the language server provides them, and the
+/// Workspace Trust commands while trust is on.
+pub const REQUIRES_CONTEXT: [(&str, &str); 8] = [
     (
         "editor.action.revealDefinition",
         "editorHasDefinitionProvider",
@@ -119,6 +120,10 @@ pub const REQUIRES_CONTEXT: [(&str, &str); 6] = [
         "editor.action.referenceSearch.trigger",
         "editorHasReferenceProvider",
     ),
+    // `precondition: isWorkspaceTrustEnabled && config.security.workspace.trust.enabled == true`;
+    // the key is false when the setting is off.
+    ("workbench.trust.manage", "isWorkspaceTrustEnabled"),
+    ("workbench.trust.configure", "isWorkspaceTrustEnabled"),
 ];
 
 /// Whether VS Code can list `id` in the Command Palette.

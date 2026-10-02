@@ -102,6 +102,12 @@ pub struct Workbench {
     pub(crate) window: AnyWindowHandle,
     /// Default, user and (with a folder open) workspace settings, merged.
     pub settings: SettingsStore,
+    /// Whether the window is trusted (Workspace Trust); restricted until decided.
+    pub(crate) trust: crate::trust::TrustModel,
+    /// The files the window was started with, for the trust of an empty window.
+    pub(crate) startup_files: Vec<PathBuf>,
+    /// How many times the settings were applied. For tests.
+    pub(crate) settings_applied: u64,
     /// The open folder (VS Code's single-folder workspace).
     pub folder: Option<PathBuf>,
     pub(crate) workspace_watcher: Option<crate::settings::SettingsWatch>,
@@ -334,6 +340,12 @@ impl Workbench {
                 source: MessageSource::UserSettings,
             });
         let agent_panel = crate::chat::new_panel(window, cx);
+        // Trust is decided before anything workspace-controlled starts. A window has no folder
+        // yet, so this is the empty-window rule; opening a folder decides again.
+        let trust = Self::initial_trust(&settings, cx);
+        settings.set_workspace_trusted(trust.is_trusted());
+        context.set_bool("isWorkspaceTrustEnabled", trust.is_enabled());
+        context.set_bool("isWorkspaceTrusted", trust.is_trusted());
         Self {
             message,
             focus_handle: cx.focus_handle(),
@@ -369,6 +381,9 @@ impl Workbench {
             renders: 0,
             window: window.window_handle(),
             settings,
+            trust,
+            startup_files: Vec::new(),
+            settings_applied: 0,
             folder: None,
             workspace_watcher: None,
             quick: None,
@@ -425,6 +440,12 @@ impl Workbench {
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }
+    }
+
+    /// How many times the settings were applied (a test counts them).
+    #[doc(hidden)]
+    pub fn settings_applied(&self) -> u64 {
+        self.settings_applied
     }
 
     /// How many frames this workbench has rendered. For tests only (nv_shell has no

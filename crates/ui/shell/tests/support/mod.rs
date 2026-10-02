@@ -84,6 +84,12 @@ fn start(
     cx.update(|cx| {
         nv_shell::init(cx);
         cx.set_global(host);
+        // The harness's folders are trusted unless a test says otherwise (`configure` runs
+        // after this and may load its own `storage.json`).
+        let trusted = path.clone();
+        nv_shell::folder::update_storage(cx, move |s| {
+            s.workspace_trust.set_paths_trust(&[trusted], true)
+        });
         configure(cx);
     });
     let window = cx.add_window(Workbench::new);
