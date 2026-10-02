@@ -45,6 +45,8 @@ pub enum InputPurpose {
         from: Option<String>,
         existing: Vec<String>,
     },
+    /// The new path of the trusted-folder entry `old` (the Manage Workspace Trust editor).
+    TrustedPath { old: PathBuf },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,7 +293,7 @@ impl Workbench {
                 InputPurpose::BranchName { existing, .. } => {
                     Some(crate::branch_picker::branch_name_message(&query, existing))
                 }
-                InputPurpose::CommitMessage { .. } => None,
+                InputPurpose::CommitMessage { .. } | InputPurpose::TrustedPath { .. } => None,
             };
             picker.update(cx, |p, cx| {
                 p.set_items(Vec::new(), None, cx);
@@ -388,6 +390,12 @@ impl Workbench {
                 self.run_commit(text, all, empty, false, window, cx)
             }
             InputPurpose::BranchName { from, .. } => self.create_branch(text, from, window, cx),
+            InputPurpose::TrustedPath { old } => {
+                let text = text.trim();
+                if !text.is_empty() {
+                    self.edit_trusted_path(&old, PathBuf::from(text), window, cx);
+                }
+            }
         }
     }
 

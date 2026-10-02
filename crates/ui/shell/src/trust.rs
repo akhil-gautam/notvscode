@@ -103,6 +103,64 @@ pub mod strings {
     pub const TERMINAL_TRUST: &str = "Creating a terminal process requires executing code"; // nls 22342
     pub const TERMINAL_DENIED: &str = "Cannot launch a terminal process in an untrusted workspace"; // nls 22351
     pub const AI_TRUST: &str = "AI features are currently only supported in trusted workspaces."; // nls 10220
+
+    // The Manage Workspace Trust editor (Task 6).
+    pub const EDITOR_INPUT_NAME: &str = "Workspace Trust"; // nls 26125
+    pub const EDITOR_TITLE: &str = "Workspace Trust Editor"; // nls 24658
+    pub const TRUSTED_TITLE_FOLDER: &str = "You trust this folder"; // nls 24690
+    pub const TRUSTED_TITLE_WINDOW: &str = "You trust this window"; // nls 24691
+    pub const TRUSTED_TITLE_WORKSPACE: &str = "You trust this workspace"; // nls 24692
+    pub const TRUSTED_TITLE_FORCED: &str = "This window is trusted"; // nls 24695
+    pub const TRUSTED_DESCRIPTION: &str =
+        "All features are enabled because trust has been granted to the workspace."; // nls 24681
+    pub const RESTRICTED_TITLE: &str = "You are in Restricted Mode"; // nls 24707
+    pub const RESTRICTED_DESCRIPTION: &str =
+        "{0} is in a restricted mode intended for safe code browsing."; // nls 24703
+    pub const RESTRICTED_CONFIGURE: &str =
+        "[Configure your settings]({0}) or [learn more](https://aka.ms/vscode-workspace-trust)."; // nls 24714
+    pub const TRUST_BOX_TITLE_FOLDER: &str = "In a Trusted Folder"; // nls 24683
+    pub const TRUST_BOX_TITLE_WINDOW: &str = "In a Trusted Window"; // nls 24696
+    pub const TRUST_BOX_TITLE_WORKSPACE: &str = "In a Trusted Workspace"; // nls 24698
+    pub const TRUST_BOX_SUBTITLE_FOLDER: &str =
+        "You trust the authors of the files in the current folder. All features are enabled:"; // nls 24687
+    pub const TRUST_BOX_SUBTITLE_WINDOW: &str =
+        "You trust the authors of the files in the current window. All features are enabled:"; // nls 24697
+    pub const TRUST_BOX_SUBTITLE_WORKSPACE: &str =
+        "You trust the authors of the files in the current workspace. All features are enabled:"; // nls 24699
+    pub const TRUST_ROW_TASKS: &str = "Tasks are allowed to run"; // nls 24694
+    pub const TRUST_ROW_DEBUG: &str = "Debugging is enabled"; // nls 24680
+    pub const TRUST_ROW_SETTINGS: &str = "All workspace settings are applied"; // nls 24693
+    pub const TRUST_BUTTON: &str = "Trust"; // nls 24679
+    pub const DISTRUST_BOX_TITLE: &str = "In Restricted Mode"; // nls 24711
+    pub const DISTRUST_BOX_SUBTITLE_FOLDER: &str = "You do not trust the authors of the files in the current folder. The following features are disabled:"; // nls 24706
+    pub const DISTRUST_BOX_SUBTITLE_WINDOW: &str = "You do not trust the authors of the files in the current window. The following features are disabled:"; // nls 24710
+    pub const DISTRUST_BOX_SUBTITLE_WORKSPACE: &str = "You do not trust the authors of the files in the current workspace. The following features are disabled:"; // nls 24713
+    pub const DISTRUST_ROW_TASKS: &str = "Tasks are not allowed to run"; // nls 24709
+    pub const DISTRUST_ROW_DEBUG: &str = "Debugging is disabled"; // nls 24702
+    pub const DISTRUST_ROW_SETTINGS: &str = "[{0} workspace settings]({1}) are not applied"; // nls 24708
+    pub const DISTRUST_ROW_SETTINGS_UNKNOWN: &str =
+        "Workspace settings requiring trust are not applied"; // nls 24670
+    pub const DISTRUST_BUTTON: &str = "Don't Trust"; // nls 24662
+    pub const TRUSTED_VIA_PARENT_FOLDER: &str =
+        "This folder is trusted via the bolded entries in the trusted folders below."; // nls 24705
+    pub const TRUSTED_VIA_PARENT_WORKSPACE: &str =
+        "This workspace is trusted via the bolded entries in the trusted folders below."; // nls 24712
+    pub const TRUSTED_BY_NATURE: &str =
+        "This window is trusted by nature of the workspace that is opened."; // nls 24689
+    pub const FOLDERS_TITLE: &str = "Trusted Folders & Workspaces"; // nls 24685
+    pub const FOLDERS_DESCRIPTION: &str =
+        "You trust the following folders, their subfolders, and workspace files."; // nls 24686
+    pub const FOLDERS_EMPTY: &str = "You haven't trusted any folders or workspace files yet."; // nls 24671
+    pub const COLUMN_HOST: &str = "Host"; // nls 24666
+    pub const COLUMN_PATH: &str = "Path"; // nls 24672
+    pub const HOST_LOCAL: &str = "Local"; // nls 24669
+    pub const EDIT_PATH: &str = "Edit Path"; // nls 24664
+    pub const OPEN_FILE_PICKER: &str = "Open File Picker"; // nls 24673
+    pub const DELETE_PATH: &str = "Delete Path"; // nls 24661
+    pub const ADD_FOLDER: &str = "Add Folder"; // nls 24659
+    pub const PICKER_TITLE: &str = "Select Folder To Trust"; // nls 24676
+    pub const PICKER_OPEN_LABEL: &str = "Trust Folder"; // nls 24701
+    pub const ROW_ARIA: &str = "{0}, trusted"; // nls 24684
 }
 
 /// The command a link or button runs to open the Manage Workspace Trust editor.
@@ -349,6 +407,7 @@ impl Workbench {
         self.trust.enabled = next.enabled;
         self.write_trust_context();
         self.apply_trust(next.trusted, window, cx);
+        self.sync_trust_editor(cx);
     }
 
     /// The user's decision: writes `Storage::workspace_trust`, then recomputes (a folder that
@@ -426,10 +485,9 @@ impl Workbench {
     }
 
     /// `workbench.trust.manage`: the Manage Workspace Trust editor.
-    pub fn manage_workspace_trust(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn manage_workspace_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.trust_prompts.manage_calls += 1;
-        // The editor arrives with the Workspace Trust editor task; until then the status bar
-        // says where things stand.
+        self.open_pane(crate::documents::PaneKind::WorkspaceTrust, window, cx);
         cx.notify();
     }
 

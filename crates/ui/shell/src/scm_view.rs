@@ -114,7 +114,7 @@ impl Workbench {
     }
 
     /// A link or button target: a web page opens in the browser, a command runs.
-    fn open_welcome_target(
+    pub(crate) fn open_welcome_target(
         &mut self,
         target: &str,
         window: &mut gpui::Window,

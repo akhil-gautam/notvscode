@@ -139,7 +139,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         // A diff tab's panes have their own decorations.
-        let Some(doc) = self.doc(id).filter(|d| d.diff.is_none()) else {
+        let Some(doc) = self
+            .doc(id)
+            .filter(|d| d.diff.is_none() && d.pane.is_none())
+        else {
             return;
         };
         let view = doc.view.clone();

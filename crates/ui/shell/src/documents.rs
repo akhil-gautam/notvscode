@@ -40,6 +40,30 @@ pub(crate) struct AgentWriteRefused {
     pub stale: bool,
 }
 
+/// The editors that are not text: a view of their own in a tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaneKind {
+    WorkspaceTrust,
+}
+
+impl PaneKind {
+    /// The tab's name.
+    pub fn title(&self) -> &'static str {
+        match self {
+            PaneKind::WorkspaceTrust => crate::trust::strings::EDITOR_INPUT_NAME,
+        }
+    }
+}
+
+/// What a pane tab shows.
+#[derive(Clone)]
+pub struct PaneDoc {
+    pub kind: PaneKind,
+    pub view: gpui::AnyView,
+    /// What the view takes the keyboard with.
+    pub focus: gpui::FocusHandle,
+}
+
 pub struct Document {
     pub id: DocId,
     /// The file on disk (or to be created), as it was opened or saved: VS Code keeps the
@@ -58,6 +82,9 @@ pub struct Document {
     pub view: Entity<EditorView>,
     /// A diff tab (`view` is its modified pane): no path, never dirty, never saved.
     pub diff: Option<crate::diff_editor::DiffDoc>,
+    /// A pane tab (Manage Workspace Trust): its own view instead of an editor (`view` is an
+    /// empty placeholder), no path, never dirty, never saved.
+    pub pane: Option<PaneDoc>,
     pub meta: FileMeta,
     /// The file's stamp when this document last read or wrote it: a different one on disk
     /// means the file changed behind its back.
@@ -330,12 +357,13 @@ impl Document {
     pub fn has_unsaved_edits(&self, cx: &App) -> bool {
         !self.loading
             && self.diff.is_none()
+            && self.pane.is_none()
             && self.view.read(cx).editor().alternative_version() != self.saved_version
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {
         let ed = self.view.read(cx).editor();
-        if self.loading || self.diff.is_some() {
+        if self.loading || self.diff.is_some() || self.pane.is_some() {
             false
         } else if self.new_file {
             true
@@ -664,6 +692,7 @@ impl Workbench {
             loading: false,
             view,
             diff: None,
+            pane: None,
             meta,
             disk: None,
             conflict: false,
@@ -905,9 +934,14 @@ impl Workbench {
         if std::mem::take(&mut self.preserve_focus) {
             // A single click in the tree: the editor shows, the tree keeps focus.
         } else {
-            match self.active_view() {
-                Some(view) => window.focus(&view.focus_handle(cx), cx),
-                None => window.focus(&self.focus_handle, cx),
+            let pane = self
+                .active_document()
+                .and_then(|d| d.pane.as_ref())
+                .map(|p| p.focus.clone());
+            match (pane, self.active_view()) {
+                (Some(handle), _) => window.focus(&handle, cx),
+                (None, Some(view)) => window.focus(&view.focus_handle(cx), cx),
+                (None, None) => window.focus(&self.focus_handle, cx),
             }
         }
         // `explorer.autoReveal`: the tree follows the active editor when it changes.
@@ -1063,7 +1097,7 @@ impl Workbench {
         };
         let dir = self.default_save_dir();
         let doc = &self.documents[ix];
-        if doc.loading || doc.diff.is_some() {
+        if doc.loading || doc.diff.is_some() || doc.pane.is_some() {
             return Task::ready(false);
         }
         self.documents[ix].conflict = false;
@@ -2188,6 +2222,9 @@ impl Workbench {
 fn doc_name(doc: &Document, cx: &App) -> String {
     if let Some(diff) = &doc.diff {
         return diff.change.title.clone();
+    }
+    if let Some(pane) = &doc.pane {
+        return pane.kind.title().to_string();
     }
     if let Some(path) = &doc.path {
         return path

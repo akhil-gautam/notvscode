@@ -31,3 +31,20 @@ pub fn file_icon(path: &Path, label_size: f32, label_fg: Hsla, cx: &App) -> Div 
         .text_color(icon.color.map(hsla_of).unwrap_or(label_fg))
         .child(icon.character.to_string())
 }
+
+/// The icon slot of a pane tab: its codicon (the Workspace Trust editor's is the shield) in
+/// the width a file icon has.
+pub fn pane_icon(kind: &crate::documents::PaneKind, _label_size: f32, fg: Hsla) -> Div {
+    let glyph = match kind {
+        crate::documents::PaneKind::WorkspaceTrust => nv_icons::Icon::Shield,
+    };
+    div()
+        .flex_none()
+        .w(px(FILE_ICON_WIDTH))
+        .mr(px(FILE_ICON_GAP))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(nv_icons::icon(glyph, px(FILE_ICON_WIDTH), fg))
+}

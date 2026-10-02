@@ -798,7 +798,13 @@ impl Workbench {
                                     .bg(top),
                             )
                         })
-                        .child(file_icon(doc.icon_path(), l::TAB_FONT, st.foreground, cx))
+                        .child(match &doc.pane {
+                            // A pane's tab has its icon where a file has its file icon.
+                            Some(pane) => {
+                                crate::file_icons::pane_icon(&pane.kind, l::TAB_FONT, st.foreground)
+                            }
+                            None => file_icon(doc.icon_path(), l::TAB_FONT, st.foreground, cx),
+                        })
                         .child(
                             div()
                                 .flex_none()
@@ -989,9 +995,10 @@ impl Workbench {
             Some(doc) => column
                 .child(self.render_tabs(gi, cx))
                 .child(self.render_breadcrumbs(gi, doc, cx))
-                .child(match &doc.diff {
-                    Some(diff) => body.child(diff.editor.clone()),
-                    None => body.child(doc.view.clone()),
+                .child(match (&doc.diff, &doc.pane) {
+                    (_, Some(pane)) => body.child(pane.view.clone()),
+                    (Some(diff), None) => body.child(diff.editor.clone()),
+                    (None, None) => body.child(doc.view.clone()),
                 }),
             None => column.child(body),
         }
