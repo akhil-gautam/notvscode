@@ -23,20 +23,27 @@ const CURSOR_HISTORY_LIMIT: usize = 50;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorOptions {
     pub tab_size: u32,
+    /// `editor.indentSize`: the columns one indent moves by (Tab, indent and outdent lines,
+    /// indent guides). `None` follows `tab_size`.
+    pub indent_size: Option<u32>,
     pub insert_spaces: bool,
     pub auto_closing_brackets: bool,
     pub word_separators: String,
     pub read_only: bool,
+    /// `editor.scrollBeyondLastLine`: the last line can scroll up to the top of the viewport.
+    pub scroll_beyond_last_line: bool,
 }
 
 impl Default for EditorOptions {
     fn default() -> Self {
         Self {
             tab_size: 4,
+            indent_size: None,
             insert_spaces: true,
             auto_closing_brackets: true,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             read_only: false,
+            scroll_beyond_last_line: true,
         }
     }
 }
@@ -486,10 +493,14 @@ impl Editor {
     }
 
     /// Clamped to `0..=` the last row's layout row (VS Code lets the last line scroll to the
-    /// top).
+    /// top), or, with `editor.scrollBeyondLastLine` off, to where the last row is at the
+    /// bottom of the viewport.
     pub fn set_scroll_row(&mut self, row: f32) {
         let last = self.display_map.row_count(&self.rope()).saturating_sub(1);
-        let max = self.layout_row(last);
+        let mut max = self.layout_row(last);
+        if !self.options.scroll_beyond_last_line {
+            max = (max + 1.0 - self.viewport_rows as f32).max(0.0);
+        }
         self.scroll_row = row.clamp(0.0, max);
     }
 
@@ -559,9 +570,16 @@ impl Editor {
     pub(crate) fn eol(&self) -> &'static str {
         self.line_ending().as_str()
     }
+    /// The columns one indent moves by: `editor.indentSize`, else the tab size.
+    pub fn indent_size(&self) -> u32 {
+        self.options
+            .indent_size
+            .unwrap_or(self.options.tab_size)
+            .clamp(1, MAX_TAB_SIZE)
+    }
     pub(crate) fn indent_unit(&self) -> String {
         if self.options.insert_spaces {
-            " ".repeat(self.options.tab_size as usize)
+            " ".repeat(self.indent_size() as usize)
         } else {
             "\t".to_string()
         }

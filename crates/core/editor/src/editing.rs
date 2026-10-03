@@ -517,7 +517,7 @@ pub fn tab(ed: &mut Editor, args: &Args) -> R {
     if multi_line {
         return own_undo_step(ed, |ed| lines::indent_lines(ed, args));
     }
-    let tab = ed.options.tab_size;
+    let tab = ed.indent_size();
     let spaces = ed.options.insert_spaces;
     let edits: Vec<(Range<usize>, String)> = ed
         .selections

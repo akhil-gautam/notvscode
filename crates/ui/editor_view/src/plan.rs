@@ -1061,7 +1061,7 @@ fn indent_guide_rects(
         let past = (last + 1).min(editor.rope().len_lines().saturating_sub(1));
         editor.active_indent_guide(line, first, past)
     });
-    let step = editor.options.tab_size as f32 * state.guides.space_width;
+    let step = editor.indent_size() as f32 * state.guides.space_width;
     let scale = if state.guides.scale > 0.0 {
         state.guides.scale
     } else {

@@ -481,3 +481,32 @@ fn wrapping_has_no_horizontal_scroll_but_a_wrap_column_can(cx: &mut TestAppConte
         assert_eq!(max > 0.0, scrolls, "{mode:?}: {max}");
     }
 }
+
+#[gpui::test]
+fn the_style_carries_indent_size_and_scroll_beyond_last_line_to_the_editor(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = open(cx, "a\nb", WordWrap::Off, 80);
+    let read = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            (
+                v.editor().options.indent_size,
+                v.editor().options.scroll_beyond_last_line,
+            )
+        })
+    };
+    assert_eq!(read(&view, cx), (None, true));
+    view.update(cx, |v, cx| {
+        let mut style = v.style().clone();
+        style.display.indent_size = nv_settings::IndentSize::Columns(2);
+        style.display.scroll_beyond_last_line = false;
+        v.set_style(style, cx);
+    });
+    assert_eq!(read(&view, cx), (Some(2), false));
+    view.update(cx, |v, cx| {
+        let mut style = v.style().clone();
+        style.display.indent_size = nv_settings::IndentSize::TabSize;
+        v.set_style(style, cx);
+    });
+    assert_eq!(read(&view, cx), (None, false));
+}

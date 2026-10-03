@@ -301,7 +301,9 @@ fn ws_edit(at: usize, old: &str, new: &str) -> (Range<usize>, String) {
 /// tab stop, each row once. Like VS Code's ShiftCommand, indenting skips an empty row only
 /// when the selection covering it spans several rows.
 fn shift_lines(ed: &mut Editor, indent: bool) -> R {
+    // The width of what is there follows the tab size; the step is the indent size.
     let tab = ed.options.tab_size as usize;
+    let step = ed.indent_size() as usize;
     let spaces = ed.options.insert_spaces;
     let mut rows: Vec<usize> = Vec::new();
     for r in ed.selections.ranges() {
@@ -317,11 +319,11 @@ fn shift_lines(ed: &mut Editor, indent: bool) -> R {
         let ws = leading_ws(&line);
         let w = ws_width(ws, tab);
         let target = if indent {
-            w - w % tab + tab
+            w - w % step + step
         } else if w == 0 {
             continue;
         } else {
-            (w - 1) / tab * tab
+            (w - 1) / step * step
         };
         let new = ws_for_width(target, tab, spaces);
         edits.push(ws_edit(ed.line_start(row), ws, &new));

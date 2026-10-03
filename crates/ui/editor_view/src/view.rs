@@ -370,7 +370,27 @@ impl EditorView {
             _subscriptions: subs,
         };
         this.sync_folding_options();
+        this.sync_display_options();
         this
+    }
+
+    /// The settings the editor itself consumes: `editor.indentSize` (a number of columns, or
+    /// the tab size) and `editor.scrollBeyondLastLine`.
+    fn sync_display_options(&mut self) {
+        let d = &self.style.display;
+        let indent_size = match d.indent_size {
+            nv_settings::IndentSize::TabSize => None,
+            nv_settings::IndentSize::Columns(n) => Some(n),
+        };
+        let beyond = d.scroll_beyond_last_line;
+        if self.editor.options.indent_size != indent_size
+            || self.editor.options.scroll_beyond_last_line != beyond
+        {
+            self.editor.options.indent_size = indent_size;
+            self.editor.options.scroll_beyond_last_line = beyond;
+            let row = self.editor.scroll_row();
+            self.editor.set_scroll_row(row);
+        }
     }
 
     pub fn editor(&self) -> &Editor {
@@ -389,6 +409,7 @@ impl EditorView {
         if self.editor.folding_options() != self.folding_options() {
             self.sync_folding_options();
         }
+        self.sync_display_options();
         self.cache.clear();
         self.forget_rows();
         self.digit_width = None;
@@ -455,6 +476,7 @@ impl EditorView {
         self.editor = editor;
         self.fold_press = None;
         self.sync_folding_options();
+        self.sync_display_options();
         // The zones, link and message were the old editor's.
         self.inline_items.clear();
         self.inline_hover = None;

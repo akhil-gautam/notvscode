@@ -337,7 +337,7 @@ impl Editor {
             rows,
             count,
             &|r| self.row_indent(r),
-            self.options.tab_size,
+            self.indent_size(),
             self.language().brackets.off_side,
         )
     }
@@ -352,7 +352,7 @@ impl Editor {
             max_row,
             count,
             &|r| self.row_indent(r),
-            self.options.tab_size,
+            self.indent_size(),
             self.language().brackets.off_side,
         )
     }
