@@ -670,6 +670,17 @@ fn an_edit_that_keeps_the_row_count_updates_the_index_in_place() {
     assert_eq!(map.index_builds(), builds + 1);
 }
 
+/// A map that went through edits must equal one built from scratch for the same text, wrap and
+/// hidden rows.
+fn same_as_fresh(map: &DisplayMap, rope: &Rope, column: u32) {
+    let mut fresh = DisplayMap::new(4);
+    fresh.set_wrap(rope, Some(spec(column)));
+    fresh.set_hidden(rope, map.hidden().to_vec());
+    assert_eq!(map.row_count(rope), fresh.row_count(rope));
+    let all = |m: &DisplayMap| m.lines(rope, 0..m.row_count(rope), &[]);
+    assert_eq!(all(map), all(&fresh));
+}
+
 #[test]
 fn a_hidden_row_stays_hidden_through_a_point_update() {
     let mut rope = Rope::from_str(&long_file(300));
@@ -681,15 +692,116 @@ fn a_hidden_row_stays_hidden_through_a_point_update() {
     rope.insert(at, "word word word word word word word ")
         .unwrap();
     map.lines_replaced(&rope, 205, 1, 1);
-    // The edit is inside a hidden range, which the map cuts: that is a rebuild, and the
-    // rows must still agree with a fresh map.
-    let _ = builds;
-    let mut fresh = DisplayMap::new(4);
-    fresh.set_wrap(&rope, Some(spec(20)));
-    fresh.set_hidden(&rope, map.hidden().to_vec());
-    assert_eq!(map.row_count(&rope), fresh.row_count(&rope));
-    let all = |m: &DisplayMap| m.lines(&rope, 0..m.row_count(&rope), &[]);
-    assert_eq!(all(&map), all(&fresh));
+    // `lines_replaced` cuts the hidden range at the edited rows (the editor hands the fold
+    // back right after), so this is the rebuild path.
+    assert_eq!(map.hidden(), &[200..205, 206..210]);
+    assert!(map.index_builds() > builds);
+    same_as_fresh(&map, &rope, 20);
+    map.set_hidden(&rope, vec![200..210]);
+    same_as_fresh(&map, &rope, 20);
+}
+
+#[test]
+fn a_point_update_with_a_fold_elsewhere_leaves_the_fold_and_the_index_alone() {
+    let mut rope = Rope::from_str(&long_file(300));
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(&rope, Some(spec(20)));
+    map.set_hidden(&rope, vec![200..210]);
+    let builds = map.index_builds();
+    // A row below the fold starts to wrap, then one above it; then the same rows shrink back.
+    for (row, text) in [
+        (250, "word word word word word word word "),
+        (50, "word word word word word word "),
+    ] {
+        let at = rope.line_to_byte(row);
+        rope.insert(at, text).unwrap();
+        map.lines_replaced(&rope, row as u32, 1, 1);
+        assert_eq!(map.hidden(), &[200..210]);
+        same_as_fresh(&map, &rope, 20);
+    }
+    assert_eq!(map.index_builds(), builds, "same row counts: point updates");
+    for row in [250usize, 50] {
+        let at = rope.line_to_byte(row);
+        rope.remove(at..at + 20).unwrap();
+        map.lines_replaced(&rope, row as u32, 1, 1);
+        same_as_fresh(&map, &rope, 20);
+    }
+    assert_eq!(map.index_builds(), builds);
+}
+
+proptest! {
+    /// The in-place paths of `lines_replaced` (same row count: typing, deleting inside a line,
+    /// and edits that swap two rows for two others) against a map built from scratch, with
+    /// folds and wrapping in any state.
+    #[test]
+    fn same_count_edits_match_a_fresh_map_with_folds_and_wrap(
+        lines in proptest::collection::vec(
+            proptest::collection::vec(prop::sample::select(vec!['a', 'b', ' ', 'c', '日']), 0..50)
+                .prop_map(|v| v.into_iter().collect::<String>()),
+            6..40,
+        ),
+        column in 5u32..30,
+        fold in (1usize..40, 1usize..6),
+        edits in proptest::collection::vec(
+            (0usize..1000, 0u8..3, proptest::collection::vec(prop::sample::select(vec!['a', ' ', 'b', '日']), 1..30)),
+            1..12,
+        ),
+    ) {
+        let mut rope = Rope::from_str(&lines.join("\n"));
+        let mut map = DisplayMap::new(4);
+        map.set_wrap(&rope, Some(spec(column)));
+        let n = rope.len_lines();
+        let start = 1 + fold.0 % (n - 1);
+        let end = (start + fold.1).min(n);
+        map.set_hidden(&rope, vec![start as u32..end as u32]);
+        for (pick, kind, text) in edits {
+            let text: String = text.into_iter().collect();
+            let row = pick % rope.len_lines();
+            let range = rope.line_range(row);
+            let builds = map.index_builds();
+            let hidden_before = map.hidden().to_vec();
+            let (first, old_len, new_len) = match kind {
+                // Type at the start of the row.
+                0 => {
+                    rope.insert(range.start, &text).unwrap();
+                    (row, 1, 1)
+                }
+                // Delete up to its first characters (never the newline).
+                1 => {
+                    let line = rope.slice(range.clone()).into_owned();
+                    let cut: usize = line.chars().take(text.len()).map(char::len_utf8).sum();
+                    rope.remove(range.start..range.start + cut).unwrap();
+                    (row, 1, 1)
+                }
+                // Swap this row and the next for two other rows: net zero.
+                _ => {
+                    if row + 1 >= rope.len_lines() {
+                        continue;
+                    }
+                    let next = rope.line_range(row + 1);
+                    rope.remove(range.start..next.end).unwrap();
+                    rope.insert(range.start, &format!("{text}\n{text}")).unwrap();
+                    (row, 2, 2)
+                }
+            };
+            map.lines_replaced(&rope, first as u32, old_len, new_len);
+            // A same-row edit outside the fold is a point update; one inside cuts the fold
+            // (rebuild), and the editor hands the fold back.
+            let inside = hidden_before.iter().any(|r| r.start <= first as u32 + old_len - 1 && (first as u32) < r.end);
+            if kind < 2 && !inside {
+                prop_assert_eq!(map.index_builds(), builds, "a same-row edit is a point update");
+            }
+            let mut fresh = DisplayMap::new(4);
+            fresh.set_wrap(&rope, Some(spec(column)));
+            fresh.set_hidden(&rope, map.hidden().to_vec());
+            prop_assert_eq!(map.row_count(&rope), fresh.row_count(&rope));
+            let all = |m: &DisplayMap| m.lines(&rope, 0..m.row_count(&rope), &[]);
+            prop_assert_eq!(all(&map), all(&fresh));
+            map.set_hidden(&rope, hidden_before.clone());
+            fresh.set_hidden(&rope, hidden_before);
+            prop_assert_eq!(all(&map), all(&fresh));
+        }
+    }
 }
 
 #[test]
