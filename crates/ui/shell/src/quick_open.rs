@@ -448,6 +448,7 @@ impl Workbench {
             AccessRow::Offset(offset) => {
                 self.close_quick(window, cx);
                 if let Some(view) = self.active_view() {
+                    self.with_selection_source(crate::navigation::SelectionSource::Jump, cx);
                     view.update(cx, |v, cx| v.update_editor(cx, |e| e.go_to_offset(offset)));
                 }
             }
@@ -461,7 +462,14 @@ impl Workbench {
                     // `Range.collapseToStart`.
                     (Some(r), _) => {
                         let at = nv_lsp::lsp::Range::new(r.start, r.start);
-                        self.reveal_lsp_range(path, at, true, window, cx);
+                        self.reveal_lsp_range_as(
+                            path,
+                            at,
+                            true,
+                            crate::navigation::SelectionSource::Jump,
+                            window,
+                            cx,
+                        );
                     }
                     (None, Some((server, symbol))) => {
                         self.workspace_symbol_open(path, server, *symbol, window, cx)
@@ -503,6 +511,7 @@ impl Workbench {
         let Some(goto) = self.pending_goto.take() else {
             return;
         };
+        self.with_selection_source(crate::navigation::SelectionSource::Navigation, cx);
         let input = match goto.column {
             Some(c) => format!("{}:{c}", goto.line),
             None => goto.line.to_string(),

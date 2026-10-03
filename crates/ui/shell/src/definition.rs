@@ -395,7 +395,14 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let start = lsp::Range::new(range.start, range.start);
-        self.reveal_lsp_range(path.to_path_buf(), start, true, window, cx);
+        self.reveal_lsp_range_as(
+            path.to_path_buf(),
+            start,
+            true,
+            crate::navigation::SelectionSource::Jump,
+            window,
+            cx,
+        );
     }
 
     /// With cmd held the pointer is over `offset` (or left the text): the word there is a

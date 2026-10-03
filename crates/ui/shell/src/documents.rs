@@ -2308,6 +2308,7 @@ impl Workbench {
     ) {
         if ev == EditorEvent::Changed {
             self.catch_up_views(id, from, cx);
+            self.nav_editor_changed(id, from, cx);
         }
         if let EditorEvent::ContextMenu(position) = ev {
             self.show_editor_context_menu(id, from, position, window, cx);
@@ -2455,6 +2456,7 @@ impl Workbench {
             self.edited = edited;
         }
         self.refresh_breadcrumbs(cx);
+        self.nav_sync(cx);
         self.note_session_dirty(cx);
         cx.notify();
     }

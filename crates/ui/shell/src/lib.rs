@@ -30,6 +30,7 @@ pub mod lsp;
 pub mod markdown_view;
 pub mod marker_widget;
 pub mod menus;
+pub mod navigation;
 pub mod palette_commands;
 pub mod panel;
 pub mod parameter_hints;
@@ -86,7 +87,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 109] = [
+pub const CONTEXT_KEYS: [&str; 118] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -119,6 +120,15 @@ pub const CONTEXT_KEYS: [&str; 109] = [
     "treeElementHasParent",
     "treeElementHasChild",
     "viewContainer.workbench.view.explorer.enabled",
+    "canNavigateBack",
+    "canNavigateForward",
+    "canNavigateBackInNavigationLocations",
+    "canNavigateForwardInNavigationLocations",
+    "canNavigateToLastNavigationLocation",
+    "canNavigateBackInEditLocations",
+    "canNavigateForwardInEditLocations",
+    "canNavigateToLastEditLocation",
+    "canReopenClosedEditor",
     "viewContainer.workbench.view.debug.enabled",
     "viewContainer.workbench.view.extensions.enabled",
     "explorerResourceReadonly",

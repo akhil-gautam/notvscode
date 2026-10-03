@@ -187,6 +187,14 @@ impl<D: Copy + PartialEq> NavStack<D> {
         self.navigating
     }
 
+    /// Marks the stack as navigating (or not) from outside. For a host whose `open` cannot
+    /// run inside a `go_*` call (it needs the stack's owner), and which instead takes the
+    /// entry the call returned and opens it with the flag set: what the editor reports
+    /// meanwhile only moves the current state, as in `notify_navigation`.
+    pub fn set_navigating(&mut self, navigating: bool) {
+        self.navigating = navigating;
+    }
+
     /// The active pane changed or its selection did (`notifyNavigation`).
     pub fn notify_navigation(&mut self, pane: Pane<D>, reason: Option<Reason>) {
         match pane {

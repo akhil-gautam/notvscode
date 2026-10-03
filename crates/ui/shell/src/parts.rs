@@ -13,7 +13,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Div, DragMoveEvent, ElementId, FontWeight, Hsla, MouseButton,
-    MouseDownEvent, Render, SharedString, Stateful, Window, div, prelude::*, px, relative,
+    MouseDownEvent, NavigationDirection, Render, SharedString, Stateful, Window, div, prelude::*,
+    px, relative,
 };
 use nv_icons::{Icon, icon};
 use nv_widgets::sash::{SASH_SIZE, SashAxis, SashColors, SashDrag, sash};
@@ -257,14 +258,39 @@ impl Workbench {
             toolbar_button(id, i, fg, hover)
                 .on_click(cx.listener(move |wb, _, window, cx| wb.run_command(cmd, window, cx)))
         };
-        // No navigation history yet: VS Code draws back/forward disabled then.
+        // The arrows are drawn disabled while there is nowhere to go, as VS Code does.
         let disabled = hsla_of(c.disabled_foreground);
+        let (can_back, can_forward) = self.title_nav_enabled();
+        let arrow = |id: &'static str, i: Icon, enabled: bool, title: &str, cmd: &'static str| {
+            let tip = self.nav_tooltip(title, cmd, cx);
+            let button = if enabled {
+                command(id, cmd, i)
+            } else {
+                disabled_button(id, i, disabled)
+            };
+            button.tooltip(move |_, cx| {
+                cx.new(|_| crate::code_actions::ReasonTip(tip.clone()))
+                    .into()
+            })
+        };
         let nav = div()
             .flex()
             .gap(px(l::TOOLBAR_GAP))
             .pr(px(l::NAV_GAP))
-            .child(disabled_button("title-back", Icon::ArrowLeft, disabled))
-            .child(disabled_button("title-forward", Icon::ArrowRight, disabled));
+            .child(arrow(
+                "title-back",
+                Icon::ArrowLeft,
+                can_back,
+                "Go Back",
+                "workbench.action.navigateBack",
+            ))
+            .child(arrow(
+                "title-forward",
+                Icon::ArrowRight,
+                can_forward,
+                "Go Forward",
+                "workbench.action.navigateForward",
+            ));
         let command_center = div()
             .id("command-center")
             .debug_selector(|| "command-center".into())
@@ -1424,6 +1450,23 @@ impl Render for Workbench {
             .bg(hsla_of(c.shell))
             .font_family(".SystemUIFont")
             .text_size(px(13.))
+            // The mouse's back and forward buttons (`workbench.editor.mouseBackForwardToNavigate`).
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|wb, _, window, cx| {
+                    if wb.mouse_navigates() {
+                        wb.go_back(window, cx);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|wb, _, window, cx| {
+                    if wb.mouse_navigates() {
+                        wb.go_forward(window, cx);
+                    }
+                }),
+            )
             .children(banner)
             .child(title_bar)
             .child(

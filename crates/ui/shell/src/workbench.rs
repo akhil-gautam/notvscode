@@ -161,6 +161,14 @@ pub struct Workbench {
     /// The active editor the tree last revealed: `explorer.autoReveal` follows changes of
     /// the active editor, not every focus of it.
     pub(crate) revealed_editor: Option<(DocId, PathBuf)>,
+    /// The navigation history (Back, Forward, Last Edit Location).
+    pub nav: nv_workspace::nav_history::NavStacks<DocId>,
+    /// Why the next selection change the shell makes happens; read and reset by the event.
+    pub(crate) selection_source: crate::navigation::SelectionSource,
+    /// What the history last saw of the tabs and the text.
+    pub(crate) nav_tracking: crate::navigation::NavTracking,
+    /// The source the pending LSP selection is shown with.
+    pub(crate) pending_lsp_source: crate::navigation::SelectionSource,
     /// Which view the side bar shows.
     pub sidebar_view: crate::search_view::SidebarView,
     /// The Search view (created when first shown).
@@ -450,6 +458,10 @@ impl Workbench {
             synced_views: Vec::new(),
             pin_hover: None,
             revealed_editor: None,
+            nav: Default::default(),
+            selection_source: Default::default(),
+            nav_tracking: Default::default(),
+            pending_lsp_source: crate::navigation::SelectionSource::Navigation,
             sidebar_view: Default::default(),
             search: None,
             pending_selection: None,
@@ -587,6 +599,7 @@ impl Workbench {
         self.write_scm_context(&mut view);
         self.write_peek_context(&mut view);
         self.write_references_context(&mut view);
+        self.write_nav_context(&mut view);
         if let Some((doc, focused)) = self.documents.iter().find_map(|d| {
             d.views()
                 .map(|(_, v)| v)

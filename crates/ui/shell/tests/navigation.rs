@@ -1,0 +1,364 @@
+//! Back, Forward and Last Edit Location: what the history records, what the commands go
+//! to, the title bar's arrows and the mouse's back and forward buttons.
+mod support;
+
+use gpui::{
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, NavigationDirection, TestAppContext,
+    VisualTestContext,
+};
+use nv_workspace::OpenMode;
+use support::{Harness, setup};
+
+fn open_all(h: &Harness, cx: &mut TestAppContext, names: &[&str]) {
+    for name in names {
+        let path = h.file(name, &lines(40));
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.open_path_with(path, OpenMode::Pinned, window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+fn lines(n: u32) -> String {
+    (1..=n).map(|i| format!("line {i}\n")).collect()
+}
+
+fn keys(h: &Harness, cx: &mut TestAppContext, keys: &str) {
+    cx.simulate_keystrokes(h.any, keys);
+    cx.run_until_parked();
+}
+
+fn active(h: &Harness, cx: &mut TestAppContext) -> String {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.active_document()
+                .map(|d| d.file_name())
+                .unwrap_or_default()
+        })
+        .unwrap()
+}
+
+/// The 1-based line of the active editor's cursor.
+fn cursor_line(h: &Harness, cx: &mut TestAppContext) -> u32 {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view()
+                .unwrap()
+                .read(cx)
+                .editor()
+                .cursor_position()
+                .0
+        })
+        .unwrap()
+}
+
+/// `(selections, edits, navigations)` lengths.
+fn stack_lens(h: &Harness, cx: &mut TestAppContext) -> (usize, usize, usize) {
+    h.window
+        .update(cx, |wb, _, _| {
+            (
+                wb.nav.selections.len(),
+                wb.nav.edits.len(),
+                wb.nav.navigations.len(),
+            )
+        })
+        .unwrap()
+}
+
+fn can(h: &Harness, cx: &mut TestAppContext) -> (bool, bool) {
+    h.window
+        .update(cx, |wb, _, _| (wb.can_go_back(), wb.can_go_forward()))
+        .unwrap()
+}
+
+fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn back_goes_to_the_previous_file_and_forward_returns(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    keys(&h, cx, "ctrl--");
+    assert_eq!(active(&h, cx), "b.txt");
+    keys(&h, cx, "ctrl--");
+    assert_eq!(active(&h, cx), "a.txt");
+    keys(&h, cx, "ctrl-shift--");
+    assert_eq!(active(&h, cx), "b.txt");
+}
+
+#[gpui::test]
+fn back_returns_to_the_cursor_position_it_left(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    // Go to line 30 (a jump), then leave for another file.
+    keys(&h, cx, "ctrl-g");
+    cx.simulate_input(h.any, "30");
+    keys(&h, cx, "enter");
+    assert_eq!(cursor_line(&h, cx), 30);
+    open_all(&h, cx, &["b.txt"]);
+    assert_eq!(cursor_line(&h, cx), 1);
+    keys(&h, cx, "ctrl--");
+    assert_eq!(active(&h, cx), "a.txt");
+    assert_eq!(cursor_line(&h, cx), 30);
+}
+
+#[gpui::test]
+fn a_jump_keeps_where_it_came_from(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    keys(&h, cx, "ctrl-g");
+    cx.simulate_input(h.any, "30");
+    keys(&h, cx, "enter");
+    // One file, two places: back goes to line 1 and forward to line 30.
+    keys(&h, cx, "ctrl--");
+    assert_eq!(cursor_line(&h, cx), 1);
+    keys(&h, cx, "ctrl-shift--");
+    assert_eq!(cursor_line(&h, cx), 30);
+}
+
+#[gpui::test]
+fn back_after_closing_the_file_skips_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    h.click(cx, "tab-1");
+    assert_eq!(active(&h, cx), "b.txt");
+    keys(&h, cx, "cmd-w");
+    h.click(cx, "tab-1");
+    assert_eq!(active(&h, cx), "c.txt");
+    keys(&h, cx, "ctrl--");
+    assert_eq!(active(&h, cx), "a.txt");
+    let gone = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.nav
+                .selections
+                .entries()
+                .iter()
+                .any(|e| wb.doc(e.doc).is_none())
+        })
+        .unwrap();
+    assert!(!gone, "no entry names a closed file");
+}
+
+#[gpui::test]
+fn back_into_a_group_that_was_closed_skips_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    keys(&h, cx, "cmd-\\");
+    open_all(&h, cx, &["c.txt"]);
+    assert_eq!(h.window.update(cx, |wb, _, _| wb.groups.len()).unwrap(), 2);
+    run(&h, cx, "workbench.action.closeGroup");
+    assert_eq!(h.window.update(cx, |wb, _, _| wb.groups.len()).unwrap(), 1);
+    keys(&h, cx, "ctrl--");
+    assert_eq!(active(&h, cx), "a.txt");
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.groups.len()).unwrap(),
+        1,
+        "no group came back"
+    );
+}
+
+#[gpui::test]
+fn typing_does_not_flood_the_stack(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    cx.simulate_input(h.any, &"x".repeat(200));
+    cx.run_until_parked();
+    let (selections, edits, _) = stack_lens(&h, cx);
+    assert_eq!((selections, edits), (1, 1));
+}
+
+#[gpui::test]
+fn moving_the_cursor_a_few_lines_replaces_the_entry(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    keys(&h, cx, "down down down");
+    assert_eq!(cursor_line(&h, cx), 4);
+    assert_eq!(stack_lens(&h, cx).0, 1);
+    // Far away it adds one.
+    keys(&h, cx, "cmd-down");
+    assert_eq!(stack_lens(&h, cx).0, 2);
+}
+
+#[gpui::test]
+fn forward_entries_are_dropped_after_a_new_navigation(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    keys(&h, cx, "ctrl--");
+    assert_eq!(can(&h, cx), (true, true));
+    open_all(&h, cx, &["d.txt"]);
+    assert_eq!(can(&h, cx), (true, false));
+}
+
+#[gpui::test]
+fn go_to_last_edit_location_returns_to_the_edit(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    keys(&h, cx, "down down");
+    cx.simulate_input(h.any, "x");
+    cx.run_until_parked();
+    assert_eq!(cursor_line(&h, cx), 3);
+    open_all(&h, cx, &["b.txt", "c.txt"]);
+    keys(
+        &h,
+        cx,
+        "down down down down down down down down down down down down down down",
+    );
+    keys(&h, cx, "cmd-k cmd-q");
+    assert_eq!(active(&h, cx), "a.txt");
+    assert_eq!(cursor_line(&h, cx), 3);
+}
+
+#[gpui::test]
+fn the_can_navigate_context_keys_follow_the_stacks(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    assert!(!h.context_true(cx, "canNavigateBack"));
+    assert!(!h.context_true(cx, "canNavigateForward"));
+    open_all(&h, cx, &["a.txt"]);
+    assert!(!h.context_true(cx, "canNavigateBack"));
+    open_all(&h, cx, &["b.txt"]);
+    assert!(h.context_true(cx, "canNavigateBack"));
+    assert!(!h.context_true(cx, "canNavigateForward"));
+    keys(&h, cx, "ctrl--");
+    assert!(h.context_true(cx, "canNavigateForward"));
+    assert!(!h.context_true(cx, "canNavigateToLastEditLocation"));
+    cx.simulate_input(h.any, "x");
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "canNavigateToLastEditLocation"));
+    // Every key the history writes is false or true, never missing, so a `when` can test it.
+    for key in [
+        "canNavigateBackInNavigationLocations",
+        "canNavigateForwardInNavigationLocations",
+        "canNavigateToLastNavigationLocation",
+        "canNavigateBackInEditLocations",
+        "canNavigateForwardInEditLocations",
+        "canReopenClosedEditor",
+    ] {
+        assert!(
+            h.context(cx).get(key).is_some(),
+            "{key} is set by the history"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_title_bar_arrows_enable_with_history(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let enabled = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.title_nav_enabled())
+            .unwrap()
+    };
+    assert!(h.bounds(cx, "title-back").is_some());
+    assert!(h.bounds(cx, "title-forward").is_some());
+    assert_eq!(enabled(&h, cx), (false, false));
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(enabled(&h, cx), (true, false));
+    keys(&h, cx, "ctrl--");
+    assert_eq!(enabled(&h, cx), (true, true));
+    keys(&h, cx, "ctrl--");
+    assert_eq!(enabled(&h, cx), (false, true));
+}
+
+#[gpui::test]
+fn clicking_the_title_bar_arrows_navigates(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    h.click(cx, "title-back");
+    assert_eq!(active(&h, cx), "a.txt");
+    h.click(cx, "title-forward");
+    assert_eq!(active(&h, cx), "b.txt");
+    // Disabled, the arrow does nothing.
+    h.click(cx, "title-forward");
+    assert_eq!(active(&h, cx), "b.txt");
+}
+
+fn mouse_button(h: &Harness, cx: &mut TestAppContext, direction: NavigationDirection) {
+    let at = h.bounds(cx, "editor-card").unwrap().center();
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_event(MouseDownEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Navigate(direction),
+        click_count: 1,
+        first_mouse: false,
+    });
+    vcx.simulate_event(MouseUpEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Navigate(direction),
+        click_count: 1,
+    });
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn mouse_back_and_forward_buttons_navigate(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    mouse_button(&h, cx, NavigationDirection::Back);
+    assert_eq!(active(&h, cx), "a.txt");
+    mouse_button(&h, cx, NavigationDirection::Forward);
+    assert_eq!(active(&h, cx), "b.txt");
+}
+
+#[gpui::test]
+fn mouse_buttons_do_nothing_when_the_setting_is_off(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{ "workbench.editor.mouseBackForwardToNavigate": false }"#,
+    )
+    .unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    mouse_button(&h, cx, NavigationDirection::Back);
+    assert_eq!(active(&h, cx), "b.txt");
+}
+
+#[gpui::test]
+fn ctrl_minus_and_ctrl_shift_minus_resolve_to_back_and_forward(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    assert_eq!(h.resolves(cx, "ctrl--"), None, "nowhere to go back to");
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    assert_eq!(
+        h.resolves(cx, "ctrl--").as_deref(),
+        Some("workbench.action.navigateBack")
+    );
+    keys(&h, cx, "ctrl--");
+    assert_eq!(
+        h.resolves(cx, "ctrl-shift--").as_deref(),
+        Some("workbench.action.navigateForward")
+    );
+}
+
+#[gpui::test]
+fn the_navigation_stack_commands_exist_with_the_bundles_titles(cx: &mut TestAppContext) {
+    let _h = setup(cx);
+    let registry = cx.update(|cx| {
+        [
+            "workbench.action.navigateBack",
+            "workbench.action.navigateForward",
+            "workbench.action.navigateLast",
+            "workbench.action.navigateToLastEditLocation",
+            "workbench.action.navigateBackInEditLocations",
+            "workbench.action.navigateForwardInEditLocations",
+            "workbench.action.navigatePreviousInEditLocations",
+            "workbench.action.navigateBackInNavigationLocations",
+            "workbench.action.navigateForwardInNavigationLocations",
+            "workbench.action.navigatePreviousInNavigationLocations",
+            "workbench.action.navigateToLastNavigationLocation",
+        ]
+        .map(|id| cx.global::<nv_shell::Commands>().0.contains(id))
+    });
+    assert!(registry.iter().all(|r| *r), "{registry:?}");
+}

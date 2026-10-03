@@ -956,7 +956,14 @@ impl Workbench {
         };
         self.close_peek(true, window, cx);
         let start = lsp::Range::new(r.range.start, r.range.start);
-        self.reveal_lsp_range(r.path, start, pinned, window, cx);
+        self.reveal_lsp_range_as(
+            r.path,
+            start,
+            pinned,
+            crate::navigation::SelectionSource::Jump,
+            window,
+            cx,
+        );
     }
 
     /// `goToNextReference` / `goToPreviousReference` (F4, shift+F4): the editor goes to the
@@ -1002,7 +1009,14 @@ impl Workbench {
             }
         } else {
             self.pending_peek = Some((r.path.clone(), model, title));
-            self.reveal_lsp_range(r.path, start, false, window, cx);
+            self.reveal_lsp_range_as(
+                r.path,
+                start,
+                false,
+                crate::navigation::SelectionSource::Jump,
+                window,
+                cx,
+            );
             self.apply_pending_peek(window, cx);
         }
     }

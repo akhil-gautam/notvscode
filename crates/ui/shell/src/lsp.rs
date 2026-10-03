@@ -4,6 +4,7 @@
 //! `workspace/applyEdit`) are answered from the settings and the open documents, and a
 //! language whose server is not installed says so once in the status bar.
 use crate::documents::{DocId, update_workbench};
+use crate::navigation::SelectionSource;
 use crate::workbench::Workbench;
 use gpui::{App, Context, Global, Task, Window};
 use nv_keymap::ContextKeys;
@@ -567,6 +568,21 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reveal_lsp_range_as(path, range, pin, SelectionSource::Navigation, window, cx)
+    }
+
+    /// [`Workbench::reveal_lsp_range`] with the history's reason for the selection: a jump
+    /// (definitions, references, symbols) also keeps where it came from.
+    pub(crate) fn reveal_lsp_range_as(
+        &mut self,
+        path: PathBuf,
+        range: lsp::Range,
+        pin: bool,
+        source: SelectionSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_lsp_source = source;
         self.pending_lsp_selection = Some((path.clone(), range));
         self.preserve_focus = !pin;
         let mode = if pin {
@@ -598,6 +614,7 @@ impl Workbench {
         let Some((_, range)) = self.pending_lsp_selection.take() else {
             return;
         };
+        self.with_selection_source(self.pending_lsp_source, cx);
         view.update(cx, |v, cx| {
             v.update_editor(cx, |e| {
                 let bytes = nv_lsp::to_byte_range(&e.rope(), &range);

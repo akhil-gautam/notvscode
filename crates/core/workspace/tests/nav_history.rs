@@ -148,6 +148,21 @@ fn navigating_opens_the_entry_and_resets_the_flag() {
 }
 
 #[test]
+fn notifications_while_the_host_marks_the_stack_navigating_only_follow_the_state() {
+    let mut s = global();
+    s.notify_navigation(text(1, 1, 1), Some(Reason::User));
+    s.set_navigating(true);
+    s.notify_navigation(text(1, 1, 500), Some(Reason::User));
+    s.notify_navigation(text(1, 2, 1), None);
+    assert_eq!(lines(&s), [(1, 1)], "nothing was added");
+    s.set_navigating(false);
+    // The state followed: a nearby selection replaces the entry rather than adding.
+    s.notify_navigation(text(1, 2, 3), Some(Reason::User));
+    assert_eq!(s.len(), 1);
+    assert_eq!(lines(&s), [(2, 3)]);
+}
+
+#[test]
 fn removing_a_document_flattens_its_neighbours() {
     let mut s = global();
     s.notify_navigation(text(1, 1, 1), Some(Reason::User));

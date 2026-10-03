@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 266 implemented, 737 deferred
-# when keys: 102 implemented, 333 deferred
+# commands: 269 implemented, 734 deferred
+# when keys: 104 implemented, 331 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -211,6 +211,9 @@ implemented workbench.action.moveEditorToFirstGroup
 implemented workbench.action.moveEditorToLastGroup
 implemented workbench.action.moveEditorToNextGroup
 implemented workbench.action.moveEditorToPreviousGroup
+implemented workbench.action.navigateBack
+implemented workbench.action.navigateForward
+implemented workbench.action.navigateToLastEditLocation
 implemented workbench.action.nextEditor
 implemented workbench.action.openEditorAtIndex1
 implemented workbench.action.openEditorAtIndex2
@@ -889,11 +892,8 @@ deferred workbench.action.moveActiveEditorGroupDown
 deferred workbench.action.moveActiveEditorGroupLeft
 deferred workbench.action.moveActiveEditorGroupRight
 deferred workbench.action.moveActiveEditorGroupUp
-deferred workbench.action.navigateBack
-deferred workbench.action.navigateForward
 deferred workbench.action.navigateModalEditorNext
 deferred workbench.action.navigateModalEditorPrevious
-deferred workbench.action.navigateToLastEditLocation
 deferred workbench.action.newWindow
 deferred workbench.action.nextEditorInGroup
 deferred workbench.action.openAgentsWindow
@@ -1008,6 +1008,8 @@ deferred workbench.statusBar.focusPrevious
 when-implemented acceptSuggestionOnEnter
 when-implemented activeEditorGroupEmpty
 when-implemented activeEditorIsPinned
+when-implemented canNavigateBack
+when-implemented canNavigateForward
 when-implemented chatHasToolConfirmation
 when-implemented chatInputHasSendableContent
 when-implemented chatInputHasText
@@ -1154,8 +1156,6 @@ when-deferred browserHasUrl
 when-deferred browserStorageScope
 when-deferred callHierarchyDirection
 when-deferred callHierarchyVisible
-when-deferred canNavigateBack
-when-deferred canNavigateForward
 when-deferred cancellableOperation
 when-deferred chatAgentKind
 when-deferred chatAttachmentResource

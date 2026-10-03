@@ -1046,6 +1046,7 @@ impl Workbench {
         let Some((_, line, range)) = self.pending_selection.take() else {
             return;
         };
+        self.with_selection_source(crate::navigation::SelectionSource::Navigation, cx);
         select_line_range(&view, line, range, cx);
     }
 
