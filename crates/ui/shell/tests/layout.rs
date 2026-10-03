@@ -147,7 +147,7 @@ fn the_cards_sit_where_vs_code_puts_them(cx: &mut TestAppContext) {
     assert!((cc[0] - 472.).abs() <= 1.5, "{cc:?}");
     // The active activity item's 32pt indicator in the first 44pt row, which starts at the
     // card's top edge (measured x 10..42, y 41..73).
-    assert_eq!(r(cx, "activity-indicator"), [10., 41., 42., 73.]);
+    assert_eq!(r(cx, "activity-files-indicator"), [10., 41., 42., 73.]);
     // The corner overlay covers the whole editor card.
     assert_eq!(r(cx, "editor-card-corners"), r(cx, "editor-card"));
     // The side bar's title area: `AREA_HEIGHT_MODERN_UI` 32 under the card's top border

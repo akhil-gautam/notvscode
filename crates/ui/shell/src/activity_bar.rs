@@ -74,6 +74,18 @@ pub fn item_selector(icon: Icon) -> &'static str {
     }
 }
 
+/// The command whose keybinding an item's tooltip shows (the item's `keybindingId`).
+fn activity_command(icon: Icon) -> Option<&'static str> {
+    match icon {
+        Icon::Files => Some("workbench.view.explorer"),
+        Icon::SearchLarge => Some("workbench.view.search"),
+        Icon::SourceControl => Some("workbench.view.scm"),
+        Icon::RunAndDebug => Some("workbench.view.debug"),
+        Icon::Extensions => Some("workbench.view.extensions"),
+        _ => None,
+    }
+}
+
 /// A row of the Manage menu (VS Code's `MenuId.GlobalActivity` registrations).
 #[derive(Clone, Copy, Debug)]
 pub enum ManageEntry {
@@ -148,6 +160,24 @@ impl Workbench {
             ActivityAction::View(view) => self.click_activity(view, window, cx),
             ActivityAction::ToggleAuxBar => self.set_aux_visible(!self.aux_visible, window, cx),
         }
+    }
+
+    /// An item's tooltip (`computeTitle`): `name (keybinding)`, then ` - description` for
+    /// each badge it carries.
+    #[doc(hidden)]
+    pub fn activity_title(&self, icon: Icon, label: &str, cx: &gpui::App) -> String {
+        let keymap = &cx.global::<KeymapGlobal>().keymap;
+        let binding = activity_command(icon)
+            .and_then(|command| keymap.primary_binding_for(command, &ContextKeys::new()));
+        let mut title = match binding {
+            Some(binding) => format!("{label} ({})", mac_label(&binding)),
+            None => label.to_string(),
+        };
+        let pending = self.scm_badge();
+        if icon == Icon::SourceControl && pending > 0 {
+            title.push_str(&format!(" - {pending} pending changes"));
+        }
+        title
     }
 
     /// Opens the Manage menu (the gear's) for a click at `position`.

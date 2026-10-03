@@ -19,6 +19,7 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "terminal.integrated.allowedLinkSchemes",
     "workbench.colorTheme",
     "workbench.sash.hoverDelay",
+    "workbench.navigationControl.enabled",
     "workbench.sash.size",
     "workbench.editor.mouseBackForwardToNavigate",
     "vscode.openFolder",

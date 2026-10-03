@@ -138,6 +138,14 @@ fn the_branch_item_and_badge_follow_the_status(cx: &mut TestAppContext) {
     );
     assert_eq!(badge(&h, cx), 2);
     h.bounds(cx, "activity-badge").expect("the badge shows");
+    // The tooltip adds the badge's description (`computeTitle`).
+    let title = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.activity_title(Icon::SourceControl, "Source Control", cx)
+        })
+        .unwrap();
+    assert!(title.ends_with(") - 2 pending changes"), "{title}");
     git(&h.dir, &["add", "new.txt"]);
     run(&h, cx, "git.refresh");
     assert_eq!(

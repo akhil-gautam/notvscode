@@ -397,7 +397,15 @@ impl Workbench {
         let radius = px(l::CARD_RADIUS);
         let shown = self.sidebar_visible.then_some(self.sidebar_view);
         let badge = crate::scm::badge_text(self.scm_badge());
+        let titles: std::collections::HashMap<Icon, String> = ACTIVITY_ITEMS
+            .iter()
+            .map(|(i, label, _)| (*i, *label))
+            .chain(ACTIVITY_BOTTOM_ITEMS.iter().copied())
+            .chain([(Icon::References, "References")])
+            .map(|(i, label)| (i, self.activity_title(i, label, cx)))
+            .collect();
         let item = move |i: Icon, label: &'static str, active: bool| {
+            let tip = titles.get(&i).cloned().unwrap_or_else(|| label.to_string());
             let fg = if active {
                 color(t, "modernActivityBarItem.activeForeground")
             } else {
@@ -407,7 +415,7 @@ impl Workbench {
                 .id(item_selector(i))
                 .debug_selector(move || item_selector(i).to_string())
                 .tooltip(move |_, cx| {
-                    cx.new(|_| crate::code_actions::ReasonTip(label.into()))
+                    cx.new(|_| crate::code_actions::ReasonTip(tip.clone()))
                         .into()
                 })
                 .h(px(l::ACTIVITY_ITEM_HEIGHT))
@@ -418,17 +426,18 @@ impl Workbench {
                 .child(
                     div()
                         .when(active, |d| {
-                            d.debug_selector(|| "activity-indicator".into()).bg(
-                                // VS Code's theme rule for `.action-item.checked
-                                // .active-item-indicator` (added when the theme sets
-                                // `activityBar.activeBackground`) overrides the modern-ui
-                                // CSS's `modernActivityBarItem.activeBackground`.
-                                t.color("activityBar.activeBackground")
-                                    .map(hsla_of)
-                                    .unwrap_or_else(|| {
-                                        color(t, "modernActivityBarItem.activeBackground")
-                                    }),
-                            )
+                            d.debug_selector(move || format!("{}-indicator", item_selector(i)))
+                                .bg(
+                                    // VS Code's theme rule for `.action-item.checked
+                                    // .active-item-indicator` (added when the theme sets
+                                    // `activityBar.activeBackground`) overrides the modern-ui
+                                    // CSS's `modernActivityBarItem.activeBackground`.
+                                    t.color("activityBar.activeBackground")
+                                        .map(hsla_of)
+                                        .unwrap_or_else(|| {
+                                            color(t, "modernActivityBarItem.activeBackground")
+                                        }),
+                                )
                         })
                         .size(px(l::ACTIVITY_INDICATOR))
                         .rounded(px(l::ACTIVITY_INDICATOR_RADIUS))
@@ -480,8 +489,10 @@ impl Workbench {
                     ACTIVITY_ITEMS
                         .iter()
                         .map(|(i, label, action)| {
-                            let active =
-                                matches!(action, ActivityAction::View(v) if Some(*v) == shown);
+                            let active = match action {
+                                ActivityAction::View(v) => Some(*v) == shown,
+                                ActivityAction::ToggleAuxBar => self.aux_visible,
+                            };
                             let action = *action;
                             let el = item(*i, label, active).on_click(cx.listener(
                                 move |wb, _, window, cx| wb.run_activity_action(action, window, cx),

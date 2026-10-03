@@ -3,6 +3,7 @@
 mod support;
 
 use gpui::TestAppContext;
+use nv_icons::Icon;
 use nv_shell::search_view::SidebarView;
 use nv_widgets::context_menu::Entry;
 use support::{Harness, setup};
@@ -213,4 +214,54 @@ fn there_is_no_accounts_icon(cx: &mut TestAppContext) {
     assert!(h.bounds(cx, "activity-accounts").is_none());
     assert!(h.bounds(cx, "activity-account").is_none());
     assert!(h.bounds(cx, "activity-manage").is_some());
+}
+
+fn title(h: &Harness, cx: &mut TestAppContext, icon: Icon, label: &str) -> String {
+    h.window
+        .update(cx, |wb, _, cx| wb.activity_title(icon, label, cx))
+        .unwrap()
+}
+
+#[gpui::test]
+fn an_items_tooltip_is_its_name_and_its_keybinding(cx: &mut TestAppContext) {
+    // `computeTitle`: `name (keybinding)`; the gear has no binding.
+    let h = setup(cx);
+    assert_eq!(
+        title(&h, cx, Icon::Files, "Explorer"),
+        "Explorer (\u{21e7}\u{2318}E)"
+    );
+    assert_eq!(
+        title(&h, cx, Icon::SearchLarge, "Search"),
+        "Search (\u{21e7}\u{2318}F)"
+    );
+    assert_eq!(title(&h, cx, Icon::SettingsGear, "Manage"), "Manage");
+    assert_eq!(title(&h, cx, Icon::Agent, "Agents"), "Agents");
+}
+
+#[gpui::test]
+fn agents_is_drawn_active_while_the_secondary_side_bar_shows(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    assert!(state(&h, cx).2, "the default window shows it");
+    assert!(h.bounds(cx, "activity-agents-indicator").is_some());
+    h.click(cx, "activity-agents");
+    assert!(h.bounds(cx, "activity-agents-indicator").is_none());
+    h.click(cx, "activity-agents");
+    assert!(h.bounds(cx, "activity-agents-indicator").is_some());
+}
+
+#[gpui::test]
+fn focus_side_bar_keeps_the_references_view(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, _, _| wb.sidebar_view = SidebarView::References)
+        .unwrap();
+    cx.update(|cx| {
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.run_command("workbench.action.focusSideBar", window, cx)
+            })
+            .unwrap()
+    });
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0, SidebarView::References);
 }
