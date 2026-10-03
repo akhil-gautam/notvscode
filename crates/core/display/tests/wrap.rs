@@ -398,17 +398,41 @@ proptest! {
     }
 }
 
+/// Bundle `getViewLineData` starts a continuation row's tab stops at the break's global
+/// visible column (`breakOffsetsVisibleColumn[t-1]`); the wrap indent is blank prefix that
+/// counts for x but not for tab stops. The breaks and columns are `J3n`'s for
+/// `"  aaaa bb\tcc\tdd"` at column 8, indent `Same`: bytes `[7, 10]`, columns `[7, 12]`.
 #[test]
-fn tabs_on_a_continuation_row_restart_at_the_row_edge() {
-    let (rope, map) = wrapped("aaaa\tbbbbbbbb\tc", 8, WrapIndent::None);
+fn tabs_on_a_continuation_row_expand_from_the_breaks_global_column() {
+    let (rope, map) = wrapped("  aaaa bb\tcc\tdd", 8, WrapIndent::Same);
     let lines = map.lines(&rope, 0..map.row_count(&rope), &[]);
-    // Row 0 is "aaaa\tbbb" up to the break; find the row holding the second tab.
-    let second = lines.iter().find(|l| l.text.contains("c")).unwrap();
-    let before_c = &second.text[..second.text.find('c').unwrap()];
-    assert_eq!(before_c.chars().count() % 4, 0, "{:?}", second.text);
-    let tab_at = rope.len_bytes() - 2;
-    let p = map.to_display(&rope, tab_at + 1);
-    assert_eq!(p.column % 4, 0);
+    assert_eq!(lines.len(), 3);
+    // Row 1 starts at global column 7: `bb` ends at 9, so its tab is 3 wide (to 12), not 4.
+    assert_eq!(lines[1].text, "  bb   ");
+    // Row 2 starts at global column 12: `cc` ends at 14 and its tab is 2 wide.
+    assert_eq!(lines[2].text, "  cc  dd");
+    // The cursor before the second `d` (byte 14) is at x = 2 + 2 + 2 + 0 on row 2 ...
+    assert_eq!(map.to_display(&rope, 13), DisplayPoint::new(2, 6));
+    // ... and a click at that x maps back.
+    assert_eq!(
+        map.to_buffer(&rope, DisplayPoint::new(2, 6), Bias::Left),
+        13
+    );
+    // The end of row 1 (the tab's end) is x = 7: wrap indent 2 + `bb` + a 3-wide tab.
+    assert_eq!(
+        map.to_display_with(&rope, 10, nv_text::Affinity::Before),
+        DisplayPoint::new(1, 7)
+    );
+}
+
+#[test]
+fn a_leading_tab_on_a_row_that_starts_at_global_column_five_is_three_wide() {
+    // J3n: `"aaaaa\tb"` at column 6 breaks before the tab, at global column 5.
+    let (rope, map) = wrapped("aaaaa\tb", 6, WrapIndent::None);
+    let lines = map.lines(&rope, 0..map.row_count(&rope), &[]);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1].text, "   b");
+    assert_eq!(map.to_display(&rope, 6), DisplayPoint::new(1, 3));
 }
 
 #[test]

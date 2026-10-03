@@ -45,6 +45,9 @@ pub struct WrapSpec {
 pub struct LineBreaks {
     /// Strictly increasing, each on a char boundary, each in `1..text.len()`.
     pub offsets: Vec<u32>,
+    /// The visible column of the line at each break (`breakOffsetsVisibleColumn`): where the
+    /// continuation row's tab stops start, whatever its wrap indent.
+    pub cols: Vec<u32>,
     pub indent: u32,
 }
 
@@ -189,6 +192,7 @@ pub fn compute_breaks(text: &str, spec: &WrapSpec) -> Option<LineBreaks> {
     let (mut cand, mut cand_col) = (0usize, 0u32);
     let mut last_break = 0usize;
     let mut offsets = Vec::new();
+    let mut cols = Vec::new();
     for (i, c) in chars {
         let class = char_class(c);
         if can_break_class(prev_class, c, class, keep_all) {
@@ -204,6 +208,7 @@ pub fn compute_breaks(text: &str, spec: &WrapSpec) -> Option<LineBreaks> {
             }
             if cand > last_break {
                 offsets.push(cand as u32);
+                cols.push(cand_col);
                 last_break = cand;
                 limit = cand_col.saturating_add(after_indent);
                 cand = 0;
@@ -211,5 +216,9 @@ pub fn compute_breaks(text: &str, spec: &WrapSpec) -> Option<LineBreaks> {
         }
         prev_class = class;
     }
-    (!offsets.is_empty()).then_some(LineBreaks { offsets, indent })
+    (!offsets.is_empty()).then_some(LineBreaks {
+        offsets,
+        cols,
+        indent,
+    })
 }

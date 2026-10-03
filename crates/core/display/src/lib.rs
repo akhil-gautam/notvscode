@@ -27,7 +27,10 @@ pub const MAX_RENDER_LINE_UTF16: usize = 10_000;
 /// VS Code's `editor.tabSize` maximum; tab sizes are clamped to `1..=MAX_TAB_SIZE`.
 pub const MAX_TAB_SIZE: u32 = 100;
 
-/// A display position. `column` is a visual column: one per char, tabs to the next stop.
+/// A display position. `column` is a visual column in the drawn row: one per char, tabs to the
+/// next stop. A wrapped continuation row starts at its wrap indent, and its tab stops are
+/// those of the whole line (they start at the break's visible column, as in the bundle), so
+/// a tab there can be narrower than the tab size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DisplayPoint {
     pub row: u32,
@@ -542,19 +545,35 @@ impl DisplayMap {
         }
     }
 
-    fn advance(&self, column: u32, c: char) -> u32 {
+    /// The columns `c` takes when it starts at tab-stop column `at`.
+    fn width_at(&self, at: u32, c: char) -> u32 {
         if c == '\t' {
-            column + self.tab_size - column % self.tab_size
+            self.tab_size - at % self.tab_size
         } else {
-            column + 1
+            1
         }
     }
 
-    /// The visual column after the chars of `range`, starting at column `from`.
-    fn width_of(&self, rope: &Rope, range: Range<usize>, from: u32) -> u32 {
-        rope.chunks_in(range)
-            .flat_map(str::chars)
-            .fold(from, |c, ch| self.advance(c, ch))
+    /// The tab-stop column a wrap row starts at: its break's visible column in the whole line
+    /// (`breakOffsetsVisibleColumn`), 0 for a line's first row. The wrap indent is blank
+    /// prefix: it moves x but not the tab stops.
+    fn break_col(&self, rope: &Rope, buffer_row: u32, wrap_index: u32) -> u32 {
+        match (wrap_index, self.breaks(rope, buffer_row)) {
+            (0, _) | (_, None) => 0,
+            (w, Some(b)) => b.cols[(w as usize - 1).min(b.cols.len() - 1)],
+        }
+    }
+
+    /// The x after the chars of `range` when it starts at x `from` and tab-stop column
+    /// `tab_from` (see [`DisplayMap::break_col`]).
+    fn width_of(&self, rope: &Rope, range: Range<usize>, from: u32, tab_from: u32) -> u32 {
+        let (mut x, mut t) = (from, tab_from);
+        for ch in rope.chunks_in(range).flat_map(str::chars) {
+            let w = self.width_at(t, ch);
+            x += w;
+            t += w;
+        }
+        x
     }
 
     /// The display point of a buffer offset. An offset inside a char or a `\r\n` pair is
@@ -576,18 +595,24 @@ impl DisplayMap {
         } else {
             range.len()
         };
-        let (wrap_index, from, indent) = match self.breaks(rope, visible) {
+        let (wrap_index, from, indent, tab_from) = match self.breaks(rope, visible) {
             Some(b) => {
                 let w = match affinity {
                     Affinity::After => b.offsets.partition_point(|&o| o as usize <= col),
                     Affinity::Before => b.offsets.partition_point(|&o| (o as usize) < col),
                 };
                 let from = if w == 0 { 0 } else { b.offsets[w - 1] as usize };
-                (w as u32, from, if w == 0 { 0 } else { b.indent })
+                let tab_from = if w == 0 { 0 } else { b.cols[w - 1] };
+                (w as u32, from, if w == 0 { 0 } else { b.indent }, tab_from)
             }
-            None => (0, 0, 0),
+            None => (0, 0, 0, 0),
         };
-        let column = self.width_of(rope, range.start + from..range.start + col, indent);
+        let column = self.width_of(
+            rope,
+            range.start + from..range.start + col,
+            indent,
+            tab_from,
+        );
         DisplayPoint::new(self.first_row_of(rope, visible) + wrap_index, column)
     }
 
@@ -596,7 +621,12 @@ impl DisplayMap {
     pub fn buffer_visual_column(&self, rope: &Rope, offset: usize) -> u32 {
         let p = rope.offset_to_point(rope.clip(offset, Bias::Left));
         let range = rope.line_range(p.row);
-        self.width_of(rope, range.start..range.start + p.col.min(range.len()), 0)
+        self.width_of(
+            rope,
+            range.start..range.start + p.col.min(range.len()),
+            0,
+            0,
+        )
     }
 
     /// The offset on buffer row `buffer_row` (clamped) at visual column `column` of the whole
@@ -610,25 +640,26 @@ impl DisplayMap {
         bias: Bias,
     ) -> usize {
         let row = buffer_row.min(Self::last_buffer_row(rope));
-        self.offset_in(rope, rope.line_range(row as usize), 0, column, bias)
+        self.offset_in(rope, rope.line_range(row as usize), (0, 0), column, bias)
     }
 
     /// The offset in `range` (a line or a piece of one) at `column`, with `range` starting at
-    /// column `from`.
+    /// x and tab-stop column `from` (see [`DisplayMap::break_col`]).
     fn offset_in(
         &self,
         rope: &Rope,
         range: Range<usize>,
-        from: u32,
+        from: (u32, u32),
         column: u32,
         bias: Bias,
     ) -> usize {
-        let (mut abs, mut at) = (range.start, from);
+        let (mut abs, (mut at, mut tab)) = (range.start, from);
         for ch in rope.chunks_in(range.clone()).flat_map(str::chars) {
             if at >= column {
                 return abs;
             }
-            let next = self.advance(at, ch);
+            let w = self.width_at(tab, ch);
+            let next = at + w;
             if next > column {
                 return match bias {
                     Bias::Left => abs,
@@ -636,6 +667,7 @@ impl DisplayMap {
                 };
             }
             at = next;
+            tab += w;
             abs += ch.len_utf8();
         }
         range.end
@@ -648,7 +680,8 @@ impl DisplayMap {
     pub fn to_buffer(&self, rope: &Rope, point: DisplayPoint, bias: Bias) -> usize {
         let (buffer_row, wrap_index) = self.locate(rope, point.row);
         let (range, indent, _) = self.segment(rope, buffer_row, wrap_index);
-        self.offset_in(rope, range, indent, point.column, bias)
+        let tab = self.break_col(rope, buffer_row, wrap_index);
+        self.offset_in(rope, range, (indent, tab), point.column, bias)
     }
 
     /// Byte range the rows `rows` render, for fetching highlights once per frame.
@@ -672,7 +705,8 @@ impl DisplayMap {
         let start = self.row_range(rope, rows.start).start;
         let (buffer_row, wrap_index) = self.locate(rope, last - 1);
         let (end_row, indent, _) = self.segment(rope, buffer_row, wrap_index);
-        start..self.columns_of(rope, end_row, indent, columns, |_, _, _| {})
+        let tab = self.break_col(rope, buffer_row, wrap_index);
+        start..self.columns_of(rope, end_row, (indent, tab), columns, |_, _, _| {})
     }
 
     /// Like [`DisplayMap::render_range`], one range per run of consecutive buffer rows: the
@@ -686,8 +720,8 @@ impl DisplayMap {
 
     /// Like [`DisplayMap::column_range`], one range per run of consecutive buffer rows.
     pub fn column_ranges(&self, rope: &Rope, rows: Range<u32>, columns: u32) -> Vec<Range<usize>> {
-        self.run_ranges(rope, rows, |map, range, indent| {
-            map.columns_of(rope, range, indent, columns, |_, _, _| {})
+        self.run_ranges(rope, rows, |map, range, from| {
+            map.columns_of(rope, range, from, columns, |_, _, _| {})
         })
     }
 
@@ -695,7 +729,7 @@ impl DisplayMap {
         &self,
         rope: &Rope,
         rows: Range<u32>,
-        end_of: impl Fn(&Self, Range<usize>, u32) -> usize,
+        end_of: impl Fn(&Self, Range<usize>, (u32, u32)) -> usize,
     ) -> Vec<Range<usize>> {
         let last = rows.end.min(self.row_count(rope));
         let mut runs: Vec<Range<usize>> = Vec::new();
@@ -706,8 +740,9 @@ impl DisplayMap {
         let mut previous: Option<u32> = None;
         for _ in rows.start..last {
             let (range, indent, _) = self.segment(rope, buffer_row, wrap_index);
+            let tab = self.break_col(rope, buffer_row, wrap_index);
             let start = range.start;
-            let end = end_of(self, range, indent).max(start);
+            let end = end_of(self, range, (indent, tab)).max(start);
             match runs.last_mut() {
                 Some(run) if previous.is_some_and(|p| buffer_row <= p + 1) => run.end = end,
                 _ => runs.push(start..end),
@@ -734,9 +769,10 @@ impl DisplayMap {
         (rows.start..end.max(rows.start))
             .map(|_| {
                 let (range, indent, _) = self.segment(rope, buffer_row, wrap_index);
+                let tab = self.break_col(rope, buffer_row, wrap_index);
                 (buffer_row, wrap_index) = self.step(rope, buffer_row, wrap_index);
                 let mut runs = ColumnRuns::new();
-                self.columns_of(rope, range, indent, columns, |abs, column, ch| {
+                self.columns_of(rope, range, (indent, tab), columns, |abs, column, ch| {
                     if ch == '\t' || (substitute(ch).is_none() && ch.is_whitespace()) {
                         return;
                     }
@@ -770,11 +806,11 @@ impl DisplayMap {
         &self,
         rope: &Rope,
         range: Range<usize>,
-        from: u32,
+        from: (u32, u32),
         columns: u32,
         mut f: impl FnMut(usize, u32, char),
     ) -> usize {
-        let (mut abs, mut column, mut units) = (range.start, from, 0);
+        let (mut abs, (mut column, mut tab), mut units) = (range.start, from, 0);
         for chunk in rope.chunks_in(range) {
             for ch in chunk.chars() {
                 units += ch.len_utf16();
@@ -782,7 +818,9 @@ impl DisplayMap {
                     return abs;
                 }
                 f(abs, column, ch);
-                column = self.advance(column, ch);
+                let w = self.width_at(tab, ch);
+                column += w;
+                tab += w;
                 abs += ch.len_utf8();
             }
         }
@@ -849,7 +887,7 @@ impl DisplayMap {
         let mut chunks: SmallVec<[Chunk; 8]> = SmallVec::new();
         let mut substs: SmallVec<[Subst; 4]> = SmallVec::new();
         let mut injected: SmallVec<[InjectedSpan; 1]> = SmallVec::new();
-        let mut column = indent;
+        let mut tab = self.break_col(rope, buffer_row, wrap_index);
         // The chunk after injected text starts afresh, whatever its highlight.
         let mut after_injection = false;
         for (i, ch) in line.char_indices() {
@@ -872,7 +910,7 @@ impl DisplayMap {
                 .map(|(_, id)| *id);
             let text_col = text.len();
             if ch == '\t' {
-                let width = (self.tab_size - column % self.tab_size) as usize;
+                let width = self.width_at(tab, '\t') as usize;
                 text.extend(std::iter::repeat_n(' ', width));
                 substs.push(Subst {
                     buffer_col: i,
@@ -891,7 +929,7 @@ impl DisplayMap {
             } else {
                 text.push(ch);
             }
-            column = self.advance(column, ch);
+            tab += self.width_at(tab, ch);
             match chunks.last_mut() {
                 Some(c)
                     if !after_injection && c.highlight == highlight && c.range.end == text_col =>
