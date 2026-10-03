@@ -25,13 +25,6 @@ fn the_fold_keys_act_on_the_focused_editor(cx: &mut TestAppContext) {
     let h = setup(cx);
     let p = h.file("tree.txt", TREE);
     h.open(cx, &p);
-    h.window
-        .update(cx, |wb, _, cx| {
-            wb.active_view().unwrap().update(cx, |v, cx| {
-                v.update_editor(cx, |ed| ed.refresh_folding());
-            })
-        })
-        .unwrap();
     assert_eq!(rows(&h, cx), 11);
     // Fold all: the two top regions leave `a` and `h`.
     cx.simulate_keystrokes(h.any, "cmd-k cmd-0");

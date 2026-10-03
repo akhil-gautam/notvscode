@@ -25,13 +25,6 @@ fn rows(h: &Harness, cx: &mut TestAppContext) -> Vec<u32> {
 fn open_split(h: &Harness, cx: &mut TestAppContext, name: &str, text: &str) {
     let path = h.file(name, text);
     h.open(cx, &path);
-    h.window
-        .update(cx, |wb, _, cx| {
-            wb.active_view().unwrap().update(cx, |v, cx| {
-                v.update_editor(cx, |ed| ed.refresh_folding());
-            })
-        })
-        .unwrap();
     cx.simulate_keystrokes(h.any, "cmd-\\");
     cx.run_until_parked();
 }
