@@ -1020,7 +1020,7 @@ impl Editor {
         let exposed = self.rows_inserted_after_visible(changes, rope_after);
         self.fold_exposed = std::mem::take(&mut self.fold_exposed)
             .into_iter()
-            .filter_map(|r| map_rows(&r, top, removed, added))
+            .flat_map(|r| map_rows(&r, top, removed, added))
             .chain(exposed)
             .collect();
         self.display_map
@@ -1029,7 +1029,7 @@ impl Editor {
     }
 
     /// The rows (after the change) that newlines of `changes` inserted after a row the
-    /// regions leave visible. Only changes that insert and retain are looked at, which is what
+    /// display shows (called before the display takes the change). Only changes that insert and retain are looked at, which is what
     /// typing and Enter make: with deletions the old row of a position is not known here.
     fn rows_inserted_after_visible(
         &self,
@@ -1049,7 +1049,7 @@ impl Editor {
                     let rows = s.bytes().filter(|&b| b == b'\n').count() as u32;
                     if rows > 0 {
                         let row = rope_after.byte_to_line(at) as u32;
-                        if !self.folding.is_hidden(row - inserted_rows) {
+                        if !self.display_map.is_hidden(row - inserted_rows) {
                             out.push(row + 1..row + 1 + rows);
                         }
                     }
@@ -1149,15 +1149,25 @@ impl Editor {
 }
 
 /// Rows `r` after a change that replaced `removed` rows from `top` with `added`: rows below the
-/// replaced ones shift, rows inside them are gone (the rows `lines_replaced` rebuilds).
-fn map_rows(r: &Range<u32>, top: u32, removed: u32, added: u32) -> Option<Range<u32>> {
-    if r.end <= top {
-        Some(r.clone())
-    } else if r.start >= top + removed {
-        Some(r.start + added - removed..r.end + added - removed)
-    } else {
-        None
+/// replaced ones shift, rows inside them keep their place while the new text has a row for
+/// them (typing in an exposed row leaves it exposed), the rest are gone.
+fn map_rows(r: &Range<u32>, top: u32, removed: u32, added: u32) -> Vec<Range<u32>> {
+    let mut out: Vec<Range<u32>> = Vec::new();
+    for row in r.clone() {
+        let mapped = if row < top {
+            Some(row)
+        } else if row < top + removed {
+            (row < top + added).then_some(row)
+        } else {
+            Some(row + added - removed)
+        };
+        match (mapped, out.last_mut()) {
+            (Some(m), Some(last)) if last.end == m => last.end = m + 1,
+            (Some(m), _) => out.push(m..m + 1),
+            (None, _) => {}
+        }
     }
+    out
 }
 
 /// `ranges` without the rows in `holes`.

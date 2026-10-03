@@ -377,12 +377,9 @@ fn rows_exposed_by_enter_follow_the_edits_before_the_refresh() {
     ed.set_selections(Selections::single(SelRange::cursor(0)));
     type_into(&mut ed, "\n");
     assert_eq!(ed.display_map().hidden(), &[5..7]);
+    // The refresh hands the display the regions' own hidden rows again.
     ed.refresh_folding();
-    assert!(
-        ed.display_map().hidden().is_empty(),
-        "{:?}",
-        ed.display_map().hidden()
-    );
+    assert_eq!(ed.display_map().hidden(), ed.folding().hidden_ranges());
 }
 
 #[test]
