@@ -324,6 +324,37 @@ fn detect_indentation_guesses_and_other_changes_leave_it_alone(cx: &mut TestAppC
     assert_eq!(indent(&h, cx), (8, true));
 }
 
+/// VS Code 1.140.0 `TextModel.resolveOptions`: with `editor.detectIndentation` on the model's
+/// `indentSize` is `"tabSize"` (the detected one), whatever number `editor.indentSize` holds.
+#[gpui::test]
+fn detected_indentation_wins_over_a_numeric_indent_size(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let rs = h.file("two.rs", "fn a() {\n  b();\n}\n");
+    h.open(cx, &rs);
+    let indent_size = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view().unwrap().read(cx).editor().indent_size()
+            })
+            .unwrap()
+    };
+    let path = with_user_settings(cx, &h, r#"{ "editor.indentSize": 4 }"#);
+    assert_eq!(
+        indent_size(&h, cx),
+        2,
+        "detected: the file is indented by 2"
+    );
+    // Detection off: the number applies.
+    std::fs::write(
+        &path,
+        r#"{ "editor.detectIndentation": false, "editor.indentSize": 4 }"#,
+    )
+    .unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert_eq!(indent_size(&h, cx), 4);
+}
+
 /// A user `settings.json` that cannot be parsed keeps the last good settings and says so in
 /// the status bar, until the file is fixed.
 #[gpui::test]

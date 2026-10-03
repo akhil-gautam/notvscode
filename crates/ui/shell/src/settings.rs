@@ -414,6 +414,11 @@ pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
     style.font_family = resolve_font_family(&settings.editor.font_family, names).into();
     style.font_size = px(settings.editor.font_size);
     style.display = settings.editor.display.clone();
+    // VS Code `TextModel.resolveOptions`: a model whose indentation is detected has
+    // `indentSize: "tabSize"`, the detected size, whatever `editor.indentSize` says.
+    if settings.editor.detect_indentation {
+        style.display.indent_size = nv_settings::IndentSize::TabSize;
+    }
     style.word_wrap = settings.editor.word_wrap;
     style.word_wrap_column = settings.editor.word_wrap_column;
     style.line_height = px(settings.editor.line_height);
