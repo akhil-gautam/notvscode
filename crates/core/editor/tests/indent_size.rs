@@ -76,3 +76,33 @@ fn without_scrolling_beyond_the_last_line_the_last_row_stays_at_the_bottom() {
         "the last row at the bottom of a 10-row viewport"
     );
 }
+
+#[test]
+fn growing_the_window_pulls_the_scroll_back_when_the_last_row_may_not_leave_the_bottom() {
+    let text = (0..50).map(|i| format!("l{i}\n")).collect::<String>();
+    let mut ed = with(&format!("|{text}"), 4, None);
+    ed.options.scroll_beyond_last_line = false;
+    ed.set_viewport_rows(10);
+    ed.set_scroll_row(1000.0);
+    assert_eq!(ed.scroll_row(), 41.0);
+    // A taller window shows more rows below the scroll: no blank rows under the last line.
+    ed.set_viewport_rows(20);
+    assert_eq!(ed.scroll_row(), 31.0);
+    // Beyond-last-line on: the last line may sit at the top, so nothing is pulled back.
+    ed.options.scroll_beyond_last_line = true;
+    ed.set_scroll_row(1000.0);
+    ed.set_viewport_rows(30);
+    assert_eq!(ed.scroll_row(), 50.0);
+}
+
+#[test]
+fn a_fractional_viewport_stops_the_scroll_at_the_true_bottom() {
+    let text = (0..50).map(|i| format!("l{i}\n")).collect::<String>();
+    let mut ed = with(&format!("|{text}"), 4, None);
+    ed.options.scroll_beyond_last_line = false;
+    // 10.5 rows fit: the last row's bottom meets the viewport's bottom at 51 - 10.5, not 51 - 10.
+    ed.set_viewport_extent(10.5);
+    assert_eq!(ed.viewport_rows(), 10);
+    ed.set_scroll_row(1000.0);
+    assert_eq!(ed.scroll_row(), 40.5);
+}

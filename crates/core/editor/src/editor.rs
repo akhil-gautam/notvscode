@@ -135,6 +135,8 @@ pub struct Editor {
     pub(crate) language: LanguageInfo,
     scroll_row: f32,
     viewport_rows: u32,
+    /// The viewport's height in rows, fractional (`viewport_rows` is its floor).
+    viewport_extent: f32,
     pub(crate) cursor_history: Vec<CursorState>,
     pub(crate) cursor_redo: Vec<CursorState>,
     /// Offsets of closing chars the editor auto-inserted (for overtype and pair delete).
@@ -218,6 +220,7 @@ impl Editor {
             language: info,
             scroll_row: 0.0,
             viewport_rows: 40,
+            viewport_extent: 40.0,
             cursor_history: Vec::new(),
             cursor_redo: Vec::new(),
             autoclosed: Vec::new(),
@@ -505,7 +508,7 @@ impl Editor {
         let last = self.display_map.row_count(&self.rope()).saturating_sub(1);
         let mut max = self.layout_row(last);
         if !self.options.scroll_beyond_last_line {
-            max = (max + 1.0 - self.viewport_rows as f32).max(0.0);
+            max = (max + 1.0 - self.viewport_extent).max(0.0);
         }
         self.scroll_row = row.clamp(0.0, max);
     }
@@ -516,7 +519,21 @@ impl Editor {
 
     /// Fully visible rows; set by the view every layout. Drives page moves and reveal.
     pub fn set_viewport_rows(&mut self, rows: u32) {
-        self.viewport_rows = rows.max(1);
+        self.set_viewport_extent(rows as f32);
+    }
+
+    /// The viewport's height in rows, fractional: `viewport_rows` is its floor, and with
+    /// `editor.scrollBeyondLastLine` off the scroll stops where the last row meets its bottom.
+    /// A change re-clamps the scroll (a taller window pulls it back).
+    pub fn set_viewport_extent(&mut self, rows: f32) {
+        let extent = rows.max(1.0);
+        let rows = extent.floor() as u32;
+        if rows == self.viewport_rows && extent == self.viewport_extent {
+            return;
+        }
+        self.viewport_rows = rows;
+        self.viewport_extent = extent;
+        self.set_scroll_row(self.scroll_row);
     }
 
     /// Scroll so the primary cursor's row is visible.

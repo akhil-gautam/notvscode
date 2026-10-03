@@ -401,7 +401,8 @@ impl Element for EditorElement {
                         != nv_settings::ShowFoldingControls::Never,
                 glyph_margin: style.glyph_margin,
             };
-            view.editor.set_viewport_rows(metrics.full_rows());
+            view.editor
+                .set_viewport_extent(metrics.height / metrics.line_height);
             let total = view.editor.display_row_count();
             // The number column follows the document's lines, not the rows folds leave.
             let lines = plan::line_count(&view.editor);
