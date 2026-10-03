@@ -66,12 +66,13 @@ fn soft_wrap_applies_in_both_views(cx: &mut TestAppContext) {
     let text = format!("{}\n", "word ".repeat(400));
     open_split(&h, cx, "long.txt", &text);
     assert_eq!(rows(&h, cx), vec![2, 2]);
+    // Alt+Z is the document's state (VS Code keeps it per model): one toggle wraps both views.
     cx.simulate_keystrokes(h.any, "alt-z");
-    let one = rows(&h, cx);
-    assert_eq!(one.iter().filter(|&&n| n > 2).count(), 1, "{one:?}");
-    cx.simulate_keystrokes(h.any, "cmd-1 alt-z");
     let both = rows(&h, cx);
     assert!(both.iter().all(|&n| n > 2), "{both:?}");
+    // The second toggle, from the other view, clears it and unwraps both.
+    cx.simulate_keystrokes(h.any, "cmd-1 alt-z");
+    assert_eq!(rows(&h, cx), vec![2, 2]);
 }
 
 #[gpui::test]

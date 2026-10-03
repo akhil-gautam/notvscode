@@ -2261,6 +2261,26 @@ impl Workbench {
         }
     }
 
+    /// Alt+Z belongs to the document (VS Code keeps it as a transient model property and every
+    /// editor of the model applies it): every view of `from`'s document takes its state.
+    pub(crate) fn share_word_wrap(&mut self, from: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let state = from.read(cx).editor().word_wrap_override();
+        let Some(doc) = self.active_document() else {
+            return;
+        };
+        let others: Vec<_> = doc
+            .views()
+            .map(|(_, v)| v.clone())
+            .filter(|v| v.entity_id() != from.entity_id())
+            .collect();
+        for view in others {
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| ed.set_word_wrap_override(state));
+                cx.notify();
+            });
+        }
+    }
+
     /// The other views of document `id` follow what view `from` changed in the shared text.
     fn catch_up_views(&mut self, id: DocId, from: gpui::EntityId, cx: &mut Context<Self>) {
         let Some(doc) = self.doc(id) else { return };

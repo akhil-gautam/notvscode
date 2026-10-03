@@ -38,6 +38,9 @@ pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
                             v.run_command(id, &args, cx);
                             v.sync_find_widget(window, cx);
                         });
+                        if id == "editor.action.toggleWordWrap" {
+                            wb.share_word_wrap(&view, cx);
+                        }
                     }
                 })
             }),
