@@ -419,10 +419,12 @@ fn previous_fold(m: &FoldingModel, row: u32) -> Option<u32> {
     match m.region_at_line(row).filter(|&i| regions[i].start == row) {
         Some(mut i) => {
             let parent = regions[i].parent;
-            let floor = parent.map_or(0, |p| regions[p].start);
+            // The bundle counts lines from 1, so a top-level region has no floor (`i = 0`
+            // can never be reached); only a parent's first row stops the walk.
+            let floor = parent.map(|p| regions[p].start);
             while i > 0 {
                 i -= 1;
-                if regions[i].start <= floor {
+                if floor.is_some_and(|f| regions[i].start <= f) {
                     return None;
                 }
                 if regions[i].parent == parent {

@@ -355,3 +355,11 @@ fn a_selection_whose_anchor_is_visible_does_not_unfold() {
     assert!(!ed.reveal_cursor_folds());
     assert_eq!(collapsed(&ed), [0]);
 }
+
+#[test]
+fn go_to_previous_fold_reaches_a_top_level_fold_that_starts_on_the_first_row() {
+    let mut ed = tree();
+    cursor_at_row(&mut ed, 7);
+    run(&mut ed, "editor.gotoPreviousFold");
+    assert_eq!(row_of_cursor(&ed), 0, "bundle jKo: the floor is line 0 in 1-based lines");
+}
