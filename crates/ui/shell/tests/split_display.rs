@@ -48,16 +48,46 @@ fn a_split_view_folds_on_its_own(cx: &mut TestAppContext) {
     assert_eq!(rows(&h, cx), vec![11, 2]);
 }
 
+/// The collapsed (start, end) rows and the display's hidden row ranges of each view of the
+/// active document, in group order.
+type Folds = (Vec<(u32, u32)>, Vec<std::ops::Range<u32>>);
+
+fn folds(h: &Harness, cx: &mut TestAppContext) -> Vec<Folds> {
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_document()
+                .unwrap()
+                .views()
+                .map(|(_, v)| {
+                    let ed = v.read(cx).editor();
+                    (ed.folded_ranges(), ed.display_map().hidden().to_vec())
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
 #[gpui::test]
 fn an_edit_in_one_view_moves_the_folds_of_the_other(cx: &mut TestAppContext) {
     let h = setup(cx);
     open_split(&h, cx, "tree.txt", TREE);
-    cx.simulate_keystrokes(h.any, "cmd-1 cmd-k cmd-0");
-    assert_eq!(rows(&h, cx), vec![2, 11]);
-    // A new first line in the second view: the folded view keeps both regions folded.
+    // Both views fold everything: the regions are a (0..6), b (1..3), e (4..6), h (7..10) and i (8..10).
+    cx.simulate_keystrokes(h.any, "cmd-k cmd-0 cmd-1 cmd-k cmd-0");
+    let before = folds(&h, cx);
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0], before[1]);
+    assert_eq!(before[0].0.first(), Some(&(0, 6)), "{before:?}");
+    // A new first line in the second view: both views keep every region folded, one row down.
     cx.simulate_keystrokes(h.any, "cmd-2 cmd-up enter up");
-    cx.run_until_parked();
-    assert_eq!(rows(&h, cx), vec![3, 12]);
+    let shift = |(f, hidden): &Folds| -> Folds {
+        (
+            f.iter().map(|&(s, e)| (s + 1, e + 1)).collect(),
+            hidden.iter().map(|r| r.start + 1..r.end + 1).collect(),
+        )
+    };
+    let after = folds(&h, cx);
+    assert_eq!(after, vec![shift(&before[0]), shift(&before[1])]);
 }
 
 #[gpui::test]

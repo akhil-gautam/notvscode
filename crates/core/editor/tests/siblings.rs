@@ -123,7 +123,7 @@ fn a_remote_edit_keeps_the_auto_closed_anchors_right() {
 mod display_state {
     use nv_display::{WordBreak, WrapIndent, WrapSpec};
     use nv_editor::folding::FoldingOptions;
-    use nv_editor::testing::{editor, type_into};
+    use nv_editor::testing::{editor, parse, type_into};
 
     const TREE: &str = "|a\n    b\n        c\n    d\nh\n    i\n    j";
 
@@ -149,17 +149,61 @@ mod display_state {
         assert!(right.folding_enabled());
     }
 
-    #[test]
-    fn folds_of_one_view_do_not_follow_into_the_other_and_edits_map_through_both() {
+    /// The (start, end) rows of the collapsed regions and the display's hidden row ranges.
+    fn folds(ed: &nv_editor::Editor) -> (Vec<(u32, u32)>, Vec<std::ops::Range<u32>>) {
+        (ed.folded_ranges(), ed.display_map().hidden().to_vec())
+    }
+
+    /// Regions of TREE: 0 `a` (0..3), 1 `b` (1..2), 2 `h` (4..6).
+    fn two_views_folded() -> (nv_editor::Editor, nv_editor::Editor) {
         let mut left = editor(TREE);
         left.set_folding_options(options());
         let mut right = left.sibling();
-        left.fold_set_collapsed(&[0], true);
-        assert_eq!(right.display_row_count(), 7);
-        type_into(&mut left, "x");
+        let region = |ed: &nv_editor::Editor, rows: (u32, u32)| {
+            ed.folding()
+                .regions()
+                .iter()
+                .position(|r| (r.start, r.end) == rows)
+                .expect("region")
+        };
+        let (b, h) = (region(&left, (1, 2)), region(&left, (4, 6)));
+        left.fold_set_collapsed(&[b, h], true);
+        right.fold_set_collapsed(&[h], true);
+        (left, right)
+    }
+
+    #[test]
+    fn folds_of_one_view_do_not_follow_into_the_other() {
+        let (left, right) = two_views_folded();
+        assert_eq!(folds(&left), (vec![(1, 2), (4, 6)], vec![2..3, 5..7]));
+        assert_eq!(folds(&right), (vec![(4, 6)], vec![5..7]));
+    }
+
+    #[test]
+    fn an_edit_in_one_view_moves_the_folds_of_both() {
+        let (mut left, mut right) = two_views_folded();
+        // A new first line (the cursor is at the start of `a`).
+        type_into(&mut left, "\n");
         right.catch_up();
-        assert_eq!(right.display_row_count(), 7);
-        assert!(left.display_row_count() < 7);
+        assert_eq!(folds(&left), (vec![(2, 3), (5, 7)], vec![3..4, 6..8]));
+        assert_eq!(folds(&right), (vec![(5, 7)], vec![6..8]));
+    }
+
+    #[test]
+    fn two_edits_pending_in_one_catch_up_map_each_with_its_own_text() {
+        let (mut left, mut right) = two_views_folded();
+        type_into(&mut left, "\n");
+        // A second new line, below `d` and above the folded `h`.
+        left.set_selections(parse("\na\n    b\n        c\n    d|\nh\n    i\n    j").1);
+        type_into(&mut left, "\n");
+        // (The new line takes the indent of the one above it.)
+        assert_eq!(
+            left.text(),
+            "\na\n    b\n        c\n    d\n    \nh\n    i\n    j"
+        );
+        right.catch_up();
+        assert_eq!(folds(&left), (vec![(2, 3), (6, 8)], vec![3..4, 7..9]));
+        assert_eq!(folds(&right), (vec![(6, 8)], vec![7..9]));
     }
 
     #[test]
