@@ -124,8 +124,8 @@ fn to_display_never_panics_inside_a_char_or_a_crlf() {
     );
     assert_eq!(
         map.to_display(&rope, 9),
-        DisplayPoint::new(0, 5),
-        "inside CRLF"
+        DisplayPoint::new(0, 6),
+        "inside CRLF (the astral char is two columns)"
     );
 }
 

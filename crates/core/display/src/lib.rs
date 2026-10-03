@@ -617,12 +617,15 @@ impl DisplayMap {
         }
     }
 
-    /// The columns `c` takes when it starts at tab-stop column `at`.
+    /// The columns `c` takes when it starts at tab-stop column `at`: a tab to the next stop, a
+    /// fullwidth or astral char two (as the wrap model counts them, `char_columns`), else one.
+    /// A control char is one here: it shows as its one-column picture (the wrap model's two for
+    /// it is the bundle's width for the raw char).
     fn width_at(&self, at: u32, c: char) -> u32 {
-        if c == '\t' {
-            self.tab_size - at % self.tab_size
-        } else {
+        if c.is_control() && c != '\t' {
             1
+        } else {
+            wrap::char_columns(c, at, self.tab_size)
         }
     }
 

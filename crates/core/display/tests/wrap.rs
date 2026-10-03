@@ -849,3 +849,49 @@ fn row_indent_is_the_wrap_indent_of_a_continuation_row_only() {
     }
     assert_eq!(map.row_indent(&rope, 99), lines.last().unwrap().indent);
 }
+
+/// Tab stops count a fullwidth or astral char as two columns, as the wrap model's own columns
+/// (`char_columns`, the bundle's `r0e`) do, so a tab after one lands on the same stop in both.
+#[test]
+fn tab_stops_count_fullwidth_and_astral_chars_as_two_columns() {
+    let col = |text: &str, tab: u32, of: &str| {
+        let rope = Rope::from_str(text);
+        let map = DisplayMap::new(tab);
+        map.to_display(&rope, text.find(of).unwrap()).column
+    };
+    // "日日" is four columns, so the tab goes to the next stop, 8; the one-column count gave 4.
+    assert_eq!(col("日日\tb", 4, "b"), 8);
+    assert_eq!(col("日\tb", 4, "b"), 4);
+    assert_eq!(col("😀\tb", 4, "b"), 4);
+    assert_eq!(col("😀a\tb", 4, "b"), 4);
+    assert_eq!(col("a😀\tb", 4, "b"), 4);
+    // The tab itself starts at the column after the wide chars.
+    assert_eq!(col("日日\tb", 4, "\t"), 4);
+    // The way back: the column of `b` resolves to `b`.
+    let rope = Rope::from_str("日日\tb");
+    let map = DisplayMap::new(4);
+    let b = "日日\t".len();
+    assert_eq!(map.to_buffer(&rope, DisplayPoint::new(0, 8), Bias::Left), b);
+    assert_eq!(
+        map.to_buffer(&rope, DisplayPoint::new(0, 4), Bias::Left),
+        "日日".len()
+    );
+}
+
+/// A continuation row starts its tab stops at its break's column in the whole line; with wide
+/// chars on it the tab counts them as two columns too.
+#[test]
+fn a_tab_on_a_continuation_row_after_wide_chars_uses_the_wrap_models_columns() {
+    // Seven columns: three fullwidth chars fill the first row (6), the second holds two more
+    // (4 columns, from tab-stop column 6) and the tab to column 12.
+    let text = "日日日日日\tb";
+    let rope = Rope::from_str(text);
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(&rope, Some(spec(7)));
+    let breaks = compute_breaks(text, &spec(7)).unwrap();
+    assert_eq!(breaks.cols[0], 6, "{breaks:?}");
+    let b = text.find('b').unwrap();
+    let p = map.to_display(&rope, b);
+    assert_eq!((p.row, p.column), (1, 4 + 2), "{breaks:?}");
+    assert_eq!(map.to_buffer(&rope, p, Bias::Left), b);
+}
