@@ -184,29 +184,45 @@ fn the_secondary_side_bar_sash_resizes_the_chat_card(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn shrinking_the_window_hides_the_secondary_side_bar_before_squeezing_the_editor(
+fn shrinking_the_window_shrinks_the_parts_to_their_minimums_and_hides_none(
     cx: &mut TestAppContext,
 ) {
     let h = setup(cx);
     reference_window(&h, cx);
     assert!(h.bounds(cx, "aux-card").is_some());
-    VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(520.0), px(600.0)));
+    // VS Code's split view clamps to minimums; it has no rule that hides a part.
+    // (`distributeEmptySpace` in the bundle only clamps each view to its minimum size.)
+    VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(700.0), px(600.0)));
     cx.run_until_parked();
     assert!(
-        h.bounds(cx, "aux-card").is_none(),
-        "the secondary side bar went"
+        h.bounds(cx, "aux-card").is_some(),
+        "the secondary side bar stays"
     );
     assert!(h.bounds(cx, "sidebar").is_some(), "the side bar stays");
+    assert!(width(&h, cx, "sidebar") >= nv_shell::part_sizes::SIDEBAR_MIN);
+    assert!(width(&h, cx, "aux-card") >= nv_shell::part_sizes::AUX_BAR_MIN);
     assert!(
-        width(&h, cx, "editor-card") >= nv_shell::part_sizes::EDITOR_MIN_WIDTH,
+        width(&h, cx, "editor-card") >= nv_shell::part_sizes::EDITOR_MIN_WIDTH - 1.0,
         "the editor kept {}",
         width(&h, cx, "editor-card")
     );
-    // Smaller still: the side bar goes too, and the editor is never hidden.
+    // The window's own minimum is smaller than the parts' minimums: the editor is squeezed
+    // and nothing is hidden or toggled.
     VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(400.0), px(600.0)));
     cx.run_until_parked();
-    assert!(h.bounds(cx, "sidebar").is_none());
+    assert!(h.bounds(cx, "sidebar").is_some());
     assert!(h.bounds(cx, "editor-card").is_some());
+    let (sidebar_visible, aux_visible) = h
+        .window
+        .update(cx, |wb, _, _| (wb.sidebar_visible, wb.aux_visible))
+        .unwrap();
+    assert!(
+        sidebar_visible && aux_visible,
+        "no visibility flag was changed"
+    );
+    // Growing the window again gives the user's sizes back.
+    reference_window(&h, cx);
+    assert_eq!(width(&h, cx, "sidebar"), 300.0);
 }
 
 #[gpui::test]

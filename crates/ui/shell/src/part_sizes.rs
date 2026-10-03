@@ -136,65 +136,44 @@ impl PartSizes {
         }
     }
 
-    /// Shrink sizes so the editor keeps its minimum in a row of `width` shared by the shown
-    /// side bar and secondary side bar, hiding the secondary side bar, then the side bar,
-    /// when even their minimums do not fit. Never hides the editor or the panel, and never
-    /// shows a part.
-    pub fn fit_row(&mut self, width: f32, shown: Shown) -> Shown {
+    /// Shrink the shown side bar and secondary side bar toward their minimums, in proportion
+    /// to how much each can give, so the editor keeps its minimum in a row of `width`. A
+    /// part is never hidden: VS Code's split view only clamps each view to its minimum
+    /// (`distributeEmptySpace`), so a row too narrow for the minimums overflows, and the
+    /// editor is squeezed. Parts that are not shown keep their sizes.
+    pub fn fit_row(&mut self, width: f32, shown: Shown) {
         self.sidebar = finite_or(self.sidebar, SIDEBAR_MIN).max(SIDEBAR_MIN);
         self.aux = finite_or(self.aux, AUX_BAR_MIN).max(AUX_BAR_MIN);
         let room = finite_or(width, 0.0) - EDITOR_MIN_WIDTH;
-        // The most parts that fit, secondary side bar giving way first.
-        let candidates = [
-            (shown.sidebar, shown.aux),
-            (shown.sidebar, false),
-            (false, false),
-        ];
-        for (sidebar, aux) in candidates {
-            let parts: Vec<Part> = [(sidebar, Part::SideBar), (aux, Part::AuxBar)]
-                .into_iter()
-                .filter(|(on, _)| *on)
-                .map(|(_, p)| p)
-                .collect();
-            let total: f32 = parts.iter().map(|p| self.get(*p)).sum();
-            let slack: f32 = parts
-                .iter()
-                .map(|p| (self.get(*p) - Self::minimums(*p, PanelPosition::Bottom).0).max(0.0))
-                .sum();
-            let need = total - room;
-            if need > slack {
-                continue;
+        let parts: Vec<Part> = [(shown.sidebar, Part::SideBar), (shown.aux, Part::AuxBar)]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, p)| p)
+            .collect();
+        let total: f32 = parts.iter().map(|p| self.get(*p)).sum();
+        let slack: f32 = parts
+            .iter()
+            .map(|p| (self.get(*p) - Self::minimums(*p, PanelPosition::Bottom).0).max(0.0))
+            .sum();
+        let need = (total - room).min(slack);
+        if need > 0.0 {
+            for p in parts {
+                let min = Self::minimums(p, PanelPosition::Bottom).0;
+                let give = (self.get(p) - min).max(0.0);
+                self.set(p, self.get(p) - need * give / slack);
             }
-            if need > 0.0 {
-                for p in parts {
-                    let min = Self::minimums(p, PanelPosition::Bottom).0;
-                    let give = (self.get(p) - min).max(0.0);
-                    self.set(p, self.get(p) - need * give / slack);
-                }
-            }
-            return Shown {
-                sidebar,
-                aux,
-                panel: shown.panel,
-            };
-        }
-        Shown {
-            sidebar: false,
-            aux: false,
-            panel: shown.panel,
         }
     }
 
     /// Shrink the panel so the editor above (or below) it keeps its minimum height in a column
     /// of `height`. The panel is never hidden, and goes no lower than its own minimum. A panel
     /// to the left or right shares the row instead and is left as it is.
-    pub fn fit_column(&mut self, height: f32, shown: Shown, pos: PanelPosition) -> Shown {
+    pub fn fit_column(&mut self, height: f32, shown: Shown, pos: PanelPosition) {
         self.panel = finite_or(self.panel, PANEL_MIN_HEIGHT);
         if shown.panel && matches!(pos, PanelPosition::Bottom | PanelPosition::Top) {
             let (min, max) = Self::limits(Part::Panel, pos, height);
             self.panel = self.panel.clamp(min, max);
         }
-        shown
     }
 
     pub fn to_json(&self) -> serde_json::Value {

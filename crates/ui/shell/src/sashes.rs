@@ -96,9 +96,9 @@ impl Workbench {
     }
 
     /// Run once per render: parts nobody sized follow the window's defaults, and a window
-    /// too small for the shown parts gives them up (secondary side bar first) before the
-    /// editor is squeezed. What is drawn is `eff_sizes`; the stored sizes keep what the user
-    /// chose.
+    /// too narrow for the shown parts shrinks them toward their minimums (none is hidden, as
+    /// in VS Code's split view). What is drawn is `eff_sizes`; the stored sizes keep what the
+    /// user chose.
     pub(crate) fn sync_part_sizes(&mut self, window: &Window) {
         let vp = window.viewport_size();
         let defaults = PartSizes::defaults((vp.width.as_f32(), vp.height.as_f32()));
@@ -115,14 +115,8 @@ impl Workbench {
             - ACTIVITY_BAR_WIDTH
             - CARD_MARGIN
             - if shown.aux { CARD_MARGIN } else { 0.0 };
-        let fitted = eff.fit_row(row, shown);
-        if shown.sidebar && !fitted.sidebar {
-            self.sidebar_visible = false;
-        }
-        if shown.aux && !fitted.aux {
-            self.aux_visible = false;
-        }
-        eff.fit_column(h - 2.0 * CARD_MARGIN, fitted, PANEL_POSITION);
+        eff.fit_row(row, shown);
+        eff.fit_column(h - 2.0 * CARD_MARGIN, shown, PANEL_POSITION);
         self.eff_sizes = eff;
     }
 

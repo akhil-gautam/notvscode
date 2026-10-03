@@ -58,36 +58,94 @@ fn the_panel_never_shrinks_the_editor_below_its_minimum_height() {
     assert_eq!((min, max), (PANEL_MIN_HEIGHT, 500.0 - EDITOR_MIN_HEIGHT));
 }
 
+const BOTH: Shown = Shown {
+    sidebar: true,
+    aux: true,
+    panel: false,
+};
+
+/// VS Code's split view only clamps each view to its minimum when the window shrinks: it never
+/// hides a part (`distributeEmptySpace` clamps to `minimumSize`).
 #[test]
-fn a_window_too_small_for_every_part_still_gives_the_editor_its_minimum() {
+fn a_narrow_window_shrinks_the_side_bars_toward_their_minimums() {
+    let mut s = PartSizes {
+        sidebar: 300.0,
+        aux: 300.0,
+        panel: 200.0,
+    };
+    // Room for the editor's minimum and 500 of side bars: 100 too much, shared by slack.
+    s.fit_row(EDITOR_MIN_WIDTH + 500.0, BOTH);
+    assert_eq!((s.sidebar, s.aux), (250.0, 250.0));
+    // Unequal slack gives up in proportion to it.
+    let mut s = PartSizes {
+        sidebar: 270.0,
+        aux: 170.0,
+        panel: 200.0,
+    };
+    s.fit_row(EDITOR_MIN_WIDTH + 340.0, BOTH);
+    assert_eq!((s.sidebar, s.aux), (170.0, 170.0));
+    let mut s = PartSizes {
+        sidebar: 370.0,
+        aux: 270.0,
+        panel: 200.0,
+    };
+    s.fit_row(EDITOR_MIN_WIDTH + 500.0, BOTH);
+    assert_eq!(
+        (s.sidebar, s.aux),
+        (370.0 - 140.0 * 200.0 / 300.0, 270.0 - 140.0 * 100.0 / 300.0)
+    );
+}
+
+#[test]
+fn a_window_too_small_for_the_minimums_keeps_them_and_hides_nothing() {
     let mut s = PartSizes::defaults((1440.0, 900.0));
-    let shown = s.fit_row(
-        500.0,
-        Shown {
-            sidebar: true,
-            aux: true,
-            panel: false,
-        },
-    );
-    assert!(!shown.aux, "the secondary side bar goes first");
-    assert!(shown.sidebar);
-    assert!(
-        500.0 - s.sidebar >= EDITOR_MIN_WIDTH,
-        "editor keeps {} of 500",
-        500.0 - s.sidebar
-    );
-    let shown = s.fit_row(
-        300.0,
+    s.fit_row(300.0, BOTH);
+    assert_eq!((s.sidebar, s.aux), (SIDEBAR_MIN, AUX_BAR_MIN));
+}
+
+#[test]
+fn a_part_that_is_not_shown_is_left_alone_when_the_window_narrows() {
+    let mut s = PartSizes {
+        sidebar: 300.0,
+        aux: 300.0,
+        panel: 200.0,
+    };
+    s.fit_row(
+        EDITOR_MIN_WIDTH + 200.0,
         Shown {
             sidebar: true,
             aux: false,
             panel: false,
         },
     );
-    assert!(
-        !shown.sidebar,
-        "then the side bar when its minimum does not fit either"
+    assert_eq!((s.sidebar, s.aux), (200.0, 300.0));
+}
+
+#[test]
+fn the_panel_fits_its_column_between_its_limits() {
+    let shown = Shown {
+        sidebar: false,
+        aux: false,
+        panel: true,
+    };
+    let mut s = PartSizes::defaults((1440.0, 900.0));
+    s.panel = 2000.0;
+    s.fit_column(600.0, shown, Bottom);
+    assert_eq!(s.panel, 600.0 - EDITOR_MIN_HEIGHT);
+    s.panel = 5.0;
+    s.fit_column(600.0, shown, Bottom);
+    assert_eq!(s.panel, PANEL_MIN_HEIGHT);
+    // Not shown: untouched.
+    s.panel = 2000.0;
+    s.fit_column(
+        600.0,
+        Shown {
+            panel: false,
+            ..shown
+        },
+        Bottom,
     );
+    assert_eq!(s.panel, 2000.0);
 }
 
 #[test]
