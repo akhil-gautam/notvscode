@@ -123,27 +123,111 @@ fn a_jump_keeps_where_it_came_from(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn back_after_closing_the_file_skips_it(cx: &mut TestAppContext) {
+fn back_after_closing_the_file_opens_it_again(cx: &mut TestAppContext) {
     let h = setup(cx);
     open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
-    h.click(cx, "tab-1");
-    assert_eq!(active(&h, cx), "b.txt");
     keys(&h, cx, "cmd-w");
-    h.click(cx, "tab-1");
+    assert_eq!(active(&h, cx), "b.txt");
+    assert_eq!(h.tabs(cx), 2, "c.txt is closed");
+    // The history kept c.txt as a file: Back from b.txt goes to it and opens it again.
+    keys(&h, cx, "ctrl--");
+    assert_eq!(active(&h, cx), "c.txt");
+    assert_eq!(h.tabs(cx), 3);
+}
+
+/// The Explorer opens files as previews, each replacing the last: the history still has them.
+#[gpui::test]
+fn back_walks_through_preview_tabs(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        let p = h.file(name, &lines(40));
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.open_path_with(p, OpenMode::Preview, window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(h.tabs(cx), 1, "each preview replaced the last");
     assert_eq!(active(&h, cx), "c.txt");
     keys(&h, cx, "ctrl--");
+    assert_eq!(active(&h, cx), "b.txt");
+    keys(&h, cx, "ctrl--");
     assert_eq!(active(&h, cx), "a.txt");
-    let gone = h
-        .window
-        .update(cx, |wb, _, _| {
-            wb.nav
-                .selections
-                .entries()
-                .iter()
-                .any(|e| wb.doc(e.doc).is_none())
+    keys(&h, cx, "ctrl-shift--");
+    assert_eq!(active(&h, cx), "b.txt");
+}
+
+#[gpui::test]
+fn back_to_a_reopened_file_returns_to_its_cursor_line(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    keys(&h, cx, "ctrl-g");
+    cx.simulate_input(h.any, "30");
+    keys(&h, cx, "enter");
+    open_all(&h, cx, &["b.txt"]);
+    // Close a.txt without leaving b.txt: click its tab, close it, and come back to b.txt.
+    h.click(cx, "tab-0");
+    keys(&h, cx, "cmd-w");
+    assert_eq!(h.tabs(cx), 1);
+    keys(&h, cx, "ctrl--");
+    assert_eq!(active(&h, cx), "a.txt");
+    assert_eq!(cursor_line(&h, cx), 30);
+}
+
+#[gpui::test]
+fn a_deleted_file_leaves_the_history(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    keys(&h, cx, "cmd-w");
+    keys(&h, cx, "cmd-w");
+    assert_eq!(active(&h, cx), "a.txt");
+    let named = |h: &Harness, cx: &mut TestAppContext, file: &str| {
+        h.window
+            .update(cx, |wb, _, _| wb.nav_entry_paths())
+            .unwrap()
+            .iter()
+            .any(|p| p.as_ref().is_some_and(|p| p.ends_with(file)))
+    };
+    assert!(named(&h, cx, "c.txt"), "a closed tab keeps its entries");
+    std::fs::remove_file(h.dir.join("c.txt")).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&[h.dir.join("c.txt")], false, window, cx)
         })
         .unwrap();
-    assert!(!gone, "no entry names a closed file");
+    cx.run_until_parked();
+    let paths = h
+        .window
+        .update(cx, |wb, _, _| wb.nav_entry_paths())
+        .unwrap();
+    assert!(
+        paths
+            .iter()
+            .all(|p| p.as_ref().is_none_or(|p| !p.ends_with("c.txt"))),
+        "{paths:?}"
+    );
+    assert!(
+        paths
+            .iter()
+            .any(|p| p.as_ref().is_some_and(|p| p.ends_with("b.txt")))
+    );
+}
+
+#[gpui::test]
+fn a_renamed_file_keeps_its_entries(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    keys(&h, cx, "cmd-w");
+    let from = h.dir.join("b.txt");
+    let key = std::fs::canonicalize(&from).unwrap();
+    let to = h.dir.join("renamed.txt");
+    std::fs::rename(&from, &to).unwrap();
+    h.window
+        .update(cx, |wb, _, _| wb.nav_path_renamed(&from, &key, &to))
+        .unwrap();
+    keys(&h, cx, "ctrl--");
+    assert_eq!(active(&h, cx), "renamed.txt");
 }
 
 #[gpui::test]

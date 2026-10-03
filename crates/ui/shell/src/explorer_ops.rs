@@ -450,6 +450,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.release_moving_entry(from);
+        self.nav_path_renamed(from, from_key, to);
         // The agent's changes to it are still reviewed, at the new path.
         self.agent_panel
             .update(cx, |panel, cx| panel.path_moved(from, to, cx));

@@ -162,7 +162,7 @@ pub struct Workbench {
     /// the active editor, not every focus of it.
     pub(crate) revealed_editor: Option<(DocId, PathBuf)>,
     /// The navigation history (Back, Forward, Last Edit Location).
-    pub nav: nv_workspace::nav_history::NavStacks<DocId>,
+    pub nav: nv_workspace::nav_history::NavStacks<crate::navigation::NavId>,
     /// Why the next selection change the shell makes happens; read and reset by the event.
     pub(crate) selection_source: crate::navigation::SelectionSource,
     /// What the history last saw of the tabs and the text.
