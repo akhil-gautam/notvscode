@@ -787,7 +787,7 @@ proptest! {
             map.lines_replaced(&rope, first as u32, old_len, new_len);
             // A same-row edit outside the fold is a point update; one inside cuts the fold
             // (rebuild), and the editor hands the fold back.
-            let inside = hidden_before.iter().any(|r| r.start <= first as u32 + old_len - 1 && (first as u32) < r.end);
+            let inside = hidden_before.iter().any(|r| r.start < first as u32 + old_len && (first as u32) < r.end);
             if kind < 2 && !inside {
                 prop_assert_eq!(map.index_builds(), builds, "a same-row edit is a point update");
             }
