@@ -55,6 +55,9 @@ pub enum SidebarView {
     Search,
     Scm,
     References,
+    /// Placeholders: notvscode has no debugger and no extensions.
+    RunAndDebug,
+    Extensions,
 }
 
 pub struct SearchView {
@@ -1107,6 +1110,9 @@ impl Workbench {
             SidebarView::Search => self.show_search(window, cx),
             SidebarView::Scm => self.show_scm(window, cx),
             SidebarView::References => self.show_references_view(window, cx),
+            SidebarView::RunAndDebug | SidebarView::Extensions => {
+                self.show_sidebar_view(view, window, cx)
+            }
         }
     }
 

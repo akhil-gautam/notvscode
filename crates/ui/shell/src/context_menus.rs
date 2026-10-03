@@ -821,6 +821,8 @@ pub(crate) enum MenuTarget {
     Panel,
     /// A text input, while it exists.
     Input(gpui::WeakEntity<TextInput>),
+    /// Nothing in particular: the menu stays until it is dismissed (the Manage menu).
+    Global,
 }
 
 /// What opens a context menu.
@@ -908,8 +910,6 @@ impl Workbench {
             label_arg,
             target,
         } = request;
-        // A press waiting to be replayed belongs to the menu that took it, not to this one.
-        self.replay_press = None;
         let ctx = ContextKeys::layered(&[&self.context(cx), &keys]);
         let mut entries = build_menu(
             MENU_ITEMS,
@@ -921,6 +921,23 @@ impl Workbench {
         if let Some(arg) = &label_arg {
             fill_label_arg(&mut entries, arg);
         }
+        self.present_context_menu(entries, anchor, args, restore, target, window, cx);
+    }
+
+    /// Shows a menu of ready-made `entries`; nothing is shown when there are none.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn present_context_menu(
+        &mut self,
+        entries: Vec<Entry>,
+        anchor: Rect,
+        args: Args,
+        restore: Restore,
+        target: MenuTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A press waiting to be replayed belongs to the menu that took it, not to this one.
+        self.replay_press = None;
         // A menu already open is closed the normal way (its input gets the focus back, or its
         // blur is replayed), and what it would have returned the focus to stays the new
         // menu's: unless that was an input that has gone.
@@ -989,6 +1006,7 @@ impl Workbench {
                 .is_some_and(|s| s.results_generation() == *generation),
             MenuTarget::Panel => self.panel_visible,
             MenuTarget::Input(input) => input.upgrade().is_some(),
+            MenuTarget::Global => true,
         }
     }
 

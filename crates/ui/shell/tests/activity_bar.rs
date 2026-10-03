@@ -1,0 +1,216 @@
+//! The activity bar: every item does something, the gear opens VS Code's Manage menu, and
+//! Run and Debug and Extensions say plainly that they are not here.
+mod support;
+
+use gpui::TestAppContext;
+use nv_shell::search_view::SidebarView;
+use nv_widgets::context_menu::Entry;
+use support::{Harness, setup};
+
+fn state(h: &Harness, cx: &mut TestAppContext) -> (SidebarView, bool, bool) {
+    h.window
+        .update(cx, |wb, _, _| {
+            (wb.sidebar_view, wb.sidebar_visible, wb.aux_visible)
+        })
+        .unwrap()
+}
+
+/// The open menu's labels, a `|` for each separator; a disabled entry ends in `~`.
+fn menu(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, cx| wb.context_menu_entries(cx))
+        .unwrap()
+        .expect("a menu is open")
+        .iter()
+        .map(|e| match e {
+            Entry::Separator => "|".to_string(),
+            Entry::Item(i) => format!("{}{}", i.label, if i.enabled { "" } else { "~" }),
+            Entry::Submenu(s) => format!("{} >", s.label),
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn no_activity_icon_is_inert(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    for item in [
+        "activity-files",
+        "activity-search",
+        "activity-scm",
+        "activity-run",
+        "activity-extensions",
+        "activity-agents",
+    ] {
+        let before = state(&h, cx);
+        h.click(cx, item);
+        assert_ne!(state(&h, cx), before, "{item} did nothing");
+    }
+}
+
+#[gpui::test]
+fn run_and_debug_and_extensions_open_a_view_that_says_they_are_unavailable(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    for (item, view, title, message) in [
+        (
+            "activity-run",
+            SidebarView::RunAndDebug,
+            "Run and Debug",
+            "Debugging is not available in notvscode.",
+        ),
+        (
+            "activity-extensions",
+            SidebarView::Extensions,
+            "Extensions",
+            "Extensions are not available in notvscode.",
+        ),
+    ] {
+        h.click(cx, item);
+        let (shown, visible, _) = state(&h, cx);
+        assert_eq!((shown, visible), (view, true));
+        let (t, m) = h
+            .window
+            .update(cx, |wb, _, _| {
+                (wb.sidebar_title().to_string(), wb.sidebar_message())
+            })
+            .unwrap();
+        assert_eq!(t, title);
+        assert_eq!(m, Some(message));
+        assert!(h.bounds(cx, "sidebar-message").is_some());
+    }
+}
+
+#[gpui::test]
+fn the_commands_for_those_views_open_them(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    for (id, view) in [
+        ("workbench.view.debug", SidebarView::RunAndDebug),
+        ("workbench.view.extensions", SidebarView::Extensions),
+    ] {
+        h.window
+            .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+            .unwrap();
+        assert_eq!(state(&h, cx).0, view);
+    }
+    assert_eq!(
+        h.resolves(cx, "cmd-shift-d").as_deref(),
+        Some("workbench.view.debug")
+    );
+    assert_eq!(
+        h.resolves(cx, "cmd-shift-x").as_deref(),
+        Some("workbench.view.extensions")
+    );
+}
+
+#[gpui::test]
+fn the_agents_icon_toggles_the_secondary_side_bar(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    assert!(state(&h, cx).2);
+    h.click(cx, "activity-agents");
+    assert!(!state(&h, cx).2);
+    h.click(cx, "activity-agents");
+    assert!(state(&h, cx).2);
+}
+
+#[gpui::test]
+fn the_gear_opens_the_manage_menu_with_the_bundles_labels(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.click(cx, "activity-manage");
+    assert_eq!(
+        menu(&h, cx),
+        [
+            "Command Palette...",
+            "|",
+            "Settings",
+            "Keyboard Shortcuts~",
+            "Snippets~",
+            "Themes >",
+        ]
+    );
+}
+
+#[gpui::test]
+fn the_themes_submenu_lists_the_color_theme_and_the_pending_icon_theme(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.click(cx, "activity-manage");
+    let entries = h
+        .window
+        .update(cx, |wb, _, cx| wb.context_menu_entries(cx))
+        .unwrap()
+        .unwrap();
+    let Some(Entry::Submenu(themes)) = entries.last() else {
+        panic!("Themes is the last row");
+    };
+    let rows: Vec<(String, bool)> = themes
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Item(i) => Some((i.label.to_string(), i.enabled)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Color Theme".to_string(), true),
+            ("File Icon Theme".to_string(), false)
+        ]
+    );
+}
+
+#[test]
+fn the_gear_is_the_only_bottom_item_and_is_called_manage() {
+    assert_eq!(
+        nv_shell::activity_bar::ACTIVITY_BOTTOM_ITEMS.map(|(_, label)| label),
+        ["Manage"]
+    );
+}
+
+#[gpui::test]
+fn a_pending_entry_is_exactly_a_command_that_is_not_registered(cx: &mut TestAppContext) {
+    let _h = setup(cx);
+    fn check(entries: &[nv_shell::activity_bar::ManageEntry], cx: &mut TestAppContext) {
+        use nv_shell::activity_bar::ManageEntry::*;
+        for e in entries {
+            match e {
+                Command(id, _, pending) => {
+                    let registered =
+                        cx.update(|cx| cx.global::<nv_shell::globals::Commands>().0.contains(id));
+                    assert_eq!(*pending, !registered, "{id}");
+                }
+                Submenu(_, inner) => check(inner, cx),
+                Separator => {}
+            }
+        }
+    }
+    check(nv_shell::activity_bar::MANAGE_MENU, cx);
+}
+
+#[gpui::test]
+fn choosing_settings_from_the_manage_menu_runs_open_settings(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.dir.join("user").join("settings.json");
+    cx.update(|cx| nv_shell::load_user_settings(cx, path.clone()));
+    h.click(cx, "activity-manage");
+    // The release that opened the menu runs nothing; rows take clicks after.
+    cx.executor()
+        .advance_clock(nv_widgets::context_menu::MOUSE_UP_ARM_DELAY * 2);
+    cx.run_until_parked();
+    // Command Palette..., a separator, Settings.
+    h.click(cx, "context-menu-item-0-2");
+    assert!(
+        !h.window
+            .update(cx, |wb, _, _| wb.context_menu_open())
+            .unwrap()
+    );
+    assert_eq!(h.title(cx), "settings.json");
+}
+
+#[gpui::test]
+fn there_is_no_accounts_icon(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    assert!(h.bounds(cx, "activity-accounts").is_none());
+    assert!(h.bounds(cx, "activity-account").is_none());
+    assert!(h.bounds(cx, "activity-manage").is_some());
+}

@@ -368,6 +368,10 @@ impl Workbench {
         );
         ctx.set_bool("explorerResourceMoveableToTrash", true);
         ctx.set_bool("viewContainer.workbench.view.explorer.enabled", true);
+        // The activity bar always has the Run and Debug and Extensions containers (they
+        // open a view that says they are unavailable).
+        ctx.set_bool("viewContainer.workbench.view.debug.enabled", true);
+        ctx.set_bool("viewContainer.workbench.view.extensions.enabled", true);
         ctx.set_bool("treeElementCanCollapse", expanded);
         ctx.set_bool("treeElementCanExpand", is_dir && !expanded);
         ctx.set_bool("treeElementHasParent", has_parent);

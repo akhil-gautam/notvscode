@@ -9,11 +9,11 @@ fn the_activity_bar_shows_the_view_containers_top_to_bottom(cx: &mut TestAppCont
     let h = setup(cx);
     let top = [
         "activity-files",
-        "activity-search-large",
-        "activity-source-control",
-        "activity-debug-alt",
+        "activity-search",
+        "activity-scm",
+        "activity-run",
         "activity-extensions",
-        "activity-agent",
+        "activity-agents",
     ];
     let ys: Vec<f32> = top
         .iter()
@@ -21,10 +21,8 @@ fn the_activity_bar_shows_the_view_containers_top_to_bottom(cx: &mut TestAppCont
         .collect();
     // VS Code's order (Extensions fifth), Agents after it; rows 44pt apart.
     assert!(ys.windows(2).all(|w| w[1] - w[0] == 44.), "{ys:?}");
-    let account = h.bounds(cx, "activity-account").unwrap();
-    let gear = h.bounds(cx, "activity-settings-gear").unwrap();
-    assert!(f32::from(account.origin.y) > ys[5] + 44.);
-    assert_eq!((gear.origin.y - account.origin.y).as_f32(), 44.);
+    let gear = h.bounds(cx, "activity-manage").unwrap();
+    assert!(f32::from(gear.origin.y) > ys[5] + 44.);
     // The bottom rows end at the card's bottom edge.
     let bar = h.bounds(cx, "activity-bar").unwrap();
     assert_eq!(gear.bottom(), bar.bottom());
@@ -35,11 +33,16 @@ fn the_activity_bar_uses_vs_codes_view_container_icons() {
     // VS Code registers `explorer-view-icon` as `Codicon.files`, `search-view-icon` as
     // `Codicon.searchLarge`, `source-control-view-icon` as `sourceControl`, `run-view-icon`
     // as `debugAlt`, `extensions-view-icon` as `extensions`; `accounts-view-bar-icon` and
-    // `settings-view-bar-icon` are `account` and `settingsGear`.
-    let names: Vec<&str> = nv_shell::parts::ACTIVITY_ITEMS
+    // `settings-view-bar-icon` are `account` and `settingsGear`; notvscode has no Accounts item.
+    let names: Vec<&str> = nv_shell::activity_bar::ACTIVITY_ITEMS
         .iter()
-        .chain(&nv_shell::parts::ACTIVITY_BOTTOM_ITEMS)
-        .map(|(icon, _)| icon.name())
+        .map(|(icon, _, _)| icon)
+        .chain(
+            nv_shell::activity_bar::ACTIVITY_BOTTOM_ITEMS
+                .iter()
+                .map(|(icon, _)| icon),
+        )
+        .map(|icon| icon.name())
         .collect();
     assert_eq!(
         names,
@@ -50,7 +53,6 @@ fn the_activity_bar_uses_vs_codes_view_container_icons() {
             "debug-alt",
             "extensions",
             "agent",
-            "account",
             "settings-gear"
         ]
     );

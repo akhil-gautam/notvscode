@@ -419,10 +419,10 @@ fn the_activity_bar_switches_views_and_hides_the_active_one(cx: &mut TestAppCont
             .update(cx, |wb, _, _| (wb.sidebar_visible, wb.sidebar_view))
             .unwrap()
     };
-    h.click(cx, "activity-search-large");
+    h.click(cx, "activity-search");
     assert_eq!(view(&h, cx), (true, SidebarView::Search));
     h.bounds(cx, "search-view").expect("drawn");
-    h.click(cx, "activity-search-large");
+    h.click(cx, "activity-search");
     assert_eq!(view(&h, cx), (false, SidebarView::Search));
     h.click(cx, "activity-files");
     assert_eq!(view(&h, cx), (true, SidebarView::Explorer));

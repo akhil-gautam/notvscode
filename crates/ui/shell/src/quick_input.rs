@@ -227,7 +227,9 @@ impl Workbench {
                         .iter()
                         .any(|input| *handle == input.focus_handle(cx))
                 }),
-                crate::search_view::SidebarView::References => false,
+                crate::search_view::SidebarView::References
+                | crate::search_view::SidebarView::RunAndDebug
+                | crate::search_view::SidebarView::Extensions => false,
                 crate::search_view::SidebarView::Scm => self.scm.view.as_ref().is_some_and(|v| {
                     *handle == v.list_focus || *handle == v.input.focus_handle(cx)
                 }),

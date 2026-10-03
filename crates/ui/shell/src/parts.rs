@@ -1,6 +1,7 @@
 //! The workbench's parts drawn as VS Code 1.139's floating cards: title bar, activity bar and
 //! side bar card, editor card (tabs, breadcrumbs, editor), panel card, secondary side bar card
 //! and status bar. Geometry and window-activation colours come from [`crate::layout`].
+use crate::activity_bar::{ACTIVITY_BOTTOM_ITEMS, ACTIVITY_ITEMS, ActivityAction, item_selector};
 use crate::part_sizes::Part;
 use crate::search_view::SidebarView;
 use crate::{documents::DocId, file_icons::file_icon};
@@ -11,25 +12,11 @@ use crate::{
     workbench::{ActiveWorkbench, Workbench},
 };
 use gpui::{
-    AnyElement, Context, Div, DragMoveEvent, ElementId, FontWeight, Hsla, MouseButton,
+    AnyElement, ClickEvent, Context, Div, DragMoveEvent, ElementId, FontWeight, Hsla, MouseButton,
     MouseDownEvent, Render, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 use nv_icons::{Icon, icon};
 use nv_widgets::sash::{SASH_SIZE, SashAxis, SashColors, SashDrag, sash};
-
-/// The activity bar's view containers, top to bottom: VS Code's five in VS Code's order,
-/// then Agents after Extensions; then the pinned Accounts and Manage items at the bottom.
-/// Search is `search-view-icon`, which VS Code registers as `Codicon.searchLarge`.
-pub const ACTIVITY_ITEMS: [(Icon, &str); 6] = [
-    (Icon::Files, "Explorer"),
-    (Icon::SearchLarge, "Search"),
-    (Icon::SourceControl, "Source Control"),
-    (Icon::RunAndDebug, "Run and Debug"),
-    (Icon::Extensions, "Extensions"),
-    (Icon::Agent, "Agents"),
-];
-pub const ACTIVITY_BOTTOM_ITEMS: [(Icon, &str); 2] =
-    [(Icon::Account, "Accounts"), (Icon::SettingsGear, "Manage")];
 
 /// A tab label in the panel's composite bar ([`l::PANEL_TAB_FONT`]): body1, regular, 22px
 /// lines, not the part title's label1 semibold.
@@ -378,15 +365,19 @@ impl Workbench {
         let radius = px(l::CARD_RADIUS);
         let shown = self.sidebar_visible.then_some(self.sidebar_view);
         let badge = crate::scm::badge_text(self.scm_badge());
-        let item = move |i: Icon, active: bool| {
+        let item = move |i: Icon, label: &'static str, active: bool| {
             let fg = if active {
                 color(t, "modernActivityBarItem.activeForeground")
             } else {
                 color(t, "activityBar.inactiveForeground")
             };
             div()
-                .id(i.name())
-                .debug_selector(move || format!("activity-{}", i.name()))
+                .id(item_selector(i))
+                .debug_selector(move || item_selector(i).to_string())
+                .tooltip(move |_, cx| {
+                    cx.new(|_| crate::code_actions::ReasonTip(label.into()))
+                        .into()
+                })
                 .h(px(l::ACTIVITY_ITEM_HEIGHT))
                 .w_full()
                 .flex()
@@ -456,21 +447,13 @@ impl Workbench {
                 div().flex().flex_col().mt(px(-l::tokens::STROKE)).children(
                     ACTIVITY_ITEMS
                         .iter()
-                        .map(|(i, _)| {
-                            let view = match i {
-                                Icon::Files => Some(SidebarView::Explorer),
-                                Icon::SearchLarge => Some(SidebarView::Search),
-                                Icon::SourceControl => Some(SidebarView::Scm),
-                                _ => None,
-                            };
-                            let el = item(*i, view.is_some() && view == shown).when_some(
-                                view,
-                                |d, view| {
-                                    d.on_click(cx.listener(move |wb, _, window, cx| {
-                                        wb.click_activity(view, window, cx)
-                                    }))
-                                },
-                            );
+                        .map(|(i, label, action)| {
+                            let active =
+                                matches!(action, ActivityAction::View(v) if Some(*v) == shown);
+                            let action = *action;
+                            let el = item(*i, label, active).on_click(cx.listener(
+                                move |wb, _, window, cx| wb.run_activity_action(action, window, cx),
+                            ));
                             if *i == Icon::SourceControl && badge != "0" {
                                 with_badge(el, &badge)
                             } else {
@@ -479,29 +462,37 @@ impl Workbench {
                         })
                         // The References container shows once its view was used.
                         .chain(self.references.is_some().then(|| {
-                            item(Icon::References, shown == Some(SidebarView::References)).on_click(
-                                cx.listener(|wb, _, window, cx| {
-                                    wb.click_activity(SidebarView::References, window, cx)
-                                }),
+                            item(
+                                Icon::References,
+                                "References",
+                                shown == Some(SidebarView::References),
                             )
+                            .on_click(cx.listener(
+                                |wb, _, window, cx| {
+                                    wb.click_activity(SidebarView::References, window, cx)
+                                },
+                            ))
                         })),
                 ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .mb(px(-l::tokens::STROKE))
-                    .children(ACTIVITY_BOTTOM_ITEMS.iter().map(|(i, _)| item(*i, false))),
-            );
-        let (title, body) = match self.sidebar_view {
-            SidebarView::Explorer => ("Explorer", self.render_explorer(c, cx)),
-            SidebarView::Search => ("Search", self.render_search(window, cx)),
-            SidebarView::Scm => ("Source Control", self.render_scm(cx)),
-            SidebarView::References => (
-                self.references.as_ref().map_or("References", |v| v.title()),
-                self.render_references(window, cx),
-            ),
+            .child(div().flex().flex_col().mb(px(-l::tokens::STROKE)).children(
+                ACTIVITY_BOTTOM_ITEMS.iter().map(|(i, label)| {
+                    item(*i, label, false).on_click(cx.listener(
+                        |wb, ev: &ClickEvent, window, cx| {
+                            wb.show_manage_menu(ev.position(), window, cx)
+                        },
+                    ))
+                }),
+            ));
+        let title = self.sidebar_title().to_string();
+        let body = match self.sidebar_view {
+            SidebarView::Explorer => self.render_explorer(c, cx).into_any_element(),
+            SidebarView::Search => self.render_search(window, cx).into_any_element(),
+            SidebarView::Scm => self.render_scm(cx).into_any_element(),
+            SidebarView::References => self.render_references(window, cx).into_any_element(),
+            view @ (SidebarView::RunAndDebug | SidebarView::Extensions) => self
+                .render_unavailable(view.unavailable_message().unwrap_or_default(), cx)
+                .into_any_element(),
         };
         let sidebar = div()
             .debug_selector(|| "sidebar".into())

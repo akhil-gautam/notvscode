@@ -230,6 +230,9 @@ impl Workbench {
         match self.sidebar_view {
             SidebarView::Search => self.show_search(window, cx),
             SidebarView::Scm => self.show_scm(window, cx),
+            view @ (SidebarView::RunAndDebug | SidebarView::Extensions) => {
+                self.show_sidebar_view(view, window, cx)
+            }
             _ => self.focus_explorer(window, cx),
         }
     }

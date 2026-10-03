@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 264 implemented, 739 deferred
-# when keys: 100 implemented, 335 deferred
+# commands: 266 implemented, 737 deferred
+# when keys: 102 implemented, 333 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -263,7 +263,9 @@ implemented workbench.action.toggleSidebarVisibility
 implemented workbench.action.unpinEditor
 implemented workbench.actions.view.problems
 implemented workbench.debug.action.toggleRepl
+implemented workbench.view.debug
 implemented workbench.view.explorer
+implemented workbench.view.extensions
 implemented workbench.view.scm
 implemented workbench.view.search
 deferred acceptRenameInputWithPreview
@@ -1003,8 +1005,6 @@ deferred workbench.statusBar.focusFirst
 deferred workbench.statusBar.focusLast
 deferred workbench.statusBar.focusNext
 deferred workbench.statusBar.focusPrevious
-deferred workbench.view.debug
-deferred workbench.view.extensions
 when-implemented acceptSuggestionOnEnter
 when-implemented activeEditorGroupEmpty
 when-implemented activeEditorIsPinned
@@ -1099,7 +1099,9 @@ when-implemented treeElementCanCollapse
 when-implemented treeElementCanExpand
 when-implemented treeElementHasChild
 when-implemented treeElementHasParent
+when-implemented viewContainer.workbench.view.debug.enabled
 when-implemented viewContainer.workbench.view.explorer.enabled
+when-implemented viewContainer.workbench.view.extensions.enabled
 when-implemented workbench.panel.markers.view.active
 when-implemented workbench.panel.output.active
 when-implemented workbench.panel.repl.view.active
@@ -1427,8 +1429,6 @@ when-deferred typeHierarchyDirection
 when-deferred typeHierarchyVisible
 when-deferred variablesFocused
 when-deferred view
-when-deferred viewContainer.workbench.view.debug.enabled
-when-deferred viewContainer.workbench.view.extensions.enabled
 when-deferred voiceChatInProgress
 when-deferred watchExpressionsExist
 when-deferred watchExpressionsFocused

@@ -20,6 +20,10 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "workbench.colorTheme",
     "workbench.sash.hoverDelay",
     "vscode.openFolder",
+    // Manage menu rows whose commands are still to come.
+    "workbench.action.openGlobalKeybindings",
+    "workbench.action.openSnippets",
+    "workbench.action.selectIconTheme",
     // Content widget ids.
     "editor.widget.suggestWidget",
     "editor.contrib.resizableContentHoverWidget",
