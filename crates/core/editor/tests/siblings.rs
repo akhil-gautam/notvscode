@@ -249,3 +249,14 @@ mod display_state {
         assert!(right.display_row_count() > 2);
     }
 }
+
+#[test]
+fn a_sibling_draws_control_characters_as_its_source_does() {
+    let mut left =
+        nv_editor::testing::editor_with("|a\u{1}b", None, nv_editor::EditorOptions::default());
+    left.set_render_control_characters(false);
+    let mut right = left.sibling();
+    assert!(!right.display_map().render_control_characters());
+    let rows = |ed: &mut nv_editor::Editor| ed.display_lines(0..1)[0].text.clone();
+    assert_eq!(rows(&mut right), "a\u{1}b");
+}

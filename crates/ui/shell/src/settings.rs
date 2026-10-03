@@ -420,6 +420,7 @@ pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
         style.display.indent_size = nv_settings::IndentSize::TabSize;
     }
     style.word_wrap = settings.editor.word_wrap;
+    style.render_whitespace = settings.editor.render_whitespace;
     style.word_wrap_column = settings.editor.word_wrap_column;
     style.line_height = px(settings.editor.line_height);
     let brackets = &settings.editor.bracket_pair_colorization;

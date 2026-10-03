@@ -51,14 +51,17 @@ pub struct Chunk {
 }
 
 /// A buffer char drawn as different text: a tab as spaces, a control char as its
-/// Control Pictures symbol (U+2400 block, like VS Code's `renderControlCharacters`), and
-/// U+2028, U+2029, U+0085 and U+FEFF as U+FFFD (VS Code's `viewLineRenderer`).
+/// Control Pictures symbol (U+2400 block) or, for the bidirectional controls, as `[U+XXXX]`
+/// (VS Code's `renderControlCharacters`), and U+2028, U+2029, U+0085 and U+FEFF as U+FFFD
+/// (VS Code's `viewLineRenderer`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Subst {
     buffer_col: usize,
     buffer_len: usize,
     text_col: usize,
     text_len: usize,
+    /// Painted with VS Code's `mtkcontrol` class: a picture or a `[U+XXXX]` form.
+    control: bool,
 }
 
 /// A run of painted visual columns with one highlight: what the minimap draws for a row, one
@@ -98,6 +101,14 @@ pub struct DisplayLine {
 }
 
 impl DisplayLine {
+    /// Text ranges painted with the `mtkcontrol` class: the pictures and the `[U+XXXX]` forms.
+    pub fn control_spans(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.substs
+            .iter()
+            .filter(|s| s.control)
+            .map(|s| s.text_col..s.text_col + s.text_len)
+    }
+
     /// Index into `text` for a byte column of the buffer line. Past the rendered part →
     /// `text.len()`. A column inside a char maps to that char's start. Where text is injected
     /// the caret goes after the last `Before` injection at the column, else before the first
@@ -188,14 +199,55 @@ impl DisplayLine {
     }
 }
 
+/// Columns of `[U+XXXX]`.
+const CONTROL_FORM_COLUMNS: u32 = 8;
+
 /// What a non-tab char is painted as when it is not painted as itself.
-fn substitute(c: char) -> Option<char> {
-    match c {
-        '\u{0}'..='\u{1f}' => char::from_u32(0x2400 + c as u32),
-        '\u{7f}' => Some('\u{2421}'),
-        '\u{feff}' | '\u{2028}' | '\u{2029}' | '\u{85}' => Some('\u{fffd}'),
-        _ => None,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Painted {
+    /// One char.
+    Char(char),
+    /// `[U+XXXX]`, eight columns.
+    Hex(char),
+}
+
+impl Painted {
+    fn push(self, text: &mut String) {
+        match self {
+            Painted::Char(c) => text.push(c),
+            Painted::Hex(c) => {
+                use std::fmt::Write;
+                let _ = write!(text, "[U+{:04X}]", c as u32);
+            }
+        }
     }
+}
+
+/// `yHo`: the characters VS Code draws as a picture or `[U+XXXX]` with `renderControlCharacters`
+/// (a tab is not one).
+fn is_control_char(c: char) -> bool {
+    matches!(c as u32, 0..=8 | 10..=31 | 127 | 0x202a..=0x202e | 0x2066..=0x2069 | 0x200e | 0x200f | 0x61c)
+}
+
+/// What a non-tab char is painted as when it is not painted as itself, and whether that is
+/// a control form (the `mtkcontrol` class). The always-replaced four come first; with the
+/// option off only NUL is replaced (`&#00;`, shown as U+FFFD).
+fn substitute(c: char, render_control: bool) -> Option<(Painted, bool)> {
+    match c {
+        '\u{feff}' | '\u{2028}' | '\u{2029}' | '\u{85}' => {
+            return Some((Painted::Char('\u{fffd}'), false));
+        }
+        '\u{0}' if !render_control => return Some((Painted::Char('\u{fffd}'), false)),
+        _ => {}
+    }
+    if !render_control || !is_control_char(c) {
+        return None;
+    }
+    Some(match c as u32 {
+        0..=31 => (Painted::Char(char::from_u32(0x2400 + c as u32)?), true),
+        127 => (Painted::Char('\u{2421}'), true),
+        _ => (Painted::Hex(c), true),
+    })
 }
 
 /// Bytes of the line at `range` that get painted, and whether that is less than the line:
@@ -242,6 +294,8 @@ pub struct DisplayMap {
     /// identity path.
     index: Option<RowIndex>,
     generation: u64,
+    /// `editor.renderControlCharacters`.
+    render_control: bool,
     replacements: u64,
     lines_wrapped: u64,
     line_texts_read: u64,
@@ -256,6 +310,7 @@ impl DisplayMap {
             wrap: None,
             index: None,
             generation: 0,
+            render_control: true,
             replacements: 0,
             lines_wrapped: 0,
             line_texts_read: 0,
@@ -339,6 +394,20 @@ impl DisplayMap {
     /// How often [`DisplayMap::lines_replaced`] ran (tests check it runs once per change).
     pub fn replacements(&self) -> u64 {
         self.replacements
+    }
+
+    /// `editor.renderControlCharacters`: control characters are drawn as pictures and
+    /// `[U+XXXX]`. On by default.
+    pub fn render_control_characters(&self) -> bool {
+        self.render_control
+    }
+
+    /// Change [`DisplayMap::render_control_characters`]; the generation moves only on a change.
+    pub fn set_render_control_characters(&mut self, on: bool) {
+        if self.render_control != on {
+            self.render_control = on;
+            self.generation += 1;
+        }
     }
 
     /// Bumped whenever the mapping between display rows and buffer rows changes; caches key on
@@ -642,13 +711,18 @@ impl DisplayMap {
         }
     }
 
-    /// The columns `c` takes when it starts at tab-stop column `at`: a tab to the next stop, a
-    /// fullwidth or astral char two (as the wrap model counts them, `char_columns`), else one.
-    /// A control char is one here: it shows as its one-column picture (the wrap model's two for
-    /// it is the bundle's width for the raw char).
+    /// The columns `c` takes when it starts at tab-stop column `at`, as the line renderer
+    /// counts them (`ZK`): a tab to the next stop, a fullwidth or astral char two (as the wrap
+    /// model counts them, `char_columns`), a control char one (its picture, or the raw char),
+    /// a bidirectional control with `renderControlCharacters` eight (`[U+XXXX]`), else one.
+    /// The wrap model's own count of a control char below 32 is two (`r0e`, the width of a
+    /// full-width char); the bundle keeps the two counts apart, so do we: a row's first tab
+    /// stop comes from the break, the chars after it from here.
     fn width_at(&self, at: u32, c: char) -> u32 {
         if c.is_control() && c != '\t' {
             1
+        } else if self.render_control && is_control_char(c) {
+            CONTROL_FORM_COLUMNS
         } else {
             wrap::char_columns(c, at, self.tab_size)
         }
@@ -887,7 +961,9 @@ impl DisplayMap {
                 (buffer_row, wrap_index) = self.step(rope, buffer_row, wrap_index);
                 let mut runs = ColumnRuns::new();
                 self.columns_of(rope, range, (indent, tab), columns, |abs, column, ch| {
-                    if ch == '\t' || (substitute(ch).is_none() && ch.is_whitespace()) {
+                    if ch == '\t'
+                        || (substitute(ch, self.render_control).is_none() && ch.is_whitespace())
+                    {
                         return;
                     }
                     while span_ix < highlights.len() && highlights[span_ix].0.end <= abs {
@@ -1031,14 +1107,16 @@ impl DisplayMap {
                     buffer_len: 1,
                     text_col,
                     text_len: width,
+                    control: false,
                 });
-            } else if let Some(pic) = substitute(ch) {
-                text.push(pic);
+            } else if let Some((painted, control)) = substitute(ch, self.render_control) {
+                painted.push(&mut text);
                 substs.push(Subst {
                     buffer_col: i,
                     buffer_len: ch.len_utf8(),
                     text_col,
-                    text_len: pic.len_utf8(),
+                    text_len: text.len() - text_col,
+                    control,
                 });
             } else {
                 text.push(ch);

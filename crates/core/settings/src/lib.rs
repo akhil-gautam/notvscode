@@ -4,6 +4,7 @@
 // `Layer::defaults` is one big `json!` literal; every setting adds a macro step.
 #![recursion_limit = "256"]
 mod display_settings;
+pub mod display_toggles;
 mod layer;
 mod restricted;
 mod terminal;

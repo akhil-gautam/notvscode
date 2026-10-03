@@ -49,6 +49,8 @@ pub enum InlineStyle {
     Semantic(u32),
     /// A bracket pair colour (`bracket-highlighting-N`, `unexpected-closing-bracket`).
     Bracket(crate::BracketClass),
+    /// A control character's picture or `[U+XXXX]` form (`mtkcontrol`).
+    Control,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

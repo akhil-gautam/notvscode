@@ -839,6 +839,12 @@ impl Editor {
         self.display_map.generation()
     }
 
+    /// `editor.renderControlCharacters`: control characters are drawn as pictures and
+    /// `[U+XXXX]` (on by default). A change makes the rows build again.
+    pub fn set_render_control_characters(&mut self, on: bool) {
+        self.display_map.set_render_control_characters(on);
+    }
+
     pub fn folding(&self) -> &FoldingModel {
         &self.folding
     }

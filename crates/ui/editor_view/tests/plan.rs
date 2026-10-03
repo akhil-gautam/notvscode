@@ -669,6 +669,7 @@ fn runs_with_reference(
                     _ => None,
                 }),
                 inject: None,
+                control: styled(InlineStyle::Control),
             });
         }
     }

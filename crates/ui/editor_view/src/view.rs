@@ -402,6 +402,8 @@ impl EditorView {
         };
         let beyond = d.scroll_beyond_last_line;
         self.editor
+            .set_render_control_characters(d.render_control_characters);
+        self.editor
             .set_word_wrap_setting(self.style.word_wrap != nv_settings::WordWrap::Off);
         if self.editor.options.indent_size != indent_size
             || self.editor.options.scroll_beyond_last_line != beyond

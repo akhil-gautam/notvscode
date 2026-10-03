@@ -4,6 +4,10 @@ use gpui::{Hsla, Pixels, Rgba, SharedString, px};
 use nv_syntax::HIGHLIGHT_NAMES;
 use nv_theme::Theme;
 
+/// `.mtkcontrol`: the colours of a control character's picture (`!important`).
+pub const CONTROL_FOREGROUND: u32 = 0xffffff;
+pub const CONTROL_BACKGROUND: u32 = 0x960000;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TokenPaint {
     pub color: Option<Hsla>,
@@ -97,6 +101,10 @@ pub struct EditorStyle {
     /// The sticky scroll widget's colours.
     pub sticky: StickyStyle,
     pub overview: OverviewStyle,
+    /// `editor.renderWhitespace`.
+    pub render_whitespace: nv_settings::RenderWhitespace,
+    /// `editorWhitespace.foreground`: the marks of render whitespace.
+    pub whitespace: Hsla,
 }
 
 /// `editorStickyScroll.*`: the widget's text area, its line numbers panel, a hovered line, the
@@ -634,6 +642,8 @@ impl EditorStyle {
                 .map(hsla)
                 .unwrap_or(foreground),
             sticky: StickyStyle::from_theme(theme, background),
+            render_whitespace: nv_settings::RenderWhitespace::Selection,
+            whitespace: color("editorWhitespace.foreground"),
             overview: OverviewStyle::from_theme(
                 theme,
                 theme.color_or("editor.background", magenta),

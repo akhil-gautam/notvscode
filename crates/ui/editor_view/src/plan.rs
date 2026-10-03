@@ -429,6 +429,8 @@ pub struct ViewState {
     pub wrap_indicator: bool,
     /// The pointer-dependent and focus state of the sticky scroll widget.
     pub sticky: crate::sticky::StickyViewState,
+    /// `editor.renderWhitespace` and the advance of a space; the default draws nothing.
+    pub whitespace: crate::whitespace::WhitespaceOptions,
 }
 
 /// What the plan needs to draw the indent guides (`editor.guides.indentation` and
@@ -642,6 +644,68 @@ pub struct Run {
     pub bracket: Option<BracketClass>,
     /// The run is injected text (not in the buffer) of this style.
     pub inject: Option<InjectStyle>,
+    /// A control character's picture or `[U+XXXX]` form: white on red (`mtkcontrol`).
+    pub control: bool,
+}
+
+/// The blanks of each planned row that render whitespace marks (`prepareRender` of the
+/// overlay): `selected` pieces are the editor's selections clipped to the row.
+fn whitespace_rows(
+    editor: &Editor,
+    lines: &[&DisplayLine],
+    rows: &[PlannedRow],
+    state: &ViewState,
+    origin_x: f32,
+    measure: &dyn LineMeasure,
+) -> Vec<crate::whitespace::WhitespaceRow> {
+    use crate::whitespace::{WhitespaceGlyph, WhitespaceRow, whitespace_marks};
+    use nv_settings::RenderWhitespace;
+    let mode = state.whitespace.mode;
+    if mode == RenderWhitespace::None {
+        return Vec::new();
+    }
+    let rope = editor.rope();
+    let mut out = Vec::new();
+    for planned in rows {
+        let Some(line) = lines.iter().find(|l| l.row == planned.row) else {
+            continue;
+        };
+        if line.buffer_row.is_none() {
+            continue;
+        }
+        let range = line.buffer_start..line.buffer_start + line.buffer_len;
+        let content = rope.slice(range.clone());
+        let selected: Vec<Range<usize>> = if mode == RenderWhitespace::Selection {
+            editor
+                .selections()
+                .ranges()
+                .iter()
+                .filter(|r| !r.is_empty())
+                .filter_map(|r| {
+                    let (a, b) = (r.start().max(range.start), r.end().min(range.end));
+                    (a < b).then(|| a - range.start..b - range.start)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let glyphs: Vec<WhitespaceGlyph> =
+            whitespace_marks(&content, mode, &selected, line.continues)
+                .into_iter()
+                .map(|mark| WhitespaceGlyph {
+                    x: origin_x + measure.x_for_index(line, line.text_index(mark.index)),
+                    tab: mark.tab,
+                })
+                .collect();
+        if !glyphs.is_empty() {
+            out.push(WhitespaceRow {
+                row: planned.row,
+                y: planned.y,
+                glyphs,
+            });
+        }
+    }
+    out
 }
 
 /// How an inlay hint paints (`_fillInColors`, `_getLayoutInfo`).
@@ -704,6 +768,10 @@ pub struct RenderPlan {
     /// The overview ruler in the vertical scrollbar's column. Set by the caller from
     /// [`crate::overview::attach_overview`] (it needs the style).
     pub overview: Option<crate::overview::OverviewPlan>,
+    /// The blanks to mark, per row in view (`editor.renderWhitespace`).
+    pub whitespace: Vec<crate::whitespace::WhitespaceRow>,
+    /// The space advance the marks were sized for.
+    pub space_width: f32,
 }
 
 /// A folding control in the line decorations lane (VS Code `.codicon-folding-*`): the chevron
@@ -846,6 +914,7 @@ pub fn line_inline(
     let mut inline = inline_in_line(line, decorations);
     inline.extend(semantic_in_line(line, semantic));
     inline.extend(brackets_in_line(line, brackets));
+    inline.extend(line.control_spans().map(|r| (r, InlineStyle::Control)));
     if let Some(r) = marked_in_line(line, link) {
         inline.push((r, InlineStyle::Link));
     }
@@ -906,7 +975,8 @@ pub fn runs_with(
     }
     edges.sort_by_key(|e| e.0);
     let mut next_edge = 0;
-    let (mut underline, mut faded, mut struck, mut link) = (0u32, 0u32, 0u32, 0u32);
+    let (mut underline, mut faded, mut struck, mut link, mut control) =
+        (0u32, 0u32, 0u32, 0u32, 0u32);
     // The semantic marks covering the window, by their place in `inline` (the first wins).
     let mut semantic: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     let mut bracket: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
@@ -946,6 +1016,7 @@ pub fn runs_with(
                         InlineStyle::Unnecessary => delta(&mut faded),
                         InlineStyle::Deprecated => delta(&mut struck),
                         InlineStyle::Link => delta(&mut link),
+                        InlineStyle::Control => delta(&mut control),
                         InlineStyle::Semantic(_) => {
                             if start {
                                 semantic.insert(i);
@@ -980,6 +1051,7 @@ pub fn runs_with(
                     _ => None,
                 }),
                 inject: None,
+                control: control > 0,
             });
             at = to;
             if at >= r.end {
@@ -1224,6 +1296,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         })
         .collect();
 
+    let whitespace = whitespace_rows(editor, lines, &rows, state, origin_x, measure);
     let mut rects = Vec::new();
     let decorations = &state.decorations;
     let gutter = m.gutter(line_count);
@@ -1749,6 +1822,8 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         scroll_x,
         sticky: None,
         overview: None,
+        whitespace,
+        space_width: state.whitespace.space_width,
     }
 }
 

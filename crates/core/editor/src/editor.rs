@@ -874,6 +874,9 @@ impl Editor {
         other.set_folding_options(self.fold_options);
         other.set_wrap(self.wrap_spec());
         other
+            .display_map
+            .set_render_control_characters(self.display_map.render_control_characters());
+        other
     }
 
     // ---- commands -------------------------------------------------------------------------

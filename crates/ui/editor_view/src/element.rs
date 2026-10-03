@@ -67,6 +67,46 @@ pub struct Prepaint {
     zone_arrows: Vec<(nv_editor::ZoneId, Hsla)>,
 }
 
+/// Render whitespace: per row one filled path in `editorWhitespace.foreground`, a circle for
+/// each space and the arrow polygon for each tab (VS Code's `<svg><path>`).
+fn paint_whitespace(
+    window: &mut Window,
+    style: &EditorStyle,
+    origin: gpui::Point<Pixels>,
+    lh: Pixels,
+    plan: &RenderPlan,
+) {
+    use crate::whitespace::{arrow, circle};
+    const SEGMENTS: usize = 16;
+    let (lh, space) = (lh.as_f32(), plan.space_width);
+    for row in &plan.whitespace {
+        let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(row.y + y));
+        let mut path = PathBuilder::fill();
+        for glyph in &row.glyphs {
+            if glyph.tab {
+                let points: Vec<_> = arrow(lh, space, glyph.x)
+                    .iter()
+                    .map(|&(x, y)| at(x, y))
+                    .collect();
+                path.add_polygon(&points, true);
+            } else {
+                let c = circle(lh, space, glyph.x);
+                let points: Vec<_> = (0..SEGMENTS)
+                    .map(|k| {
+                        let a = k as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+                        at(c.cx + c.r * a.cos(), c.cy + c.r * a.sin())
+                    })
+                    .collect();
+                path.add_polygon(&points, true);
+            }
+        }
+        match path.build() {
+            Ok(path) => window.paint_path(path, style.whitespace),
+            Err(err) => tracing::warn!(%err, "failed to build whitespace marks"),
+        }
+    }
+}
+
 /// The overview ruler: background, the marks in their lanes, the cursors in the full lane,
 /// then the border (VS Code's canvas, in this order).
 fn paint_overview(
@@ -301,11 +341,17 @@ fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run])
             if r.faded {
                 color = color.opacity(style.diagnostics.unnecessary_opacity);
             }
+            // `.mtkcontrol { color: #fff !important; background: #960000 !important }`.
+            let mut background_color = None;
+            if r.control {
+                color = gpui::rgb(crate::style::CONTROL_FOREGROUND).into();
+                background_color = Some(gpui::rgb(crate::style::CONTROL_BACKGROUND).into());
+            }
             TextRun {
                 len: r.len,
                 font: run_font(style, t.bold, t.italic),
                 color,
-                background_color: None,
+                background_color,
                 underline: (r.underline || t.underline || r.link).then_some(UnderlineStyle {
                     color: Some(color),
                     thickness: px(1.),
@@ -745,6 +791,10 @@ impl Element for EditorElement {
                     controls_hover: view.fold_hover,
                 },
                 sticky: view.sticky,
+                whitespace: crate::whitespace::WhitespaceOptions {
+                    mode: style.render_whitespace,
+                    space_width: space_width.as_f32(),
+                },
                 fold_controls: style.display.show_folding_controls,
                 fold_highlight: style.display.folding_highlight,
                 font_size: style.font_size.as_f32(),
@@ -1074,6 +1124,7 @@ impl Element for EditorElement {
                     tracing::warn!(%err, "failed to paint an inlay hint");
                 }
             }
+            paint_whitespace(window, style, origin, lh, plan);
             for r in plan.rects.iter().filter(|r| r.kind == RectKind::Cursor) {
                 paint(window, r);
             }
@@ -1265,6 +1316,7 @@ mod tests {
             semantic: None,
             bracket,
             inject: None,
+            control: false,
         }
     }
 

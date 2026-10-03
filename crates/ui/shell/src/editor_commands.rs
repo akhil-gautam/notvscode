@@ -26,7 +26,73 @@ pub fn is_editor_command(id: &str) -> bool {
         || CLIPBOARD_COMMANDS.iter().any(|(c, _)| *c == id)
 }
 
+/// The titles of the View menu's setting toggles, by id (the bundle's English).
+const SETTING_TOGGLE_TITLES: [(&str, &str); 7] = [
+    (
+        "editor.action.renderWhitespace.none",
+        "Set Render Whitespace to None",
+    ),
+    (
+        "editor.action.renderWhitespace.boundary",
+        "Set Render Whitespace to Boundary",
+    ),
+    (
+        "editor.action.renderWhitespace.selection",
+        "Set Render Whitespace to Selection",
+    ),
+    (
+        "editor.action.renderWhitespace.trailing",
+        "Set Render Whitespace to Trailing",
+    ),
+    (
+        "editor.action.renderWhitespace.all",
+        "Set Render Whitespace to All",
+    ),
+    (
+        "editor.action.toggleRenderWhitespace",
+        "Toggle Render Whitespace",
+    ),
+    (
+        "editor.action.toggleRenderControlCharacter",
+        "Toggle Control Characters",
+    ),
+];
+
+/// The commands that write one user setting from the one in effect (`display_toggles`): they
+/// act on the app, not on a focused editor, so they work from any focus.
+fn register_setting_toggles(reg: &mut Registry<AppHandler>) {
+    for id in nv_settings::display_toggles::IDS {
+        let title = SETTING_TOGGLE_TITLES
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map_or(id, |(_, t)| *t);
+        reg.register(
+            CommandMeta {
+                id: CommandId(id),
+                title,
+                category: Some("View"),
+            },
+            Rc::new(move |_, _window, cx| {
+                Workbench::update_active(cx, move |wb, _, cx| {
+                    let Some((key, value)) =
+                        nv_settings::display_toggles::change(id, wb.settings.settings())
+                    else {
+                        return;
+                    };
+                    if let Err(err) =
+                        crate::settings::write_user_setting(cx, key, &value.to_string())
+                    {
+                        wb.show_error(err);
+                    }
+                })
+            }),
+        )
+        .expect("setting toggle ids are unique");
+    }
+}
+
 pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
+    register_setting_toggles(reg);
     for cmd in nv_editor::COMMANDS
         .iter()
         .chain(nv_editor::DISPLAY_COMMANDS)
