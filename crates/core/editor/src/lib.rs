@@ -24,6 +24,7 @@ mod search;
 pub mod semantic;
 pub mod snippet;
 mod snippet_session;
+pub mod sticky;
 pub mod testing;
 pub mod words;
 mod wrapping;

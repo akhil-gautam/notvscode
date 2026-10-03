@@ -594,6 +594,31 @@ impl DisplayMap {
         }
     }
 
+    /// The display rows buffer row `buffer_row` occupies: one plus its wrap breaks, none (an
+    /// empty range where it would start) when a fold hides it. Rows past the end give an empty
+    /// range at the end.
+    pub fn row_span_of(&self, rope: &Rope, buffer_row: u32) -> Range<u32> {
+        let last = Self::last_buffer_row(rope);
+        if buffer_row > last {
+            let end = self.row_count(rope);
+            return end..end;
+        }
+        match self.active(rope) {
+            Some(index) => {
+                let start = index.prefix(buffer_row);
+                let weight = if self.hidden.contains(buffer_row) {
+                    0
+                } else {
+                    1 + self
+                        .breaks(rope, buffer_row)
+                        .map_or(0, |b| b.offsets.len() as u32)
+                };
+                start..start + weight
+            }
+            None => buffer_row..buffer_row + 1,
+        }
+    }
+
     /// The visible buffer row at or above `buffer_row`.
     fn visible_at_or_above(&self, rope: &Rope, buffer_row: u32) -> u32 {
         match self

@@ -136,7 +136,7 @@ pub struct Editor {
     scroll_row: f32,
     viewport_rows: u32,
     /// The viewport's height in rows, fractional (`viewport_rows` is its floor).
-    viewport_extent: f32,
+    pub(crate) viewport_extent: f32,
     pub(crate) cursor_history: Vec<CursorState>,
     pub(crate) cursor_redo: Vec<CursorState>,
     /// Offsets of closing chars the editor auto-inserted (for overtype and pair delete).
@@ -177,6 +177,13 @@ pub struct Editor {
     pub(crate) fold_options: crate::folding::FoldingOptions,
     pub(crate) provider_ranges: Option<(u64, Vec<crate::folding::FoldRange>)>,
     pub(crate) known_rows: u32,
+    /// Sticky scroll's scope trees, one per model kind, and how often one was built.
+    pub(crate) sticky_models: Vec<(
+        nv_settings::StickyModel,
+        u64,
+        std::sync::Arc<Vec<crate::sticky::StickyNode>>,
+    )>,
+    pub(crate) sticky_builds: u64,
     /// Rows a newline inserted after a visible row put inside a collapsed region: they show
     /// until the next refresh or fold operation sets the hidden rows from the model.
     pub(crate) fold_exposed: Vec<std::ops::Range<u32>>,
@@ -246,6 +253,8 @@ impl Editor {
             fold_options: Default::default(),
             provider_ranges: None,
             known_rows,
+            sticky_models: Vec::new(),
+            sticky_builds: 0,
             fold_exposed: Vec::new(),
             folding_refreshes: 0,
             word_wrap_override: None,
@@ -515,6 +524,11 @@ impl Editor {
 
     pub fn viewport_rows(&self) -> u32 {
         self.viewport_rows
+    }
+
+    /// The viewport's height in rows, fractional.
+    pub fn viewport_extent(&self) -> f32 {
+        self.viewport_extent
     }
 
     /// Fully visible rows; set by the view every layout. Drives page moves and reveal.

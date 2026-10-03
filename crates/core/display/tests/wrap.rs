@@ -906,3 +906,20 @@ fn the_buffer_visual_column_counts_code_points() {
     let rope = Rope::from_str("日\tb");
     assert_eq!(map.buffer_visual_column(&rope, "日\t".len()), 4);
 }
+
+#[test]
+fn row_span_of_is_the_display_rows_of_a_buffer_row() {
+    let rope = Rope::from_str("aaaa bbbb cccc\nx\ny\nz");
+    let mut map = DisplayMap::new(4);
+    assert_eq!(map.row_span_of(&rope, 1), 1..2);
+    map.set_wrap(&rope, Some(spec(6)));
+    assert_eq!(map.row_span_of(&rope, 0), 0..3);
+    assert_eq!(map.row_span_of(&rope, 1), 3..4);
+    map.set_hidden(&rope, vec![2..4]);
+    assert_eq!(map.row_span_of(&rope, 1), 3..4);
+    assert_eq!(map.row_span_of(&rope, 2), 4..4, "hidden: empty");
+    assert_eq!(
+        map.row_span_of(&rope, 9),
+        map.row_count(&rope)..map.row_count(&rope)
+    );
+}
