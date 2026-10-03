@@ -382,6 +382,31 @@ fn rows_exposed_by_enter_follow_the_edits_before_the_refresh() {
     assert_eq!(ed.display_map().hidden(), ed.folding().hidden_ranges());
 }
 
+/// With `editor.folding` off nothing is hidden, so Enter exposes nothing: the list the edits
+/// map through stays empty instead of growing with every new line.
+#[test]
+fn no_rows_are_exposed_while_folding_is_off() {
+    let mut ed = tree();
+    ed.set_folding_options(FoldingOptions {
+        enabled: false,
+        ..ed.folding_options()
+    });
+    let end = at_row(&ed, 1) + "    b".len();
+    ed.set_selections(Selections::single(SelRange::cursor(end)));
+    for _ in 0..3 {
+        type_into(&mut ed, "\n");
+    }
+    assert_eq!(ed.fold_exposed_rows(), 0);
+    assert!(ed.display_map().hidden().is_empty());
+    // With folding on, the same Enter exposes a row (the control).
+    let mut ed = tree();
+    fold(&mut ed, 1, 3);
+    let end = at_row(&ed, 1) + "    b".len();
+    ed.set_selections(Selections::single(SelRange::cursor(end)));
+    type_into(&mut ed, "\n");
+    assert_eq!(ed.fold_exposed_rows(), 1);
+}
+
 #[test]
 fn an_edit_that_leaves_the_hidden_rows_alone_does_not_move_the_cursor() {
     let mut ed = tree();

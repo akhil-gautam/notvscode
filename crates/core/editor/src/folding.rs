@@ -833,6 +833,12 @@ impl Editor {
         self.fold_options.enabled
     }
 
+    /// How many buffer rows the display keeps showing against their folds until the next
+    /// refresh (`onModelLinesInserted`'s visible inserted lines). Always 0 with folding off.
+    pub fn fold_exposed_rows(&self) -> u32 {
+        self.fold_exposed.iter().map(|r| r.end - r.start).sum()
+    }
+
     /// Bumped whenever the rows on screen change without the text changing (folds); view
     /// caches key on it.
     pub fn display_generation(&self) -> u64 {
@@ -1025,7 +1031,12 @@ impl Editor {
         );
         // The bundle's `onModelLinesInserted` gives inserted lines the visibility of the line
         // before them: collect them against the regions as they were, before they move.
-        let exposed = self.rows_inserted_after_visible(changes, rope_after);
+        // With folding off nothing is hidden, so nothing is exposed (and nothing would clear it).
+        let exposed = if self.folding_enabled() {
+            self.rows_inserted_after_visible(changes, rope_after)
+        } else {
+            Vec::new()
+        };
         self.fold_exposed = std::mem::take(&mut self.fold_exposed)
             .into_iter()
             .flat_map(|r| map_rows(&r, top, removed, added))

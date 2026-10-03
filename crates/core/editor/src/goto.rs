@@ -52,7 +52,7 @@ impl Editor {
         let line = line.clamp(1, lines);
         let row = (line - 1) as usize;
         let end = self.line_range(row).end;
-        let max_column = self.buffer_visual_column(end) as i64 + 1;
+        let max_column = self.buffer_cell_column(end) as i64 + 1;
         let column = parts.get(1).and_then(|p| parse_int(p));
         let Some(mut column) = column else {
             let label = if parts.len() < 2 {
@@ -103,7 +103,7 @@ impl Editor {
             label: format!(
                 "Press 'Enter' to go to line {} at column {}.",
                 self.rope().byte_to_line(target) + 1,
-                self.buffer_visual_column(target) + 1
+                self.buffer_cell_column(target) + 1
             ),
             offset_mode: true,
         }

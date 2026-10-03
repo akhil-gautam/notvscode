@@ -94,3 +94,41 @@ mod with_folds {
         assert_eq!(row, 0);
     }
 }
+
+/// Go to Line measures columns in cells (`visibleColumnFromColumn`): a fullwidth or astral
+/// char is two, so the offer, the maximum and the target agree on a CJK line.
+#[test]
+fn columns_are_cells_on_a_cjk_line() {
+    let ed = editor("|\u{65e5}\u{672c}\u{8a9e}\nx");
+    // Three fullwidth chars are six cells: the columns run 1 to 7.
+    let g = ed.parse_goto_line("1:");
+    assert_eq!(
+        g.label,
+        "Press 'Enter' to go to line 1 or enter a column number (from 1 to 7)."
+    );
+    // Column 3 is the start of the second char, column 7 the line end, past it clamps.
+    assert_eq!(ed.parse_goto_line("1:3").target, Some(3));
+    assert_eq!(ed.parse_goto_line("1:7").target, Some(9));
+    assert_eq!(ed.parse_goto_line("1:99").target, Some(9));
+    // -1 is column 6, inside the third char (cells 5 and 6): the offset is its start.
+    assert_eq!(ed.parse_goto_line("1,-1").target, Some(6));
+    assert_eq!(
+        ed.parse_goto_line("1:7").label,
+        "Press 'Enter' to go to line 1 at column 7."
+    );
+    // An astral char is two cells as well.
+    let ed = editor("|a\u{1f600}b");
+    assert_eq!(
+        ed.parse_goto_line("1:").label,
+        "Press 'Enter' to go to line 1 or enter a column number (from 1 to 5)."
+    );
+    assert_eq!(ed.parse_goto_line("1:4").target, Some(5));
+}
+
+/// The `::` form reports its position in cells as well.
+#[test]
+fn an_offset_is_labelled_with_its_cell_column() {
+    let ed = editor("|\u{65e5}\u{672c}");
+    let g = ed.parse_goto_line(":3");
+    assert_eq!(g.label, "Press 'Enter' to go to line 1 at column 5.");
+}

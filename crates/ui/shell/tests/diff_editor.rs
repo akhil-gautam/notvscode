@@ -192,6 +192,39 @@ fn open_changes_from_the_editor_and_scroll_both_panes(cx: &mut TestAppContext) {
     assert!(!h.edited(cx));
 }
 
+/// Alt+Z in a diff tab's pane is that pane's own state (VS Code keeps the two models apart):
+/// the toggle is not copied onto the other side.
+#[gpui::test]
+fn alt_z_in_one_diff_pane_leaves_the_other_alone(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h.click(cx, "scm-row-3");
+    let states = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+                let d = d.editor.read(cx);
+                [&d.original, &d.modified].map(|v| v.read(cx).editor().word_wrap_override())
+            })
+            .unwrap()
+    };
+    h.click(cx, "diff-original");
+    cx.simulate_keystrokes(h.any, "alt-z");
+    cx.run_until_parked();
+    assert_eq!(states(&h, cx), [Some(true), None]);
+    h.click(cx, "diff-modified");
+    cx.simulate_keystrokes(h.any, "alt-z");
+    cx.run_until_parked();
+    assert_eq!(states(&h, cx), [Some(true), Some(true)]);
+    cx.simulate_keystrokes(h.any, "alt-z");
+    cx.run_until_parked();
+    assert_eq!(
+        states(&h, cx),
+        [Some(true), None],
+        "the second toggle turns its own pane off"
+    );
+}
+
 #[gpui::test]
 fn keys_act_on_the_focused_pane(cx: &mut TestAppContext) {
     let h = setup(cx);

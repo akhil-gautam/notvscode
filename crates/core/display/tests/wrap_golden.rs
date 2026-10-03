@@ -190,6 +190,30 @@ const CASES: &[Case] = &[
         keep_all: false,
         expected: Some((&[8, 16], &[8, 16], 0)),
     },
+    Case {
+        name: "fullwidth then tab",
+        text: "\u{65e5}\tabcdefgh",
+        column: 6,
+        indent: WrapIndent::None,
+        keep_all: false,
+        expected: Some((&[4, 10], &[4, 10], 0)),
+    },
+    Case {
+        name: "fullwidth pair, tab, words",
+        text: "\u{65e5}\u{65e5}\tab cd ef",
+        column: 7,
+        indent: WrapIndent::None,
+        keep_all: false,
+        expected: Some((&[3, 7, 13], &[2, 8, 14], 0)),
+    },
+    Case {
+        name: "astral then tab",
+        text: "\u{1f600}\tabcdefgh",
+        column: 6,
+        indent: WrapIndent::None,
+        keep_all: false,
+        expected: Some((&[5, 11], &[4, 10], 0)),
+    },
 ];
 
 #[test]

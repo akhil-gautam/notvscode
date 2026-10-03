@@ -923,3 +923,16 @@ fn row_span_of_is_the_display_rows_of_a_buffer_row() {
         map.row_count(&rope)..map.row_count(&rope)
     );
 }
+
+/// The cell column is what Go to Line and Tab use: fullwidth and astral chars take two.
+#[test]
+fn the_buffer_cell_column_counts_cells() {
+    let map = DisplayMap::new(4);
+    let text = "😀日本x";
+    let rope = Rope::from_str(text);
+    assert_eq!(map.buffer_cell_column(&rope, text.len()), 7);
+    let rope = Rope::from_str("日\tb");
+    assert_eq!(map.buffer_cell_column(&rope, "日\t".len()), 4);
+    let rope = Rope::from_str("a\tb");
+    assert_eq!(map.buffer_cell_column(&rope, 2), 4);
+}

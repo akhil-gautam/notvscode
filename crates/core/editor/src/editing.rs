@@ -525,7 +525,7 @@ pub fn tab(ed: &mut Editor, args: &Args) -> R {
         .iter()
         .map(|r| {
             let text = if spaces {
-                let col = ed.buffer_visual_column(r.start());
+                let col = ed.buffer_cell_column(r.start());
                 " ".repeat((tab - col % tab) as usize)
             } else {
                 "\t".to_string()

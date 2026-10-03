@@ -67,6 +67,12 @@ impl Editor {
         self.display_map.buffer_visual_column(&self.rope(), offset)
     }
 
+    /// The cell column of `offset` in its buffer line (fullwidth and astral chars two), the
+    /// one [`Editor::offset_at_buffer_column`] inverts.
+    pub fn buffer_cell_column(&self, offset: usize) -> u32 {
+        self.display_map.buffer_cell_column(&self.rope(), offset)
+    }
+
     /// The offset on buffer row `row` at visual column `column` of the whole line.
     pub fn offset_at_buffer_column(&self, row: usize, column: u32, bias: Bias) -> usize {
         self.display_map

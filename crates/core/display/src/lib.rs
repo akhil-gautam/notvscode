@@ -817,6 +817,21 @@ impl DisplayMap {
         )
     }
 
+    /// The column of `offset` in its buffer line as the display counts it: tabs to stops,
+    /// fullwidth and astral chars two (VS Code `visibleColumnFromColumn`, what Go to Line and
+    /// the Tab key use), wrapping ignored.
+    pub fn buffer_cell_column(&self, rope: &Rope, offset: usize) -> u32 {
+        let p = rope.offset_to_point(rope.clip(offset, Bias::Left));
+        let range = rope.line_range(p.row);
+        self.width_of(
+            rope,
+            range.start..range.start + p.col.min(range.len()),
+            0,
+            0,
+            true,
+        )
+    }
+
     /// The offset on buffer row `buffer_row` (clamped) at visual column `column` of the whole
     /// line. A column inside a tab resolves to the tab's start (`Left`) or end (`Right`); a
     /// column past the end resolves to the line end.

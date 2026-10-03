@@ -2278,7 +2278,13 @@ impl Workbench {
     /// editor of the model applies it): every view of `from`'s document takes its state.
     pub(crate) fn share_word_wrap(&mut self, from: &Entity<EditorView>, cx: &mut Context<Self>) {
         let state = from.read(cx).editor().word_wrap_override();
-        let Some(doc) = self.active_document() else {
+        // The document holding `from`, not the active one: a diff tab's original pane is no
+        // view of any document, and its state stays its own.
+        let Some(doc) = self
+            .documents
+            .iter()
+            .find(|d| d.views().any(|(_, v)| v.entity_id() == from.entity_id()))
+        else {
             return;
         };
         let others: Vec<_> = doc
