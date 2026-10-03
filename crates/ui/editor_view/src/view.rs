@@ -34,7 +34,7 @@ const REVEAL_LEFT_PADDING: f32 = 30.0;
 const REVEAL_RIGHT_PADDING: f32 = 15.0;
 
 /// Context keys an editor owns; the shell clears them all when no editor has focus.
-pub const CONTEXT_KEYS: [&str; 16] = [
+pub const CONTEXT_KEYS: [&str; 18] = [
     "editorTextFocus",
     "editorFocus",
     "textInputFocus",
@@ -51,6 +51,8 @@ pub const CONTEXT_KEYS: [&str; 16] = [
     "findInputFocussed",
     "replaceInputFocussed",
     "messageVisible",
+    "stickyScrollFocused",
+    "stickyScrollVisible",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +85,8 @@ pub enum EditorEvent {
         tooltip: Option<gpui::SharedString>,
         position: Point<Pixels>,
     },
+    /// `editor.action.toggleStickyScroll`: the host writes `editor.stickyScroll.enabled`.
+    StickyScrollToggleRequested,
 }
 
 /// What the rows of a frame depend on: a frame with the same key reuses the last one's rows
@@ -128,6 +132,8 @@ pub(crate) struct LayoutSnapshot {
     pub brackets: std::rc::Rc<[nv_editor::BracketMark]>,
     pub rows_key: Option<RowsKey>,
     pub plan: std::rc::Rc<crate::plan::RenderPlan>,
+    /// The sticky widget's lines, shaped, for clicks.
+    pub sticky_lines: Vec<ShapedLine>,
     pub minimap: (Option<MinimapKey>, MinimapFrame),
 }
 
@@ -286,6 +292,10 @@ pub struct EditorView {
     pub(crate) semantic_palette: Vec<crate::style::SemanticPaint>,
     /// The colour of each zone's arrow.
     pub(crate) zone_arrows: Vec<(nv_editor::ZoneId, gpui::Hsla)>,
+    /// The sticky scroll widget's focus, pointer and delay state.
+    pub(crate) sticky: crate::sticky::StickyViewState,
+    /// Bumped by every change the 50 ms sticky refresh waits out.
+    pub(crate) sticky_epoch: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -337,6 +347,8 @@ impl EditorView {
             fold_press: None,
             fold_reveal_epoch: 0,
             fold_refresh_epoch: 0,
+            sticky: Default::default(),
+            sticky_epoch: 0,
             highlights: Vec::new(),
             word_highlights: Vec::new(),
             semantic_palette: Vec::new(),
@@ -749,6 +761,7 @@ impl EditorView {
         if before != after {
             if before.0 != after.0 {
                 self.schedule_fold_refresh(cx);
+                self.schedule_sticky_refresh(cx);
             }
             if before.1 != after.1 {
                 self.schedule_fold_reveal(cx);
@@ -777,6 +790,7 @@ impl EditorView {
             // The folding contribution of every editor of a model re-runs on its content
             // changes, whoever made them.
             self.schedule_fold_refresh(cx);
+            self.schedule_sticky_refresh(cx);
             if *self.editor.selections() != selections {
                 self.schedule_fold_reveal(cx);
             }
@@ -787,6 +801,13 @@ impl EditorView {
     /// Run an editor command by VS Code id. False when `id` is not an editor command.
     pub fn run_command(&mut self, id: &str, args: &Args, cx: &mut Context<Self>) -> bool {
         self.marked = None;
+        if id == "editor.action.toggleStickyScroll" {
+            cx.emit(EditorEvent::StickyScrollToggleRequested);
+            return true;
+        }
+        if let Some(done) = self.sticky_command(id, cx) {
+            return done;
+        }
         self.flush_find_search(cx);
         self.update_editor(cx, |ed| match ed.run(id, args) {
             Ok(found) => found,
@@ -827,6 +848,8 @@ impl EditorView {
         ctx.set_bool("isWordWrapMinified", false);
         ctx.set_bool("isDominatedByLongLines", false);
         ctx.set_bool("messageVisible", self.message.is_some());
+        ctx.set_bool("stickyScrollFocused", self.sticky.focused.is_some());
+        ctx.set_bool("stickyScrollVisible", self.sticky_visible());
         let snippet = self.editor.in_snippet_mode();
         ctx.set_bool("inSnippetMode", snippet);
         ctx.set_bool("inSnippetChoice", self.editor.snippet_choice().is_some());
@@ -1100,6 +1123,7 @@ impl EditorView {
             self.scrollbars.mouse_leave(now);
             self.pointer = None;
             self.fold_pointer_moved(None);
+            self.sticky_pointer_moved(None, false);
             self.minimap_hover = false;
             self.inline_mouse_leave(cx);
             self.report_mouse_hover(None, cx);
@@ -1111,6 +1135,9 @@ impl EditorView {
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let before = self.slider_states();
         self.pointer = Some(ev.position);
+        if self.sticky_pointer_moved(Some(ev.position), ev.modifiers.shift) {
+            cx.notify();
+        }
         self.link_mouse_move(ev, cx);
         let hover = if ev.pressed_button.is_some() {
             None
@@ -1523,6 +1550,10 @@ impl EditorView {
             return;
         }
         window.focus(&self.focus_handle, cx);
+        // The widget over the text takes its own presses.
+        if self.sticky_mouse_down(ev.position, ev.modifiers, cx) {
+            return;
+        }
         // The scrollbars scroll; they never move the cursor or start a text drag.
         if let Some((bar, pointer)) = self.scrollbar_at(ev.position) {
             self.autoscroll = None;
@@ -1705,6 +1736,9 @@ impl Render for EditorView {
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_modifiers_changed(cx.listener(
                         |this, ev: &gpui::ModifiersChangedEvent, _, cx| {
+                            if this.sticky_modifiers_changed(ev.modifiers) {
+                                cx.notify();
+                            }
                             this.link_modifiers_changed(ev.modifiers, cx)
                         },
                     ))

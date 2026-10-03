@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 286 implemented, 717 deferred
-# when keys: 101 implemented, 334 deferred
+# commands: 290 implemented, 713 deferred
+# when keys: 102 implemented, 333 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -61,6 +61,7 @@ implemented editor.action.deleteLines
 implemented editor.action.formatDocument
 implemented editor.action.formatDocument.none
 implemented editor.action.formatSelection
+implemented editor.action.goToFocusedStickyScrollLine
 implemented editor.action.goToImplementation
 implemented editor.action.goToReferences
 implemented editor.action.indentLines
@@ -89,7 +90,10 @@ implemented editor.action.replaceOne
 implemented editor.action.revealDefinition
 implemented editor.action.selectAll
 implemented editor.action.selectAllMatches
+implemented editor.action.selectEditor
 implemented editor.action.selectHighlights
+implemented editor.action.selectNextStickyScrollLine
+implemented editor.action.selectPreviousStickyScrollLine
 implemented editor.action.showHover
 implemented editor.action.startFindReplaceAction
 implemented editor.action.toggleWordWrap
@@ -389,7 +393,6 @@ deferred editor.action.extensioneditor.findNext
 deferred editor.action.extensioneditor.findPrevious
 deferred editor.action.extensioneditor.showfind
 deferred editor.action.goToBottomHover
-deferred editor.action.goToFocusedStickyScrollLine
 deferred editor.action.goToTopHover
 deferred editor.action.hideColorPicker
 deferred editor.action.inPlaceReplace.down
@@ -424,10 +427,7 @@ deferred editor.action.scrollDownHover
 deferred editor.action.scrollLeftHover
 deferred editor.action.scrollRightHover
 deferred editor.action.scrollUpHover
-deferred editor.action.selectEditor
 deferred editor.action.selectFromAnchorToCursor
-deferred editor.action.selectNextStickyScrollLine
-deferred editor.action.selectPreviousStickyScrollLine
 deferred editor.action.setSelectionAnchor
 deferred editor.action.showContextMenu
 deferred editor.action.smartSelect.expand
@@ -1079,6 +1079,7 @@ when-implemented replaceInputFocussed
 when-implemented scmRepository
 when-implemented searchViewletFocus
 when-implemented searchViewletVisible
+when-implemented stickyScrollFocused
 when-implemented suggestWidgetHasFocusedSuggestion
 when-implemented suggestWidgetMultipleSuggestions
 when-implemented suggestWidgetVisible
@@ -1388,7 +1389,6 @@ when-deferred standaloneColorPickerFocused
 when-deferred standaloneColorPickerVisible
 when-deferred statusBarFocused
 when-deferred stepIntoTargetsSupported
-when-deferred stickyScrollFocused
 when-deferred suggestWidgetDetailsFocused
 when-deferred supportedCodeAction
 when-deferred tabShouldAcceptInlineEdit

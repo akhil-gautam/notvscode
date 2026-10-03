@@ -94,6 +94,36 @@ pub struct EditorStyle {
     pub word_wrap_column: u32,
     /// `editorWordWrapIndicator.foreground`: the `↩` of `editor.wordWrapIndicator`.
     pub word_wrap_indicator_color: Hsla,
+    /// The sticky scroll widget's colours.
+    pub sticky: StickyStyle,
+}
+
+/// `editorStickyScroll.*`: the widget's text area, its line numbers panel, a hovered line, the
+/// bottom border (none in the stock themes) and the shadow under it (`scrollbar.shadow`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StickyStyle {
+    pub background: Hsla,
+    pub gutter_background: Hsla,
+    pub hover_background: Hsla,
+    pub border: Option<Hsla>,
+    pub shadow: Hsla,
+}
+
+impl StickyStyle {
+    pub fn from_theme(theme: &Theme, editor_background: Hsla) -> Self {
+        let get = |key: &str| theme.color(key).map(hsla);
+        let background = get("editorStickyScroll.background").unwrap_or(editor_background);
+        Self {
+            background,
+            gutter_background: get("editorStickyScrollGutter.background").unwrap_or(background),
+            hover_background: get("editorStickyScrollHover.background")
+                .unwrap_or_else(gpui::transparent_black),
+            border: get("editorStickyScroll.border"),
+            shadow: get("editorStickyScroll.shadow")
+                .or_else(|| get("scrollbar.shadow"))
+                .unwrap_or_else(gpui::transparent_black),
+        }
+    }
 }
 
 /// The colours of inlay hints by kind, as (background, foreground), and
@@ -454,12 +484,13 @@ impl EditorStyle {
         let magenta = nv_theme::Rgba::rgb(0xff, 0x00, 0xff);
         let color = |key: &str| hsla(theme.color_or(key, magenta));
         let foreground = color("editor.foreground");
+        let background = color("editor.background");
         Self {
             font_family: "Menlo".into(),
             font_size: px(12.),
             line_height: px(18.),
             cursor_width: px(2.),
-            background: color("editor.background"),
+            background,
             foreground,
             line_highlight: theme.color("editor.lineHighlightBackground").map(hsla),
             inactive_line_highlight: theme
@@ -534,6 +565,7 @@ impl EditorStyle {
                 .or_else(|| theme.color("editorWhitespace.foreground"))
                 .map(hsla)
                 .unwrap_or(foreground),
+            sticky: StickyStyle::from_theme(theme, background),
         }
     }
 
@@ -590,6 +622,8 @@ impl EditorStyle {
             FoldedBackground => Some(self.fold_background),
             IndentGuide { level, active } => self.guides.color(level, active),
             Cursor => Some(self.cursor),
+            StickyShadow => Some(self.sticky.shadow),
+            StickyBorder => self.sticky.border,
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),
             Line(crate::plan::LineKind::Inserted) => Some(self.diff.inserted_line),
             Line(crate::plan::LineKind::Removed) => Some(self.diff.removed_line),

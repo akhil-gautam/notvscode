@@ -42,6 +42,7 @@ impl EditorElement {
 
 pub struct Prepaint {
     plan: Rc<RenderPlan>,
+    sticky: Option<StickyPaint>,
     /// The minimap's rows, from its first row down.
     minimap: MinimapFrame,
     /// The slider's colour when it shows (hovered, dragged or `showSlider: always`).
@@ -64,6 +65,134 @@ pub struct Prepaint {
     arrow_hitboxes: Vec<Hitbox>,
     /// Each zone arrow's colour.
     zone_arrows: Vec<(nv_editor::ZoneId, Hsla)>,
+}
+
+/// The sticky scroll widget: shadow, then each line (the last one first, as it is under the
+/// others) with its numbers panel, tint, fold icon and text, clipped to the widget's box.
+fn paint_sticky(
+    window: &mut Window,
+    cx: &mut App,
+    style: &EditorStyle,
+    origin: gpui::Point<Pixels>,
+    lh: Pixels,
+    s: &crate::sticky::StickyPlan,
+    paints: &StickyPaint,
+) {
+    let sticky = &style.sticky;
+    let area = Bounds::new(origin, size(px(s.width), px(s.height)));
+    // `box-shadow: shadow 0 4px 2px -2px`.
+    window.paint_drop_shadows(
+        area,
+        gpui::Corners::default(),
+        &[gpui::BoxShadow {
+            color: sticky.shadow,
+            offset: point(px(0.), px(4.)),
+            blur_radius: px(2.),
+            spread_radius: px(-2.),
+            inset: false,
+        }],
+    );
+    window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+        let order = s
+            .lines
+            .iter()
+            .filter(|l| l.under)
+            .chain(s.lines.iter().filter(|l| !l.under));
+        for line in order {
+            let top = origin.y + px(line.top);
+            let row = |x: f32, w: f32| Bounds::new(point(origin.x + px(x), top), size(px(w), lh));
+            window.paint_quad(fill(row(0.0, s.numbers_width), sticky.gutter_background));
+            let text_bg = if paints.tinted.contains(&line.index) {
+                sticky.hover_background
+            } else {
+                sticky.background
+            };
+            window.paint_quad(fill(
+                row(s.numbers_width, s.width - s.numbers_width),
+                text_bg,
+            ));
+            if let Some(number) = &paints.numbers[line.index] {
+                let at = point(origin.x + px(s.number_right) - number.width(), top);
+                if let Err(err) = number.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint a sticky line number");
+                }
+            }
+            if let Some((icon, x)) = &paints.icons[line.index] {
+                let at = point(origin.x + px(*x), top);
+                if let Err(err) = icon.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint a sticky fold icon");
+                }
+            }
+            // The horizontal scroll never moves the text over the numbers.
+            let text_area = Bounds::new(
+                point(origin.x + px(s.numbers_width), origin.y),
+                size(px((s.width - s.numbers_width).max(0.0)), px(s.height)),
+            );
+            window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+                let at = point(origin.x + px(s.text_left), top);
+                if let Err(err) =
+                    paints.lines[line.index].paint(at, lh, TextAlign::Left, None, window, cx)
+                {
+                    tracing::warn!(%err, "failed to paint a sticky line");
+                }
+            });
+        }
+    });
+}
+
+/// The sticky widget's shaped lines, numbers and fold icons (one per plan line).
+struct StickyPaint {
+    lines: Vec<ShapedLine>,
+    numbers: Vec<Option<ShapedLine>>,
+    /// The chevron and its x (from the editor's left), shaped at the icon's size.
+    icons: Vec<Option<(ShapedLine, f32)>>,
+    /// The line the pointer is over, and the focused one: they get the hover tint.
+    tinted: Vec<usize>,
+}
+
+fn sticky_paint(
+    window: &mut Window,
+    style: &EditorStyle,
+    palette: &[SemanticPaint],
+    s: &crate::sticky::StickyPlan,
+    view: &EditorView,
+) -> StickyPaint {
+    let mut lines = Vec::with_capacity(s.lines.len());
+    let mut numbers = Vec::with_capacity(s.lines.len());
+    let mut icons = Vec::with_capacity(s.lines.len());
+    for line in &s.lines {
+        let runs = text_runs(style, palette, &line.runs);
+        lines.push(shape(window, style, line.text.clone(), &runs));
+        numbers.push(line.number.as_ref().map(|n| {
+            let run = plain_run(style, n.len(), style.line_number);
+            shape(window, style, n.clone(), &[run])
+        }));
+        icons.push(line.fold.filter(|f| f.visible).map(|mark| {
+            let icon = if mark.collapsed {
+                nv_icons::Icon::ChevronRight
+            } else {
+                nv_icons::Icon::ChevronDown
+            };
+            let text: SharedString = icon.glyph().to_string().into();
+            let run = TextRun {
+                font: font(nv_icons::FONT_FAMILY),
+                ..plain_run(style, text.len(), style.fold_control)
+            };
+            let shaped = window
+                .text_system()
+                .shape_line(text, px(s.fold_size), &[run], None);
+            let x = s.fold_x_center - shaped.width().as_f32() / 2.0;
+            (shaped, x)
+        }));
+    }
+    let hovered = view.pointer.and_then(|p| view.sticky_line_at(p));
+    let tinted = hovered.into_iter().chain(view.sticky.focused).collect();
+    StickyPaint {
+        lines,
+        numbers,
+        icons,
+        tinted,
+    }
 }
 
 struct Shaped<'a>(&'a [(DisplayLine, ShapedLine)]);
@@ -576,6 +705,7 @@ impl Element for EditorElement {
                 fold: plan::FoldViewState {
                     controls_hover: view.fold_hover,
                 },
+                sticky: view.sticky,
                 fold_controls: style.display.show_folding_controls,
                 fold_highlight: style.display.folding_highlight,
                 font_size: style.font_size.as_f32(),
@@ -588,13 +718,25 @@ impl Element for EditorElement {
                 },
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
-            let plan = Rc::new(plan::build_plan(
+            let mut plan = plan::build_plan(
                 &view.editor,
                 &display_lines,
                 &metrics,
                 &Shaped(&shaped),
                 &state,
-            ));
+            );
+            crate::sticky::attach_sticky(&mut plan, &mut view.editor, &style, &metrics, &state);
+            // The focus follows the widget: it goes with the lines, and stays inside them.
+            view.sticky.focused = match (&plan.sticky, view.sticky.focused) {
+                (Some(s), Some(i)) => Some(i.min(s.lines.len() - 1)),
+                _ => None,
+            };
+            let sticky = plan
+                .sticky
+                .as_ref()
+                .map(|s| sticky_paint(window, &style, &view.semantic_palette, s, view));
+            let sticky_lines = sticky.as_ref().map(|p| p.lines.clone()).unwrap_or_default();
+            let plan = Rc::new(plan);
 
             let numbers = plan
                 .rows
@@ -668,6 +810,7 @@ impl Element for EditorElement {
                 brackets,
                 rows_key: Some(key),
                 plan: plan.clone(),
+                sticky_lines,
                 minimap: (minimap_key, minimap.clone()),
             });
             if first {
@@ -702,6 +845,7 @@ impl Element for EditorElement {
                 .collect();
             Prepaint {
                 plan,
+                sticky,
                 minimap,
                 slider,
                 lines: lines_out,
@@ -998,6 +1142,16 @@ impl Element for EditorElement {
                     let mut q = quad(&r);
                     q.background = c.into();
                     window.paint_quad(q);
+                }
+            }
+            if let (Some(widget), Some(paints)) = (&plan.sticky, &prepaint.sticky) {
+                paint_sticky(window, cx, style, origin, lh, widget, paints);
+                for r in plan
+                    .rects
+                    .iter()
+                    .filter(|r| r.kind == RectKind::StickyBorder)
+                {
+                    paint(window, r);
                 }
             }
             for r in &plan.rects {

@@ -10,6 +10,7 @@ pub mod context_menus;
 pub mod definition;
 pub mod dialog;
 pub mod diff_editor;
+mod display_events;
 pub mod documents;
 pub mod editor_commands;
 pub mod explorer;
@@ -82,7 +83,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 112] = [
+pub const CONTEXT_KEYS: [&str; 114] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -108,6 +109,8 @@ pub const CONTEXT_KEYS: [&str; 112] = [
     "findWidgetVisible",
     "findInputFocussed",
     "replaceInputFocussed",
+    "stickyScrollFocused",
+    "stickyScrollVisible",
     "listFocus",
     "listHasSelectionOrFocus",
     "filesExplorerFocus",

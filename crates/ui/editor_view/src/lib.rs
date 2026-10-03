@@ -12,6 +12,9 @@ mod link;
 mod message;
 pub mod plan;
 pub mod scrollbars;
+pub mod sticky;
+mod sticky_view;
+pub use sticky_view::STICKY_COMMANDS;
 pub mod style;
 mod view;
 mod zones;
@@ -22,6 +25,6 @@ pub use inline::{DecorationOwner, InjectSide, InjectStyle, InlayKind, InlineDeco
 pub use plan::WordHighlight;
 pub use style::{
     BracketStyle, DiffStyle, EditorStyle, FindStyle, GuideStyle, InlayStyle, MessageStyle,
-    MinimapStyle, SemanticPaint, TokenPaint,
+    MinimapStyle, SemanticPaint, StickyStyle, TokenPaint,
 };
 pub use view::{CONTEXT_KEYS, EditorEvent, EditorView};

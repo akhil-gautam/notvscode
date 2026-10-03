@@ -427,6 +427,8 @@ pub struct ViewState {
     pub font_size: f32,
     /// `editor.wordWrapIndicator`: continued rows get a `↩` at the wrapping column.
     pub wrap_indicator: bool,
+    /// The pointer-dependent and focus state of the sticky scroll widget.
+    pub sticky: crate::sticky::StickyViewState,
 }
 
 /// What the plan needs to draw the indent guides (`editor.guides.indentation` and
@@ -547,6 +549,10 @@ pub enum RectKind {
         active: bool,
     },
     Cursor,
+    /// The sticky scroll widget's shadow (`editorStickyScroll.shadow`), over its whole box.
+    StickyShadow,
+    /// The widget's bottom border (`editorStickyScroll.border`).
+    StickyBorder,
     ScrollbarThumb,
     HorizontalScrollbarThumb,
     /// A diff pane's line: gutter and text for inserted and removed lines, the text area for
@@ -692,6 +698,9 @@ pub struct RenderPlan {
     pub text_x: f32,
     /// Text starts at `text_x - scroll_x`; everything in the text area is clipped at `text_x`.
     pub scroll_x: f32,
+    /// The sticky scroll widget over the top of the rows; `None` when it is off or nothing
+    /// sticks. Set by the caller from [`crate::sticky::build_sticky`] (it needs the style).
+    pub sticky: Option<crate::sticky::StickyPlan>,
 }
 
 /// A folding control in the line decorations lane (VS Code `.codicon-folding-*`): the chevron
@@ -1735,6 +1744,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         number_right,
         text_x,
         scroll_x,
+        sticky: None,
     }
 }
 

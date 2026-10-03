@@ -2257,6 +2257,9 @@ impl Workbench {
         {
             doc.cursor_group.set(group);
         }
+        if self.on_display_event(id, from, &ev, window, cx) {
+            return;
+        }
         self.handle_editor_event(id, from, ev, window, cx);
         self.follow_active_group();
     }

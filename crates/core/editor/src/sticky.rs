@@ -269,6 +269,25 @@ impl Editor {
     /// The stuck lines for the current scroll position and viewport.
     pub fn sticky_state(&mut self, kind: StickyModel, max_line_count: u32) -> StickyState {
         let model = self.sticky_model(kind);
+        self.sticky_state_of(&model, max_line_count)
+    }
+
+    /// [`Editor::sticky_state`] over the last tree built for `kind`, however old (a view
+    /// rebuilds 50 ms after a change, as VS Code does); one is built when there is none.
+    pub fn sticky_state_stale(&mut self, kind: StickyModel, max_line_count: u32) -> StickyState {
+        let last = self
+            .sticky_models
+            .iter()
+            .find(|(k, _, _)| *k == kind)
+            .map(|(_, _, nodes)| nodes.clone());
+        let model = match last {
+            Some(model) => model,
+            None => self.sticky_model(kind),
+        };
+        self.sticky_state_of(&model, max_line_count)
+    }
+
+    fn sticky_state_of(&mut self, model: &[StickyNode], max_line_count: u32) -> StickyState {
         let extent = self.viewport_extent();
         let scroll = self.scroll_row();
         let rope = self.rope();
@@ -277,11 +296,39 @@ impl Editor {
         let visible = self.display_map.buffer_row_of(&rope, first)
             ..self.display_map.buffer_row_of(&rope, last) + 1;
         let hidden = self.display_map.hidden().to_vec();
-        let cands = candidates(&model, visible, rope.len_lines() as u32, &hidden);
+        let cands = candidates(model, visible, rope.len_lines() as u32, &hidden);
         let limit = max_sticky_lines(extent, max_line_count);
         stuck(&cands, limit, scroll, &|r| self.line_top(r), &|r| {
             self.line_bottom(r)
         })
+    }
+
+    /// A click on the fold icon of a sticky line (`_toggleFoldingRegionForLine`): flip the
+    /// region that starts at `start`, then scroll so the header (collapsed: the last visible
+    /// row of the region) sits at the line's own slot, `index` lines below the top, plus a
+    /// pixel. False when no region starts there.
+    pub fn sticky_fold_click(&mut self, start: u32, index: usize, line_height: f32) -> bool {
+        let Some(i) = self.folding.regions().iter().position(|r| r.start == start) else {
+            return false;
+        };
+        self.fold_toggle(&[i]);
+        let region = &self.folding.regions()[i];
+        let target = if region.collapsed {
+            region.end
+        } else {
+            region.start
+        };
+        let rope = self.rope();
+        // A hidden row maps to the visible row before it, as a view line does.
+        let span = self.display_map.row_span_of(&rope, target);
+        let display_row = if span.is_empty() {
+            span.start.saturating_sub(1)
+        } else {
+            span.start
+        };
+        let top = self.layout_row(display_row) * line_height;
+        self.set_scroll_row((top - line_height * index as f32 + 1.0) / line_height);
+        true
     }
 
     /// The layout row where buffer row `buffer_row` starts (zones included).
