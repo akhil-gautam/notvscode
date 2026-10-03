@@ -895,3 +895,14 @@ fn a_tab_on_a_continuation_row_after_wide_chars_uses_the_wrap_models_columns() {
     assert_eq!((p.row, p.column), (1, 4 + 2), "{breaks:?}");
     assert_eq!(map.to_buffer(&rope, p, Bias::Left), b);
 }
+
+/// The status bar's column stays VS Code's `toStatusbarColumn`: one per code point, tabs to stops.
+#[test]
+fn the_buffer_visual_column_counts_code_points() {
+    let text = "😀日本x";
+    let rope = Rope::from_str(text);
+    let map = DisplayMap::new(4);
+    assert_eq!(map.buffer_visual_column(&rope, text.len()), 4);
+    let rope = Rope::from_str("日\tb");
+    assert_eq!(map.buffer_visual_column(&rope, "日\t".len()), 4);
+}

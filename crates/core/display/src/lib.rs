@@ -640,11 +640,23 @@ impl DisplayMap {
     }
 
     /// The x after the chars of `range` when it starts at x `from` and tab-stop column
-    /// `tab_from` (see [`DisplayMap::break_col`]).
-    fn width_of(&self, rope: &Rope, range: Range<usize>, from: u32, tab_from: u32) -> u32 {
+    /// `tab_from` (see [`DisplayMap::break_col`]). `cells`: fullwidth and astral chars take two
+    /// columns (the display's); else one per code point (the status bar's `toStatusbarColumn`).
+    fn width_of(
+        &self,
+        rope: &Rope,
+        range: Range<usize>,
+        from: u32,
+        tab_from: u32,
+        cells: bool,
+    ) -> u32 {
         let (mut x, mut t) = (from, tab_from);
         for ch in rope.chunks_in(range).flat_map(str::chars) {
-            let w = self.width_at(t, ch);
+            let w = if cells || ch == '\t' {
+                self.width_at(t, ch)
+            } else {
+                1
+            };
             x += w;
             t += w;
         }
@@ -687,12 +699,13 @@ impl DisplayMap {
             range.start + from..range.start + col,
             indent,
             tab_from,
+            true,
         );
         DisplayPoint::new(self.first_row_of(rope, visible) + wrap_index, column)
     }
 
-    /// The visual column of `offset` in its buffer line: tabs to stops, one column per char
-    /// otherwise, wrapping ignored.
+    /// The visual column of `offset` in its buffer line: tabs to stops, one column per code
+    /// point otherwise (VS Code `toStatusbarColumn`), wrapping ignored.
     pub fn buffer_visual_column(&self, rope: &Rope, offset: usize) -> u32 {
         let p = rope.offset_to_point(rope.clip(offset, Bias::Left));
         let range = rope.line_range(p.row);
@@ -701,6 +714,7 @@ impl DisplayMap {
             range.start..range.start + p.col.min(range.len()),
             0,
             0,
+            false,
         )
     }
 
