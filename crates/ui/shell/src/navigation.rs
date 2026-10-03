@@ -56,8 +56,10 @@ pub(crate) struct NavTracking {
 
 impl Workbench {
     /// The source for the next selection change the shell makes itself. The event that
-    /// change causes reads and resets it; if there is none (the selection did not move),
-    /// the source is reset when the update ends.
+    /// change causes reads and resets it. If the selection does not move there is no event,
+    /// so the source is also reset once the effects queued so far have run: effects run in
+    /// the order they were queued, and the change's event is queued after this call, so the
+    /// reset waits one more round (a defer from inside a defer) to come after it.
     pub(crate) fn with_selection_source(
         &mut self,
         source: SelectionSource,
@@ -66,8 +68,10 @@ impl Workbench {
         self.selection_source = source;
         let this = cx.weak_entity();
         cx.defer(move |cx| {
-            this.update(cx, |wb, _| wb.selection_source = SelectionSource::User)
-                .ok();
+            cx.defer(move |cx| {
+                this.update(cx, |wb, _| wb.selection_source = SelectionSource::User)
+                    .ok();
+            });
         });
     }
 

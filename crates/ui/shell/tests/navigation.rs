@@ -362,3 +362,54 @@ fn the_navigation_stack_commands_exist_with_the_bundles_titles(cx: &mut TestAppC
     });
     assert!(registry.iter().all(|r| *r), "{registry:?}");
 }
+
+#[gpui::test]
+fn a_nearby_goto_line_is_a_jump_that_back_returns_from(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    keys(&h, cx, "ctrl-g");
+    cx.simulate_input(h.any, "5");
+    keys(&h, cx, "enter");
+    assert_eq!(cursor_line(&h, cx), 5);
+    // Line 5 is near line 1, but a jump still adds an entry and fills the navigations stack.
+    let (selections, _, navigations) = stack_lens(&h, cx);
+    assert_eq!((selections, navigations), (2, 2));
+    keys(&h, cx, "ctrl--");
+    assert_eq!(cursor_line(&h, cx), 1);
+}
+
+#[gpui::test]
+fn a_nearby_file_line_open_is_a_navigation(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = h.dir.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("lib.rs"), lines(40)).unwrap();
+    let dir = ws.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    h.open(cx, &ws.join("lib.rs"));
+    // `lib.rs:5` is near line 1, but opening a location is a Navigation: it adds an entry.
+    keys(&h, cx, "cmd-p");
+    cx.simulate_input(h.any, "lib.rs:5");
+    keys(&h, cx, "enter");
+    assert_eq!(cursor_line(&h, cx), 5);
+    let (selections, _, navigations) = stack_lens(&h, cx);
+    assert_eq!((selections, navigations), (2, 1));
+    keys(&h, cx, "ctrl--");
+    assert_eq!(cursor_line(&h, cx), 1);
+}
+
+#[gpui::test]
+fn a_jump_that_moves_nothing_does_not_taint_the_next_keystroke(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    keys(&h, cx, "ctrl-g");
+    cx.simulate_input(h.any, "1");
+    keys(&h, cx, "enter");
+    assert_eq!(stack_lens(&h, cx).0, 1);
+    // A plain move of three lines is the user's: it replaces the entry.
+    keys(&h, cx, "down down down");
+    assert_eq!(stack_lens(&h, cx).0, 1);
+}
