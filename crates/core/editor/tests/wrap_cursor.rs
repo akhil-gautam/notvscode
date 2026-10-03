@@ -118,6 +118,52 @@ fn an_edit_elsewhere_keeps_the_affinity_of_a_head_it_does_not_touch() {
 }
 
 #[test]
+fn an_edit_next_to_the_head_resets_before_to_after() {
+    // The head is at the end of the first row (offset 10, on the break) with `Before`.
+    let at_break = |ed: &Editor| {
+        (
+            ed.selections().primary().head,
+            ed.selections().primary().affinity,
+        )
+    };
+    let start = || {
+        let mut ed = wrapped("aa|aa bbbb cccc\nxy", 10);
+        exec(&mut ed, "cursorEnd");
+        assert_eq!(
+            (
+                ed.selections().primary().head,
+                ed.selections().primary().affinity
+            ),
+            (10, Affinity::Before)
+        );
+        ed
+    };
+    // An insert at the head, one that ends at it and one that starts at it all touch it.
+    for (range, text) in [(10..10, "z"), (8..10, ""), (10..11, "")] {
+        let mut ed = start();
+        ed.apply_edits(&[TextEdit {
+            range: range.clone(),
+            new_text: text.into(),
+        }])
+        .unwrap();
+        assert_eq!(
+            ed.selections().primary().affinity,
+            Affinity::After,
+            "an edit over {range:?} is at the head"
+        );
+        let _ = at_break(&ed);
+    }
+    // One further on does not.
+    let mut ed = start();
+    ed.apply_edits(&[TextEdit {
+        range: 12..12,
+        new_text: "z".into(),
+    }])
+    .unwrap();
+    assert_eq!(ed.selections().primary().affinity, Affinity::Before);
+}
+
+#[test]
 fn vertical_moves_walk_display_rows_and_keep_the_goal_column() {
     let mut ed = wrapped("aa|aa bbbb cccc\nxy", 10);
     assert_eq!(exec(&mut ed, "cursorDown"), "aaaa bbbb cc|cc\nxy");
@@ -272,6 +318,7 @@ fn an_edit_in_one_line_leaves_the_other_lines_wrapped_as_they_were() {
 #[test]
 fn toggle_word_wrap_sets_then_clears_the_override() {
     let mut ed = wrapped("aaaa bbbb cccc", 10);
+    ed.set_word_wrap_setting(true);
     ed.toggle_word_wrap();
     assert_eq!(ed.word_wrap_override(), Some(false));
     ed.toggle_word_wrap();
@@ -301,7 +348,7 @@ fn the_line_count_is_the_buffers() {
 
 proptest! {
     #[test]
-    fn affinity_never_makes_the_display_point_leave_the_document(
+    fn a_display_point_with_either_affinity_round_trips_through_offset_at(
         text in proptest::collection::vec(prop::sample::select(vec!['a', 'b', ' ', 'c', '(', '日', '\n', '😀', '\t']), 0..60)
             .prop_map(|v| v.into_iter().collect::<String>()),
         column in 1u32..12,
@@ -314,14 +361,28 @@ proptest! {
             let aff = if before { Affinity::Before } else { Affinity::After };
             let p = ed.display_point_with(o, aff);
             prop_assert!(p.row < ed.display_row_count());
-            let in_tab = ed.rope().slice(0..o).ends_with('\t');
-            let _ = in_tab;
-            let back = ed.offset_at(p, Bias::Left);
-            let line = ed.rope().line_range(ed.rope().byte_to_line(o));
-            let tab_inside = ed.rope().slice(line.start..line.end).contains('\t');
-            if !tab_inside {
-                prop_assert_eq!(back, o);
-            }
+            // Tabs included: the display point and the offset agree on every tab stop, now
+            // that a wrapped row's tab stops are the line's own.
+            prop_assert_eq!(ed.offset_at(p, Bias::Left), o);
         }
     }
+}
+
+#[test]
+fn alt_z_before_the_first_layout_flips_the_wrap_setting_not_the_missing_spec() {
+    // `editor.wordWrap` is on but nothing has been laid out yet, so no wrap spec is set.
+    let mut ed = editor("|abc");
+    ed.set_word_wrap_setting(true);
+    assert!(ed.wrap_spec().is_none());
+    assert!(ed.word_wrap_enabled());
+    ed.toggle_word_wrap();
+    assert_eq!(ed.word_wrap_override(), Some(false), "on becomes off");
+    assert!(!ed.word_wrap_enabled());
+    ed.toggle_word_wrap();
+    assert_eq!(ed.word_wrap_override(), None, "the second press clears it");
+    assert!(ed.word_wrap_enabled());
+    // With the setting off the first press turns it on.
+    let mut ed = editor("|abc");
+    ed.toggle_word_wrap();
+    assert_eq!(ed.word_wrap_override(), Some(true));
 }

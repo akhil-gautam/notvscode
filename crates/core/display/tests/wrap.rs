@@ -559,11 +559,24 @@ fn a_tab_size_change_rewraps() {
     let mut map = DisplayMap::new(4);
     map.set_wrap(&rope, Some(spec(20)));
     assert_eq!(map.row_count(&rope), 1, "16 + 3 columns fit in 20");
-    map.set_tab_size(8);
-    map.set_wrap(&rope, Some(spec(20)));
+    assert!(map.set_tab_size(&rope, 8));
     assert_eq!(map.tab_size(), 8);
     assert_eq!(map.wrap().unwrap().tab_size, 8);
     assert_eq!(map.row_count(&rope), 2, "32 + 3 columns do not");
+}
+
+#[test]
+fn a_tab_size_change_without_wrap_or_with_the_same_size_changes_nothing() {
+    let rope = Rope::from_str("\t\t\t\tabc");
+    let mut map = DisplayMap::new(4);
+    let generation = map.generation();
+    assert!(!map.set_tab_size(&rope, 4), "same size");
+    assert!(map.set_tab_size(&rope, 8), "the tab stops moved");
+    assert_ne!(map.generation(), generation, "caches keyed on it see it");
+    map.set_wrap(&rope, Some(spec(20)));
+    let lines = map.lines_wrapped();
+    assert!(!map.set_tab_size(&rope, 8));
+    assert_eq!(map.lines_wrapped(), lines, "nothing wrapped again");
 }
 
 #[test]
@@ -711,4 +724,16 @@ fn perf_a_300k_line_file_wraps_and_takes_a_keystroke() {
     map.lines_replaced(&rope, 150_001, 1, 2);
     let enter = t.elapsed();
     println!("set_wrap {first:?}, same-count keystroke {keystroke:?}, Enter {enter:?}");
+}
+
+#[test]
+fn row_indent_is_the_wrap_indent_of_a_continuation_row_only() {
+    let (rope, map) = wrapped("    aaaa bbbb cccc", 10, WrapIndent::Same);
+    assert_eq!(map.row_indent(&rope, 0), 0);
+    assert_eq!(map.row_indent(&rope, 1), 4);
+    let lines = map.lines(&rope, 0..map.row_count(&rope), &[]);
+    for (row, line) in lines.iter().enumerate() {
+        assert_eq!(map.row_indent(&rope, row as u32), line.indent);
+    }
+    assert_eq!(map.row_indent(&rope, 99), lines.last().unwrap().indent);
 }

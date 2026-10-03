@@ -136,9 +136,9 @@ fn tab_size_is_clamped_like_vs_code() {
     let rope = Rope::from_str("\tx");
     assert_eq!(map.to_display(&rope, 1), DisplayPoint::new(0, 100));
     assert_eq!(map.lines(&rope, 0..1, &[])[0].text.len(), 101);
-    map.set_tab_size(0);
+    map.set_tab_size(&rope, 0);
     assert_eq!(map.tab_size(), 1);
-    map.set_tab_size(1000);
+    map.set_tab_size(&rope, 1000);
     assert_eq!(map.tab_size(), 100);
 }
 

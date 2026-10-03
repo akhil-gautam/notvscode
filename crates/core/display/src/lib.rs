@@ -267,10 +267,21 @@ impl DisplayMap {
         self.tab_size
     }
 
-    /// Changes the tab stops. Wrapped rows are measured with them: a caller that wraps calls
-    /// [`DisplayMap::set_wrap`] with the new tab size after this.
-    pub fn set_tab_size(&mut self, tab_size: u32) {
-        self.tab_size = tab_size.clamp(1, MAX_TAB_SIZE);
+    /// Changes the tab stops, wrapping again with them when lines are wrapped (the breaks
+    /// and the wrap spec never describe another tab size than the map's). Returns whether
+    /// anything changed.
+    pub fn set_tab_size(&mut self, rope: &Rope, tab_size: u32) -> bool {
+        let tab_size = tab_size.clamp(1, MAX_TAB_SIZE);
+        if tab_size == self.tab_size {
+            return false;
+        }
+        self.tab_size = tab_size;
+        if let Some(spec) = self.wrap() {
+            self.wrap = None;
+            self.set_wrap(rope, Some(spec));
+        }
+        self.generation += 1;
+        true
     }
 
     /// The index, when it describes `rope` (a caller that forgot `lines_replaced` gets the
@@ -556,6 +567,13 @@ impl DisplayMap {
     pub fn row_range(&self, rope: &Rope, row: u32) -> Range<usize> {
         let (buffer_row, wrap_index) = self.locate(rope, row);
         self.segment(rope, buffer_row, wrap_index).0
+    }
+
+    /// The columns of blank prefix display row `row` starts with (its wrap indent; 0 for a
+    /// line's first row), without building the row.
+    pub fn row_indent(&self, rope: &Rope, row: u32) -> u32 {
+        let (buffer_row, wrap_index) = self.locate(rope, row);
+        self.segment(rope, buffer_row, wrap_index).1
     }
 
     /// The display row where buffer row `buffer_row` starts; a hidden row answers with the

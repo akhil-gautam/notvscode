@@ -9,11 +9,20 @@ impl Editor {
     /// Wrap every line at `spec` (`None`: no wrap). Keeps the model position at the top of the
     /// viewport at the top. Returns whether anything changed.
     pub fn set_wrap(&mut self, spec: Option<WrapSpec>) -> bool {
-        let rope = self.rope().clone();
+        self.rewrap_keeping_top(|map, rope| map.set_wrap(rope, spec))
+    }
+
+    /// Run a change to the display map that re-wraps, keeping the model position at the top
+    /// of the viewport at the top.
+    pub(crate) fn rewrap_keeping_top(
+        &mut self,
+        change: impl FnOnce(&mut nv_display::DisplayMap, &nv_text::Rope) -> bool,
+    ) -> bool {
+        let rope = self.rope();
         let top_row = self.row_at_layout(self.scroll_row());
         let fraction = self.scroll_row() - self.layout_row(top_row);
         let top = self.display_map.row_range(&rope, top_row).start;
-        if !self.display_map.set_wrap(&rope, spec) {
+        if !change(&mut self.display_map, &rope) {
             return false;
         }
         let row = self.display_map.to_display(&rope, top).row;
@@ -80,12 +89,23 @@ impl Editor {
         self.word_wrap_override = state;
     }
 
+    /// `editor.wordWrap` is not `off` (kept current by the view, so a toggle before the first
+    /// layout still knows the state).
+    pub fn set_word_wrap_setting(&mut self, on: bool) {
+        self.word_wrap_setting = on;
+    }
+
+    /// Whether this document wraps: its Alt+Z override, else the setting.
+    pub fn word_wrap_enabled(&self) -> bool {
+        self.word_wrap_override.unwrap_or(self.word_wrap_setting)
+    }
+
     /// VS Code `ToggleWordWrapAction.run`: clears the override if there is one, else sets it
     /// to the opposite of the current state.
     pub fn toggle_word_wrap(&mut self) {
         self.word_wrap_override = match self.word_wrap_override {
             Some(_) => None,
-            None => Some(self.wrap_spec().is_none()),
+            None => Some(!self.word_wrap_enabled()),
         };
     }
 

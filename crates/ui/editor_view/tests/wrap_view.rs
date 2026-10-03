@@ -236,9 +236,34 @@ fn the_wrap_indicator_is_drawn_at_the_wrapping_column_of_rows_that_continue() {
     assert!(p.rows.iter().all(|r| r.indicator_x.is_none()));
 }
 
+/// The bundle feeds the wrapped `viewLineCount` into `_computeMinimapLayout`, but only the
+/// `fill` and `fit` sizes read it (guarded by `stableFitRemainingWidth` when the viewport
+/// wraps); the proportional size, the only one here, takes its width from the room left of
+/// the gutter and `maxColumn`. So wrapping, which changes the row count after the minimap's
+/// width has fed the wrapping column, cannot feed back.
 #[test]
-fn wrapping_removes_the_horizontal_scroll() {
-    assert!(W_METRICS.max_scroll_x(3, 5000.0) > 0.0);
+fn the_minimap_width_does_not_depend_on_the_row_count() {
+    use nv_editor_view::plan::MinimapLayout;
+    let widths: Vec<f32> = [1u32, 10, 1000, 100_000]
+        .iter()
+        .map(|&rows| MinimapLayout::new(&W_METRICS, 70.0, rows, 0.0, 120).width)
+        .collect();
+    assert!(
+        widths.iter().all(|&w| w == widths[0] && w > 0.0),
+        "{widths:?}"
+    );
+    // A wrapping column computed from it is therefore a fixed point.
+    let m = Metrics {
+        minimap_width: widths[0],
+        ..W_METRICS
+    };
+    let column = m.wrapping_column(3, WordWrap::On, 80, false);
+    let again = Metrics {
+        minimap_width: MinimapLayout::new(&W_METRICS, 70.0, 77, 0.0, 120).width,
+        ..W_METRICS
+    }
+    .wrapping_column(3, WordWrap::On, 80, false);
+    assert_eq!(column, again);
 }
 
 // ---- in a window ---------------------------------------------------------------------

@@ -178,6 +178,9 @@ pub struct Editor {
     pub(crate) folding_refreshes: u64,
     /// `editor.action.toggleWordWrap`: this document's own wrap state, over the setting.
     pub(crate) word_wrap_override: Option<bool>,
+    /// Whether `editor.wordWrap` asks for wrapping (the view keeps it current), the state
+    /// the toggle flips when there is no override.
+    pub(crate) word_wrap_setting: bool,
     /// Snippet mode, while a snippet's placeholders are being filled in.
     pub(crate) snippet: Option<crate::snippet_session::SnippetSession>,
 }
@@ -239,6 +242,7 @@ impl Editor {
             known_rows,
             folding_refreshes: 0,
             word_wrap_override: None,
+            word_wrap_setting: false,
             snippet: None,
         }
     }
@@ -316,10 +320,8 @@ impl Editor {
 
     pub fn set_tab_size(&mut self, tab_size: u32) {
         self.options.tab_size = tab_size.clamp(1, MAX_TAB_SIZE);
-        self.display_map.set_tab_size(self.options.tab_size);
-        if let Some(spec) = self.wrap_spec() {
-            self.set_wrap(Some(spec));
-        }
+        let tab_size = self.options.tab_size;
+        self.rewrap_keeping_top(|map, rope| map.set_tab_size(rope, tab_size));
         self.refresh_folding();
     }
 

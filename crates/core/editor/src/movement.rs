@@ -195,11 +195,13 @@ fn first_non_blank(ed: &Editor, range: &std::ops::Range<usize>) -> Option<usize>
     None
 }
 
-/// Chars of the buffer between two offsets.
+/// UTF-16 units of the buffer between two offsets: the columns VS Code's `_moveToLineStart`
+/// compares.
 fn chars_between(ed: &Editor, from: usize, to: usize) -> usize {
     ed.rope()
         .chunks_in(from.min(to)..to)
-        .map(|c| c.chars().count())
+        .flat_map(str::chars)
+        .map(char::len_utf16)
         .sum()
 }
 
@@ -212,7 +214,7 @@ fn home(ed: &mut Editor, select: bool) -> R {
     move_each(ed, select, |ed, r| {
         let p = ed.display_point_with(r.head, r.affinity);
         let range = ed.display_map.row_range(&ed.rope(), p.row);
-        let indent = ed.display_map.lines(&ed.rope(), p.row..p.row + 1, &[])[0].indent as usize;
+        let indent = ed.display_map.row_indent(&ed.rope(), p.row) as usize;
         let line = ed.line_range(ed.row_of(r.head));
         let view_column = indent + chars_between(ed, range.start, r.head);
         let model_column = chars_between(ed, line.start, r.head);

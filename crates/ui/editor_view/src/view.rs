@@ -383,6 +383,8 @@ impl EditorView {
             nv_settings::IndentSize::Columns(n) => Some(n),
         };
         let beyond = d.scroll_beyond_last_line;
+        self.editor
+            .set_word_wrap_setting(self.style.word_wrap != nv_settings::WordWrap::Off);
         if self.editor.options.indent_size != indent_size
             || self.editor.options.scroll_beyond_last_line != beyond
         {
