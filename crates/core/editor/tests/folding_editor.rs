@@ -421,3 +421,37 @@ fn provider_ranges_are_capped_by_the_maximum_regions_by_nesting_level() {
     let expected: Vec<(u32, u32)> = (0..10).map(|i| (i * 4, i * 4 + 3)).collect();
     assert_eq!(spans(&ed), expected);
 }
+
+#[test]
+fn revealing_the_cursor_opens_the_region_of_each_selection_anchor() {
+    let mut ed = tree();
+    fold(&mut ed, 1, 3);
+    fold(&mut ed, 4, 6);
+    // Two selections: one anchored in the first fold, one in the second.
+    let (a, b) = (at_row(&ed, 2), at_row(&ed, 5));
+    ed.set_selections(Selections::from_ranges(
+        vec![SelRange::cursor(a), SelRange::cursor(b)],
+        0,
+    ));
+    assert!(ed.reveal_cursor_folds());
+    assert!(ed.folded_ranges().is_empty());
+}
+
+#[test]
+fn a_selection_that_only_ends_in_a_fold_does_not_open_it() {
+    let mut ed = tree();
+    fold(&mut ed, 1, 3);
+    // Anchored on the visible row above, head inside the fold: `revealCursor` looks at the
+    // anchor (`selectionStartLineNumber`) only.
+    let (anchor, head) = (at_row(&ed, 0), at_row(&ed, 2));
+    ed.set_selections(Selections::single(SelRange::new(anchor, head)));
+    assert!(!ed.reveal_cursor_folds());
+    assert_eq!(ed.folded_ranges(), [(1, 3)]);
+}
+
+#[test]
+fn applying_saved_folds_ignores_unknown_ranges_and_opens_nothing_else() {
+    let mut ed = tree();
+    ed.apply_folded_ranges(&[(7, 10), (3, 99), (1, 3)]);
+    assert_eq!(ed.folded_ranges(), [(1, 3), (7, 10)]);
+}

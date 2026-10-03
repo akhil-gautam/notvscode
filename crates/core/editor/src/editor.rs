@@ -725,6 +725,7 @@ impl Editor {
         self.map_injections(changes, text_after);
         self.map_snippet(changes);
         self.fold_after_change(changes, text_after);
+        self.fold_settle(text_after);
         for pos in &mut self.autoclosed {
             *pos = changes.map(*pos, Assoc::After);
         }
@@ -737,12 +738,8 @@ impl Editor {
     /// points call first, so only this editor's own changes are in the log here.
     pub(crate) fn sync_changes(&mut self) {
         let changes = self.buf_mut().read_changes(self.reader);
-        let changed = !changes.is_empty();
         for change in changes {
             self.apply_change(&change);
-        }
-        if changed {
-            self.fold_settle();
         }
         self.settle_autoclosed();
     }
@@ -758,7 +755,6 @@ impl Editor {
         for change in changes {
             self.apply_remote(&change);
         }
-        self.fold_settle();
         self.settle_autoclosed();
         // The text may have shrunk under the viewport.
         self.set_scroll_row(self.scroll_row);

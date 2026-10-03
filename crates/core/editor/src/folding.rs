@@ -987,12 +987,13 @@ impl Editor {
 
     /// Collapse the regions that have exactly these rows; others are ignored.
     pub fn apply_folded_ranges(&mut self, ranges: &[(u32, u32)]) {
+        let wanted: std::collections::HashSet<(u32, u32)> = ranges.iter().copied().collect();
         let hit: Vec<usize> = self
             .folding
             .regions()
             .iter()
             .enumerate()
-            .filter(|(_, r)| ranges.contains(&(r.start, r.end)))
+            .filter(|(_, r)| wanted.contains(&(r.start, r.end)))
             .map(|(i, _)| i)
             .collect();
         self.fold_set_collapsed(&hit, true);
@@ -1000,7 +1001,7 @@ impl Editor {
 
     /// After one edit: shift the display's hidden rows and move the regions through it.
     /// `rope_after` is the text right after this change; `known_rows` counts the rows before
-    /// it. [`Editor::fold_settle`] publishes the result once all changes are in.
+    /// it. [`Editor::fold_settle`], the tail of `map_view_state`, publishes the result.
     pub(crate) fn fold_after_change(&mut self, changes: &ChangeSet, rope_after: &Rope) {
         let total = rope_after.len_lines() as u32;
         let old_total = std::mem::replace(&mut self.known_rows, total);
@@ -1019,19 +1020,24 @@ impl Editor {
         self.folding.map_through(rope_after, changes);
     }
 
-    /// After the changes of a batch: hidden rows and placeholders follow the model. The
+    /// After a change: hidden rows and placeholders follow the model. The
     /// selections stay where the edit put them: the bundle moves them out of hidden rows
     /// only when the hidden ranges change through a fold operation or the refresh
     /// (`Wjt.adjustSelections` from `onHiddenRangesChanges`), so a cursor an edit left in
     /// a fold is what the delayed refresh and `revealCursor` unfold.
-    pub(crate) fn fold_settle(&mut self) {
-        self.push_hidden();
+    pub(crate) fn fold_settle(&mut self, rope_after: &Rope) {
+        self.push_hidden_in(rope_after);
     }
 
     /// Hand the model's hidden rows and the placeholder injections to the display. Returns
     /// whether either changed.
     fn push_hidden(&mut self) -> bool {
         let rope = self.rope();
+        self.push_hidden_in(&rope)
+    }
+
+    fn push_hidden_in(&mut self, rope: &Rope) -> bool {
+        let rope = rope.clone();
         let ranges = if self.folding_enabled() {
             self.folding.hidden_ranges()
         } else {
