@@ -273,6 +273,12 @@ impl Workbench {
                     .into()
             })
         };
+        // `workbench.navigationControl.enabled`, default on.
+        let show_nav = self
+            .settings
+            .value("workbench.navigationControl.enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let nav = div()
             .flex()
             .gap(px(l::TOOLBAR_GAP))
@@ -375,7 +381,7 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(nav)
+                    .children(show_nav.then_some(nav))
                     .child(command_center)
                     .child(layout_actions),
             )
@@ -1447,19 +1453,22 @@ impl Render for Workbench {
             .bg(hsla_of(c.shell))
             .font_family(".SystemUIFont")
             .text_size(px(13.))
-            // The mouse's back and forward buttons (`workbench.editor.mouseBackForwardToNavigate`).
-            .on_mouse_up(
+            // The mouse's back and forward buttons (`workbench.editor.mouseBackForwardToNavigate`)
+            // act on the press and swallow it, as the bundle's mousedown handler does.
+            .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|wb, _, window, cx| {
                     if wb.mouse_navigates() {
+                        cx.stop_propagation();
                         wb.go_back(window, cx);
                     }
                 }),
             )
-            .on_mouse_up(
+            .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|wb, _, window, cx| {
                     if wb.mouse_navigates() {
+                        cx.stop_propagation();
                         wb.go_forward(window, cx);
                     }
                 }),

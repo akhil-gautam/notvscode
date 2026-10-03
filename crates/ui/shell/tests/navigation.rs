@@ -363,6 +363,19 @@ fn clicking_the_title_bar_arrows_navigates(cx: &mut TestAppContext) {
     assert_eq!(active(&h, cx), "b.txt");
 }
 
+fn mouse_press(h: &Harness, cx: &mut TestAppContext, direction: NavigationDirection) {
+    let at = h.bounds(cx, "editor-card").unwrap().center();
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_event(MouseDownEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Navigate(direction),
+        click_count: 1,
+        first_mouse: false,
+    });
+    vcx.run_until_parked();
+}
+
 fn mouse_button(h: &Harness, cx: &mut TestAppContext, direction: NavigationDirection) {
     let at = h.bounds(cx, "editor-card").unwrap().center();
     let mut vcx = VisualTestContext::from_window(h.any, cx);
@@ -390,6 +403,35 @@ fn mouse_back_and_forward_buttons_navigate(cx: &mut TestAppContext) {
     assert_eq!(active(&h, cx), "a.txt");
     mouse_button(&h, cx, NavigationDirection::Forward);
     assert_eq!(active(&h, cx), "b.txt");
+}
+
+#[gpui::test]
+fn the_navigation_control_setting_hides_the_title_bar_arrows(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    assert!(h.bounds(cx, "title-back").is_some());
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{ "workbench.navigationControl.enabled": false }"#).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+    assert!(h.bounds(cx, "title-back").is_none());
+    assert!(h.bounds(cx, "title-forward").is_none());
+    assert!(
+        h.bounds(cx, "command-center").is_some(),
+        "the rest of the title bar stays"
+    );
+}
+
+#[gpui::test]
+fn the_mouse_buttons_navigate_on_press_and_once(cx: &mut TestAppContext) {
+    // The bundle's workbench handles the button's mousedown and stops it; releasing does
+    // nothing more.
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    mouse_press(&h, cx, NavigationDirection::Back);
+    assert_eq!(active(&h, cx), "b.txt", "pressed, not released");
+    mouse_button(&h, cx, NavigationDirection::Back);
+    assert_eq!(active(&h, cx), "a.txt", "one step per click");
 }
 
 #[gpui::test]
