@@ -295,7 +295,6 @@ impl<D: Copy + PartialEq> NavStack<D> {
                     && doc == current.doc
                     && sel.compare(&want) == Closeness::Same
             }
-            (Pane::Other { group, doc }, None) => group == current.group && doc == current.doc,
             _ => false,
         };
         if is_active {

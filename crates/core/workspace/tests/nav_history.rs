@@ -122,6 +122,34 @@ fn the_stack_keeps_at_most_fifty_entries() {
 }
 
 #[test]
+fn a_full_stack_keeps_the_previous_index_on_the_same_entry() {
+    let mut s = global();
+    for n in 0..MAX_STACK_SIZE as u32 + 1 {
+        s.notify_navigation(text(1, 1, 1 + 10 * n), Some(Reason::User));
+    }
+    // The previous entry was the one before the newest; dropping the oldest shifts both.
+    let mut opened = Vec::new();
+    assert!(s.go_previous(text(1, 1, 1 + 10 * 50), &mut |e| {
+        opened.push(e.sel.unwrap().line())
+    }));
+    assert_eq!(opened, [1 + 10 * 48]);
+}
+
+#[test]
+fn moving_a_document_to_another_group_takes_its_entries_and_state_along() {
+    let mut s = global();
+    s.notify_navigation(text(1, 2, 1), Some(Reason::User));
+    s.notify_navigation(text(1, 1, 30), Some(Reason::User));
+    s.move_group(1, g(1), g(2));
+    assert_eq!(s.entries()[0].group, g(1), "other documents stay");
+    assert_eq!(s.entries()[1].group, g(2));
+    // The state followed: a nearby selection in the new group replaces the entry.
+    s.notify_navigation(text(2, 1, 32), Some(Reason::User));
+    assert_eq!(lines(&s), [(2, 1), (1, 32)]);
+    assert_eq!(s.entries()[1].group, g(2));
+}
+
+#[test]
 fn adding_after_going_back_drops_the_forward_entries() {
     let mut s = global();
     for n in 0..3 {
@@ -292,6 +320,23 @@ fn pane_other_adds_a_selectionless_entry_and_other_documents_do_not_replace_it()
         None,
     );
     assert_eq!(lines(&s), [(1, 1), (2, 0), (3, 0)]);
+}
+
+#[test]
+fn an_entry_without_a_selection_is_never_the_active_one() {
+    // `isCurrentSelectionActive` is false without a selection: the first Back shows the
+    // current entry again instead of stepping past it.
+    let mut s = NavStack::<u32>::new(Filter::Navigations);
+    s.notify_navigation(text(1, 1, 1), Some(Reason::User));
+    let other = Pane::Other {
+        group: g(1),
+        doc: 2,
+    };
+    s.notify_navigation(other, None);
+    let mut opened = Vec::new();
+    assert!(s.go_back(other, &mut |e| opened.push(e.doc)));
+    assert_eq!(opened, [2]);
+    assert_eq!(s.index(), Some(1), "the index did not move");
 }
 
 #[test]
