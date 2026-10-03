@@ -679,7 +679,7 @@ pub fn indentation_ranges(
         }
     }
     found.retain(|&(s, e, _)| s <= MAX_FOLD_LINE && e <= MAX_FOLD_LINE);
-    let kept = limit_by_indent(&found, limit);
+    let kept = limit_by_indent(&found, limit, 1000);
     kept.into_iter()
         .rev()
         .map(|(start, end, _)| FoldRange {
@@ -693,14 +693,18 @@ pub fn indentation_ranges(
 /// `toIndentRanges`: more regions than `limit` keep the ones with the smallest indent,
 /// and of the first indent that does not fit entirely, the earliest in the document.
 /// `found` and the result are in descending start order.
-fn limit_by_indent(found: &[(u32, u32, i64)], limit: usize) -> Vec<(u32, u32, i64)> {
+fn limit_by_indent(
+    found: &[(u32, u32, i64)],
+    limit: usize,
+    counted_below: i64,
+) -> Vec<(u32, u32, i64)> {
     if found.len() <= limit {
         return found.to_vec();
     }
     // `indentOccurrences` only counts indents below 1000.
     let mut occurrences: Vec<usize> = Vec::new();
     for &(_, _, indent) in found {
-        if (0..1000).contains(&indent) {
+        if (0..counted_below).contains(&indent) {
             let i = indent as usize;
             if occurrences.len() <= i {
                 occurrences.resize(i + 1, 0);
@@ -734,6 +738,54 @@ fn limit_by_indent(found: &[(u32, u32, i64)], limit: usize) -> Vec<(u32, u32, i6
     }
     out.reverse();
     out
+}
+
+/// `uKi` and `dKi`: a provider's ranges (sorted by start) beyond `limit` keep the outermost
+/// nesting levels, and of the first level that does not fit entirely, the earliest.
+fn limit_provider_ranges(ranges: &[FoldRange], limit: usize) -> Vec<FoldRange> {
+    if ranges.len() <= limit {
+        return ranges.to_vec();
+    }
+    let mut stack: Vec<&FoldRange> = Vec::new();
+    let mut top: Option<&FoldRange> = None;
+    // (start, end, level) in document order; `limit_by_indent` takes them reversed.
+    let mut found: Vec<(u32, u32, i64)> = Vec::new();
+    for r in ranges {
+        match top {
+            None => top = Some(r),
+            // The same start as the one before: the bundle skips it.
+            Some(t) if r.start <= t.start => continue,
+            Some(t) if r.end <= t.end => {
+                stack.push(t);
+                top = Some(r);
+            }
+            Some(t) if r.start > t.end => {
+                let mut current = stack.pop();
+                while current.is_some_and(|c| r.start > c.end) {
+                    current = stack.pop();
+                }
+                if let Some(c) = current {
+                    stack.push(c);
+                }
+                top = Some(r);
+            }
+            // Starts inside the last one and ends after it: added, nothing changes.
+            Some(_) => {}
+        }
+        found.push((r.start, r.end, stack.len() as i64));
+    }
+    found.reverse();
+    let kinds: std::collections::HashMap<(u32, u32), Option<FoldKind>> =
+        ranges.iter().map(|r| ((r.start, r.end), r.kind)).collect();
+    limit_by_indent(&found, limit, 30)
+        .into_iter()
+        .rev()
+        .map(|(start, end, _)| FoldRange {
+            start,
+            end,
+            kind: kinds.get(&(start, end)).copied().flatten(),
+        })
+        .collect()
 }
 
 // ---- the editor integration --------------------------------------------------------------
@@ -804,12 +856,24 @@ impl Editor {
         }
         self.folding_refreshes += 1;
         let rope = self.rope();
+        // The bundle asks the provider again after every change, so it never merges a list
+        // computed for older text: one that is not for this version is dropped for good.
+        if self
+            .provider_ranges
+            .as_ref()
+            .is_some_and(|(version, _)| *version != self.version())
+        {
+            self.provider_ranges = None;
+        }
         let provided = self
             .provider_ranges
-            .as_deref()
+            .as_ref()
+            .map(|(_, r)| r.as_slice())
             .filter(|_| self.fold_options.strategy != FoldingStrategy::Indentation);
         let ranges = match provided {
-            Some(ranges) => ranges.to_vec(),
+            Some(ranges) => {
+                limit_provider_ranges(ranges, self.fold_options.maximum_regions as usize)
+            }
             None => indentation_ranges(
                 &rope,
                 self.options.tab_size,
@@ -831,13 +895,23 @@ impl Editor {
         hidden_changed || injected
     }
 
-    /// 7D: the folding ranges of a language server (`None`: back to the indentation
-    /// provider). Sorted by start, then by end descending, as the merge expects.
-    pub fn set_provider_fold_ranges(&mut self, ranges: Option<Vec<FoldRange>>) {
-        self.provider_ranges = ranges.map(|mut r| {
-            r.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
-            r
-        });
+    /// 7D (AM4): the folding ranges of a language server, computed for buffer `version`.
+    /// A list for any other version is dropped (never merged), and one kept here is dropped
+    /// as soon as the text changes. Sorted by start, then by end descending, as the merge
+    /// expects. Refreshes the regions.
+    pub fn set_provider_fold_ranges(&mut self, version: u64, ranges: Vec<FoldRange>) {
+        if version != self.version() {
+            return;
+        }
+        let mut r = ranges;
+        r.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+        self.provider_ranges = Some((version, r));
+        self.refresh_folding();
+    }
+
+    /// Back to the indentation provider.
+    pub fn clear_provider_fold_ranges(&mut self) {
+        self.provider_ranges = None;
     }
 
     /// Toggle regions: hides or shows their rows, and moves selections out of hidden rows.

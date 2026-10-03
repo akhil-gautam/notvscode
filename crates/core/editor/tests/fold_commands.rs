@@ -323,10 +323,10 @@ fn toggle_import_fold_is_a_no_op_without_import_regions() {
     assert!(collapsed(&ed).is_empty());
 
     let range = |start, end, kind| FoldRange { start, end, kind };
-    ed.set_provider_fold_ranges(Some(vec![
-        range(0, 2, Some(FoldKind::Imports)),
-        range(4, 6, None),
-    ]));
+    ed.set_provider_fold_ranges(
+        ed.version(),
+        vec![range(0, 2, Some(FoldKind::Imports)), range(4, 6, None)],
+    );
     ed.refresh_folding();
     run(&mut ed, "editor.toggleImportFold");
     assert_eq!(collapsed(&ed), [0]);

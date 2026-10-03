@@ -166,7 +166,7 @@ pub struct Editor {
     /// provider has run.
     pub(crate) folding: crate::folding::FoldingModel,
     pub(crate) fold_options: crate::folding::FoldingOptions,
-    pub(crate) provider_ranges: Option<Vec<crate::folding::FoldRange>>,
+    pub(crate) provider_ranges: Option<(u64, Vec<crate::folding::FoldRange>)>,
     pub(crate) known_rows: u32,
     pub(crate) folding_refreshes: u64,
     /// `editor.action.toggleWordWrap`: this document's own wrap state, over the setting.

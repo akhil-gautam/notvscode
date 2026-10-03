@@ -170,11 +170,14 @@ fn folding_off_shows_every_row_and_clears_the_placeholder() {
 #[test]
 fn a_provider_list_replaces_the_indentation_provider_unless_the_strategy_is_indentation() {
     let mut ed = tree();
-    ed.set_provider_fold_ranges(Some(vec![FoldRange {
-        start: 0,
-        end: 1,
-        kind: None,
-    }]));
+    ed.set_provider_fold_ranges(
+        ed.version(),
+        vec![FoldRange {
+            start: 0,
+            end: 1,
+            kind: None,
+        }],
+    );
     ed.refresh_folding();
     assert_eq!(spans(&ed), [(0, 1)]);
     ed.set_folding_options(FoldingOptions {
@@ -184,7 +187,7 @@ fn a_provider_list_replaces_the_indentation_provider_unless_the_strategy_is_inde
     assert_eq!(spans(&ed), [(0, 6), (1, 3), (4, 6), (7, 10), (8, 10)]);
     ed.set_folding_options(FoldingOptions::default());
     assert_eq!(spans(&ed), [(0, 1)]);
-    ed.set_provider_fold_ranges(None);
+    ed.clear_provider_fold_ranges();
     ed.refresh_folding();
     assert_eq!(spans(&ed).len(), 5);
 }
@@ -197,13 +200,10 @@ fn provider_ranges_past_the_end_or_inverted_are_dropped() {
         end,
         kind: None,
     };
-    ed.set_provider_fold_ranges(Some(vec![
-        r(0, 1),
-        r(2, 9),
-        r(3, 2),
-        r(2, 2),
-        r(1, u32::MAX),
-    ]));
+    ed.set_provider_fold_ranges(
+        ed.version(),
+        vec![r(0, 1), r(2, 9), r(3, 2), r(2, 2), r(1, u32::MAX)],
+    );
     ed.refresh_folding();
     assert_eq!(spans(&ed), [(0, 1)]);
 }
@@ -364,4 +364,60 @@ fn an_edit_that_leaves_the_hidden_rows_alone_does_not_move_the_cursor() {
     ed.set_selections(Selections::single(SelRange::cursor(at)));
     type_into(&mut ed, "x");
     assert_eq!(ed.selections().primary(), &SelRange::cursor(at + 1));
+}
+
+fn range(start: u32, end: u32) -> FoldRange {
+    FoldRange {
+        start,
+        end,
+        kind: None,
+    }
+}
+
+#[test]
+fn provider_ranges_of_an_older_text_are_dropped_and_never_merged() {
+    let mut ed = tree();
+    let version = ed.version();
+    ed.set_provider_fold_ranges(version, vec![range(0, 1)]);
+    ed.refresh_folding();
+    assert_eq!(spans(&ed), [(0, 1)]);
+    // An edit: the list was for the text before it, so the refresh falls back to the
+    // indentation provider and the old rows do not come back.
+    ed.set_selections(Selections::single(SelRange::cursor(0)));
+    type_into(&mut ed, "x");
+    assert_ne!(ed.version(), version);
+    ed.refresh_folding();
+    assert_eq!(spans(&ed), [(0, 6), (1, 3), (4, 6), (7, 10), (8, 10)]);
+    // The old list is gone for good, also after another refresh.
+    ed.refresh_folding();
+    assert_eq!(spans(&ed).len(), 5);
+}
+
+#[test]
+fn ranges_delivered_for_a_stale_version_are_ignored() {
+    let mut ed = tree();
+    let version = ed.version();
+    type_into(&mut ed, "x");
+    ed.set_provider_fold_ranges(version, vec![range(0, 1)]);
+    ed.refresh_folding();
+    assert_eq!(spans(&ed).len(), 5, "indentation ranges stay");
+}
+
+#[test]
+fn provider_ranges_are_capped_by_the_maximum_regions_by_nesting_level() {
+    let text: String = (0..80).map(|i| format!("l{i}\n")).collect();
+    let mut ed = ed(&text, None);
+    ed.set_folding_options(FoldingOptions {
+        maximum_regions: 10,
+        ..FoldingOptions::default()
+    });
+    // 20 top-level ranges and 20 nested ones; the limit (uKi/dKi) keeps level 0 whole until
+    // it no longer fits: here the first 10 of the 20 outer ranges.
+    let mut ranges: Vec<FoldRange> = (0..20).map(|i| range(i * 4, i * 4 + 3)).collect();
+    ranges.extend((0..20).map(|i| range(i * 4 + 1, i * 4 + 2)));
+    let version = ed.version();
+    ed.set_provider_fold_ranges(version, ranges);
+    ed.refresh_folding();
+    let expected: Vec<(u32, u32)> = (0..10).map(|i| (i * 4, i * 4 + 3)).collect();
+    assert_eq!(spans(&ed), expected);
 }
