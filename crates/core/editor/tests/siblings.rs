@@ -150,8 +150,17 @@ mod display_state {
     }
 
     /// The (start, end) rows of the collapsed regions and the display's hidden row ranges.
-    fn folds(ed: &nv_editor::Editor) -> (Vec<(u32, u32)>, Vec<std::ops::Range<u32>>) {
-        (ed.folded_ranges(), ed.display_map().hidden().to_vec())
+    type Rows = Vec<(u32, u32)>;
+
+    fn folds(ed: &nv_editor::Editor) -> (Rows, Rows) {
+        (
+            ed.folded_ranges(),
+            ed.display_map()
+                .hidden()
+                .iter()
+                .map(|r| (r.start, r.end))
+                .collect(),
+        )
     }
 
     /// Regions of TREE: 0 `a` (0..3), 1 `b` (1..2), 2 `h` (4..6).
@@ -175,8 +184,8 @@ mod display_state {
     #[test]
     fn folds_of_one_view_do_not_follow_into_the_other() {
         let (left, right) = two_views_folded();
-        assert_eq!(folds(&left), (vec![(1, 2), (4, 6)], vec![2..3, 5..7]));
-        assert_eq!(folds(&right), (vec![(4, 6)], vec![5..7]));
+        assert_eq!(folds(&left), (vec![(1, 2), (4, 6)], vec![(2, 3), (5, 7)]));
+        assert_eq!(folds(&right), (vec![(4, 6)], vec![(5, 7)]));
     }
 
     #[test]
@@ -185,8 +194,8 @@ mod display_state {
         // A new first line (the cursor is at the start of `a`).
         type_into(&mut left, "\n");
         right.catch_up();
-        assert_eq!(folds(&left), (vec![(2, 3), (5, 7)], vec![3..4, 6..8]));
-        assert_eq!(folds(&right), (vec![(5, 7)], vec![6..8]));
+        assert_eq!(folds(&left), (vec![(2, 3), (5, 7)], vec![(3, 4), (6, 8)]));
+        assert_eq!(folds(&right), (vec![(5, 7)], vec![(6, 8)]));
     }
 
     #[test]
@@ -202,8 +211,8 @@ mod display_state {
             "\na\n    b\n        c\n    d\n    \nh\n    i\n    j"
         );
         right.catch_up();
-        assert_eq!(folds(&left), (vec![(2, 3), (6, 8)], vec![3..4, 7..9]));
-        assert_eq!(folds(&right), (vec![(6, 8)], vec![7..9]));
+        assert_eq!(folds(&left), (vec![(2, 3), (6, 8)], vec![(3, 4), (7, 9)]));
+        assert_eq!(folds(&right), (vec![(6, 8)], vec![(7, 9)]));
     }
 
     #[test]
