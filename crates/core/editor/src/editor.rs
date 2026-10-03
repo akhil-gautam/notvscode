@@ -710,14 +710,20 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    /// Move every piece of view state that is anchored in the text across one change:
-    /// find scope, diagnostics, semantic tokens, zones, inline injections, the snippet
-    /// session, the folds and the auto-closed positions. The one place a new kind of view
+    /// Move every piece of view state that is anchored in the text across one change: the
+    /// syntax tree and the bracket cache, find scope, diagnostics, semantic tokens, zones,
+    /// inline injections, the snippet session, the folds and the auto-closed positions. The one place a new kind of view
     /// state is added; remote changes go through here too. `text_after` is the text once
     /// `changes` applied (the folds and injections re-derive rows from it).
     pub fn map_view_state(&mut self, changes: &ChangeSet, text_after: &Rope) {
         // A closer whose own char was deleted is gone, even if another closer moves in.
         self.autoclosed.retain(|&pos| !deletes(changes, pos));
+        if let Some(s) = &mut self.syntax {
+            s.edit(changes, text_after);
+        }
+        if let Some(first) = changes.changed_ranges().first() {
+            self.brackets.edited(first.start);
+        }
         self.map_find_scope(changes);
         self.map_diagnostics(changes);
         self.map_semantic_tokens(changes);
@@ -793,12 +799,6 @@ impl Editor {
         self.find_session = None;
         self.cursor_history.clear();
         self.cursor_redo.clear();
-        if let Some(s) = &mut self.syntax {
-            s.edit(&change.changes, &change.text_after);
-        }
-        if let Some(first) = change.changes.changed_ranges().first() {
-            self.brackets.edited(first.start);
-        }
         if let Some(log) = &mut self.tracked {
             log.push(change.changes.clone());
         }

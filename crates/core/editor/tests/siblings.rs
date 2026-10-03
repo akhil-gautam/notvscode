@@ -101,6 +101,25 @@ fn a_command_in_a_stale_view_catches_up_before_it_edits() {
     assert_eq!(left.text(), "abcXYZ");
 }
 
+#[test]
+fn a_remote_edit_keeps_the_auto_closed_anchors_right() {
+    let mut left = editor("| x");
+    let mut right = left.sibling();
+    right.set_selections(parse("| x").1);
+    // The right view types an opener: `()` with the closer auto-inserted.
+    type_into(&mut right, "(");
+    assert_eq!(marked(&right), "(|) x");
+    // The left view edits above it.
+    left.catch_up();
+    left.set_selections(parse("|() x").1);
+    type_into(&mut left, "ABC");
+    right.catch_up();
+    assert_eq!(marked(&right), "ABC(|) x");
+    // The closer is still the auto-inserted one: typing `)` steps over it.
+    type_into(&mut right, ")");
+    assert_eq!(marked(&right), "ABC()| x");
+}
+
 mod display_state {
     use nv_display::{WordBreak, WrapIndent, WrapSpec};
     use nv_editor::folding::FoldingOptions;
