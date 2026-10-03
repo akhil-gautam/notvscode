@@ -443,3 +443,65 @@ fn accept_suggestion_on_enter_keeps_smart_apart_from_on() {
         assert_eq!(store.settings().editor.suggest.accept_on_enter, expected);
     }
 }
+
+#[test]
+fn the_restore_settings_have_the_bundles_defaults_and_scopes() {
+    use nv_settings::RestoreWindows;
+    let defaults = SettingsStore::new();
+    let s = defaults.settings();
+    assert_eq!(s.window.restore_windows, RestoreWindows::All);
+    assert!(!s.window.restore_fullscreen);
+    assert!(s.workbench.restore_editors);
+    assert!(s.workbench.restore_view_state);
+    // The window ones are application scope (user layer only); the editor ones are not.
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(
+            r#"{"window.restoreWindows": "folders", "window.restoreFullscreen": true,
+                "workbench.editor.restoreEditors": false}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        store.settings().window.restore_windows,
+        RestoreWindows::Folders
+    );
+    assert!(store.settings().window.restore_fullscreen);
+    assert!(!store.settings().workbench.restore_editors);
+    store
+        .set_workspace(Some(
+            r#"{"window.restoreWindows": "none", "workbench.editor.restoreEditors": true}"#,
+        ))
+        .unwrap();
+    store.set_workspace_trusted(true);
+    assert_eq!(
+        store.settings().window.restore_windows,
+        RestoreWindows::Folders
+    );
+    assert!(store.settings().workbench.restore_editors);
+    // An unknown member is the default, and every member parses.
+    for (text, want) in [
+        ("preserve", RestoreWindows::Preserve),
+        ("all", RestoreWindows::All),
+        ("folders", RestoreWindows::Folders),
+        ("one", RestoreWindows::One),
+        ("none", RestoreWindows::None),
+    ] {
+        let mut s = SettingsStore::new();
+        s.set_user(Some(&format!(r#"{{"window.restoreWindows": "{text}"}}"#)))
+            .unwrap();
+        assert_eq!(s.settings().window.restore_windows, want);
+        assert_eq!(want.as_str(), text);
+    }
+    let mut s = SettingsStore::new();
+    s.set_user(Some(r#"{"window.restoreWindows": "everything"}"#))
+        .unwrap();
+    assert_eq!(s.settings().window.restore_windows, RestoreWindows::All);
+    // Git commit messages do not restore their view state.
+    assert!(
+        !defaults
+            .for_language("git-commit")
+            .workbench
+            .restore_view_state
+    );
+    assert!(defaults.for_language("rust").workbench.restore_view_state);
+}

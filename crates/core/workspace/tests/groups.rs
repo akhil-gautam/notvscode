@@ -653,3 +653,23 @@ fn copying_a_tab_into_a_split_leaves_the_source_group_alone() {
     assert_eq!(g.split_doc_copy(9, 'a', true), None);
     assert_eq!(g.len(), 3);
 }
+
+#[test]
+fn restored_shares_are_clamped_and_normalised() {
+    let mut g = abc();
+    g.split_right();
+    g.split_right();
+    g.set_sizes(&[2.0, 1.0, 1.0]);
+    assert_eq!(g.sizes(), &[0.5, 0.25, 0.25]);
+    // A share below the minimum is raised to it.
+    g.set_sizes(&[1.0, 0.0, 1.0]);
+    let s = g.sizes();
+    assert!((s.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{s:?}");
+    assert!(s.iter().all(|x| *x >= 0.049), "{s:?}");
+    // The wrong count, or a share that is not a number, changes nothing.
+    let before = g.sizes().to_vec();
+    g.set_sizes(&[1.0, 1.0]);
+    g.set_sizes(&[1.0, f32::NAN, 1.0]);
+    g.set_sizes(&[1.0, f32::INFINITY, 1.0]);
+    assert_eq!(g.sizes(), &before[..]);
+}

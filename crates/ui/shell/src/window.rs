@@ -1,5 +1,6 @@
 //! Where the first window opens.
-use gpui::{Bounds, Pixels, point, px, size};
+use gpui::{Bounds, Pixels, WindowBounds, point, px, size};
+use nv_workspace::session::{Rect, SavedBounds, WindowMode, restore_bounds};
 
 /// Environment variable with explicit initial bounds, `x,y,w,h` in points from the display's
 /// top-left (the parity capture pins the window with it).
@@ -63,4 +64,33 @@ pub fn initial_bounds(
         inside(&mut x, &mut y);
     }
     Ok(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+}
+
+fn rect_of(b: &Bounds<Pixels>) -> Rect {
+    Rect {
+        x: f32::from(b.origin.x),
+        y: f32::from(b.origin.y),
+        w: f32::from(b.size.width),
+        h: f32::from(b.size.height),
+    }
+}
+
+/// A saved window's bounds back on a connected display ([`restore_bounds`]), in the mode it was
+/// in. A window that was fullscreen opens as a normal window at its normal bounds unless
+/// `window.restoreFullscreen` is on.
+pub fn restored_bounds(
+    saved: SavedBounds,
+    mode: WindowMode,
+    restore_fullscreen: bool,
+    displays: &[Bounds<Pixels>],
+    primary: usize,
+) -> WindowBounds {
+    let rects: Vec<Rect> = displays.iter().map(rect_of).collect();
+    let r = restore_bounds(saved, &rects, primary);
+    let bounds = Bounds::new(point(px(r.x), px(r.y)), size(px(r.w), px(r.h)));
+    match mode {
+        WindowMode::Maximized => WindowBounds::Maximized(bounds),
+        WindowMode::Fullscreen if restore_fullscreen => WindowBounds::Fullscreen(bounds),
+        WindowMode::Normal | WindowMode::Fullscreen => WindowBounds::Windowed(bounds),
+    }
 }

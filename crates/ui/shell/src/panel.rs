@@ -269,6 +269,7 @@ impl Workbench {
         } else {
             window.focus(&self.panel_focus, cx);
         }
+        self.note_session_dirty(cx);
         cx.notify();
     }
 
@@ -276,6 +277,7 @@ impl Workbench {
     pub fn hide_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel_visible = false;
         self.focus_active_editor(window, cx);
+        self.note_session_dirty(cx);
         cx.notify();
     }
 
@@ -285,6 +287,7 @@ impl Workbench {
     pub fn hide_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_visible = false;
         self.focus_panel_or_editor(window, cx);
+        self.note_session_dirty(cx);
         cx.notify();
     }
 
@@ -312,6 +315,7 @@ impl Workbench {
         } else {
             self.focus_panel_or_editor(window, cx);
         }
+        self.note_session_dirty(cx);
         cx.notify();
     }
 
@@ -333,6 +337,7 @@ impl Workbench {
         } else {
             self.panel_maximized = !self.panel_maximized;
         }
+        self.note_session_dirty(cx);
         cx.notify();
     }
 

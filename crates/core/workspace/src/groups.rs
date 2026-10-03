@@ -649,6 +649,45 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         self.sizes[index + 1] = total - left;
     }
 
+    /// Restore the groups' shares of the row (a saved layout): scaled to sum to 1, each at
+    /// least [`MIN_GROUP_FRACTION`] (the others give up the difference). A list of another
+    /// length, or with a share that is not a finite number, is ignored.
+    pub fn set_sizes(&mut self, shares: &[f32]) {
+        let n = shares.len();
+        let total: f32 = shares.iter().map(|s| s.max(0.0)).sum();
+        if n != self.sizes.len()
+            || !shares.iter().all(|s| s.is_finite())
+            || total <= f32::EPSILON
+            || MIN_GROUP_FRACTION * n as f32 >= 1.0
+        {
+            return;
+        }
+        let mut sizes: Vec<f32> = shares.iter().map(|s| s.max(0.0) / total).collect();
+        // Pin what is below the minimum and share what is left among the rest; that can push
+        // another below it, so go until none is.
+        let mut pinned = vec![false; n];
+        loop {
+            let low = (0..n).find(|&i| !pinned[i] && sizes[i] < MIN_GROUP_FRACTION);
+            let Some(low) = low else { break };
+            pinned[low] = true;
+            let fixed = pinned.iter().filter(|p| **p).count() as f32 * MIN_GROUP_FRACTION;
+            let free: f32 = (0..n).filter(|&i| !pinned[i]).map(|i| sizes[i]).sum();
+            let scale = if free > f32::EPSILON {
+                (1.0 - fixed) / free
+            } else {
+                0.0
+            };
+            for i in 0..n {
+                sizes[i] = if pinned[i] {
+                    MIN_GROUP_FRACTION
+                } else {
+                    sizes[i] * scale
+                };
+            }
+        }
+        self.sizes = sizes;
+    }
+
     /// Double-click a sash: every group gets the same share.
     pub fn even_sizes(&mut self) {
         let n = self.sizes.len() as f32;

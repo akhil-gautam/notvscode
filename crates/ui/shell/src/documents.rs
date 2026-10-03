@@ -491,6 +491,8 @@ pub fn window_title(active_editor_short: Option<&str>, root: Option<&str>) -> St
 /// the next start, `files.hotExit: onExit`; with no backups here, the prompt keeps the
 /// changes safe.)
 pub fn quit(cx: &mut App) {
+    // Before any question that may cancel the quit.
+    crate::session::save_all_windows(cx);
     let windows: Vec<WindowHandle<Workbench>> = cx
         .windows()
         .into_iter()
@@ -523,7 +525,9 @@ fn quit_windows(mut windows: Vec<WindowHandle<Workbench>>, cx: &mut App) {
         return;
     };
     let result = handle.update(cx, |wb, window, cx| {
-        wb.confirm_dirty(window, cx, move |_, window, cx| {
+        wb.confirm_dirty(window, cx, move |wb, window, cx| {
+            // The answer went ahead: the windows as they are now are what comes back.
+            wb.save_session_for_quit(window, cx);
             window.remove_window();
             cx.defer(move |cx| quit_windows(windows, cx));
         })
@@ -1076,6 +1080,7 @@ impl Workbench {
         self.install_loaded(ix, &path, loaded, cx);
         self.refresh_name(id, cx);
         self.lsp_open(id, cx);
+        self.apply_restored_view_state(id, cx);
         self.clear_message(&MessageSource::Open(path));
         self.apply_pending_goto(cx);
         self.apply_pending_selection(cx);
@@ -2228,10 +2233,12 @@ impl Workbench {
     /// ([`Workbench::confirm_dirty`]) and closes when the answer allows it.
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.close_confirmed || !self.has_dirty(cx) {
+            self.record_window_closed(window, cx);
             return true;
         }
-        self.confirm_dirty(window, cx, |wb, window, _| {
+        self.confirm_dirty(window, cx, |wb, window, cx| {
             wb.close_confirmed = true;
+            wb.record_window_closed(window, cx);
             window.remove_window();
         });
         false
@@ -2448,6 +2455,7 @@ impl Workbench {
             self.edited = edited;
         }
         self.refresh_breadcrumbs(cx);
+        self.note_session_dirty(cx);
         cx.notify();
     }
 

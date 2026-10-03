@@ -253,7 +253,12 @@ impl Workbench {
         });
     }
 
-    fn open_folder_now(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_folder_now(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         update_storage(cx, |s| s.add_recent_folder(folder.clone()));
         let switching = self.folder.as_ref() != Some(&folder);
         self.folder = Some(folder.clone());
@@ -417,6 +422,7 @@ impl Workbench {
         self.search_again_in_new_folder(cx);
         crate::chat::folder_changed(self, cx);
         self.discover_repository(window, cx);
+        self.note_session_dirty(cx);
         cx.notify();
     }
 }

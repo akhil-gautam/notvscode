@@ -67,6 +67,16 @@ pub fn user_settings_text(cx: &App) -> Option<String> {
     cx.try_global::<UserSettings>().and_then(|u| u.text.clone())
 }
 
+/// The settings the app reads before any window exists: defaults and the user's file (the
+/// application-scope ones, such as `window.restoreWindows`).
+pub fn app_settings(cx: &App) -> nv_settings::Settings {
+    let mut store = SettingsStore::new();
+    if let Err(err) = store.set_user(user_settings_text(cx).as_deref()) {
+        tracing::warn!(%err, "user settings not applied");
+    }
+    store.settings().clone()
+}
+
 /// Write `key` as the JSON `value` text into the loaded user `settings.json` (comments and
 /// other settings stay) and apply it in every window. Nothing is written when no settings
 /// file was loaded.

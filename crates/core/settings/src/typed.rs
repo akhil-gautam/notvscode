@@ -245,6 +245,11 @@ pub struct WorkbenchSettings {
     pub icon_theme: Option<String>,
     /// `workbench.editor.enablePreview`: a single click opens a replaceable preview tab.
     pub enable_preview: bool,
+    /// `workbench.editor.restoreEditors`: a window's editors come back at launch.
+    pub restore_editors: bool,
+    /// `workbench.editor.restoreViewState` (scope 6: a language can turn it off): a file
+    /// reopens with its cursor and scroll position.
+    pub restore_view_state: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -319,6 +324,36 @@ pub enum UntrustedFiles {
     NewWindow,
 }
 
+/// `window.restoreWindows`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreWindows {
+    Preserve,
+    All,
+    Folders,
+    One,
+    None,
+}
+
+impl RestoreWindows {
+    /// The setting's enum member.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RestoreWindows::Preserve => "preserve",
+            RestoreWindows::All => "all",
+            RestoreWindows::Folders => "folders",
+            RestoreWindows::One => "one",
+            RestoreWindows::None => "none",
+        }
+    }
+}
+
+/// `window.restore*`: application scope, read from the default and user layers only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowSettings {
+    pub restore_windows: RestoreWindows,
+    pub restore_fullscreen: bool,
+}
+
 /// `security.workspace.trust.*`: application scope, so they are read from the default and
 /// user layers only (see [`Settings::from_layers_scoped`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -341,6 +376,7 @@ pub struct Settings {
     pub diff_editor: DiffEditorSettings,
     pub git: GitSettings,
     pub security: SecuritySettings,
+    pub window: WindowSettings,
     /// Values that had the wrong type or an unknown enum member and were replaced by the
     /// default.
     pub problems: usize,
@@ -512,6 +548,22 @@ fn security_settings(r: &mut Reader) -> SecuritySettings {
     }
 }
 
+fn window_settings(r: &mut Reader) -> WindowSettings {
+    WindowSettings {
+        restore_windows: r.one_of(
+            "window.restoreWindows",
+            &[
+                ("preserve", RestoreWindows::Preserve),
+                ("all", RestoreWindows::All),
+                ("folders", RestoreWindows::Folders),
+                ("one", RestoreWindows::One),
+                ("none", RestoreWindows::None),
+            ],
+        ),
+        restore_fullscreen: r.bool("window.restoreFullscreen"),
+    }
+}
+
 fn hover_settings(r: &mut Reader) -> HoverSettings {
     let millis = |r: &mut Reader, key: &str| r.num(key).clamp(0.0, 1_073_741_824.0) as u64;
     HoverSettings {
@@ -552,6 +604,7 @@ impl Settings {
             problems: 0,
         };
         let security = security_settings(&mut app);
+        let window = window_settings(&mut app);
         let mut r = Reader {
             layers,
             language,
@@ -677,6 +730,8 @@ impl Settings {
                 _ => Some(r.string("workbench.iconTheme")),
             },
             enable_preview: r.bool("workbench.editor.enablePreview"),
+            restore_editors: r.bool("workbench.editor.restoreEditors"),
+            restore_view_state: r.bool("workbench.editor.restoreViewState"),
         };
         let files = FilesSettings {
             auto_save: r.one_of(
@@ -740,6 +795,7 @@ impl Settings {
             diff_editor,
             git,
             security,
+            window,
             problems: r.problems + app.problems,
         }
     }

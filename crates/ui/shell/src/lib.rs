@@ -46,6 +46,7 @@ pub mod scm_ops;
 pub mod scm_view;
 pub mod search_view;
 pub mod semantic_tokens;
+pub mod session;
 pub mod settings;
 pub mod suggest;
 pub mod suggest_accept;

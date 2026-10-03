@@ -70,6 +70,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
                     wb.hide_sidebar(window, cx);
                 } else {
                     wb.sidebar_visible = true;
+                    wb.note_session_dirty(cx);
                     cx.notify();
                 }
             })

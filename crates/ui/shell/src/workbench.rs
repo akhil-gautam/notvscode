@@ -86,6 +86,8 @@ pub struct Workbench {
     pub edited: bool,
     /// The dirty prompt allowed this window to close.
     pub(crate) close_confirmed: bool,
+    /// What the window keeps between launches (`storage.json`'s session).
+    pub(crate) session: crate::session::WindowState,
     /// Last open/save error, shown in the status bar until the same file opens or the same
     /// document saves.
     pub(crate) message: Option<StatusMessage>,
@@ -294,6 +296,9 @@ impl Workbench {
             cx.notify();
         })
         .detach();
+        // A moved or resized window is a changed session.
+        cx.observe_window_bounds(window, |wb: &mut Self, _, cx| wb.note_session_dirty(cx))
+            .detach();
         window
             .observe_window_visibility(|visibility, window, _| {
                 if visibility == WindowVisibility::Visible {
@@ -403,6 +408,7 @@ impl Workbench {
             title: "notvscode".to_string(),
             edited: false,
             close_confirmed: false,
+            session: crate::session::WindowState::new(),
             keybindings_message: cx
                 .try_global::<crate::user::UserKeybindingsMessage>()
                 .and_then(|m| m.0.clone()),

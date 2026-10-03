@@ -18,8 +18,9 @@ pub use typed::{
     AcceptOnEnter, AutoReveal, AutoSave, BannerMode, BracketPairColorization, CursorBlinking,
     EditorSettings, Eol, ExcludeValue, ExplorerSettings, FilesSettings, GitSettings, GuideSettings,
     HoverSettings, Lightbulb, MinimapSettings, ParameterHintsSettings, PromptToSave,
-    RenderWhitespace, SearchSettings, SecuritySettings, SemanticHighlighting, Settings,
-    StartupPrompt, SuggestSettings, UntrustedFiles, WordWrap, WorkbenchSettings,
+    RenderWhitespace, RestoreWindows, SearchSettings, SecuritySettings, SemanticHighlighting,
+    Settings, StartupPrompt, SuggestSettings, UntrustedFiles, WindowSettings, WordWrap,
+    WorkbenchSettings,
 };
 
 use serde_json::Value;

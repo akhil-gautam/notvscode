@@ -1,0 +1,607 @@
+//! A window's state between launches: [`capture_window`] reads it off a window, the debounced
+//! save keeps it in `storage.json` ([`Workbench::note_session_dirty`]), and
+//! [`Workbench::restore_session`] puts it on a new window.
+//!
+//! Restoring goes through the ordinary open paths: the folder through `open_folder_now`
+//! (which decides Workspace Trust before anything the folder controls runs) and each file
+//! through `open_path_with`, whose load ends in `lsp_open`, the only way a document reaches a
+//! language server. Nothing here starts a server, a terminal or an agent.
+use crate::{
+    documents::{DocId, PaneKind, absolute_clean},
+    folder::{flush_storage, storage, update_storage},
+    panel::PanelView,
+    search_view::SidebarView,
+    workbench::Workbench,
+};
+use gpui::{App, Context, Entity, Global, Window};
+use nv_editor_view::EditorView;
+use nv_text::{Point, SelRange, Selections};
+use nv_workspace::{
+    GroupId, OpenMode,
+    session::{
+        GroupSession, LayoutSession, SavedBounds, SelectionPos, TabSession, ViewState, WindowMode,
+        WindowSession,
+    },
+};
+use std::{path::PathBuf, time::Duration};
+
+/// How long after the first change the session is written.
+pub const SAVE_DELAY: Duration = Duration::from_secs(5);
+
+/// At most this many selections of a file are kept.
+const MAX_SELECTIONS: usize = 100;
+
+/// Present when this process must not read or write the session (the parity capture's pinned
+/// window).
+struct SessionWritesOff;
+
+impl Global for SessionWritesOff {}
+
+/// The session is neither read nor written for the rest of the process.
+pub fn disable_session_writes(cx: &mut App) {
+    cx.set_global(SessionWritesOff);
+}
+
+fn writes_enabled(cx: &App) -> bool {
+    !cx.has_global::<SessionWritesOff>()
+}
+
+/// A window's session bookkeeping.
+pub(crate) struct WindowState {
+    /// Names this window's entry in `storage.json` (and, later, its backup folder).
+    pub backup_id: String,
+    /// A save is waiting for [`SAVE_DELAY`].
+    save_scheduled: bool,
+    /// The app is quitting: this window's close is not a close the session remembers.
+    pub quitting: bool,
+    /// View state waiting for its file's text.
+    pending_views: Vec<PendingView>,
+}
+
+struct PendingView {
+    path: PathBuf,
+    group: GroupId,
+    view: ViewState,
+}
+
+impl WindowState {
+    pub fn new() -> Self {
+        Self {
+            backup_id: nv_workspace::session::new_backup_id(),
+            save_scheduled: false,
+            quitting: false,
+            pending_views: Vec::new(),
+        }
+    }
+}
+
+/// The layout of a window nobody has touched.
+fn default_layout() -> LayoutSession {
+    LayoutSession {
+        sidebar_visible: true,
+        sidebar_view: "explorer".into(),
+        sidebar_width: None,
+        panel_visible: false,
+        panel_view: "terminal".into(),
+        panel_height: None,
+        panel_maximized: false,
+        aux_visible: true,
+    }
+}
+
+/// Nothing worth remembering: no folder, no tabs, the default layout.
+fn is_hollow(ws: &WindowSession) -> bool {
+    ws.folder.is_none() && ws.groups.is_empty() && ws.layout == default_layout()
+}
+
+fn sidebar_name(view: SidebarView) -> &'static str {
+    match view {
+        SidebarView::Explorer => "explorer",
+        SidebarView::Search => "search",
+        SidebarView::Scm => "scm",
+        SidebarView::References => "references",
+    }
+}
+
+fn panel_name(view: PanelView) -> &'static str {
+    match view {
+        PanelView::Problems => "problems",
+        PanelView::Output => "output",
+        PanelView::DebugConsole => "debugConsole",
+        PanelView::Terminal => "terminal",
+        PanelView::Ports => "ports",
+    }
+}
+
+fn panel_view_named(name: &str) -> Option<PanelView> {
+    PanelView::ALL.into_iter().find(|v| panel_name(*v) == name)
+}
+
+fn pane_name(kind: &PaneKind) -> &'static str {
+    match kind {
+        PaneKind::WorkspaceTrust => "workspaceTrust",
+    }
+}
+
+fn selection_pos(rope: &nv_text::Rope, range: &SelRange) -> SelectionPos {
+    let anchor = rope.offset_to_point(range.anchor);
+    let head = rope.offset_to_point(range.head);
+    SelectionPos {
+        anchor_line: anchor.row as u32,
+        anchor_col: anchor.col as u32,
+        head_line: head.row as u32,
+        head_col: head.col as u32,
+    }
+}
+
+/// The selections (the primary first) and scroll position of a view. Scroll is in rows, as the
+/// editor keeps it.
+fn view_state(view: &Entity<EditorView>, cx: &App) -> ViewState {
+    let v = view.read(cx);
+    let editor = v.editor();
+    let rope = editor.rope();
+    let selections = editor.selections();
+    let primary = selections.primary_index();
+    let ranges = selections.ranges();
+    let mut positions = vec![selection_pos(&rope, &ranges[primary])];
+    positions.extend(
+        ranges
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != primary)
+            .map(|(_, r)| selection_pos(&rope, r)),
+    );
+    positions.truncate(MAX_SELECTIONS);
+    let (row, left) = v.scroll_position();
+    ViewState {
+        selections: positions,
+        scroll_top: row,
+        scroll_left: left,
+        folded: Vec::new(),
+    }
+}
+
+/// What `window` remembers: its folder, bounds, layout and editors. Untitled and diff editors
+/// are not part of it (nothing of them is kept), and nor is whether a file is modified.
+pub fn capture_window(wb: &Workbench, window: &Window, cx: &App) -> WindowSession {
+    let (mode, bounds) = match window.window_bounds() {
+        gpui::WindowBounds::Windowed(b) => (WindowMode::Normal, b),
+        gpui::WindowBounds::Maximized(b) => (WindowMode::Maximized, b),
+        gpui::WindowBounds::Fullscreen(b) => (WindowMode::Fullscreen, b),
+    };
+    let bounds = SavedBounds {
+        x: f32::from(bounds.origin.x),
+        y: f32::from(bounds.origin.y),
+        width: f32::from(bounds.size.width),
+        height: f32::from(bounds.size.height),
+    };
+    let sizes = wb.groups.sizes();
+    let mut groups: Vec<GroupSession> = Vec::new();
+    let mut active_group = 0;
+    for (gi, group) in wb.groups.groups().iter().enumerate() {
+        let mut tabs = Vec::new();
+        let mut active = None;
+        for (ti, tab) in group.tabs().iter().enumerate() {
+            let Some(doc) = wb.doc(tab.doc) else { continue };
+            let saved = if let Some(pane) = &doc.pane {
+                TabSession::Pane {
+                    pane: pane_name(&pane.kind).into(),
+                }
+            } else if doc.untitled.is_some() || doc.diff.is_some() {
+                continue;
+            } else if let Some(path) = &doc.path {
+                let view = match doc.view_in(group.id) {
+                    Some(v) if !doc.loading => Some(view_state(v, cx)),
+                    _ => wb
+                        .session
+                        .pending_views
+                        .iter()
+                        .find(|p| p.group == group.id && p.path == *path)
+                        .map(|p| p.view.clone()),
+                };
+                TabSession::File {
+                    path: path.clone(),
+                    preview: tab.preview,
+                    sticky: group.is_sticky(ti),
+                    view,
+                }
+            } else {
+                continue;
+            };
+            if group.active_index() == Some(ti) {
+                active = Some(tabs.len());
+            }
+            tabs.push(saved);
+        }
+        if tabs.is_empty() {
+            continue;
+        }
+        if gi == wb.groups.active_index() {
+            active_group = groups.len();
+        }
+        groups.push(GroupSession {
+            active: active.or(Some(0)),
+            tabs,
+            share: sizes.get(gi).copied().unwrap_or(0.0),
+        });
+    }
+    let total: f32 = groups.iter().map(|g| g.share).sum();
+    if total > f32::EPSILON {
+        groups.iter_mut().for_each(|g| g.share /= total);
+    }
+    WindowSession {
+        folder: wb.folder.clone(),
+        bounds: Some(bounds),
+        mode,
+        layout: wb.layout_state(),
+        groups,
+        active_group,
+        backup_id: wb.session.backup_id.clone(),
+    }
+}
+
+impl Workbench {
+    /// The part sizes and visibility the window keeps today. Widths are `None`: the
+    /// workbench does not keep them yet, so they are not saved.
+    pub fn layout_state(&self) -> LayoutSession {
+        LayoutSession {
+            sidebar_visible: self.sidebar_visible,
+            sidebar_view: sidebar_name(self.sidebar_view).into(),
+            sidebar_width: None,
+            panel_visible: self.panel_visible,
+            panel_view: panel_name(self.panel_view).into(),
+            panel_height: None,
+            panel_maximized: self.panel_maximized,
+            aux_visible: self.aux_visible,
+        }
+    }
+
+    /// Put a saved layout back. Fields are set, not toggled: no focus moves and no terminal
+    /// starts. A layout without a side bar view is one that was never saved and changes
+    /// nothing.
+    pub fn apply_layout_state(&mut self, layout: &LayoutSession) {
+        if layout.sidebar_view.is_empty() {
+            return;
+        }
+        self.sidebar_visible = layout.sidebar_visible;
+        self.sidebar_view = match layout.sidebar_view.as_str() {
+            "search" => SidebarView::Search,
+            "scm" => SidebarView::Scm,
+            _ => SidebarView::Explorer,
+        };
+        self.panel_visible = layout.panel_visible;
+        if let Some(view) = panel_view_named(&layout.panel_view) {
+            self.panel_view = view;
+        }
+        self.panel_maximized = layout.panel_maximized;
+        self.aux_visible = layout.aux_visible;
+    }
+
+    /// Open the folder, put the layout back and open the tabs of `ws` in this (new) window.
+    /// The folder is opened first, so Workspace Trust is decided before the files load; a
+    /// folder or file that is gone is skipped. With `restore_editors` false only the folder
+    /// and the layout come back.
+    pub fn restore_session(
+        &mut self,
+        ws: WindowSession,
+        restore_editors: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !ws.backup_id.is_empty() {
+            self.session.backup_id = ws.backup_id.clone();
+        }
+        if let Some(folder) = ws.folder.as_ref().filter(|f| f.is_dir()) {
+            let folder = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+            self.open_folder_now(folder, window, cx);
+        }
+        self.apply_layout_state(&ws.layout);
+        let empty = self.groups.groups().iter().all(|g| g.tabs().is_empty());
+        if restore_editors && empty {
+            self.restore_groups(&ws, window, cx);
+        }
+        self.sync_editor_state(window, cx);
+        cx.notify();
+    }
+
+    fn restore_groups(&mut self, ws: &WindowSession, window: &mut Window, cx: &mut Context<Self>) {
+        // A group none of whose tabs can come back is not made.
+        let comes_back = |t: &TabSession| match t {
+            TabSession::File { path, .. } => std::fs::metadata(path).is_ok_and(|m| m.is_file()),
+            TabSession::Pane { pane } => pane == "workspaceTrust",
+            TabSession::Untitled { .. } => false,
+        };
+        let groups: Vec<&GroupSession> = ws
+            .groups
+            .iter()
+            .filter(|g| g.tabs.iter().any(comes_back))
+            .collect();
+        for _ in 1..groups.len() {
+            self.groups.split_right();
+        }
+        let mut shares = Vec::new();
+        for (i, saved) in groups.iter().enumerate() {
+            self.groups.focus_group(i);
+            let group_id = self.groups.groups()[i].id;
+            let mut shown: Vec<Option<DocId>> = Vec::new();
+            for tab in &saved.tabs {
+                let id = match tab {
+                    TabSession::File {
+                        path,
+                        preview,
+                        sticky,
+                        view,
+                    } => {
+                        let id = self.restore_file(path, *preview, i, window, cx);
+                        if let Some(id) = id {
+                            if *sticky {
+                                self.groups.stick(i, id);
+                            }
+                            if let Some(view) = view {
+                                self.session.pending_views.push(PendingView {
+                                    path: absolute_clean(path.clone()),
+                                    group: group_id,
+                                    view: view.clone(),
+                                });
+                            }
+                        }
+                        id
+                    }
+                    TabSession::Pane { pane } if pane == "workspaceTrust" => {
+                        Some(self.open_pane(PaneKind::WorkspaceTrust, window, cx))
+                    }
+                    // Untitled editors keep nothing yet, and an unknown pane is not ours.
+                    TabSession::Untitled { .. } | TabSession::Pane { .. } => None,
+                };
+                shown.push(id);
+            }
+            // The saved active tab, or the next one that survived, or the last.
+            let wanted = saved.active.unwrap_or(0);
+            let id = shown
+                .iter()
+                .skip(wanted)
+                .flatten()
+                .next()
+                .or_else(|| shown.iter().flatten().next_back())
+                .copied();
+            if let Some(index) = id.and_then(|id| self.groups.groups()[i].index_of(id)) {
+                self.groups.activate(i, index);
+            }
+            shares.push(saved.share);
+        }
+        if self.groups.len() == shares.len() {
+            self.groups.set_sizes(&shares);
+        }
+        self.groups
+            .focus_group(ws.active_group.min(self.groups.len().saturating_sub(1)));
+        self.sync_views(window, cx);
+        let loaded: Vec<DocId> = self
+            .documents
+            .iter()
+            .filter(|d| !d.loading)
+            .map(|d| d.id)
+            .collect();
+        for id in loaded {
+            self.apply_restored_view_state(id, cx);
+        }
+        self.focus_active_editor(window, cx);
+    }
+
+    /// Open `path` as a tab of group `group` through the ordinary open (`None` when the file
+    /// is gone).
+    fn restore_file(
+        &mut self,
+        path: &std::path::Path,
+        preview: bool,
+        group: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<DocId> {
+        if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+            return None;
+        }
+        let path = absolute_clean(path.to_path_buf());
+        let mode = if preview {
+            OpenMode::Preview
+        } else {
+            OpenMode::Pinned
+        };
+        match self.doc_for_path(&path) {
+            Some(id) => {
+                // Open in another group already: this one shows it too.
+                if !self.groups.groups()[group].contains(id) {
+                    let mode = if self.settings.settings().workbench.enable_preview {
+                        mode
+                    } else {
+                        OpenMode::Pinned
+                    };
+                    let replaced = self.groups.open(id, mode, Some(group));
+                    self.drop_unshown(replaced);
+                }
+                Some(id)
+            }
+            None => {
+                self.open_path_with(path.clone(), mode, window, cx);
+                self.doc_for_path(&path)
+            }
+        }
+    }
+
+    /// The saved cursor and scroll of `id`'s views, once its text is there (and unless
+    /// `workbench.editor.restoreViewState` is off for its language).
+    pub(crate) fn apply_restored_view_state(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let Some(path) = self.doc(id).and_then(|d| d.path.clone()) else {
+            return;
+        };
+        if !self.session.pending_views.iter().any(|p| p.path == path) {
+            return;
+        }
+        let language = self
+            .languages
+            .for_path(&path)
+            .map_or("plaintext", |l| l.config.id);
+        let restore = self
+            .settings
+            .for_language(language)
+            .workbench
+            .restore_view_state;
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.session.pending_views)
+            .into_iter()
+            .partition(|p| p.path == path);
+        self.session.pending_views = rest;
+        if !restore {
+            return;
+        }
+        for pending in mine {
+            let Some(view) = self.doc(id).and_then(|d| d.view_in(pending.group).cloned()) else {
+                continue;
+            };
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    let rope = e.rope();
+                    let offset = |line: u32, col: u32| {
+                        rope.point_to_offset(Point::new(line as usize, col as usize))
+                    };
+                    let ranges: Vec<SelRange> = pending
+                        .view
+                        .selections
+                        .iter()
+                        .map(|s| {
+                            SelRange::new(
+                                offset(s.anchor_line, s.anchor_col),
+                                offset(s.head_line, s.head_col),
+                            )
+                        })
+                        .collect();
+                    if !ranges.is_empty() {
+                        e.set_selections(Selections::from_ranges(ranges, 0));
+                    }
+                });
+                v.set_scroll_position((pending.view.scroll_top, pending.view.scroll_left), cx);
+            });
+        }
+    }
+
+    /// Something the session keeps changed: write it [`SAVE_DELAY`] after the first change
+    /// (later changes in the meantime go along with it).
+    pub fn note_session_dirty(&mut self, cx: &mut Context<Self>) {
+        if self.session.save_scheduled || !writes_enabled(cx) {
+            return;
+        }
+        self.session.save_scheduled = true;
+        let handle = self.window;
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            if let Some(handle) = handle.downcast::<Workbench>() {
+                handle
+                    .update(cx, |wb, window, cx| {
+                        wb.session.save_scheduled = false;
+                        wb.save_session_entry(window, cx);
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Write this window's entry (or take it out, when there is nothing to remember).
+    pub(crate) fn save_session_entry(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !writes_enabled(cx) {
+            return;
+        }
+        let ws = capture_window(self, window, cx);
+        let hollow = is_hollow(&ws);
+        let listed = storage(cx).and_then(|s| {
+            s.session
+                .windows
+                .iter()
+                .find(|w| w.backup_id == ws.backup_id)
+                .cloned()
+        });
+        if listed.as_ref() == Some(&ws) || (hollow && listed.is_none()) {
+            return;
+        }
+        update_storage(cx, |s| {
+            s.session.windows.retain(|w| w.backup_id != ws.backup_id);
+            if !hollow {
+                s.session.windows.push(ws);
+                s.session.version = nv_workspace::session::SESSION_VERSION;
+            }
+        });
+    }
+
+    /// The window is closing. Unless the app is quitting (which keeps every window), the
+    /// session forgets it: the last one to close is what `window.restoreWindows: one`
+    /// reopens. Written at once.
+    pub(crate) fn record_window_closed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.session.quitting || !writes_enabled(cx) {
+            return;
+        }
+        let ws = capture_window(self, window, cx);
+        let me = window.window_handle().window_id();
+        let others_remain = cx
+            .windows()
+            .iter()
+            .any(|w| w.window_id() != me && w.downcast::<Workbench>().is_some());
+        let hollow = is_hollow(&ws);
+        update_storage(cx, |s| {
+            if hollow {
+                s.session.windows.retain(|w| w.backup_id != ws.backup_id);
+                if !others_remain {
+                    s.session.windows.clear();
+                }
+            } else {
+                s.session.close_window(ws, others_remain);
+                s.session.version = nv_workspace::session::SESSION_VERSION;
+            }
+        });
+        flush_storage(cx);
+    }
+
+    /// The quit went ahead for this window: its entry as it is now, and the window is no
+    /// longer one that closes by itself.
+    pub(crate) fn save_session_for_quit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.save_session_entry(window, cx);
+        self.session.quitting = true;
+    }
+}
+
+/// Quit: every window's session, written now. The focused window is the one `window.
+/// restoreWindows: one` reopens.
+pub fn save_all_windows(cx: &mut App) {
+    if !writes_enabled(cx) {
+        return;
+    }
+    let focused = cx.active_window();
+    let mut sessions: Vec<WindowSession> = Vec::new();
+    let mut last_active = None;
+    let mut seen = 0;
+    for handle in cx.windows() {
+        let Some(wb) = handle.downcast::<Workbench>() else {
+            continue;
+        };
+        let Ok(ws) = wb.update(cx, |wb, window, cx| capture_window(wb, window, cx)) else {
+            continue;
+        };
+        seen += 1;
+        if is_hollow(&ws) {
+            continue;
+        }
+        if Some(handle) == focused {
+            last_active = Some(ws.clone());
+        }
+        sessions.push(ws);
+    }
+    // No window to read (they are closing already): what each close recorded stays.
+    if seen == 0 {
+        return;
+    }
+    update_storage(cx, move |s| {
+        s.session.windows = sessions;
+        if last_active.is_some() {
+            s.session.last_active = last_active;
+        }
+        s.session.version = nv_workspace::session::SESSION_VERSION;
+    });
+    flush_storage(cx);
+}
