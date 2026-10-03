@@ -530,3 +530,95 @@ fn the_last_closed_window_comes_back_when_none_are_listed() {
     });
     assert_eq!(ids(&gone), ["-"]);
 }
+
+// A damaged or hostile storage.json costs bounded work and cannot name a window badly.
+
+fn read(value: serde_json::Value) -> SessionState {
+    SessionState::from_value(&value)
+}
+
+fn json_window(id: serde_json::Value, folder: &str) -> serde_json::Value {
+    serde_json::json!({ "folder": folder, "backupId": id, "groups": [
+        { "tabs": [{ "kind": "file", "path": "/a/x.rs" }], "active": 0, "share": 1.0 }
+    ]})
+}
+
+#[test]
+fn a_backup_id_is_hex_and_dashes_unique_and_never_empty() {
+    let s = read(serde_json::json!({ "version": 1, "windows": [
+        json_window("1a2b-3c".into(), "/a"),
+        json_window("1a2b-3c".into(), "/b"),
+        json_window("../../etc".into(), "/c"),
+        json_window("".into(), "/d"),
+        json_window(serde_json::json!(7), "/e"),
+        json_window("F".into(), "/f"),
+        json_window("a".repeat(500).into(), "/g"),
+    ]}));
+    assert_eq!(s.windows.len(), 7);
+    let ids: Vec<&str> = s.windows.iter().map(|w| w.backup_id.as_str()).collect();
+    assert_eq!(ids[0], "1a2b-3c", "a good id is kept");
+    for id in &ids {
+        assert!(
+            !id.is_empty()
+                && id.len() <= 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase() || b == b'-'),
+            "{id:?}"
+        );
+    }
+    let mut unique = ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    // Closing one window no longer takes its namesake with it.
+    let mut s = s;
+    s.close_window(s.windows[1].clone(), true);
+    assert_eq!(s.windows.len(), 6);
+}
+
+#[test]
+fn counts_are_capped_on_read() {
+    use nv_workspace::session::{MAX_GROUPS, MAX_SELECTIONS, MAX_TABS, MAX_WINDOWS};
+    let tab = serde_json::json!({ "kind": "file", "path": "/a/x.rs" });
+    let group = |tabs: usize| serde_json::json!({ "tabs": vec![tab.clone(); tabs], "share": 1.0 });
+    let window =
+        |groups: Vec<serde_json::Value>| serde_json::json!({ "folder": "/a", "groups": groups });
+    // Windows.
+    let s = read(serde_json::json!({ "windows": vec![window(vec![]); MAX_WINDOWS + 5] }));
+    assert_eq!(s.windows.len(), MAX_WINDOWS);
+    // Groups.
+    let s = read(serde_json::json!({ "windows": [window(vec![group(1); MAX_GROUPS + 5])] }));
+    assert_eq!(s.windows[0].groups.len(), MAX_GROUPS);
+    // Tabs.
+    let s = read(serde_json::json!({ "windows": [window(vec![group(MAX_TABS + 50)])] }));
+    assert_eq!(s.windows[0].groups[0].tabs.len(), MAX_TABS);
+    // Selections.
+    let sel = serde_json::json!({ "anchorLine": 0, "anchorCol": 0, "headLine": 0, "headCol": 0 });
+    let many = serde_json::json!({ "kind": "file", "path": "/a/x.rs",
+        "view": { "selections": vec![sel; MAX_SELECTIONS + 50] } });
+    let s = read(serde_json::json!({ "windows": [window(vec![
+        serde_json::json!({ "tabs": [many], "share": 1.0 })
+    ])] }));
+    let TabSession::File { view, .. } = &s.windows[0].groups[0].tabs[0] else {
+        panic!("a file");
+    };
+    assert_eq!(view.as_ref().unwrap().selections.len(), MAX_SELECTIONS);
+}
+
+#[test]
+fn shares_that_cannot_be_normalised_become_equal() {
+    let group = |share: f64| serde_json::json!({ "tabs": [{ "kind": "file", "path": "/a/x.rs" }], "share": share });
+    // Finite shares whose sum overflows.
+    let s = read(serde_json::json!({ "windows": [
+        { "folder": "/a", "groups": [group(3.0e38), group(3.0e38)] }
+    ]}));
+    let shares: Vec<f32> = s.windows[0].groups.iter().map(|g| g.share).collect();
+    assert_eq!(shares, [0.5, 0.5]);
+    // Sane shares are scaled to sum to 1.
+    let s = read(serde_json::json!({ "windows": [
+        { "folder": "/a", "groups": [group(2.0), group(1.0), group(1.0)] }
+    ]}));
+    let shares: Vec<f32> = s.windows[0].groups.iter().map(|g| g.share).collect();
+    assert_eq!(shares, [0.5, 0.25, 0.25]);
+}

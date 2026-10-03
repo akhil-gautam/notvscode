@@ -671,5 +671,6 @@ fn restored_shares_are_clamped_and_normalised() {
     g.set_sizes(&[1.0, 1.0]);
     g.set_sizes(&[1.0, f32::NAN, 1.0]);
     g.set_sizes(&[1.0, f32::INFINITY, 1.0]);
+    g.set_sizes(&[3.0e38, 3.0e38, 3.0e38]);
     assert_eq!(g.sizes(), &before[..]);
 }

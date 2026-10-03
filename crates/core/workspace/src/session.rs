@@ -16,6 +16,17 @@ use std::{
 /// The version of the stored layout. A session of another version is not read.
 pub const SESSION_VERSION: u32 = 1;
 
+/// What is read of a session file is bounded: a hostile or runaway `storage.json` costs this
+/// much work and no more.
+pub const MAX_WINDOWS: usize = 32;
+pub const MAX_GROUPS: usize = 16;
+/// Tabs per group.
+pub const MAX_TABS: usize = 512;
+/// Selections kept per file (written and read).
+pub const MAX_SELECTIONS: usize = 100;
+/// The longest `backupId` read.
+const MAX_BACKUP_ID: usize = 64;
+
 /// Points of a window that stay inside its display (the `validateWindowState` rule
 /// `initial_bounds` ports).
 const MIN_VISIBLE: f32 = 128.0;
@@ -126,6 +137,15 @@ pub struct SelectionPos {
     pub head_col: u32,
 }
 
+/// What [`new_backup_id`] makes: lower-case hex and dashes, so the id is safe as a folder name.
+fn is_backup_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_BACKUP_ID
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-')
+}
+
 /// A fresh id for a window's backup folder: unique across launches and across windows.
 pub fn new_backup_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -164,11 +184,24 @@ impl SessionState {
             Some(v) if v.as_u64() == Some(0) || v.as_u64() == Some(SESSION_VERSION.into()) => {}
             Some(_) => return SessionState::default(),
         }
-        let windows = object
+        let mut windows: Vec<WindowSession> = object
             .get("windows")
             .and_then(Value::as_array)
-            .map(|list| list.iter().filter_map(WindowSession::from_value).collect())
+            .map(|list| {
+                list.iter()
+                    .filter_map(WindowSession::from_value)
+                    .take(MAX_WINDOWS)
+                    .collect()
+            })
             .unwrap_or_default();
+        // Two windows with one id would share a backup folder and an entry.
+        let mut seen: Vec<String> = Vec::new();
+        for w in &mut windows {
+            if seen.contains(&w.backup_id) {
+                w.backup_id = new_backup_id();
+            }
+            seen.push(w.backup_id.clone());
+        }
         let last_active = object.get("lastActive").and_then(WindowSession::from_value);
         SessionState {
             version: SESSION_VERSION,
@@ -225,11 +258,14 @@ impl WindowSession {
         let mut groups: Vec<GroupSession> = object
             .get("groups")
             .and_then(Value::as_array)
-            .map(|list| list.iter().filter_map(GroupSession::from_value).collect())
+            .map(|list| {
+                list.iter()
+                    .filter_map(GroupSession::from_value)
+                    .take(MAX_GROUPS)
+                    .collect()
+            })
             .unwrap_or_default();
-        if groups.is_empty() {
-            groups.clear();
-        }
+        normalise_shares(&mut groups);
         let active_group: usize = field(object, "activeGroup");
         let bounds: Option<SavedBounds> = field(object, "bounds");
         let bounds = bounds.filter(|b| {
@@ -246,7 +282,11 @@ impl WindowSession {
                 .unwrap_or_default(),
             groups,
             active_group,
-            backup_id: field(object, "backupId"),
+            backup_id: object
+                .get("backupId")
+                .and_then(Value::as_str)
+                .filter(|id| is_backup_id(id))
+                .map_or_else(new_backup_id, str::to_string),
         })
     }
 
@@ -312,7 +352,8 @@ fn normalise_shares(groups: &mut [GroupSession]) {
         }
     }
     let total: f32 = groups.iter().map(|g| g.share).sum();
-    if total <= f32::EPSILON {
+    // A sum that overflowed has no scale to divide by.
+    if total <= f32::EPSILON || !total.is_finite() {
         let each = 1. / groups.len() as f32;
         groups.iter_mut().for_each(|g| g.share = each);
     } else {
@@ -326,7 +367,12 @@ impl GroupSession {
         let tabs: Vec<TabSession> = object
             .get("tabs")
             .and_then(Value::as_array)
-            .map(|list| list.iter().filter_map(TabSession::from_value).collect())
+            .map(|list| {
+                list.iter()
+                    .filter_map(TabSession::from_value)
+                    .take(MAX_TABS)
+                    .collect()
+            })
             .unwrap_or_default();
         let active: Option<usize> = field(object, "active");
         let active = active
@@ -344,7 +390,14 @@ impl GroupSession {
 impl TabSession {
     /// `None` for a tab of an unknown kind, of the wrong shape, or of a relative path.
     fn from_value(value: &Value) -> Option<TabSession> {
-        let tab: TabSession = serde_json::from_value(value.clone()).ok()?;
+        let mut tab: TabSession = serde_json::from_value(value.clone()).ok()?;
+        if let TabSession::File {
+            view: Some(view), ..
+        } = &mut tab
+        {
+            view.selections.truncate(MAX_SELECTIONS);
+            view.folded.truncate(MAX_SELECTIONS * 10);
+        }
         match &tab {
             TabSession::File { path, .. } if !path.is_absolute() => None,
             _ => Some(tab),

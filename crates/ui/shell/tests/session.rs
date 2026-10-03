@@ -317,7 +317,9 @@ fn restore_decides_trust_before_it_opens_the_folder(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn restore_never_starts_a_server_before_the_folder_is_set(cx: &mut TestAppContext) {
+fn restore_starts_no_server_inside_itself_and_roots_every_one_at_the_folder(
+    cx: &mut TestAppContext,
+) {
     let (h, starts) = with_server(cx);
     let file = h.file("main.rs", "fn main() {}\n");
     let session = WindowSession {
@@ -345,6 +347,82 @@ fn restore_never_starts_a_server_before_the_folder_is_set(cx: &mut TestAppContex
         "{:?}",
         starts.roots()
     );
+}
+
+#[gpui::test]
+fn the_active_group_follows_its_group_when_others_are_not_made(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let (a, b) = (h.file("a.txt", "a\n"), h.file("b.txt", "b\n"));
+    let untitled = GroupSession {
+        tabs: vec![TabSession::Untitled {
+            number: 1,
+            preview: false,
+        }],
+        active: Some(0),
+        share: 0.2,
+    };
+    let session = WindowSession {
+        // The second saved group (a.txt) was the active one.
+        active_group: 1,
+        groups: vec![
+            untitled,
+            GroupSession {
+                share: 0.4,
+                ..one_group(vec![tab(&a)], 0)
+            },
+            GroupSession {
+                share: 0.4,
+                ..one_group(vec![tab(&b)], 0)
+            },
+        ],
+        ..WindowSession::default()
+    };
+    restore(h.window, cx, session, true);
+    cx.run_until_parked();
+    assert_eq!(
+        shape(h.window, cx),
+        vec![vec!["a.txt".to_string()], vec!["b.txt".to_string()]]
+    );
+    let active = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().map(|d| d.file_name()))
+        .unwrap();
+    assert_eq!(active.as_deref(), Some("a.txt"));
+}
+
+#[gpui::test]
+fn hostile_numbers_in_a_session_change_nothing_they_should_not(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let (a, b) = (h.file("a.txt", "a\n"), h.file("b.txt", "b\n"));
+    let session = WindowSession {
+        active_group: usize::MAX,
+        groups: vec![
+            GroupSession {
+                active: Some(usize::MAX),
+                share: f32::INFINITY,
+                ..one_group(vec![with_view_state(&a, u32::MAX, u32::MAX, f32::NAN)], 0)
+            },
+            GroupSession {
+                share: f32::NAN,
+                ..one_group(vec![with_view_state(&b, 0, 0, f32::INFINITY)], 0)
+            },
+        ],
+        ..WindowSession::default()
+    };
+    restore(h.window, cx, session, true);
+    cx.run_until_parked();
+    assert_eq!(shape(h.window, cx).len(), 2);
+    let (sizes, active) = h
+        .window
+        .update(cx, |wb, _, _| {
+            (wb.groups.sizes().to_vec(), wb.groups.active_index())
+        })
+        .unwrap();
+    assert_eq!(active, 1, "the last group, not a panic");
+    assert!((sizes.iter().sum::<f32>() - 1.0).abs() < 1e-4, "{sizes:?}");
+    assert!(sizes.iter().all(|s| s.is_finite() && *s > 0.0), "{sizes:?}");
+    let ((line, col), scroll) = view(h.window, cx);
+    assert!(scroll.is_finite() && line >= 1 && col >= 1);
 }
 
 #[gpui::test]

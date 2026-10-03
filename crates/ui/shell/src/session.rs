@@ -19,17 +19,14 @@ use nv_text::{Point, SelRange, Selections};
 use nv_workspace::{
     GroupId, OpenMode,
     session::{
-        GroupSession, LayoutSession, SavedBounds, SelectionPos, TabSession, ViewState, WindowMode,
-        WindowSession,
+        GroupSession, LayoutSession, MAX_SELECTIONS, SavedBounds, SelectionPos, TabSession,
+        ViewState, WindowMode, WindowSession,
     },
 };
 use std::{path::PathBuf, time::Duration};
 
 /// How long after the first change the session is written.
 pub const SAVE_DELAY: Duration = Duration::from_secs(5);
-
-/// At most this many selections of a file are kept.
-const MAX_SELECTIONS: usize = 100;
 
 /// Present when this process must not read or write the session (the parity capture's pinned
 /// window).
@@ -312,11 +309,20 @@ impl Workbench {
             TabSession::Pane { pane } => pane == "workspaceTrust",
             TabSession::Untitled { .. } => false,
         };
-        let groups: Vec<&GroupSession> = ws
-            .groups
-            .iter()
-            .filter(|g| g.tabs.iter().any(comes_back))
+        let kept: Vec<usize> = (0..ws.groups.len())
+            .filter(|&i| ws.groups[i].tabs.iter().any(comes_back))
             .collect();
+        let groups: Vec<&GroupSession> = kept.iter().map(|&i| &ws.groups[i]).collect();
+        // The saved active group, or the next one that is made, or the last.
+        let active_group = kept
+            .iter()
+            .position(|&i| i >= ws.active_group)
+            .unwrap_or(kept.len().saturating_sub(1));
+        // The folder opens before any tab (and so before trust could be asked about one).
+        debug_assert!(
+            ws.folder.as_deref().is_none_or(|f| !f.is_dir()) || self.folder.is_some(),
+            "restore_groups runs after the folder is open"
+        );
         for _ in 1..groups.len() {
             self.groups.split_right();
         }
@@ -373,8 +379,7 @@ impl Workbench {
         if self.groups.len() == shares.len() {
             self.groups.set_sizes(&shares);
         }
-        self.groups
-            .focus_group(ws.active_group.min(self.groups.len().saturating_sub(1)));
+        self.groups.focus_group(active_group);
         self.sync_views(window, cx);
         let loaded: Vec<DocId> = self
             .documents

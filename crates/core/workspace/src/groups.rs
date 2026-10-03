@@ -658,6 +658,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         if n != self.sizes.len()
             || !shares.iter().all(|s| s.is_finite())
             || total <= f32::EPSILON
+            || !total.is_finite()
             || MIN_GROUP_FRACTION * n as f32 >= 1.0
         {
             return;
