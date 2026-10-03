@@ -99,3 +99,44 @@ fn undo_through_one_handle_is_visible_through_the_other() {
         b.borrow().alternative_version()
     );
 }
+
+#[test]
+fn readers_share_one_copy_of_each_change() {
+    let shared = SharedBuffer::new(Buffer::new("abc"));
+    let (r1, r2) = {
+        let mut b = shared.borrow_mut();
+        (b.open_reader(), b.open_reader())
+    };
+    shared
+        .borrow_mut()
+        .edit(&[(0..0, "a long paste")], &cursor(0), UndoGroup::Break)
+        .unwrap();
+    let a = shared.borrow_mut().read_changes(r1);
+    let b = shared.borrow_mut().read_changes(r2);
+    assert!(
+        std::rc::Rc::ptr_eq(&a[0].changes, &b[0].changes),
+        "the inserted text is not copied per reader"
+    );
+}
+
+#[test]
+fn a_reader_that_never_reads_is_named_once_the_log_outgrows_the_warning_length() {
+    use nv_text::LOG_WARN_LEN;
+    let shared = SharedBuffer::new(Buffer::new(""));
+    let (reads, never) = {
+        let mut b = shared.borrow_mut();
+        (b.open_reader(), b.open_reader())
+    };
+    for i in 0..LOG_WARN_LEN + 5 {
+        let mut b = shared.borrow_mut();
+        b.edit(&[(0..0, "x")], &cursor(0), UndoGroup::Break)
+            .unwrap();
+        b.read_changes(reads);
+        if i + 1 < LOG_WARN_LEN {
+            assert!(b.lagging_readers(LOG_WARN_LEN).is_empty(), "not yet");
+        }
+    }
+    let b = shared.borrow();
+    assert!(b.log_len() > LOG_WARN_LEN, "the idle reader pins the log");
+    assert_eq!(b.lagging_readers(LOG_WARN_LEN), [never]);
+}

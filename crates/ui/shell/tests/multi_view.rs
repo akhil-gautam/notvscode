@@ -587,3 +587,49 @@ fn a_right_click_in_a_split_view_focuses_the_group_it_is_in(cx: &mut TestAppCont
         assert_eq!(active(cx), index, "right click in group {index}");
     }
 }
+
+/// How many groups show each document that has one view only (a diff or pane tab).
+fn groups_showing_single_view_docs(h: &support::Harness, cx: &mut TestAppContext) -> Vec<usize> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.documents
+                .iter()
+                .filter(|d| d.pane.is_some() || d.diff.is_some())
+                .map(|d| {
+                    wb.groups
+                        .groups()
+                        .iter()
+                        .filter(|g| g.contains(d.id))
+                        .count()
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_pane_tab_is_never_shown_in_two_groups(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open(&h, cx, "a.txt", "hello\n");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.trust.manage", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    for id in [
+        "workbench.action.splitEditor",
+        "workbench.action.splitEditorLeft",
+        "workbench.action.splitEditorRight",
+    ] {
+        h.window
+            .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            groups_showing_single_view_docs(&h, cx),
+            [1],
+            "after {id}: one view entity, one group"
+        );
+    }
+}

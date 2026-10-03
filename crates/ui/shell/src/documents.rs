@@ -851,10 +851,7 @@ impl Workbench {
             .clone();
         let (editor, scroll_x) = {
             let source = source.read(cx);
-            let mut editor = source.editor().sibling();
-            editor.set_selections(source.editor().selections().clone());
-            editor.set_scroll_row(source.editor().scroll_row());
-            (editor, source.scroll_x())
+            (source.editor().sibling_here(), source.scroll_x())
         };
         let made = self.make_view(doc, group, editor, window, cx);
         let view = made.view.clone();

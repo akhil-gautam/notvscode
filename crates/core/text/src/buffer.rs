@@ -5,10 +5,15 @@ use crate::{
 use std::{
     collections::{BTreeMap, VecDeque},
     ops::Range,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
 pub const UNDO_GROUP_INTERVAL: Duration = Duration::from_millis(300);
+
+/// A change log this long means some reader is not reading (an editor kept alive but not
+/// followed): the buffer logs a warning naming it, since every entry holds the text after it.
+pub const LOG_WARN_LEN: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineEnding {
@@ -114,7 +119,8 @@ pub struct TextEdit {
 pub struct Change {
     /// Buffer version after the change.
     pub version: u64,
-    pub changes: ChangeSet,
+    /// Shared by every reader of the log, so a large paste's text exists once.
+    pub changes: Rc<ChangeSet>,
     /// The text after the change (an O(1) clone).
     pub text_after: Rope,
 }
@@ -365,9 +371,16 @@ impl Buffer {
         }
         self.log.push_back(Change {
             version: self.version,
-            changes,
+            changes: Rc::new(changes),
             text_after: self.rope.clone(),
         });
+        // Once per crossing, so a stuck reader is one line in the log, not one per edit.
+        if self.log.len() == LOG_WARN_LEN {
+            tracing::warn!(
+                lagging = ?self.lagging_readers(LOG_WARN_LEN),
+                "the change log is {LOG_WARN_LEN} entries long: a reader is not reading"
+            );
+        }
     }
 
     fn log_end(&self) -> u64 {
@@ -416,6 +429,16 @@ impl Buffer {
         let out = self.log.iter().skip(from).cloned().collect();
         self.trim_log();
         out
+    }
+
+    /// The readers more than `behind` entries behind the newest change.
+    pub fn lagging_readers(&self, behind: usize) -> Vec<ReaderId> {
+        let end = self.log_end();
+        self.readers
+            .iter()
+            .filter(|(_, next)| end.saturating_sub(**next) > behind as u64)
+            .map(|(id, _)| ReaderId(*id))
+            .collect()
     }
 
     /// Entries still held (a test hook for "the log shrinks").

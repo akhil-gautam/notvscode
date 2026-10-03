@@ -373,10 +373,8 @@ impl Workbench {
         } else {
             self.languages.for_path(&path)
         };
-        let view = doc.primary_view().clone();
-        view.update(cx, |v, cx| {
-            v.update_editor(cx, |e| e.set_language(language))
-        });
+        // The language, its syntax tree and its brackets live in each view's editor.
+        doc.for_each_editor(cx, |e| e.set_language(language.clone()));
     }
 
     /// Point the documents at `from` (and under it) at `to`, as an Explorer rename or move

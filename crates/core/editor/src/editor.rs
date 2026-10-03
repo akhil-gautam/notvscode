@@ -554,6 +554,8 @@ impl Editor {
         if self.options.read_only || edits.is_empty() {
             return Ok(());
         }
+        // The selections the edit maps must be those of the current text.
+        self.catch_up();
         let refs: Vec<(Range<usize>, &str)> =
             edits.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
         let before = self.version();
@@ -672,6 +674,9 @@ impl Editor {
         for change in changes {
             self.apply_remote(&change);
         }
+        // Another view edited the text: an IME composition here is over (its marked text
+        // may be gone), and the next one starts its own undo step.
+        self.composing = false;
         self.settle_autoclosed();
         // The text may have shrunk under the viewport.
         self.set_scroll_row(self.scroll_row);
@@ -717,7 +722,7 @@ impl Editor {
             self.brackets.edited(first.start);
         }
         if let Some(log) = &mut self.tracked {
-            log.push(change.changes.clone());
+            log.push(ChangeSet::clone(&change.changes));
         }
         self.map_view_state(&change.changes);
     }
@@ -761,6 +766,16 @@ impl Editor {
         other.diagnostics_generation = self.diagnostics_generation;
         other.semantic_tokens = self.semantic_tokens.clone();
         other.semantic_generation = self.semantic_generation;
+        other
+    }
+
+    /// Like [`Editor::sibling`], standing where this editor stands: selections, scroll.
+    pub fn sibling_here(&self) -> Editor {
+        let mut other = self.sibling();
+        // Not `set_selections`: that would end the undo step the user is typing in.
+        other.selections = self.selections.clone();
+        other.find.start = self.selections.primary().head;
+        other.set_scroll_row(self.scroll_row);
         other
     }
 

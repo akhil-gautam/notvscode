@@ -866,6 +866,7 @@ impl Editor {
         if edits.is_empty() {
             return Ok(());
         }
+        self.catch_up();
         self.buf_mut().break_undo_group();
         self.edit(edits, UndoGroup::Break)?;
         self.buf_mut().break_undo_group();

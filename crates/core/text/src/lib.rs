@@ -9,7 +9,9 @@ mod rope;
 mod selection;
 mod shared;
 
-pub use buffer::{Buffer, Change, LineEnding, ReaderId, TextEdit, UNDO_GROUP_INTERVAL};
+pub use buffer::{
+    Buffer, Change, LOG_WARN_LEN, LineEnding, ReaderId, TextEdit, UNDO_GROUP_INTERVAL,
+};
 pub use changeset::{Assoc, ChangeSet, Op};
 pub use error::TextError;
 pub use history::{History, Transaction, UndoGroup};

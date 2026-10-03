@@ -499,22 +499,37 @@ impl Workbench {
         docs
     }
 
+    /// Whether `doc` has one view only (a diff or a pane tab): a split moves it, as it
+    /// cannot be drawn in two groups.
+    fn has_single_view(&self, doc: DocId) -> bool {
+        self.doc(doc)
+            .is_some_and(|d| d.diff.is_some() || d.pane.is_some())
+    }
+
     /// Split with the tab `target`'s editor: a new group right of its group, or left, shows it
     /// too (VS Code copies the editor; the source group keeps all its tabs and its active
-    /// one).
+    /// one). A diff or pane tab moves instead.
     fn split_target(&mut self, target: Target, left: bool, w: &mut Window, cx: &mut Context<Self>) {
         match target.doc {
             Some(doc) => {
-                if self
-                    .groups
-                    .split_doc_copy(target.group, doc, !left)
-                    .is_some()
-                {
+                let split = if self.has_single_view(doc) {
+                    self.groups.split_doc(target.group, doc, !left)
+                } else {
+                    self.groups.split_doc_copy(target.group, doc, !left)
+                };
+                if split.is_some() {
                     self.focus_active_editor(w, cx);
                 }
             }
             None if left => {
-                self.groups.split_left();
+                match self
+                    .groups
+                    .active_doc()
+                    .filter(|d| self.has_single_view(*d))
+                {
+                    Some(_) => self.groups.split_left_moving(),
+                    None => self.groups.split_left(),
+                };
                 self.focus_active_editor(w, cx);
             }
             None => self.split_editor(w, cx),
@@ -547,7 +562,14 @@ impl Workbench {
     /// `workbench.action.splitEditor`: a new group right of the active one shows the active
     /// editor too, with a view of its own on the same text.
     pub fn split_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.groups.split_right();
+        match self
+            .groups
+            .active_doc()
+            .filter(|d| self.has_single_view(*d))
+        {
+            Some(_) => self.groups.split_right_moving(),
+            None => self.groups.split_right(),
+        };
         self.focus_active_editor(window, cx);
     }
 

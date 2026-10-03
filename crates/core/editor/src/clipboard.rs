@@ -45,6 +45,7 @@ impl Editor {
     /// its line and line break, the last line from the end of the line above unless an
     /// earlier range already ends on it. Each cursor lands at the start of its range.
     pub fn cut(&mut self) -> Result<ClipboardPayload, EditorError> {
+        self.catch_up();
         self.composing = false;
         let payload = self.copy();
         if self.options.read_only {
@@ -112,6 +113,7 @@ impl Editor {
         pieces: Option<&[String]>,
         on_new_line: bool,
     ) -> Result<(), EditorError> {
+        self.catch_up();
         self.composing = false;
         let n = self.selections.len();
         let eol = self.eol();

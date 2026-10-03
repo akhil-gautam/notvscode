@@ -100,3 +100,83 @@ fn a_command_in_a_stale_view_catches_up_before_it_edits() {
     left.catch_up();
     assert_eq!(left.text(), "abcXYZ");
 }
+
+/// Two views on "abc" with both cursors after "ab"; the left one types "X" there, and the
+/// right one is left stale on purpose.
+fn stale_pair() -> (nv_editor::Editor, nv_editor::Editor) {
+    let mut left = editor("ab|c");
+    let mut right = left.sibling();
+    right.set_selections(parse("ab|c").1);
+    type_into(&mut left, "X");
+    (left, right)
+}
+
+#[test]
+fn committed_text_in_a_stale_view_goes_where_its_cursor_now_is() {
+    let (_, mut right) = stale_pair();
+    right.input_text(None, "Y").unwrap();
+    assert_eq!(marked(&right), "abXY|c");
+}
+
+#[test]
+fn a_paste_in_a_stale_view_goes_where_its_cursor_now_is() {
+    let (_, mut right) = stale_pair();
+    right.paste_text("Y").unwrap();
+    assert_eq!(marked(&right), "abXY|c");
+}
+
+#[test]
+fn a_cut_in_a_stale_view_cuts_what_its_selection_now_covers() {
+    let mut left = editor("|abc");
+    let mut right = left.sibling();
+    right.set_selections(parse("a«b»c").1);
+    type_into(&mut left, "Q");
+    // `right` still says 1..2, which is "Q" no more: the selection moved to "b" at 2..3.
+    let payload = right.cut().unwrap();
+    assert_eq!(payload.text, "b");
+    assert_eq!(right.text(), "Qac");
+}
+
+#[test]
+fn replacements_in_a_stale_view_keep_its_cursor_with_its_text() {
+    let mut left = editor("|abc");
+    let mut right = left.sibling();
+    right.set_selections(parse("a|bc").1);
+    type_into(&mut left, "Q");
+    // The caller computed the range against the current text "Qabc".
+    right
+        .apply_replacements(&[(3..4, "C".to_string())])
+        .unwrap();
+    assert_eq!(marked(&right), "Qa|bC");
+}
+
+#[test]
+fn a_remote_edit_ends_a_composition_in_the_other_view() {
+    let mut left = editor("ab|c");
+    let mut right = left.sibling();
+    right.set_selections(parse("ab|c").1);
+    right.input_marked(None, "x", None).unwrap();
+    left.catch_up();
+    exec(&mut left, "deleteRight");
+    assert_eq!(left.text(), "abx");
+    right.catch_up();
+    // The next composition is its own undo step, not joined to the other view's edit.
+    right.input_marked(None, "w", None).unwrap();
+    assert_eq!(right.text(), "abxw");
+    exec(&mut right, "undo");
+    assert_eq!(right.text(), "abx");
+}
+
+#[test]
+fn a_sibling_made_for_a_split_does_not_end_the_undo_step() {
+    let mut left = editor("ab|c");
+    type_into(&mut left, "X");
+    let mut sibling = left.sibling_here();
+    assert_eq!(marked(&sibling), "abX|c");
+    // The typing step goes on in the original view after the split.
+    type_into(&mut left, "Y");
+    exec(&mut left, "undo");
+    assert_eq!(left.text(), "abc", "XY were one step");
+    sibling.catch_up();
+    assert_eq!(sibling.text(), "abc");
+}

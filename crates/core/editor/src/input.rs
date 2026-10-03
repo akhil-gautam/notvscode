@@ -36,6 +36,7 @@ impl Editor {
         range: Option<Range<usize>>,
         text: &str,
     ) -> Result<(), EditorError> {
+        self.catch_up();
         // A commit ends the composition and joins its undo step.
         let group = self.composition_group();
         self.composing = false;
@@ -79,6 +80,7 @@ impl Editor {
         if self.options.read_only {
             return Ok(None);
         }
+        self.catch_up();
         let group = self.composition_group();
         let range = self.clip_range(range.unwrap_or_else(|| self.selections.primary().range()));
         let sel = selected

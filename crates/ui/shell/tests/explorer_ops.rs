@@ -917,3 +917,30 @@ fn a_rename_re_detects_the_language(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(lang(&h, cx), "plaintext");
 }
+
+/// Every view of a renamed file takes the new language, not only the first.
+#[gpui::test]
+fn a_rename_re_detects_the_language_in_every_view(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("b.txt"));
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    cx.simulate_keystrokes(h.any, "enter cmd-a");
+    cx.simulate_input(h.any, "b.rs");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert!(ws.join("b.rs").is_file());
+    let languages: Vec<&str> = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_document()
+                .unwrap()
+                .views()
+                .map(|(_, v)| v.read(cx).editor().language().id)
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(languages, ["rust", "rust"]);
+}
