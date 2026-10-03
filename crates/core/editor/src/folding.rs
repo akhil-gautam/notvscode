@@ -945,11 +945,13 @@ impl Editor {
         self.folding.map_through(rope_after, changes);
     }
 
-    /// After the changes of a batch: hidden rows, placeholders and selections follow the
-    /// model.
+    /// After the changes of a batch: hidden rows and placeholders follow the model. The
+    /// selections stay where the edit put them: the bundle moves them out of hidden rows
+    /// only when the hidden ranges change through a fold operation or the refresh
+    /// (`Wjt.adjustSelections` from `onHiddenRangesChanges`), so a cursor an edit left in
+    /// a fold is what the delayed refresh and `revealCursor` unfold.
     pub(crate) fn fold_settle(&mut self) {
         self.push_hidden();
-        self.adjust_selections(false);
     }
 
     /// Hand the model's hidden rows and the placeholder injections to the display. Returns

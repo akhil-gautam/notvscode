@@ -523,6 +523,21 @@ fn a_selection_inside_a_fold_does_not_wait_for_the_timer_when_the_user_types(
 }
 
 #[gpui::test]
+fn enter_at_the_end_of_a_folded_header_unfolds_it_after_the_delay(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, TREE);
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.fold_toggle(&[1]);
+            let end = ed.rope().line_to_byte(1) + "    b".len();
+            ed.set_selections(Selections::single(SelRange::cursor(end)));
+            type_into(ed, "\n");
+        })
+    });
+    advance(cx, 300);
+    assert_eq!(collapsed(&view, cx), Vec::<usize>::new());
+}
+
+#[gpui::test]
 fn folding_enabled_follows_the_setting_and_the_context_key(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, TREE);
     let key = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {

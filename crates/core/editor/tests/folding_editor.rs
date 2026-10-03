@@ -334,3 +334,34 @@ fn the_status_bar_line_counts_folded_rows() {
     assert_eq!(ed.display_point(at).row, 2);
     assert_eq!(ed.cursor_position().0, 9);
 }
+
+/// Bundle `Wjt.adjustSelections` runs only when the hidden ranges change (the fold
+/// controller's `onHiddenRangesChanges`), not after a text edit. Enter at the end of a
+/// folded header leaves the cursor on the new hidden row; the delayed refresh then unfolds
+/// the region because a selection starts inside it.
+#[test]
+fn enter_at_the_end_of_a_folded_header_unfolds_after_the_delay() {
+    let mut ed = tree();
+    fold(&mut ed, 1, 3);
+    let end = at_row(&ed, 1) + "    b".len();
+    ed.set_selections(Selections::single(SelRange::cursor(end)));
+    type_into(&mut ed, "\n");
+    // Straight after the edit the cursor is on the new row, which the region swallowed.
+    let row = ed.rope().byte_to_line(ed.selections().primary().head);
+    assert_eq!(row, 2, "the edit does not move the cursor out of the fold");
+    // The delayed refresh (200 ms in the view) sees a selection inside the fold and opens it.
+    ed.refresh_folding();
+    assert!(ed.folded_ranges().is_empty(), "{:?}", ed.folded_ranges());
+    assert_eq!(ed.display_row_count(), 12);
+}
+
+#[test]
+fn an_edit_that_leaves_the_hidden_rows_alone_does_not_move_the_cursor() {
+    let mut ed = tree();
+    fold(&mut ed, 0, 6);
+    // Typing on a visible row below the fold changes nothing hidden.
+    let at = at_row(&ed, 8);
+    ed.set_selections(Selections::single(SelRange::cursor(at)));
+    type_into(&mut ed, "x");
+    assert_eq!(ed.selections().primary(), &SelRange::cursor(at + 1));
+}
