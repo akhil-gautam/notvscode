@@ -611,3 +611,104 @@ fn column_runs_start_after_the_wrap_indent() {
     assert_eq!(runs[0][0].start, 4);
     assert_eq!(map.render_range(&rope, 1..2), 10..15);
 }
+
+fn long_file(lines: usize) -> String {
+    // A few lines that wrap among many that fit.
+    (0..lines)
+        .map(|i| {
+            if i % 100 == 0 {
+                "word word word word word word".to_string()
+            } else {
+                format!("l{i}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn an_edit_that_keeps_the_row_count_updates_the_index_in_place() {
+    let mut rope = Rope::from_str(&long_file(1000));
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(&rope, Some(spec(20)));
+    let builds = map.index_builds();
+    // Type on a row that fits: no structural change, no rebuild.
+    let at = rope.line_to_byte(501);
+    rope.insert(at, "x").unwrap();
+    map.lines_replaced(&rope, 501, 1, 1);
+    assert_eq!(map.index_builds(), builds);
+    // Make that row wrap: the weight changes in place.
+    rope.insert(at, "word word word word word word word ")
+        .unwrap();
+    map.lines_replaced(&rope, 501, 1, 1);
+    assert_eq!(
+        map.index_builds(),
+        builds,
+        "a re-weighted row is a point update"
+    );
+    let mut fresh = DisplayMap::new(4);
+    fresh.set_wrap(&rope, Some(spec(20)));
+    assert_eq!(map.row_count(&rope), fresh.row_count(&rope));
+    let all = |m: &DisplayMap| m.lines(&rope, 0..m.row_count(&rope), &[]);
+    assert_eq!(all(&map), all(&fresh));
+    // A new line is structural: one rebuild.
+    rope.insert(at, "a\n").unwrap();
+    map.lines_replaced(&rope, 501, 1, 2);
+    assert_eq!(map.index_builds(), builds + 1);
+}
+
+#[test]
+fn a_hidden_row_stays_hidden_through_a_point_update() {
+    let mut rope = Rope::from_str(&long_file(300));
+    let mut map = DisplayMap::new(4);
+    map.set_wrap(&rope, Some(spec(20)));
+    map.set_hidden(&rope, vec![200..210]);
+    let builds = map.index_builds();
+    let at = rope.line_to_byte(205);
+    rope.insert(at, "word word word word word word word ")
+        .unwrap();
+    map.lines_replaced(&rope, 205, 1, 1);
+    // The edit is inside a hidden range, which the map cuts: that is a rebuild, and the
+    // rows must still agree with a fresh map.
+    let _ = builds;
+    let mut fresh = DisplayMap::new(4);
+    fresh.set_wrap(&rope, Some(spec(20)));
+    fresh.set_hidden(&rope, map.hidden().to_vec());
+    assert_eq!(map.row_count(&rope), fresh.row_count(&rope));
+    let all = |m: &DisplayMap| m.lines(&rope, 0..m.row_count(&rope), &[]);
+    assert_eq!(all(&map), all(&fresh));
+}
+
+#[test]
+fn lines_that_cannot_wrap_are_skipped_without_reading_their_text() {
+    let rope = Rope::from_str(&long_file(1000));
+    let mut map = DisplayMap::new(4);
+    // 10 lines of 29 bytes can wrap at column 20; the other 990 (at most 5 bytes * 4 <= 20)
+    // cannot, so their text is never built.
+    map.set_wrap(&rope, Some(spec(20)));
+    assert_eq!(map.lines_wrapped(), 1000);
+    assert_eq!(map.line_texts_read(), 10);
+}
+
+/// 7E's perf harness case, run by hand: `cargo test -p nv_display --release --test wrap --
+/// --ignored --nocapture`. A 300k-line file: the first wrap and one keystroke.
+#[test]
+#[ignore = "timing; run by hand in release"]
+fn perf_a_300k_line_file_wraps_and_takes_a_keystroke() {
+    let mut rope = Rope::from_str(&long_file(300_000));
+    let mut map = DisplayMap::new(4);
+    let t = std::time::Instant::now();
+    map.set_wrap(&rope, Some(spec(80)));
+    let first = t.elapsed();
+    let at = rope.line_to_byte(150_001);
+    rope.insert(at, "x").unwrap();
+    let t = std::time::Instant::now();
+    map.lines_replaced(&rope, 150_001, 1, 1);
+    let keystroke = t.elapsed();
+    let at = rope.line_to_byte(150_001);
+    rope.insert(at, "x\n").unwrap();
+    let t = std::time::Instant::now();
+    map.lines_replaced(&rope, 150_001, 1, 2);
+    let enter = t.elapsed();
+    println!("set_wrap {first:?}, same-count keystroke {keystroke:?}, Enter {enter:?}");
+}

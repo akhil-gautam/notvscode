@@ -244,6 +244,8 @@ pub struct DisplayMap {
     generation: u64,
     replacements: u64,
     lines_wrapped: u64,
+    line_texts_read: u64,
+    index_builds: u64,
 }
 
 impl DisplayMap {
@@ -256,6 +258,8 @@ impl DisplayMap {
             generation: 0,
             replacements: 0,
             lines_wrapped: 0,
+            line_texts_read: 0,
+            index_builds: 0,
         }
     }
 
@@ -295,6 +299,7 @@ impl DisplayMap {
     }
 
     fn rebuild_index(&mut self, rope: &Rope) {
+        self.index_builds += 1;
         let n = rope.len_lines();
         let wrap = self
             .wrap
@@ -342,6 +347,18 @@ impl DisplayMap {
         self.lines_wrapped
     }
 
+    /// How many line texts the wrap layer built to measure them: a line too short to wrap is
+    /// skipped by its byte length alone.
+    pub fn line_texts_read(&self) -> u64 {
+        self.line_texts_read
+    }
+
+    /// How often the whole row index was built again (structural changes), as opposed to
+    /// re-weighting single rows.
+    pub fn index_builds(&self) -> u64 {
+        self.index_builds
+    }
+
     fn compute_line(
         &mut self,
         rope: &Rope,
@@ -349,6 +366,12 @@ impl DisplayMap {
         spec: &WrapSpec,
     ) -> Option<Box<LineBreaks>> {
         self.lines_wrapped += 1;
+        // A line whose every byte could take the widest char still fits: no text needed.
+        let bytes = rope.line_range(row).len() as u64;
+        if bytes * u64::from(spec.tab_size.max(wrap::FULLWIDTH_COLUMNS)) <= u64::from(spec.column) {
+            return None;
+        }
+        self.line_texts_read += 1;
         wrap::compute_breaks(&rope.line_text(row), spec).map(Box::new)
     }
 
@@ -426,10 +449,41 @@ impl DisplayMap {
         self.hidden.shift(first, old_len, new_len);
         self.hidden.clamp_to(rope.len_lines() as u32);
         let hidden_changed = self.hidden != before;
-        self.rebuild_index(rope);
+        if old_len == new_len && !hidden_changed && self.reweigh(rope, first, new_len) {
+            // Same rows, same hidden ranges: only the edited rows' weights moved.
+        } else {
+            self.rebuild_index(rope);
+        }
         if hidden_changed || rows_changed {
             self.generation += 1;
         }
+    }
+
+    /// Re-weight rows `first..first + count` in the existing index (`RowIndex::set`, O(log n)
+    /// each). `false` when there is no index to update or one is needed or no longer needed:
+    /// the caller rebuilds.
+    fn reweigh(&mut self, rope: &Rope, first: u32, count: u32) -> bool {
+        let n = rope.len_lines();
+        let broken = self.wrap.as_ref().map_or(0, |w| w.broken);
+        let needs_index = !self.hidden.is_empty() || broken > 0;
+        let Some(index) = self.index.as_mut().filter(|i| i.len() as usize == n) else {
+            return false;
+        };
+        if !needs_index {
+            return false;
+        }
+        let end = (first as usize).saturating_add(count as usize).min(n);
+        for row in first as usize..end {
+            let weight = if self.hidden.contains(row as u32) {
+                0
+            } else {
+                self.wrap.as_ref().map_or(1, |w| w.weight(row))
+            };
+            if index.weight(row as u32) != weight {
+                index.set(row as u32, weight);
+            }
+        }
+        true
     }
 
     pub fn row_count(&self, rope: &Rope) -> u32 {

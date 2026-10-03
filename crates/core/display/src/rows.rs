@@ -9,8 +9,6 @@ pub(crate) struct RowIndex {
     tree: Vec<u32>,
 }
 
-// `weight`, `set` and `splice` are for the wrap layer, which re-weights single rows.
-#[allow(dead_code)]
 impl RowIndex {
     pub fn build(weights: Vec<u32>) -> Self {
         let n = weights.len();
@@ -80,7 +78,8 @@ impl RowIndex {
         (pos < n).then_some((pos as u32, remaining))
     }
 
-    /// Buffer rows `first..first + old_len` become `new_weights`.
+    /// Buffer rows `first..first + old_len` become `new_weights` (the property tests' model).
+    #[cfg(test)]
     pub fn splice(&mut self, first: u32, old_len: u32, new_weights: Vec<u32>) {
         let first = (first as usize).min(self.weights.len());
         let end = first
