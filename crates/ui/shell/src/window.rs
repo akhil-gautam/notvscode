@@ -9,6 +9,12 @@ pub const BOUNDS_ENV: &str = "NOTVSCODE_WINDOW_BOUNDS";
 /// focus, so a capture never steals focus from the user's apps.
 pub const BACKGROUND_ENV: &str = "NOTVSCODE_BACKGROUND";
 
+/// The smallest size the window can be dragged to (`WindowMinimumSize`, panel at the bottom).
+pub fn min_size() -> gpui::Size<Pixels> {
+    let (width, height) = crate::layout::WINDOW_MIN_SIZE;
+    size(px(width), px(height))
+}
+
 /// The first window's bounds: `spec` (see [`BOUNDS_ENV`]) when given, else VS Code's
 /// `doGetNewWindowState` for a window without a workspace: [`crate::layout::DEFAULT_WINDOW`]
 /// centred on `display` (`x = Math.round(bounds.x + bounds.width / 2 - width / 2)`, same for

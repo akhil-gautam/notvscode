@@ -114,6 +114,7 @@ fn open_window(
                     )),
                 }),
                 app_owns_titlebar_drag: true,
+                window_min_size: Some(nv_window::min_size()),
                 focus: !background,
                 ..Default::default()
             },

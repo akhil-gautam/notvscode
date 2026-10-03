@@ -1,6 +1,6 @@
 //! The first window's bounds.
 use gpui::{Bounds, point, px, size};
-use nv_shell::window::initial_bounds;
+use nv_shell::window::{initial_bounds, min_size};
 
 fn rect(b: Bounds<gpui::Pixels>) -> [f32; 4] {
     [
@@ -64,4 +64,13 @@ fn explicit_bounds_win_and_bad_ones_are_errors() {
     for bad in ["", "1,2,3", "a,b,c,d", "0,0,0,900", "1,2,3,4,5"] {
         assert!(initial_bounds(None, None, Some(bad)).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn the_window_cannot_shrink_below_vs_codes_minimum() {
+    let min = min_size();
+    assert_eq!(
+        (f32::from(min.width), f32::from(min.height)),
+        (400.0, 270.0)
+    );
 }
