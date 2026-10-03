@@ -57,3 +57,40 @@ fn going_to_a_line_moves_the_cursor_and_centres_it() {
     assert!(marked(&ed).contains("\n|line 99\n"));
     assert_eq!(ed.scroll_row(), 89.0);
 }
+
+mod with_folds {
+    use nv_editor::Editor;
+    use nv_editor::EditorOptions;
+    use nv_editor::testing::editor_with;
+
+    const TREE: &str = "a\n    b\n        c\n        d\n    e\n        f\n        g\nh\n    i\n        j\n        k";
+
+    fn folded() -> Editor {
+        let mut ed = editor_with(&format!("|{TREE}"), None, EditorOptions::default());
+        ed.refresh_folding();
+        ed.fold_set_collapsed(&[0], true);
+        assert!(ed.display_row_count() < 11);
+        ed
+    }
+
+    #[test]
+    fn goto_line_and_column_counts_buffer_rows_with_folds_above_the_target() {
+        let ed = folded();
+        // Buffer line 10 is `        j`; the six rows hidden by the fold above must not count.
+        let target = ed.parse_goto_line("10:5").target.unwrap();
+        let line_start = ed.rope().line_to_byte(9);
+        assert_eq!(target, line_start + 4);
+        assert_eq!(ed.parse_goto_line("10").target, Some(line_start));
+    }
+
+    #[test]
+    fn a_target_inside_a_fold_lands_on_the_header_end_when_applied() {
+        let mut ed = folded();
+        let inside = ed.parse_goto_line("3:2").target.unwrap();
+        assert_eq!(ed.rope().byte_to_line(inside), 2);
+        ed.go_to_offset(inside);
+        // The fold hides it: the cursor sits on the header row.
+        let row = ed.display_point(ed.selections().primary().head).row;
+        assert_eq!(row, 0);
+    }
+}
