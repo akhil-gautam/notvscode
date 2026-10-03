@@ -19,6 +19,7 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "terminal.integrated.allowedLinkSchemes",
     "workbench.colorTheme",
     "workbench.sash.hoverDelay",
+    "workbench.sash.size",
     "workbench.editor.mouseBackForwardToNavigate",
     "vscode.openFolder",
     // Manage menu rows whose commands are still to come.

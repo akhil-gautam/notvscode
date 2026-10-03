@@ -2,7 +2,7 @@ use gpui::{
     Context, Hsla, Modifiers, Render, TestAppContext, VisualTestContext, Window, div, point,
     prelude::*, px, rgb,
 };
-use nv_widgets::sash::{SASH_HOVER_DELAY_MS, SashAxis, SashColors, sash};
+use nv_widgets::sash::{SASH_HOVER_DELAY_MS, SashAxis, SashStyle, sash};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 #[derive(Clone)]
@@ -18,10 +18,11 @@ impl Render for Host {
         let strip = sash(
             "edge",
             SashAxis::Vertical,
-            SashColors {
+            SashStyle {
                 hover: Hsla::from(rgb(0xff0000)),
+                hover_size: 4.0,
+                hover_delay: Duration::from_millis(SASH_HOVER_DELAY_MS),
             },
-            Duration::from_millis(SASH_HOVER_DELAY_MS),
             move |_, _| resets.set(resets.get() + 1),
             window,
             cx,

@@ -3,11 +3,16 @@
 //! rested on it for `workbench.sash.hoverDelay` (and while it is dragged), and runs a reset on
 //! double click. The owner positions it and listens for the drags
 //! (`on_drag_move::<SashDrag>` on the container, which gets the pointer's position).
-use gpui::{App, Context, Div, ElementId, Empty, Hsla, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    Animation, AnimationExt, App, Context, Div, ElementId, Empty, Hsla, Stateful, Window, div,
+    prelude::*, px,
+};
 use std::time::Duration;
 
 /// `workbench.sash.size`'s default: the strip is 4px.
 pub const SASH_SIZE: f32 = 4.0;
+/// How long the hover paint takes to fade in.
+const HOVER_FADE: Duration = Duration::from_millis(100);
 /// `workbench.sash.hoverDelay`'s default, in milliseconds.
 pub const SASH_HOVER_DELAY_MS: u64 = 300;
 
@@ -26,10 +31,24 @@ pub struct SashDrag {
     pub axis: SashAxis,
 }
 
+/// How a sash looks and waits.
 #[derive(Clone, Copy, Debug)]
-pub struct SashColors {
+pub struct SashStyle {
     /// `sash.hoverBorder`.
     pub hover: Hsla,
+    /// The width of the hover paint, centred on the strip (`--vscode-sash-hover-size`).
+    pub hover_size: f32,
+    /// How long the pointer rests before the paint shows (`workbench.sash.hoverDelay`).
+    pub hover_delay: Duration,
+}
+
+/// The strip's thickness and its hover paint's, from `workbench.sash.size`: the bundle clamps
+/// the setting to 4 to 20 for the strip and 1 to 8 for the paint.
+pub fn sizes_from_setting(setting: Option<f64>) -> (f32, f32) {
+    let value = setting
+        .filter(|v| v.is_finite())
+        .unwrap_or(SASH_SIZE as f64);
+    (value.clamp(4.0, 20.0) as f32, value.clamp(1.0, 8.0) as f32)
 }
 
 #[derive(Default)]
@@ -45,8 +64,7 @@ struct SashState {
 pub fn sash(
     id: impl Into<ElementId>,
     axis: SashAxis,
-    colors: SashColors,
-    hover_delay: Duration,
+    style: SashStyle,
     on_reset: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -68,8 +86,14 @@ pub fn sash(
         id: id.clone(),
         axis,
     };
+    let hover_delay = style.hover_delay;
     let strip = div()
         .id(id)
+        .flex()
+        .when(axis == SashAxis::Vertical, |d| d.justify_center())
+        .when(axis == SashAxis::Horizontal, |d| {
+            d.flex_col().justify_center()
+        })
         .when(axis == SashAxis::Vertical, |d| d.cursor_col_resize())
         .when(axis == SashAxis::Horizontal, |d| d.cursor_row_resize())
         .on_hover(move |hovered, _, cx| {
@@ -119,16 +143,18 @@ pub fn sash(
         d.child(
             div()
                 .debug_selector(move || hover_selector)
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .bg(colors.hover),
+                .flex_none()
+                .when(axis == SashAxis::Vertical, |d| {
+                    d.w(px(style.hover_size)).h_full()
+                })
+                .when(axis == SashAxis::Horizontal, |d| {
+                    d.h(px(style.hover_size)).w_full()
+                })
+                .bg(style.hover)
+                // `.monaco-sash:before { transition: background-color .1s ease-out }`.
+                .with_animation("sash-hover-fade", Animation::new(HOVER_FADE), |d, delta| {
+                    d.opacity(delta)
+                }),
         )
     })
-}
-
-/// The strip's thickness as a pixel length.
-pub fn thickness() -> gpui::Pixels {
-    px(SASH_SIZE)
 }

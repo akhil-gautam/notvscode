@@ -17,7 +17,7 @@ use gpui::{
     px, relative,
 };
 use nv_icons::{Icon, icon};
-use nv_widgets::sash::{SASH_SIZE, SashAxis, SashColors, SashDrag, sash};
+use nv_widgets::sash::{SASH_SIZE, SashAxis, SashDrag, sash};
 
 /// A tab label in the panel's composite bar ([`l::PANEL_TAB_FONT`]): body1, regular, 22px
 /// lines, not the part title's label1 semibold.
@@ -1029,10 +1029,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = cx.theme();
-        let sash_colors = SashColors {
-            hover: color(t, "sash.hoverBorder"),
-        };
-        let hover_delay = self.sash_hover_delay();
+        let sash_style = self.sash_style(cx);
+        let sash_size = self.sash_sizes().0;
         let card = div()
             .debug_selector(|| "editor-card".into())
             .flex_1()
@@ -1094,8 +1092,7 @@ impl Workbench {
                         sash(
                             ("sash", gi),
                             SashAxis::Vertical,
-                            sash_colors,
-                            hover_delay,
+                            sash_style,
                             move |_, cx| {
                                 workbench
                                     .update(cx, |wb, cx| {
@@ -1111,8 +1108,8 @@ impl Workbench {
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .right(px(-SASH_SIZE / 2.))
-                        .w(px(SASH_SIZE)),
+                        .right(px(-sash_size / 2.))
+                        .w(px(sash_size)),
                     )
                 })
             }))
@@ -1224,16 +1221,13 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let colors = SashColors {
-            hover: color(cx.theme(), "sash.hoverBorder"),
-        };
+        let style = self.sash_style(cx);
         let workbench = cx.entity().downgrade();
         let id = crate::sashes::sash_id(part);
         sash(
             id,
             axis,
-            colors,
-            self.sash_hover_delay(),
+            style,
             move |_, cx| {
                 workbench
                     .update(cx, |wb, cx| wb.reset_part_size(part, cx))
@@ -1414,25 +1408,28 @@ impl Render for Workbench {
             } else {
                 0.
             };
+        // Each strip keeps the centre it had at the default size, in the middle of the gap.
+        let (sash_size, _) = self.sash_sizes();
+        let grow = SASH_SIZE / 2. - sash_size / 2.;
         let sidebar_sash = self
             .render_part_sash(Part::SideBar, SashAxis::Vertical, window, cx)
-            .left(px(sidebar_edge))
+            .left(px(sidebar_edge + grow))
             .top_0()
             .bottom(px(l::CARD_MARGIN))
-            .w(px(SASH_SIZE));
+            .w(px(sash_size));
         let aux_sash = self.aux_visible.then(|| {
             self.render_part_sash(Part::AuxBar, SashAxis::Vertical, window, cx)
-                .right(px(l::CARD_MARGIN + self.eff_sizes.aux))
+                .right(px(l::CARD_MARGIN + self.eff_sizes.aux + grow))
                 .top_0()
                 .bottom(px(l::CARD_MARGIN))
-                .w(px(SASH_SIZE))
+                .w(px(sash_size))
         });
         let panel_sash = (self.panel_visible && !self.panel_maximized).then(|| {
             self.render_part_sash(Part::Panel, SashAxis::Horizontal, window, cx)
-                .bottom(px(self.eff_sizes.panel))
+                .bottom(px(self.eff_sizes.panel + grow))
                 .left_0()
                 .right_0()
-                .h(px(SASH_SIZE))
+                .h(px(sash_size))
         });
         let panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
         let aux = self.aux_visible.then(|| self.render_aux_card(&c, cx));

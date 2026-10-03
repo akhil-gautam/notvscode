@@ -2,11 +2,12 @@
 //! the panel (`part_sizes` holds the rules), a double click restores a default size, and
 //! `increaseViewSize` / `decreaseViewSize` step the focused part.
 use crate::{
+    globals::ThemeExt,
     layout::{ACTIVITY_BAR_WIDTH, CARD_MARGIN, PanelPosition, STATUS_BAR_HEIGHT, TITLE_BAR_HEIGHT},
     part_sizes::{DragOutcome, Part, PartSizes, RESIZE_INCREMENT, Shown},
     workbench::Workbench,
 };
-use gpui::{Context, DragMoveEvent, ElementId, Window};
+use gpui::{App, Context, DragMoveEvent, ElementId, Window};
 use nv_widgets::sash::SashDrag;
 use std::time::Duration;
 
@@ -42,6 +43,23 @@ impl Workbench {
             .into_iter()
             .collect();
         cx.notify();
+    }
+
+    /// The strip's thickness and its hover paint's, from `workbench.sash.size`.
+    pub(crate) fn sash_sizes(&self) -> (f32, f32) {
+        nv_widgets::sash::sizes_from_setting(
+            self.settings
+                .value("workbench.sash.size")
+                .and_then(|v| v.as_f64()),
+        )
+    }
+
+    pub(crate) fn sash_style(&self, cx: &App) -> nv_widgets::sash::SashStyle {
+        nv_widgets::sash::SashStyle {
+            hover: crate::theme_ext::color(cx.theme(), "sash.hoverBorder"),
+            hover_size: self.sash_sizes().1,
+            hover_delay: self.sash_hover_delay(),
+        }
     }
 
     /// `workbench.sash.hoverDelay`, 0 to 2000 ms.
@@ -159,6 +177,8 @@ impl Workbench {
         );
         match outcome {
             DragOutcome::Keep => {}
+            // Every pointer move past the snap point repeats the outcome; hide once.
+            DragOutcome::Hide if !visible => {}
             DragOutcome::Hide => match part {
                 Part::SideBar => self.hide_sidebar(window, cx),
                 Part::AuxBar => self.set_aux_visible(false, window, cx),

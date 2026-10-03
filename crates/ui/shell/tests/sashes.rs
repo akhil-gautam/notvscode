@@ -268,3 +268,127 @@ fn the_view_size_commands_do_nothing_without_a_focused_part(cx: &mut TestAppCont
     run(&h, cx, "workbench.action.increaseViewSize");
     assert_eq!(sizes(&h, cx), before);
 }
+
+fn with_settings(h: &Harness, cx: &mut TestAppContext, json: &str) {
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, json).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+}
+
+fn hover_painted(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.bounds(cx, "sash-hover-sash-sidebar").is_some()
+}
+
+#[gpui::test]
+fn the_hover_delay_setting_sets_when_the_sash_lights_up(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    with_settings(&h, cx, r#"{ "workbench.sash.hoverDelay": 1000 }"#);
+    reference_window(&h, cx);
+    let at = center(&h, cx, "sash-sidebar");
+    VisualTestContext::from_window(h.any, cx).simulate_mouse_move(at, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(!hover_painted(&h, cx), "not at 500ms with a delay of 1000");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(hover_painted(&h, cx), "at 1000ms");
+}
+
+#[gpui::test]
+fn the_sash_size_setting_sets_the_strip_and_its_hover_paint(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    with_settings(&h, cx, r#"{ "workbench.sash.size": 12 }"#);
+    reference_window(&h, cx);
+    // The strip is 12 wide (clamped 4 to 20); the hover paint 8 (clamped 1 to 8).
+    assert_eq!(width(&h, cx, "sash-sidebar"), 12.0);
+    let at = center(&h, cx, "sash-sidebar");
+    VisualTestContext::from_window(h.any, cx).simulate_mouse_move(at, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(width(&h, cx, "sash-hover-sash-sidebar"), 8.0);
+    // Centred on the gap between the cards: the sidebar card's edge plus half the gap.
+    let sidebar = h.bounds(cx, "sidebar").unwrap();
+    let strip = h.bounds(cx, "sash-sidebar").unwrap();
+    assert_eq!(
+        f32::from(strip.center().x),
+        f32::from(sidebar.right()) + layout::CARD_MARGIN / 2.0
+    );
+    with_settings(&h, cx, r#"{ "workbench.sash.size": 100 }"#);
+    assert_eq!(width(&h, cx, "sash-sidebar"), 20.0, "at most 20");
+    with_settings(&h, cx, r#"{ "workbench.sash.size": 1 }"#);
+    assert_eq!(width(&h, cx, "sash-sidebar"), 4.0, "at least 4");
+}
+
+#[gpui::test]
+fn set_part_sizes_sets_the_drawn_sizes_whatever_the_window_does(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    reference_window(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-j");
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.set_part_sizes(
+                nv_shell::part_sizes::PartSizes {
+                    sidebar: 250.0,
+                    aux: 200.0,
+                    panel: 150.0,
+                },
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(width(&h, cx, "sidebar"), 250.0);
+    assert_eq!(width(&h, cx, "aux-card"), 200.0);
+    assert_eq!(height(&h, cx, "panel-card"), 150.0);
+    VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(1000.0), px(700.0)));
+    cx.run_until_parked();
+    assert_eq!(width(&h, cx, "sidebar"), 250.0);
+    assert_eq!(sizes(&h, cx), (250.0, 200.0, 150.0));
+}
+
+#[gpui::test]
+fn dragging_the_secondary_side_bar_sash_far_right_hides_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    reference_window(&h, cx);
+    drag_by(&h, cx, "sash-aux", 400.0, 0.0);
+    assert!(h.bounds(cx, "aux-card").is_none(), "snapped shut");
+    assert!(!h.window.update(cx, |wb, _, _| wb.aux_visible).unwrap());
+    assert_eq!(sizes(&h, cx).1, 292.0, "its size is kept");
+}
+
+#[gpui::test]
+fn dragging_the_panel_sash_far_down_hides_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    reference_window(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-j");
+    cx.run_until_parked();
+    drag_by(&h, cx, "sash-panel", 0.0, 400.0);
+    assert!(h.bounds(cx, "panel-card").is_none(), "snapped shut");
+    assert!(!h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap());
+}
+
+#[gpui::test]
+fn the_panel_can_be_dragged_up_to_the_editors_minimum_height_exactly(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    reference_window(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-j");
+    cx.run_until_parked();
+    let from = center(&h, cx, "sash-panel");
+    let top = point(from.x, px(0.0));
+    drag(&h, cx, from, top, top);
+    let column = layout::REFERENCE_WINDOW.1
+        - layout::TITLE_BAR_HEIGHT
+        - layout::STATUS_BAR_HEIGHT
+        - 2.0 * layout::CARD_MARGIN;
+    assert_eq!(
+        height(&h, cx, "panel-card"),
+        column - nv_shell::part_sizes::EDITOR_MIN_HEIGHT,
+        "the panel reached its maximum"
+    );
+}
