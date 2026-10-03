@@ -936,11 +936,19 @@ impl Workbench {
             .read(cx)
             .editor()
             .version();
-        let editor = Editor::new(
+        // The document's Alt+Z state survives a reload (VS Code keeps the model, and with it its
+        // transient wrap state, through a revert); siblings copy it from this editor.
+        let word_wrap_override = self.documents[ix]
+            .primary_view()
+            .read(cx)
+            .editor()
+            .word_wrap_override();
+        let mut editor = Editor::new(
             Buffer::from_rope(loaded.rope).starting_at_version(version + 1),
             language,
             options,
         );
+        editor.set_word_wrap_override(word_wrap_override);
         let style = crate::settings::editor_style(&settings, cx);
         let blinks = crate::settings::cursor_blinks(&settings);
         let doc = &mut self.documents[ix];

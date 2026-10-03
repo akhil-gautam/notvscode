@@ -173,3 +173,27 @@ fn a_view_split_from_a_folded_one_starts_with_the_same_folds(cx: &mut TestAppCon
     assert_eq!(both[0], both[1]);
     assert_eq!(rows(&h, cx), vec![2, 2]);
 }
+
+#[gpui::test]
+fn a_reload_keeps_the_documents_word_wrap_in_every_view(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let text = format!("{}\n", "word ".repeat(400));
+    open_split(&h, cx, "long.txt", &text);
+    cx.simulate_keystrokes(h.any, "alt-z");
+    assert!(rows(&h, cx).iter().all(|&n| n > 2));
+    std::fs::write(h.dir.join("long.txt"), &text).unwrap();
+    let id = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().id)
+        .unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.revert_document_for_test(id, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // The model survives a revert in VS Code, and its Alt+Z state with it.
+    let after = rows(&h, cx);
+    assert_eq!(after.len(), 2);
+    assert!(after.iter().all(|&n| n > 2), "{after:?}");
+}
