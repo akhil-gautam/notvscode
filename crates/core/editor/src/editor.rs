@@ -175,6 +175,9 @@ pub struct Editor {
     pub(crate) fold_options: crate::folding::FoldingOptions,
     pub(crate) provider_ranges: Option<(u64, Vec<crate::folding::FoldRange>)>,
     pub(crate) known_rows: u32,
+    /// Rows a newline inserted after a visible row put inside a collapsed region: they show
+    /// until the next refresh or fold operation sets the hidden rows from the model.
+    pub(crate) fold_exposed: Vec<std::ops::Range<u32>>,
     pub(crate) folding_refreshes: u64,
     /// `editor.action.toggleWordWrap`: this document's own wrap state, over the setting.
     pub(crate) word_wrap_override: Option<bool>,
@@ -240,6 +243,7 @@ impl Editor {
             fold_options: Default::default(),
             provider_ranges: None,
             known_rows,
+            fold_exposed: Vec::new(),
             folding_refreshes: 0,
             word_wrap_override: None,
             word_wrap_setting: false,

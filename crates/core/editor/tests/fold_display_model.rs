@@ -100,17 +100,40 @@ fn apply(ed: &mut Editor, op: &Op) {
     }
 }
 
-/// Hidden rows and the display rows, from the model alone.
-fn check(ed: &Editor, label: &str) -> Result<(), TestCaseError> {
+/// Hidden rows and the display rows, from the model alone. Between a fold operation or refresh
+/// and the next edit the display hides exactly the model's rows (`settled`); after an edit it may
+/// show more (rows a newline inserted after a visible row, until the refresh), never fewer.
+fn check(ed: &Editor, label: &str, settled: bool) -> Result<(), TestCaseError> {
     let rope = ed.rope();
     let lines = rope.len_lines() as u32;
-    let mut hidden = vec![false; lines as usize];
+    let mut model = vec![false; lines as usize];
     for r in ed.folding().hidden_ranges() {
+        for row in r.start..r.end.min(lines) {
+            model[row as usize] = true;
+        }
+    }
+    model[0] = false;
+    let mut hidden = vec![false; lines as usize];
+    for r in ed.display_map().hidden() {
         for row in r.start..r.end.min(lines) {
             hidden[row as usize] = true;
         }
     }
     hidden[0] = false;
+    for row in 0..lines as usize {
+        prop_assert!(
+            !hidden[row] || model[row],
+            "{}: row {} is hidden by the display but not by the regions",
+            label,
+            row
+        );
+        prop_assert!(
+            !settled || hidden[row] == model[row],
+            "{}: row {} differs from the regions after a fold operation or refresh",
+            label,
+            row
+        );
+    }
     let visible: Vec<u32> = (0..lines).filter(|&r| !hidden[r as usize]).collect();
     prop_assert_eq!(
         ed.display_row_count() as usize,
@@ -175,17 +198,17 @@ proptest! {
         for i in (0..n).step_by(2) {
             ed.fold_toggle(&[i]);
         }
-        check(&ed, "start")?;
+        check(&ed, "start", true)?;
         for (i, op) in ops.iter().enumerate() {
             apply(&mut ed, op);
-            check(&ed, &format!("after op {i}: {op:?}"))?;
+            check(&ed, &format!("after op {i}: {op:?}"), matches!(op, Op::Toggle(_) | Op::Refresh))?;
             // The delayed refresh (200 ms in the view) leaves nothing selected in a hidden row.
             if matches!(op, Op::Refresh) {
                 prop_assert!(selection_starts_visible(&ed), "after a refresh no selection starts in a hidden row: {op:?}");
             }
         }
         ed.refresh_folding();
-        check(&ed, "final")?;
+        check(&ed, "final", true)?;
         prop_assert!(selection_starts_visible(&ed));
     }
 }

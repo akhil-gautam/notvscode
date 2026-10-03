@@ -337,8 +337,9 @@ fn the_status_bar_line_counts_folded_rows() {
 
 /// Bundle `Wjt.adjustSelections` runs only when the hidden ranges change (the fold
 /// controller's `onHiddenRangesChanges`), not after a text edit. Enter at the end of a
-/// folded header leaves the cursor on the new hidden row; the delayed refresh then unfolds
-/// the region because a selection starts inside it.
+/// folded header leaves the cursor on the new row, which stays visible (the bundle's
+/// `onModelLinesInserted` gives inserted lines the visibility of the line before them) until
+/// the delayed refresh unfolds the region because a selection starts inside it.
 #[test]
 fn enter_at_the_end_of_a_folded_header_unfolds_after_the_delay() {
     let mut ed = tree();
@@ -346,13 +347,42 @@ fn enter_at_the_end_of_a_folded_header_unfolds_after_the_delay() {
     let end = at_row(&ed, 1) + "    b".len();
     ed.set_selections(Selections::single(SelRange::cursor(end)));
     type_into(&mut ed, "\n");
-    // Straight after the edit the cursor is on the new row, which the region swallowed.
+    // Straight after the edit the cursor is on the new row: the region swallowed it, but it is
+    // visible, so the caret and what is typed next can be seen during the delay.
     let row = ed.rope().byte_to_line(ed.selections().primary().head);
     assert_eq!(row, 2, "the edit does not move the cursor out of the fold");
+    assert!(!ed.display_map().is_hidden(2), "the new row shows");
+    assert_eq!(ed.display_map().hidden(), &[3..5]);
+    assert_eq!(ed.display_row_count(), 10);
     // The delayed refresh (200 ms in the view) sees a selection inside the fold and opens it.
     ed.refresh_folding();
     assert!(ed.folded_ranges().is_empty(), "{:?}", ed.folded_ranges());
     assert_eq!(ed.display_row_count(), 12);
+}
+
+/// What shows during the delay follows later edits: a second Enter and typing keep the rows
+/// the first one exposed, until the refresh sets the hidden rows from the regions again.
+#[test]
+fn rows_exposed_by_enter_follow_the_edits_before_the_refresh() {
+    let mut ed = tree();
+    fold(&mut ed, 1, 3);
+    let end = at_row(&ed, 1) + "    b".len();
+    ed.set_selections(Selections::single(SelRange::cursor(end)));
+    type_into(&mut ed, "\n");
+    type_into(&mut ed, "x\n");
+    // Two new rows (2 and 3) show; the region's own rows are below them.
+    assert_eq!(ed.display_map().hidden(), &[4..6]);
+    assert!(!ed.display_map().is_hidden(2) && !ed.display_map().is_hidden(3));
+    // An edit above shifts them with the rest.
+    ed.set_selections(Selections::single(SelRange::cursor(0)));
+    type_into(&mut ed, "\n");
+    assert_eq!(ed.display_map().hidden(), &[5..7]);
+    ed.refresh_folding();
+    assert!(
+        ed.display_map().hidden().is_empty(),
+        "{:?}",
+        ed.display_map().hidden()
+    );
 }
 
 #[test]

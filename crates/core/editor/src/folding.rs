@@ -1011,13 +1011,55 @@ impl Editor {
         };
         let top = rope_after.byte_to_line(first.start) as u32;
         let tail = total.saturating_sub(1 + rope_after.byte_to_line(last.end) as u32);
-        self.display_map.lines_replaced(
-            rope_after,
-            top,
+        let (removed, added) = (
             old_total.saturating_sub(top + tail),
             total.saturating_sub(top + tail),
         );
+        // The bundle's `onModelLinesInserted` gives inserted lines the visibility of the line
+        // before them: collect them against the regions as they were, before they move.
+        let exposed = self.rows_inserted_after_visible(changes, rope_after);
+        self.fold_exposed = std::mem::take(&mut self.fold_exposed)
+            .into_iter()
+            .filter_map(|r| map_rows(&r, top, removed, added))
+            .chain(exposed)
+            .collect();
+        self.display_map
+            .lines_replaced(rope_after, top, removed, added);
         self.folding.map_through(rope_after, changes);
+    }
+
+    /// The rows (after the change) that newlines of `changes` inserted after a row the
+    /// regions leave visible. Only changes that insert and retain are looked at, which is what
+    /// typing and Enter make: with deletions the old row of a position is not known here.
+    fn rows_inserted_after_visible(
+        &self,
+        changes: &ChangeSet,
+        rope_after: &Rope,
+    ) -> Vec<Range<u32>> {
+        use nv_text::Op;
+        if changes.ops().iter().any(|op| matches!(op, Op::Delete(_))) {
+            return Vec::new();
+        }
+        let (mut at, mut inserted_rows) = (0usize, 0u32);
+        let mut out = Vec::new();
+        for op in changes.ops() {
+            match op {
+                Op::Retain(n) => at += n,
+                Op::Insert(s) => {
+                    let rows = s.bytes().filter(|&b| b == b'\n').count() as u32;
+                    if rows > 0 {
+                        let row = rope_after.byte_to_line(at) as u32;
+                        if !self.folding.is_hidden(row - inserted_rows) {
+                            out.push(row + 1..row + 1 + rows);
+                        }
+                    }
+                    inserted_rows += rows;
+                    at += s.len();
+                }
+                Op::Delete(_) => {}
+            }
+        }
+        out
     }
 
     /// After a change: hidden rows and placeholders follow the model. The
@@ -1032,6 +1074,7 @@ impl Editor {
     /// Hand the model's hidden rows and the placeholder injections to the display. Returns
     /// whether either changed.
     fn push_hidden(&mut self) -> bool {
+        self.fold_exposed.clear();
         let rope = self.rope();
         self.push_hidden_in(&rope)
     }
@@ -1039,7 +1082,7 @@ impl Editor {
     fn push_hidden_in(&mut self, rope: &Rope) -> bool {
         let rope = rope.clone();
         let ranges = if self.folding_enabled() {
-            self.folding.hidden_ranges()
+            subtract_rows(self.folding.hidden_ranges(), &self.fold_exposed)
         } else {
             Vec::new()
         };
@@ -1103,4 +1146,32 @@ impl Editor {
             self.selections = selections;
         }
     }
+}
+
+/// Rows `r` after a change that replaced `removed` rows from `top` with `added`: rows below the
+/// replaced ones shift, rows inside them are gone (the rows `lines_replaced` rebuilds).
+fn map_rows(r: &Range<u32>, top: u32, removed: u32, added: u32) -> Option<Range<u32>> {
+    if r.end <= top {
+        Some(r.clone())
+    } else if r.start >= top + removed {
+        Some(r.start + added - removed..r.end + added - removed)
+    } else {
+        None
+    }
+}
+
+/// `ranges` without the rows in `holes`.
+fn subtract_rows(ranges: Vec<Range<u32>>, holes: &[Range<u32>]) -> Vec<Range<u32>> {
+    let mut out = ranges;
+    for h in holes {
+        out = out
+            .into_iter()
+            .flat_map(|r| {
+                let left = r.start..r.end.min(h.start);
+                let right = r.start.max(h.end)..r.end;
+                [left, right].into_iter().filter(|x| x.start < x.end)
+            })
+            .collect();
+    }
+    out
 }
