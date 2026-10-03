@@ -29,13 +29,22 @@ impl Layer {
 
     /// Parse a JSONC settings file (comments and trailing commas allowed).
     pub fn parse(text: &str) -> Result<Self, SettingsError> {
+        Self::from_value(Self::parse_value(text)?)
+    }
+
+    /// The JSONC text as a JSON object, unfiltered: what the workspace layer keeps so it can
+    /// be rebuilt when Workspace Trust changes.
+    pub fn parse_value(text: &str) -> Result<Value, SettingsError> {
         let json = nv_jsonc::strip_comments(text.trim_start_matches('\u{feff}'));
         let value: Value = serde_json::from_str(&json).map_err(|e| SettingsError::Json {
             message: e.to_string(),
             line: e.line(),
             column: e.column(),
         })?;
-        Self::from_value(value)
+        match value {
+            Value::Object(_) => Ok(value),
+            _ => Err(SettingsError::NotAnObject),
+        }
     }
 
     pub fn from_value(value: Value) -> Result<Self, SettingsError> {
@@ -148,7 +157,13 @@ impl Layer {
             "git.enableSmartCommit": false,
             "git.suggestSmartCommit": true,
             "git.promptToSaveFilesBeforeCommit": "always",
-            "git.showReferenceDetails": true
+            "git.showReferenceDetails": true,
+            "security.workspace.trust.enabled": true,
+            "security.workspace.trust.startupPrompt": "never",
+            "security.workspace.trust.banner": "untilDismissed",
+            "security.workspace.trust.untrustedFiles": "prompt",
+            "security.workspace.trust.emptyWindow": true,
+            "terminal.integrated.allowInUntrustedWorkspace": false
         });
         // Language defaults: the workbench's `registerDefaultConfigurations` and the
         // built-in extensions' `configurationDefaults` (1.139.1), merged per language.

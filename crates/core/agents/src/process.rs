@@ -27,7 +27,10 @@ pub fn parse_version(text: &str) -> Option<String> {
 /// `<binary> --version`, within `timeout`.
 pub fn probe_version(binary: &Path, path_var: &str, timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(binary);
-    cmd.arg("--version").env("PATH", path_var);
+    // Not in the process's directory: that may be an untrusted repository.
+    cmd.arg("--version")
+        .env("PATH", path_var)
+        .current_dir(nv_shell_env::neutral_dir());
     let out = output_with_timeout(cmd, timeout)?;
     if !out.status.success() {
         return None;

@@ -167,6 +167,10 @@ pub struct ServerRef<'a> {
     pub capabilities: &'a ServerCapabilities,
 }
 
+/// Whether a directory outside the workspace folder is trusted (Workspace Trust): the shell
+/// answers from the trust store.
+pub type RootTrust = Arc<dyn Fn(&Path) -> bool + Send + std::marker::Sync>;
+
 type EventSender = async_channel::Sender<(ServerId, ServerEvent)>;
 type EventReceiver = async_channel::Receiver<(ServerId, ServerEvent)>;
 
@@ -184,6 +188,14 @@ pub struct LspHub {
     missing: HashSet<usize>,
     /// A thread waits for the login environment, to tell the hub when it is there.
     awaiting_env: bool,
+    /// Workspace Trust: while `false` no server starts (a server runs code the workspace
+    /// names). A bare hub trusts; the shell distrusts it until the window is decided.
+    trusted: bool,
+    /// Whether a directory outside the workspace folder is trusted. A bare hub follows
+    /// `trusted`; the shell asks the trust store.
+    root_trust: Option<RootTrust>,
+    /// Documents `set_workspace` dropped, for the owner to forget.
+    dropped: Vec<PathBuf>,
     events: Vec<HubEvent>,
 }
 
@@ -211,6 +223,9 @@ impl LspHub {
             failed: HashSet::new(),
             missing: HashSet::new(),
             awaiting_env: false,
+            trusted: true,
+            root_trust: None,
+            dropped: Vec::new(),
             events: Vec::new(),
         }
     }
@@ -224,6 +239,10 @@ impl LspHub {
     /// Files outside it share another, rooted at the folder of the first. When it changes, every
     /// server stops and the documents open again in servers for the new roots (VS Code
     /// starts a new extension host for another folder).
+    ///
+    /// The documents outside the new folder are dropped (see [`LspHub::take_dropped_documents`]):
+    /// their folders' trust was decided for another window, and VS Code reloads the window
+    /// here, so no tab of the old folder survives.
     pub fn set_workspace(&mut self, folder: Option<PathBuf>) {
         if self.workspace == folder {
             return;
@@ -234,6 +253,17 @@ impl LspHub {
         }
         self.shutdown();
         self.failed.clear();
+        let workspace = self.workspace.clone();
+        let mut outside: Vec<PathBuf> = self
+            .documents
+            .keys()
+            .filter(|p| !workspace.as_ref().is_some_and(|ws| p.starts_with(ws)))
+            .cloned()
+            .collect();
+        for path in &outside {
+            self.documents.remove(path);
+        }
+        self.dropped.append(&mut outside);
         let docs: Vec<(PathBuf, String)> = self
             .documents
             .iter()
@@ -245,6 +275,144 @@ impl LspHub {
                 doc.server = server;
             }
         }
+        self.events.push(HubEvent::CapabilitiesChanged);
+    }
+
+    /// The paths of the documents [`LspHub::set_workspace`] dropped since the last call.
+    pub fn take_dropped_documents(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.dropped)
+    }
+
+    /// How the hub learns which directories outside the workspace folder are trusted. Call
+    /// [`LspHub::recheck_roots`] when the answer may have changed.
+    pub fn set_root_trust(&mut self, trust: RootTrust) {
+        self.root_trust = Some(trust);
+        self.recheck_roots();
+    }
+
+    /// Whether a server may be rooted at `root`: the workspace folder follows the window's
+    /// trust; any other directory is asked of the root trust (a bare hub: the window's).
+    fn root_allowed(&self, root: &Path) -> bool {
+        if self.workspace.as_deref() == Some(root) {
+            return self.trusted;
+        }
+        self.dir_trusted(root)
+    }
+
+    fn dir_trusted(&self, dir: &Path) -> bool {
+        match &self.root_trust {
+            Some(trust) => trust(dir),
+            None => self.trusted,
+        }
+    }
+
+    /// Whether a server may hold the document at `path`: its root is allowed, and a file
+    /// outside the workspace folder sits in a trusted directory too (the default client
+    /// would otherwise serve it under another folder's trust).
+    fn document_allowed(&self, path: &Path, root: &Path) -> bool {
+        if !self.root_allowed(root) {
+            return false;
+        }
+        if self.workspace.as_deref() == Some(root) {
+            return true;
+        }
+        path.parent().is_none_or(|dir| self.dir_trusted(dir))
+    }
+
+    /// The trust of some folder changed: stop the servers whose root, or whose documents'
+    /// folders, are no longer trusted, and start the ones now allowed for documents that
+    /// wait without a server.
+    pub fn recheck_roots(&mut self) {
+        let mut changed = false;
+        // Detach the documents that may no longer be served.
+        let detach: Vec<PathBuf> = self
+            .documents
+            .iter()
+            .filter(|(path, doc)| {
+                doc.server
+                    .and_then(|id| self.servers.iter().find(|i| i.server.id() == id))
+                    .is_some_and(|i| !self.document_allowed(path, &i.root))
+            })
+            .map(|(p, _)| p.clone())
+            .collect();
+        for path in detach {
+            if let Some(doc) = self.documents.get(&path)
+                && let Some((server, caps)) = self.opened_server(doc)
+                && sync_of(caps).open_close
+            {
+                server.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
+                    text_document: TextDocumentIdentifier::new(doc.uri.clone()),
+                });
+            }
+            if let Some(doc) = self.documents.get_mut(&path) {
+                doc.server = None;
+                doc.opened = false;
+            }
+            changed = true;
+        }
+        // Stop servers whose root is not allowed.
+        let denied: Vec<ServerId> = self
+            .servers
+            .iter()
+            .filter(|i| !self.root_allowed(&i.root))
+            .map(|i| i.server.id())
+            .collect();
+        for id in denied {
+            if let Some(ix) = self.servers.iter().position(|i| i.server.id() == id) {
+                let old = self.servers.remove(ix);
+                old.server.stop();
+                self.events.push(HubEvent::Stopped {
+                    server_id: old.server.id(),
+                });
+            }
+            for doc in self.documents.values_mut().filter(|d| d.server == Some(id)) {
+                doc.server = None;
+                doc.opened = false;
+            }
+            changed = true;
+        }
+        // Start what is now allowed.
+        let waiting: Vec<(PathBuf, String)> = self
+            .documents
+            .iter()
+            .filter(|(_, d)| d.server.is_none())
+            .map(|(p, d)| (p.clone(), d.language.clone()))
+            .collect();
+        for (path, language) in waiting {
+            let server = self.server_of(&path, &language);
+            if server.is_some() {
+                changed = true;
+                if let Some(doc) = self.documents.get_mut(&path) {
+                    doc.server = server;
+                    doc.opened = false;
+                }
+            }
+        }
+        if changed {
+            self.events.push(HubEvent::CapabilitiesChanged);
+        }
+    }
+
+    /// Whether servers may start (Workspace Trust).
+    pub fn is_trusted(&self) -> bool {
+        self.trusted
+    }
+
+    /// While `false`, no server starts: `open` records the document and nothing more.
+    /// Switching to `false` stops every server (as `shutdown` does); switching to `true`
+    /// starts the servers for the documents already open.
+    pub fn set_trusted(&mut self, trusted: bool) {
+        if self.trusted == trusted {
+            return;
+        }
+        self.trusted = trusted;
+        if !trusted {
+            self.failed.clear();
+            self.missing.clear();
+        }
+        // The workspace folder's servers go or come; those of other directories stay as
+        // far as their own trust allows.
+        self.recheck_roots();
         self.events.push(HubEvent::CapabilitiesChanged);
     }
 
@@ -781,6 +949,9 @@ impl LspHub {
     fn server_of(&mut self, path: &Path, language: &str) -> Option<ServerId> {
         let spec = self.config.registry.spec_for(language)?;
         let root = self.root_for(path, spec);
+        if !self.document_allowed(path, &root) {
+            return None;
+        }
         if self.failed.contains(&(spec, root.clone())) {
             return None;
         }
@@ -826,6 +997,11 @@ impl LspHub {
     /// Start the spec's server at `root`. `None` when its program is missing, or it could
     /// not be launched (then the server is marked failed).
     fn start(&mut self, spec: usize, root: &Path) -> Option<ServerId> {
+        // Every path that starts a server ends here: the gate holds even for a caller that
+        // forgot it.
+        if !self.root_allowed(root) {
+            return None;
+        }
         let s = &self.config.registry.specs[spec];
         let command = self.config.search.resolve(s)?;
         let id = ServerId(self.next_id);

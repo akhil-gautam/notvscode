@@ -37,7 +37,7 @@ pub use edit::{
 pub use fuzzy::{FuzzyOptions, FuzzyScore};
 pub use hub::{
     Document, HubConfig, HubEvent, IDLE_TIMEOUT, LspHub, MAX_RESTARTS, MAX_SYNC_BYTES,
-    RESTART_WINDOW, ServerRef,
+    RESTART_WINDOW, RootTrust, ServerRef,
 };
 pub use launch::{Launcher, ProcessLauncher, ServerCommand, Transport};
 pub use locations::{Reference, ReferencesModel};

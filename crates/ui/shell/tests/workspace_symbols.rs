@@ -147,7 +147,12 @@ fn cmd_t_finds_a_symbol_in_another_file_and_opens_it(cx: &mut TestAppContext) {
             let d = wb.active_document().unwrap();
             (
                 d.file_name(),
-                d.view.read(cx).editor().selections().primary().head,
+                d.primary_view()
+                    .read(cx)
+                    .editor()
+                    .selections()
+                    .primary()
+                    .head,
             )
         })
         .unwrap();
@@ -190,7 +195,13 @@ fn a_symbol_without_a_range_is_resolved_before_it_opens(cx: &mut TestAppContext)
             .update(cx, |wb, _, cx| {
                 let d = wb.active_document().unwrap();
                 d.file_name() == "b.rs"
-                    && d.view.read(cx).editor().selections().primary().head == 14
+                    && d.primary_view()
+                        .read(cx)
+                        .editor()
+                        .selections()
+                        .primary()
+                        .head
+                        == 14
             })
             .unwrap()
     });

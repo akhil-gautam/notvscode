@@ -99,7 +99,7 @@ fn horizontal(ed: &mut Editor, select: bool, left: bool) -> R {
 /// direction of travel. Past the first row → document start; past the last → document end,
 /// keeping the goal unless the move started at that document edge (VS Code `vertical`).
 pub(crate) fn vertical(ed: &mut Editor, select: bool, delta: i64) -> R {
-    let last_row = ed.display_map.row_count(ed.rope()).saturating_sub(1) as i64;
+    let last_row = ed.display_map.row_count(&ed.rope()).saturating_sub(1) as i64;
     let len = ed.rope().len_bytes();
     move_each_affine(ed, select, |ed, r| {
         let (from, affinity) = match (select || r.is_empty(), delta < 0) {
@@ -144,7 +144,7 @@ pub(crate) fn nearest_offset(ed: &Editor, row: u32, goal: f32) -> (usize, Affini
     } else {
         left
     };
-    let ends_row = offset == ed.display_map.row_range(ed.rope(), row).end && ed.row_continues(row);
+    let ends_row = offset == ed.display_map.row_range(&ed.rope(), row).end && ed.row_continues(row);
     (
         offset,
         if ends_row {
@@ -211,8 +211,8 @@ fn chars_between(ed: &Editor, from: usize, to: usize) -> usize {
 fn home(ed: &mut Editor, select: bool) -> R {
     move_each(ed, select, |ed, r| {
         let p = ed.display_point_with(r.head, r.affinity);
-        let range = ed.display_map.row_range(ed.rope(), p.row);
-        let indent = ed.display_map.lines(ed.rope(), p.row..p.row + 1, &[])[0].indent as usize;
+        let range = ed.display_map.row_range(&ed.rope(), p.row);
+        let indent = ed.display_map.lines(&ed.rope(), p.row..p.row + 1, &[])[0].indent as usize;
         let line = ed.line_range(ed.row_of(r.head));
         let view_column = indent + chars_between(ed, range.start, r.head);
         let model_column = chars_between(ed, line.start, r.head);
@@ -234,7 +234,7 @@ fn home(ed: &mut Editor, select: bool) -> R {
 fn end(ed: &mut Editor, select: bool) -> R {
     move_each_affine(ed, select, |ed, r| {
         let p = ed.display_point_with(r.head, r.affinity);
-        let row_end = ed.display_map.row_range(ed.rope(), p.row).end;
+        let row_end = ed.display_map.row_range(&ed.rope(), p.row).end;
         let line_end = ed.line_range(ed.row_of(r.head)).end;
         if r.head == row_end || row_end == line_end {
             (line_end, None, Affinity::After)

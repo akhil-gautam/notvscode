@@ -8,6 +8,7 @@ pub mod commands;
 mod completion;
 pub mod context_menus;
 pub mod definition;
+pub mod dialog;
 pub mod diff_editor;
 pub mod documents;
 pub mod editor_commands;
@@ -52,6 +53,9 @@ pub mod suggest_details;
 pub mod terminal_panel;
 pub mod theme_ext;
 pub mod theme_picker;
+pub mod trust;
+pub mod trust_editor;
+mod trust_lifecycle;
 pub mod user;
 pub mod window;
 pub mod word_highlights;
@@ -78,7 +82,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 110] = [
+pub const CONTEXT_KEYS: [&str; 112] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
@@ -189,6 +193,8 @@ pub const CONTEXT_KEYS: [&str; 110] = [
     "parameterHintsMultipleSignatures",
     "codeActionMenuVisible",
     "hasWordHighlights",
+    "isWorkspaceTrustEnabled",
+    "isWorkspaceTrusted",
 ];
 
 pub fn init(cx: &mut App) {

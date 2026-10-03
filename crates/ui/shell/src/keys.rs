@@ -137,12 +137,20 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     // and `when` clauses see that window's context keys.
     let (ctx, skip_shell) = match window.root::<Workbench>() {
         Some(Some(root)) => {
+            // A modal dialog owns every key: nothing reaches the workbench behind it.
+            if root.read(cx).dialog_open() {
+                root.update(cx, |wb, cx| wb.dialog_keystroke(&ev.keystroke, cx));
+                cx.stop_propagation();
+                return;
+            }
             // An IME composition in the focused editor, terminal or input owns the keys (VS Code's
             // keybinding dispatch skips composition events), whatever gpui_macos sends here.
             let wb = root.read(cx);
             let composing = wb.documents.iter().any(|d| {
-                let view = d.view.read(cx);
-                view.is_focused() && view.marked_range().is_some()
+                d.views().any(|(_, v)| {
+                    let view = v.read(cx);
+                    view.is_focused() && view.marked_range().is_some()
+                })
             }) || wb
                 .terminals
                 .focused(cx)

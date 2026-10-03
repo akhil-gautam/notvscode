@@ -373,7 +373,7 @@ impl Workbench {
         } else {
             self.languages.for_path(&path)
         };
-        let view = doc.view.clone();
+        let view = doc.primary_view().clone();
         view.update(cx, |v, cx| {
             v.update_editor(cx, |e| e.set_language(language))
         });

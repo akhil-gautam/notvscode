@@ -158,7 +158,7 @@ impl Workbench {
     }
 }
 
-fn write_error_text(err: WriteError) -> String {
+pub(crate) fn write_error_text(err: WriteError) -> String {
     match err {
         WriteError::Invalid => "Unable to write into user settings. Please open the user settings to correct errors/warnings in it and try again.".to_string(),
         WriteError::Io(err) => format!("Unable to write into user settings. {err}"),
@@ -202,7 +202,7 @@ pub(crate) fn theme_items(
 
 const COLOR_THEME_KEY: &str = "workbench.colorTheme";
 
-enum WriteError {
+pub(crate) enum WriteError {
     /// Not a JSONC object.
     Invalid,
     Io(String),
@@ -230,7 +230,11 @@ fn write_color_theme(path: &std::path::Path, id: &str) -> Result<bool, WriteErro
 }
 
 /// Save `key` as the JSON `value` in the `settings.json` at `path`. Whether the file changed.
-fn write_setting(path: &std::path::Path, key: &str, value: &str) -> Result<bool, WriteError> {
+pub(crate) fn write_setting(
+    path: &std::path::Path,
+    key: &str,
+    value: &str,
+) -> Result<bool, WriteError> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),

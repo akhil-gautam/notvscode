@@ -415,7 +415,7 @@ impl Workbench {
         };
         let Some(path) = doc.path.clone() else { return };
         let (rope, head) = {
-            let editor = doc.view.read(cx).editor();
+            let editor = doc.cursor_view().read(cx).editor();
             (editor.rope().clone(), editor.selections().primary().head)
         };
         let s = &self.parameter_hints;
@@ -488,7 +488,7 @@ impl Workbench {
             return;
         };
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let (head, editor_style) = {
             let v = view.read(cx);
             (v.editor().selections().primary().head, v.style().clone())
@@ -608,7 +608,7 @@ impl Workbench {
             .and_then(|id| self.doc(id))
             .map(|d| {
                 self.settings
-                    .for_language(d.view.read(cx).editor().language().id)
+                    .for_language(d.cursor_view().read(cx).editor().language().id)
                     .editor
                     .parameter_hints
                     .cycle
@@ -636,7 +636,7 @@ impl Workbench {
     ) {
         let Some(doc) = self.doc(id) else { return };
         let (c, language) = {
-            let editor = doc.view.read(cx).editor();
+            let editor = doc.cursor_view().read(cx).editor();
             let head = editor.selections().primary().head;
             let rope = editor.rope();
             let line_start = rope.line_to_byte(rope.byte_to_line(head));

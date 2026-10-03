@@ -60,13 +60,19 @@ fn tab_colours_follow_the_group_not_keyboard_focus_or_window_activation(cx: &mut
     VisualTestContext::from_window(h.any, cx).deactivate_window();
     cx.run_until_parked();
     assert_eq!(styles(cx), focused, "inactive window");
-    // A split makes the other group the active one: the first group's tabs dim.
+    // A split makes the other group the active one. The modern layout gives an active and an
+    // unfocused group the same tab colours, so the first group's tabs look the same.
     cx.simulate_keystrokes(h.any, "cmd-\\");
     cx.run_until_parked();
-    assert_ne!(
+    let active_group = h
+        .window
+        .update(cx, |wb, _, _| wb.groups.active_index())
+        .unwrap();
+    assert_eq!(active_group, 1);
+    assert_eq!(
         styles(cx),
         focused,
-        "a group that is not the active one is dimmer"
+        "a group that is not the active one looks the same"
     );
 }
 

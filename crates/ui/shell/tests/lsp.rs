@@ -261,7 +261,10 @@ fn workspace_edits_change_open_editors_and_keep_other_files_in_memory(cx: &mut T
             let doc = wb.doc(doc).unwrap();
             (
                 wb.active_document().unwrap().path.clone(),
-                (doc.is_dirty(cx), doc.view.read(cx).editor().text()),
+                (
+                    doc.is_dirty(cx),
+                    doc.primary_view().read(cx).editor().text(),
+                ),
             )
         })
         .unwrap();
@@ -425,7 +428,7 @@ fn same_position_inserts_keep_their_order_in_unopened_files_too(cx: &mut TestApp
         .window
         .update(cx, |wb, _, cx| {
             let id = wb.doc_for_any_path(&closed).unwrap();
-            wb.doc(id).unwrap().view.read(cx).editor().text()
+            wb.doc(id).unwrap().primary_view().read(cx).editor().text()
         })
         .unwrap();
     assert_eq!(text, "ABx\n");
@@ -456,7 +459,7 @@ fn a_file_over_the_sync_limit_is_never_sent_to_the_server(cx: &mut TestAppContex
     let (server, tracked) = h
         .window
         .update(cx, |wb, _, cx| {
-            let tracked = wb.doc(id).unwrap().view.update(cx, |v, cx| {
+            let tracked = wb.doc(id).unwrap().primary_view().update(cx, |v, cx| {
                 v.update_editor(cx, |ed| ed.take_changes().len())
             });
             (wb.server_for(id).is_some(), tracked)
@@ -531,6 +534,13 @@ fn changing_the_folder_clears_the_old_servers_diagnostics_at_once(cx: &mut TestA
     until(cx, "diagnostics", |cx| counts(&h, cx).errors == 1);
     let other = tempfile::tempdir().unwrap();
     let dir = other.path().to_path_buf();
+    // Servers start only in a trusted folder.
+    let trusted = dir.canonicalize().unwrap();
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, move |s| {
+            s.workspace_trust.set_paths_trust(&[trusted], true)
+        })
+    });
     // Straight after the change: the old servers are gone, and their problems with them,
     // before the new servers have said anything.
     let after = h
@@ -541,7 +551,15 @@ fn changing_the_folder_clears_the_old_servers_diagnostics_at_once(cx: &mut TestA
         })
         .unwrap();
     assert_eq!(after, Counts::default());
-    // The document opened again in a server for the new root, which reports it afresh.
+    // The old document is outside the new folder: its tab stays, but no server takes it
+    // again (its folder's trust was decided for another window).
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(counts(&h, cx), Counts::default());
+    // A document of the new folder gets the new folder's server, which reports it.
+    let q = other.path().join("b.rs");
+    std::fs::write(&q, "let error = 1;\n").unwrap();
+    h.open(cx, &q);
     until(cx, "diagnostics again", |cx| counts(&h, cx).errors == 1);
 }
 
@@ -604,7 +622,7 @@ fn a_reload_does_not_restart_the_versions(cx: &mut TestAppContext) {
             .update(cx, |wb, _, cx| {
                 let doc = wb.active_document().unwrap();
                 (
-                    doc.view.read(cx).editor().version(),
+                    doc.primary_view().read(cx).editor().version(),
                     wb.document_version(doc.id),
                 )
             })

@@ -171,7 +171,7 @@ impl Workbench {
         let Some(doc) = self.doc(session.doc) else {
             return;
         };
-        let (view, path) = (doc.view.clone(), doc.path.clone());
+        let (view, path) = (doc.cursor_view().clone(), doc.path.clone());
         let language = view.read(cx).editor().language().id;
         let replace = self.settings.for_language(language).editor.suggest.replace != alternative;
         let provider = self
@@ -239,7 +239,7 @@ impl Workbench {
                 let after = end.saturating_sub(session.cursor) + suffix_start.saturating_sub(head);
                 e.push_undo_stop();
                 if let Some(edits) = &item.additional_text_edits {
-                    let edits = nv_lsp::text_edits(e.rope(), edits);
+                    let edits = nv_lsp::text_edits(&e.rope(), edits);
                     if let Err(err) = e.apply_edits(&edits) {
                         tracing::warn!(%err, "additional completion edits not applied");
                     }
@@ -247,7 +247,7 @@ impl Workbench {
                 let cursors: Vec<Range<usize>> =
                     e.selections().ranges().iter().map(|r| r.range()).collect();
                 let primary = e.selections().primary_index();
-                let ranges = overwrite_ranges(e.rope(), &cursors, primary, before, after);
+                let ranges = overwrite_ranges(&e.rope(), &cursors, primary, before, after);
                 let len_before = e.rope().len_bytes();
                 if let Err(err) = e.insert_snippet_joined(&template, &ranges, &variables) {
                     tracing::warn!(%err, "completion not inserted");
@@ -334,7 +334,7 @@ impl Workbench {
             return;
         };
         let edits = edits.unwrap_or_default();
-        doc.view.clone().update(cx, |v, cx| {
+        doc.cursor_view().clone().update(cx, |v, cx| {
             v.update_editor(cx, |e| {
                 if e.version() != late.version {
                     return;
@@ -343,7 +343,7 @@ impl Workbench {
                     e.push_undo_stop();
                     return;
                 }
-                let edits = nv_lsp::text_edits(e.rope(), &edits);
+                let edits = nv_lsp::text_edits(&e.rope(), &edits);
                 if edits.iter().any(|x| x.range.start > late.end) {
                     e.push_undo_stop();
                     return;

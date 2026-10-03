@@ -102,6 +102,21 @@ pub struct Workbench {
     pub(crate) window: AnyWindowHandle,
     /// Default, user and (with a folder open) workspace settings, merged.
     pub settings: SettingsStore,
+    /// Whether the window is trusted (Workspace Trust); restricted until decided.
+    pub(crate) trust: crate::trust::TrustModel,
+    /// The trust prompts on screen and who waits on them.
+    pub(crate) trust_prompts: crate::trust::TrustPrompts,
+    /// Waiting for the window to be focused to show the startup trust dialog.
+    pub(crate) startup_modal_wait: Option<gpui::Subscription>,
+    /// What the agent launcher reads: the window's trust, for the thread that starts agents.
+    pub(crate) trust_flag: crate::trust::TrustFlag,
+    /// The files the window was started with, for the trust of an empty window.
+    pub(crate) startup_files: Vec<PathBuf>,
+    /// How many times the settings were applied. For tests.
+    pub(crate) settings_applied: u64,
+    /// The modal dialog on screen, and those waiting for it.
+    pub(crate) dialog: Option<crate::dialog::ActiveDialog>,
+    pub(crate) dialog_queue: crate::dialog::DialogQueue,
     /// The open folder (VS Code's single-folder workspace).
     pub folder: Option<PathBuf>,
     pub(crate) workspace_watcher: Option<crate::settings::SettingsWatch>,
@@ -131,6 +146,9 @@ pub struct Workbench {
     pub(crate) read_only_cache: std::cell::RefCell<Option<(u64, std::path::PathBuf, bool)>>,
     /// The next editor to open does not take focus (a single click in the tree).
     pub(crate) preserve_focus: bool,
+    /// The (document, group) pairs the groups showed when the documents' views were last
+    /// brought in line with them ([`Workbench::sync_views`]).
+    pub(crate) synced_views: Vec<(DocId, nv_workspace::GroupId)>,
     /// The tab whose pin button the pointer is on (a dirty pinned tab shows the plain pin).
     pub(crate) pin_hover: Option<DocId>,
     /// The active editor the tree last revealed: `explorer.autoReveal` follows changes of
@@ -321,7 +339,7 @@ impl Workbench {
         ];
         let mut context = ContextKeys::new();
         context.set("workbenchState", "empty");
-        let lsp = crate::lsp::LspState::new(window, cx);
+        let mut lsp = crate::lsp::LspState::new(window, cx);
         let mut settings = SettingsStore::new();
         if let Err(err) = settings.set_user(crate::settings::user_settings_text(cx).as_deref()) {
             tracing::warn!(%err, "user settings not applied");
@@ -333,7 +351,25 @@ impl Workbench {
                 text,
                 source: MessageSource::UserSettings,
             });
-        let agent_panel = crate::chat::new_panel(window, cx);
+        // Trust is decided before anything workspace-controlled starts. A window has no folder
+        // yet, so this is the empty-window rule; opening a folder decides again.
+        let trust = Self::initial_trust(&settings, cx);
+        settings.set_workspace_trusted(trust.is_trusted());
+        let trust_flag = crate::trust::TrustFlag::new(trust.is_trusted());
+        if let Some(lsp) = &mut lsp {
+            // The hub starts blocked (`LspState::new`); only a trusted window opens it.
+            lsp.hub.set_trusted(trust.is_trusted());
+        }
+        if let Some(lsp) = &lsp {
+            let all = !trust.is_enabled() || trust.forced() == Some(true);
+            let store = crate::folder::storage(cx)
+                .map(|s| s.workspace_trust.clone())
+                .unwrap_or_default();
+            lsp.root_trust.set(all, store);
+        }
+        let agent_panel = crate::chat::new_panel(window, cx, trust_flag.clone());
+        context.set_bool("isWorkspaceTrustEnabled", trust.is_enabled());
+        context.set_bool("isWorkspaceTrusted", trust.is_trusted());
         Self {
             message,
             focus_handle: cx.focus_handle(),
@@ -369,6 +405,14 @@ impl Workbench {
             renders: 0,
             window: window.window_handle(),
             settings,
+            trust,
+            trust_flag,
+            trust_prompts: Default::default(),
+            startup_modal_wait: None,
+            startup_files: Vec::new(),
+            settings_applied: 0,
+            dialog: None,
+            dialog_queue: Default::default(),
             folder: None,
             workspace_watcher: None,
             quick: None,
@@ -384,6 +428,7 @@ impl Workbench {
             read_only_lookups: Default::default(),
             read_only_cache: Default::default(),
             preserve_focus: false,
+            synced_views: Vec::new(),
             pin_hover: None,
             revealed_editor: None,
             sidebar_view: Default::default(),
@@ -425,6 +470,12 @@ impl Workbench {
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }
+    }
+
+    /// How many times the settings were applied (a test counts them).
+    #[doc(hidden)]
+    pub fn settings_applied(&self) -> u64 {
+        self.settings_applied
     }
 
     /// How many frames this workbench has rendered. For tests only (nv_shell has no
@@ -517,12 +568,13 @@ impl Workbench {
         self.write_scm_context(&mut view);
         self.write_peek_context(&mut view);
         self.write_references_context(&mut view);
-        if let Some(doc) = self
-            .documents
-            .iter()
-            .find(|d| d.view.read(cx).contains_focus())
-        {
-            doc.view.read(cx).write_context(&mut view);
+        if let Some((doc, focused)) = self.documents.iter().find_map(|d| {
+            d.views()
+                .map(|(_, v)| v)
+                .find(|v| v.read(cx).contains_focus())
+                .map(|v| (d, v))
+        }) {
+            focused.read(cx).write_context(&mut view);
             self.write_lsp_context(doc.id, &mut view);
             self.write_suggest_context(doc.id, &mut view, cx);
             self.write_parameter_hints_context(doc.id, &mut view);

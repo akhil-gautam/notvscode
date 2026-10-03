@@ -30,13 +30,14 @@ pub fn cursor_redo(ed: &mut Editor, _: &Args) -> R {
 
 /// Clipped: a stored state is never trusted to fit the current text.
 fn apply_cursor_state(ed: &mut Editor, state: CursorState) {
-    ed.selections = clip_selections(ed.rope(), &state.selections);
+    ed.selections = clip_selections(&ed.rope(), &state.selections);
     ed.set_scroll_row(state.scroll_row);
     ed.autoclosed.clear();
 }
 
 pub fn undo(ed: &mut Editor, _: &Args) -> R {
-    if let Some(sel) = ed.buffer.undo() {
+    let restored = ed.buf_mut().undo();
+    if let Some(sel) = restored {
         ed.selections = sel;
         ed.autoclosed.clear();
         ed.sync_changes();
@@ -45,7 +46,8 @@ pub fn undo(ed: &mut Editor, _: &Args) -> R {
 }
 
 pub fn redo(ed: &mut Editor, _: &Args) -> R {
-    if let Some(sel) = ed.buffer.redo() {
+    let restored = ed.buf_mut().redo();
+    if let Some(sel) = restored {
         ed.selections = sel;
         ed.autoclosed.clear();
         ed.sync_changes();

@@ -552,7 +552,7 @@ impl Workbench {
             return;
         };
         let Some(path) = doc.path.clone() else { return };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let Some(server) = self.server_for(id) else {
             return;
         };
@@ -865,7 +865,7 @@ impl Workbench {
     /// The cursor of document `id` moved or its text changed: a snippet choice tabstop
     /// lists its options (`SnippetController2._handleChoice`), and leaving it closes them.
     pub(crate) fn suggest_choice_changed(&mut self, id: DocId, cx: &mut Context<Self>) {
-        let Some(view) = self.doc(id).map(|d| d.view.clone()) else {
+        let Some(view) = self.doc(id).map(|d| d.cursor_view().clone()) else {
             return;
         };
         let choice = view.read(cx).editor().snippet_choice();
@@ -897,7 +897,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         use nv_lsp::lsp::{CompletionItem, CompletionItemKind, CompletionTextEdit, TextEdit};
-        let Some(view) = self.doc(id).map(|d| d.view.clone()) else {
+        let Some(view) = self.doc(id).map(|d| d.cursor_view().clone()) else {
             return;
         };
         let editor = view.read(cx).editor();
@@ -977,7 +977,7 @@ impl Workbench {
     /// asks after `editor.quickSuggestionsDelay`.
     pub(crate) fn suggest_typed(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.doc(id) else { return };
-        let editor = doc.view.read(cx).editor();
+        let editor = doc.cursor_view().read(cx).editor();
         let settings = self
             .settings
             .for_language(editor.language().id)
@@ -1018,7 +1018,7 @@ impl Workbench {
             cx.background_executor().timer(delay).await;
             update_workbench(&this, cx, move |wb, window, cx| {
                 let Some(doc) = wb.doc(id) else { return };
-                let editor = doc.view.read(cx).editor();
+                let editor = doc.cursor_view().read(cx).editor();
                 // Typing on (or moving) since starts its own wait.
                 if editor.version() != version
                     || editor.selections().primary().head != head
@@ -1039,7 +1039,7 @@ impl Workbench {
         let Some(doc) = self.doc(id) else {
             return false;
         };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let settings = {
             let editor = view.read(cx).editor();
             if editor.selections().len() != 1 || !editor.selections().primary().is_empty() {
@@ -1116,7 +1116,7 @@ impl Workbench {
             .doc(id)
             .map(|d| {
                 self.settings
-                    .for_language(d.view.read(cx).editor().language().id)
+                    .for_language(d.cursor_view().read(cx).editor().language().id)
                     .editor
                     .suggest
                     .accept_on_enter

@@ -28,7 +28,7 @@ impl Editor {
     /// Where `offset` is drawn; on a wrap boundary `affinity` picks the row.
     pub fn display_point_with(&self, offset: usize, affinity: Affinity) -> DisplayPoint {
         self.display_map
-            .to_display_with(self.rope(), offset, affinity)
+            .to_display_with(&self.rope(), offset, affinity)
     }
 
     /// Where the primary selection's head is drawn (its own affinity applied).
@@ -55,13 +55,13 @@ impl Editor {
 
     /// The visual column of `offset` in its buffer line (tabs to stops), 0-based.
     pub fn buffer_visual_column(&self, offset: usize) -> u32 {
-        self.display_map.buffer_visual_column(self.rope(), offset)
+        self.display_map.buffer_visual_column(&self.rope(), offset)
     }
 
     /// The offset on buffer row `row` at visual column `column` of the whole line.
     pub fn offset_at_buffer_column(&self, row: usize, column: u32, bias: Bias) -> usize {
         self.display_map
-            .offset_at_buffer_column(self.rope(), row as u32, column, bias)
+            .offset_at_buffer_column(&self.rope(), row as u32, column, bias)
     }
 
     /// The buffer's lines, whatever is folded or wrapped.
@@ -92,9 +92,9 @@ impl Editor {
     /// Whether another display row of the same buffer line follows display row `row`.
     pub(crate) fn row_continues(&self, row: u32) -> bool {
         let rope = self.rope();
-        let end = self.display_map.row_range(rope, row).end;
+        let end = self.display_map.row_range(&rope, row).end;
         end < rope
-            .line_range(self.display_map.buffer_row_of(rope, row) as usize)
+            .line_range(self.display_map.buffer_row_of(&rope, row) as usize)
             .end
     }
 }

@@ -49,7 +49,7 @@ impl Workbench {
         let path = doc.path.clone()?;
         let server = self.server_for(id)?;
         let caps = server.capabilities;
-        let editor = doc.view.read(cx).editor();
+        let editor = doc.primary_view().read(cx).editor();
         let text_document = TextDocumentIdentifier {
             uri: nv_lsp::path_to_uri(&path),
         };
@@ -70,7 +70,7 @@ impl Workbench {
         };
         let whole = lsp::Range::new(
             lsp::Position::new(0, 0),
-            nv_lsp::to_position(editor.rope(), editor.rope().len_bytes()),
+            nv_lsp::to_position(&editor.rope(), editor.rope().len_bytes()),
         );
         let request: BoxFuture<'static, Edits> = match ranges {
             None if enabled(&caps.document_formatting_provider) => {
@@ -131,7 +131,7 @@ impl Workbench {
             return true;
         };
         let id = doc.id;
-        let editor = doc.view.read(cx).editor();
+        let editor = doc.cursor_view().read(cx).editor();
         let head = editor.selections().primary().head;
         let ranges = selection.then(|| {
             let selections: Vec<_> = editor
@@ -140,7 +140,7 @@ impl Workbench {
                 .iter()
                 .map(|s| s.range())
                 .collect();
-            nv_lsp::format::selection_ranges(editor.rope(), &selections)
+            nv_lsp::format::selection_ranges(&editor.rope(), &selections)
         });
         let Some((version, request)) = self.format_request(id, ranges, cx) else {
             return false;
@@ -177,7 +177,7 @@ impl Workbench {
         let Some(doc) = self.doc(origin.doc) else {
             return;
         };
-        let view = doc.view.clone();
+        let view = doc.primary_view().clone();
         view.update(cx, |v, cx| {
             let editor = v.editor();
             if editor.version() != origin.version
@@ -188,8 +188,8 @@ impl Workbench {
                 return;
             }
             let edits = nv_lsp::format::minimal_edits(
-                editor.rope(),
-                nv_lsp::text_edits(editor.rope(), &edits),
+                &editor.rope(),
+                nv_lsp::text_edits(&editor.rope(), &edits),
             );
             if edits.is_empty() {
                 return;
@@ -223,7 +223,7 @@ impl Workbench {
             }
             return;
         }
-        let language = doc.view.read(cx).editor().language().id;
+        let language = doc.primary_view().read(cx).editor().language().id;
         let message = format!("There is no formatter for '{language}' files installed.");
         // VS Code offers `Install Formatter...` (an extension search); there are no
         // extensions here.
@@ -244,7 +244,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<()>> {
         let doc = self.doc(id)?;
-        let language = doc.view.read(cx).editor().language().id;
+        let language = doc.primary_view().read(cx).editor().language().id;
         if !self.settings.for_language(language).editor.format_on_save {
             return None;
         }

@@ -183,6 +183,8 @@ pub const SASH_WIDTH: f32 = 4.;
 #[derive(Clone)]
 pub struct DraggedTab {
     pub doc: DocId,
+    /// The group (index) the tab was dragged from: a document can be a tab of several.
+    pub group: usize,
     pub label: SharedString,
     pub path: std::path::PathBuf,
 }
@@ -739,6 +741,7 @@ impl Workbench {
                 let name = doc.file_name();
                 let dragged = DraggedTab {
                     doc: id,
+                    group: gi,
                     label: name.clone().into(),
                     path: doc.icon_path().to_path_buf(),
                 };
@@ -798,7 +801,13 @@ impl Workbench {
                                     .bg(top),
                             )
                         })
-                        .child(file_icon(doc.icon_path(), l::TAB_FONT, st.foreground, cx))
+                        .child(match &doc.pane {
+                            // A pane's tab has its icon where a file has its file icon.
+                            Some(pane) => {
+                                crate::file_icons::pane_icon(&pane.kind, l::TAB_FONT, st.foreground)
+                            }
+                            None => file_icon(doc.icon_path(), l::TAB_FONT, st.foreground, cx),
+                        })
                         .child(
                             div()
                                 .flex_none()
@@ -858,7 +867,7 @@ impl Workbench {
                         ))
                         .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
                             let pointer = window.mouse_position();
-                            wb.drop_tab_at(tab.doc, gi, pointer, window, cx)
+                            wb.drop_tab_at(tab.group, tab.doc, gi, pointer, window, cx)
                         })),
                 )
             })
@@ -908,7 +917,7 @@ impl Workbench {
                     )
                     .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
                         let pointer = window.mouse_position();
-                        wb.drop_tab_at(tab.doc, gi, pointer, window, cx)
+                        wb.drop_tab_at(tab.group, tab.doc, gi, pointer, window, cx)
                     })),
             )
             .child(
@@ -966,7 +975,7 @@ impl Workbench {
             .min_h_0()
             .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop_bg))
             .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
-                wb.drop_tab(tab.doc, gi, None, window, cx)
+                wb.drop_tab_from(tab.group, tab.doc, gi, None, window, cx)
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -989,9 +998,12 @@ impl Workbench {
             Some(doc) => column
                 .child(self.render_tabs(gi, cx))
                 .child(self.render_breadcrumbs(gi, doc, cx))
-                .child(match &doc.diff {
-                    Some(diff) => body.child(diff.editor.clone()),
-                    None => body.child(doc.view.clone()),
+                .child(match (&doc.diff, &doc.pane) {
+                    (_, Some(pane)) => body.child(pane.view.clone()),
+                    (Some(diff), None) => body.child(diff.editor.clone()),
+                    (None, None) => {
+                        body.child(doc.view_in(group.id).unwrap_or(doc.primary_view()).clone())
+                    }
                 }),
             None => column.child(body),
         }
@@ -1177,6 +1189,7 @@ impl Workbench {
         // One status item: the item box, then its label box (margin, padding).
         let item = |selector: String,
                     child: AnyElement,
+                    background: Option<Hsla>,
                     item_pad: (f32, f32),
                     margin: f32,
                     pad: (f32, f32)| {
@@ -1189,6 +1202,7 @@ impl Workbench {
                     .pr(px(pad.1))
                     .flex()
                     .items_center()
+                    .when_some(background, |d, bg| d.bg(bg))
                     .child(child),
             )
         };
@@ -1227,10 +1241,16 @@ impl Workbench {
                     wb.toggle_panel_view(crate::panel::PanelView::Problems, window, cx);
                 }
             }));
-        let mut left = vec![ic(Icon::Remote, "status-remote-icon")];
+        let mut left: Vec<(AnyElement, Option<Hsla>)> =
+            vec![(ic(Icon::Remote, "status-remote-icon"), None)];
+        // Restricted Mode (`status.workspaceTrust`) comes right after the remote indicator.
+        left.extend(
+            self.restricted_status(cx)
+                .map(|(entry, background)| (entry, Some(background))),
+        );
         // The checkout item (`$(git-branch) main*`) comes before the problems.
         if let Some((i, label)) = self.scm_branch() {
-            left.push(
+            left.push((
                 div()
                     .id("status-branch")
                     .debug_selector(|| "status-branch".into())
@@ -1242,10 +1262,11 @@ impl Workbench {
                     .child(ic(i, "status-branch-icon"))
                     .child(format!(" {label}"))
                     .into_any_element(),
-            );
+                None,
+            ));
         }
-        left.push(problems.into_any_element());
-        left.extend(message.map(|m| m.into_any_element()));
+        left.push((problems.into_any_element(), None));
+        left.extend(message.map(|m| (m.into_any_element(), None)));
         let mut right: Vec<AnyElement> = self
             .status_items(cx)
             .into_iter()
@@ -1270,19 +1291,20 @@ impl Workbench {
                 div()
                     .h_full()
                     .flex()
-                    .children(left.into_iter().enumerate().map(|(i, child)| {
+                    .children(left.into_iter().enumerate().map(|(i, (child, bg))| {
                         let selector = format!("status-left-{i}");
                         if i == 0 {
                             let first = l::STATUS_FIRST_ITEM_PADDING;
                             item(
                                 selector,
                                 child,
+                                bg,
                                 (first, 0.),
                                 0.,
                                 (first, l::STATUS_EDGE_LABEL_PADDING),
                             )
                         } else {
-                            item(selector, child, (0., 0.), m, (p, p))
+                            item(selector, child, bg, (0., 0.), m, (p, p))
                         }
                     })),
             )
@@ -1297,12 +1319,13 @@ impl Workbench {
                             item(
                                 selector,
                                 child,
+                                None,
                                 (0., l::STATUS_LAST_ITEM_PADDING),
                                 0.,
                                 (edge, edge),
                             )
                         } else {
-                            item(selector, child, (0., 0.), m, (p, p))
+                            item(selector, child, None, (0., 0.), m, (p, p))
                         }
                     })),
             )
@@ -1314,6 +1337,7 @@ impl Render for Workbench {
         self.renders += 1;
         self.sync_context_menu(window, cx);
         let c = self.shell_colors(window, cx);
+        let banner = self.render_restricted_banner(cx);
         let title_bar = self.render_title_bar(&c, window, cx);
         let left = self.render_left_card(&c, window, cx);
         let editor = self.render_editor_card(&c, cx);
@@ -1333,6 +1357,7 @@ impl Render for Workbench {
             .bg(hsla_of(c.shell))
             .font_family(".SystemUIFont")
             .text_size(px(13.))
+            .children(banner)
             .child(title_bar)
             .child(
                 div()
@@ -1371,5 +1396,6 @@ impl Render for Workbench {
                     .child(p)
             }))
             .children(context_menu)
+            .children(self.render_dialog())
     }
 }

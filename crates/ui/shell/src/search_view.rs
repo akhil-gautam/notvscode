@@ -484,7 +484,7 @@ impl Workbench {
         let versions: Vec<(DocId, u64)> = self
             .documents
             .iter()
-            .map(|d| (d.id, d.view.read(cx).editor().version()))
+            .map(|d| (d.id, d.primary_view().read(cx).editor().version()))
             .collect();
         // Open editors by their file, untitled ones by their `Untitled-N` name.
         let mut untitled = HashMap::new();
@@ -501,7 +501,11 @@ impl Workbench {
                 if is_untitled {
                     untitled.insert(path.clone(), d.id);
                 }
-                Some((path, d.view.read(cx).editor().rope().clone(), is_untitled))
+                Some((
+                    path,
+                    d.primary_view().read(cx).editor().rope().clone(),
+                    is_untitled,
+                ))
             })
             .collect();
         let Some(s) = &mut self.search else { return };
@@ -646,7 +650,7 @@ impl Workbench {
             .filter(|d| d.path.as_deref() == Some(path))
             .any(
                 |d| match s.results_versions.iter().find(|(id, _)| *id == d.id) {
-                    Some((_, version)) => d.view.read(cx).editor().version() != *version,
+                    Some((_, version)) => d.primary_view().read(cx).editor().version() != *version,
                     None => d.is_dirty(cx),
                 },
             )
@@ -659,7 +663,7 @@ impl Workbench {
         s.results_query.as_ref() != Some(&s.text_query(cx))
             || s.results_versions.iter().any(|(id, version)| {
                 self.doc(*id)
-                    .is_some_and(|d| d.view.read(cx).editor().version() != *version)
+                    .is_some_and(|d| d.primary_view().read(cx).editor().version() != *version)
             })
     }
 
@@ -901,7 +905,7 @@ impl Workbench {
                         || d.path.as_ref() == Some(&f.path)
                         || (key.is_some() && d.key == key))
             }) {
-                let text = doc.view.read(cx).editor().text();
+                let text = doc.primary_view().read(cx).editor().text();
                 let edits = match replacement_edits(&re, job, &text, f) {
                     Ok(edits) => edits,
                     Err(err) => {
@@ -912,7 +916,7 @@ impl Workbench {
                 if edits.is_empty() {
                     continue;
                 }
-                let applied = doc.view.update(cx, |v, cx| {
+                let applied = doc.primary_view().update(cx, |v, cx| {
                     v.update_editor(cx, |e| e.apply_replacements(&edits))
                 });
                 match applied {
@@ -944,7 +948,12 @@ impl Workbench {
         // The edit was ours: the results are not stale because of it.
         let versions: Vec<(DocId, u64)> = edited
             .iter()
-            .filter_map(|id| Some((*id, self.doc(*id)?.view.read(cx).editor().version())))
+            .filter_map(|id| {
+                Some((
+                    *id,
+                    self.doc(*id)?.primary_view().read(cx).editor().version(),
+                ))
+            })
             .collect();
         if let Some(s) = &mut self.search {
             for (id, version) in versions {
@@ -1004,7 +1013,7 @@ impl Workbench {
                 };
                 if let Some(id) = untitled {
                     // An untitled editor closed since has nothing to show.
-                    if let Some(view) = self.doc(id).map(|d| d.view.clone()) {
+                    if let Some(view) = self.doc(id).map(|d| d.cursor_view().clone()) {
                         self.preserve_focus = !pin;
                         self.show_document(id, mode, window, cx);
                         select_line_range(&view, line, range, cx);
@@ -1024,7 +1033,7 @@ impl Workbench {
         let Some((path, view)) = self
             .active_document()
             .filter(|d| !d.loading)
-            .and_then(|d| Some((d.path.clone()?, d.view.clone())))
+            .and_then(|d| Some((d.path.clone()?, d.cursor_view().clone())))
         else {
             return;
         };

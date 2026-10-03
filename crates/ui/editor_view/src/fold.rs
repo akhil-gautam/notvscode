@@ -72,7 +72,7 @@ impl EditorView {
         }
         let display_row = self.editor.row_at_layout(row_f);
         let rope = self.editor.rope();
-        let row = self.editor.display_map().buffer_row_of(rope, display_row);
+        let row = self.editor.display_map().buffer_row_of(&rope, display_row);
         let gutter = l.metrics.gutter(plan::line_count(&self.editor));
         if l.metrics.folding
             && x >= gutter.decorations_left

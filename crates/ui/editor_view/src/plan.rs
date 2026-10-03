@@ -1687,13 +1687,14 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     if let (Some(mm), true, true) = (minimap, state.fold_highlight, editor.folding_enabled()) {
         let drawn = mm.rows(m, total);
         let map = editor.display_map();
+        let rope = editor.rope();
         for r in regions.iter().filter(|r| r.collapsed) {
             if map.is_hidden(r.start) {
                 continue;
             }
-            let row = map.first_row_of(editor.rope(), r.start);
+            let row = map.first_row_of(&rope, r.start);
             if drawn.contains(&row) {
-                let text = editor.rope().line_text(r.start as usize);
+                let text = rope.line_text(r.start as usize);
                 minimap_marks.push(MinimapMark {
                     row,
                     kind: MinimapMarkKind::Fold,
@@ -1951,7 +1952,7 @@ fn line_full_len(editor: &Editor, l: &DisplayLine) -> usize {
     match l.buffer_row {
         Some(_) if l.continues => editor
             .display_map()
-            .row_range(editor.rope(), l.row)
+            .row_range(&editor.rope(), l.row)
             .end
             .saturating_sub(l.buffer_start),
         Some(r) => editor

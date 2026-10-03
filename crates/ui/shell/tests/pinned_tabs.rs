@@ -244,11 +244,15 @@ fn the_tab_menu_has_a_split_and_move_submenu_with_the_directions_a_row_of_groups
 }
 
 #[gpui::test]
-fn split_left_puts_the_clicked_editor_in_a_new_group_on_the_left(cx: &mut TestAppContext) {
+fn split_left_shows_the_clicked_editor_in_a_new_group_on_the_left(cx: &mut TestAppContext) {
     let h = setup(cx);
     three(&h, cx);
     run(&h, cx, "workbench.action.splitEditorLeft");
-    assert_eq!(groups(&h, cx), [vec!["c.txt"], vec!["a.txt", "b.txt"]]);
+    assert_eq!(
+        groups(&h, cx),
+        [vec!["c.txt"], vec!["a.txt", "b.txt", "c.txt"]],
+        "the editor is copied: the source group keeps it"
+    );
 }
 
 #[gpui::test]
@@ -265,7 +269,7 @@ fn move_left_and_right_send_the_editor_to_the_neighbouring_group_or_a_new_one(
 }
 
 #[gpui::test]
-fn split_right_from_a_tab_moves_that_editor_and_leaves_the_source_group_s_active_tab(
+fn split_right_from_a_tab_copies_that_editor_and_leaves_the_source_group_s_active_tab(
     cx: &mut TestAppContext,
 ) {
     let h = setup(cx);
@@ -282,7 +286,10 @@ fn split_right_from_a_tab_moves_that_editor_and_leaves_the_source_group_s_active
         })
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(groups(&h, cx), [vec!["b.txt", "c.txt"], vec!["a.txt"]]);
+    assert_eq!(
+        groups(&h, cx),
+        [vec!["a.txt", "b.txt", "c.txt"], vec!["a.txt"]]
+    );
     let source_active = h
         .window
         .update(cx, |wb, _, _| {
@@ -401,7 +408,8 @@ fn a_pinned_tab_moved_to_another_group_stays_pinned(cx: &mut TestAppContext) {
     // And back, in front of a tab that was pinned already.
     run(&h, cx, "workbench.action.moveEditorToLeftGroup");
     assert_eq!(group_tabs(&h, cx, 0), ["^c.txt", "a.txt", "b.txt"]);
-    // Splitting a pinned tab off keeps its pin.
+    // Splitting a pinned tab copies it, and a copy is not pinned (VS Code's
+    // `doMoveOrCopyEditorAcrossGroups` keeps `sticky` for a move only).
     let c = doc_named(&h, cx, "c.txt");
     h.window
         .update(cx, |_, window, cx| {
@@ -414,7 +422,8 @@ fn a_pinned_tab_moved_to_another_group_stays_pinned(cx: &mut TestAppContext) {
         })
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(group_tabs(&h, cx, 1), ["^c.txt"]);
+    assert_eq!(group_tabs(&h, cx, 0), ["^c.txt", "a.txt", "b.txt"]);
+    assert_eq!(group_tabs(&h, cx, 1), ["c.txt"]);
 }
 
 /// Don't Save discards what the question named. An editor that became unsaved while it was up

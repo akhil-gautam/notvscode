@@ -429,6 +429,31 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         at
     }
 
+    /// `workbench.action.splitEditorLeft`: a new group left of the active one showing the active
+    /// document, focused. Without an active document the new group is empty.
+    pub fn split_left(&mut self) -> usize {
+        let doc = self.active_doc();
+        let at = self.insert_group(self.active);
+        self.set_active_group(at);
+        if let Some(doc) = doc {
+            self.groups[at].open(doc, OpenMode::Pinned);
+        }
+        at
+    }
+
+    /// A tab's Split Right / Split Left: a new group beside `group` showing `doc`, focused. The
+    /// source group keeps all its tabs and its active one. `None` when the group or doc is not
+    /// there.
+    pub fn split_doc_copy(&mut self, group: usize, doc: D, right: bool) -> Option<usize> {
+        if !self.groups.get(group)?.contains(doc) {
+            return None;
+        }
+        let at = self.insert_group(if right { group + 1 } else { group });
+        self.set_active_group(at);
+        self.groups[at].open(doc, OpenMode::Pinned);
+        Some(at)
+    }
+
     /// Split for a shell that shows each document in one group only: a new group right of
     /// the active one, focused. The active document moves into it when its group has other
     /// tabs; otherwise the new group starts empty.

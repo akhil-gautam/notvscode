@@ -28,7 +28,7 @@ impl Editor {
     /// Replace everything `owner` injected. Offsets are clamped to the text and to char
     /// boundaries; items are ordered by (offset, side), then in the order given.
     pub fn set_injections(&mut self, owner: InjectOwner, mut items: Vec<Injection>) {
-        let rope = self.buffer.rope().clone();
+        let rope = self.rope();
         for item in &mut items {
             item.offset = clamp_offset(&rope, item.offset);
         }

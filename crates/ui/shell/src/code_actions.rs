@@ -446,7 +446,7 @@ impl Workbench {
         let Some(doc) = self.active_document().filter(|d| !d.loading) else {
             return;
         };
-        let (id, view) = (doc.id, doc.view.clone());
+        let (id, view) = (doc.id, doc.cursor_view().clone());
         let (head, version) = {
             let editor = view.read(cx).editor();
             (editor.selections().primary().head, editor.version())
@@ -462,16 +462,16 @@ impl Workbench {
             let actions = request.await;
             update_workbench(&this, cx, move |wb, _, cx| {
                 let Some(doc) = wb.doc(id) else { return };
-                let editor = doc.view.read(cx).editor();
+                let editor = doc.cursor_view().read(cx).editor();
                 if wb.code_actions.epoch != epoch
                     || editor.version() != version
                     || editor.selections().primary().head != head
-                    || !doc.view.read(cx).is_focused()
+                    || !doc.cursor_view().read(cx).is_focused()
                 {
                     return;
                 }
                 if actions.is_empty() {
-                    let view = doc.view.clone();
+                    let view = doc.cursor_view().clone();
                     view.update(cx, |v, cx| v.show_message(invoke.none, head, cx));
                     return;
                 }
@@ -504,7 +504,7 @@ impl Workbench {
                 }
             }
         }
-        let editor = doc.view.read(cx).editor();
+        let editor = doc.cursor_view().read(cx).editor();
         let rope = editor.rope().clone();
         let sel = editor.selections().primary();
         let range = nv_lsp::to_range(&rope, sel.start()..sel.end());
@@ -575,7 +575,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let headers = {
             let language = view.read(cx).editor().language().id;
             self.settings
@@ -806,7 +806,10 @@ impl Workbench {
         }
         // Only the focused editor has a light bulb: an edit made to another document (a
         // rename, a format) leaves the focused editor's pending trigger alone.
-        if self.doc(id).is_some_and(|d| d.view.read(cx).is_focused()) {
+        if self
+            .doc(id)
+            .is_some_and(|d| d.cursor_view().read(cx).is_focused())
+        {
             self.code_action_schedule(id, window, cx);
         }
     }
@@ -820,7 +823,7 @@ impl Workbench {
         let focused = self
             .documents
             .iter()
-            .find(|d| d.view.read(cx).is_focused())
+            .find(|d| d.cursor_view().read(cx).is_focused())
             .map(|d| d.id);
         if let Some(id) = focused {
             self.code_action_schedule(id, window, cx);
@@ -866,7 +869,7 @@ impl Workbench {
         let Some(doc) = self.doc(id).filter(|d| !d.loading) else {
             return;
         };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let (lightbulb, head, version, enclosed, read_only) = {
             let v = view.read(cx);
             let editor = v.editor();
@@ -906,7 +909,7 @@ impl Workbench {
             let actions = request.await;
             update_workbench(&this, cx, move |wb, _, cx| {
                 let Some(doc) = wb.doc(id) else { return };
-                let editor = doc.view.read(cx).editor();
+                let editor = doc.cursor_view().read(cx).editor();
                 if wb.code_actions.auto_epoch != epoch
                     || editor.version() != version
                     || editor.selections().primary().head != head
@@ -927,7 +930,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         if actions.is_empty() || !view.read(cx).is_focused() {
             self.code_action_hide_bulb(cx);
             return;

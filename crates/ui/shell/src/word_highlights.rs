@@ -126,7 +126,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.doc(id) else { return };
-        let version = doc.view.read(cx).editor().version();
+        let version = doc.cursor_view().read(cx).editor().version();
         let edited = self
             .word_highlight
             .seen
@@ -184,7 +184,7 @@ impl Workbench {
         let Some(doc) = self.doc(id).filter(|d| !d.loading) else {
             return;
         };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let path = doc.path.clone();
         let (rope, head, word, version, language, separators) = {
             let v = view.read(cx);
@@ -288,7 +288,7 @@ impl Workbench {
             update_workbench(&this, cx, move |wb, _, cx| {
                 let Some(doc) = wb.doc(id) else { return };
                 if wb.word_highlight.epoch != epoch
-                    || doc.view.read(cx).editor().version() != version
+                    || doc.cursor_view().read(cx).editor().version() != version
                 {
                     return;
                 }
@@ -314,7 +314,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let mut ranges: Vec<Range<usize>> = highlights.iter().map(|(r, _)| r.clone()).collect();
         ranges.sort_by_key(|r| (r.start, r.end));
         view.update(cx, |v, cx| v.set_word_highlights(highlights, cx));

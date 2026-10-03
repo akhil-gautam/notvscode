@@ -194,6 +194,13 @@ fn only_the_last_folder_opened_counts(cx: &mut TestAppContext) {
     let plain = tempfile::tempdir().unwrap();
     let plain_path = plain.path().canonicalize().unwrap();
     let (a, b) = (h.dir.clone(), plain_path.clone());
+    // Git is read only in a trusted folder.
+    let trusted = plain_path.clone();
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, move |s| {
+            s.workspace_trust.set_paths_trust(&[trusted], true)
+        })
+    });
     // Both discoveries are in flight; the first one's result is stale when it lands.
     h.window
         .update(cx, |wb, window, cx| {

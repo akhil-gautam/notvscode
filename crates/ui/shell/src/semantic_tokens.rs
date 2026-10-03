@@ -94,7 +94,7 @@ impl Workbench {
         let Some(doc) = self.doc(id) else {
             return false;
         };
-        let language = doc.view.read(cx).editor().language().id;
+        let language = doc.primary_view().read(cx).editor().language().id;
         let theme = &cx.global::<ThemeGlobal>().0;
         self.settings
             .for_language(language)
@@ -114,7 +114,7 @@ impl Workbench {
             return;
         };
         let Some(path) = doc.path.clone() else { return };
-        let view = doc.view.clone();
+        let view = doc.primary_view().clone();
         let state = self.semantic_tokens.docs.entry(id).or_default();
         if state.requesting {
             state.again = true;
@@ -235,7 +235,7 @@ impl Workbench {
             // No answer (or a failure): the painted tokens stay.
             None => {}
         }
-        let Some(view) = self.doc(id).map(|d| d.view.clone()) else {
+        let Some(view) = self.doc(id).map(|d| d.primary_view().clone()) else {
             return;
         };
         // Tokens of an older text would land in the wrong places: the edit since then
@@ -251,7 +251,9 @@ impl Workbench {
     /// Turn the last result into the editor's tokens and their paints.
     fn semantic_tokens_paint(&mut self, id: DocId, cx: &mut Context<Self>) {
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.view.clone();
+        let view = doc.primary_view().clone();
+        // Every view of the document paints the tokens.
+        let views: Vec<_> = doc.views().map(|(_, v)| v.clone()).collect();
         let Some(path) = doc.path.clone() else { return };
         let Some(legend) = self
             .server_for(id)
@@ -290,7 +292,11 @@ impl Workbench {
             }
         }
         state.keys = keys;
-        view.update(cx, |v, cx| v.set_semantic_tokens(tokens, palette, cx));
+        for view in views {
+            view.update(cx, |v, cx| {
+                v.set_semantic_tokens(tokens.clone(), palette.clone(), cx)
+            });
+        }
     }
 
     /// A document's text changed: ask again once typing pauses.
@@ -352,20 +358,20 @@ impl Workbench {
             ) else {
                 continue;
             };
-            let view = doc.view.clone();
+            let view = doc.primary_view().clone();
             let language = match &doc.path {
                 Some(p) => crate::lsp::language_id(p, view.read(cx).editor()),
                 None => continue,
             };
             let theme = cx.global::<ThemeGlobal>().0.clone();
-            let palette = keys
+            let palette: Vec<SemanticPaint> = keys
                 .iter()
                 .map(|k| paint(&theme, &legend, *k, &language))
                 .collect();
             // The tokens stay where the edits moved them; only their paints change.
-            view.update(cx, |v, cx| {
+            doc.for_each_view(cx, |v, cx| {
                 let tokens = v.editor().semantic_tokens().to_vec();
-                v.set_semantic_tokens(tokens, palette, cx);
+                v.set_semantic_tokens(tokens, palette.clone(), cx);
             });
         }
     }
@@ -375,8 +381,8 @@ impl Workbench {
         if self.semantic_tokens.docs.remove(&id).is_none() {
             return;
         }
-        if let Some(view) = self.doc(id).map(|d| d.view.clone()) {
-            view.update(cx, |v, cx| {
+        if let Some(doc) = self.doc(id) {
+            doc.for_each_view(cx, |v, cx| {
                 v.set_semantic_tokens(Vec::new(), Vec::new(), cx)
             });
         }

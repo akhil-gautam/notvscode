@@ -6,11 +6,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-channel.workspace = true
 futures.workspace = true
 gpui.workspace = true
 libc.workspace = true
 nv_agent_host.workspace = true
 nv_agent_panel.workspace = true
+nv_agents.workspace = true
 nv_command.workspace = true
 nv_editor.workspace = true
 nv_editor_view.workspace = true
@@ -36,9 +38,7 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-async-channel.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
-nv_agents.workspace = true
 nv_fake_agent.workspace = true
 nv_jsonrpc.workspace = true
 nv_fake_lsp.workspace = true

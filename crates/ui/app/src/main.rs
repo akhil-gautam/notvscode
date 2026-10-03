@@ -8,8 +8,15 @@ fn main() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
-    gpui_platform::application().run(|cx: &mut App| {
+    // `--disable-workspace-trust` turns Workspace Trust off for the session; it is not a path.
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let trust_disabled = args.iter().any(|a| a == "--disable-workspace-trust");
+    args.retain(|a| a != "--disable-workspace-trust");
+    gpui_platform::application().run(move |cx: &mut App| {
         nv_shell::init(cx);
+        if trust_disabled {
+            nv_shell::trust::disable_workspace_trust(cx);
+        }
         nv_shell::settings::enable_file_watching(cx);
         cx.set_global(nv_shell::chat::AgentHostGlobal::installed());
         nv_shell::terminal_panel::enable_pty(cx);
@@ -62,10 +69,14 @@ fn main() {
         // `notvscode a b` opens every path like `code a b`: a folder becomes the workspace,
         // files open in tabs, and a missing one opens as a new file that the first save
         // creates.
-        let paths: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
+        let paths: Vec<std::path::PathBuf> = args.into_iter().map(Into::into).collect();
         if !paths.is_empty() {
             window
                 .update(cx, |wb, window, cx| {
+                    // Files named without a folder decide the trust of the empty window.
+                    if !paths.iter().any(|p| p.is_dir()) {
+                        wb.set_startup_files(paths.clone(), window, cx);
+                    }
                     wb.open_paths_or_folder(paths, true, window, cx)
                 })
                 .expect("window is open");

@@ -53,6 +53,8 @@ pub const PROVIDER_KEYS: [&str; 9] = [
 /// A window's language servers and the problems they reported.
 pub struct LspState {
     pub hub: LspHub,
+    /// What the hub asks about directories outside the workspace folder (Workspace Trust).
+    pub(crate) root_trust: crate::trust::RootTrustState,
     pub diagnostics: DiagnosticStore,
     /// The documents the hub has, and the path it has each under.
     open: HashMap<DocId, PathBuf>,
@@ -77,7 +79,14 @@ impl LspState {
     /// by [`Workbench::on_server_event`].
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Workbench>) -> Option<Self> {
         let config = cx.try_global::<LspConfig>()?.0.clone();
-        let hub = LspHub::new(config);
+        let mut hub = LspHub::new(config);
+        // Blocked until the window's trust is known: a server runs what the workspace names.
+        hub.set_trusted(false);
+        // A server is rooted at a directory, and that directory's trust decides, not the
+        // window's: closed until the shell has read the trust store.
+        let root_trust = crate::trust::RootTrustState::default();
+        let asked = root_trust.clone();
+        hub.set_root_trust(Arc::new(move |dir: &Path| asked.allows(dir)));
         let rx = hub.server_events();
         let pump = cx.spawn_in(window, async move |this, cx| {
             while let Ok((id, event)) = rx.recv().await {
@@ -108,6 +117,7 @@ impl LspState {
         });
         Some(Self {
             hub,
+            root_trust,
             diagnostics: DiagnosticStore::default(),
             open: HashMap::new(),
             missing: HashSet::new(),
@@ -201,13 +211,13 @@ impl Workbench {
             return;
         };
         // Too large to sync: no server hears of it, and its edits are not tracked or copied.
-        if doc.view.read(cx).editor().rope().len_bytes() > nv_lsp::MAX_SYNC_BYTES {
+        if doc.primary_view().read(cx).editor().rope().len_bytes() > nv_lsp::MAX_SYNC_BYTES {
             if let Some(old) = lsp.open.remove(&id) {
                 lsp.hub.close(&old);
             }
             return;
         }
-        let (language, rope) = doc.view.update(cx, |v, cx| {
+        let (language, rope) = doc.primary_view().update(cx, |v, cx| {
             let language = language_id(&path, v.editor());
             v.update_editor(cx, |ed| {
                 ed.track_changes();
@@ -235,7 +245,9 @@ impl Workbench {
         let Some(doc) = self.documents.iter().find(|d| d.id == id) else {
             return;
         };
-        let (changes, rope) = doc.view.update(cx, |v, cx| {
+        let (changes, rope) = doc.primary_view().update(cx, |v, cx| {
+            // The primary tracks the edits the other views made too, once it has caught up.
+            v.catch_up(cx);
             let changes = v.update_editor(cx, |ed| ed.take_changes());
             (changes, v.editor().rope().clone())
         });
@@ -263,10 +275,20 @@ impl Workbench {
         }
     }
 
+    /// Whether the window's language servers may start (`None`: it has none). For tests.
+    #[doc(hidden)]
+    pub fn language_servers_trusted(&self) -> Option<bool> {
+        self.lsp.as_ref().map(|l| l.hub.is_trusted())
+    }
+
     /// The folder opened or closed: servers restart for the new roots.
     pub(crate) fn lsp_folder_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(lsp) = &mut self.lsp {
             lsp.hub.set_workspace(self.folder.clone());
+            // The hub dropped the documents outside the new folder: their tabs stay as plain
+            // text, and a later open of one asks the trust rules again.
+            let dropped = lsp.hub.take_dropped_documents();
+            lsp.open.retain(|_, path| !dropped.contains(path));
         }
         // The old servers' problems go now, not with the next server event.
         self.lsp_drain(cx);
@@ -333,7 +355,7 @@ impl Workbench {
         }
     }
 
-    fn lsp_drain(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn lsp_drain(&mut self, cx: &mut Context<Self>) {
         let Some(lsp) = &mut self.lsp else { return };
         let events = lsp.hub.take_events();
         if events.is_empty() {
@@ -450,7 +472,7 @@ impl Workbench {
                 continue;
             }
             let markers = lsp.diagnostics.markers(path);
-            doc.view.update(cx, |v, cx| {
+            doc.for_each_view(cx, |v, cx| {
                 let rope = v.editor().rope().clone();
                 let diagnostics: Vec<nv_editor::Diagnostic> = markers
                     .iter()
@@ -543,7 +565,7 @@ impl Workbench {
         let Some((path, view)) = self
             .active_document()
             .filter(|d| !d.loading)
-            .and_then(|d| Some((d.path.clone()?, d.view.clone())))
+            .and_then(|d| Some((d.path.clone()?, d.cursor_view().clone())))
         else {
             return;
         };
@@ -559,7 +581,7 @@ impl Workbench {
         };
         view.update(cx, |v, cx| {
             v.update_editor(cx, |e| {
-                let bytes = nv_lsp::to_byte_range(e.rope(), &range);
+                let bytes = nv_lsp::to_byte_range(&e.rope(), &range);
                 e.select_and_reveal(bytes);
             })
         });
@@ -570,14 +592,14 @@ impl Workbench {
         let lsp = self.lsp.as_ref()?;
         let doc = self.active_document()?;
         let path = doc.path.as_deref()?;
-        let language = language_id(path, doc.view.read(cx).editor());
+        let language = language_id(path, doc.primary_view().read(cx).editor());
         let server = lsp.hub.server_name(&language)?;
         if !lsp.missing.contains(server) {
             return None;
         }
         Some(format!(
             "{server} is not installed: {} has syntax highlighting only",
-            doc.view.read(cx).editor().language().name
+            doc.primary_view().read(cx).editor().language().name
         ))
     }
 

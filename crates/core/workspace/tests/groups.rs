@@ -630,3 +630,26 @@ fn splitting_left_puts_the_new_group_first_and_an_unknown_tab_does_nothing() {
     assert_eq!(g.split_doc(9, 'a', true), None);
     assert_eq!(g.len(), 2);
 }
+
+#[test]
+fn splitting_left_copies_the_active_tab_into_a_new_first_group() {
+    let mut g = abc();
+    assert_eq!(g.split_left(), 0);
+    assert_eq!(show(&g), ">[*c] [a b *c]");
+    assert_eq!(g.active_index(), 0);
+    let mut empty = EditorGroups::<char>::new();
+    assert_eq!(empty.split_left(), 0);
+    assert_eq!(show(&empty), ">[] []");
+}
+
+#[test]
+fn copying_a_tab_into_a_split_leaves_the_source_group_alone() {
+    let mut g = abc();
+    assert_eq!(g.split_doc_copy(0, 'a', true), Some(1));
+    assert_eq!(show(&g), "[a b *c] >[*a]");
+    assert_eq!(g.split_doc_copy(0, 'b', false), Some(0));
+    assert_eq!(show(&g), ">[*b] [a b *c] [*a]");
+    assert_eq!(g.split_doc_copy(0, 'z', true), None);
+    assert_eq!(g.split_doc_copy(9, 'a', true), None);
+    assert_eq!(g.len(), 3);
+}

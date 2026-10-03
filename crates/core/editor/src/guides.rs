@@ -321,7 +321,7 @@ pub fn active_indent_guide(
 impl Editor {
     /// The indentation of buffer row `row`: `None` for a blank line.
     fn row_indent(&self, row: usize) -> Option<u32> {
-        let rope = self.buffer.rope();
+        let rope = self.rope();
         let range = rope.line_range(row);
         width_of(
             rope.chunks_in(range).flat_map(str::bytes),
@@ -332,7 +332,7 @@ impl Editor {
     /// The number of indent guides on each of `rows` (buffer rows, ascending): VS Code's
     /// `getLinesIndentGuides`, with the indent size being the tab size.
     pub fn indent_guides(&self, rows: &[usize]) -> Vec<u32> {
-        let count = self.buffer.rope().len_lines();
+        let count = self.rope().len_lines();
         lines_indent_guides(
             rows,
             count,
@@ -345,7 +345,7 @@ impl Editor {
     /// `getActiveIndentGuide(row + 1, min_row + 1, max_row + 1)`: the lines and the level of
     /// the guide to highlight for a cursor on `row`, when `min_row..=max_row` is shown.
     pub fn active_indent_guide(&self, row: usize, min_row: usize, max_row: usize) -> ActiveGuide {
-        let count = self.buffer.rope().len_lines();
+        let count = self.rope().len_lines();
         active_indent_guide(
             row.min(count.saturating_sub(1)),
             min_row,

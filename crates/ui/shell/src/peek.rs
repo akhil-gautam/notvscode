@@ -359,10 +359,10 @@ impl PeekWidget {
             let (start, highlights) = {
                 let rope = v.editor().rope();
                 (
-                    nv_lsp::to_offset(rope, r.range.start),
+                    nv_lsp::to_offset(&rope, r.range.start),
                     ranges
                         .iter()
-                        .map(|x| nv_lsp::to_byte_range(rope, x))
+                        .map(|x| nv_lsp::to_byte_range(&rope, x))
                         .collect::<Vec<_>>(),
                 )
             };
@@ -797,7 +797,7 @@ impl Workbench {
             return;
         }
         let Some(doc) = self.doc(id) else { return };
-        let view = doc.view.clone();
+        let view = doc.cursor_view().clone();
         let Some(path) = doc.path.clone() else { return };
         // Each file's text: an open editor's; the others arrive from the disk below.
         let mut sources = HashMap::new();
@@ -808,7 +808,7 @@ impl Workbench {
                 .iter()
                 .find(|d| !d.loading && d.path.as_deref() == Some(p))
                 .map(|d| {
-                    let e = d.view.read(cx).editor();
+                    let e = d.cursor_view().read(cx).editor();
                     e.rope().clone()
                 });
             if open.is_none() {
@@ -929,7 +929,7 @@ impl Workbench {
             return;
         };
         if let Some(doc) = self.doc(session.doc) {
-            let view = doc.view.clone();
+            let view = doc.cursor_view().clone();
             view.update(cx, |v, cx| v.remove_zone_widget(session.zone, cx));
             if focus_editor {
                 let handle = view.read(cx).focus_handle(cx);
@@ -969,7 +969,7 @@ impl Workbench {
         let Some(path) = doc.path.clone() else { return };
         let widget = session.widget.clone();
         let position = {
-            let rope = doc.view.read(cx).editor().rope().clone();
+            let rope = doc.cursor_view().read(cx).editor().rope().clone();
             nv_lsp::to_position(&rope, session.position)
         };
         let model = widget.read(cx).model().clone();
@@ -987,9 +987,9 @@ impl Workbench {
         if r.path == path {
             // The same editor: the peek shows again at the location.
             if let Some(doc) = self.doc(id) {
-                let view = doc.view.clone();
+                let view = doc.cursor_view().clone();
                 let offset = view.update(cx, |v, cx| {
-                    let offset = nv_lsp::to_offset(v.editor().rope(), r.range.start);
+                    let offset = nv_lsp::to_offset(&v.editor().rope(), r.range.start);
                     v.update_editor(cx, |e| {
                         e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(
                             offset,
@@ -1013,7 +1013,12 @@ impl Workbench {
             Some((
                 d.id,
                 d.path.clone()?,
-                d.view.read(cx).editor().selections().primary().head,
+                d.cursor_view()
+                    .read(cx)
+                    .editor()
+                    .selections()
+                    .primary()
+                    .head,
             ))
         }) else {
             return;

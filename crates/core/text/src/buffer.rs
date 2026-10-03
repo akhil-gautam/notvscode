@@ -3,6 +3,7 @@ use crate::{
     Transaction, UndoGroup,
 };
 use std::{
+    collections::{BTreeMap, VecDeque},
     ops::Range,
     time::{Duration, Instant},
 };
@@ -118,6 +119,14 @@ pub struct Change {
     pub text_after: Rope,
 }
 
+/// One consumer of a buffer's change log (an editor view, a language server sync). Each reader
+/// sees every change logged after it was opened exactly once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReaderId(u32);
+
+/// The reader every `Buffer::new` starts with, which `take_changes` reads.
+pub(crate) const IMPLICIT_READER: ReaderId = ReaderId(0);
+
 #[derive(Debug)]
 pub struct Buffer {
     rope: Rope,
@@ -125,7 +134,12 @@ pub struct Buffer {
     line_ending: LineEnding,
     history: History,
     markers: MarkerSet,
-    pending_changes: Vec<Change>,
+    /// Changes not yet read by every reader; `log[0]` has sequence number `log_base`.
+    log: VecDeque<Change>,
+    log_base: u64,
+    /// The sequence number each reader will read next.
+    readers: BTreeMap<u32, u64>,
+    next_reader: u32,
 }
 
 impl Buffer {
@@ -141,7 +155,10 @@ impl Buffer {
             line_ending,
             history: History::new(UNDO_GROUP_INTERVAL),
             markers: MarkerSet::default(),
-            pending_changes: Vec::new(),
+            log: VecDeque::new(),
+            log_base: 0,
+            readers: BTreeMap::from([(IMPLICIT_READER.0, 0)]),
+            next_reader: IMPLICIT_READER.0 + 1,
         }
     }
 
@@ -341,17 +358,76 @@ impl Buffer {
     }
 
     fn log_change(&mut self, changes: ChangeSet) {
-        self.pending_changes.push(Change {
+        if self.readers.is_empty() {
+            // Nobody would read it.
+            self.log_base += 1;
+            return;
+        }
+        self.log.push_back(Change {
             version: self.version,
             changes,
             text_after: self.rope.clone(),
         });
     }
 
-    /// Changes applied since the last call, oldest first. The editor drains this after every
-    /// command; a buffer nobody drains keeps growing.
+    fn log_end(&self) -> u64 {
+        self.log_base + self.log.len() as u64
+    }
+
+    /// Drop the entries every remaining reader has read.
+    fn trim_log(&mut self) {
+        let keep_from = self
+            .readers
+            .values()
+            .copied()
+            .min()
+            .unwrap_or(self.log_end());
+        while self.log_base < keep_from && self.log.pop_front().is_some() {
+            self.log_base += 1;
+        }
+        if self.readers.is_empty() {
+            self.log_base = self.log_end();
+            self.log.clear();
+        }
+    }
+
+    /// A new reader that sees only changes logged after this call.
+    pub fn open_reader(&mut self) -> ReaderId {
+        let id = self.next_reader;
+        self.next_reader += 1;
+        self.readers.insert(id, self.log_end());
+        ReaderId(id)
+    }
+
+    /// Forget a reader; the log drops entries every remaining reader has read.
+    pub fn close_reader(&mut self, id: ReaderId) {
+        self.readers.remove(&id.0);
+        self.trim_log();
+    }
+
+    /// Changes logged since this reader last read, oldest first. Empty for an unknown reader.
+    pub fn read_changes(&mut self, id: ReaderId) -> Vec<Change> {
+        let end = self.log_end();
+        let Some(next) = self.readers.get_mut(&id.0) else {
+            return Vec::new();
+        };
+        let from = (*next).saturating_sub(self.log_base) as usize;
+        *next = end;
+        let out = self.log.iter().skip(from).cloned().collect();
+        self.trim_log();
+        out
+    }
+
+    /// Entries still held (a test hook for "the log shrinks").
+    pub fn log_len(&self) -> usize {
+        self.log.len()
+    }
+
+    /// Changes applied since the last call, oldest first: [`Buffer::read_changes`] for the
+    /// implicit reader every `Buffer::new` starts with. The editor drains this after every
+    /// command; a buffer nobody drains keeps growing (a shared buffer closes this reader).
     pub fn take_changes(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.pending_changes)
+        self.read_changes(IMPLICIT_READER)
     }
 
     /// Replace the selections the last edit's undo step restores on redo, for commands whose

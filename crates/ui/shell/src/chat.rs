@@ -51,7 +51,11 @@ impl AgentHostGlobal {
 }
 
 /// The workbench's chat view, following the theme.
-pub(crate) fn new_panel(window: &mut Window, cx: &mut Context<Workbench>) -> Entity<AgentPanel> {
+pub(crate) fn new_panel(
+    window: &mut Window,
+    cx: &mut Context<Workbench>,
+    trusted: crate::trust::TrustFlag,
+) -> Entity<AgentPanel> {
     let docs: Rc<dyn Documents> = Rc::new(WorkbenchDocuments(cx.entity().downgrade()));
     let colors = ChatColors::from_theme(cx.theme());
     let (launcher, agents, store) = match cx.try_global::<AgentHostGlobal>() {
@@ -62,10 +66,16 @@ pub(crate) fn new_panel(window: &mut Window, cx: &mut Context<Workbench>) -> Ent
             None,
         ),
     };
+    // Whatever starts the agents asks the window's trust first (Workspace Trust).
+    let launcher: Rc<dyn Launcher> = Rc::new(crate::trust::TrustGatedLauncher::new(
+        launcher,
+        trusted.clone(),
+    ));
     // A new window has no folder open yet.
     let cwd = agent_cwd(None, cx);
     let panel = cx.new(|cx| {
         let mut p = AgentPanel::new(colors, cwd, store, launcher, docs, cx);
+        p.set_trusted(trusted.get(), cx);
         // A new window has no folder open.
         p.set_workspace(Vec::new());
         p.watch_focus(window, cx);
@@ -78,6 +88,13 @@ pub(crate) fn new_panel(window: &mut Window, cx: &mut Context<Workbench>) -> Ent
     cx.observe_global::<ThemeGlobal>(|wb, cx| {
         let colors = ChatColors::from_theme(cx.theme());
         wb.agent_panel.update(cx, |p, cx| p.set_colors(colors, cx));
+    })
+    .detach();
+    // A chat that could not start for want of trust: ask the user.
+    cx.subscribe_in(&panel, window, |wb, _, event, window, cx| {
+        if matches!(event, nv_agent_panel::AgentPanelEvent::TrustRequired) {
+            wb.ask_for_ai_trust(window, cx);
+        }
     })
     .detach();
     panel
@@ -188,7 +205,7 @@ impl WorkbenchDocuments {
             if doc.meta.read_only {
                 return Err(format!("{} is read-only", doc.file_name()));
             }
-            let (id, view) = (doc.id, doc.view.clone());
+            let (id, view) = (doc.id, doc.primary_view().clone());
             // Not all the agent's (VS Code's `allEditsAreFromUs`): the user's typing, saved or
             // not, is theirs to save.
             let dirty = doc.has_unsaved_edits(cx) || doc.user_edited;
@@ -238,7 +255,7 @@ fn reload_clean(
     path: &Path,
     cx: &mut Context<Workbench>,
 ) {
-    let Some(view) = wb.doc(id).map(|d| d.view.clone()) else {
+    let Some(view) = wb.doc(id).map(|d| d.primary_view().clone()) else {
         return;
     };
     let loaded = match nv_fs::load(path) {
@@ -269,7 +286,13 @@ fn reload_clean(
 impl Documents for WorkbenchDocuments {
     fn open_text(&self, path: &Path, cx: &App) -> Option<String> {
         let (wb, ix) = self.find(path, cx)?;
-        Some(wb.read(cx).documents[ix].view.read(cx).editor().text())
+        Some(
+            wb.read(cx).documents[ix]
+                .primary_view()
+                .read(cx)
+                .editor()
+                .text(),
+        )
     }
 
     fn is_dirty(&self, path: &Path, cx: &App) -> bool {
@@ -338,7 +361,7 @@ impl Documents for WorkbenchDocuments {
         wb.update(cx, |wb, cx| wb.open_path(target.clone(), window, cx));
         if let Some((_, ix)) = self.find(path, cx) {
             if let Some(line) = line {
-                let view = wb.read(cx).documents[ix].view.clone();
+                let view = wb.read(cx).documents[ix].cursor_view().clone();
                 reveal_line(&view, line, cx);
             }
             return;
@@ -356,7 +379,7 @@ impl Documents for WorkbenchDocuments {
                 .documents
                 .iter()
                 .find(|d| holds(d, &target))
-                .map(|d| d.view.clone());
+                .map(|d| d.cursor_view().clone());
             let failed = wb.read(cx).message.is_some();
             if let Some(view) = &found {
                 reveal_line(view, line, cx);

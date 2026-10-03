@@ -759,7 +759,13 @@ fn links_open_files_at_their_line(cx: &mut TestAppContext) {
         .window
         .update(cx, |wb, _, cx| {
             let doc = wb.active_document().unwrap();
-            let r = doc.view.read(cx).editor().selections().primary().range();
+            let r = doc
+                .primary_view()
+                .read(cx)
+                .editor()
+                .selections()
+                .primary()
+                .range();
             (doc.file_name(), r)
         })
         .unwrap();

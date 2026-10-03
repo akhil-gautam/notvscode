@@ -64,6 +64,7 @@ icons! {
     ChevronRight = "chevron-right", 0xEAB6;
     ChevronDown = "chevron-down", 0xEAB4;
     Remote = "remote", 0xEB3A;
+    Shield = "shield", 0xEB53;
     Check = "check", 0xEAB2;
     Pinned = "pinned", 0xEBA0;
     PinnedDirty = "pinned-dirty", 0xEBB2;
@@ -119,6 +120,8 @@ icons! {
     Folder = "folder", 0xEA83;
     File = "file", 0xEA7B;
     Trash = "trash", 0xEA81;
+    Edit = "edit", 0xEA73;
+    FolderOpened = "folder-opened", 0xEAF7;
     KebabVertical = "kebab-vertical", 0xEB10;
     CloseAll = "close-all", 0xEAC1;
     SymbolMisc = "symbol-misc", 0xEB63;

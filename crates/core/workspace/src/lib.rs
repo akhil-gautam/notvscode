@@ -13,6 +13,7 @@ pub mod quick_pick;
 pub mod search;
 mod storage;
 mod tree;
+pub mod trust;
 
 pub use exclude::ExcludeSet;
 pub use file_index::{
@@ -27,5 +28,6 @@ pub use ops::{
     increment_file_name, is_cross_device, move_across_devices, move_across_devices_with, move_into,
     move_into_via, move_to_trash, rename, validate_name,
 };
-pub use storage::{MAX_EDITOR_HISTORY, MAX_RECENT, Storage};
+pub use storage::{MAX_EDITOR_HISTORY, MAX_RECENT, Storage, WorkspaceFlags};
 pub use tree::{DirEntryInfo, EntryKind, FileTree, Row, listing_lookup_count, read_dir_entries};
+pub use trust::TrustStore;

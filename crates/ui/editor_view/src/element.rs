@@ -475,7 +475,7 @@ impl Element for EditorElement {
                             let range = view
                                 .editor
                                 .display_map()
-                                .render_range(view.editor.rope(), rows.clone());
+                                .render_range(&view.editor.rope(), rows.clone());
                             view.editor
                                 .bracket_marks(range, style.brackets.independent_color_pool)
                                 .into()

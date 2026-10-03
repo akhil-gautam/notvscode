@@ -76,7 +76,7 @@ fn find(ed: &Editor, range: Range<usize>, limit: usize) -> Vec<Range<usize>> {
         return Vec::new();
     };
     search::find(
-        ed.rope(),
+        &ed.rope(),
         range,
         &session.search,
         session.match_case,
@@ -188,7 +188,7 @@ fn insert_cursor(ed: &mut Editor, down: bool) -> R {
     if ed.options.read_only {
         return Ok(());
     }
-    let last_row = ed.display_map.row_count(ed.rope()).saturating_sub(1) as i64;
+    let last_row = ed.display_map.row_count(&ed.rope()).saturating_sub(1) as i64;
     let mut ranges: Vec<SelRange> = ed.selections.ranges().to_vec();
     for r in ed.selections.ranges() {
         let p = ed.display_point_with(r.head, r.affinity);

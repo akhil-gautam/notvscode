@@ -18,9 +18,23 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
     /// Inherited variables to remove (`terminal.integrated.env.osx` entries set to `null`).
     pub env_remove: Vec<String>,
+    /// Workspace Trust refused this launch (set with [`Launch::allowed`]); [`crate::Terminal::spawn`]
+    /// then starts no process. Unset for core callers, which have no workspace; the shell
+    /// always sets it from its trust decision.
+    pub untrusted: bool,
 }
 
 impl Launch {
+    /// Mark the launch as allowed or refused by Workspace Trust.
+    pub fn allowed(mut self, allowed: bool) -> Self {
+        self.untrusted = !allowed;
+        self
+    }
+
+    pub fn is_allowed(&self) -> bool {
+        !self.untrusted
+    }
+
     /// The command line VS Code quotes in its exit messages: the program, then each
     /// argument as ` '<arg>'`, joined by commas (`/bin/zsh '-l'`).
     pub fn command_line(&self) -> String {

@@ -99,7 +99,7 @@ fn overtype(ed: &mut Editor, c: char) -> bool {
     let heads: Vec<usize> = ed.selections.ranges().iter().map(|r| r.head).collect();
     ed.autoclosed.retain(|p| !heads.contains(p));
     ed.selections = Selections::from_ranges(ranges, ed.selections.primary_index());
-    ed.buffer.amend_selections_after(ed.selections.clone());
+    ed.buf_mut().amend_selections_after(ed.selections.clone());
     true
 }
 
@@ -267,7 +267,7 @@ fn last_unmatched_closer(ed: &mut Editor, open: &str) -> Option<usize> {
 /// Insert the typed char and the pair's closer at every cursor, the cursor between them.
 /// VS Code `_runAutoClosingOpenCharType` pushes an undo stop before it (not after).
 fn auto_close(ed: &mut Editor, c: char, pair: AutoClosingPair) -> R {
-    ed.buffer.break_undo_group();
+    ed.buf_mut().break_undo_group();
     let edits: Vec<(Range<usize>, String)> = ed
         .selections
         .ranges()
@@ -297,11 +297,12 @@ fn surround(ed: &mut Editor, open: char) -> Result<bool, EditorError> {
     let Some(close) = ed.language().brackets.surround_close(open) else {
         return Ok(false);
     };
+    let rope = ed.rope();
     for r in ed.selections.ranges() {
         if r.is_empty() {
             return Ok(false);
         }
-        let inner = ed.rope().slice(r.range());
+        let inner = rope.slice(r.range());
         if inner.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n')) {
             return Ok(false);
         }
@@ -460,9 +461,9 @@ pub fn delete_word_left(ed: &mut Editor, _: &Args) -> R {
 
 /// VS Code's `pushUndoStop(); executeCommands(…); pushUndoStop()`.
 fn own_undo_step(ed: &mut Editor, f: impl FnOnce(&mut Editor) -> R) -> R {
-    ed.buffer.break_undo_group();
+    ed.buf_mut().break_undo_group();
     let result = f(ed);
-    ed.buffer.break_undo_group();
+    ed.buf_mut().break_undo_group();
     result
 }
 

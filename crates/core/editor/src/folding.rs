@@ -803,7 +803,7 @@ impl Editor {
             return false;
         }
         self.folding_refreshes += 1;
-        let rope = self.buffer.rope().clone();
+        let rope = self.rope();
         let provided = self
             .provider_ranges
             .as_deref()
@@ -862,7 +862,7 @@ impl Editor {
 
     /// `editor.createFoldingRangeFromSelection`: collapsed manual regions over these rows.
     pub(crate) fn fold_add_manuals(&mut self, ranges: &[(u32, u32)]) {
-        let rope = self.buffer.rope().clone();
+        let rope = self.rope();
         if self.folding.add_manuals(&rope, ranges, true) {
             self.adjust_selections(true);
         }
@@ -881,7 +881,7 @@ impl Editor {
         if !self.folding_enabled() {
             return false;
         }
-        let rope = self.buffer.rope().clone();
+        let rope = self.rope();
         let mut regions = Vec::new();
         for r in self.selections.ranges() {
             let anchor = rope.byte_to_line(r.anchor) as u32;
@@ -955,7 +955,7 @@ impl Editor {
     /// Hand the model's hidden rows and the placeholder injections to the display. Returns
     /// whether either changed.
     fn push_hidden(&mut self) -> bool {
-        let rope = self.buffer.rope().clone();
+        let rope = self.rope();
         let ranges = if self.folding_enabled() {
             self.folding.hidden_ranges()
         } else {
@@ -986,7 +986,7 @@ impl Editor {
     /// `Wjt.adjustSelections`: an end of a selection inside a hidden range goes to the end of
     /// the row above the range.
     fn adjust_selections(&mut self, record: bool) {
-        let rope = self.buffer.rope().clone();
+        let rope = self.rope();
         let hidden = self.display_map.hidden().to_vec();
         if hidden.is_empty() {
             return;

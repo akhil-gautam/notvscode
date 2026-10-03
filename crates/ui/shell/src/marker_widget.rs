@@ -377,7 +377,7 @@ impl Workbench {
         let Some(doc) = self.active_document().filter(|d| !d.loading) else {
             return;
         };
-        let (id, view) = (doc.id, doc.view.clone());
+        let (id, view) = (doc.id, doc.cursor_view().clone());
         let Some(path) = doc.path.clone() else { return };
         if self.diagnostics().is_none() {
             return;
@@ -524,7 +524,8 @@ impl Workbench {
         };
         let Some(zone) = session.zone else { return };
         if let Some(doc) = self.doc(session.doc) {
-            doc.view.update(cx, |v, cx| v.remove_zone_widget(zone, cx));
+            doc.cursor_view()
+                .update(cx, |v, cx| v.remove_zone_widget(zone, cx));
         }
         cx.notify();
     }
@@ -543,7 +544,7 @@ impl Workbench {
             .documents
             .iter()
             .find(|d| d.id == session.doc)
-            .and_then(|d| Some((d.path.clone()?, d.view.clone())))
+            .and_then(|d| Some((d.path.clone()?, d.cursor_view().clone())))
         else {
             return;
         };
@@ -560,7 +561,7 @@ impl Workbench {
             })
             .and_then(|l| l.arrow)
         {
-            session.position = nv_lsp::to_position(view.read(cx).editor().rope(), arrow);
+            session.position = nv_lsp::to_position(&view.read(cx).editor().rope(), arrow);
         }
         let widget = session.widget.clone();
         match session.nav.find(&path, session.position) {
@@ -581,8 +582,8 @@ impl Workbench {
             return;
         }
         let Some(doc) = self.doc(id) else { return };
-        let editor = doc.view.read(cx).editor();
-        let cursor = nv_lsp::to_position(editor.rope(), editor.selections().primary().head);
+        let editor = doc.cursor_view().read(cx).editor();
+        let cursor = nv_lsp::to_position(&editor.rope(), editor.selections().primary().head);
         let key = |p: lsp::Position| (p.line, p.character);
         let inside = session.nav.selected().is_some_and(|s| {
             key(s.marker.range.start) <= key(cursor) && key(cursor) <= key(s.marker.range.end)

@@ -151,7 +151,7 @@ impl Editor {
                 .collect()
         };
         if stops {
-            self.buffer.break_undo_group();
+            self.buf_mut().break_undo_group();
         }
         let group = if stops {
             UndoGroup::Break
@@ -162,7 +162,7 @@ impl Editor {
             Selections::from_ranges(ends.iter().map(|&e| SelRange::cursor(e)).collect(), 0)
         })?;
         if stops {
-            self.buffer.break_undo_group();
+            self.buf_mut().break_undo_group();
         }
         if tabstops.is_empty() {
             return Ok(());
@@ -203,7 +203,7 @@ impl Editor {
     /// `leaveSnippet` (Escape): snippet mode ends with the primary selection alone.
     pub fn leave_snippet(&mut self) {
         if self.snippet.take().is_some() {
-            self.buffer.break_undo_group();
+            self.buf_mut().break_undo_group();
             self.selections = self.selections.retain_primary_only();
         }
     }
@@ -306,7 +306,7 @@ impl Editor {
             t.active = a;
         }
         ranges.sort_by_key(|r| r.start);
-        self.buffer.break_undo_group();
+        self.buf_mut().break_undo_group();
         self.selections = Selections::from_ranges(
             ranges
                 .iter()

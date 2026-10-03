@@ -7,11 +7,13 @@ mod history;
 mod marker;
 mod rope;
 mod selection;
+mod shared;
 
-pub use buffer::{Buffer, Change, LineEnding, TextEdit, UNDO_GROUP_INTERVAL};
+pub use buffer::{Buffer, Change, LineEnding, ReaderId, TextEdit, UNDO_GROUP_INTERVAL};
 pub use changeset::{Assoc, ChangeSet, Op};
 pub use error::TextError;
 pub use history::{History, Transaction, UndoGroup};
 pub use marker::{Marker, MarkerId, MarkerSet};
 pub use rope::{Bias, ByteChunks, Point, Rope, RopeBuilder};
 pub use selection::{Affinity, SelRange, Selections};
+pub use shared::SharedBuffer;

@@ -5,6 +5,7 @@
 #![recursion_limit = "256"]
 mod display_settings;
 mod layer;
+mod restricted;
 mod terminal;
 mod typed;
 
@@ -15,15 +16,17 @@ pub use display_settings::{
     WrappingIndent, WrappingStrategy,
 };
 pub use layer::{Layer, SettingsError};
+pub use restricted::{filter_paths, is_application_scoped, is_restricted, restricted_count_for_ui};
 pub use terminal::{
     DetectLocale, InactiveCursorStyle, MultiLinePasteWarning, SplitCwd, TabsHideCondition,
     TerminalCursorStyle, TerminalProfileSetting, TerminalSettings,
 };
 pub use typed::{
-    AcceptOnEnter, AutoReveal, AutoSave, BracketPairColorization, CursorBlinking, EditorSettings,
-    Eol, ExcludeValue, ExplorerSettings, FilesSettings, GitSettings, GuideSettings, HoverSettings,
-    Lightbulb, MinimapSettings, ParameterHintsSettings, PromptToSave, RenderWhitespace,
-    SearchSettings, SemanticHighlighting, Settings, SuggestSettings, WordWrap, WorkbenchSettings,
+    AcceptOnEnter, AutoReveal, AutoSave, BannerMode, BracketPairColorization, CursorBlinking,
+    EditorSettings, Eol, ExcludeValue, ExplorerSettings, FilesSettings, GitSettings, GuideSettings,
+    HoverSettings, Lightbulb, MinimapSettings, ParameterHintsSettings, PromptToSave,
+    RenderWhitespace, SearchSettings, SecuritySettings, SemanticHighlighting, Settings,
+    StartupPrompt, SuggestSettings, UntrustedFiles, WordWrap, WorkbenchSettings,
 };
 
 use serde_json::Value;
@@ -48,7 +51,13 @@ pub fn workspace_settings_path(root: &Path) -> PathBuf {
 pub struct SettingsStore {
     default: Layer,
     user: Layer,
+    /// The workspace layer as built from `workspace_raw`: restricted keys removed while the
+    /// workspace is untrusted, application-scope keys always.
     workspace: Layer,
+    /// The workspace file as parsed, before any filtering; re-filtered when trust changes.
+    workspace_raw: Value,
+    /// Fail closed: a store nobody told about trust is untrusted.
+    workspace_trusted: bool,
     merged: Settings,
 }
 
@@ -66,6 +75,8 @@ impl SettingsStore {
             default,
             user: Layer::empty(),
             workspace: Layer::empty(),
+            workspace_raw: Value::Object(Default::default()),
+            workspace_trusted: false,
             merged,
         }
     }
@@ -79,10 +90,37 @@ impl SettingsStore {
     }
 
     /// Replace the workspace layer (`.vscode/settings.json` of the open folder).
+    ///
+    /// While the workspace is untrusted the layer is parsed without the `restricted` keys
+    /// (Workspace Trust); a workspace never sets an application-scope key at all.
     pub fn set_workspace(&mut self, text: Option<&str>) -> Result<(), SettingsError> {
-        self.workspace = parse_optional(text)?;
-        self.remerge();
+        self.workspace_raw = match text {
+            Some(t) if !t.trim().is_empty() => Layer::parse_value(t)?,
+            _ => Value::Object(Default::default()),
+        };
+        self.rebuild_workspace();
         Ok(())
+    }
+
+    /// Workspace Trust changed: rebuild the workspace layer from the raw file, with or
+    /// without its restricted keys.
+    pub fn set_workspace_trusted(&mut self, trusted: bool) {
+        self.workspace_trusted = trusted;
+        self.rebuild_workspace();
+    }
+
+    /// Whether the restricted workspace keys apply. `false` until told otherwise.
+    pub fn workspace_trusted(&self) -> bool {
+        self.workspace_trusted
+    }
+
+    fn rebuild_workspace(&mut self) {
+        let trusted = self.workspace_trusted;
+        let filtered = filter_paths(&self.workspace_raw, &|path| {
+            !is_application_scoped(path) && (trusted || !is_restricted(path))
+        });
+        self.workspace = Layer::from_value(filtered).unwrap_or_default();
+        self.remerge();
     }
 
     /// The merged settings without language overrides.
@@ -93,7 +131,11 @@ impl SettingsStore {
     /// The merged settings for a file of `language` (a VS Code language id): every layer's
     /// `[language]` block applies on top of every layer's plain values, like VS Code.
     pub fn for_language(&self, language: &str) -> Settings {
-        Settings::from_layers(self.layers().as_slice(), Some(language))
+        Settings::from_layers_scoped(
+            self.layers().as_slice(),
+            Some(language),
+            self.application_layers().as_slice(),
+        )
     }
 
     /// The merged raw value of `key` (dotted), for settings without a typed field.
@@ -105,8 +147,18 @@ impl SettingsStore {
         [&self.default, &self.user, &self.workspace]
     }
 
+    /// The layers application-scope settings (`security.workspace.trust.*`) are read from:
+    /// never the workspace, whatever the filter did (a second line of defence).
+    fn application_layers(&self) -> [&Layer; 2] {
+        [&self.default, &self.user]
+    }
+
     fn remerge(&mut self) {
-        self.merged = Settings::from_layers(self.layers().as_slice(), None);
+        self.merged = Settings::from_layers_scoped(
+            self.layers().as_slice(),
+            None,
+            self.application_layers().as_slice(),
+        );
     }
 }
 

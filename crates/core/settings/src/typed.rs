@@ -297,6 +297,41 @@ pub struct GitSettings {
     pub show_reference_details: bool,
 }
 
+/// `security.workspace.trust.startupPrompt`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupPrompt {
+    Always,
+    Once,
+    Never,
+}
+
+/// `security.workspace.trust.banner`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BannerMode {
+    Always,
+    UntilDismissed,
+    Never,
+}
+
+/// `security.workspace.trust.untrustedFiles`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UntrustedFiles {
+    Prompt,
+    Open,
+    NewWindow,
+}
+
+/// `security.workspace.trust.*`: application scope, so they are read from the default and
+/// user layers only (see [`Settings::from_layers_scoped`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SecuritySettings {
+    pub trust_enabled: bool,
+    pub startup_prompt: StartupPrompt,
+    pub banner: BannerMode,
+    pub untrusted_files: UntrustedFiles,
+    pub empty_window: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub editor: EditorSettings,
@@ -307,6 +342,7 @@ pub struct Settings {
     pub terminal: crate::terminal::TerminalSettings,
     pub diff_editor: DiffEditorSettings,
     pub git: GitSettings,
+    pub security: SecuritySettings,
     /// Values that had the wrong type or an unknown enum member and were replaced by the
     /// default.
     pub problems: usize,
@@ -447,6 +483,37 @@ fn suggest_settings(r: &mut Reader) -> SuggestSettings {
     }
 }
 
+fn security_settings(r: &mut Reader) -> SecuritySettings {
+    SecuritySettings {
+        trust_enabled: r.bool("security.workspace.trust.enabled"),
+        startup_prompt: r.one_of(
+            "security.workspace.trust.startupPrompt",
+            &[
+                ("always", StartupPrompt::Always),
+                ("once", StartupPrompt::Once),
+                ("never", StartupPrompt::Never),
+            ],
+        ),
+        banner: r.one_of(
+            "security.workspace.trust.banner",
+            &[
+                ("always", BannerMode::Always),
+                ("untilDismissed", BannerMode::UntilDismissed),
+                ("never", BannerMode::Never),
+            ],
+        ),
+        untrusted_files: r.one_of(
+            "security.workspace.trust.untrustedFiles",
+            &[
+                ("prompt", UntrustedFiles::Prompt),
+                ("open", UntrustedFiles::Open),
+                ("newWindow", UntrustedFiles::NewWindow),
+            ],
+        ),
+        empty_window: r.bool("security.workspace.trust.emptyWindow"),
+    }
+}
+
 fn hover_settings(r: &mut Reader) -> HoverSettings {
     let millis = |r: &mut Reader, key: &str| r.num(key).clamp(0.0, 1_073_741_824.0) as u64;
     HoverSettings {
@@ -470,6 +537,23 @@ impl Settings {
     /// Typed settings from `layers` (lowest precedence first), with every layer's
     /// `[language]` overrides on top when `language` is given.
     pub fn from_layers(layers: &[&Layer], language: Option<&str>) -> Settings {
+        Self::from_layers_scoped(layers, language, layers)
+    }
+
+    /// As [`Settings::from_layers`], but the application-scope settings
+    /// (`security.workspace.trust.*`) come from `application_layers` only, so a workspace layer
+    /// can never widen its own permissions even if its filter were bypassed.
+    pub(crate) fn from_layers_scoped(
+        layers: &[&Layer],
+        language: Option<&str>,
+        application_layers: &[&Layer],
+    ) -> Settings {
+        let mut app = Reader {
+            layers: application_layers,
+            language: None,
+            problems: 0,
+        };
+        let security = security_settings(&mut app);
         let mut r = Reader {
             layers,
             language,
@@ -658,7 +742,8 @@ impl Settings {
             terminal,
             diff_editor,
             git,
-            problems: r.problems,
+            security,
+            problems: r.problems + app.problems,
         }
     }
 }

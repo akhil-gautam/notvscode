@@ -866,9 +866,9 @@ impl Editor {
         if edits.is_empty() {
             return Ok(());
         }
-        self.buffer.break_undo_group();
+        self.buf_mut().break_undo_group();
         self.edit(edits, UndoGroup::Break)?;
-        self.buffer.break_undo_group();
+        self.buf_mut().break_undo_group();
         Ok(())
     }
 
@@ -1070,11 +1070,11 @@ pub fn replace_one(ed: &mut Editor, _: &Args) -> R {
     }
     let with = replace_pattern(&ed.find.state).build(&groups, ed.find.state.preserve_case);
     let at = m.start + with.len();
-    ed.buffer.break_undo_group();
+    ed.buf_mut().break_undo_group();
     ed.edit_then_select(&[(m, with)], UndoGroup::Break, |_, _| {
         Selections::single(SelRange::cursor(at))
     })?;
-    ed.buffer.break_undo_group();
+    ed.buf_mut().break_undo_group();
     ed.find.start = at;
     if !ed.find_matches().is_empty() {
         ed.move_to_next_match_from(at);
@@ -1098,9 +1098,9 @@ pub fn replace_all(ed: &mut Editor, _: &Args) -> R {
         .into_iter()
         .map(|(m, groups)| (m, pattern.build(&groups, preserve)))
         .collect();
-    ed.buffer.break_undo_group();
+    ed.buf_mut().break_undo_group();
     ed.edit(&edits, UndoGroup::Break)?;
-    ed.buffer.break_undo_group();
+    ed.buf_mut().break_undo_group();
     Ok(())
 }
 

@@ -25,6 +25,8 @@ pub const SCM_EMPTY: &str = "In order to use Git features, you can open a folder
 pub const SCM_FOLDER: &str = "The folder currently open doesn't have a Git repository. You can initialize a repository which will enable source control features powered by Git.\n[Initialize Repository](command:git.init?%5Btrue%5D)\nTo learn more about how to use Git and source control in VS Code [read our docs](https://aka.ms/vscode-scm).";
 pub const SCM_PARENT: &str = "A Git repository was found in the parent folders of the workspace or the open file(s).\n[Open Repository](command:git.openRepositoriesInParentFolders)\nUse the [git.openRepositoryInParentFolders](command:workbench.action.openSettings?%5B%22git.openRepositoryInParentFolders%22%5D) setting to control whether Git repositories in parent folders of workspaces or open files are opened. To learn more [read our docs](https://aka.ms/vscode-git-repository-in-parent-folders).";
 pub const SCM_MISSING: &str = "[Download Git for macOS](https://git-scm.com/download/mac)\nAfter installing, please [reload](command:workbench.action.reloadWindow) (or [troubleshoot](command:git.showOutput)). Additional source control providers can be installed [from the Marketplace](command:workbench.extensions.search?%22%40category%3A%5C%22scm%20providers%5C%22%22).";
+/// `view.workbench.scm.untrusted` (nls 21101, with the button of nls 21097).
+pub const SCM_RESTRICTED: &str = "None of the registered source control providers work in Restricted Mode.\n[Manage Workspace Trust](command:workbench.trust.manage)";
 pub const SCM_SCANNING: &str = "Scanning folder for Git repositories...";
 
 /// A line of welcome content: VS Code draws a line that is only a link as a button, and
@@ -106,12 +108,13 @@ impl Workbench {
             ScmStatus::NoRepository => Some(SCM_FOLDER),
             ScmStatus::ParentRepository(_) => Some(SCM_PARENT),
             ScmStatus::GitMissing => Some(SCM_MISSING),
+            ScmStatus::Restricted => Some(SCM_RESTRICTED),
             ScmStatus::Open { .. } => None,
         }
     }
 
     /// A link or button target: a web page opens in the browser, a command runs.
-    fn open_welcome_target(
+    pub(crate) fn open_welcome_target(
         &mut self,
         target: &str,
         window: &mut gpui::Window,

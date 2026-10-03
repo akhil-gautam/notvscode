@@ -6,9 +6,14 @@ use nv_command::Args;
 use nv_display::{DisplayMap, DisplayPoint, MAX_TAB_SIZE};
 use nv_syntax::{HighlightId, Language, SyntaxState};
 use nv_text::{
-    Assoc, Bias, Buffer, ChangeSet, Op, Rope, SelRange, Selections, TextEdit, TextError, UndoGroup,
+    Assoc, Bias, Buffer, Change, ChangeSet, LineEnding, Op, ReaderId, Rope, SelRange, Selections,
+    SharedBuffer, TextEdit, TextError, UndoGroup,
 };
-use std::{ops::Range, sync::Arc};
+use std::{
+    cell::{Ref, RefMut},
+    ops::Range,
+    sync::Arc,
+};
 
 /// VS Code's `editor.wordSeparators` default.
 pub const DEFAULT_WORD_SEPARATORS: &str = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?";
@@ -112,7 +117,10 @@ fn language_info(language: Option<&Language>) -> LanguageInfo {
 }
 
 pub struct Editor {
-    pub(crate) buffer: Buffer,
+    /// The text, shared with the sibling editors of the same file (one per group).
+    shared: SharedBuffer,
+    /// This editor's cursor in the shared buffer's change log.
+    reader: ReaderId,
     pub(crate) selections: Selections,
     pub options: EditorOptions,
     pub(crate) display_map: DisplayMap,
@@ -169,16 +177,27 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(buffer: Buffer, language: Option<Arc<Language>>, options: EditorOptions) -> Self {
+        Self::from_shared(SharedBuffer::new(buffer), language, options)
+    }
+
+    /// An editor on text other editors may share: a cursor at 0, no history of its own.
+    pub fn from_shared(
+        shared: SharedBuffer,
+        language: Option<Arc<Language>>,
+        options: EditorOptions,
+    ) -> Self {
         let info = language_info(language.as_deref());
         // VS Code's `editor.tabSize` schema: minimum 1, maximum 100.
         let options = EditorOptions {
             tab_size: options.tab_size.clamp(1, MAX_TAB_SIZE),
             ..options
         };
-        let syntax = language.map(|l| SyntaxState::new(l, buffer.rope()));
-        let known_rows = buffer.rope().len_lines() as u32;
+        let syntax = language.map(|l| SyntaxState::new(l, shared.borrow().rope()));
+        let known_rows = shared.borrow().rope().len_lines() as u32;
+        let reader = shared.borrow_mut().open_reader();
         Self {
-            buffer,
+            shared,
+            reader,
             selections: Selections::single(SelRange::cursor(0)),
             display_map: DisplayMap::new(options.tab_size),
             options,
@@ -225,7 +244,7 @@ impl Editor {
             return;
         }
         self.language = info;
-        self.syntax = language.map(|l| SyntaxState::new(l, self.buffer.rope()));
+        self.syntax = language.map(|l| SyntaxState::new(l, &self.rope()));
         self.symbols = None;
         self.brackets.reset();
         self.refresh_folding();
@@ -236,17 +255,34 @@ impl Editor {
         Self::new(Buffer::new(text), None, EditorOptions::default())
     }
 
-    pub fn buffer(&self) -> &Buffer {
-        &self.buffer
+    /// Read access to the shared text for the length of the call. The borrow is released at
+    /// once, so `f` must not edit any editor of this file.
+    pub(crate) fn buf(&self) -> Ref<'_, Buffer> {
+        self.shared.borrow()
     }
-    pub fn rope(&self) -> &Rope {
-        self.buffer.rope()
+    pub(crate) fn buf_mut(&self) -> RefMut<'_, Buffer> {
+        self.shared.borrow_mut()
+    }
+
+    /// Read the buffer without keeping a borrow: `f` must not edit any editor.
+    pub fn with_buffer<R>(&self, f: impl FnOnce(&Buffer) -> R) -> R {
+        f(&self.buf())
+    }
+    /// An owned rope (an O(1) clone): a borrow of the shared buffer never outlives a call.
+    pub fn rope(&self) -> Rope {
+        self.buf().rope().clone()
+    }
+    pub fn line_ending(&self) -> LineEnding {
+        self.buf().line_ending()
     }
     pub fn text(&self) -> String {
-        self.buffer.text()
+        self.buf().text()
     }
     pub fn version(&self) -> u64 {
-        self.buffer.version()
+        self.buf().version()
+    }
+    pub fn shares_buffer_with(&self, other: &Editor) -> bool {
+        self.shared.ptr_eq(&other.shared)
     }
     pub fn selections(&self) -> &Selections {
         &self.selections
@@ -260,15 +296,15 @@ impl Editor {
     /// The text state's id, which undo and redo return to (VS Code `alternativeVersionId`);
     /// compare with the id at save time to know whether the document is dirty.
     pub fn alternative_version(&self) -> u64 {
-        self.buffer.alternative_version()
+        self.buf().alternative_version()
     }
     /// End the current undo step, so the next edit starts a new one (VS Code pushes a stack
     /// element on save).
     pub fn push_undo_stop(&mut self) {
-        self.buffer.break_undo_group();
+        self.buf_mut().break_undo_group();
     }
     pub fn is_dirty_since(&self, version: u64) -> bool {
-        self.buffer.version() != version
+        self.buf().version() != version
     }
 
     pub fn set_tab_size(&mut self, tab_size: u32) {
@@ -283,13 +319,13 @@ impl Editor {
     /// Replace the selections as a cursor change: recorded for `cursorUndo`, ends the current
     /// undo group, and forgets auto-closed pairs. Offsets are clipped to the text.
     pub fn set_selections(&mut self, selections: Selections) {
-        let selections = clip_selections(self.rope(), &selections);
+        let selections = clip_selections(&self.rope(), &selections);
         if selections == self.selections {
             return;
         }
         self.push_cursor_history();
         self.selections = selections;
-        self.buffer.break_undo_group();
+        self.buf_mut().break_undo_group();
         self.autoclosed.clear();
         self.find_session = None;
         self.composing = false;
@@ -330,7 +366,7 @@ impl Editor {
         range: Range<usize>,
         independent: bool,
     ) -> Vec<crate::BracketMark> {
-        let rope = self.buffer.rope().clone();
+        let rope = self.rope();
         crate::brackets::marks(
             &mut self.brackets,
             &rope,
@@ -411,7 +447,7 @@ impl Editor {
 
     /// Outline symbols (breadcrumbs, Go to Symbol), recomputed once per buffer version.
     pub fn document_symbols(&mut self) -> &[nv_syntax::Symbol] {
-        let version = self.buffer.version();
+        let version = self.version();
         if self.symbols.as_ref().is_none_or(|(v, _)| *v != version) {
             let symbols = self
                 .syntax
@@ -428,7 +464,7 @@ impl Editor {
     /// breadcrumbs) use it while the text changes and refresh after a pause.
     pub fn last_document_symbols(&self) -> Option<(&[nv_syntax::Symbol], bool)> {
         let (version, symbols) = self.symbols.as_ref()?;
-        Some((symbols, *version == self.buffer.version()))
+        Some((symbols, *version == self.version()))
     }
 
     // ---- viewport -------------------------------------------------------------------------
@@ -442,7 +478,7 @@ impl Editor {
     /// Clamped to `0..=` the last row's layout row (VS Code lets the last line scroll to the
     /// top).
     pub fn set_scroll_row(&mut self, row: f32) {
-        let last = self.display_map.row_count(self.rope()).saturating_sub(1);
+        let last = self.display_map.row_count(&self.rope()).saturating_sub(1);
         let max = self.layout_row(last);
         self.scroll_row = row.clamp(0.0, max);
     }
@@ -470,11 +506,11 @@ impl Editor {
     // ---- coordinates ----------------------------------------------------------------------
 
     pub fn display_point(&self, offset: usize) -> DisplayPoint {
-        self.display_map.to_display(self.rope(), offset)
+        self.display_map.to_display(&self.rope(), offset)
     }
 
     pub fn offset_at(&self, point: DisplayPoint, bias: Bias) -> usize {
-        self.display_map.to_buffer(self.rope(), point, bias)
+        self.display_map.to_buffer(&self.rope(), point, bias)
     }
 
     /// VS Code's status bar position of the primary cursor: 1-based line and visual column.
@@ -511,7 +547,7 @@ impl Editor {
         }
     }
     pub(crate) fn eol(&self) -> &'static str {
-        self.buffer.line_ending().as_str()
+        self.line_ending().as_str()
     }
     pub(crate) fn indent_unit(&self) -> String {
         if self.options.insert_spaces {
@@ -554,11 +590,12 @@ impl Editor {
         }
         let refs: Vec<(Range<usize>, &str)> =
             edits.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
-        let before = self.buffer.version();
-        let (_, mapped) = self.buffer.edit(&refs, &self.selections, group)?;
-        let finals = clip_selections(self.buffer.rope(), &select(self.buffer.rope(), &mapped));
-        if self.buffer.version() != before && finals != mapped {
-            self.buffer.amend_selections_after(finals.clone());
+        let before = self.version();
+        let (_, mapped) = self.buf_mut().edit(&refs, &self.selections, group)?;
+        let rope = self.rope();
+        let finals = clip_selections(&rope, &select(&rope, &mapped));
+        if self.version() != before && finals != mapped {
+            self.buf_mut().amend_selections_after(finals.clone());
         }
         self.selections = finals;
         self.sync_changes();
@@ -610,8 +647,9 @@ impl Editor {
         if self.options.read_only || edits.is_empty() {
             return Ok(());
         }
+        self.catch_up();
         // Every edit takes the document's line endings, whoever made it.
-        let eol = self.buffer.line_ending();
+        let eol = self.line_ending();
         let edits: Vec<nv_text::TextEdit> = edits
             .iter()
             .map(|e| nv_text::TextEdit {
@@ -620,11 +658,12 @@ impl Editor {
             })
             .collect();
         let (_, mapped) = if joined {
-            self.buffer.apply_edits_joined(&edits, &self.selections)?
+            self.buf_mut()
+                .apply_edits_joined(&edits, &self.selections)?
         } else {
-            self.buffer.apply_edits(&edits, &self.selections)?
+            self.buf_mut().apply_edits(&edits, &self.selections)?
         };
-        self.selections = clip_selections(self.buffer.rope(), &mapped);
+        self.selections = clip_selections(&self.rope(), &mapped);
         self.sync_changes();
         Ok(())
     }
@@ -645,10 +684,12 @@ impl Editor {
 
     /// Move every piece of view state that is anchored in the text across one change:
     /// find scope, diagnostics, semantic tokens, zones, inline injections, the snippet
-    /// session and the folds. The one place a new kind of view state is added; remote
-    /// changes go through here too. `text_after` is the text once `changes` applied (the
-    /// folds and injections re-derive rows from it).
+    /// session, the folds and the auto-closed positions. The one place a new kind of view
+    /// state is added; remote changes go through here too. `text_after` is the text once
+    /// `changes` applied (the folds and injections re-derive rows from it).
     pub fn map_view_state(&mut self, changes: &ChangeSet, text_after: &Rope) {
+        // A closer whose own char was deleted is gone, even if another closer moves in.
+        self.autoclosed.retain(|&pos| !deletes(changes, pos));
         self.map_find_scope(changes);
         self.map_diagnostics(changes);
         self.map_semantic_tokens(changes);
@@ -656,40 +697,93 @@ impl Editor {
         self.map_injections(changes, text_after);
         self.map_snippet(changes);
         self.fold_after_change(changes, text_after);
+        for pos in &mut self.autoclosed {
+            *pos = changes.map(*pos, Assoc::After);
+        }
     }
 
-    /// Feed buffer changes to the syntax tree and remap auto-closed positions. Any change
+    /// Feed the changes this editor made to the syntax tree and its view state. Any change
     /// empties the cursor history, as VS Code's `CursorUndoRedoController` does on
-    /// `onDidChangeModelContent`.
+    /// `onDidChangeModelContent`. Selections were already set by the edit; changes other
+    /// editors made come through [`Editor::catch_up`], which `run` and the outside-edit entry
+    /// points call first, so only this editor's own changes are in the log here.
     pub(crate) fn sync_changes(&mut self) {
-        let mut changed = false;
-        for change in self.buffer.take_changes() {
-            // An edit is a selection change the Cmd+D session did not make.
-            self.find_session = None;
-            self.cursor_history.clear();
-            self.cursor_redo.clear();
-            if let Some(s) = &mut self.syntax {
-                s.edit(&change.changes, &change.text_after);
-            }
-            if let Some(first) = change.changes.changed_ranges().first() {
-                self.brackets.edited(first.start);
-            }
-            if let Some(log) = &mut self.tracked {
-                log.push(change.changes.clone());
-            }
-            // A closer whose own char was deleted is gone, even if another closer moves in.
-            self.autoclosed
-                .retain(|&pos| !deletes(&change.changes, pos));
-            self.map_view_state(&change.changes, &change.text_after);
-            for pos in &mut self.autoclosed {
-                *pos = change.changes.map(*pos, Assoc::After);
-            }
-            changed = true;
+        let changes = self.buf_mut().read_changes(self.reader);
+        let changed = !changes.is_empty();
+        for change in changes {
+            self.apply_change(&change);
         }
         if changed {
             self.fold_settle();
         }
-        let rope = self.buffer.rope().clone();
+        self.settle_autoclosed();
+    }
+
+    /// Pull the changes other editors made to the shared text and map this editor's state
+    /// through them. A no-op when nothing changed. Safe to call at any time. Returns whether
+    /// anything changed.
+    pub fn catch_up(&mut self) -> bool {
+        let changes = self.buf_mut().read_changes(self.reader);
+        if changes.is_empty() {
+            return false;
+        }
+        for change in changes {
+            self.apply_remote(&change);
+        }
+        self.fold_settle();
+        self.settle_autoclosed();
+        // The text may have shrunk under the viewport.
+        self.set_scroll_row(self.scroll_row);
+        true
+    }
+
+    /// A change another editor made: the selections follow like VS Code's tracked selection
+    /// ranges (stickiness 0: the start stays put when text is inserted at it, the end moves
+    /// after text inserted at it; an empty selection that became non-empty collapses to its
+    /// end), then everything `sync_changes` does.
+    fn apply_remote(&mut self, change: &Change) {
+        let cs = &change.changes;
+        let ranges = self
+            .selections
+            .ranges()
+            .iter()
+            .map(|r| {
+                let start = cs.map(r.start(), Assoc::Before);
+                let end = cs.map(r.end(), Assoc::After);
+                if r.is_empty() {
+                    SelRange::cursor(end)
+                } else if r.is_reversed() {
+                    SelRange::new(end, start)
+                } else {
+                    SelRange::new(start, end)
+                }
+            })
+            .collect();
+        let selections = Selections::from_ranges(ranges, self.selections.primary_index());
+        self.selections = clip_selections(&change.text_after, &selections);
+        self.apply_change(change);
+    }
+
+    fn apply_change(&mut self, change: &Change) {
+        // An edit is a selection change the Cmd+D session did not make.
+        self.find_session = None;
+        self.cursor_history.clear();
+        self.cursor_redo.clear();
+        if let Some(s) = &mut self.syntax {
+            s.edit(&change.changes, &change.text_after);
+        }
+        if let Some(first) = change.changes.changed_ranges().first() {
+            self.brackets.edited(first.start);
+        }
+        if let Some(log) = &mut self.tracked {
+            log.push(change.changes.clone());
+        }
+        self.map_view_state(&change.changes, &change.text_after);
+    }
+
+    /// Keep only auto-closed positions that still hold a closing char.
+    fn settle_autoclosed(&mut self) {
+        let rope = self.rope();
         let brackets = self.language.brackets;
         self.autoclosed.retain(|&p| {
             rope.slice(p..(p + 4).min(rope.len_bytes()))
@@ -701,6 +795,26 @@ impl Editor {
         self.autoclosed.dedup();
     }
 
+    /// An editor on the same text with its own selections (a cursor at 0), scroll, display
+    /// map, folds, wrap, syntax tree, zones and find state. The diagnostics and semantic tokens the
+    /// text carries are copied, so a new view of a file with errors shows them at once.
+    pub fn sibling(&self) -> Editor {
+        let language = self.syntax.as_ref().map(|s| s.language().clone());
+        let mut other = Editor::from_shared(self.shared.clone(), language, self.options.clone());
+        other.diagnostics = self.diagnostics.clone();
+        other.diagnostics_generation = self.diagnostics_generation;
+        other.semantic_tokens = self.semantic_tokens.clone();
+        other.semantic_generation = self.semantic_generation;
+        // Folding is per editor (VS Code keeps one folding model per code editor): the new
+        // view starts with every region open, from the same settings and provider ranges.
+        // Soft wrap and the word wrap toggle follow too, so the view wraps at once.
+        other.provider_ranges = self.provider_ranges.clone();
+        other.word_wrap_override = self.word_wrap_override;
+        other.set_folding_options(self.fold_options);
+        other.set_wrap(self.wrap_spec());
+        other
+    }
+
     // ---- commands -------------------------------------------------------------------------
 
     /// Run a registered command by VS Code id. `Ok(false)` if the id is not an editor command.
@@ -708,12 +822,13 @@ impl Editor {
         let Some(cmd) = find_command(id) else {
             return Ok(false);
         };
+        self.catch_up();
         let before = self.selections.clone();
         self.composing = false;
-        let version = self.buffer.version();
+        let version = self.version();
         let moves = matches!(cmd.kind, CommandKind::Movement | CommandKind::FindMatch);
         if moves || cmd.kind == CommandKind::CursorHistory {
-            self.buffer.break_undo_group();
+            self.buf_mut().break_undo_group();
         }
         (cmd.run)(self, args)?;
         if cmd.kind != CommandKind::FindMatch {
@@ -722,7 +837,7 @@ impl Editor {
         let moved = self.selections != before;
         // Find-as-you-type searches from where the user last put the cursor or edited.
         let is_find = crate::find::FIND_COMMANDS.contains(&cmd.meta.id.0);
-        if !is_find && (moved || self.buffer.version() != version) {
+        if !is_find && (moved || self.version() != version) {
             self.find.start = self.selections.primary().head;
         }
         if moves && moved {
@@ -732,7 +847,7 @@ impl Editor {
             self.autoclosed.clear();
         }
         // Backstop: no command may leave an offset outside the text or inside a char.
-        self.selections = clip_selections(self.rope(), &self.selections);
+        self.selections = clip_selections(&self.rope(), &self.selections);
         // cursorUndo / cursorRedo restore their own scroll position.
         if cmd.kind != CommandKind::CursorHistory {
             self.reveal_primary();
@@ -782,4 +897,14 @@ pub(crate) fn clip_selections(rope: &Rope, selections: &Selections) -> Selection
     }
     let ranges = selections.ranges().iter().map(clip).collect();
     Selections::from_ranges(ranges, selections.primary_index())
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        // A reader nobody reads would pin the change log. Never panic in a destructor: if the
+        // buffer is borrowed right now the reader stays until the buffer itself goes.
+        if let Some(mut buffer) = self.shared.try_borrow_mut() {
+            buffer.close_reader(self.reader);
+        }
+    }
 }

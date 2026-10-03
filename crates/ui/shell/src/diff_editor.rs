@@ -464,7 +464,7 @@ impl Workbench {
                     && !d.loading
                     && (d.key.as_deref() == Some(file) || d.path.as_deref() == Some(file))
             })
-            .map(|d| d.view.read(cx).editor().text())
+            .map(|d| d.primary_view().read(cx).editor().text())
     }
 
     /// `git.openChange` and a Source Control row's click: the change's diff tab (the one
@@ -546,7 +546,7 @@ impl Workbench {
             cx,
         );
         let Some(doc) = self.doc(id) else { return };
-        let modified = doc.view.clone();
+        let modified = doc.primary_view().clone();
         let original = cx.new(|cx| EditorView::new(left, style, window, cx));
         let editor = cx.new(|_| DiffEditor {
             original,
@@ -638,7 +638,7 @@ impl Workbench {
                 return Some(original.clone());
             }
         }
-        Some(doc.view.clone())
+        self.active_view()
     }
 
     /// The active tab's diff editor, else the first one showing (VS Code's

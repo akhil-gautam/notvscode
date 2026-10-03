@@ -67,6 +67,23 @@ pub fn user_settings_text(cx: &App) -> Option<String> {
     cx.try_global::<UserSettings>().and_then(|u| u.text.clone())
 }
 
+/// Write `key` as the JSON `value` text into the loaded user `settings.json` (comments and
+/// other settings stay) and apply it in every window. Nothing is written when no settings
+/// file was loaded.
+pub fn write_user_setting(cx: &mut App, key: &str, value: &str) -> Result<(), String> {
+    let path = cx
+        .try_global::<UserSettings>()
+        .and_then(|u| u.path.clone())
+        .ok_or_else(|| "no user settings file".to_string())?;
+    match crate::theme_picker::write_setting(&path, key, value) {
+        Ok(_) => {
+            reload_user_settings(cx);
+            Ok(())
+        }
+        Err(err) => Err(crate::theme_picker::write_error_text(err)),
+    }
+}
+
 /// The user's `settings.json` path: the loaded one, else the default location.
 pub fn user_settings_file(cx: &App) -> Option<PathBuf> {
     cx.try_global::<UserSettings>()
@@ -313,6 +330,9 @@ pub fn reload_user_settings(cx: &mut App) {
         }
         wb.apply_settings(window, cx);
         wb.lsp_settings_changed();
+        // `security.workspace.trust.enabled` and `emptyWindow` decide the window's trust: it
+        // follows them live, in both directions (a no-op when nothing changed).
+        wb.refresh_trust(window, cx);
     });
 }
 

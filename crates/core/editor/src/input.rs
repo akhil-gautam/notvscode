@@ -8,10 +8,10 @@ use std::ops::Range;
 impl Editor {
     /// Display rows `rows` with their syntax highlights (one highlight query per call).
     pub fn display_lines(&mut self, rows: Range<u32>) -> Vec<DisplayLine> {
-        let range = self.display_map.render_range(self.rope(), rows.clone());
+        let range = self.display_map.render_range(&self.rope(), rows.clone());
         let highlights = self.highlights(range);
         self.display_map
-            .lines_with(self.buffer.rope(), rows, &highlights, &self.injection_flat)
+            .lines_with(&self.rope(), rows, &highlights, &self.injection_flat)
     }
 
     /// The painted columns of `rows` within their first `columns` (the minimap's view of
@@ -19,14 +19,14 @@ impl Editor {
     pub fn column_runs(&mut self, rows: Range<u32>, columns: u32) -> Vec<ColumnRuns> {
         let range = self
             .display_map
-            .column_range(self.rope(), rows.clone(), columns);
+            .column_range(&self.rope(), rows.clone(), columns);
         let highlights = self.highlights(range);
         self.display_map
-            .column_runs(self.buffer.rope(), rows, &highlights, columns)
+            .column_runs(&self.rope(), rows, &highlights, columns)
     }
 
     pub fn display_row_count(&self) -> u32 {
-        self.display_map.row_count(self.rope())
+        self.display_map.row_count(&self.rope())
     }
 
     /// Committed text. Without a range it is typed at every cursor exactly like the `type`
@@ -54,7 +54,7 @@ impl Editor {
     pub fn end_composition(&mut self) {
         if self.composing {
             self.composing = false;
-            self.buffer.break_undo_group();
+            self.buf_mut().break_undo_group();
         }
     }
 

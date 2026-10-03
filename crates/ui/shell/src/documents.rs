@@ -20,6 +20,7 @@ use nv_text::{Buffer, LineEnding};
 use nv_widgets::busy::BUSY_RETRY;
 use nv_workspace::{GroupId, OpenMode};
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -40,6 +41,39 @@ pub(crate) struct AgentWriteRefused {
     pub stale: bool,
 }
 
+/// The editors that are not text: a view of their own in a tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaneKind {
+    WorkspaceTrust,
+}
+
+impl PaneKind {
+    /// The tab's name.
+    pub fn title(&self) -> &'static str {
+        match self {
+            PaneKind::WorkspaceTrust => crate::trust::strings::EDITOR_INPUT_NAME,
+        }
+    }
+}
+
+/// What a pane tab shows.
+#[derive(Clone)]
+pub struct PaneDoc {
+    pub kind: PaneKind,
+    pub view: gpui::AnyView,
+    /// What the view takes the keyboard with.
+    pub focus: gpui::FocusHandle,
+}
+
+/// One editor view of a document: the editor of the group that shows it. All views of a
+/// document share one buffer ([`nv_text::SharedBuffer`]); selections, scroll and decorations
+/// are per view.
+pub(crate) struct DocView {
+    pub(crate) group: GroupId,
+    pub(crate) view: Entity<EditorView>,
+    _subscription: Subscription,
+}
+
 pub struct Document {
     pub id: DocId,
     /// The file on disk (or to be created), as it was opened or saved: VS Code keeps the
@@ -55,9 +89,20 @@ pub struct Document {
     pub new_file: bool,
     /// The file is still being read; the editor is an empty read-only placeholder.
     pub loading: bool,
-    pub view: Entity<EditorView>,
-    /// A diff tab (`view` is its modified pane): no path, never dirty, never saved.
+    /// The first view the document got. Text-level jobs (save, language server sync, agent
+    /// and review edits, search and replace, workspace edits) go through it.
+    primary: DocView,
+    /// The views of the other groups that show the document.
+    others: Vec<DocView>,
+    /// The group whose view cursor-sensitive features (hover, completion, rename, peek,
+    /// word highlights, ...) act on: the active group's, except while an event from the view
+    /// of another group is handled (a pointer over an inactive group).
+    cursor_group: Cell<GroupId>,
+    /// A diff tab (its primary view is its modified pane): no path, never dirty, never saved.
     pub diff: Option<crate::diff_editor::DiffDoc>,
+    /// A pane tab (Manage Workspace Trust): its own view instead of an editor (the primary view
+    /// is an empty placeholder), no path, never dirty, never saved.
+    pub pane: Option<PaneDoc>,
     pub meta: FileMeta,
     /// The file's stamp when this document last read or wrote it: a different one on disk
     /// means the file changed behind its back.
@@ -84,7 +129,6 @@ pub struct Document {
     autosave_epoch: u64,
     /// The indentation settings last applied to the editor.
     indentation: Option<IndentSettings>,
-    _subscription: Subscription,
 }
 
 /// `editor.detectIndentation`, `editor.tabSize` and `editor.insertSpaces`. VS Code touches
@@ -156,6 +200,75 @@ struct QueuedSave {
 }
 
 impl Document {
+    /// The first view the document got: text-level jobs (save, language server sync, agent
+    /// and review edits, search and replace, workspace edits, rename on disk) use it.
+    pub fn primary_view(&self) -> &Entity<EditorView> {
+        &self.primary.view
+    }
+
+    /// The view cursor-sensitive features act on: the active group's view (see
+    /// [`Workbench::active_view`]); the primary when that group does not show the document.
+    pub fn cursor_view(&self) -> &Entity<EditorView> {
+        self.view_in(self.cursor_group.get())
+            .unwrap_or(&self.primary.view)
+    }
+
+    /// The view shown in `group`, if any.
+    pub fn view_in(&self, group: GroupId) -> Option<&Entity<EditorView>> {
+        self.views().find(|(g, _)| *g == group).map(|(_, v)| v)
+    }
+
+    /// Every view with the group that shows it, primary first.
+    pub fn views(&self) -> impl Iterator<Item = (GroupId, &Entity<EditorView>)> {
+        std::iter::once(&self.primary)
+            .chain(&self.others)
+            .map(|v| (v.group, &v.view))
+    }
+
+    /// Run `f` on every view (decoration state lives in each view).
+    pub fn for_each_view(
+        &self,
+        cx: &mut App,
+        mut f: impl FnMut(&mut EditorView, &mut Context<EditorView>),
+    ) {
+        for (_, view) in self.views() {
+            view.update(cx, |v, cx| f(v, cx));
+        }
+    }
+
+    /// Run `f` on the editor of every view (decoration state is per editor).
+    pub fn for_each_editor(&self, cx: &mut App, mut f: impl FnMut(&mut Editor)) {
+        for (_, view) in self.views() {
+            view.update(cx, |v, cx| v.update_editor(cx, |ed| f(ed)));
+        }
+    }
+
+    /// The group whose view `view` is.
+    fn group_of_view(&self, view: gpui::EntityId) -> Option<GroupId> {
+        self.views()
+            .find(|(_, v)| v.entity_id() == view)
+            .map(|(g, _)| g)
+    }
+
+    /// Keep the views whose group is in `shown` (the groups that show the document). When the
+    /// primary's group is not among them another view becomes primary; when none is, the
+    /// primary moves to the first shown group.
+    fn prune_views(&mut self, shown: &[GroupId]) {
+        if shown.is_empty() {
+            return;
+        }
+        self.others.retain(|v| shown.contains(&v.group));
+        if shown.contains(&self.primary.group) {
+            return;
+        }
+        if self.others.is_empty() {
+            self.primary.group = shown[0];
+        } else {
+            let promoted = self.others.remove(0);
+            self.primary = promoted;
+        }
+    }
+
     /// The tab label: the file name, or an untitled editor's first line or `Untitled-N`.
     pub fn file_name(&self) -> String {
         self.name.clone()
@@ -330,12 +443,13 @@ impl Document {
     pub fn has_unsaved_edits(&self, cx: &App) -> bool {
         !self.loading
             && self.diff.is_none()
-            && self.view.read(cx).editor().alternative_version() != self.saved_version
+            && self.pane.is_none()
+            && self.primary_view().read(cx).editor().alternative_version() != self.saved_version
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {
-        let ed = self.view.read(cx).editor();
-        if self.loading || self.diff.is_some() {
+        let ed = self.primary_view().read(cx).editor();
+        if self.loading || self.diff.is_some() || self.pane.is_some() {
             false
         } else if self.new_file {
             true
@@ -433,8 +547,11 @@ impl Workbench {
         self.groups.active_doc().and_then(|id| self.doc(id))
     }
 
+    /// The active group's view of the active document (cursor-sensitive features).
     pub fn active_view(&self) -> Option<Entity<EditorView>> {
-        self.active_document().map(|d| d.view.clone())
+        let group = self.groups.active_group().id;
+        self.active_document()
+            .map(|d| d.view_in(group).unwrap_or(d.primary_view()).clone())
     }
 
     fn index_of(&self, id: DocId) -> Option<usize> {
@@ -620,11 +737,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let group = self
-            .groups
-            .groups()
-            .iter()
-            .position(|g| g.contains(id))
+        // Where it is shown: the active group when that has it, else the first that does.
+        let group = Some(self.groups.active_index())
+            .filter(|g| self.groups.groups()[*g].contains(id))
+            .or_else(|| self.groups.groups().iter().position(|g| g.contains(id)))
             .unwrap_or(self.groups.active_index());
         let replaced = self.groups.open(id, mode, Some(group));
         self.drop_unshown(replaced);
@@ -644,17 +760,8 @@ impl Workbench {
         let id = self.next_doc_id;
         self.next_doc_id += 1;
         let saved_version = editor.alternative_version();
-        let settings = self.settings.for_language(editor.language().id);
-        let style = crate::settings::editor_style(&settings, cx);
-        let blinks = crate::settings::cursor_blinks(&settings);
-        let view = cx.new(|cx| {
-            let mut view = EditorView::new(editor, style, window, cx);
-            view.set_cursor_blinking(blinks, cx);
-            view
-        });
-        let subscription = cx.subscribe_in(&view, window, move |wb, _, ev, window, cx| {
-            wb.on_editor_event(id, ev.clone(), window, cx);
-        });
+        let group = self.groups.active_group().id;
+        let primary = self.make_view(id, group, editor, window, cx);
         let mut doc = Document {
             id,
             path,
@@ -662,8 +769,11 @@ impl Workbench {
             untitled,
             new_file: false,
             loading: false,
-            view,
+            cursor_group: Cell::new(primary.group),
+            primary,
+            others: Vec::new(),
             diff: None,
+            pane: None,
             meta,
             disk: None,
             conflict: false,
@@ -675,11 +785,112 @@ impl Workbench {
             agent_version: None,
             user_edited: false,
             indentation: None,
-            _subscription: subscription,
         };
         doc.name = doc_name(&doc, cx);
         self.documents.push(doc);
         id
+    }
+
+    /// A view of document `id` in `group` showing `editor`, styled by the settings of the
+    /// editor's language and wired to the document's event handler.
+    fn make_view(
+        &mut self,
+        id: DocId,
+        group: GroupId,
+        editor: Editor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocView {
+        let settings = self.settings.for_language(editor.language().id);
+        let style = crate::settings::editor_style(&settings, cx);
+        let blinks = crate::settings::cursor_blinks(&settings);
+        let view = cx.new(|cx| {
+            let mut view = EditorView::new(editor, style, window, cx);
+            view.set_cursor_blinking(blinks, cx);
+            view
+        });
+        let subscription = cx.subscribe_in(&view, window, move |wb, emitter, ev, window, cx| {
+            wb.on_editor_event(id, emitter.entity_id(), ev.clone(), window, cx);
+        });
+        DocView {
+            group,
+            view,
+            _subscription: subscription,
+        }
+    }
+
+    /// The view `doc` has in `group`, creating a sibling of the primary view on first use. The
+    /// new view starts where the view the user is in stands (cursor and scroll), as VS Code's
+    /// split does. A diff or pane tab has one view only.
+    pub(crate) fn ensure_view(
+        &mut self,
+        doc: DocId,
+        group: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<EditorView>> {
+        let d = self.doc(doc)?;
+        if let Some(view) = d.view_in(group) {
+            return Some(view.clone());
+        }
+        if d.diff.is_some() || d.pane.is_some() {
+            return Some(d.primary_view().clone());
+        }
+        let source = d
+            .views()
+            .map(|(_, v)| v)
+            .find(|v| v.read(cx).contains_focus())
+            .unwrap_or(d.primary_view())
+            .clone();
+        let (editor, scroll_x) = {
+            let source = source.read(cx);
+            let mut editor = source.editor().sibling();
+            editor.set_selections(source.editor().selections().clone());
+            editor.set_scroll_row(source.editor().scroll_row());
+            (editor, source.scroll_x())
+        };
+        let made = self.make_view(doc, group, editor, window, cx);
+        let view = made.view.clone();
+        view.update(cx, |v, cx| v.set_scroll_x(scroll_x, cx));
+        self.doc_mut(doc)?.others.push(made);
+        Some(view)
+    }
+
+    /// Drop the views of `doc` whose group no longer shows it; promote a view to primary if
+    /// the primary's group dropped it.
+    pub(crate) fn prune_views(&mut self, doc: DocId, _cx: &mut Context<Self>) {
+        let shown: Vec<GroupId> = self
+            .groups
+            .groups()
+            .iter()
+            .filter(|g| g.contains(doc))
+            .map(|g| g.id)
+            .collect();
+        if let Some(d) = self.doc_mut(doc) {
+            d.prune_views(&shown);
+        }
+    }
+
+    /// Every document has exactly one view per group that shows it.
+    pub(crate) fn sync_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut shown: Vec<(DocId, GroupId)> = Vec::new();
+        for g in self.groups.groups() {
+            shown.extend(g.tabs().iter().map(|t| (t.doc, g.id)));
+        }
+        // Nothing to do while the groups show what they showed.
+        if shown != self.synced_views {
+            let mut docs: Vec<DocId> = shown.iter().map(|(d, _)| *d).collect();
+            docs.sort_unstable();
+            docs.dedup();
+            for doc in docs {
+                self.prune_views(doc, cx);
+            }
+            for &(doc, group) in &shown {
+                self.ensure_view(doc, group, window, cx);
+            }
+            self.synced_views = shown;
+        }
+        self.follow_active_group();
     }
 
     /// Make `id` a diff tab.
@@ -718,7 +929,11 @@ impl Workbench {
             ..EditorOptions::default()
         };
         // A reload goes on from the old editor's version: see `Buffer::starting_at_version`.
-        let version = self.documents[ix].view.read(cx).editor().version();
+        let version = self.documents[ix]
+            .primary_view()
+            .read(cx)
+            .editor()
+            .version();
         let editor = Editor::new(
             Buffer::from_rope(loaded.rope).starting_at_version(version + 1),
             language,
@@ -734,12 +949,18 @@ impl Workbench {
         doc.changed_on_disk = false;
         doc.loading = false;
         doc.indentation = Some(indentation);
-        let view = doc.view.clone();
-        view.update(cx, |v, cx| {
-            v.set_editor(editor, cx);
-            v.set_style(style, cx);
-            v.set_cursor_blinking(blinks, cx);
-        });
+        // Every view takes the new text: the others get siblings of the primary's editor.
+        let siblings: Vec<Editor> = (0..doc.others.len()).map(|_| editor.sibling()).collect();
+        let mut editors = vec![editor];
+        editors.extend(siblings);
+        let views: Vec<_> = doc.views().map(|(_, v)| v.clone()).collect();
+        for (view, editor) in views.into_iter().zip(editors) {
+            view.update(cx, |v, cx| {
+                v.set_editor(editor, cx);
+                v.set_style(style.clone(), cx);
+                v.set_cursor_blinking(blinks, cx);
+            });
+        }
     }
 
     fn finish_open(
@@ -894,6 +1115,7 @@ impl Workbench {
     /// Focus the active group's editor (the workbench itself when the group is empty),
     /// reveal its tab, and refresh the title and status bar.
     pub fn focus_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_views(window, cx);
         if let Some(path) = self.active_document().and_then(|d| d.path.clone()) {
             let folder = self.folder.clone().unwrap_or_default();
             let already = crate::folder::storage(cx)
@@ -905,9 +1127,14 @@ impl Workbench {
         if std::mem::take(&mut self.preserve_focus) {
             // A single click in the tree: the editor shows, the tree keeps focus.
         } else {
-            match self.active_view() {
-                Some(view) => window.focus(&view.focus_handle(cx), cx),
-                None => window.focus(&self.focus_handle, cx),
+            let pane = self
+                .active_document()
+                .and_then(|d| d.pane.as_ref())
+                .map(|p| p.focus.clone());
+            match (pane, self.active_view()) {
+                (Some(handle), _) => window.focus(&handle, cx),
+                (None, Some(view)) => window.focus(&view.focus_handle(cx), cx),
+                (None, None) => window.focus(&self.focus_handle, cx),
             }
         }
         // `explorer.autoReveal`: the tree follows the active editor when it changes.
@@ -1063,7 +1290,7 @@ impl Workbench {
         };
         let dir = self.default_save_dir();
         let doc = &self.documents[ix];
-        if doc.loading || doc.diff.is_some() {
+        if doc.loading || doc.diff.is_some() || doc.pane.is_some() {
             return Task::ready(false);
         }
         self.documents[ix].conflict = false;
@@ -1080,7 +1307,7 @@ impl Workbench {
             .map_or(dir, Path::to_path_buf);
         // VS Code pushes an undo stop on save, so later typing is a new step and undoing it
         // returns to exactly the saved text.
-        doc.view.update(cx, |view, cx| {
+        doc.primary_view().update(cx, |view, cx| {
             view.update_editor(cx, |ed| ed.push_undo_stop())
         });
         let prompt = target
@@ -1121,7 +1348,7 @@ impl Workbench {
         if doc.loading || doc.agent_version.is_none() {
             return;
         }
-        let version = doc.view.read(cx).editor().alternative_version();
+        let version = doc.primary_view().read(cx).editor().alternative_version();
         if Some(version) != doc.agent_version && version != doc.saved_version {
             doc.user_edited = true;
         }
@@ -1176,7 +1403,7 @@ impl Workbench {
         let Some(ix) = self.index_of(id) else { return };
         let doc = &self.documents[ix];
         let Some(path) = doc.path.clone() else { return };
-        let ed = doc.view.read(cx).editor();
+        let ed = doc.primary_view().read(cx).editor();
         let (rope, version) = (ed.rope().clone(), ed.alternative_version());
         match nv_fs::save_checked(&path, &rope, &doc.meta, doc.disk) {
             Ok(stamp) => {
@@ -1240,7 +1467,7 @@ impl Workbench {
             return completion;
         };
         let doc = &mut self.documents[ix];
-        let version = doc.view.read(cx).editor().alternative_version();
+        let version = doc.primary_view().read(cx).editor().alternative_version();
         match (&mut doc.saves.running, &mut doc.saves.queued) {
             (Some(r), _) if r.version == version && r.path == path => r.waiters.push(done),
             (Some(_), Some(q)) => {
@@ -1286,7 +1513,7 @@ impl Workbench {
         let expected = (!force && doc.path.as_ref() == Some(&path))
             .then_some(doc.disk)
             .flatten();
-        let ed = doc.view.read(cx).editor();
+        let ed = doc.primary_view().read(cx).editor();
         let (rope, version) = (ed.rope().clone(), ed.alternative_version());
         let abandon = Arc::new(AtomicBool::new(false));
         doc.saves.running = Some(RunningSave {
@@ -1492,27 +1719,35 @@ impl Workbench {
             }
         };
         let path = doc.path.clone().unwrap_or_default();
-        let (selection, scroll_row, scroll_x) = {
-            let view = doc.view.read(cx);
-            let ed = view.editor();
-            (
-                ed.selections().primary().range(),
-                ed.scroll_row(),
-                view.scroll_x(),
-            )
-        };
+        // Each view keeps its own cursor and scroll.
+        let kept: Vec<_> = doc
+            .views()
+            .map(|(_, view)| {
+                let v = view.read(cx);
+                let ed = v.editor();
+                (
+                    ed.selections().primary().range(),
+                    ed.scroll_row(),
+                    v.scroll_x(),
+                )
+            })
+            .collect();
         self.install_loaded(ix, &path, loaded, cx);
-        let view = self.documents[ix].view.clone();
-        view.update(cx, |v, cx| {
-            v.update_editor(cx, |ed| {
-                let len = ed.rope().len_bytes();
-                let clip = |o: usize| ed.rope().clip(o.min(len), nv_text::Bias::Left);
-                let (a, b) = (clip(selection.start), clip(selection.end));
-                ed.set_selections(nv_text::Selections::single(nv_text::SelRange::new(a, b)));
-                ed.set_scroll_row(scroll_row);
+        // `install_loaded` keeps the views in order and in place.
+        let views: Vec<_> = self.documents[ix].views().map(|(_, v)| v.clone()).collect();
+        for (view, (selection, scroll_row, scroll_x)) in views.into_iter().zip(kept) {
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    let rope = ed.rope();
+                    let len = rope.len_bytes();
+                    let clip = |o: usize| rope.clip(o.min(len), nv_text::Bias::Left);
+                    let (a, b) = (clip(selection.start), clip(selection.end));
+                    ed.set_selections(nv_text::Selections::single(nv_text::SelRange::new(a, b)));
+                    ed.set_scroll_row(scroll_row);
+                });
+                v.set_scroll_x(scroll_x, cx);
             });
-            v.set_scroll_x(scroll_x, cx);
-        });
+        }
         // The editor is a new one: the servers close the old text and open the new, with
         // change tracking on (the one rule for every replacement of a document's text).
         self.lsp_open(id, cx);
@@ -1751,7 +1986,7 @@ impl Workbench {
         let asking: Vec<DocId> = ids
             .iter()
             .copied()
-            .filter(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
+            .filter(|id| self.closing_loses_edits(gid, *id, cx))
             .collect();
         self.confirm_close(gid, ids, asking, Vec::new(), window, cx);
     }
@@ -1770,11 +2005,11 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        asking.retain(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)));
+        asking.retain(|id| self.closing_loses_edits(gid, *id, cx));
         if asking.is_empty() {
             let version = |wb: &Self, id: DocId| {
                 wb.doc(id)
-                    .map(|d| d.view.read(cx).editor().alternative_version())
+                    .map(|d| d.primary_view().read(cx).editor().alternative_version())
             };
             asking = ids
                 .iter()
@@ -1784,7 +2019,7 @@ impl Workbench {
                         .iter()
                         .any(|(d, v)| d == id && version(self, *id) == Some(*v))
                 })
-                .filter(|id| self.doc(*id).is_some_and(|d| d.is_dirty(cx)))
+                .filter(|id| self.closing_loses_edits(gid, *id, cx))
                 .collect();
         }
         let Some(group) = self.groups.index_of_group(gid) else {
@@ -1793,7 +2028,7 @@ impl Workbench {
         };
         if asking.is_empty() {
             for id in ids {
-                self.remove_from_group(gid, id);
+                self.remove_from_group(gid, id, cx);
             }
             self.focus_active_editor(window, cx);
             return;
@@ -1832,7 +2067,7 @@ impl Workbench {
                     let mut declined = declined;
                     if let Some(v) = wb
                         .doc(first)
-                        .map(|d| d.view.read(cx).editor().alternative_version())
+                        .map(|d| d.primary_view().read(cx).editor().alternative_version())
                     {
                         declined.push((first, v));
                     }
@@ -1859,10 +2094,22 @@ impl Workbench {
         .detach();
     }
 
-    fn remove_from_group(&mut self, gid: GroupId, id: DocId) {
+    /// Closing `id`'s tab in group `gid` throws away unsaved edits: it is dirty and no other
+    /// group shows it (VS Code asks only when the last editor of a dirty working copy goes).
+    fn closing_loses_edits(&self, gid: GroupId, id: DocId, cx: &App) -> bool {
+        self.doc(id).is_some_and(|d| d.is_dirty(cx))
+            && !self
+                .groups
+                .groups()
+                .iter()
+                .any(|g| g.id != gid && g.contains(id))
+    }
+
+    fn remove_from_group(&mut self, gid: GroupId, id: DocId, cx: &mut Context<Self>) {
         if let Some(group) = self.groups.index_of_group(gid) {
             self.groups.close(group, id);
             self.drop_unshown(Some(id));
+            self.prune_views(id, cx);
         }
     }
 
@@ -1989,10 +2236,55 @@ impl Workbench {
     fn on_editor_event(
         &mut self,
         id: DocId,
+        from: gpui::EntityId,
         ev: EditorEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A pointer over an inactive group's view acts on that view for this event only.
+        if let Some(doc) = self.doc(id)
+            && let Some(group) = doc.group_of_view(from)
+        {
+            doc.cursor_group.set(group);
+        }
+        self.handle_editor_event(id, from, ev, window, cx);
+        self.follow_active_group();
+    }
+
+    /// Cursor-sensitive features act on the active group's view of each document.
+    fn follow_active_group(&self) {
+        let group = self.groups.active_group().id;
+        for doc in &self.documents {
+            if doc.view_in(group).is_some() {
+                doc.cursor_group.set(group);
+            }
+        }
+    }
+
+    /// The other views of document `id` follow what view `from` changed in the shared text.
+    fn catch_up_views(&mut self, id: DocId, from: gpui::EntityId, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(id) else { return };
+        let others: Vec<_> = doc
+            .views()
+            .map(|(_, v)| v.clone())
+            .filter(|v| v.entity_id() != from)
+            .collect();
+        for view in others {
+            view.update(cx, |v, cx| v.catch_up(cx));
+        }
+    }
+
+    fn handle_editor_event(
+        &mut self,
+        id: DocId,
+        from: gpui::EntityId,
+        ev: EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ev == EditorEvent::Changed {
+            self.catch_up_views(id, from, cx);
+        }
         if let EditorEvent::ContextMenu(position) = ev {
             self.show_editor_context_menu(id, position, window, cx);
             return;
@@ -2041,10 +2333,9 @@ impl Workbench {
         }
         if ev == EditorEvent::Focused
             && let Some(group) = self
-                .groups
-                .groups()
-                .iter()
-                .position(|g| g.active_doc() == Some(id))
+                .doc(id)
+                .and_then(|d| d.group_of_view(from))
+                .and_then(|g| self.groups.index_of_group(g))
         {
             self.groups.focus_group(group);
         }
@@ -2087,8 +2378,9 @@ impl Workbench {
 
     /// Re-apply the merged settings (and the current theme) to every open editor.
     pub fn apply_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_applied += 1;
         for doc in &mut self.documents {
-            let language = doc.view.read(cx).editor().language().id;
+            let language = doc.primary_view().read(cx).editor().language().id;
             let settings = self.settings.for_language(language);
             let style = crate::settings::editor_style(&settings, cx);
             let blinks = crate::settings::cursor_blinks(&settings);
@@ -2097,12 +2389,12 @@ impl Workbench {
             if reindent {
                 doc.indentation = Some(indentation);
             }
-            doc.view.update(cx, |v, cx| {
-                v.set_style(style, cx);
+            doc.for_each_view(cx, |v, cx| {
+                v.set_style(style.clone(), cx);
                 v.set_cursor_blinking(blinks, cx);
                 if reindent {
                     v.update_editor(cx, |ed| {
-                        let (tab_size, insert_spaces) = indentation.resolve(ed.rope());
+                        let (tab_size, insert_spaces) = indentation.resolve(&ed.rope());
                         ed.set_tab_size(tab_size);
                         ed.options.insert_spaces = insert_spaces;
                     });
@@ -2118,6 +2410,7 @@ impl Workbench {
     /// Window title, edited dot and status bar after any editor change. (Context keys are
     /// read from the focused editor on each keystroke, see [`Workbench::context`].)
     pub fn sync_editor_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_views(window, cx);
         let short = self.active_document().map(|d| d.short_title());
         let root = self.folder.as_deref().map(crate::folder::folder_name);
         let title = window_title(short.as_deref(), root.as_deref());
@@ -2149,10 +2442,10 @@ impl Workbench {
 
     /// VS Code's editor status bar items, left to right.
     pub fn status_items(&self, cx: &gpui::App) -> Vec<String> {
-        let Some(doc) = self.active_document() else {
+        let (Some(doc), Some(view)) = (self.active_document(), self.active_view()) else {
             return Vec::new();
         };
-        let ed = doc.view.read(cx).editor();
+        let ed = view.read(cx).editor();
         let (line, col) = ed.cursor_position();
         let selected = doc.selected_chars(ed);
         // VS Code `getSelectionLabel`.
@@ -2167,7 +2460,7 @@ impl Workbench {
         } else {
             format!("Tab Size: {}", ed.options.tab_size)
         };
-        let eol = match ed.buffer().line_ending() {
+        let eol = match ed.line_ending() {
             LineEnding::CrLf => "CRLF",
             LineEnding::Cr => "CR",
             LineEnding::Lf => "LF",
@@ -2188,13 +2481,16 @@ fn doc_name(doc: &Document, cx: &App) -> String {
     if let Some(diff) = &doc.diff {
         return diff.change.title.clone();
     }
+    if let Some(pane) = &doc.pane {
+        return pane.kind.title().to_string();
+    }
     if let Some(path) = &doc.path {
         return path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
     }
-    let rope = doc.view.read(cx).editor().rope();
+    let rope = doc.primary_view().read(cx).editor().rope();
     // 400 UTF-16 units are at most 1600 bytes.
     let line = rope.line_range(0);
     let first_line = rope.slice(line.start..line.end.min(line.start + 1600));
