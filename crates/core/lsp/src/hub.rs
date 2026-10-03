@@ -299,17 +299,18 @@ impl LspHub {
         self.dir_trusted(root)
     }
 
+    /// Whether `dir` outside the workspace folder is trusted. A restricted window starts no
+    /// language server at all, not even for a trusted folder (as VS Code's Restricted Mode
+    /// runs no extension that has not declared untrusted support).
     fn dir_trusted(&self, dir: &Path) -> bool {
-        match &self.root_trust {
-            Some(trust) => trust(dir),
-            None => self.trusted,
-        }
+        self.trusted && self.root_trust.as_ref().is_none_or(|trust| trust(dir))
     }
 
     /// Whether a server may hold the document at `path`: its root is allowed, and a file
     /// outside the workspace folder sits in a trusted directory too (the default client
     /// would otherwise serve it under another folder's trust).
     fn document_allowed(&self, path: &Path, root: &Path) -> bool {
+        let path = clean(path);
         if !self.root_allowed(root) {
             return false;
         }
@@ -928,6 +929,8 @@ impl LspHub {
     /// default client serves every file outside the workspace folders); the first of them
     /// roots it at its own folder.
     fn root_for(&self, path: &Path, spec: usize) -> PathBuf {
+        // `/ws/../u/x` is a file of `/u`, not of `/ws`.
+        let path = &clean(path);
         if let Some(ws) = &self.workspace
             && path.starts_with(ws)
         {
@@ -1052,6 +1055,28 @@ impl LspHub {
             }
         }
     }
+}
+
+/// `path` without `.` and `..` components (resolved lexically; a `..` at the root stays
+/// there). The workspace test and the trust lookups are made on this, so a path cannot name
+/// one folder and be judged as another.
+fn clean(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// The incremental content changes for `changes` applied to `before`; `None` when they do

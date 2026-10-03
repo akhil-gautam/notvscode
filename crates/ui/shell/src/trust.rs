@@ -286,7 +286,14 @@ impl RootTrustState {
             return false;
         };
         let (all_trusted, store) = &*state;
-        *all_trusted || store.is_path_trusted(&canonical_folder(dir))
+        if *all_trusted {
+            return true;
+        }
+        // A directory that cannot be resolved (deleted, a dangling link, unreadable) is not
+        // trusted, as `evaluate` has it.
+        dir.canonicalize()
+            .ok()
+            .is_some_and(|real| store.is_path_trusted(&real))
     }
 }
 

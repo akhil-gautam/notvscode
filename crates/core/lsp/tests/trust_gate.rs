@@ -151,17 +151,41 @@ fn a_file_outside_the_workspace_gets_no_server_unless_its_folder_is_trusted() {
 }
 
 #[test]
-fn an_untrusted_workspace_still_serves_an_outside_trusted_folder() {
+fn a_restricted_window_starts_no_server_not_even_for_a_trusted_folder() {
+    // VS Code's Restricted Mode runs no extension at all, so none serves another folder.
     let dirs = Arc::new(std::sync::Mutex::new(vec![PathBuf::from("/trusted")]));
     let (mut hub, launches) = rooted_hub(dirs);
     hub.set_trusted(false);
     hub.open(Path::new("/ws/a.fake"), "fake", &Rope::from_str("a"));
-    assert_eq!(
-        launches.load(Ordering::SeqCst),
-        0,
-        "the workspace is blocked"
-    );
     hub.open(Path::new("/trusted/b.fake"), "fake", &Rope::from_str("b"));
+    assert_eq!(launches.load(Ordering::SeqCst), 0);
+    // Trust arrives: the trusted folder's file is served too.
+    hub.set_trusted(true);
+    assert_eq!(launches.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_dotdot_path_is_judged_by_the_folder_it_names() {
+    let dirs = Arc::new(std::sync::Mutex::new(vec![PathBuf::from("/trusted")]));
+    let (mut hub, launches) = rooted_hub(dirs);
+    // `/ws/../u/x` is a file of `/u`: not of the workspace's server, and `/u` is not trusted.
+    let sneaky = PathBuf::from("/ws/../u/x.fake");
+    hub.open(&sneaky, "fake", &Rope::from_str("x"));
+    assert_eq!(launches.load(Ordering::SeqCst), 0);
+    assert!(hub.server_for(&sneaky).is_none());
+    // `.` and a `..` that stays inside are the same folder.
+    hub.open(
+        Path::new("/ws/./sub/../a.fake"),
+        "fake",
+        &Rope::from_str("a"),
+    );
+    assert_eq!(launches.load(Ordering::SeqCst), 1, "the workspace's server");
+    // And out of a trusted folder into an untrusted one.
+    hub.open(
+        Path::new("/trusted/../untrusted/y.fake"),
+        "fake",
+        &Rope::from_str("y"),
+    );
     assert_eq!(launches.load(Ordering::SeqCst), 1);
 }
 

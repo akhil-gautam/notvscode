@@ -136,19 +136,19 @@ fn trusting_the_folder_of_an_outside_file_gives_it_a_server_and_distrusting_take
     let (h, env) = window(cx);
     let (w, _) = env.folder("w");
     let (o, outside) = env.folder("o");
-    // The window itself stays restricted: only the outside folder is trusted.
     open_folder(&h, cx, &w);
     h.open(cx, &outside);
     settle(cx);
     assert!(!has_server(&h, cx));
+    // A restricted window starts no server, even for a trusted folder (as VS Code's
+    // Restricted Mode runs no extension).
     trust_path(&h, cx, &o, true);
+    settle(cx);
+    assert!(!has_server(&h, cx));
+    // Once the window is trusted too, the outside folder's file is served.
+    trust_path(&h, cx, &w, true);
     support::fake::ready(&h, cx);
     assert_eq!(env.roots(), std::slice::from_ref(&o));
-    assert!(
-        !h.window
-            .update(cx, |wb, _, _| wb.is_workspace_trusted())
-            .unwrap()
-    );
     trust_path(&h, cx, &o, false);
     settle(cx);
     assert!(!has_server(&h, cx), "its trust was withdrawn");
@@ -195,4 +195,94 @@ fn the_workspace_folder_and_its_trusted_files_still_get_their_server(cx: &mut Te
     h.open(cx, &file);
     support::fake::ready(&h, cx);
     assert_eq!(env.roots(), std::slice::from_ref(&h.dir));
+}
+
+/// A path to `target` that goes up out of the harness's folder and back down: `<dir>/../<tmp
+/// name>/...`.
+fn dotdot(h: &Harness, env: &Env, target: &Path) -> PathBuf {
+    let tmp_name = env.dir.path().file_name().unwrap();
+    let rest = target
+        .strip_prefix(env.dir.path().canonicalize().unwrap())
+        .unwrap();
+    h.dir.join("..").join(tmp_name).join(rest)
+}
+
+#[gpui::test]
+fn a_dotdot_path_is_judged_by_the_folder_it_names(cx: &mut TestAppContext) {
+    use nv_terminal::links::LinkTarget;
+    let (h, env) = window(cx);
+    open_folder(&h, cx, &h.dir.clone());
+    let (_, u_file) = env.folder("u");
+    let sneaky = dotdot(&h, &env, &u_file);
+    assert!(sneaky.components().any(|c| c.as_os_str() == ".."));
+    // A file link in the agent panel and Quick Open end in `open_path`; a terminal link has
+    // its own entry.
+    let p = sneaky.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_path(p, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let p = sneaky.clone();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_terminal_link(
+                LinkTarget::File {
+                    path: p,
+                    line: None,
+                    col: None,
+                },
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    settle(cx);
+    assert!(env.roots().is_empty(), "{:?}", env.roots());
+    // The tab is named by the folder it is in.
+    let path = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().path.clone())
+        .unwrap();
+    assert_eq!(path, Some(u_file));
+}
+
+#[gpui::test]
+fn a_directory_is_looked_up_by_its_real_path(cx: &mut TestAppContext) {
+    let (h, env) = window(cx);
+    open_folder(&h, cx, &h.dir.clone());
+    let (t, _) = env.folder("t");
+    let (u, _) = env.folder("u");
+    trust_path(&h, cx, &t, true);
+    // A link in the trusted folder to an untrusted one: its files are U's.
+    let to_u = t.join("to-u");
+    std::os::unix::fs::symlink(&u, &to_u).unwrap();
+    h.open(cx, &to_u.join("main.rs"));
+    settle(cx);
+    assert!(env.roots().is_empty(), "{:?}", env.roots());
+    // A link outside, to a trusted folder: its files are T's.
+    let l = env.dir.path().canonicalize().unwrap().join("l");
+    std::os::unix::fs::symlink(&t, &l).unwrap();
+    h.open(cx, &l.join("main.rs"));
+    support::fake::until(cx, "a server for the linked folder", |_| {
+        !env.roots().is_empty()
+    });
+    assert_eq!(env.roots(), std::slice::from_ref(&l));
+}
+
+#[gpui::test]
+fn a_directory_that_cannot_be_resolved_is_not_trusted(cx: &mut TestAppContext) {
+    let (h, env) = window(cx);
+    open_folder(&h, cx, &h.dir.clone());
+    let (o, file) = env.folder("o");
+    trust_path(&h, cx, &o, true);
+    h.open(cx, &file);
+    support::fake::ready(&h, cx);
+    // The folder goes (its entry stays in the store, and its lexical path still matches):
+    // a lookup that fails is a "no", not a "yes".
+    std::fs::remove_dir_all(&o).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| wb.refresh_trust(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!has_server(&h, cx));
 }

@@ -639,7 +639,7 @@ impl Workbench {
         };
         let mut first = None;
         for path in paths {
-            let path = std::path::absolute(&path).unwrap_or(path);
+            let path = absolute_clean(path);
             if let Some(id) = self.doc_for_path(&path) {
                 first.get_or_insert(id);
                 continue;
@@ -721,7 +721,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocId {
-        let path = std::path::absolute(&path).unwrap_or(path);
+        let path = absolute_clean(path);
         if let Some(id) = self.doc_for_any_path(&path) {
             return id;
         }
@@ -2610,4 +2610,27 @@ pub(crate) async fn update_workbench<R>(
             }
         }
     }
+}
+
+/// An absolute path with its `.` and `..` components resolved lexically: a document is named by
+/// the folder it is in, so `/ws/../u/x.rs` is `/u/x.rs` (the trust of the language servers is
+/// decided by it).
+pub(crate) fn absolute_clean(path: PathBuf) -> PathBuf {
+    use std::path::Component;
+    let absolute = std::path::absolute(&path).unwrap_or(path);
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
+            other => out.push(other),
+        }
+    }
+    out
 }
