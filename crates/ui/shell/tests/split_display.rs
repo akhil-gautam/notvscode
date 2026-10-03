@@ -2,6 +2,8 @@
 //! each (VS Code keeps one folding model per code editor) and wraps in both.
 mod support;
 
+use std::time::Duration;
+
 use gpui::TestAppContext;
 use support::{Harness, setup};
 
@@ -83,4 +85,44 @@ fn a_view_split_from_a_wrapped_one_wraps_at_once(cx: &mut TestAppContext) {
     let both = rows(&h, cx);
     assert_eq!(both.len(), 2);
     assert!(both.iter().all(|&n| n > 2), "{both:?}");
+}
+
+/// The fold regions of each view of the active document as (start, end, collapsed), in group order.
+fn regions(h: &Harness, cx: &mut TestAppContext) -> Vec<Vec<(u32, u32, bool)>> {
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_document()
+                .unwrap()
+                .views()
+                .map(|(_, v)| {
+                    let v = v.read(cx);
+                    v.editor()
+                        .folding()
+                        .regions()
+                        .iter()
+                        .map(|r| (r.start, r.end, r.collapsed))
+                        .collect()
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_view_that_does_not_edit_finds_the_regions_of_new_text(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_split(&h, cx, "small.txt", "a\n    b");
+    assert_eq!(
+        regions(&h, cx),
+        vec![vec![(0, 1, false)], vec![(0, 1, false)]]
+    );
+    // Typing a new indented block in the focused (second) view; the first only catches up.
+    cx.simulate_keystrokes(h.any, "cmd-down");
+    cx.simulate_input(h.any, "\nh\n    i\n        j");
+    cx.executor().advance_clock(Duration::from_millis(250));
+    let both = regions(&h, cx);
+    assert_eq!(both[0], both[1], "{both:?}");
+    // Typed lines inherit the indent of the line above, so only the deepest block is its own region.
+    assert!(both[0].contains(&(3, 4, false)), "{both:?}");
 }

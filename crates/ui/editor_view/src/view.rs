@@ -770,9 +770,16 @@ impl EditorView {
     /// Another view of the same file edited the shared text: follow it (selections, folds,
     /// decorations) and repaint. Announces nothing: the editing view already did.
     pub fn catch_up(&mut self, cx: &mut Context<Self>) {
+        let selections = self.editor.selections().clone();
         if self.editor.catch_up() {
             // Offsets of an IME composition belong to the text it started in.
             self.marked = None;
+            // The folding contribution of every editor of a model re-runs on its content
+            // changes, whoever made them.
+            self.schedule_fold_refresh(cx);
+            if *self.editor.selections() != selections {
+                self.schedule_fold_reveal(cx);
+            }
         }
         cx.notify();
     }
