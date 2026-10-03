@@ -431,12 +431,13 @@ impl Buffer {
         out
     }
 
-    /// The readers more than `behind` entries behind the newest change.
+    /// The readers `behind` or more entries behind the newest change (a reader that never reads
+    /// is `log_len()` behind).
     pub fn lagging_readers(&self, behind: usize) -> Vec<ReaderId> {
         let end = self.log_end();
         self.readers
             .iter()
-            .filter(|(_, next)| end.saturating_sub(**next) > behind as u64)
+            .filter(|(_, next)| end.saturating_sub(**next) >= behind as u64)
             .map(|(id, _)| ReaderId(*id))
             .collect()
     }

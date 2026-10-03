@@ -773,8 +773,8 @@ impl Editor {
     pub fn sibling_here(&self) -> Editor {
         let mut other = self.sibling();
         // Not `set_selections`: that would end the undo step the user is typing in.
-        other.selections = self.selections.clone();
-        other.find.start = self.selections.primary().head;
+        other.selections = clip_selections(&self.rope(), &self.selections);
+        other.find.start = other.selections.primary().head;
         other.set_scroll_row(self.scroll_row);
         other
     }

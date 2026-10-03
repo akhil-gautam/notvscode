@@ -633,3 +633,45 @@ fn a_pane_tab_is_never_shown_in_two_groups(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui::test]
+fn crossing_to_the_other_half_of_a_split_on_the_same_word_hovers_there(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    support::fake::ready(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    // The pointer events of the two halves, in the order a quick crossing delivers them
+    // (the left half's "left the text" event comes after the right half's "over a word").
+    let rest_on = |cx: &mut TestAppContext, index: usize, offset: Option<usize>| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let view = wb
+                    .active_document()
+                    .unwrap()
+                    .views()
+                    .nth(index)
+                    .unwrap()
+                    .1
+                    .clone();
+                view.update(cx, |_, cx| {
+                    cx.emit(nv_editor_view::EditorEvent::MouseHover(offset))
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    rest_on(cx, 0, Some(16));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    rest_on(cx, 1, Some(16));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    support::fake::until(cx, "the hover", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.hover_widget().is_some())
+            .unwrap()
+    });
+    assert_eq!(hover_in_views(&h, cx), [false, true]);
+}

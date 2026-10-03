@@ -168,6 +168,18 @@ fn a_remote_edit_ends_a_composition_in_the_other_view() {
 }
 
 #[test]
+fn a_sibling_made_from_a_stale_view_keeps_its_selections_inside_the_text() {
+    let mut left = editor("abc|");
+    let mut right = left.sibling();
+    right.set_selections(parse("abc|").1);
+    exec(&mut left, "deleteAllLeft");
+    assert_eq!(left.text(), "");
+    // `right` never caught up: its cursor still says 3 in a text of length 0.
+    let sibling = right.sibling_here();
+    assert_eq!(sibling.selections().primary().head, 0);
+}
+
+#[test]
 fn a_sibling_made_for_a_split_does_not_end_the_undo_step() {
     let mut left = editor("ab|c");
     type_into(&mut left, "X");

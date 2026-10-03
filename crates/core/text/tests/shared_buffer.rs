@@ -135,6 +135,10 @@ fn a_reader_that_never_reads_is_named_once_the_log_outgrows_the_warning_length()
         if i + 1 < LOG_WARN_LEN {
             assert!(b.lagging_readers(LOG_WARN_LEN).is_empty(), "not yet");
         }
+        if i + 1 == LOG_WARN_LEN {
+            // The instant the warning fires, it has to name the reader.
+            assert_eq!(b.lagging_readers(LOG_WARN_LEN), [never]);
+        }
     }
     let b = shared.borrow();
     assert!(b.log_len() > LOG_WARN_LEN, "the idle reader pins the log");

@@ -201,8 +201,8 @@ pub(crate) struct HoverState {
     shown: Option<Shown>,
     /// Numbers computations: a timer or reply of an older one does nothing.
     epoch: u64,
-    /// The document and word the pending computation is for.
-    pending: Option<(DocId, Range<usize>)>,
+    /// The document, view and word the pending computation is for.
+    pending: Option<(DocId, gpui::EntityId, Range<usize>)>,
     /// Numbers scheduled hides: moving back cancels one.
     hide_epoch: u64,
     /// The pointer is over the hover.
@@ -258,10 +258,10 @@ impl Workbench {
             self.hover_schedule_hide(window, cx);
         }
         let word = word_at(view.read(cx).editor(), offset).unwrap_or(offset..offset);
-        if self.hover.pending.as_ref() == Some(&(id, word.clone())) {
+        if self.hover.pending.as_ref() == Some(&(id, view.entity_id(), word.clone())) {
             return;
         }
-        self.hover.pending = Some((id, word));
+        self.hover.pending = Some((id, view.entity_id(), word));
         self.hover.epoch += 1;
         let epoch = self.hover.epoch;
         let delay = Duration::from_millis(settings.delay);
