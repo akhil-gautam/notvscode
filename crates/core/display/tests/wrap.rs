@@ -229,12 +229,31 @@ fn the_break_tables_match_the_bundle_defaults() {
     assert_eq!(BREAK_AFTER.chars().last(), Some('\u{ff63}'));
     assert_eq!(BREAK_BEFORE.chars().next(), Some('('));
     assert_eq!(BREAK_BEFORE.chars().last(), Some('\u{ff0b}'));
-    assert!(BREAK_AFTER.chars().all(|c| char_class(c) == 2));
-    assert!(BREAK_BEFORE.chars().all(|c| char_class(c) == 1));
+    // Bundle `dBi.get`: the CJK ranges (U+3040..U+30FF, U+3400..U+4DBF, U+4E00..U+9FFF) come
+    // before the break sets, so the members inside them are class 3; the latin-1 members
+    // (`¢ ° £ ¥`) are in the first 256 and keep their classes.
+    let in_cjk = |c: char| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}');
+    for c in BREAK_AFTER.chars() {
+        assert_eq!(char_class(c), if in_cjk(c) { 3 } else { 2 }, "{c:?}");
+    }
+    for c in BREAK_BEFORE.chars() {
+        assert_eq!(char_class(c), 1, "{c:?}");
+    }
+    assert_eq!(char_class('\u{30fc}'), 3, "the prolonged sound mark");
+    assert_eq!(char_class('\u{a2}'), 2);
+    assert_eq!(char_class('\u{a3}'), 1);
     assert_eq!(char_class('日'), 3);
     assert_eq!(char_class('a'), 0);
     assert!(can_break(' ', 'a', false));
     assert!(!can_break('a', ' ', false));
+}
+
+#[test]
+fn japanese_text_breaks_as_the_bundle_does() {
+    // Vectors from the bundle's `J3n`, byte offsets: `ー` is class 3 (it starts a row).
+    let at = |text: &str, column| compute_breaks(text, &spec(column)).map(|b| b.offsets);
+    assert_eq!(at("あいー", 4), Some(vec![6]));
+    assert_eq!(at("コンピューター用", 4), Some(vec![6, 12, 18]));
 }
 
 // Display mapping.

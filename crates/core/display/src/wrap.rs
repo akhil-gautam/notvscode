@@ -57,21 +57,22 @@ pub fn scans() -> u64 {
     SCANS.with(Cell::get)
 }
 
-/// The class of every ASCII char, and the sorted non-ASCII members of the two break sets.
+/// The class of every char below 256 (the bundle's first table), and the sorted members of
+/// the two break sets above that.
 struct Classes {
-    ascii: [u8; 128],
+    latin: [u8; 256],
     other: Vec<(char, u8)>,
 }
 
 fn classes() -> &'static Classes {
     static CLASSES: std::sync::OnceLock<Classes> = std::sync::OnceLock::new();
     CLASSES.get_or_init(|| {
-        let mut ascii = [0u8; 128];
+        let mut latin = [0u8; 256];
         let mut other = Vec::new();
         for (set, class) in [(BREAK_BEFORE, 1u8), (BREAK_AFTER, 2)] {
             for c in set.chars() {
-                if c.is_ascii() {
-                    ascii[c as usize] = class;
+                if (c as u32) < 256 {
+                    latin[c as usize] = class;
                 } else {
                     other.retain(|(o, _)| *o != c);
                     other.push((c, class));
@@ -79,22 +80,24 @@ fn classes() -> &'static Classes {
             }
         }
         other.sort();
-        Classes { ascii, other }
+        Classes { latin, other }
     })
 }
 
-/// 0 other, 1 break-before, 2 break-after, 3 CJK (`dBi`); the after set is applied last, so
-/// it wins over the others.
+/// 0 other, 1 break-before, 2 break-after, 3 CJK: the bundle's `dBi.get`. Below 256 the table
+/// (which holds `¢ ° £ ¥` too); then the CJK ranges, so the break-after members inside them
+/// (`ー` and the small kana) are 3; then the break sets. The after set wins over the before
+/// set where both name a char.
 pub fn char_class(c: char) -> u8 {
     let classes = classes();
-    if c.is_ascii() {
-        return classes.ascii[c as usize];
+    if (c as u32) < 256 {
+        return classes.latin[c as usize];
+    }
+    if matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}') {
+        return 3;
     }
     match classes.other.binary_search_by_key(&c, |(o, _)| *o) {
         Ok(i) => classes.other[i].1,
-        Err(_) if matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}') => {
-            3
-        }
         Err(_) => 0,
     }
 }
