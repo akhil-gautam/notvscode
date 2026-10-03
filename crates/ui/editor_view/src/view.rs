@@ -296,6 +296,11 @@ pub struct EditorView {
     pub(crate) sticky: crate::sticky::StickyViewState,
     /// Bumped by every change the 50 ms sticky refresh waits out.
     pub(crate) sticky_epoch: u64,
+    /// The overview ruler's marks of the last frame, with what they were made for.
+    pub(crate) overview_cache: Option<(
+        crate::overview::OverviewKey,
+        Vec<crate::overview::OverviewMark>,
+    )>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -349,6 +354,7 @@ impl EditorView {
             fold_refresh_epoch: 0,
             sticky: Default::default(),
             sticky_epoch: 0,
+            overview_cache: None,
             highlights: Vec::new(),
             word_highlights: Vec::new(),
             semantic_palette: Vec::new(),

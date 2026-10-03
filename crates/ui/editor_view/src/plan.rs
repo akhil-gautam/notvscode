@@ -701,6 +701,9 @@ pub struct RenderPlan {
     /// The sticky scroll widget over the top of the rows; `None` when it is off or nothing
     /// sticks. Set by the caller from [`crate::sticky::build_sticky`] (it needs the style).
     pub sticky: Option<crate::sticky::StickyPlan>,
+    /// The overview ruler in the vertical scrollbar's column. Set by the caller from
+    /// [`crate::overview::attach_overview`] (it needs the style).
+    pub overview: Option<crate::overview::OverviewPlan>,
 }
 
 /// A folding control in the line decorations lane (VS Code `.codicon-folding-*`): the chevron
@@ -1745,6 +1748,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         text_x,
         scroll_x,
         sticky: None,
+        overview: None,
     }
 }
 

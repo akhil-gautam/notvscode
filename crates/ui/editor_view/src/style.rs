@@ -96,6 +96,7 @@ pub struct EditorStyle {
     pub word_wrap_indicator_color: Hsla,
     /// The sticky scroll widget's colours.
     pub sticky: StickyStyle,
+    pub overview: OverviewStyle,
 }
 
 /// `editorStickyScroll.*`: the widget's text area, its line numbers panel, a hovered line, the
@@ -122,6 +123,73 @@ impl StickyStyle {
             shadow: get("editorStickyScroll.shadow")
                 .or_else(|| get("scrollbar.shadow"))
                 .unwrap_or_else(gpui::transparent_black),
+        }
+    }
+}
+
+/// The overview ruler's colours as 0xRRGGBBAA (they are group keys of its collector); `None`:
+/// the theme has no colour, and the decoration is not drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverviewStyle {
+    pub find: Option<u32>,
+    pub selection_highlight: Option<u32>,
+    pub word_read: Option<u32>,
+    pub word_write: Option<u32>,
+    pub word_text: Option<u32>,
+    pub range: Option<u32>,
+    pub error: Option<u32>,
+    pub warning: Option<u32>,
+    pub info: Option<u32>,
+    pub bracket: Option<u32>,
+    pub modified: Option<u32>,
+    pub added: Option<u32>,
+    pub deleted: Option<u32>,
+    pub border: Option<u32>,
+    pub background: Option<u32>,
+    /// The editor's background, the ruler's with the minimap on.
+    pub editor_background: u32,
+    /// The cursor colours at alpha x 0.7 (`transparent(.7)`).
+    pub cursor: Option<u32>,
+    pub cursor_primary: Option<u32>,
+    pub cursor_secondary: Option<u32>,
+}
+
+/// A colour as 0xRRGGBBAA.
+pub fn rgba_u32(c: nv_theme::Rgba) -> u32 {
+    let byte = |v: f32| (f64::from(v) * 255.0).round().clamp(0.0, 255.0) as u32;
+    byte(c.r) << 24 | byte(c.g) << 16 | byte(c.b) << 8 | byte(c.a)
+}
+
+impl OverviewStyle {
+    pub fn from_theme(theme: &Theme, editor_background: nv_theme::Rgba) -> Self {
+        let get = |key: &str| theme.color(key).map(rgba_u32);
+        // `transparent(.7)`: the byte rounds in f64, where 0.7 x 255 is exactly half a byte.
+        let fade = |key: &str| {
+            theme.color(key).map(|c| {
+                let a = (f64::from(c.a) * 0.7 * 255.0).round().clamp(0.0, 255.0) as u32;
+                rgba_u32(c) & !0xff | a
+            })
+        };
+        Self {
+            find: get("editorOverviewRuler.findMatchForeground"),
+            selection_highlight: get("editorOverviewRuler.selectionHighlightForeground"),
+            word_read: get("editorOverviewRuler.wordHighlightForeground"),
+            word_write: get("editorOverviewRuler.wordHighlightStrongForeground"),
+            word_text: get("editorOverviewRuler.wordHighlightTextForeground"),
+            range: get("editorOverviewRuler.rangeHighlightForeground"),
+            error: get("editorOverviewRuler.errorForeground"),
+            warning: get("editorOverviewRuler.warningForeground"),
+            info: get("editorOverviewRuler.infoForeground"),
+            bracket: get("editorOverviewRuler.bracketMatchForeground"),
+            modified: get("editorOverviewRuler.modifiedForeground"),
+            added: get("editorOverviewRuler.addedForeground"),
+            deleted: get("editorOverviewRuler.deletedForeground"),
+            border: get("editorOverviewRuler.border"),
+            background: get("editorOverviewRuler.background"),
+            editor_background: rgba_u32(editor_background),
+            cursor: fade("editorCursor.foreground"),
+            cursor_primary: fade("editorMultiCursor.primary.foreground"),
+            cursor_secondary: fade("editorMultiCursor.secondary.foreground"),
         }
     }
 }
@@ -566,6 +634,10 @@ impl EditorStyle {
                 .map(hsla)
                 .unwrap_or(foreground),
             sticky: StickyStyle::from_theme(theme, background),
+            overview: OverviewStyle::from_theme(
+                theme,
+                theme.color_or("editor.background", magenta),
+            ),
         }
     }
 

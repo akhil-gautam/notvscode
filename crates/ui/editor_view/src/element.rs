@@ -67,6 +67,45 @@ pub struct Prepaint {
     zone_arrows: Vec<(nv_editor::ZoneId, Hsla)>,
 }
 
+/// The overview ruler: background, the marks in their lanes, the cursors in the full lane,
+/// then the border (VS Code's canvas, in this order).
+fn paint_overview(
+    window: &mut Window,
+    origin: gpui::Point<Pixels>,
+    ruler: &crate::overview::OverviewPlan,
+) {
+    use crate::overview::Lane;
+    let colour = |rgba: u32| -> Hsla { gpui::rgba(rgba).into() };
+    let at = |x: f32, y: f32, w: f32, h: f32| {
+        Bounds::new(
+            point(origin.x + px(x), origin.y + px(y)),
+            size(px(w), px(h)),
+        )
+    };
+    let area = at(ruler.x, 0.0, ruler.width, ruler.height);
+    if let Some(background) = ruler.background {
+        window.paint_quad(fill(area, colour(background)));
+    }
+    window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+        for mark in &ruler.marks {
+            let (x, w) = ruler.lane_span(mark.lane);
+            window.paint_quad(fill(at(x, mark.y, w, mark.h), colour(mark.rgba)));
+        }
+        let (x, w) = ruler.lane_span(Lane::Full);
+        for cursor in &ruler.cursors {
+            window.paint_quad(fill(at(x, cursor.y, w, cursor.h), colour(cursor.rgba)));
+        }
+        if let Some(border) = ruler.border {
+            let line = 1.0 / ruler.ratio;
+            window.paint_quad(fill(at(ruler.x, 0.0, line, ruler.height), colour(border)));
+            window.paint_quad(fill(
+                at(ruler.x + line, 0.0, ruler.width - line, line),
+                colour(border),
+            ));
+        }
+    });
+}
+
 /// The sticky scroll widget: shadow, then each line (the last one first, as it is under the
 /// others) with its numbers panel, tint, fold icon and text, clipped to the widget's box.
 fn paint_sticky(
@@ -726,6 +765,14 @@ impl Element for EditorElement {
                 &state,
             );
             crate::sticky::attach_sticky(&mut plan, &mut view.editor, &style, &metrics, &state);
+            crate::overview::attach_overview(
+                &mut plan,
+                &view.editor,
+                &style,
+                &metrics,
+                &state,
+                &mut view.overview_cache,
+            );
             // The focus follows the widget: it goes with the lines, and stays inside them.
             view.sticky.focused = match (&plan.sticky, view.sticky.focused) {
                 (Some(s), Some(i)) => Some(i.min(s.lines.len() - 1)),
@@ -1143,6 +1190,9 @@ impl Element for EditorElement {
                     q.background = c.into();
                     window.paint_quad(q);
                 }
+            }
+            if let Some(ruler) = &plan.overview {
+                paint_overview(window, origin, ruler);
             }
             if let (Some(widget), Some(paints)) = (&plan.sticky, &prepaint.sticky) {
                 paint_sticky(window, cx, style, origin, lh, widget, paints);

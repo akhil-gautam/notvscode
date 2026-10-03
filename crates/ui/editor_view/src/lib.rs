@@ -10,6 +10,7 @@ mod inline;
 mod input;
 mod link;
 mod message;
+pub mod overview;
 pub mod plan;
 pub mod scrollbars;
 pub mod sticky;
