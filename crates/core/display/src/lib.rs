@@ -675,6 +675,49 @@ impl DisplayMap {
         start..self.columns_of(rope, end_row, indent, columns, |_, _, _| {})
     }
 
+    /// Like [`DisplayMap::render_range`], one range per run of consecutive buffer rows: the
+    /// text a fold hides between two visible rows is not part of any range, so highlights and
+    /// brackets are read for what is drawn only.
+    pub fn render_ranges(&self, rope: &Rope, rows: Range<u32>) -> Vec<Range<usize>> {
+        self.run_ranges(rope, rows, |_, range, _| {
+            range.start + render_len(rope, range.clone()).0
+        })
+    }
+
+    /// Like [`DisplayMap::column_range`], one range per run of consecutive buffer rows.
+    pub fn column_ranges(&self, rope: &Rope, rows: Range<u32>, columns: u32) -> Vec<Range<usize>> {
+        self.run_ranges(rope, rows, |map, range, indent| {
+            map.columns_of(rope, range, indent, columns, |_, _, _| {})
+        })
+    }
+
+    fn run_ranges(
+        &self,
+        rope: &Rope,
+        rows: Range<u32>,
+        end_of: impl Fn(&Self, Range<usize>, u32) -> usize,
+    ) -> Vec<Range<usize>> {
+        let last = rows.end.min(self.row_count(rope));
+        let mut runs: Vec<Range<usize>> = Vec::new();
+        if rows.start >= last {
+            return runs;
+        }
+        let (mut buffer_row, mut wrap_index) = self.locate(rope, rows.start);
+        let mut previous: Option<u32> = None;
+        for _ in rows.start..last {
+            let (range, indent, _) = self.segment(rope, buffer_row, wrap_index);
+            let start = range.start;
+            let end = end_of(self, range, indent).max(start);
+            match runs.last_mut() {
+                Some(run) if previous.is_some_and(|p| buffer_row <= p + 1) => run.end = end,
+                _ => runs.push(start..end),
+            }
+            previous = Some(buffer_row);
+            (buffer_row, wrap_index) = self.step(rope, buffer_row, wrap_index);
+        }
+        runs
+    }
+
     /// For each of `rows` (clamped to the document), the runs of its first `columns` visual
     /// columns that paint something, as `lines` renders them: tabs and other whitespace are
     /// gaps and a control char paints its picture. No row text is built.

@@ -168,3 +168,18 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn ranges_are_split_where_a_fold_hides_rows() {
+    let rope = Rope::from_str(TEXT);
+    let mut map = DisplayMap::new(4);
+    map.set_hidden(&rope, vec![1..3]);
+    // display rows 0..3 are buffer rows 0, 3, 4: row 0 apart, then rows 3 and 4 together.
+    let ranges = map.render_ranges(&rope, 0..3);
+    assert_eq!(ranges.len(), 2, "{ranges:?}");
+    assert_eq!(ranges[0].start, 0);
+    assert_eq!(ranges[1], 6..9);
+    assert_eq!(map.render_ranges(&rope, 1..3), vec![6..9]);
+    assert_eq!(map.column_ranges(&rope, 0..3, 80), ranges);
+    assert!(map.render_ranges(&rope, 7..9).is_empty());
+}

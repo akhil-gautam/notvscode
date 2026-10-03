@@ -472,12 +472,11 @@ impl Element for EditorElement {
                         view.row_builds += 1;
                         // The rows' bracket colours: the editor reads the text around them, once.
                         let brackets: Rc<[BracketMark]> = if style.brackets.enabled {
-                            let range = view
-                                .editor
-                                .display_map()
-                                .render_range(&view.editor.rope(), rows.clone());
                             view.editor
-                                .bracket_marks(range, style.brackets.independent_color_pool)
+                                .bracket_marks_in_rows(
+                                    rows.clone(),
+                                    style.brackets.independent_color_pool,
+                                )
                                 .into()
                         } else {
                             Rc::default()

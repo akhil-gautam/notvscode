@@ -8,19 +8,32 @@ use std::ops::Range;
 impl Editor {
     /// Display rows `rows` with their syntax highlights (one highlight query per call).
     pub fn display_lines(&mut self, rows: Range<u32>) -> Vec<DisplayLine> {
-        let range = self.display_map.render_range(&self.rope(), rows.clone());
-        let highlights = self.highlights(range);
+        let ranges = self.display_map.render_ranges(&self.rope(), rows.clone());
+        let highlights = self.highlights_in(ranges);
         self.display_map
             .lines_with(&self.rope(), rows, &highlights, &self.injection_flat)
+    }
+
+    /// The bracket colours of display rows `rows`.
+    pub fn bracket_marks_in_rows(
+        &mut self,
+        rows: Range<u32>,
+        independent: bool,
+    ) -> Vec<crate::BracketMark> {
+        let ranges = self.display_map.render_ranges(&self.rope(), rows);
+        ranges
+            .into_iter()
+            .flat_map(|range| self.bracket_marks(range, independent))
+            .collect()
     }
 
     /// The painted columns of `rows` within their first `columns` (the minimap's view of
     /// them), highlighted with one query over just those columns.
     pub fn column_runs(&mut self, rows: Range<u32>, columns: u32) -> Vec<ColumnRuns> {
-        let range = self
+        let ranges = self
             .display_map
-            .column_range(&self.rope(), rows.clone(), columns);
-        let highlights = self.highlights(range);
+            .column_ranges(&self.rope(), rows.clone(), columns);
+        let highlights = self.highlights_in(ranges);
         self.display_map
             .column_runs(&self.rope(), rows, &highlights, columns)
     }

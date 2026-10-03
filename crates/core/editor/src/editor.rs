@@ -358,6 +358,16 @@ impl Editor {
         }
     }
 
+    /// The highlights of each of `ranges` (ascending, apart), as one sorted list: a query per
+    /// run of visible rows, so text a fold hides is neither read nor counted against the
+    /// query's size cap.
+    pub fn highlights_in(&mut self, ranges: Vec<Range<usize>>) -> Vec<(Range<usize>, HighlightId)> {
+        ranges
+            .into_iter()
+            .flat_map(|range| self.highlights(range))
+            .collect()
+    }
+
     /// The brackets of `range` (whole lines are read) with the class each is coloured by,
     /// sorted. `independent` is `editor.bracketPairColorization.independentColorPoolPerBracketType`.
     /// Empty for a text over [`crate::brackets::MAX_BRACKET_UTF16`].
