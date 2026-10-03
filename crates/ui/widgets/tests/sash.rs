@@ -5,6 +5,9 @@ use gpui::{
 use nv_widgets::sash::{SASH_HOVER_DELAY_MS, SashAxis, SashColors, sash};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
+#[derive(Clone)]
+struct OtherDrag;
+
 struct Host {
     resets: Rc<Cell<u32>>,
 }
@@ -23,15 +26,29 @@ impl Render for Host {
             window,
             cx,
         );
-        div().size_full().relative().child(
-            strip
-                .debug_selector(|| "edge".into())
-                .absolute()
-                .left(px(100.))
-                .top_0()
-                .bottom_0()
-                .w(px(4.)),
-        )
+        div()
+            .size_full()
+            .relative()
+            // Something else to drag, for the test that a finished sash drag leaves no trace.
+            .child(
+                div()
+                    .id("other")
+                    .absolute()
+                    .left(px(300.))
+                    .top(px(300.))
+                    .w(px(50.))
+                    .h(px(50.))
+                    .on_drag(OtherDrag, |_, _, _, cx| cx.new(|_| gpui::Empty)),
+            )
+            .child(
+                strip
+                    .debug_selector(|| "edge".into())
+                    .absolute()
+                    .left(px(100.))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(4.)),
+            )
     }
 }
 
@@ -103,4 +120,53 @@ fn a_double_click_runs_on_reset(cx: &mut TestAppContext) {
     click(&mut vcx, at, 2);
     vcx.run_until_parked();
     assert_eq!(resets.get(), 1, "two clicks are");
+}
+
+#[gpui::test]
+fn a_finished_drag_does_not_light_the_sash_in_a_later_drag(cx: &mut TestAppContext) {
+    let (mut vcx, _) = setup(cx);
+    // Drag the sash and let go away from it.
+    vcx.simulate_mouse_down(
+        point(px(102.), px(40.)),
+        gpui::MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(
+        point(px(200.), px(40.)),
+        Some(gpui::MouseButton::Left),
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(
+        point(px(220.), px(40.)),
+        Some(gpui::MouseButton::Left),
+        Modifiers::none(),
+    );
+    assert!(hover_painted(&mut vcx), "lit while it is dragged");
+    vcx.simulate_mouse_up(
+        point(px(220.), px(40.)),
+        gpui::MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    assert!(!hover_painted(&mut vcx), "dark when the drag ends");
+    // Another thing is dragged: the sash stays dark.
+    vcx.simulate_mouse_down(
+        point(px(310.), px(310.)),
+        gpui::MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(
+        point(px(330.), px(330.)),
+        Some(gpui::MouseButton::Left),
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(
+        point(px(340.), px(340.)),
+        Some(gpui::MouseButton::Left),
+        Modifiers::none(),
+    );
+    assert!(
+        !hover_painted(&mut vcx),
+        "an unrelated drag does not light it"
+    );
 }

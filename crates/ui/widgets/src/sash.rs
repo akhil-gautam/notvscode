@@ -98,7 +98,17 @@ pub fn sash(
         })
         .on_drag(drag, move |_, _, _, cx| {
             drag_state.update(cx, |s, _: &mut Context<SashState>| s.dragging = true);
-            cx.new(|_| Empty)
+            // The drag's view goes when the drag ends, wherever the button is let go.
+            let marker = cx.new(|_| Empty);
+            let ended = drag_state.clone();
+            cx.observe_release(&marker, move |_, cx| {
+                ended.update(cx, |s, cx| {
+                    s.dragging = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+            marker
         })
         .on_click(move |ev, window, cx| {
             if ev.click_count() >= 2 {
