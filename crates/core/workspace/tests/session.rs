@@ -499,3 +499,34 @@ fn the_setting_names_are_the_bundles() {
     }
     assert_eq!(RestoreSetting::parse("everything"), None);
 }
+
+#[test]
+fn the_last_closed_window_comes_back_when_none_are_listed() {
+    use RestoreSetting::{All, Folders, None as Nothing, One, Preserve};
+    // Closing the only window and quitting leaves it as `last_active` alone.
+    let mut s = state(vec![window(Some("/proj/one"), "one")], None);
+    s.close_window(window(Some("/proj/one"), "one"), false);
+    assert!(s.windows.is_empty());
+    for setting in [All, Folders, Preserve, One] {
+        assert_eq!(ids(&plan(setting, &s, &[], &[])), ["one"], "{setting}");
+    }
+    assert_eq!(ids(&plan(Nothing, &s, &[], &[])), ["-"]);
+    // An empty window is not a folder: `folders` has nothing to reopen.
+    let mut empty = state(vec![window(None, "e")], None);
+    empty.close_window(window(None, "e"), false);
+    assert_eq!(ids(&plan(Folders, &empty, &[], &[])), ["-"]);
+    assert_eq!(ids(&plan(All, &empty, &[], &[])), ["e"]);
+    // A listed window wins: `last_active` is not opened twice.
+    let listed = state(vec![window(Some("/proj/two"), "two")], Some("two"));
+    assert_eq!(ids(&plan(All, &listed, &[], &[])), ["two"]);
+    // Files on the command line go to it, replacing its editors.
+    let with_files = plan(All, &s, &[], &["/proj/one/x.rs"]);
+    assert_eq!(with_files.len(), 1);
+    assert_eq!(with_files[0].open_files, [p("/proj/one/x.rs")]);
+    assert!(!with_files[0].restore_editors);
+    // Its folder gone: nothing to restore, one empty window.
+    let gone = plan_restore(All, &s, &Launch::default(), true, &|path| {
+        path != Path::new("/proj/one")
+    });
+    assert_eq!(ids(&gone), ["-"]);
+}

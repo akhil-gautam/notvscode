@@ -608,6 +608,27 @@ fn a_window_with_no_folder_no_tabs_and_the_default_layout_writes_no_session(
 }
 
 #[gpui::test]
+fn closing_an_empty_window_last_leaves_nothing_to_reopen(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    git::open_folder(&h, cx, &h.dir.clone());
+    h.window
+        .update(cx, |wb, window, cx| wb.close_window(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        stored(cx).last_active.is_some(),
+        "the project window is the last one"
+    );
+    // A new empty window opens and is the last one to close: that is what comes back.
+    let empty = new_window(cx);
+    empty
+        .update(cx, |wb, window, cx| wb.close_window(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(stored(cx).is_empty(), "{:?}", stored(cx));
+}
+
+#[gpui::test]
 fn a_changed_window_replaces_its_own_entry_only(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     let w2 = new_window(cx);

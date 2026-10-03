@@ -137,7 +137,16 @@ fn the_bounds_env_disables_restore_and_session_writes() {
 }
 
 #[test]
-fn a_corrupt_session_opens_an_empty_window() {
+fn closing_the_last_window_and_quitting_reopens_it() {
+    let mut s = storage();
+    s.session.windows.clear();
+    let plans = windows_to_open(&[], &s, &env(RestoreSetting::All));
+    assert_eq!(folders(&plans), vec![Some("/work/b")]);
+    assert!(plans[0].restore_editors);
+}
+
+#[test]
+fn nothing_saved_opens_an_empty_window() {
     let plans = windows_to_open(&[], &Storage::default(), &env(RestoreSetting::All));
     assert_eq!(plans, vec![WindowPlan::default()]);
 }

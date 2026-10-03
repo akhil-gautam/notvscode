@@ -465,13 +465,16 @@ pub fn plan_restore(
         return vec![plan];
     }
 
+    // The windows that were open; with none listed (the last one was closed and the app quit)
+    // the one closed last (VS Code reopens `lastActiveWindow`).
+    let open: Vec<&WindowSession> = if saved.windows.is_empty() {
+        saved.last_active.iter().collect()
+    } else {
+        saved.windows.iter().collect()
+    };
     let selected: Vec<&WindowSession> = match setting {
-        RestoreSetting::All | RestoreSetting::Preserve => saved.windows.iter().collect(),
-        RestoreSetting::Folders => saved
-            .windows
-            .iter()
-            .filter(|w| w.folder.is_some())
-            .collect(),
+        RestoreSetting::All | RestoreSetting::Preserve => open,
+        RestoreSetting::Folders => open.into_iter().filter(|w| w.folder.is_some()).collect(),
         RestoreSetting::One => saved
             .last_active
             .as_ref()

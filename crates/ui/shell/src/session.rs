@@ -548,8 +548,10 @@ impl Workbench {
         update_storage(cx, |s| {
             if hollow {
                 s.session.windows.retain(|w| w.backup_id != ws.backup_id);
+                // The last window to close was an empty one: that is what reopens.
                 if !others_remain {
                     s.session.windows.clear();
+                    s.session.last_active = None;
                 }
             } else {
                 s.session.close_window(ws, others_remain);
