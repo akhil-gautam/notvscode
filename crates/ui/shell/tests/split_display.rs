@@ -157,3 +157,19 @@ fn a_view_that_does_not_edit_finds_the_regions_of_new_text(cx: &mut TestAppConte
     // Typed lines inherit the indent of the line above, so only the deepest block is its own region.
     assert!(both[0].contains(&(3, 4, false)), "{both:?}");
 }
+
+#[gpui::test]
+fn a_view_split_from_a_folded_one_starts_with_the_same_folds(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.file("tree.txt", TREE);
+    h.open(cx, &path);
+    cx.simulate_keystrokes(h.any, "cmd-k cmd-0");
+    assert_eq!(rows(&h, cx), vec![2]);
+    // VS Code restores the shared view state, collapsed regions included, into the new editor.
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    let both = folds(&h, cx);
+    assert_eq!(both.len(), 2);
+    assert!(!both[0].0.is_empty(), "{both:?}");
+    assert_eq!(both[0], both[1]);
+    assert_eq!(rows(&h, cx), vec![2, 2]);
+}

@@ -845,6 +845,8 @@ impl Workbench {
         let (editor, scroll_x) = {
             let source = source.read(cx);
             let mut editor = source.editor().sibling();
+            // The scroll row counts display rows: fold first so it names the same line.
+            editor.apply_folded_ranges(&source.editor().folded_ranges());
             editor.set_selections(source.editor().selections().clone());
             editor.set_scroll_row(source.editor().scroll_row());
             (editor, source.scroll_x())
