@@ -121,6 +121,7 @@ impl Layer {
             "editor.semanticHighlighting.enabled": "configuredByTheme",
             "workbench.colorTheme": "Dark 2026",
             "workbench.iconTheme": "vs-seti",
+            "workbench.sash.hoverDelay": 300,
             "workbench.editor.preventPinnedEditorClose": "keyboardAndMouse",
             "workbench.editor.enablePreview": true,
             "workbench.editor.restoreEditors": true,

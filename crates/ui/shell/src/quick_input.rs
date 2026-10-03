@@ -189,11 +189,22 @@ impl Workbench {
     /// side bar's views and the panel while they are showing. Anything else (an editor,
     /// possibly of a tab closed meanwhile) falls back to the active editor.
     fn restorable_focus(&self, handle: &gpui::FocusHandle, cx: &App) -> bool {
+        self.part_of_focus(handle, cx).is_some()
+    }
+
+    /// The part (secondary side bar, panel, side bar) whose long-lived focus target `handle`
+    /// is, while that part shows.
+    pub(crate) fn part_of_focus(
+        &self,
+        handle: &gpui::FocusHandle,
+        cx: &App,
+    ) -> Option<crate::part_sizes::Part> {
+        use crate::part_sizes::Part;
         // The chat input (and the chat view around it) while the secondary side bar shows.
         if self.aux_visible {
             let chat = self.agent_panel.read(cx);
             if *handle == chat.input().focus_handle(cx) || *handle == chat.focus_handle(cx) {
-                return true;
+                return Some(Part::AuxBar);
             }
         }
         if self.panel_visible
@@ -203,25 +214,25 @@ impl Workbench {
                     .all()
                     .any(|t| *handle == t.view.focus_handle(cx)))
         {
-            return true;
+            return Some(Part::Panel);
         }
         if !self.sidebar_visible {
-            return false;
+            return None;
         }
-        match self.sidebar_view {
-            crate::search_view::SidebarView::Explorer => *handle == self.explorer_focus,
-            crate::search_view::SidebarView::Search => self.search.as_ref().is_some_and(|s| {
-                [&s.query, &s.replace, &s.include, &s.exclude]
-                    .iter()
-                    .any(|input| *handle == input.focus_handle(cx))
-            }),
-            crate::search_view::SidebarView::References => false,
-            crate::search_view::SidebarView::Scm => self
-                .scm
-                .view
-                .as_ref()
-                .is_some_and(|v| *handle == v.list_focus || *handle == v.input.focus_handle(cx)),
-        }
+        let in_side_bar =
+            match self.sidebar_view {
+                crate::search_view::SidebarView::Explorer => *handle == self.explorer_focus,
+                crate::search_view::SidebarView::Search => self.search.as_ref().is_some_and(|s| {
+                    [&s.query, &s.replace, &s.include, &s.exclude]
+                        .iter()
+                        .any(|input| *handle == input.focus_handle(cx))
+                }),
+                crate::search_view::SidebarView::References => false,
+                crate::search_view::SidebarView::Scm => self.scm.view.as_ref().is_some_and(|v| {
+                    *handle == v.list_focus || *handle == v.input.focus_handle(cx)
+                }),
+            };
+        in_side_bar.then_some(Part::SideBar)
     }
 
     /// The picker lost the focus to a click elsewhere: close it and leave the focus where

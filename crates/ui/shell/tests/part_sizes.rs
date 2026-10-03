@@ -1,0 +1,121 @@
+use nv_shell::layout::PanelPosition::Bottom;
+use nv_shell::part_sizes::{DragOutcome::*, Part::*, *};
+
+#[test]
+fn defaults_follow_min_of_the_constant_and_a_quarter_of_the_window() {
+    let d = PartSizes::defaults((1440.0, 900.0));
+    assert_eq!((d.sidebar, d.aux, d.panel), (300.0, 292.0, 200.0));
+    let d = PartSizes::defaults((800.0, 600.0));
+    assert_eq!(
+        (d.sidebar, d.aux),
+        (200.0, 200.0),
+        "W/4 under the constants"
+    );
+}
+
+#[test]
+fn dragging_the_side_bar_under_half_its_minimum_hides_it() {
+    // 1000 shared by the side bar and the editor beside it.
+    let drag = |target: f32, visible| {
+        PartSizes::drag(SideBar, Bottom, 1000.0, 300.0, target - 300.0, visible)
+    };
+    assert_eq!(drag(170.0, true), Size(170.0));
+    assert_eq!(
+        drag(100.0, true),
+        Size(170.0),
+        "between half and the minimum it stays at the minimum"
+    );
+    assert_eq!(drag(86.0, true), Size(170.0));
+    assert_eq!(
+        drag(84.0, true),
+        Hide,
+        "under 170 - floor(170/2) = 85 it snaps shut"
+    );
+    assert_eq!(drag(-40.0, true), Hide);
+}
+
+#[test]
+fn a_hidden_side_bar_reappears_when_dragged_past_half_its_minimum() {
+    let drag = |target: f32| PartSizes::drag(SideBar, Bottom, 1000.0, 0.0, target, false);
+    assert_eq!(drag(84.0), Keep);
+    assert_eq!(drag(86.0), Size(170.0));
+    assert_eq!(drag(400.0), Size(400.0));
+}
+
+#[test]
+fn a_part_cannot_take_the_editors_minimum() {
+    let (min, max) = PartSizes::limits(SideBar, Bottom, 600.0);
+    assert_eq!((min, max), (170.0, 600.0 - EDITOR_MIN_WIDTH));
+    assert_eq!(
+        PartSizes::drag(SideBar, Bottom, 600.0, 300.0, 900.0, true),
+        Size(380.0)
+    );
+}
+
+#[test]
+fn the_panel_never_shrinks_the_editor_below_its_minimum_height() {
+    let (min, max) = PartSizes::limits(Panel, Bottom, 500.0);
+    assert_eq!((min, max), (PANEL_MIN_HEIGHT, 500.0 - EDITOR_MIN_HEIGHT));
+}
+
+#[test]
+fn a_window_too_small_for_every_part_still_gives_the_editor_its_minimum() {
+    let mut s = PartSizes::defaults((1440.0, 900.0));
+    let shown = s.fit_row(
+        500.0,
+        Shown {
+            sidebar: true,
+            aux: true,
+            panel: false,
+        },
+    );
+    assert!(!shown.aux, "the secondary side bar goes first");
+    assert!(shown.sidebar);
+    assert!(
+        500.0 - s.sidebar >= EDITOR_MIN_WIDTH,
+        "editor keeps {} of 500",
+        500.0 - s.sidebar
+    );
+    let shown = s.fit_row(
+        300.0,
+        Shown {
+            sidebar: true,
+            aux: false,
+            panel: false,
+        },
+    );
+    assert!(
+        !shown.sidebar,
+        "then the side bar when its minimum does not fit either"
+    );
+}
+
+#[test]
+fn fit_never_produces_a_negative_or_nan_size() {
+    for w in [0.0, 1.0, f32::NAN, -5.0] {
+        let mut s = PartSizes::defaults((1440.0, 900.0));
+        s.fit_row(
+            w,
+            Shown {
+                sidebar: true,
+                aux: true,
+                panel: true,
+            },
+        );
+        assert!(s.sidebar.is_finite() && s.sidebar >= 0.0 && s.aux.is_finite() && s.aux >= 0.0);
+    }
+}
+
+#[test]
+fn sizes_round_trip_through_json_and_a_wrong_type_is_refused() {
+    let s = PartSizes {
+        sidebar: 311.0,
+        aux: 222.0,
+        panel: 150.0,
+    };
+    assert_eq!(PartSizes::from_json(&s.to_json()), Some(s));
+    assert_eq!(
+        PartSizes::from_json(&serde_json::json!({"sidebar": "wide"})),
+        None
+    );
+}

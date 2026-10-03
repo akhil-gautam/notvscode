@@ -42,6 +42,11 @@ pub struct Workbench {
     pub focus_handle: FocusHandle,
     pub sidebar_visible: bool,
     pub panel_visible: bool,
+    /// The sizes of the side bar, secondary side bar and panel as the user set them (the
+    /// window's defaults for a part in no `sized`). What is drawn is `eff_sizes`.
+    pub sizes: crate::part_sizes::PartSizes,
+    pub(crate) sized: std::collections::HashSet<crate::part_sizes::Part>,
+    pub(crate) eff_sizes: crate::part_sizes::PartSizes,
     /// The panel's active view.
     pub panel_view: crate::panel::PanelView,
     /// The panel fills the editor area.
@@ -385,6 +390,9 @@ impl Workbench {
             focus_handle: cx.focus_handle(),
             sidebar_visible: true,
             panel_visible: false,
+            sizes: crate::part_sizes::PartSizes::defaults(crate::layout::REFERENCE_WINDOW),
+            sized: Default::default(),
+            eff_sizes: crate::part_sizes::PartSizes::defaults(crate::layout::REFERENCE_WINDOW),
             panel_view: Default::default(),
             panel_maximized: false,
             panel_unpinned: Vec::new(),

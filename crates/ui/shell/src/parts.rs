@@ -1,6 +1,7 @@
 //! The workbench's parts drawn as VS Code 1.139's floating cards: title bar, activity bar and
 //! side bar card, editor card (tabs, breadcrumbs, editor), panel card, secondary side bar card
 //! and status bar. Geometry and window-activation colours come from [`crate::layout`].
+use crate::part_sizes::Part;
 use crate::search_view::SidebarView;
 use crate::{documents::DocId, file_icons::file_icon};
 use crate::{
@@ -10,10 +11,11 @@ use crate::{
     workbench::{ActiveWorkbench, Workbench},
 };
 use gpui::{
-    AnyElement, Context, Div, DragMoveEvent, FontWeight, Hsla, MouseButton, MouseDownEvent, Render,
-    SharedString, Stateful, Window, div, prelude::*, px, relative,
+    AnyElement, Context, Div, DragMoveEvent, ElementId, FontWeight, Hsla, MouseButton,
+    MouseDownEvent, Render, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 use nv_icons::{Icon, icon};
+use nv_widgets::sash::{SASH_SIZE, SashAxis, SashColors, SashDrag, sash};
 
 /// The activity bar's view containers, top to bottom: VS Code's five in VS Code's order,
 /// then Agents after Extensions; then the pinned Accounts and Manage items at the bottom.
@@ -176,9 +178,6 @@ pub fn corner_masks(
     })
 }
 
-/// VS Code's sash: 4px wide, centred on the border between two groups.
-pub const SASH_WIDTH: f32 = 4.;
-
 /// A tab being dragged; it also draws the drag image (the tab's label).
 #[derive(Clone)]
 pub struct DraggedTab {
@@ -206,9 +205,6 @@ impl Render for DraggedTab {
             .child(self.label.clone())
     }
 }
-
-/// The sash after group `.0` being dragged.
-pub struct DraggedSash(pub usize);
 
 /// A 22pt toolbar button with a 16pt codicon. It swallows mouse-down so clicking it does not
 /// start a window drag from the title bar.
@@ -510,7 +506,7 @@ impl Workbench {
         let sidebar = div()
             .debug_selector(|| "sidebar".into())
             .flex_none()
-            .w(px(l::SIDEBAR_WIDTH))
+            .w(px(self.eff_sizes.sidebar))
             .h_full()
             .flex()
             .flex_col()
@@ -1009,8 +1005,17 @@ impl Workbench {
         }
     }
 
-    fn render_editor_card(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_editor_card(
+        &self,
+        c: &ShellColors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = cx.theme();
+        let sash_colors = SashColors {
+            hover: color(t, "sash.hoverBorder"),
+        };
+        let hover_delay = self.sash_hover_delay();
         let card = div()
             .debug_selector(|| "editor-card".into())
             .flex_1()
@@ -1040,8 +1045,14 @@ impl Workbench {
         let last = sizes.len() - 1;
         card.id("editor-groups")
             .flex_row()
-            .on_drag_move(cx.listener(|wb, ev: &DragMoveEvent<DraggedSash>, _, cx| {
-                let sash = ev.drag(cx).0;
+            .on_drag_move(cx.listener(|wb, ev: &DragMoveEvent<SashDrag>, _, cx| {
+                let ElementId::NamedInteger(name, n) = &ev.drag(cx).id else {
+                    return;
+                };
+                if name != "sash" {
+                    return;
+                }
+                let sash = *n as usize;
                 let width = f32::from(ev.bounds.size.width).max(1.);
                 let x = f32::from(ev.event.position.x - ev.bounds.origin.x) / width;
                 // The drag outlives the layout it started in: a group may have closed.
@@ -1061,23 +1072,30 @@ impl Workbench {
                     .when(gi == last, |d| d.flex_1())
                     .child(self.render_group(gi, cx));
                 group.when(gi < last, |d| {
+                    let workbench = cx.entity().downgrade();
                     d.child(
-                        div()
-                            .id(("sash", gi))
-                            .debug_selector(move || format!("sash-{gi}"))
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(px(-SASH_WIDTH / 2.))
-                            .w(px(SASH_WIDTH))
-                            .cursor_col_resize()
-                            .on_drag(DraggedSash(gi), |_, _, _, cx| cx.new(|_| gpui::Empty))
-                            .on_click(cx.listener(|wb, ev: &gpui::ClickEvent, _, cx| {
-                                if ev.click_count() >= 2 {
-                                    wb.groups.even_sizes();
-                                    cx.notify();
-                                }
-                            })),
+                        sash(
+                            ("sash", gi),
+                            SashAxis::Vertical,
+                            sash_colors,
+                            hover_delay,
+                            move |_, cx| {
+                                workbench
+                                    .update(cx, |wb, cx| {
+                                        wb.groups.even_sizes();
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            },
+                            window,
+                            cx,
+                        )
+                        .debug_selector(move || format!("sash-{gi}"))
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(-SASH_SIZE / 2.))
+                        .w(px(SASH_SIZE)),
                     )
                 })
             }))
@@ -1138,7 +1156,7 @@ impl Workbench {
         div()
             .debug_selector(|| "aux-card".into())
             .flex_none()
-            .w(px(l::AUX_BAR_WIDTH))
+            .w(px(self.eff_sizes.aux))
             .h_full()
             .flex()
             .flex_col()
@@ -1179,6 +1197,36 @@ impl Workbench {
                     ),
             )
             .child(div().flex_1().min_h_0().child(self.agent_panel.clone()))
+    }
+
+    /// The sash of `part`, to be placed on its boundary by the caller.
+    fn render_part_sash(
+        &self,
+        part: Part,
+        axis: SashAxis,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let colors = SashColors {
+            hover: color(cx.theme(), "sash.hoverBorder"),
+        };
+        let workbench = cx.entity().downgrade();
+        let id = crate::sashes::sash_id(part);
+        sash(
+            id,
+            axis,
+            colors,
+            self.sash_hover_delay(),
+            move |_, cx| {
+                workbench
+                    .update(cx, |wb, cx| wb.reset_part_size(part, cx))
+                    .ok();
+            },
+            window,
+            cx,
+        )
+        .debug_selector(move || id.into())
+        .absolute()
     }
 
     fn render_status_bar(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -1336,11 +1384,39 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         self.sync_context_menu(window, cx);
+        self.sync_part_sizes(window);
         let c = self.shell_colors(window, cx);
         let banner = self.render_restricted_banner(cx);
         let title_bar = self.render_title_bar(&c, window, cx);
         let left = self.render_left_card(&c, window, cx);
-        let editor = self.render_editor_card(&c, cx);
+        let editor = self.render_editor_card(&c, window, cx);
+        let sidebar_edge = l::CARD_MARGIN
+            + l::ACTIVITY_BAR_WIDTH
+            + if self.sidebar_visible {
+                self.eff_sizes.sidebar
+            } else {
+                0.
+            };
+        let sidebar_sash = self
+            .render_part_sash(Part::SideBar, SashAxis::Vertical, window, cx)
+            .left(px(sidebar_edge))
+            .top_0()
+            .bottom(px(l::CARD_MARGIN))
+            .w(px(SASH_SIZE));
+        let aux_sash = self.aux_visible.then(|| {
+            self.render_part_sash(Part::AuxBar, SashAxis::Vertical, window, cx)
+                .right(px(l::CARD_MARGIN + self.eff_sizes.aux))
+                .top_0()
+                .bottom(px(l::CARD_MARGIN))
+                .w(px(SASH_SIZE))
+        });
+        let panel_sash = (self.panel_visible && !self.panel_maximized).then(|| {
+            self.render_part_sash(Part::Panel, SashAxis::Horizontal, window, cx)
+                .bottom(px(self.eff_sizes.panel))
+                .left_0()
+                .right_0()
+                .h(px(SASH_SIZE))
+        });
         let panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
         let aux = self.aux_visible.then(|| self.render_aux_card(&c, cx));
         let status = self.render_status_bar(&c, cx);
@@ -1365,12 +1441,18 @@ impl Render for Workbench {
                     .min_h_0()
                     .px(px(l::CARD_MARGIN))
                     .pb(px(l::CARD_MARGIN))
+                    .relative()
                     .flex()
                     .flex_row()
                     .gap(px(l::CARD_MARGIN))
+                    // The sashes of the parts report their drags here, relative to the row.
+                    .on_drag_move(cx.listener(|wb, ev: &DragMoveEvent<SashDrag>, window, cx| {
+                        wb.sash_drag(ev, window, cx)
+                    }))
                     .child(left)
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .h_full()
@@ -1380,9 +1462,12 @@ impl Render for Workbench {
                             .when(!(self.panel_visible && self.panel_maximized), |d| {
                                 d.child(editor)
                             })
-                            .children(panel),
+                            .children(panel)
+                            .children(panel_sash),
                     )
-                    .children(aux),
+                    .children(aux)
+                    .child(sidebar_sash)
+                    .children(aux_sash),
             )
             .child(status)
             .children(picker)

@@ -482,7 +482,7 @@ impl Workbench {
             )
             .when(self.panel_maximized, |d| d.flex_1().min_h_0())
             .when(!self.panel_maximized, |d| {
-                d.flex_none().h(px(l::PANEL_HEIGHT))
+                d.flex_none().h(px(self.eff_sizes.panel))
             })
             .w_full()
             .flex()

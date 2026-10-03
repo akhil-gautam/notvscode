@@ -18,6 +18,7 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "settings.json",
     "terminal.integrated.allowedLinkSchemes",
     "workbench.colorTheme",
+    "workbench.sash.hoverDelay",
     "vscode.openFolder",
     // Content widget ids.
     "editor.widget.suggestWidget",

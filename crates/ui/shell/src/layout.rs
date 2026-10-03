@@ -79,6 +79,20 @@ pub const ACTIVITY_INDICATOR: f32 = 32.;
 pub const ACTIVITY_ICON: f32 = 24.;
 pub const ACTIVITY_INDICATOR_RADIUS: f32 = tokens::RADIUS_SMALL;
 
+/// Where the panel sits (`workbench.panel.defaultLocation`; WB `Position`: 0 to 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PanelPosition {
+    Left,
+    Right,
+    Bottom,
+    Top,
+}
+
+/// `WindowMinimumSize` (`mainImpl.js`): the smallest window, `(WIDTH, HEIGHT)`. With the panel
+/// at the left or right the width is [`WINDOW_MIN_WIDTH_WITH_VERTICAL_PANEL`].
+pub const WINDOW_MIN_SIZE: (f32, f32) = (400.0, 270.0);
+pub const WINDOW_MIN_WIDTH_WITH_VERTICAL_PANEL: f32 = 600.0;
+
 /// Primary side bar width including its right border (measured x 48..348).
 pub const SIDEBAR_WIDTH: f32 = 300.;
 /// A part's title area ("Explorer" and its actions): `CompositePart` lays it out
