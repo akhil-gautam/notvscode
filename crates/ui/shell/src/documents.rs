@@ -2626,21 +2626,5 @@ pub(crate) async fn update_workbench<R>(
 /// the folder it is in, so `/ws/../u/x.rs` is `/u/x.rs` (the trust of the language servers is
 /// decided by it).
 pub(crate) fn absolute_clean(path: PathBuf) -> PathBuf {
-    use std::path::Component;
-    let absolute = std::path::absolute(&path).unwrap_or(path);
-    let mut out = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match out.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    out.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                _ => out.push(".."),
-            },
-            other => out.push(other),
-        }
-    }
-    out
+    nv_fs::clean_path(&std::path::absolute(&path).unwrap_or(path))
 }

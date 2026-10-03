@@ -18,27 +18,12 @@
 //! "not trusted".
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Lexically normalise: must be absolute; drops `.`, resolves `..` against the components
 /// before it (never above the root), strips a trailing separator. `None` for a relative path.
 pub fn normalize(path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
-        return None;
-    }
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                // `pop` refuses to remove the root, so `/..` stays `/`.
-                out.pop();
-            }
-            Component::Normal(name) => out.push(name),
-        }
-    }
-    Some(out)
+    path.is_absolute().then(|| nv_fs::clean_path(path))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

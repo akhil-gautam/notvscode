@@ -6,6 +6,30 @@
 //! progress callback are the shape the streaming large-file UX builds on in a later plan.
 pub mod watch;
 
+/// `path` without `.` components or doubled and trailing separators, and with each `..` resolved
+/// against the component before it (lexically: no symlink is followed). A `..` at the root stays
+/// there; a relative path keeps the `..` it cannot resolve. The one normaliser the trust
+/// decisions use (the store, the language-server hub and the documents' names), so a path cannot
+/// name one folder and be judged as another.
+pub fn clean_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 use nv_text::{LineEnding, Rope, RopeBuilder};
 use std::{
     fs,

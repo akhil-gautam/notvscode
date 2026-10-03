@@ -241,3 +241,18 @@ fn changing_the_workspace_drops_the_documents_outside_it() {
     assert_eq!(dropped, [outside, old]);
     assert_eq!(launches.load(Ordering::SeqCst), 2, "nothing restarted");
 }
+
+#[test]
+fn a_workspace_with_dots_keeps_the_documents_inside_the_folder_it_names() {
+    let dirs = Arc::new(std::sync::Mutex::new(vec![PathBuf::from("/ws2")]));
+    let (mut hub, _) = rooted_hub(dirs);
+    let inside = PathBuf::from("/ws2/a.fake");
+    hub.open(&inside, "fake", &Rope::from_str("a"));
+    // The same folder, spelled with a `..`: judged like `root_for` judges documents.
+    hub.set_workspace(Some(PathBuf::from("/ws1/../ws2")));
+    assert!(
+        hub.document(&inside).is_some(),
+        "dropped from its own workspace"
+    );
+    assert!(hub.take_dropped_documents().is_empty());
+}

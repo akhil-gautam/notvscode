@@ -201,6 +201,12 @@ fn the_workspace_folder_and_its_trusted_files_still_get_their_server(cx: &mut Te
 /// name>/...`.
 fn dotdot(h: &Harness, env: &Env, target: &Path) -> PathBuf {
     let tmp_name = env.dir.path().file_name().unwrap();
+    // Both temp directories sit in the same parent, which is what makes `..` come back down.
+    assert_eq!(
+        h.dir.parent(),
+        env.dir.path().canonicalize().unwrap().parent(),
+        "the harness and the test folder share a parent"
+    );
     let rest = target
         .strip_prefix(env.dir.path().canonicalize().unwrap())
         .unwrap();
@@ -244,6 +250,53 @@ fn a_dotdot_path_is_judged_by_the_folder_it_names(cx: &mut TestAppContext) {
         .update(cx, |wb, _, _| wb.active_document().unwrap().path.clone())
         .unwrap();
     assert_eq!(path, Some(u_file));
+}
+
+/// A server-supplied URI (a workspace edit, go-to-definition into an unopened file) reaches
+/// `open_background`, which names the document by the folder it is in.
+#[gpui::test]
+fn a_dotdot_uri_from_a_server_is_judged_by_the_folder_it_names(cx: &mut TestAppContext) {
+    use nv_lsp::lsp::{Position, Range, TextEdit, WorkspaceEdit};
+    let (h, env) = window(cx);
+    open_folder(&h, cx, &h.dir.clone());
+    let (_, u_file) = env.folder("u");
+    let sneaky = dotdot(&h, &env, &u_file);
+    assert!(sneaky.components().any(|c| c.as_os_str() == ".."));
+    let at = Position::new(0, 0);
+    let edit = WorkspaceEdit {
+        changes: Some(std::collections::HashMap::from([(
+            nv_lsp::path_to_uri(&sneaky),
+            vec![TextEdit::new(Range::new(at, at), "// edited\n".into())],
+        )])),
+        ..Default::default()
+    };
+    let done = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = done.clone();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.apply_workspace_edit(
+                &edit,
+                Box::new(move |_, result, _, _| *out.borrow_mut() = Some(result)),
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    support::fake::until(cx, "the edit", |_| done.borrow().is_some());
+    settle(cx);
+    assert_eq!(done.borrow().clone(), Some(Ok(())));
+    // The document the edit opened is U's file, under its real name, and no server runs in U.
+    let names = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.documents
+                .iter()
+                .map(|d| d.path.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(names, vec![Some(u_file)]);
+    assert!(env.roots().is_empty(), "{:?}", env.roots());
 }
 
 #[gpui::test]

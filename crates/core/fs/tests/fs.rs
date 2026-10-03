@@ -486,3 +486,18 @@ fn save_refuses_a_file_this_user_may_not_write() {
     save(&file, &rope, &meta).expect("writable again");
     assert_eq!(fs::read_to_string(&file).expect("read"), "new\n");
 }
+
+#[test]
+fn clean_path_resolves_dots_lexically() {
+    use nv_fs::clean_path;
+    use std::path::Path;
+    let c = |p: &str| clean_path(Path::new(p));
+    assert_eq!(c("/a/b/../c"), Path::new("/a/c"));
+    assert_eq!(c("/a/./b//c/"), Path::new("/a/b/c"));
+    assert_eq!(c("/a/b/../../.."), Path::new("/"), "never above the root");
+    assert_eq!(c("/.."), Path::new("/"));
+    assert_eq!(c("/ws/../u/x.rs"), Path::new("/u/x.rs"));
+    // A relative path keeps the `..` it cannot resolve.
+    assert_eq!(c("a/../../b"), Path::new("../b"));
+    assert_eq!(c("./a"), Path::new("a"));
+}

@@ -244,6 +244,8 @@ impl LspHub {
     /// their folders' trust was decided for another window, and VS Code reloads the window
     /// here, so no tab of the old folder survives.
     pub fn set_workspace(&mut self, folder: Option<PathBuf>) {
+        // Named like the documents are, so `/a/../b` is the folder `/b`.
+        let folder = folder.map(|f| clean(&f));
         if self.workspace == folder {
             return;
         }
@@ -1057,26 +1059,10 @@ impl LspHub {
     }
 }
 
-/// `path` without `.` and `..` components (resolved lexically; a `..` at the root stays
-/// there). The workspace test and the trust lookups are made on this, so a path cannot name
-/// one folder and be judged as another.
+/// The lexically cleaned path ([`nv_fs::clean_path`]): the workspace test and the trust lookups
+/// are made on this.
 fn clean(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match out.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    out.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                _ => out.push(".."),
-            },
-            other => out.push(other),
-        }
-    }
-    out
+    nv_fs::clean_path(path)
 }
 
 /// The incremental content changes for `changes` applied to `before`; `None` when they do
