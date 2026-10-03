@@ -1,0 +1,585 @@
+//! What a window remembers between launches (the headless half of window state restore): its
+//! folder, bounds, layout and editors, how `storage.json` keeps them, and the plan that turns
+//! them into the windows to open at launch (`window.restoreWindows`).
+//!
+//! Everything read from disk is read leniently: a damaged value costs that value (a tab, a
+//! window, the whole session) and never the rest of `storage.json`; a session of another
+//! version is ignored, not misread.
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+/// The version of the stored layout. A session of another version is not read.
+pub const SESSION_VERSION: u32 = 1;
+
+/// Points of a window that stay inside its display (the `validateWindowState` rule
+/// `initial_bounds` ports).
+const MIN_VISIBLE: f32 = 128.0;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SessionState {
+    pub version: u32,
+    pub windows: Vec<WindowSession>,
+    pub last_active: Option<WindowSession>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WindowSession {
+    pub folder: Option<PathBuf>,
+    /// The normal (not maximized, not fullscreen) rectangle.
+    pub bounds: Option<SavedBounds>,
+    pub mode: WindowMode,
+    pub layout: LayoutSession,
+    /// Left to right, with `share` summing to 1.
+    pub groups: Vec<GroupSession>,
+    pub active_group: usize,
+    /// Stable per window; names its backup folder (hot exit).
+    pub backup_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedBounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowMode {
+    #[default]
+    Normal,
+    Maximized,
+    Fullscreen,
+}
+
+/// The fields the workbench keeps today; sizes are `None` where it keeps none yet.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LayoutSession {
+    pub sidebar_visible: bool,
+    pub sidebar_view: String,
+    pub sidebar_width: Option<f32>,
+    pub panel_visible: bool,
+    pub panel_view: String,
+    pub panel_height: Option<f32>,
+    pub panel_maximized: bool,
+    pub aux_visible: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GroupSession {
+    pub tabs: Vec<TabSession>,
+    pub active: Option<usize>,
+    pub share: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TabSession {
+    File {
+        path: PathBuf,
+        #[serde(default)]
+        preview: bool,
+        #[serde(default)]
+        sticky: bool,
+        #[serde(default)]
+        view: Option<ViewState>,
+    },
+    Untitled {
+        number: u32,
+        #[serde(default)]
+        preview: bool,
+    },
+    /// "workspaceTrust", "settings", "keybindings", "welcome".
+    Pane { pane: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ViewState {
+    pub selections: Vec<SelectionPos>,
+    pub scroll_top: f32,
+    pub scroll_left: f32,
+    /// Written empty until folding state is kept.
+    pub folded: Vec<(u32, u32)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SelectionPos {
+    pub anchor_line: u32,
+    pub anchor_col: u32,
+    pub head_line: u32,
+    pub head_col: u32,
+}
+
+/// A fresh id for a window's backup folder: unique across launches and across windows.
+pub fn new_backup_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{nanos:x}-{:x}-{:x}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+// Lenient reading.
+
+/// `object[name]` as a `T`; absent or of the wrong shape is `T::default()`.
+fn field<T: DeserializeOwned + Default>(object: &serde_json::Map<String, Value>, name: &str) -> T {
+    object
+        .get(name)
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+fn finite(value: f32) -> bool {
+    value.is_finite()
+}
+
+impl SessionState {
+    /// Reads any JSON: whatever is not a session of this version is the empty session.
+    pub fn from_value(value: &Value) -> SessionState {
+        let Some(object) = value.as_object() else {
+            return SessionState::default();
+        };
+        match object.get("version") {
+            None => {}
+            Some(v) if v.as_u64() == Some(0) || v.as_u64() == Some(SESSION_VERSION.into()) => {}
+            Some(_) => return SessionState::default(),
+        }
+        let windows = object
+            .get("windows")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(WindowSession::from_value).collect())
+            .unwrap_or_default();
+        let last_active = object.get("lastActive").and_then(WindowSession::from_value);
+        SessionState {
+            version: SESSION_VERSION,
+            windows,
+            last_active,
+        }
+    }
+
+    /// Nothing to remember.
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty() && self.last_active.is_none()
+    }
+
+    /// Drop windows whose folder is gone (an empty window's session stays) and tabs whose file
+    /// is gone; fix `active`, `active_group` and `share`.
+    pub fn prune(&mut self, exists: &dyn Fn(&Path) -> bool) {
+        self.windows
+            .retain(|w| w.folder.as_deref().is_none_or(exists));
+        for w in &mut self.windows {
+            w.prune(exists);
+        }
+        if self
+            .last_active
+            .as_ref()
+            .is_some_and(|w| w.folder.as_deref().is_some_and(|f| !exists(f)))
+        {
+            self.last_active = None;
+        }
+        if let Some(w) = &mut self.last_active {
+            w.prune(exists);
+        }
+    }
+
+    /// A window closed. The last one to close becomes `last_active` (`window.restoreWindows`
+    /// `one` reopens it); while others remain it only leaves the list.
+    pub fn close_window(&mut self, closed: WindowSession, others_remain: bool) {
+        self.windows.retain(|w| w.backup_id != closed.backup_id);
+        if !others_remain {
+            self.windows.clear();
+            self.last_active = Some(closed);
+        }
+    }
+}
+
+impl WindowSession {
+    /// `None` when `value` is not a window (not an object, or a folder that is not absolute).
+    pub fn from_value(value: &Value) -> Option<WindowSession> {
+        let object = value.as_object()?;
+        let folder: Option<PathBuf> = match object.get("folder") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if Path::new(s).is_absolute() => Some(PathBuf::from(s)),
+            Some(_) => return None,
+        };
+        let mut groups: Vec<GroupSession> = object
+            .get("groups")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(GroupSession::from_value).collect())
+            .unwrap_or_default();
+        if groups.is_empty() {
+            groups.clear();
+        }
+        let active_group: usize = field(object, "activeGroup");
+        let bounds: Option<SavedBounds> = field(object, "bounds");
+        let bounds = bounds.filter(|b| {
+            [b.x, b.y, b.width, b.height].into_iter().all(finite) && b.width > 0. && b.height > 0.
+        });
+        let active_group = active_group.min(groups.len().saturating_sub(1));
+        Some(WindowSession {
+            folder,
+            bounds,
+            mode: field(object, "mode"),
+            layout: object
+                .get("layout")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
+            groups,
+            active_group,
+            backup_id: field(object, "backupId"),
+        })
+    }
+
+    fn prune(&mut self, exists: &dyn Fn(&Path) -> bool) {
+        let kept = |g: &GroupSession| -> Vec<usize> {
+            g.tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| match t {
+                    TabSession::File { path, .. } => exists(path),
+                    _ => true,
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let keep_groups: Vec<usize> = self
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| !kept(g).is_empty())
+            .map(|(i, _)| i)
+            .collect();
+        let new_active_group = survivor(&keep_groups, self.active_group);
+        let mut groups = Vec::new();
+        for &i in &keep_groups {
+            let g = &self.groups[i];
+            let keep = kept(g);
+            let active = g.active.and_then(|a| survivor(&keep, a));
+            let tabs = keep.iter().map(|&t| g.tabs[t].clone()).collect();
+            groups.push(GroupSession {
+                tabs,
+                active,
+                share: g.share,
+            });
+        }
+        normalise_shares(&mut groups);
+        self.groups = groups;
+        self.active_group = new_active_group.unwrap_or(0);
+    }
+}
+
+/// The position among `keep` (sorted original indices) of what was at `index`: itself if it
+/// stays, else the next survivor, else the last one.
+fn survivor(keep: &[usize], index: usize) -> Option<usize> {
+    if keep.is_empty() {
+        return None;
+    }
+    Some(
+        keep.iter()
+            .position(|&k| k >= index)
+            .unwrap_or(keep.len() - 1),
+    )
+}
+
+/// Shares that add up to 1; equal ones when they cannot be made to.
+fn normalise_shares(groups: &mut [GroupSession]) {
+    if groups.is_empty() {
+        return;
+    }
+    for g in groups.iter_mut() {
+        if !g.share.is_finite() || g.share < 0. {
+            g.share = 0.;
+        }
+    }
+    let total: f32 = groups.iter().map(|g| g.share).sum();
+    if total <= f32::EPSILON {
+        let each = 1. / groups.len() as f32;
+        groups.iter_mut().for_each(|g| g.share = each);
+    } else {
+        groups.iter_mut().for_each(|g| g.share /= total);
+    }
+}
+
+impl GroupSession {
+    fn from_value(value: &Value) -> Option<GroupSession> {
+        let object = value.as_object()?;
+        let tabs: Vec<TabSession> = object
+            .get("tabs")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(TabSession::from_value).collect())
+            .unwrap_or_default();
+        let active: Option<usize> = field(object, "active");
+        let active = active
+            .filter(|_| !tabs.is_empty())
+            .map(|a| a.min(tabs.len() - 1));
+        let share: f32 = field(object, "share");
+        Some(GroupSession {
+            tabs,
+            active,
+            share: if share.is_finite() { share } else { 0. },
+        })
+    }
+}
+
+impl TabSession {
+    /// `None` for a tab of an unknown kind, of the wrong shape, or of a relative path.
+    fn from_value(value: &Value) -> Option<TabSession> {
+        let tab: TabSession = serde_json::from_value(value.clone()).ok()?;
+        match &tab {
+            TabSession::File { path, .. } if !path.is_absolute() => None,
+            _ => Some(tab),
+        }
+    }
+}
+
+// The restore plan.
+
+/// `window.restoreWindows`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreSetting {
+    Preserve,
+    All,
+    Folders,
+    One,
+    None,
+}
+
+impl RestoreSetting {
+    pub fn parse(text: &str) -> Option<RestoreSetting> {
+        Some(match text {
+            "preserve" => RestoreSetting::Preserve,
+            "all" => RestoreSetting::All,
+            "folders" => RestoreSetting::Folders,
+            "one" => RestoreSetting::One,
+            "none" => RestoreSetting::None,
+            _ => return None,
+        })
+    }
+}
+
+impl fmt::Display for RestoreSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            RestoreSetting::Preserve => "preserve",
+            RestoreSetting::All => "all",
+            RestoreSetting::Folders => "folders",
+            RestoreSetting::One => "one",
+            RestoreSetting::None => "none",
+        })
+    }
+}
+
+/// What the command line asked for, already classified.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub folders: Vec<PathBuf>,
+    pub files: Vec<PathBuf>,
+}
+
+/// One window to open.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WindowPlan {
+    pub session: Option<WindowSession>,
+    pub open_folder: Option<PathBuf>,
+    pub open_files: Vec<PathBuf>,
+    pub restore_editors: bool,
+}
+
+/// A folder under the system temp directory is transient: its editors are not restored.
+fn is_transient(path: &Path) -> bool {
+    let temp = std::env::temp_dir();
+    path.starts_with(&temp) || temp.canonicalize().is_ok_and(|real| path.starts_with(real))
+}
+
+fn plan_for(
+    session: &WindowSession,
+    restore_editors_setting: bool,
+    files: Vec<PathBuf>,
+    keep_editors: bool,
+) -> WindowPlan {
+    WindowPlan {
+        open_folder: session.folder.clone(),
+        session: Some(session.clone()),
+        open_files: files,
+        restore_editors: keep_editors
+            && restore_editors_setting
+            && !session.folder.as_deref().is_some_and(is_transient),
+    }
+}
+
+fn empty_plan(files: Vec<PathBuf>) -> WindowPlan {
+    WindowPlan {
+        open_files: files,
+        ..WindowPlan::default()
+    }
+}
+
+/// Which windows open at launch. `exists` is the filesystem probe (injected, so tests need no
+/// disk).
+pub fn plan_restore(
+    setting: RestoreSetting,
+    session: &SessionState,
+    launch: &Launch,
+    restore_editors_setting: bool,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Vec<WindowPlan> {
+    let mut saved = session.clone();
+    saved.prune(exists);
+    let preserve = setting == RestoreSetting::Preserve;
+
+    // A folder on the command line, without `preserve`: that folder only, with its saved
+    // editors when it was open before.
+    if let Some(folder) = launch.folders.first().filter(|_| !preserve) {
+        let before = saved
+            .windows
+            .iter()
+            .chain(saved.last_active.as_ref())
+            .find(|w| w.folder.as_ref() == Some(folder))
+            .cloned();
+        let keep = launch.files.is_empty();
+        let mut plan = match &before {
+            Some(w) => plan_for(w, restore_editors_setting, launch.files.clone(), keep),
+            None => empty_plan(launch.files.clone()),
+        };
+        plan.open_folder = Some(folder.clone());
+        return vec![plan];
+    }
+
+    let selected: Vec<&WindowSession> = match setting {
+        RestoreSetting::All | RestoreSetting::Preserve => saved.windows.iter().collect(),
+        RestoreSetting::Folders => saved
+            .windows
+            .iter()
+            .filter(|w| w.folder.is_some())
+            .collect(),
+        RestoreSetting::One => saved
+            .last_active
+            .as_ref()
+            .or(saved.windows.first())
+            .into_iter()
+            .collect(),
+        RestoreSetting::None => Vec::new(),
+    };
+    let last_active = saved
+        .last_active
+        .as_ref()
+        .and_then(|l| selected.iter().position(|w| w.backup_id == l.backup_id))
+        .or(selected.len().checked_sub(1));
+    // Launch files go to the last active window: `preserve` keeps its editors, the others
+    // replace them.
+    let mut plans: Vec<WindowPlan> = selected
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let gets_files = Some(i) == last_active && !launch.files.is_empty();
+            let files = if gets_files {
+                launch.files.clone()
+            } else {
+                Vec::new()
+            };
+            plan_for(w, restore_editors_setting, files, !gets_files || preserve)
+        })
+        .collect();
+    if preserve {
+        for folder in &launch.folders {
+            if !plans.iter().any(|p| p.open_folder.as_ref() == Some(folder)) {
+                plans.push(WindowPlan {
+                    open_folder: Some(folder.clone()),
+                    ..WindowPlan::default()
+                });
+            }
+        }
+        if plans.iter().all(|p| p.open_files.is_empty()) && !launch.files.is_empty() {
+            // No restored window took the files: the last window opened does.
+            if let Some(last) = plans.last_mut() {
+                last.open_files = launch.files.clone();
+            }
+        }
+    }
+    if plans.is_empty() {
+        plans.push(empty_plan(launch.files.clone()));
+    }
+    plans
+}
+
+// Bounds.
+
+/// A rectangle in points: a display's work area, or a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+fn distance_to(rect: &Rect, x: f32, y: f32) -> f32 {
+    let dx = (rect.x - x).max(0.).max(x - (rect.x + rect.w));
+    let dy = (rect.y - y).max(0.).max(y - (rect.y + rect.h));
+    dx.hypot(dy)
+}
+
+/// A saved window rectangle back onto a connected display: the one holding its centre, else
+/// the nearest (the primary on a tie); then fitted into it as `validateWindowState` does (no
+/// larger than the display, inside it, and at least 128 points of it showing). With no display
+/// at all, as saved.
+pub fn restore_bounds(saved: SavedBounds, displays: &[Rect], primary: usize) -> Rect {
+    let window = Rect {
+        x: saved.x,
+        y: saved.y,
+        w: saved.width,
+        h: saved.height,
+    };
+    if displays.is_empty() {
+        return window;
+    }
+    let (cx, cy) = (window.x + window.w / 2., window.y + window.h / 2.);
+    let primary = primary.min(displays.len() - 1);
+    let holder = displays
+        .iter()
+        .position(|d| distance_to(d, cx, cy) == 0.)
+        .unwrap_or_else(|| {
+            let mut best = primary;
+            for (i, d) in displays.iter().enumerate() {
+                if distance_to(d, cx, cy) < distance_to(&displays[best], cx, cy) {
+                    best = i;
+                }
+            }
+            best
+        });
+    let d = displays[holder];
+    let mut r = window;
+    r.x = r.x.max(d.x);
+    r.y = r.y.max(d.y);
+    r.w = r.w.min(d.w);
+    r.h = r.h.min(d.h);
+    if r.x > d.x + d.w - MIN_VISIBLE {
+        r.x = d.x + d.w - r.w;
+    }
+    if r.y > d.y + d.h - MIN_VISIBLE {
+        r.y = d.y + d.h - r.h;
+    }
+    r.x = r.x.max(d.x);
+    r.y = r.y.max(d.y);
+    r
+}

@@ -11,6 +11,7 @@ mod names;
 mod ops;
 pub mod quick_pick;
 pub mod search;
+pub mod session;
 mod storage;
 mod tree;
 pub mod trust;

@@ -1,7 +1,7 @@
 //! What notvscode remembers between sessions (VS Code's `storage.json` / state database):
 //! recently opened folders and files (File > Open Recent, `workbench.action.openRecent`)
 //! and each folder's editor history (Quick Open's "recently opened").
-use crate::trust::TrustStore;
+use crate::{session::SessionState, trust::TrustStore};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -16,7 +16,7 @@ pub const MAX_EDITOR_HISTORY: usize = 200;
 /// `workbench.commandPalette.history`: commands remembered as recently used.
 pub const COMMAND_HISTORY: usize = 50;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Storage {
     pub recent_folders: Vec<PathBuf>,
@@ -29,6 +29,13 @@ pub struct Storage {
     /// Workspace Trust: the trusted folders and the two small flags VS Code keeps beside them.
     /// Read leniently, so a damaged value costs the trust list and nothing else.
     pub workspace_trust: TrustStore,
+    /// The windows to restore at the next launch. Read leniently: a damaged session costs the
+    /// session, never the rest of the file.
+    #[serde(
+        deserialize_with = "lenient_session",
+        skip_serializing_if = "SessionState::is_empty"
+    )]
+    pub session: SessionState,
     /// Per-folder flags (VS Code's WORKSPACE-scope storage).
     #[serde(deserialize_with = "lenient_flags")]
     workspace_flags: BTreeMap<PathBuf, WorkspaceFlags>,
@@ -42,6 +49,13 @@ pub struct Storage {
 pub struct WorkspaceFlags {
     pub trust_prompt_shown: bool,
     pub restricted_banner_dismissed: bool,
+}
+
+fn lenient_session<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SessionState, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(SessionState::from_value(&value))
 }
 
 /// Entries with a relative path or the wrong shape are skipped; a non-object value is empty.
