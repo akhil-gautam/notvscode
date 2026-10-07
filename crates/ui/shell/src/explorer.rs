@@ -964,36 +964,62 @@ impl Workbench {
 }
 
 pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
+    use crate::notifications::ListMove;
     register(reg, "list.focusDown", "Focus Down", None, |wb, w, cx| {
+        if wb.notification_list_move(ListMove::Down, w, cx) {
+            return;
+        }
         wb.tree_command(w, cx, |t| {
             t.key_down();
             None
         })
     });
     register(reg, "list.focusUp", "Focus Up", None, |wb, w, cx| {
+        if wb.notification_list_move(ListMove::Up, w, cx) {
+            return;
+        }
         wb.tree_command(w, cx, |t| {
             t.key_up();
             None
         })
     });
-    register(reg, "list.focusFirst", "Focus First", None, |wb, w, cx| {
-        wb.tree_command(w, cx, |t| {
-            t.key_home();
-            None
-        })
-    });
-    register(reg, "list.focusLast", "Focus Last", None, |wb, w, cx| {
-        wb.tree_command(w, cx, |t| {
-            t.key_end();
-            None
-        })
-    });
+    for (id, title) in [
+        ("list.focusFirst", "Focus First"),
+        ("list.focusAnyFirst", "Focus First Child"),
+    ] {
+        register(reg, id, title, None, |wb, w, cx| {
+            if wb.notification_list_move(ListMove::First, w, cx) {
+                return;
+            }
+            wb.tree_command(w, cx, |t| {
+                t.key_home();
+                None
+            })
+        });
+    }
+    for (id, title) in [
+        ("list.focusLast", "Focus Last"),
+        ("list.focusAnyLast", "Focus Last Child"),
+    ] {
+        register(reg, id, title, None, |wb, w, cx| {
+            if wb.notification_list_move(ListMove::Last, w, cx) {
+                return;
+            }
+            wb.tree_command(w, cx, |t| {
+                t.key_end();
+                None
+            })
+        });
+    }
     register(
         reg,
         "list.focusPageDown",
         "Focus Page Down",
         None,
         |wb, w, cx| {
+            if wb.notification_list_move(ListMove::PageDown, w, cx) {
+                return;
+            }
             let page = wb.explorer_page_rows();
             wb.tree_command(w, cx, |t| {
                 for _ in 0..page.saturating_sub(1).max(1) {
@@ -1009,6 +1035,9 @@ pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
         "Focus Page Up",
         None,
         |wb, w, cx| {
+            if wb.notification_list_move(ListMove::PageUp, w, cx) {
+                return;
+            }
             let page = wb.explorer_page_rows();
             wb.tree_command(w, cx, |t| {
                 for _ in 0..page.saturating_sub(1).max(1) {

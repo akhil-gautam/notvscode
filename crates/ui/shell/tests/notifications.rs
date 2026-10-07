@@ -1004,3 +1004,110 @@ fn replacing_notifications_with_the_same_net_count_measures_the_rows_again(
             .unwrap()
     );
 }
+
+// ---- the center's list keys (`list.focus*` under `listFocus`) ----
+
+fn many(h: &Harness, cx: &mut TestAppContext, n: usize) {
+    for i in 0..n {
+        info(h, cx, &format!("notification number {i}"));
+    }
+    run(h, cx, "notifications.showList");
+}
+
+/// Index (in the center's list, newest first) of the focused row.
+fn focused_index(h: &Harness, cx: &mut TestAppContext) -> Option<usize> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let id = wb.focused_notification()?;
+            wb.notifications().items().iter().position(|n| n.id() == id)
+        })
+        .unwrap()
+}
+
+/// Draws a few frames (a page move scrolls first and looks at the rows the next frame).
+fn settle(h: &Harness, cx: &mut TestAppContext) {
+    for _ in 0..4 {
+        draw(h, cx);
+    }
+}
+
+fn press(h: &Harness, cx: &mut TestAppContext, keys: &str) {
+    cx.simulate_keystrokes(h.any, keys);
+    settle(h, cx);
+}
+
+#[gpui::test]
+fn page_down_in_the_center_focuses_the_last_fully_visible_row_then_pages(cx: &mut TestAppContext) {
+    // `focusNextPage`: first the last row fully in view; at that edge, scroll one page and take
+    // the new last row in view.
+    let h = setup(cx);
+    many(&h, cx, 200);
+    for _ in 0..3 {
+        press(&h, cx, "down");
+    }
+    assert_eq!(focused_index(&h, cx), Some(3));
+    press(&h, cx, "pagedown");
+    let edge = focused_index(&h, cx).unwrap();
+    assert!(
+        (8..=14).contains(&edge),
+        "last row of the first page, got {edge}"
+    );
+    assert!(
+        h.bounds(cx, "notification-row-0").is_some(),
+        "no scrolling yet"
+    );
+    press(&h, cx, "pagedown");
+    let next = focused_index(&h, cx).unwrap();
+    assert!(
+        next >= edge + 6 && next <= edge + 16,
+        "one page further: {edge} -> {next}"
+    );
+    assert!(
+        h.bounds(cx, "notification-row-0").is_none(),
+        "the list scrolled"
+    );
+}
+
+#[gpui::test]
+fn page_up_in_the_center_focuses_the_first_fully_visible_row_then_pages(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    many(&h, cx, 200);
+    press(&h, cx, "end");
+    assert_eq!(focused_index(&h, cx), Some(199));
+    press(&h, cx, "pageup");
+    let top = focused_index(&h, cx).unwrap();
+    assert!(
+        (184..=195).contains(&top),
+        "first row of the last page, got {top}"
+    );
+    press(&h, cx, "pageup");
+    let before = focused_index(&h, cx).unwrap();
+    assert!(
+        before <= top - 6 && before >= top - 16,
+        "one page up: {top} -> {before}"
+    );
+}
+
+#[gpui::test]
+fn ctrl_n_ctrl_p_alt_home_and_alt_end_move_the_focus_like_the_list_keys(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    many(&h, cx, 30);
+    press(&h, cx, "ctrl-n");
+    press(&h, cx, "ctrl-n");
+    assert_eq!(focused_index(&h, cx), Some(2));
+    press(&h, cx, "ctrl-p");
+    assert_eq!(focused_index(&h, cx), Some(1));
+    press(&h, cx, "alt-end");
+    assert_eq!(focused_index(&h, cx), Some(29));
+    press(&h, cx, "alt-home");
+    assert_eq!(focused_index(&h, cx), Some(0));
+}
+
+#[test]
+fn the_center_and_its_last_row_are_rounded_like_the_modern_layout() {
+    // `.modern-ui-notifications-dialogs.monaco-workbench>.notifications-center{border-radius:
+    // var(--vscode-cornerRadius-large)}` and the `:last-child` row rule `0 0 large large`;
+    // `workbench.experimental.modernUI` defaults to true in 1.141.0.
+    assert_eq!(nv_shell::layout::NOTIFICATION_CENTER_RADIUS, 8.);
+    assert_eq!(nv_shell::layout::NOTIFICATION_TOAST_RADIUS, 8.);
+}

@@ -53,8 +53,16 @@ const SIDE_MARGIN: f32 = 16.;
 /// `MAX_NOTIFICATION_SOURCES`: sources the Do Not Disturb menu lists before "More...".
 const MAX_SOURCES: usize = 10;
 
-/// Where a key moves the focus among the rows: from the order and the current index.
-type FocusMove = fn(&[NotificationId], Option<usize>) -> Option<usize>;
+/// A move of the focus in the center's list (the `list.focus*` commands).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListMove {
+    Down,
+    Up,
+    First,
+    Last,
+    PageDown,
+    PageUp,
+}
 
 /// Id prefix of the notification menus' rows (they are not commands).
 pub const MENU_PREFIX: &str = "notifications.menu:";
@@ -162,6 +170,9 @@ pub(crate) struct NotificationsState {
     list_stale: bool,
     /// Rows the center built in the last frame it drew.
     pub rows_built: usize,
+    /// A page move scrolled the list and waits for the frames that measure the rows it reaches:
+    /// (down, frames left).
+    page_pending: Option<(bool, u8)>,
 }
 
 impl NotificationsState {
@@ -593,6 +604,14 @@ impl Workbench {
         if self.notif.dirty {
             self.pump_notifications(cx);
         }
+        if let Some((down, frames)) = self.notif.page_pending.take() {
+            if frames > 1 {
+                self.notif.page_pending = Some((down, frames - 1));
+            } else {
+                self.notification_page_focus(down, window, cx);
+            }
+            cx.notify();
+        }
         if std::mem::take(&mut self.notif.refocus_editor) {
             cx.defer_in(window, |wb, window, cx| wb.focus_active_editor(window, cx));
         }
@@ -706,6 +725,14 @@ impl Workbench {
                 self.notif.model.items().iter().position(|n| n.id() == id),
             )
         {
+            // Rows never laid out have no height yet, so a reveal from far away lands short: put
+            // the row at the top and let the layout settle it.
+            if list.bounds_for_item(ix).is_none() && ix > list.logical_scroll_top().item_ix {
+                list.scroll_to(gpui::ListOffset {
+                    item_ix: ix,
+                    offset_in_item: px(0.),
+                });
+            }
             list.scroll_to_reveal_item(ix);
         }
         window.focus(&handle, cx);
@@ -725,6 +752,110 @@ impl Workbench {
             .and_then(|f| order.iter().position(|n| *n == f));
         if let Some(target) = to(&order, at).and_then(|i| order.get(i).copied()) {
             self.focus_notification(target, window, cx);
+        }
+    }
+
+    /// A `list.focus*` command on the center, while one of its rows has the focus. Returns
+    /// whether the center took it.
+    pub(crate) fn notification_list_move(
+        &mut self,
+        mv: ListMove,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.notif.center_visible || self.notif.focused.is_none() {
+            return false;
+        }
+        match mv {
+            ListMove::Down => self.move_notification_focus(
+                |o, at| at.map(|i| (i + 1).min(o.len() - 1)),
+                window,
+                cx,
+            ),
+            ListMove::Up => {
+                self.move_notification_focus(|_, at| at.map(|i| i.saturating_sub(1)), window, cx)
+            }
+            ListMove::First => self.move_notification_focus(|_, _| Some(0), window, cx),
+            ListMove::Last => {
+                self.move_notification_focus(|o, _| o.len().checked_sub(1), window, cx)
+            }
+            ListMove::PageDown => self.notification_page(true, window, cx),
+            ListMove::PageUp => self.notification_page(false, window, cx),
+        }
+        true
+    }
+
+    /// The first and last rows of the list that are fully in view.
+    fn notification_visible_rows(&self) -> Option<(usize, usize)> {
+        let list = self.notif.list.as_ref()?;
+        let view = list.viewport_bounds();
+        let count = self.notif.model.items().len();
+        let (mut first, mut last) = (None, None);
+        for ix in list.logical_scroll_top().item_ix..count {
+            let Some(b) = list.bounds_for_item(ix) else {
+                break;
+            };
+            if b.top() > view.bottom() {
+                break;
+            }
+            if b.top() >= view.top() && b.bottom() <= view.bottom() + px(0.5) {
+                first.get_or_insert(ix);
+                last = Some(ix);
+            }
+        }
+        first.zip(last)
+    }
+
+    /// `list.focusPageDown` / `list.focusPageUp` (the bundle's `focusNextPage` and
+    /// `focusPreviousPage`): focus the last (first) row fully in view; when it already has the
+    /// focus, scroll one page and take the row at the new edge.
+    fn notification_page(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((first, last)) = self.notification_visible_rows() else {
+            return;
+        };
+        let edge = if down { last } else { first };
+        let current = self
+            .notif
+            .focused
+            .and_then(|f| self.notif.model.items().iter().position(|n| n.id() == f));
+        let moves = match current {
+            None => true,
+            Some(i) if down => i < edge,
+            Some(i) => i > edge,
+        };
+        if moves {
+            if let Some(id) = self.notif.model.items().get(edge).map(|n| n.id()) {
+                self.focus_notification(id, window, cx);
+            }
+            return;
+        }
+        let Some(list) = self.notif.list.clone() else {
+            return;
+        };
+        // Rows never laid out have no height, so scroll by rows: one page is the rows in view.
+        let rows = last - first + 1;
+        let top = if down {
+            (first + rows).min(self.notif.model.items().len().saturating_sub(1))
+        } else {
+            first.saturating_sub(rows)
+        };
+        list.scroll_to(gpui::ListOffset {
+            item_ix: top,
+            offset_in_item: px(0.),
+        });
+        // The rows now in view are measured by the next frames; look then.
+        self.notif.page_pending = Some((down, 2));
+        cx.notify();
+    }
+
+    /// The second half of a page move, once the scrolled-to rows are laid out.
+    fn notification_page_focus(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((first, last)) = self.notification_visible_rows() else {
+            return;
+        };
+        let ix = if down { last } else { first };
+        if let Some(id) = self.notif.model.items().get(ix).map(|n| n.id()) {
+            self.focus_notification(id, window, cx);
         }
     }
 
@@ -974,6 +1105,10 @@ impl Workbench {
         keys.set_bool("notificationCenterVisible", self.notif.center_visible);
         keys.set_bool("notificationToastsVisible", !self.notif.toasts.is_empty());
         keys.set_bool("notificationFocus", self.notif.focused.is_some());
+        // The center is a list: `list.focus*` act on it while one of its rows has the focus.
+        if self.notif.center_visible && self.notif.focused.is_some() {
+            keys.set_bool("listFocus", true);
+        }
     }
 
     // ---- drawing ----
@@ -1078,23 +1213,6 @@ impl Workbench {
                     wb.show_row_menu(id, window, cx);
                 }),
             )
-            // The center's list keys (the keymap's up and down need visible toasts).
-            .on_key_down(cx.listener(move |wb, ev: &gpui::KeyDownEvent, window, cx| {
-                if !wb.notif.center_visible || ev.keystroke.modifiers.modified() {
-                    return;
-                }
-                let moved: Option<FocusMove> = match ev.keystroke.key.as_str() {
-                    "down" => Some(|order, at| at.map(|i| (i + 1).min(order.len() - 1))),
-                    "up" => Some(|_, at| at.map(|i| i.saturating_sub(1))),
-                    "home" | "pageup" => Some(|_, _| Some(0)),
-                    "end" | "pagedown" => Some(|order, _| order.len().checked_sub(1)),
-                    _ => None,
-                };
-                if let Some(to) = moved {
-                    cx.stop_propagation();
-                    wb.move_notification_focus(to, window, cx);
-                }
-            }))
             .child(row)
             .into_any_element()
     }
@@ -1117,7 +1235,11 @@ impl Workbench {
         }
         let width = toast_width(size.0) - 2. * l::TOAST_MARGIN;
         let last = ids.len().saturating_sub(1);
-        let rounded_shadow = |d: gpui::Div| d.rounded(px(8.)).shadow(shadow_lg()).overflow_hidden();
+        let rounded_shadow = |d: gpui::Div| {
+            d.rounded(px(l::NOTIFICATION_TOAST_RADIUS))
+                .shadow(shadow_lg())
+                .overflow_hidden()
+        };
         let rows: Vec<AnyElement> = ids
             .iter()
             .enumerate()
@@ -1301,7 +1423,8 @@ impl Workbench {
                     .into_any_element()
             }),
         )
-        .with_sizing_behavior(ListSizingBehavior::Infer);
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .max_h(px(list_height));
         let bottom = if self.status.visible {
             l::NOTIFICATION_CENTER_BOTTOM
         } else {
@@ -1321,7 +1444,7 @@ impl Workbench {
             .text_size(px(13.))
             .border_1()
             .border_color(border)
-            .rounded(px(8.))
+            .rounded(px(l::NOTIFICATION_CENTER_RADIUS))
             .shadow(shadow_lg())
             .child(header)
             .when(!empty, |d| {

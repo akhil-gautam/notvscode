@@ -41,6 +41,10 @@ pub const QUICK_INPUT_TOP: f32 = tokens::SPACING_6;
 pub const NOTIFICATION_CENTER_RIGHT: f32 = 8.;
 pub const NOTIFICATION_CENTER_BOTTOM: f32 = 36.;
 pub const NOTIFICATION_CENTER_BOTTOM_NO_STATUS: f32 = 32.;
+/// Corner radius of the center and of a toast (`cornerRadius.large`; the modern layout is on by
+/// default, `workbench.experimental.modernUI`).
+pub const NOTIFICATION_CENTER_RADIUS: f32 = 8.;
+pub const NOTIFICATION_TOAST_RADIUS: f32 = 8.;
 /// The center's header height.
 pub const NOTIFICATION_HEADER_HEIGHT: f32 = 35.;
 /// The toasts: `right: 4px`, `bottom: 32px` (28 without the status bar), each with a 4 px margin.
