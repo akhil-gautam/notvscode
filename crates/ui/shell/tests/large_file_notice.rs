@@ -166,3 +166,27 @@ fn with_the_setting_off_a_big_file_opens_without_the_notice(cx: &mut TestAppCont
     h.open(cx, &big);
     assert!(notices(&h, cx).is_empty());
 }
+
+#[gpui::test]
+fn a_virtual_document_follows_the_large_file_setting(cx: &mut TestAppContext) {
+    let big = "line\n".repeat(300_001);
+    let large = |h: &Harness, cx: &mut TestAppContext, name: &'static str| {
+        let big = big.clone();
+        h.window
+            .update(cx, move |wb, window, cx| {
+                let id = wb.open_virtual_document(name, big, "plaintext", window, cx);
+                wb.doc(id)
+                    .unwrap()
+                    .primary_view()
+                    .read(cx)
+                    .editor()
+                    .is_large_file()
+            })
+            .unwrap()
+    };
+    let h = setup(cx);
+    assert!(large(&h, cx, "Virtual A"), "on by default");
+    let h = setup(cx);
+    user_settings(cx, &h, r#"{ "editor.largeFileOptimizations": false }"#);
+    assert!(!large(&h, cx, "Virtual B"), "the setting is honoured");
+}

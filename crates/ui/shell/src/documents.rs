@@ -1178,6 +1178,12 @@ impl Workbench {
             self.languages.by_id(language),
             EditorOptions {
                 read_only: true,
+                large_file_optimizations: self
+                    .settings
+                    .settings()
+                    .editor
+                    .display
+                    .large_file_optimizations,
                 ..EditorOptions::default()
             },
         );

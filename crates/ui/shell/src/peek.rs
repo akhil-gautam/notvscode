@@ -350,8 +350,10 @@ impl PeekWidget {
                     Some(s) => (s.rope, s.language),
                     None => (Rope::from_str(""), None),
                 };
+                // The preview follows `editor.largeFileOptimizations` like every editor.
                 let options = EditorOptions {
                     read_only: true,
+                    large_file_optimizations: v.editor().options.large_file_optimizations,
                     ..EditorOptions::default()
                 };
                 v.set_editor(Editor::new(Buffer::from_rope(rope), language, options), cx);
@@ -841,7 +843,10 @@ impl Workbench {
                 Editor::new(
                     Buffer::from_rope(Rope::from_str("")),
                     None,
-                    EditorOptions::default(),
+                    EditorOptions {
+                        large_file_optimizations: settings.editor.display.large_file_optimizations,
+                        ..EditorOptions::default()
+                    },
                 ),
                 style,
                 window,

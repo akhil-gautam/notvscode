@@ -340,6 +340,7 @@ impl Workbench {
             read_only: true,
             tab_size: settings.editor.tab_size,
             insert_spaces: settings.editor.insert_spaces,
+            large_file_optimizations: settings.editor.display.large_file_optimizations,
             ..EditorOptions::default()
         };
         let mut style = crate::settings::editor_style(&settings, cx);
