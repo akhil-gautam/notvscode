@@ -1171,3 +1171,46 @@ fn a_toast_fills_with_its_large_corner_radius(cx: &mut TestAppContext) {
     assert!(!radii.is_empty(), "the toast paints its background");
     assert!(radii.iter().all(|r| *r == [8.; 4]), "toast: {radii:?}");
 }
+
+#[gpui::test]
+fn closing_the_center_while_a_page_move_waits_drops_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.file("a.txt", "abc");
+    h.open(cx, &path);
+    many(&h, cx, 200);
+    press(&h, cx, "pagedown");
+    // The second page move scrolls and waits for the frames that measure the new rows; the
+    // center closes before they come.
+    cx.simulate_keystrokes(h.any, "pagedown escape");
+    settle(&h, cx);
+    assert!(!center_visible(&h, cx));
+    assert_eq!(focused_index(&h, cx), None, "no row took the focus back");
+    assert!(h.context_true(cx, "editorTextFocus"));
+}
+
+#[gpui::test]
+fn another_key_while_a_page_move_waits_drops_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    many(&h, cx, 200);
+    press(&h, cx, "pagedown");
+    cx.simulate_keystrokes(h.any, "pagedown home");
+    settle(&h, cx);
+    assert_eq!(
+        focused_index(&h, cx),
+        Some(0),
+        "home wins over the waiting page move"
+    );
+    // A click moves the focus too: on the row the page move put at the top, before the frames
+    // the move waits for to take the new last row.
+    press(&h, cx, "pagedown");
+    let edge = focused_index(&h, cx).unwrap();
+    let slot = h.bounds(cx, "notification-row-0").expect("row 0 in view");
+    cx.simulate_keystrokes(h.any, "pagedown");
+    VisualTestContext::from_window(h.any, cx).simulate_click(slot.center(), Modifiers::none());
+    settle(&h, cx);
+    assert_eq!(
+        focused_index(&h, cx),
+        Some(edge + 1),
+        "the clicked row keeps the focus"
+    );
+}

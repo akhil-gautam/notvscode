@@ -171,9 +171,17 @@ pub(crate) struct NotificationsState {
     list_stale: bool,
     /// Rows the center built in the last frame it drew.
     pub rows_built: usize,
-    /// A page move scrolled the list and waits for the frames that measure the rows it reaches:
-    /// (down, frames left).
-    page_pending: Option<(bool, u8)>,
+    /// A page move scrolled the list and waits for the frames that measure the rows it reaches.
+    page_pending: Option<PendingPage>,
+}
+
+/// The second half of a page move: it runs only while the row it started from keeps the focus
+/// in the open center (another key, a click or closing the center drops it).
+#[derive(Clone, Copy, Debug)]
+struct PendingPage {
+    down: bool,
+    frames_left: u8,
+    from: NotificationId,
 }
 
 impl NotificationsState {
@@ -605,11 +613,17 @@ impl Workbench {
         if self.notif.dirty {
             self.pump_notifications(cx);
         }
-        if let Some((down, frames)) = self.notif.page_pending.take() {
-            if frames > 1 {
-                self.notif.page_pending = Some((down, frames - 1));
+        if let Some(page) = self.notif.page_pending.take()
+            && self.notif.center_visible
+            && self.notif.focused == Some(page.from)
+        {
+            if page.frames_left > 1 {
+                self.notif.page_pending = Some(PendingPage {
+                    frames_left: page.frames_left - 1,
+                    ..page
+                });
             } else {
-                self.notification_page_focus(down, window, cx);
+                self.notification_page_focus(page.down, window, cx);
             }
             cx.notify();
         }
@@ -686,6 +700,7 @@ impl Workbench {
             return;
         }
         self.notif.center_visible = false;
+        self.notif.page_pending = None;
         if std::mem::take(&mut self.notif.focused).is_some() {
             self.focus_active_editor(window, cx);
         }
@@ -718,6 +733,8 @@ impl Workbench {
     ) {
         let handle = self.notif.handle(id, cx);
         self.notif.focused = Some(id);
+        // A move of the focus supersedes a page move still waiting for its frames.
+        self.notif.page_pending = None;
         // In the center only the rows in view are built: bring this one into view so it is in
         // the next frame's dispatch tree.
         if self.notif.center_visible
@@ -840,7 +857,11 @@ impl Workbench {
             offset_in_item: px(0.),
         });
         // The rows now in view are measured by the next frames; look then.
-        self.notif.page_pending = Some((down, 2));
+        self.notif.page_pending = self.notif.focused.map(|from| PendingPage {
+            down,
+            frames_left: 2,
+            from,
+        });
         cx.notify();
     }
 
