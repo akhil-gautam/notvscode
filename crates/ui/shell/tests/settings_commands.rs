@@ -506,13 +506,40 @@ fn a_settings_file_with_a_syntax_error_is_not_edited(cx: &mut TestAppContext) {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
         }
     }
-    for fine in [
-        "",
-        "  \n",
-        "// only a comment\n",
-        "/* block */\n",
-        "\u{feff}",
-        "{\n  // c\n  \"a\": 1,\n}\n",
+    // A `/*` never closed is a scanner error (WB 3773420, 3777487), not an empty file.
+    for broken in [
+        "/* open",
+        "{\"a\":1} /* open",
+        "// x\n/* open",
+        "/* unterminated\n{\"a\": 1}\n",
+    ] {
+        let path = tmp_file(&h, "settings.json", broken);
+        for change in [
+            Change::Set("b".into(), json!(1)),
+            Change::Remove("a".into()),
+        ] {
+            assert_eq!(
+                edit_settings_file(&path, &change),
+                Err(EditError::NotAnObject),
+                "{broken}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
+    }
+    // Empty content is edited; the comments stay, after the new object (WB 4925694: with no
+    // root the object is inserted at offset 0).
+    let obj = "{\n    \"b\": 2\n}";
+    for (fine, expected) in [
+        ("", obj.to_string()),
+        ("  \n", obj.to_string()),
+        ("// only a comment\n", format!("{obj} // only a comment\n")),
+        ("/* block */\n", format!("{obj} /* block */\n")),
+        ("\u{feff}", format!("\u{feff}{obj}")),
+        ("\u{feff}// c\n", format!("\u{feff}{obj} // c\n")),
+        (
+            "{\n  // c\n  \"a\": 1,\n}\n",
+            "{\n  // c\n  \"a\": 1,\n  \"b\": 2,\n}\n".to_string(),
+        ),
     ] {
         let path = tmp_file(&h, "settings.json", fine);
         assert_eq!(
@@ -521,10 +548,8 @@ fn a_settings_file_with_a_syntax_error_is_not_edited(cx: &mut TestAppContext) {
             "{fine:?}"
         );
         let after = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            nv_settings::Layer::parse_value(&after).is_ok_and(|v| v["b"] == 2),
-            "{fine:?} -> {after:?}"
-        );
+        assert_eq!(after, expected, "{fine:?}");
+        assert!(nv_settings::Layer::parse_value(&after).is_ok_and(|v| v["b"] == 2));
     }
 }
 

@@ -60,8 +60,22 @@ fn scan(text: &str) -> Option<Option<(usize, usize, Vec<Property>)>> {
 /// becomes a new object. `None` when `text` is not a JSONC object.
 pub fn set_top_level_property(text: &str, key: &str, value: &str) -> Option<String> {
     let Some((open, close, props)) = scan(text)? else {
-        let bom = &text[..bom_len(text)];
-        return Some(format!("{bom}{{\n    {}: {value}\n}}", quote(key)));
+        // VS Code's `setProperty` on a document with no root inserts the new object at offset 0
+        // (WB 4925694 `wde(s,{offset:a?a.offset:0,length:a?a.length:0,content:..})`) and the
+        // formatter keeps what follows: the comments, after a space when they are on its line.
+        let bom = bom_len(text);
+        let rest = &text[bom..];
+        let rest = if rest.trim().is_empty() { "" } else { rest };
+        let gap = if rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace()) {
+            ""
+        } else {
+            " "
+        };
+        return Some(format!(
+            "{}{{\n    {}: {value}\n}}{gap}{rest}",
+            &text[..bom],
+            quote(key)
+        ));
     };
     if let Some(p) = props.iter().find(|p| p.name == key) {
         return Some(format!(
@@ -269,6 +283,41 @@ mod tests {
         assert_eq!(set("{\n}", "k", V).unwrap(), "{\n    \"k\": \"Dark+\"\n}");
         assert_eq!(set("{}", "k", V).unwrap(), "{\n    \"k\": \"Dark+\"\n}");
         assert_eq!(set("  \n", "k", V).unwrap(), "{\n    \"k\": \"Dark+\"\n}");
+    }
+
+    /// No root: the object goes in at offset 0 and the comments stay after it (WB 4925694).
+    #[test]
+    fn a_document_of_only_comments_keeps_them_after_the_new_object() {
+        let obj = "{\n    \"k\": \"Dark+\"\n}";
+        assert_eq!(
+            set("// only a comment\n", "k", V).unwrap(),
+            format!("{obj} // only a comment\n")
+        );
+        assert_eq!(
+            set("/* block */\n", "k", V).unwrap(),
+            format!("{obj} /* block */\n")
+        );
+        assert_eq!(
+            set("\n// below\n", "k", V).unwrap(),
+            format!("{obj}\n// below\n")
+        );
+        assert_eq!(
+            set("\u{feff}// c\n", "k", V).unwrap(),
+            format!("\u{feff}{obj} // c\n")
+        );
+        assert_eq!(remove("// c\n", "k").unwrap(), "// c\n");
+    }
+
+    #[test]
+    fn an_unterminated_block_comment_is_found_outside_strings_only() {
+        use crate::has_unterminated_block_comment as open;
+        assert!(open("/* open"));
+        assert!(open("{\"a\":1} /* open"));
+        assert!(open("// x\n/* open"));
+        assert!(open("/* a */ /* open"));
+        assert!(!open("/* closed */"));
+        assert!(!open("{\"a\": \"/* in a string\"}"));
+        assert!(!open("// /* in a line comment\n{}"));
     }
 
     #[test]

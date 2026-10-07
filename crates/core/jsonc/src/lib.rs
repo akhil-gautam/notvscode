@@ -4,6 +4,42 @@ mod edit;
 
 pub use edit::{remove_top_level_property, set_top_level_property};
 
+/// Whether `src` has a `/*` outside strings and line comments that is never closed. VS Code's
+/// scanner gives that token error 1 (UnexpectedEndOfComment), which `hasParseErrors` reports,
+/// whereas [`strip_comments`] and the editing scan run it to the end of the text.
+pub fn has_unterminated_block_comment(src: &str) -> bool {
+    let b = src.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                if i + 1 >= b.len() {
+                    return true;
+                }
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 pub fn strip_comments(src: &str) -> String {
     let b = src.as_bytes();
     let mut out = Vec::with_capacity(b.len());
