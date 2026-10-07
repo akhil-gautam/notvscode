@@ -72,3 +72,33 @@ fn a_small_editor_never_reports_parsing() {
     assert!(!plain.syntax_parsing());
     assert!(!plain.poll_syntax());
 }
+
+#[test]
+fn a_tree_installed_by_a_row_build_still_reaches_poll_syntax() {
+    // Whoever takes in the finished parse (here the highlight query a frame makes), the
+    // editor still reports it once, and drops what was derived from the old tree.
+    let src = big_source();
+    let mut ed = editor_with(&format!("|{src}"), Some("rust"), EditorOptions::default());
+    assert!(ed.document_symbols().is_empty());
+    let end = Instant::now() + Duration::from_secs(60);
+    while ed.highlights(0..200).is_empty() {
+        assert!(Instant::now() < end, "the parse did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(ed.poll_syntax(), "the new tree was not reported");
+    assert!(
+        !ed.document_symbols().is_empty(),
+        "the outline was kept empty"
+    );
+    assert!(!ed.poll_syntax(), "reported once");
+}
+
+#[test]
+fn a_tree_installed_by_wait_idle_still_reaches_poll_syntax() {
+    let src = big_source();
+    let mut ed = editor_with(&format!("|{src}"), Some("rust"), EditorOptions::default());
+    assert!(ed.document_symbols().is_empty());
+    assert!(ed.syntax().unwrap().wait_idle(Duration::from_secs(60)));
+    assert!(ed.poll_syntax());
+    assert!(!ed.document_symbols().is_empty());
+}

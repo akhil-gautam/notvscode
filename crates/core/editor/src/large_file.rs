@@ -46,6 +46,7 @@ impl Editor {
         self.large_file = on;
         if on {
             self.syntax = None;
+            self.syntax_seen = 0;
             self.symbols_reset();
             // Wrapping and folds go; the wrapping the view asked for is kept for later.
             let spec = self.display_map.wrap();
@@ -59,6 +60,7 @@ impl Editor {
             self.highlight_cache = Default::default();
             self.set_scroll_row(self.scroll_row());
         } else {
+            self.syntax_seen = 0;
             self.syntax = self
                 .grammar
                 .clone()

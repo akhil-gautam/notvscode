@@ -136,6 +136,8 @@ pub struct Editor {
     pub options: EditorOptions,
     pub(crate) display_map: DisplayMap,
     pub(crate) syntax: Option<SyntaxState>,
+    /// The syntax state's [`SyntaxState::generation`] this editor last reacted to.
+    pub(crate) syntax_seen: u64,
     /// The language syntax is built from (kept while a large file holds `syntax` back).
     pub(crate) grammar: Option<Arc<Language>>,
     /// Too large for tokenization: decided when the editor is made (see [`crate::large_file`]).
@@ -246,6 +248,7 @@ impl Editor {
             selections: Selections::single(SelRange::cursor(0)),
             display_map: DisplayMap::new(options.tab_size),
             options,
+            syntax_seen: 0,
             syntax,
             grammar: language,
             large_file,
@@ -298,6 +301,7 @@ impl Editor {
             return;
         }
         self.language = info;
+        self.syntax_seen = 0;
         self.syntax = match (&language, self.large_file) {
             (Some(l), false) => Some(SyntaxState::new(l.clone(), &self.rope())),
             _ => None,
@@ -446,17 +450,27 @@ impl Editor {
     /// A background parse is running, or edits wait for one (a big text): the view polls
     /// [`Editor::poll_syntax`] until this is false. Never true for a text that parses in place.
     pub fn syntax_parsing(&self) -> bool {
-        self.syntax
-            .as_ref()
-            .is_some_and(|s| s.is_parsing() || (s.is_stale() && s.parses_in_background()))
+        self.syntax.as_ref().is_some_and(|s| {
+            s.is_parsing()
+                || (s.is_stale() && s.parses_in_background())
+                || s.generation() != self.syntax_seen
+        })
     }
 
     /// Takes in the tree a finished background parse produced and starts the next one if
     /// edits arrived meanwhile. True when the tree changed: what was derived from the old one
     /// (outline, bracket colours, sticky lines) is dropped and the view repaints.
     pub fn poll_syntax(&mut self) -> bool {
-        let changed = self.syntax.as_mut().is_some_and(|s| s.poll());
+        let seen = self.syntax_seen;
+        let mut generation = seen;
+        if let Some(s) = self.syntax.as_mut() {
+            s.poll();
+            generation = s.generation();
+        }
+        // A result taken in by a row build or a highlight query counts too.
+        let changed = generation != seen;
         if changed {
+            self.syntax_seen = generation;
             self.symbols = None;
             self.brackets.reset();
             self.sticky_models.clear();

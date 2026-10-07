@@ -59,6 +59,9 @@ pub struct SyntaxState {
     pending_edits: Vec<InputEdit>,
     parses_started: u64,
     job_delay: Duration,
+    /// Bumped whenever a background parse's outcome is taken in, whoever calls `poll`: an
+    /// owner compares it with the one it last saw ([`SyntaxState::generation`]).
+    generation: u64,
 }
 
 impl Drop for SyntaxState {
@@ -122,6 +125,7 @@ impl SyntaxState {
             pending_edits: Vec::new(),
             parses_started: 0,
             job_delay,
+            generation: 0,
         };
         if s.disabled.is_none()
             && let Err(e) = s.language.highlight_query()
@@ -160,6 +164,13 @@ impl SyntaxState {
     /// The tree lags the text: edits are waiting for a job, or a job is running.
     pub fn is_stale(&self) -> bool {
         self.dirty || self.job.is_some()
+    }
+
+    /// How many background parse outcomes (a new tree, or none after a failure) were taken in.
+    /// [`SyntaxState::poll`] reports a change to whoever polls first; this lets every owner
+    /// see it.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Background jobs started so far (tests).
@@ -280,6 +291,7 @@ impl SyntaxState {
 
     fn finish_job(&mut self, result: Option<Tree>) {
         self.job = None;
+        self.generation += 1;
         match result {
             Some(mut tree) => {
                 for e in self.pending_edits.drain(..) {

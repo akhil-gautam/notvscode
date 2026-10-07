@@ -91,3 +91,39 @@ fn no_poll_task_runs_for_an_idle_editor(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| v.row_builds()), builds);
     assert!(!view.read_with(cx, |v, _| v.syntax_poll_active()));
 }
+
+#[gpui::test]
+fn a_tree_a_row_build_took_in_still_recolours_the_rows(cx: &mut TestAppContext) {
+    let src = big_source();
+    let editor = editor_with(&format!("|{src}"), Some("rust"), EditorOptions::default());
+    let (view, cx) = open(cx, editor);
+    frame(cx);
+    let coloured = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            v.last_plan()
+                .map(|p| {
+                    p.rows
+                        .iter()
+                        .any(|r| r.runs.iter().any(|run| run.highlight.is_some()))
+                })
+                .unwrap_or(false)
+        })
+    };
+    assert!(!coloured(cx), "no tree yet");
+    // The parse finishes and a frame's highlight query (here: the same call) takes the tree in
+    // before the view's timer looks.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            assert!(ed.syntax().unwrap().wait_idle(Duration::from_secs(60)));
+        })
+    });
+    let builds = view.read_with(cx, |v, _| v.row_builds());
+    cx.executor().advance_clock(SYNTAX_POLL_INTERVAL);
+    cx.run_until_parked();
+    frame(cx);
+    assert!(
+        view.read_with(cx, |v, _| v.row_builds()) > builds,
+        "rebuilt"
+    );
+    assert!(coloured(cx), "the rows carry the tree's colours");
+}
