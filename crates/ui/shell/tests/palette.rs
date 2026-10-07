@@ -466,7 +466,7 @@ fn plumbing_commands_are_not_in_the_palette(cx: &mut TestAppContext) {
 /// before the server has answered `initialize`.
 #[gpui::test]
 fn navigation_commands_wait_for_their_provider(cx: &mut TestAppContext) {
-    let h = support::fake::setup(cx, &["--init-delay", "1500"]);
+    let h = support::fake::setup(cx, &["--init-delay", "6000"]);
     let p = h.file("a.rs", "nothing here\n");
     h.open(cx, &p);
     let gated = [
