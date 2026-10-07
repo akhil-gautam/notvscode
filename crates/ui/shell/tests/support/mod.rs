@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod git;
+pub mod menus;
 
 use gpui::{AnyWindowHandle, TestAppContext, WindowHandle};
 use nv_agent_host::{AgentRef, AgentSession, Input};

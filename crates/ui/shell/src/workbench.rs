@@ -167,6 +167,8 @@ pub struct Workbench {
     pub(crate) selection_source: crate::navigation::SelectionSource,
     /// What the history last saw of the tabs and the text.
     pub(crate) nav_tracking: crate::navigation::NavTracking,
+    /// The facts the menu bar's states were last computed from (`sync_menu_state`).
+    pub(crate) menu_mask: u8,
     /// When each tab was last active, for the editor switcher's recency order.
     pub(crate) activations: crate::editor_picker::Activations,
     /// The editors closed lately, for Reopen Closed Editor.
@@ -467,6 +469,7 @@ impl Workbench {
             nav: Default::default(),
             selection_source: Default::default(),
             nav_tracking: Default::default(),
+            menu_mask: 0,
             activations: Default::default(),
             recently_closed: Default::default(),
             view_memento: Default::default(),
@@ -609,6 +612,7 @@ impl Workbench {
         self.write_peek_context(&mut view);
         self.write_references_context(&mut view);
         self.write_nav_context(&mut view);
+        self.write_part_context(&mut view);
         if let Some((doc, focused)) = self.documents.iter().find_map(|d| {
             d.views()
                 .map(|(_, v)| v)

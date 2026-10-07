@@ -23,6 +23,10 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "workbench.sash.size",
     "workbench.editor.mouseBackForwardToNavigate",
     "editor.stickyScroll.enabled",
+    // Settings the menu bar's checks read (`menus.rs`).
+    "files.autoSave",
+    "editor.wordWrap",
+    "breadcrumbs.enabled",
     "vscode.openFolder",
     // Manage menu rows whose commands are still to come.
     "workbench.action.openGlobalKeybindings",
@@ -126,6 +130,8 @@ fn every_theme_key_used_by_the_ui_is_in_the_color_registry(cx: &mut TestAppConte
     ] {
         rust_files(&root.join("crates/ui").join(krate).join("src"), &mut files);
     }
+    // The menu table is command ids (some of commands still to come), not colours.
+    files.retain(|f| f.file_name().is_none_or(|n| n != "menu_table.rs"));
     let mut checked = BTreeSet::new();
     let mut unknown = Vec::new();
     for file in &files {

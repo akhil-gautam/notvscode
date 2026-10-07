@@ -1,0 +1,531 @@
+//! The data of the native menu bar: every menu of VS Code 1.140.0's macOS menu bar, from
+//! the `MenubarMainMenu` registrations (`MenubarFileMenu` ... `MenubarSwitchGroupMenu`) and
+//! the main process' application and Window menus. Titles are the `mnemonicTitle` without
+//! the `&&`; the order is VS Code's (its groups `1_new`, `2_open`, ... become separators).
+//! An item whose command is not registered is shown disabled (see `menus`), so the bar keeps
+//! VS Code's shape; `tests/fixtures/menu-pending.txt` pins which ones those are.
+use crate::menus::AppMenuAction;
+
+/// The macOS Window menu's items (`Menubar.setMacWindowMenu`: role `window`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, gpui::Action)]
+#[action(namespace = notvscode, no_json)]
+pub enum WindowItem {
+    Minimize,
+    Zoom,
+    BringAllToFront,
+}
+
+impl WindowItem {
+    pub fn title(self) -> &'static str {
+        match self {
+            WindowItem::Minimize => "Minimize",
+            WindowItem::Zoom => "Zoom",
+            WindowItem::BringAllToFront => "Bring All to Front",
+        }
+    }
+
+    /// The key equivalent the menu shows (macOS: Cmd+M minimizes).
+    pub fn keys(self) -> Option<&'static str> {
+        match self {
+            WindowItem::Minimize => Some("cmd-m"),
+            WindowItem::Zoom | WindowItem::BringAllToFront => None,
+        }
+    }
+}
+
+/// One menu entry.
+pub enum Item {
+    /// Runs the command `id`. Checked while the context-key expression `toggled` holds;
+    /// disabled while `enabled_when` does not (and always when `id` is not registered).
+    Command {
+        title: &'static str,
+        id: &'static str,
+        toggled: Option<&'static str>,
+        enabled_when: Option<&'static str>,
+    },
+    /// A standard application item (`NSApplication` hide and unhide).
+    App {
+        title: &'static str,
+        action: AppMenuAction,
+        keys: Option<&'static str>,
+    },
+    Window(WindowItem),
+    /// The macOS Services menu.
+    Services,
+    Separator,
+    Submenu {
+        title: &'static str,
+        items: &'static [Item],
+    },
+}
+
+const fn c(title: &'static str, id: &'static str) -> Item {
+    Item::Command {
+        title,
+        id,
+        toggled: None,
+        enabled_when: None,
+    }
+}
+
+/// A command with a check, shown while `toggled` holds.
+const fn t(title: &'static str, id: &'static str, toggled: &'static str) -> Item {
+    Item::Command {
+        title,
+        id,
+        toggled: Some(toggled),
+        enabled_when: None,
+    }
+}
+
+/// A command that is enabled only while `enabled_when` holds.
+const fn e(title: &'static str, id: &'static str, enabled_when: &'static str) -> Item {
+    Item::Command {
+        title,
+        id,
+        toggled: None,
+        enabled_when: Some(enabled_when),
+    }
+}
+
+const fn sub(title: &'static str, items: &'static [Item]) -> Item {
+    Item::Submenu { title, items }
+}
+
+const SEP: Item = Item::Separator;
+
+const fn app(title: &'static str, action: AppMenuAction, keys: Option<&'static str>) -> Item {
+    Item::App {
+        title,
+        action,
+        keys,
+    }
+}
+
+/// The product's application menu: `{productName}` in the bar.
+pub const APPLICATION: &[Item] = &[
+    c("About notvscode", "workbench.action.showAboutDialog"),
+    c("Check for Updates...", "update.checkForUpdate"),
+    SEP,
+    sub(
+        "Preferences",
+        &[
+            c("Settings", "workbench.action.openSettings"),
+            c(
+                "Keyboard Shortcuts",
+                "workbench.action.openGlobalKeybindings",
+            ),
+            c("Snippets", "workbench.action.openSnippets"),
+            sub(
+                "Themes",
+                &[c("Color Theme", "workbench.action.selectTheme")],
+            ),
+        ],
+    ),
+    SEP,
+    Item::Services,
+    SEP,
+    app("Hide notvscode", AppMenuAction::Hide, Some("cmd-h")),
+    app("Hide Others", AppMenuAction::HideOthers, Some("alt-cmd-h")),
+    app("Show All", AppMenuAction::ShowAll, None),
+    SEP,
+    c("Quit notvscode", "workbench.action.quit"),
+];
+
+const FILE: &[Item] = &[
+    c("New Text File", "workbench.action.files.newUntitledFile"),
+    c("New File...", "welcome.showNewFileEntries"),
+    c("New Window", "workbench.action.newWindow"),
+    SEP,
+    c("Open...", "workbench.action.files.openFileFolder"),
+    c("Open Folder...", "workbench.action.files.openFolder"),
+    sub(
+        "Open Recent",
+        &[
+            e(
+                "Reopen Closed Editor",
+                "workbench.action.reopenClosedEditor",
+                "canReopenClosedEditor",
+            ),
+            SEP,
+            c("Quick Open Recent...", "workbench.action.openRecent"),
+            SEP,
+            c(
+                "Clear Recently Opened...",
+                "workbench.action.clearRecentFiles",
+            ),
+        ],
+    ),
+    SEP,
+    c("Save", "workbench.action.files.save"),
+    c("Save As...", "workbench.action.files.saveAs"),
+    c("Save All", "workbench.action.files.saveAll"),
+    SEP,
+    t(
+        "Auto Save",
+        "workbench.action.toggleAutoSave",
+        "config.files.autoSave != off",
+    ),
+    SEP,
+    c("Revert File", "workbench.action.files.revert"),
+    c("Close Editor", "workbench.action.closeActiveEditor"),
+    c("Close Folder", "workbench.action.closeFolder"),
+    c("Close Window", "workbench.action.closeWindow"),
+];
+
+const EDIT: &[Item] = &[
+    c("Undo", "undo"),
+    c("Redo", "redo"),
+    SEP,
+    c("Cut", "editor.action.clipboardCutAction"),
+    c("Copy", "editor.action.clipboardCopyAction"),
+    sub(
+        "Copy As",
+        &[c(
+            "Copy With Syntax Highlighting",
+            "editor.action.clipboardCopyWithSyntaxHighlightingAction",
+        )],
+    ),
+    c("Paste", "editor.action.clipboardPasteAction"),
+    SEP,
+    c("Find", "actions.find"),
+    c("Replace", "editor.action.startFindReplaceAction"),
+    SEP,
+    c("Find in Files", "workbench.action.findInFiles"),
+    c("Replace in Files", "workbench.action.replaceInFiles"),
+    SEP,
+    c("Toggle Line Comment", "editor.action.commentLine"),
+    c("Toggle Block Comment", "editor.action.blockComment"),
+    c(
+        "Emmet: Expand Abbreviation",
+        "editor.emmet.action.expandAbbreviation",
+    ),
+];
+
+const SELECTION: &[Item] = &[
+    c("Select All", "editor.action.selectAll"),
+    c("Expand Selection", "editor.action.smartSelect.expand"),
+    c("Shrink Selection", "editor.action.smartSelect.shrink"),
+    SEP,
+    c("Copy Line Up", "editor.action.copyLinesUpAction"),
+    c("Copy Line Down", "editor.action.copyLinesDownAction"),
+    c("Move Line Up", "editor.action.moveLinesUpAction"),
+    c("Move Line Down", "editor.action.moveLinesDownAction"),
+    c("Duplicate Selection", "editor.action.duplicateSelection"),
+    SEP,
+    c("Add Cursor Above", "editor.action.insertCursorAbove"),
+    c("Add Cursor Below", "editor.action.insertCursorBelow"),
+    c(
+        "Add Cursors to Line Ends",
+        "editor.action.insertCursorAtEndOfEachLineSelected",
+    ),
+    c(
+        "Add Next Occurrence",
+        "editor.action.addSelectionToNextFindMatch",
+    ),
+    c(
+        "Add Previous Occurrence",
+        "editor.action.addSelectionToPreviousFindMatch",
+    ),
+    c("Select All Occurrences", "editor.action.selectHighlights"),
+    SEP,
+    c(
+        "Switch to Cmd+Click for Multi-Cursor",
+        "workbench.action.toggleMultiCursorModifier",
+    ),
+    c(
+        "Column Selection Mode",
+        "editor.action.toggleColumnSelection",
+    ),
+];
+
+const APPEARANCE: &[Item] = &[
+    t(
+        "Full Screen",
+        "workbench.action.toggleFullScreen",
+        "isFullscreen",
+    ),
+    t("Zen Mode", "workbench.action.toggleZenMode", "inZenMode"),
+    t(
+        "Centered Layout",
+        "workbench.action.toggleCenteredLayout",
+        "isCenteredLayout",
+    ),
+    SEP,
+    t(
+        "Primary Side Bar",
+        "workbench.action.toggleSidebarVisibility",
+        "sideBarVisible",
+    ),
+    t(
+        "Secondary Side Bar",
+        "workbench.action.toggleAuxiliaryBar",
+        "auxiliaryBarVisible",
+    ),
+    t(
+        "Status Bar",
+        "workbench.action.toggleStatusbarVisibility",
+        "statusBarVisible",
+    ),
+    t("Panel", "workbench.action.togglePanel", "panelVisible"),
+    SEP,
+    c(
+        "Move Primary Side Bar Left",
+        "workbench.action.moveSideBarLeft",
+    ),
+    c(
+        "Move Primary Side Bar Right",
+        "workbench.action.moveSideBarRight",
+    ),
+    sub(
+        "Activity Bar Position",
+        &[
+            c("Default", "workbench.action.activityBarLocation.default"),
+            c("Top", "workbench.action.activityBarLocation.top"),
+            c("Bottom", "workbench.action.activityBarLocation.bottom"),
+            c("Hidden", "workbench.action.activityBarLocation.hide"),
+        ],
+    ),
+    sub(
+        "Panel Position",
+        &[
+            c("Top", "workbench.action.positionPanelTop"),
+            c("Left", "workbench.action.positionPanelLeft"),
+            c("Right", "workbench.action.positionPanelRight"),
+            c("Bottom", "workbench.action.positionPanelBottom"),
+        ],
+    ),
+    sub(
+        "Align Panel",
+        &[
+            c("Center", "workbench.action.alignPanelCenter"),
+            c("Justify", "workbench.action.alignPanelJustify"),
+            c("Left", "workbench.action.alignPanelLeft"),
+            c("Right", "workbench.action.alignPanelRight"),
+        ],
+    ),
+    sub(
+        "Tab Bar",
+        &[
+            c("Multiple Tabs", "workbench.action.showMultipleEditorTabs"),
+            c("Single Tab", "workbench.action.showEditorTab"),
+            c("Hidden", "workbench.action.hideEditorTabs"),
+        ],
+    ),
+    SEP,
+    c(
+        "Toggle Overtype/Insert Mode",
+        "editor.action.toggleOvertypeInsertMode",
+    ),
+    t(
+        "Breadcrumbs",
+        "breadcrumbs.toggle",
+        "config.breadcrumbs.enabled",
+    ),
+    t(
+        "Sticky Scroll",
+        "editor.action.toggleStickyScroll",
+        "config.editor.stickyScroll.enabled",
+    ),
+    c("Render Whitespace", "editor.action.toggleRenderWhitespace"),
+    c("Zoom In", "workbench.action.zoomIn"),
+    c("Zoom Out", "workbench.action.zoomOut"),
+    c("Reset Zoom", "workbench.action.zoomReset"),
+];
+
+const VIEW: &[Item] = &[
+    c("Command Palette...", "workbench.action.showCommands"),
+    c("Open View...", "workbench.action.openView"),
+    SEP,
+    sub("Appearance", APPEARANCE),
+    SEP,
+    c("Explorer", "workbench.view.explorer"),
+    c("Search", "workbench.view.search"),
+    c("Source Control", "workbench.view.scm"),
+    c("Run", "workbench.view.debug"),
+    c("Extensions", "workbench.view.extensions"),
+    SEP,
+    c("Problems", "workbench.actions.view.problems"),
+    c("Output", "workbench.action.output.toggleOutput"),
+    c("Debug Console", "workbench.debug.action.toggleRepl"),
+    c("Terminal", "workbench.action.terminal.toggleTerminal"),
+    SEP,
+    t(
+        "Word Wrap",
+        "editor.action.toggleWordWrap",
+        "config.editor.wordWrap != off",
+    ),
+];
+
+const SWITCH_EDITOR: &[Item] = &[
+    c("Next Editor", "workbench.action.nextEditor"),
+    c("Previous Editor", "workbench.action.previousEditor"),
+    SEP,
+    c(
+        "Next Used Editor",
+        "workbench.action.openNextRecentlyUsedEditor",
+    ),
+    c(
+        "Previous Used Editor",
+        "workbench.action.openPreviousRecentlyUsedEditor",
+    ),
+    SEP,
+    c("Next Editor in Group", "workbench.action.nextEditorInGroup"),
+    c(
+        "Previous Editor in Group",
+        "workbench.action.previousEditorInGroup",
+    ),
+    SEP,
+    c(
+        "Next Used Editor in Group",
+        "workbench.action.openNextRecentlyUsedEditorInGroup",
+    ),
+    c(
+        "Previous Used Editor in Group",
+        "workbench.action.openPreviousRecentlyUsedEditorInGroup",
+    ),
+];
+
+const SWITCH_GROUP: &[Item] = &[
+    c("Group 1", "workbench.action.focusFirstEditorGroup"),
+    c("Group 2", "workbench.action.focusSecondEditorGroup"),
+    c("Group 3", "workbench.action.focusThirdEditorGroup"),
+    c("Group 4", "workbench.action.focusFourthEditorGroup"),
+    c("Group 5", "workbench.action.focusFifthEditorGroup"),
+    SEP,
+    c("Next Group", "workbench.action.focusNextGroup"),
+    c("Previous Group", "workbench.action.focusPreviousGroup"),
+    SEP,
+    c("Group Left", "workbench.action.focusLeftGroup"),
+    c("Group Right", "workbench.action.focusRightGroup"),
+    c("Group Above", "workbench.action.focusAboveGroup"),
+    c("Group Below", "workbench.action.focusBelowGroup"),
+];
+
+const GO: &[Item] = &[
+    e("Back", "workbench.action.navigateBack", "canNavigateBack"),
+    e(
+        "Forward",
+        "workbench.action.navigateForward",
+        "canNavigateForward",
+    ),
+    e(
+        "Last Edit Location",
+        "workbench.action.navigateToLastEditLocation",
+        "canNavigateToLastEditLocation",
+    ),
+    SEP,
+    sub("Switch Editor", SWITCH_EDITOR),
+    sub("Switch Group", SWITCH_GROUP),
+    SEP,
+    c("Go to File...", "workbench.action.quickOpen"),
+    c(
+        "Go to Symbol in Workspace...",
+        "workbench.action.showAllSymbols",
+    ),
+    SEP,
+    c("Go to Symbol in Editor...", "workbench.action.gotoSymbol"),
+    c("Go to Definition", "editor.action.revealDefinition"),
+    c("Go to Declaration", "editor.action.revealDeclaration"),
+    c("Go to Type Definition", "editor.action.goToTypeDefinition"),
+    c("Go to Implementations", "editor.action.goToImplementation"),
+    c("Go to References", "editor.action.goToReferences"),
+    SEP,
+    c("Go to Line/Column...", "workbench.action.gotoLine"),
+    c("Go to Bracket", "editor.action.jumpToBracket"),
+    SEP,
+    c("Next Problem", "editor.action.marker.nextInFiles"),
+    c("Previous Problem", "editor.action.marker.prevInFiles"),
+    SEP,
+    c("Next Change", "workbench.action.editor.nextChange"),
+    c("Previous Change", "workbench.action.editor.previousChange"),
+];
+
+const RUN: &[Item] = &[
+    c("Start Debugging", "workbench.action.debug.start"),
+    c("Run Without Debugging", "workbench.action.debug.run"),
+    c("Stop Debugging", "workbench.action.debug.stop"),
+    c("Restart Debugging", "workbench.action.debug.restart"),
+    SEP,
+    c("Open Configurations", "workbench.action.debug.configure"),
+    SEP,
+    c("Step Over", "workbench.action.debug.stepOver"),
+    c("Step Into", "workbench.action.debug.stepInto"),
+    c("Step Out", "workbench.action.debug.stepOut"),
+    c("Continue", "workbench.action.debug.continue"),
+    SEP,
+    c("Toggle Breakpoint", "editor.debug.action.toggleBreakpoint"),
+];
+
+const TERMINAL: &[Item] = &[
+    c("New Terminal", "workbench.action.terminal.new"),
+    c("Split Terminal", "workbench.action.terminal.split"),
+    SEP,
+    c("Run Task...", "workbench.action.tasks.runTask"),
+    SEP,
+    c("Run Active File", "workbench.action.terminal.runActiveFile"),
+    c(
+        "Run Selected Text",
+        "workbench.action.terminal.runSelectedText",
+    ),
+];
+
+const WINDOW: &[Item] = &[
+    Item::Window(WindowItem::Minimize),
+    Item::Window(WindowItem::Zoom),
+    SEP,
+    c("Switch Window...", "workbench.action.quickSwitchWindow"),
+    SEP,
+    Item::Window(WindowItem::BringAllToFront),
+];
+
+/// Help, limited to what works offline: the items that open Microsoft's web pages
+/// (Documentation, Release Notes, Tips and Tricks, Search Feature Requests, View License,
+/// Newsletter) are not shown.
+const HELP: &[Item] = &[
+    c("Show All Commands", "workbench.action.showCommands"),
+    SEP,
+    c(
+        "Keyboard Shortcuts Reference",
+        "workbench.action.keybindingsReference",
+    ),
+    SEP,
+    c("Report Issue", "workbench.action.openIssueReporter"),
+    SEP,
+    c("Toggle Developer Tools", "workbench.action.toggleDevTools"),
+];
+
+/// The top-level menus in menu-bar order: the application menu first, Window before Help.
+pub const MENUS: &[(&str, &[Item])] = &[
+    ("notvscode", APPLICATION),
+    ("File", FILE),
+    ("Edit", EDIT),
+    ("Selection", SELECTION),
+    ("View", VIEW),
+    ("Go", GO),
+    ("Run", RUN),
+    ("Terminal", TERMINAL),
+    ("Window", WINDOW),
+    ("Help", HELP),
+];
+
+fn collect(items: &'static [Item], out: &mut Vec<&'static str>) {
+    for item in items {
+        match item {
+            Item::Command { id, .. } => out.push(id),
+            Item::Submenu { items, .. } => collect(items, out),
+            _ => {}
+        }
+    }
+}
+
+/// Every command id of the table, recursively, deduplicated and sorted.
+pub fn all_command_ids() -> Vec<&'static str> {
+    let mut ids = Vec::new();
+    for (_, items) in MENUS {
+        collect(items, &mut ids);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}

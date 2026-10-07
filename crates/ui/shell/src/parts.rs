@@ -1465,6 +1465,7 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        self.sync_menu_state(cx);
         self.sync_context_menu(window, cx);
         self.sync_part_sizes(window);
         let c = self.shell_colors(window, cx);

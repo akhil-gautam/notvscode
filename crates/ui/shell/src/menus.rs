@@ -1,8 +1,9 @@
 //! The native macOS menu bar. Every item runs a registered command by its VS Code id through
 //! [`RunCommand`], so the menus and the keymap share one dispatch path (Quit runs
-//! `workbench.action.quit`). Items follow VS Code's macOS menus, limited to implemented
-//! commands, plus the standard application menu (About, Services, Hide, Hide Others, Show
-//! All, Quit).
+//! `workbench.action.quit`). The menus are the table of [`crate::menu_table`], VS Code's
+//! macOS menu bar; an item whose command is not registered is disabled, never hidden, and
+//! items with a state (Back, Reopen Closed Editor, Zen Mode, ...) follow the active
+//! workbench's context keys ([`refresh_dynamic`]).
 //!
 //! Items show the command's keybinding from our keymap, as VS Code's do. gpui takes a menu
 //! item's shortcut from its own keymap, so each shown binding is also a gpui binding in a
@@ -11,7 +12,7 @@
 //! can come back as the item's key equivalent, and [`run`] drops that (VS Code's menu
 //! accelerators are labels too; the keybinding service owns the keys).
 use crate::{
-    globals::{KeymapGlobal, dispatch_command},
+    globals::{Commands, KeymapGlobal, dispatch_command},
     keys::DeclinedKeystroke,
     workbench::ActiveWorkbench,
 };
@@ -34,122 +35,57 @@ pub enum AppMenuAction {
     ShowAll,
 }
 
-/// One menu entry: a command, a standard application item, the Services menu, a separator,
-/// or a submenu.
-pub enum Entry {
-    Command(&'static str, &'static str),
-    App(&'static str, AppMenuAction, Option<&'static str>),
-    Services,
-    Separator,
-    Submenu(&'static str, &'static [Entry]),
+pub use crate::menu_table::{Item, MENUS, WindowItem, all_command_ids};
+use nv_keymap::ContextKeys;
+
+/// What decides a menu item's enabled and checked state: the commands that are registered
+/// and the active workbench's context keys.
+struct MenuState {
+    registered: std::collections::HashSet<&'static str>,
+    ctx: ContextKeys,
 }
 
-use Entry::{App as A, Command as C, Separator as Sep, Services, Submenu as Sub};
+impl MenuState {
+    fn read(cx: &App) -> Self {
+        let registry = &cx.global::<Commands>().0;
+        let registered = all_command_ids()
+            .into_iter()
+            .filter(|id| registry.contains(id))
+            .collect();
+        let ctx = cx
+            .try_global::<ActiveWorkbench>()
+            .and_then(|a| a.workbench.upgrade())
+            .map(|wb| wb.read(cx).menu_context(cx))
+            .unwrap_or_default();
+        MenuState { registered, ctx }
+    }
 
-/// Top-level menus in menu-bar order. The first is the application menu (macOS titles it
-/// with the app name), laid out like VS Code's (`About {0}`, Services, `Hide {0}`, Hide
-/// Others, Show All, `Quit {0}`), without the items we have no command for.
-pub const MENUS: &[(&str, &[Entry])] = &[
-    (
-        "notvscode",
-        &[
-            C("About notvscode", "workbench.action.showAboutDialog"),
-            Sep,
-            Services,
-            Sep,
-            A("Hide notvscode", AppMenuAction::Hide, Some("cmd-h")),
-            A("Hide Others", AppMenuAction::HideOthers, Some("alt-cmd-h")),
-            A("Show All", AppMenuAction::ShowAll, None),
-            Sep,
-            C("Quit notvscode", "workbench.action.quit"),
-        ],
-    ),
-    (
-        "File",
-        &[
-            C("New Text File", "workbench.action.files.newUntitledFile"),
-            Sep,
-            C("Open...", "workbench.action.files.openFileFolder"),
-            Sep,
-            C("Save", "workbench.action.files.save"),
-            C("Save As...", "workbench.action.files.saveAs"),
-            Sep,
-            C("Close Editor", "workbench.action.closeActiveEditor"),
-        ],
-    ),
-    (
-        "Edit",
-        &[
-            C("Undo", "undo"),
-            C("Redo", "redo"),
-            Sep,
-            C("Cut", "editor.action.clipboardCutAction"),
-            C("Copy", "editor.action.clipboardCopyAction"),
-            C("Paste", "editor.action.clipboardPasteAction"),
-            Sep,
-            C("Toggle Line Comment", "editor.action.commentLine"),
-        ],
-    ),
-    (
-        "Selection",
-        &[
-            C("Select All", "editor.action.selectAll"),
-            Sep,
-            C("Copy Line Up", "editor.action.copyLinesUpAction"),
-            C("Copy Line Down", "editor.action.copyLinesDownAction"),
-            C("Move Line Up", "editor.action.moveLinesUpAction"),
-            C("Move Line Down", "editor.action.moveLinesDownAction"),
-            Sep,
-            C("Add Cursor Above", "editor.action.insertCursorAbove"),
-            C("Add Cursor Below", "editor.action.insertCursorBelow"),
-            C(
-                "Add Next Occurrence",
-                "editor.action.addSelectionToNextFindMatch",
-            ),
-        ],
-    ),
-    (
-        "View",
-        &[
-            C("Command Palette...", "workbench.action.showCommands"),
-            Sep,
-            Sub(
-                "Appearance",
-                &[
-                    C(
-                        "Primary Side Bar",
-                        "workbench.action.toggleSidebarVisibility",
-                    ),
-                    C("Panel", "workbench.action.togglePanel"),
-                ],
-            ),
-        ],
-    ),
-    (
-        "Go",
-        &[Sub(
-            "Switch Editor",
-            &[
-                C("Next Editor", "workbench.action.nextEditor"),
-                C("Previous Editor", "workbench.action.previousEditor"),
-            ],
-        )],
-    ),
-    (
-        "Help",
-        &[C("Show All Commands", "workbench.action.showCommands")],
-    ),
-];
+    fn holds(&self, expr: &str) -> bool {
+        nv_keymap::WhenExpr::parse(expr).is_ok_and(|e| e.eval(&self.ctx))
+    }
+}
 
-fn items(entries: &'static [Entry]) -> Vec<MenuItem> {
+fn items(entries: &'static [Item], state: &MenuState) -> Vec<MenuItem> {
     entries
         .iter()
         .map(|e| match e {
-            Entry::Command(label, id) => MenuItem::action(*label, RunCommand(id)),
-            Entry::App(label, action, _) => MenuItem::action(*label, *action),
-            Entry::Services => MenuItem::os_submenu("Services", SystemMenuType::Services),
-            Entry::Separator => MenuItem::separator(),
-            Entry::Submenu(name, sub) => MenuItem::submenu(Menu::new(*name).items(items(sub))),
+            Item::Command {
+                title,
+                id,
+                toggled,
+                enabled_when,
+            } => MenuItem::action(*title, RunCommand(id))
+                .disabled(
+                    !state.registered.contains(id) || enabled_when.is_some_and(|w| !state.holds(w)),
+                )
+                .checked(toggled.is_some_and(|w| state.holds(w))),
+            Item::App { title, action, .. } => MenuItem::action(*title, *action),
+            Item::Window(item) => MenuItem::action(item.title(), *item),
+            Item::Services => MenuItem::os_submenu("Services", SystemMenuType::Services),
+            Item::Separator => MenuItem::separator(),
+            Item::Submenu { title, items: sub } => {
+                MenuItem::submenu(Menu::new(*title).items(items(sub, state)))
+            }
         })
         .collect()
 }
@@ -181,16 +117,6 @@ pub fn menu_shortcut(binding: &str) -> Option<String> {
     Some(s)
 }
 
-fn command_ids(entries: &'static [Entry], out: &mut Vec<&'static str>) {
-    for e in entries {
-        match e {
-            Entry::Command(_, id) => out.push(id),
-            Entry::Submenu(_, sub) => command_ids(sub, out),
-            _ => {}
-        }
-    }
-}
-
 /// Installs the menu bar and its handlers; call again after the keymap changes so the
 /// shortcuts follow it.
 pub fn install(cx: &mut App) {
@@ -200,12 +126,13 @@ pub fn install(cx: &mut App) {
         AppMenuAction::HideOthers => cx.hide_other_apps(),
         AppMenuAction::ShowAll => cx.unhide_other_apps(),
     });
+    cx.on_action(|item: &WindowItem, cx| run_window_item(*item, cx));
     refresh(cx);
 }
 
 /// Re-reads every menu item's shortcut from the keymap and sets the menu bar.
 pub fn refresh(cx: &mut App) {
-    let mut ids = Vec::new();
+    let ids = all_command_ids();
     let mut bindings = Vec::new();
     let mut bind = |keys: &str, action: Box<dyn gpui::Action>, label_only: bool| {
         let context = label_only
@@ -224,13 +151,29 @@ pub fn refresh(cx: &mut App) {
             Err(err) => tracing::warn!(keys, %err, "menu shortcut not shown"),
         }
     };
-    for (_, entries) in MENUS {
-        command_ids(entries, &mut ids);
-        for e in entries.iter() {
-            if let Entry::App(_, action, Some(keys)) = e {
-                bind(keys, Box::new(*action), false);
+    fn app_items(
+        entries: &'static [Item],
+        bind: &mut impl FnMut(&str, Box<dyn gpui::Action>, bool),
+    ) {
+        for e in entries {
+            match e {
+                Item::App {
+                    action,
+                    keys: Some(keys),
+                    ..
+                } => bind(keys, Box::new(*action), false),
+                Item::Window(item) => {
+                    if let Some(keys) = item.keys() {
+                        bind(keys, Box::new(*item), false)
+                    }
+                }
+                Item::Submenu { items, .. } => app_items(items, bind),
+                _ => {}
             }
         }
+    }
+    for (_, entries) in MENUS {
+        app_items(entries, &mut bind);
     }
     let keymap = &cx.global::<KeymapGlobal>().keymap;
     for id in ids {
@@ -245,11 +188,49 @@ pub fn refresh(cx: &mut App) {
     // The shell owns gpui's keymap; nothing else binds gpui keys.
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
+    refresh_dynamic(cx);
+}
+
+/// Recomputes which items are disabled or checked from the commands that are registered and
+/// the active workbench's context keys, and sets the menu bar. Call it outside an update of
+/// that workbench; [`Workbench::sync_menu_state`](crate::Workbench) does, deferred.
+pub fn refresh_dynamic(cx: &mut App) {
+    let state = MenuState::read(cx);
     cx.set_menus(
         MENUS
             .iter()
-            .map(|(name, entries)| Menu::new(*name).items(items(entries))),
+            .map(|(name, entries)| Menu::new(*name).items(items(entries, &state))),
     );
+}
+
+/// How the Window menu's items act on the window. A test replaces it to record them: the
+/// test platform window does not implement minimize or zoom.
+#[doc(hidden)]
+pub struct WindowOps(pub std::rc::Rc<dyn Fn(WindowItem, &mut gpui::Window, &mut App)>);
+impl gpui::Global for WindowOps {}
+
+fn run_window_item(item: WindowItem, cx: &mut App) {
+    // Deferred like `run`: the active window is being updated while gpui delivers the action.
+    cx.defer(move |cx| {
+        if item == WindowItem::BringAllToFront {
+            cx.activate(true);
+            return;
+        }
+        let ops = cx.try_global::<WindowOps>().map(|o| o.0.clone());
+        let window = cx.try_global::<ActiveWorkbench>().map(|a| a.window);
+        if let Some(window) = window {
+            window
+                .update(cx, |_, window, cx| match &ops {
+                    Some(ops) => ops(item, window, cx),
+                    None => match item {
+                        WindowItem::Minimize => window.minimize_window(),
+                        WindowItem::Zoom => window.zoom_window(),
+                        WindowItem::BringAllToFront => {}
+                    },
+                })
+                .ok();
+        }
+    });
 }
 
 /// How long after the interceptor declines a key its menu key equivalent may arrive.
@@ -371,4 +352,50 @@ fn run(id: &'static str, cx: &mut App) {
             crate::documents::quit(cx);
         }
     });
+}
+
+impl crate::Workbench {
+    /// The window's visible parts: `sideBarVisible`, `auxiliaryBarVisible`, `panelVisible`
+    /// and `statusBarVisible` (the status bar always shows).
+    pub(crate) fn write_part_context(&self, ctx: &mut ContextKeys) {
+        ctx.set_bool("sideBarVisible", self.sidebar_visible);
+        ctx.set_bool("auxiliaryBarVisible", self.aux_visible);
+        ctx.set_bool("panelVisible", self.panel_visible);
+        ctx.set_bool("statusBarVisible", true);
+    }
+
+    /// The context the menu items' `toggled` and `enabled_when` expressions see: the
+    /// window's context keys and the settings they name as `config.<key>`.
+    pub(crate) fn menu_context(&self, cx: &App) -> ContextKeys {
+        let mut ctx = self.context(cx);
+        for key in [
+            "files.autoSave",
+            "editor.wordWrap",
+            "editor.stickyScroll.enabled",
+            "breadcrumbs.enabled",
+        ] {
+            match self.settings.value(key) {
+                Some(serde_json::Value::Bool(b)) => ctx.set_bool(format!("config.{key}"), b),
+                Some(serde_json::Value::String(s)) => ctx.set(format!("config.{key}"), s),
+                _ => {}
+            }
+        }
+        ctx
+    }
+
+    /// The menu bar's disabled and checked states depend on a few facts; when one of them
+    /// changed since the last frame the menus are set again, once, after this update.
+    pub(crate) fn sync_menu_state(&mut self, cx: &mut gpui::Context<Self>) {
+        let mask = u8::from(self.sidebar_visible)
+            | u8::from(self.aux_visible) << 1
+            | u8::from(self.panel_visible) << 2
+            | u8::from(self.nav.selections.can_go_back()) << 3
+            | u8::from(self.nav.selections.can_go_forward()) << 4
+            | u8::from(self.recently_closed.can_reopen()) << 5
+            | u8::from(self.nav.edits.can_go_last()) << 6;
+        if mask != self.menu_mask {
+            self.menu_mask = mask;
+            cx.defer(refresh_dynamic);
+        }
+    }
 }

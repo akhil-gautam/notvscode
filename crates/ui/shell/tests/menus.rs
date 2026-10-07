@@ -1,148 +1,15 @@
 //! The native menu bar: VS Code's menus, each item a registered command.
 mod support;
 
-use gpui::{OwnedMenu, OwnedMenuItem, TestAppContext};
+use gpui::TestAppContext;
 use nv_shell::{
-    Commands,
     keys::DeclinedKeystroke,
     menus::{AppMenuAction, RunCommand, is_declined_key_equivalent, menu_shortcut},
 };
-use support::setup;
-
-/// `(menu path, label, command id)` for every command item, depth first.
-fn commands(menu: &OwnedMenu, path: &str, out: &mut Vec<(String, String, &'static str)>) {
-    for item in &menu.items {
-        match item {
-            OwnedMenuItem::Action { name, action, .. } => {
-                if let Some(run) = action.as_any().downcast_ref::<RunCommand>() {
-                    out.push((path.to_string(), name.clone(), run.0));
-                } else {
-                    assert!(
-                        action.as_any().downcast_ref::<AppMenuAction>().is_some(),
-                        "{name}: neither a RunCommand nor an application item"
-                    );
-                }
-            }
-            OwnedMenuItem::Submenu(sub) => commands(sub, &format!("{path} > {}", sub.name), out),
-            _ => {}
-        }
-    }
-}
-
-/// Every entry as text, depth first: `label → id`, `label (app)`, `---`, `[Services]`,
-/// `> Submenu`.
-fn outline(menu: &OwnedMenu, depth: usize, out: &mut Vec<String>) {
-    let pad = "  ".repeat(depth);
-    for item in &menu.items {
-        out.push(match item {
-            OwnedMenuItem::Action { name, action, .. } => {
-                match action.as_any().downcast_ref::<RunCommand>() {
-                    Some(run) => format!("{pad}{name} → {}", run.0),
-                    None => format!("{pad}{name} (app)"),
-                }
-            }
-            OwnedMenuItem::Separator => format!("{pad}---"),
-            OwnedMenuItem::SystemMenu(m) => format!("{pad}[{}]", m.name),
-            OwnedMenuItem::Submenu(sub) => {
-                out.push(format!("{pad}> {}", sub.name));
-                outline(sub, depth + 1, out);
-                continue;
-            }
-        });
-    }
-}
-
-fn menu_commands(cx: &mut TestAppContext) -> Vec<(String, String, &'static str)> {
-    let menus = cx.update(|cx| cx.get_menus()).expect("menus are set");
-    let mut out = Vec::new();
-    for m in &menus {
-        commands(m, &m.name, &mut out);
-    }
-    out
-}
-
-#[gpui::test]
-fn the_menu_bar_has_vs_codes_menus_in_order(cx: &mut TestAppContext) {
-    setup(cx);
-    let menus = cx.update(|cx| cx.get_menus()).unwrap();
-    let mut out = Vec::new();
-    for m in &menus {
-        out.push(format!("# {}", m.name));
-        outline(m, 1, &mut out);
-    }
-    let expected = "\
-# notvscode
-  About notvscode → workbench.action.showAboutDialog
-  ---
-  [Services]
-  ---
-  Hide notvscode (app)
-  Hide Others (app)
-  Show All (app)
-  ---
-  Quit notvscode → workbench.action.quit
-# File
-  New Text File → workbench.action.files.newUntitledFile
-  ---
-  Open... → workbench.action.files.openFileFolder
-  ---
-  Save → workbench.action.files.save
-  Save As... → workbench.action.files.saveAs
-  ---
-  Close Editor → workbench.action.closeActiveEditor
-# Edit
-  Undo → undo
-  Redo → redo
-  ---
-  Cut → editor.action.clipboardCutAction
-  Copy → editor.action.clipboardCopyAction
-  Paste → editor.action.clipboardPasteAction
-  ---
-  Toggle Line Comment → editor.action.commentLine
-# Selection
-  Select All → editor.action.selectAll
-  ---
-  Copy Line Up → editor.action.copyLinesUpAction
-  Copy Line Down → editor.action.copyLinesDownAction
-  Move Line Up → editor.action.moveLinesUpAction
-  Move Line Down → editor.action.moveLinesDownAction
-  ---
-  Add Cursor Above → editor.action.insertCursorAbove
-  Add Cursor Below → editor.action.insertCursorBelow
-  Add Next Occurrence → editor.action.addSelectionToNextFindMatch
-# View
-  Command Palette... → workbench.action.showCommands
-  ---
-  > Appearance
-    Primary Side Bar → workbench.action.toggleSidebarVisibility
-    Panel → workbench.action.togglePanel
-# Go
-  > Switch Editor
-    Next Editor → workbench.action.nextEditor
-    Previous Editor → workbench.action.previousEditor
-# Help
-  Show All Commands → workbench.action.showCommands";
-    assert_eq!(out.join("\n"), expected);
-}
-
-/// The shortcut gpui shows next to the item for `action`, as gpui writes it.
-fn shown_shortcut(cx: &mut TestAppContext, action: &dyn gpui::Action) -> Option<String> {
-    cx.update(|cx| {
-        let keymap = cx.key_bindings();
-        let keymap = keymap.borrow();
-        keymap.bindings_for_action(action).next().map(|b| {
-            b.keystrokes()
-                .iter()
-                .map(|k| k.inner().unparse())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-    })
-}
-
-fn gpui_keys(s: &str) -> String {
-    gpui::Keystroke::parse(s).unwrap().unparse()
-}
+use support::{
+    menus::{gpui_keys, shown_shortcut},
+    setup,
+};
 
 #[gpui::test]
 fn menu_items_show_their_resolved_keybindings(cx: &mut TestAppContext) {
@@ -286,22 +153,6 @@ fn about_credits_the_assets_copied_from_vs_code(cx: &mut TestAppContext) {
     assert!(vscode.contains("WITHOUT WARRANTY OF ANY KIND"));
     cx.simulate_prompt_answer("OK");
     cx.run_until_parked();
-}
-
-#[gpui::test]
-fn every_menu_item_runs_a_registered_command(cx: &mut TestAppContext) {
-    setup(cx);
-    let items = menu_commands(cx);
-    assert!(items.len() >= 20);
-    cx.update(|cx| {
-        let reg = &cx.global::<Commands>().0;
-        for (menu, label, id) in &items {
-            assert!(
-                reg.contains(id),
-                "{menu} > {label}: `{id}` is not registered"
-            );
-        }
-    });
 }
 
 #[gpui::test]
