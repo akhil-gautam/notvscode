@@ -234,3 +234,55 @@ fn a_left_minimap_has_no_shadow(cx: &mut TestAppContext) {
         assert!(!view.read_with(cx, |v, _| v.minimap_shadow_visible()));
     }
 }
+
+#[gpui::test]
+fn a_right_click_on_the_scrollbar_or_the_minimap_asks_for_the_scrollbar_menu(
+    cx: &mut TestAppContext,
+) {
+    use nv_editor_view::EditorEvent;
+    let (view, cx) = open(
+        cx,
+        &format!("|{}", format!("{}\n", "x".repeat(400)).repeat(300)),
+        style(MinimapAutohide::None),
+    );
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
+            if matches!(
+                ev,
+                EditorEvent::ContextMenu(_) | EditorEvent::ScrollbarContextMenu(_)
+            ) {
+                sink.borrow_mut().push(ev.clone());
+            }
+        })
+    });
+    let (origin, width, height) = view.read_with(cx, |v, _| {
+        let b = v.last_bounds().unwrap();
+        (b.origin, b.size.width, b.size.height)
+    });
+    let head = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| v.editor().selections().primary().head)
+    };
+    let before = head(cx);
+    let click = |cx: &mut VisualTestContext, p: Point<Pixels>| {
+        events.borrow_mut().clear();
+        cx.simulate_mouse_down(p, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(p, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        events.borrow().clone()
+    };
+    let vertical = point(origin.x + width - px(5.), origin.y + px(200.));
+    let minimap = minimap_point(&view, cx);
+    let horizontal = point(origin.x + px(300.), origin.y + height - px(4.));
+    for p in [vertical, minimap, horizontal] {
+        assert_eq!(
+            click(cx, p),
+            [EditorEvent::ScrollbarContextMenu(p)],
+            "{p:?}"
+        );
+        assert_eq!(head(cx), before, "the cursor does not move");
+    }
+    let text = point(origin.x + px(300.), origin.y + px(100.));
+    assert_eq!(click(cx, text), [EditorEvent::ContextMenu(text)]);
+}

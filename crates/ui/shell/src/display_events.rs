@@ -23,6 +23,10 @@ impl Workbench {
                 self.warn_large_file(id, cx);
                 true
             }
+            EditorEvent::ScrollbarContextMenu(position) => {
+                self.show_scrollbar_context_menu(id, from, *position, window, cx);
+                true
+            }
             _ => false,
         }
     }

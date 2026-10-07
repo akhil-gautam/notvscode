@@ -13,6 +13,7 @@
 //! Rows and their `when` clauses are VS Code 1.140.0's, read from `workbench.desktop.main.js`
 //! (the `N.<MenuId>` `appendMenuItem` calls and the actions' `menu`/`contextMenuOpts`); the
 //! titles are the nls strings it shows.
+use crate::minimap_menu::{MINIMAP_CONTEXT, MINIMAP_SIDE, MINIMAP_SIZE, MINIMAP_SLIDER};
 use crate::{
     globals::{AppHandler, Commands, KeymapGlobal, ThemeExt, dispatch_command},
     theme_ext::{color, hsla_of},
@@ -26,6 +27,9 @@ use nv_widgets::{
     context_menu::{ContextMenu, ContextMenuEvent, Entry, MenuStyle, Rect},
 };
 use std::cmp::Ordering;
+
+/// The minimap menu's options are enabled while the minimap is.
+const MINIMAP_ON: &str = "config.editor.minimap.enabled";
 
 /// A VS Code `MenuId`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -672,6 +676,136 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "",
         "",
     ),
+    // The scrollbar's menu (`ContextMenuController._showScrollbarContextMenu`): Minimap, then
+    // the options, which are disabled while the minimap is off.
+    toggle(
+        MINIMAP_CONTEXT,
+        "editor.action.toggleMinimap",
+        "Minimap",
+        "1_minimap",
+        1.0,
+        "config.editor.minimap.enabled",
+        "",
+    ),
+    toggle(
+        MINIMAP_CONTEXT,
+        "nv.minimap.toggleRenderCharacters",
+        "Render Characters",
+        "2_options",
+        1.0,
+        "config.editor.minimap.renderCharacters",
+        MINIMAP_ON,
+    ),
+    // With the minimap on these are submenus; off, each is one disabled row (the bundle's
+    // `if(!enabled) return item({label, enabled})`).
+    MenuItem {
+        when: MINIMAP_ON,
+        ..sub(
+            MINIMAP_CONTEXT,
+            MINIMAP_SIZE,
+            "Vertical size",
+            "2_options",
+            2.0,
+        )
+    },
+    MenuItem {
+        when: MINIMAP_ON,
+        ..sub(MINIMAP_CONTEXT, MINIMAP_SLIDER, "Slider", "2_options", 3.0)
+    },
+    MenuItem {
+        when: MINIMAP_ON,
+        ..sub(MINIMAP_CONTEXT, MINIMAP_SIDE, "Side", "2_options", 4.0)
+    },
+    cmd(
+        MINIMAP_CONTEXT,
+        "nv.minimap.size.proportional",
+        "Vertical size",
+        "2_options",
+        2.0,
+        "!config.editor.minimap.enabled",
+        MINIMAP_ON,
+    ),
+    cmd(
+        MINIMAP_CONTEXT,
+        "nv.minimap.slider.mouseover",
+        "Slider",
+        "2_options",
+        3.0,
+        "!config.editor.minimap.enabled",
+        MINIMAP_ON,
+    ),
+    cmd(
+        MINIMAP_CONTEXT,
+        "nv.minimap.side.right",
+        "Side",
+        "2_options",
+        4.0,
+        "!config.editor.minimap.enabled",
+        MINIMAP_ON,
+    ),
+    toggle(
+        MINIMAP_SIZE,
+        "nv.minimap.size.proportional",
+        "Proportional",
+        "1_size",
+        1.0,
+        "config.editor.minimap.size == proportional",
+        "",
+    ),
+    toggle(
+        MINIMAP_SIZE,
+        "nv.minimap.size.fill",
+        "Fill",
+        "1_size",
+        2.0,
+        "config.editor.minimap.size == fill",
+        "",
+    ),
+    toggle(
+        MINIMAP_SIZE,
+        "nv.minimap.size.fit",
+        "Fit",
+        "1_size",
+        3.0,
+        "config.editor.minimap.size == fit",
+        "",
+    ),
+    toggle(
+        MINIMAP_SLIDER,
+        "nv.minimap.slider.mouseover",
+        "Mouse Over",
+        "1_slider",
+        1.0,
+        "config.editor.minimap.showSlider == mouseover",
+        "",
+    ),
+    toggle(
+        MINIMAP_SLIDER,
+        "nv.minimap.slider.always",
+        "Always",
+        "1_slider",
+        2.0,
+        "config.editor.minimap.showSlider == always",
+        "",
+    ),
+    toggle(
+        MINIMAP_SIDE,
+        "nv.minimap.side.right",
+        "Right",
+        "1_side",
+        1.0,
+        "config.editor.minimap.side == right",
+        "",
+    ),
+    toggle(
+        MINIMAP_SIDE,
+        "nv.minimap.side.left",
+        "Left",
+        "1_side",
+        2.0,
+        "config.editor.minimap.side == left",
+        "",
+    ),
 ];
 
 /// The context keys the rows' `when` and `precondition` clauses read besides the ones the
@@ -696,6 +830,12 @@ pub const MENU_CONTEXT_KEYS: &[&str] = &[
     "config.workbench.editor.enablePreview",
     "activeEditorIsNotPreview",
     "splitEditorsVertically",
+    "config.editor.minimap.enabled",
+    "config.editor.minimap.renderCharacters",
+    "config.editor.minimap.size",
+    "config.editor.minimap.showSlider",
+    "config.editor.minimap.side",
+    "config.editor.stickyScroll.enabled",
 ];
 
 /// VS Code sorts groups with `localeCompare`: punctuation before digits before letters,

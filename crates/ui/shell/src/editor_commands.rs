@@ -27,7 +27,7 @@ pub fn is_editor_command(id: &str) -> bool {
 }
 
 /// The titles of the View menu's setting toggles, by id (the bundle's English).
-const SETTING_TOGGLE_TITLES: [(&str, &str); 7] = [
+const SETTING_TOGGLE_TITLES: [(&str, &str); 16] = [
     (
         "editor.action.renderWhitespace.none",
         "Set Render Whitespace to None",
@@ -56,12 +56,25 @@ const SETTING_TOGGLE_TITLES: [(&str, &str); 7] = [
         "editor.action.toggleRenderControlCharacter",
         "Toggle Control Characters",
     ),
+    ("editor.action.toggleMinimap", "Toggle Minimap"),
+    // The scrollbar menu's own commands (not VS Code's: they are not in the palette).
+    ("nv.minimap.toggleRenderCharacters", "Render Characters"),
+    ("nv.minimap.size.proportional", "Proportional"),
+    ("nv.minimap.size.fill", "Fill"),
+    ("nv.minimap.size.fit", "Fit"),
+    ("nv.minimap.slider.mouseover", "Mouse Over"),
+    ("nv.minimap.slider.always", "Always"),
+    ("nv.minimap.side.right", "Right"),
+    ("nv.minimap.side.left", "Left"),
 ];
 
 /// The commands that write one user setting from the one in effect (`display_toggles`): they
 /// act on the app, not on a focused editor, so they work from any focus.
 fn register_setting_toggles(reg: &mut Registry<AppHandler>) {
-    for id in nv_settings::display_toggles::IDS {
+    for id in nv_settings::display_toggles::IDS
+        .into_iter()
+        .chain(nv_settings::display_toggles::MINIMAP_IDS)
+    {
         let title = SETTING_TOGGLE_TITLES
             .iter()
             .find(|(i, _)| *i == id)
@@ -70,7 +83,7 @@ fn register_setting_toggles(reg: &mut Registry<AppHandler>) {
             CommandMeta {
                 id: CommandId(id),
                 title,
-                category: Some("View"),
+                category: (!id.starts_with("nv.")).then_some("View"),
             },
             Rc::new(move |_, _window, cx| {
                 Workbench::update_active(cx, move |wb, _, cx| {

@@ -91,6 +91,10 @@ pub enum EditorEvent {
     },
     /// `editor.action.toggleStickyScroll`: the host writes `editor.stickyScroll.enabled`.
     StickyScrollToggleRequested,
+    /// A right click on the minimap or a scrollbar (shown or not): the host shows the
+    /// scrollbar's context menu (Minimap, Render Characters, Vertical size, ...) at this
+    /// window position. The cursor does not move.
+    ScrollbarContextMenu(gpui::Point<gpui::Pixels>),
     /// An editor with a large file (`editor.largeFileOptimizations`: over 20 MiB or 300 000
     /// lines) was attached to the view: the host warns once that the display features are
     /// off (VS Code's `largeFileOptimizationsWarner` runs on every model change).
@@ -1780,16 +1784,43 @@ impl EditorView {
         cx.notify();
     }
 
+    /// A window position over the minimap (whatever `autohide` says), the vertical scrollbar's
+    /// column or the horizontal scrollbar's band, shown or not: VS Code's mouse target type
+    /// 11, any child of the scrollable element.
+    fn scrollbar_context_at(&self, position: Point<Pixels>) -> bool {
+        let Some(l) = self.layout.as_ref() else {
+            return false;
+        };
+        let m = &l.metrics;
+        let x = (position.x - l.bounds.left()).as_f32();
+        let y = (position.y - l.bounds.top()).as_f32();
+        if !(0.0..m.width).contains(&x) || !(0.0..m.height).contains(&y) {
+            return false;
+        }
+        if let Some(mm) = l.plan.minimap
+            && x >= mm.x
+            && x < mm.x + mm.width
+        {
+            return true;
+        }
+        let total = plan::line_count(&self.editor);
+        x >= m.width - plan::SCROLLBAR_WIDTH
+            || (y >= m.height - plan::HORIZONTAL_SCROLLBAR_HEIGHT
+                && x >= l.text_x
+                && x < l.text_x + m.content_width(total))
+    }
+
     /// VS Code `ContextMenuController._onContextMenu`: focus the editor, put the cursor at the
-    /// click unless a selection already contains it, and ask for the menu. Only the text
-    /// has one: the scrollbars and the minimap do not.
+    /// click unless a selection already contains it, and ask for the menu. The scrollbars and
+    /// the minimap ask for their own ([`EditorEvent::ScrollbarContextMenu`]).
     fn on_right_mouse_down(
         &mut self,
         ev: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.minimap_at(ev.position).is_some() || self.scrollbar_at(ev.position).is_some() {
+        if self.scrollbar_context_at(ev.position) {
+            cx.emit(EditorEvent::ScrollbarContextMenu(ev.position));
             return;
         }
         window.focus(&self.focus_handle, cx);

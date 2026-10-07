@@ -34,6 +34,7 @@ pub mod markdown_view;
 pub mod marker_widget;
 pub mod menu_table;
 pub mod menus;
+pub mod minimap_menu;
 pub mod navigation;
 pub mod notifications;
 pub mod palette_commands;

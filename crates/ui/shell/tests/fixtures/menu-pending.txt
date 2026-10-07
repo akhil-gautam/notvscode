@@ -7,7 +7,6 @@ editor.action.jumpToBracket
 editor.action.smartSelect.expand
 editor.action.smartSelect.shrink
 editor.action.toggleColumnSelection
-editor.action.toggleMinimap
 editor.debug.action.toggleBreakpoint
 editor.emmet.action.expandAbbreviation
 update.checkForUpdate
