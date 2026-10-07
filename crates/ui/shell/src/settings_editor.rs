@@ -338,7 +338,8 @@ pub struct SettingsEditor {
     wb: WeakEntity<Workbench>,
     store: SettingsStore,
     trusted: bool,
-    has_folder: bool,
+    /// The folder the window has open: the Workspace tab's file is in it.
+    folder: Option<std::path::PathBuf>,
     pub(crate) scope: Scope,
     /// The search box, whose text is the query once the debounce has passed.
     search: Entity<TextInput>,
@@ -376,7 +377,7 @@ impl SettingsEditor {
         wb: WeakEntity<Workbench>,
         store: SettingsStore,
         trusted: bool,
-        has_folder: bool,
+        folder: Option<std::path::PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -403,7 +404,7 @@ impl SettingsEditor {
             wb,
             store,
             trusted,
-            has_folder,
+            folder,
             scope: Scope::User,
             search,
             _search_subscription: subscription,
@@ -519,7 +520,7 @@ impl SettingsEditor {
 
     /// The scope tabs: User, and Workspace while a folder is open.
     pub fn tabs(&self) -> Vec<Scope> {
-        if self.has_folder {
+        if self.folder.is_some() {
             vec![Scope::User, Scope::Workspace]
         } else {
             vec![Scope::User]
@@ -528,7 +529,7 @@ impl SettingsEditor {
 
     /// Show `query` in `scope`, and put the keyboard in the search box.
     pub fn show(&mut self, scope: Scope, query: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let scope = if scope == Scope::Workspace && !self.has_folder {
+        let scope = if scope == Scope::Workspace && self.folder.is_none() {
             Scope::User
         } else {
             scope
@@ -583,7 +584,7 @@ impl SettingsEditor {
     }
 
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        if scope == Scope::Workspace && !self.has_folder {
+        if scope == Scope::Workspace && self.folder.is_none() {
             return;
         }
         self.scope = scope;
@@ -598,13 +599,20 @@ impl SettingsEditor {
         &mut self,
         store: SettingsStore,
         trusted: bool,
-        has_folder: bool,
+        folder: Option<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) {
         self.store = store;
         self.trusted = trusted;
-        self.has_folder = has_folder;
-        if self.scope == Scope::Workspace && !has_folder {
+        // Another folder is another window in VS Code (a folder switch reloads it), so an edit
+        // still waiting for its debounce is lost, and the controls start again.
+        if self.folder != folder {
+            self.edit_generation += 1;
+            self.inputs.clear();
+            self.errors.clear();
+        }
+        self.folder = folder;
+        if self.scope == Scope::Workspace && self.folder.is_none() {
             self.scope = Scope::User;
         }
         self.refresh(false, cx);
@@ -721,20 +729,27 @@ impl SettingsEditor {
     /// Write `change` to the file of the viewed scope. A refusal is shown as the status error
     /// and the controls go back to what the file holds.
     pub fn write(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
-        self.write_to(self.scope, change, window, cx);
+        self.write_to(self.scope, self.folder.clone(), change, window, cx);
     }
 
     /// Write `change` to the file of `scope`: a debounced edit goes to the file it was typed in,
     /// whichever tab is open when its timer fires.
+    ///
+    /// `folder` is the folder the edit was typed in: a Workspace write is dropped when the window
+    /// has another folder open by now (it is never made into another repository's file).
     fn write_to(
         &mut self,
         scope: Scope,
+        folder: Option<std::path::PathBuf>,
         change: Change,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let editor = cx.weak_entity();
         self.act(cx, window, move |wb, window, cx| {
+            if scope == Scope::Workspace && wb.folder != folder {
+                return;
+            }
             let result = wb.edit_settings(scope, &change, window, cx);
             let failed = match result {
                 Ok(_) => false,
@@ -816,13 +831,14 @@ impl SettingsEditor {
         let generation = self.edit_generation;
         let key = spec.key.clone();
         let scope = self.scope;
+        let folder = self.folder.clone();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(metrics::SLOW_UPDATE_DEBOUNCE_MS))
                 .await;
             this.update_in(cx, |ed, window, cx| {
                 if ed.edit_generation == generation {
-                    ed.write_to(scope, Change::Set(key, value), window, cx);
+                    ed.write_to(scope, folder, Change::Set(key, value), window, cx);
                 }
             })
             .ok();
@@ -1820,8 +1836,8 @@ impl Workbench {
         };
         let store = self.settings.clone();
         let trusted = self.is_workspace_trusted();
-        let has_folder = self.folder.is_some();
-        view.update(cx, |ed, cx| ed.sync(store, trusted, has_folder, cx));
+        let folder = self.folder.clone();
+        view.update(cx, |ed, cx| ed.sync(store, trusted, folder, cx));
     }
 
     /// `Edit in settings.json`: the file of `scope` with `key` selected; the key is added with

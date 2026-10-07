@@ -293,10 +293,10 @@ impl Workbench {
                 let wb = cx.entity().downgrade();
                 let store = self.settings.clone();
                 let trusted = self.is_workspace_trusted();
-                let has_folder = self.folder.is_some();
+                let folder = self.folder.clone();
                 let editor = cx.new(|cx| {
                     crate::settings_editor::SettingsEditor::new(
-                        wb, store, trusted, has_folder, window, cx,
+                        wb, store, trusted, folder, window, cx,
                     )
                 });
                 let focus = editor.focus_handle(cx);

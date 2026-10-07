@@ -1006,3 +1006,43 @@ fn untrusted_rows_are_flagged_on_the_workspace_tab_only_and_reset_does_nothing(
     h.click(cx, "settings-tab-user");
     assert_eq!(labels(&h, cx, "terminal.integrated.cwd"), Some(vec![]));
 }
+
+/// VS Code reloads the window on a folder switch, so an edit still waiting for its debounce is
+/// lost: it is written neither into the new folder (a repository it was not typed in) nor into
+/// the old one.
+#[gpui::test]
+fn a_pending_workspace_edit_is_not_written_into_a_folder_opened_during_the_debounce(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    user_settings(cx, &h, "{\n}\n");
+    let (a, b) = (h.dir.join("a"), h.dir.join("b"));
+    std::fs::create_dir_all(a.join(".vscode")).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let a_file = a.join(".vscode").join("settings.json");
+    std::fs::write(&a_file, "{\n}\n").unwrap();
+    git::open_folder(&h, cx, &a);
+    open(&h, cx);
+    h.click(cx, "settings-tab-workspace");
+    query(&h, cx, "@id:editor.fontSize");
+    h.bounds(cx, "settings-tree");
+    let input = state(&h, cx, |e| e.setting_input("editor.fontSize")).expect("the input is drawn");
+    h.window
+        .update(cx, |_, _, cx| {
+            input.update(cx, |i, cx| i.set_text("20", cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    advance(cx, 500);
+    git::open_folder(&h, cx, &b);
+    advance(cx, 700);
+    assert!(
+        !b.join(".vscode").exists(),
+        "no .vscode is made in the folder the edit was not typed in"
+    );
+    assert_eq!(
+        read(&a_file),
+        "{\n}\n",
+        "the pending edit is lost, as on a window reload"
+    );
+}
