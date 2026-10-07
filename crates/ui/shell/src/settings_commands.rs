@@ -437,10 +437,7 @@ impl Workbench {
                 change.key().to_string(),
             )));
         }
-        let key = crate::documents::dedupe_key(&path);
-        if self.documents.iter().any(|d| {
-            (d.path.as_ref() == Some(&path) || d.key.as_ref() == Some(&key)) && d.is_dirty(cx)
-        }) {
+        if self.settings_file_is_dirty(&path, cx) {
             return Err(text(EditError::Dirty));
         }
         let changed = edit_settings_file(&path, change).map_err(text)?;

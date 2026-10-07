@@ -85,12 +85,13 @@ pub fn write_user_setting(cx: &mut App, key: &str, value: &str) -> Result<(), St
         .try_global::<UserSettings>()
         .and_then(|u| u.path.clone())
         .ok_or_else(|| "no user settings file".to_string())?;
-    match crate::theme_picker::write_setting(&path, key, value) {
+    let value: serde_json::Value = serde_json::from_str(value).map_err(|e| e.to_string())?;
+    match edit_settings_file(&path, &Change::Set(key.to_string(), value)) {
         Ok(_) => {
             reload_user_settings(cx);
             Ok(())
         }
-        Err(err) => Err(crate::theme_picker::write_error_text(err)),
+        Err(err) => Err(edit_error_text(&err, false)),
     }
 }
 
@@ -555,10 +556,16 @@ pub fn edit_settings_file(path: &Path, change: &Change) -> Result<bool, EditErro
         Change::Remove(key) => nv_jsonc::remove_top_level_property(&text, key),
     }
     .ok_or(EditError::NotAnObject)?;
-    crate::theme_picker::commit(path, &text, edited).map_err(|e| match e {
-        crate::theme_picker::WriteError::Invalid => EditError::NotAnObject,
-        crate::theme_picker::WriteError::Io(err) => EditError::Io(err),
-    })
+    if edited == text {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| EditError::Io(e.to_string()))?;
+    }
+    // Atomic like a save: a full disk or a crash mid-write must not leave the user's
+    // settings.json empty (and a symlinked settings file stays a link).
+    nv_fs::write_atomic(path, edited.as_bytes()).map_err(|e| EditError::Io(e.to_string()))?;
+    Ok(true)
 }
 
 /// Create the settings file with VS Code's initial content when it does not exist.

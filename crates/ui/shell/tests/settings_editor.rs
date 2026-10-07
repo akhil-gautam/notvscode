@@ -877,7 +877,9 @@ fn a_pending_text_edit_is_written_to_the_scope_it_was_typed_in(cx: &mut TestAppC
     std::fs::create_dir_all(ws.parent().unwrap()).unwrap();
     std::fs::write(&ws, "{\n}\n").unwrap();
     h.window
-        .update(cx, |wb, window, cx| wb.reload_workspace_settings(window, cx))
+        .update(cx, |wb, window, cx| {
+            wb.reload_workspace_settings(window, cx)
+        })
         .unwrap();
     cx.run_until_parked();
     open(&h, cx);
@@ -895,6 +897,10 @@ fn a_pending_text_edit_is_written_to_the_scope_it_was_typed_in(cx: &mut TestAppC
     h.click(cx, "settings-tab-workspace");
     cx.run_until_parked();
     advance(cx, 600);
-    assert!(read(&user).contains("\"editor.fontSize\": 20"), "{}", read(&user));
+    assert!(
+        read(&user).contains("\"editor.fontSize\": 20"),
+        "{}",
+        read(&user)
+    );
     assert_eq!(read(&ws), "{\n}\n", "the workspace file is untouched");
 }
