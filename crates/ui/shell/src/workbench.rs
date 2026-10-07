@@ -95,9 +95,6 @@ pub struct Workbench {
     pub(crate) session: crate::session::WindowState,
     /// The status bar's own state (`workbench.statusBar.visible`).
     pub(crate) status: crate::statusbar::StatusState,
-    /// Last open/save error, shown in the status bar until the same file opens or the same
-    /// document saves.
-    pub(crate) message: Option<StatusMessage>,
     /// The last `keybindings.json` load's skipped-entries notice, shown when there is no
     /// error, until the file is loaded again.
     pub(crate) keybindings_message: Option<String>,
@@ -260,10 +257,13 @@ pub struct Workbench {
     pub(crate) semantic_tokens: crate::semantic_tokens::SemanticTokensState,
     /// Go to Symbol in Workspace's last answer.
     pub(crate) workspace_symbols: crate::workspace_symbols::WorkspaceSymbolState,
+    /// Notifications: the model, the toasts, the center and the bell's counters.
+    pub(crate) notif: crate::notifications::NotificationsState,
     _focus_subscriptions: Vec<gpui::Subscription>,
 }
 
-/// What set a status bar error, so a later success clears only the error it supersedes.
+/// What set an error notification, so a later success closes only the error it supersedes: the
+/// notification's key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MessageSource {
     /// Opening this path failed.
@@ -274,14 +274,19 @@ pub(crate) enum MessageSource {
     WorkspaceSettings,
     /// The user's `settings.json` could not be applied; applying it clears it.
     UserSettings,
-    /// Anything else (settings, file operations): the next open or save clears it.
-    Other,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct StatusMessage {
-    pub text: String,
-    pub source: MessageSource,
+impl MessageSource {
+    /// The key of the notification: `open:{path}`, `save:{doc}`, `settings:workspace` or
+    /// `settings:user`.
+    pub(crate) fn key(&self) -> String {
+        match self {
+            Self::Open(path) => format!("open:{}", path.display()),
+            Self::Save(id) => format!("save:{id:?}"),
+            Self::WorkspaceSettings => "settings:workspace".into(),
+            Self::UserSettings => "settings:user".into(),
+        }
+    }
 }
 
 impl Workbench {
@@ -378,13 +383,20 @@ impl Workbench {
         if let Err(err) = settings.set_user(crate::settings::user_settings_text(cx).as_deref()) {
             tracing::warn!(%err, "user settings not applied");
         }
-        let message = cx
+        let mut notif = crate::notifications::NotificationsState::load(cx);
+        if let Some(text) = cx
             .try_global::<crate::settings::UserSettings>()
             .and_then(|u| u.error.clone())
-            .map(|text| StatusMessage {
-                text,
-                source: MessageSource::UserSettings,
-            });
+        {
+            let mut spec = nv_workspace::notifications::NotificationSpec {
+                severity: Some(nv_workspace::notifications::Severity::Error),
+                message: text,
+                ..Default::default()
+            };
+            spec.id = Some(MessageSource::UserSettings.key());
+            notif.model.notify(spec);
+            notif.dirty = true;
+        }
         // Trust is decided before anything workspace-controlled starts. A window has no folder
         // yet, so this is the empty-window rule; opening a folder decides again.
         let trust = Self::initial_trust(&settings, cx);
@@ -405,7 +417,6 @@ impl Workbench {
         context.set_bool("isWorkspaceTrustEnabled", trust.is_enabled());
         context.set_bool("isWorkspaceTrusted", trust.is_trusted());
         Self {
-            message,
             status: Default::default(),
             focus_handle: cx.focus_handle(),
             sidebar_visible: true,
@@ -514,6 +525,7 @@ impl Workbench {
             word_highlight: Default::default(),
             semantic_tokens: Default::default(),
             workspace_symbols: Default::default(),
+            notif,
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
         }
@@ -532,39 +544,16 @@ impl Workbench {
         self.renders
     }
 
-    /// The status bar's message: the last open/save error, else the keybindings notice.
+    /// The newest error's text, else the keybindings notice. Errors are notifications now; the
+    /// accessor stays for what read them as the status bar's text.
     pub fn status_message(&self) -> Option<String> {
-        self.message
-            .as_ref()
-            .map(|m| m.text.clone())
+        self.newest_error()
             .or_else(|| self.keybindings_message.clone())
     }
 
-    /// Clear the error `source` set, if it is the one shown.
+    /// The user's `settings.json` could not be applied: an error that applying it clears.
     pub(crate) fn show_user_settings_error(&mut self, text: &str) {
-        self.message = Some(StatusMessage {
-            text: text.to_string(),
-            source: MessageSource::UserSettings,
-        });
-    }
-
-    pub(crate) fn clear_message(&mut self, source: &MessageSource) {
-        if self
-            .message
-            .as_ref()
-            .is_some_and(|m| &m.source == source || m.source == MessageSource::Other)
-        {
-            self.message = None;
-        }
-    }
-
-    /// Show `text` in the status bar until the next open or save (VS Code shows an error
-    /// notification).
-    pub(crate) fn show_error(&mut self, text: impl Into<String>) {
-        self.message = Some(StatusMessage {
-            text: text.into(),
-            source: MessageSource::Other,
-        });
+        self.show_keyed_error(&MessageSource::UserSettings, text.to_string());
     }
 
     /// Run `f` against the active workbench and its window.
@@ -618,6 +607,7 @@ impl Workbench {
         self.write_nav_context(&mut view);
         self.write_part_context(&mut view);
         self.write_settings_context(&mut view, cx);
+        self.write_notification_context(&mut view);
         if let Some((doc, focused)) = self.documents.iter().find_map(|d| {
             d.views()
                 .map(|(_, v)| v)

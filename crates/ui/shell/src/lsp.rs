@@ -424,9 +424,7 @@ impl Workbench {
                 }
                 HubEvent::ShowMessage { server, params } => {
                     tracing::info!(%server, kind = ?params.typ, "{}", params.message);
-                    if params.typ == lsp::MessageType::ERROR {
-                        self.show_error(format!("{server}: {}", params.message));
-                    }
+                    self.lsp_show_message(&server, params.typ, &params.message, cx);
                 }
                 HubEvent::Request { server, request } => self.answer(&server, request),
                 // A new or restarted server knows no earlier result.

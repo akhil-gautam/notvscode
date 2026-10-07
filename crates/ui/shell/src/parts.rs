@@ -1381,6 +1381,7 @@ impl Render for Workbench {
         self.sync_menu_state(cx);
         self.sync_context_menu(window, cx);
         self.sync_part_sizes(window);
+        self.sync_notifications(window, cx);
         let c = self.shell_colors(window, cx);
         let banner = self.render_restricted_banner(cx);
         let title_bar = self.render_title_bar(&c, window, cx);
@@ -1419,6 +1420,7 @@ impl Render for Workbench {
         let panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
         let aux = self.aux_visible.then(|| self.render_aux_card(&c, cx));
         let status = self.status.visible.then(|| self.render_status_bar(&c, cx));
+        let notifications = self.render_notification_layer(window, cx);
         let palette = self.quick.as_ref().map(|q| q.picker.clone());
         let picker = self.render_breadcrumb_picker(window, cx);
         let context_menu = self.context_menu.as_ref().map(|m| m.menu.clone());
@@ -1493,6 +1495,7 @@ impl Render for Workbench {
                     .children(aux_sash),
             )
             .children(status)
+            .children(notifications)
             .children(picker)
             .children(palette.map(|p| {
                 // VS Code `quickPickTop`: 6 with the command center on (it covers it).

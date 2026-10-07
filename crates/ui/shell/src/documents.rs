@@ -7,7 +7,7 @@ use crate::{
     completion::{Completer, Completion, completion},
     labels::{tab_descriptions, tildify, untitled_name},
     statusbar::{Align, Kind, StatusEntry},
-    workbench::{MessageSource, StatusMessage, Workbench},
+    workbench::{MessageSource, Workbench},
 };
 use gpui::{
     App, AppContext, AsyncWindowContext, Context, Entity, Focusable, PathPromptOptions,
@@ -1107,10 +1107,7 @@ impl Workbench {
                 if self.pending_peek.as_ref().is_some_and(|p| p.0 == path) {
                     self.pending_peek = None;
                 }
-                self.message = Some(StatusMessage {
-                    text: err.to_string(),
-                    source: MessageSource::Open(path),
-                });
+                self.show_keyed_error(&MessageSource::Open(path), err.to_string());
                 let was_active = self.groups.active_doc() == Some(id);
                 self.forget_document(id);
                 if was_active {
@@ -1535,10 +1532,7 @@ impl Workbench {
             }
             Err(err) => {
                 tracing::warn!(%err, "saving an agent edit failed");
-                self.message = Some(StatusMessage {
-                    text: err.to_string(),
-                    source: MessageSource::Save(id),
-                });
+                self.show_keyed_error(&MessageSource::Save(id), err.to_string());
             }
         }
         cx.notify();
@@ -2050,10 +2044,7 @@ impl Workbench {
             }
             Err(err) => {
                 tracing::warn!(%err, "save failed");
-                self.message = Some(StatusMessage {
-                    text: err.to_string(),
-                    source: MessageSource::Save(id),
-                });
+                self.show_keyed_error(&MessageSource::Save(id), err.to_string());
                 cx.notify();
             }
         }

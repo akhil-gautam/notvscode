@@ -72,6 +72,9 @@ icons! {
     Error = "error", 0xEA87;
     Warning = "warning", 0xEA6C;
     Bell = "bell", 0xEAA2;
+    BellDot = "bell-dot", 0xEB9A;
+    BellSlash = "bell-slash", 0xEC08;
+    BellSlashDot = "bell-slash-dot", 0xEC09;
     SymbolFile = "symbol-file", 0xEB60;
     SymbolModule = "symbol-module", 0xEA8B;
     SymbolClass = "symbol-class", 0xEB5B;

@@ -1099,6 +1099,11 @@ impl Workbench {
                     self.run_status_menu_action(action, cx);
                     return;
                 }
+                if let Some(action) = crate::notifications::parse_menu_id(&command) {
+                    self.close_context_menu(window, cx);
+                    self.run_notification_menu_action(action, window, cx);
+                    return;
+                }
                 let input = self.context_menu.as_ref().and_then(|m| m.input.clone());
                 // The focus goes back first (VS Code hides the menu, then runs the action).
                 if let Some(args) = self.close_context_menu(window, cx) {

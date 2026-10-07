@@ -283,7 +283,7 @@ impl Workbench {
             priority: f64::INFINITY,
             text: "$(remote)".into(),
             tooltip: Some("Open a Remote Window".into()),
-            command: None,
+            command: Some("workbench.action.remote.showMenu"),
             kind: Kind::Standard,
         });
         if let Some(trust) = crate::trust::status_entry(self) {
@@ -335,7 +335,7 @@ impl Workbench {
             kind: Kind::Standard,
         });
         let message = crate::keys::pending_chord_status(&cx.global::<KeymapGlobal>().pending)
-            .or_else(|| self.status_message())
+            .or_else(|| self.keybindings_message.clone())
             .or_else(|| self.lsp_notice(cx));
         if let Some(text) = message {
             model.set(StatusEntry {
@@ -440,20 +440,6 @@ impl Workbench {
                 self.set_status_entry_hidden(id, !hidden, cx);
             }
             MenuAction::Hide(id) => self.set_status_entry_hidden(id, true, cx),
-        }
-    }
-
-    /// The notifications entry (`status.notifications`): the bell, last on the right.
-    pub fn bell_entry(&self) -> StatusEntry {
-        StatusEntry {
-            id: "status.notifications",
-            name: "Notifications",
-            align: Align::Right,
-            priority: f64::NEG_INFINITY,
-            text: "$(bell)".into(),
-            tooltip: Some("No Notifications".into()),
-            command: Some("notifications.showList"),
-            kind: Kind::Standard,
         }
     }
 

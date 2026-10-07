@@ -34,6 +34,7 @@ pub mod marker_widget;
 pub mod menu_table;
 pub mod menus;
 pub mod navigation;
+pub mod notifications;
 pub mod palette_commands;
 pub mod panel;
 pub mod parameter_hints;
@@ -95,7 +96,10 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 139] = [
+pub const CONTEXT_KEYS: [&str; 142] = [
+    "notificationCenterVisible",
+    "notificationToastsVisible",
+    "notificationFocus",
     "panelPosition",
     "panelAlignment",
     "sideBarVisible",

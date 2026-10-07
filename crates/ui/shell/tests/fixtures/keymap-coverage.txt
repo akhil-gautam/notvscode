@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 313 implemented, 690 deferred
-# when keys: 113 implemented, 322 deferred
+# commands: 326 implemented, 677 deferred
+# when keys: 116 implemented, 319 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -152,6 +152,18 @@ implemented list.focusUp
 implemented list.select
 implemented list.toggleExpand
 implemented moveFileToTrash
+implemented notification.acceptPrimaryAction
+implemented notification.clear
+implemented notification.collapse
+implemented notification.expand
+implemented notification.toggle
+implemented notifications.focusFirstToast
+implemented notifications.focusLastToast
+implemented notifications.focusNextToast
+implemented notifications.focusPreviousToast
+implemented notifications.hideList
+implemented notifications.hideToasts
+implemented notifications.showList
 implemented outdent
 implemented redo
 implemented references-view.findReferences
@@ -275,6 +287,7 @@ implemented workbench.action.quickOpenPreviousRecentlyUsedEditorInGroup
 implemented workbench.action.quickOpenSelectNext
 implemented workbench.action.quickOpenSelectPrevious
 implemented workbench.action.quit
+implemented workbench.action.remote.showMenu
 implemented workbench.action.reopenClosedEditor
 implemented workbench.action.search.toggleQueryDetails
 implemented workbench.action.selectTheme
@@ -664,18 +677,6 @@ deferred notebook.formatCell
 deferred notebook.hideFind
 deferred notebook.selectAllFindMatches
 deferred notebook.unfold
-deferred notification.acceptPrimaryAction
-deferred notification.clear
-deferred notification.collapse
-deferred notification.expand
-deferred notification.toggle
-deferred notifications.focusFirstToast
-deferred notifications.focusLastToast
-deferred notifications.focusNextToast
-deferred notifications.focusPreviousToast
-deferred notifications.hideList
-deferred notifications.hideToasts
-deferred notifications.showList
 deferred openReferenceToSide
 deferred previewSelectedCodeAction
 deferred previousCompressedFolder
@@ -916,7 +917,6 @@ deferred workbench.action.quickOpenNavigatePreviousInViewPicker
 deferred workbench.action.quickOpenView
 deferred workbench.action.quickchat.toggle
 deferred workbench.action.reloadWindow
-deferred workbench.action.remote.showMenu
 deferred workbench.action.replaceInFiles
 deferred workbench.action.restoreAuxiliaryBar
 deferred workbench.action.showHover
@@ -1074,6 +1074,9 @@ when-implemented markersNavigationVisible
 when-implemented matchFocus
 when-implemented messageVisible
 when-implemented multipleEditorGroups
+when-implemented notificationCenterVisible
+when-implemented notificationFocus
+when-implemented notificationToastsVisible
 when-implemented openFolderWorkspaceSupport
 when-implemented parameterHintsMultipleSignatures
 when-implemented parameterHintsVisible
@@ -1351,9 +1354,6 @@ when-deferred notebookMissingKernelExtension
 when-deferred notebookMultiSelectCursorState
 when-deferred notebookOutputFocused
 when-deferred notebookOutputInputFocused
-when-deferred notificationCenterVisible
-when-deferred notificationFocus
-when-deferred notificationToastsVisible
 when-deferred operationInProgress
 when-deferred pasteWidgetVisible
 when-deferred problemFocus

@@ -1,0 +1,732 @@
+//! Notifications in the workbench: toasts, the center, the bell, do-not-disturb, the
+//! commands and where errors go (P7B-T12).
+mod support;
+
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use nv_shell::{
+    notifications::{bell_text, bell_tooltip, center_size, toast_width},
+    statusbar::StatusEntry,
+};
+use nv_workspace::notifications::{
+    Action, Actions, NotificationId, NotificationSpec, Progress, Severity, Source,
+};
+use std::time::Duration;
+use support::{Harness, setup};
+
+// ---- pure ----
+
+#[test]
+fn the_bell_icon_follows_new_notifications_progress_and_do_not_disturb() {
+    assert_eq!(bell_text(false, false), "$(bell)");
+    assert_eq!(bell_text(true, false), "$(bell-dot)");
+    assert_eq!(bell_text(false, true), "$(bell-slash)");
+    assert_eq!(bell_text(true, true), "$(bell-slash-dot)");
+}
+
+#[test]
+fn the_bell_tooltip_covers_every_combination() {
+    // (center visible, total, new, in progress, dnd)
+    let t = bell_tooltip;
+    assert_eq!(t(false, 0, 0, 0, false), "No Notifications");
+    assert_eq!(t(false, 2, 0, 0, false), "No New Notifications");
+    assert_eq!(t(false, 2, 1, 0, false), "1 New Notification");
+    assert_eq!(t(false, 4, 3, 0, false), "3 New Notifications");
+    assert_eq!(
+        t(false, 2, 0, 2, false),
+        "No New Notifications (2 in progress)"
+    );
+    assert_eq!(
+        t(false, 3, 1, 2, false),
+        "1 New Notification (2 in progress)"
+    );
+    assert_eq!(
+        t(false, 5, 3, 2, false),
+        "3 New Notifications (2 in progress)"
+    );
+    assert_eq!(t(true, 5, 3, 2, false), "Hide Notifications");
+    for (total, new, progress) in [(0, 0, 0), (2, 1, 0), (5, 3, 2)] {
+        assert_eq!(
+            t(false, total, new, progress, true),
+            "Do Not Disturb Mode is Enabled"
+        );
+    }
+}
+
+#[test]
+fn the_center_and_toast_sizes_follow_the_window() {
+    assert_eq!(center_size((1440., 900.), true, true), (450., 400.));
+    assert_eq!(center_size((300., 200.), true, true), (284., 97.));
+    assert_eq!(center_size((300., 200.), false, false), (284., 141.));
+    assert_eq!(toast_width(1440.), 450.);
+    assert_eq!(toast_width(300.), 284.);
+    assert_eq!(toast_width(10.), 0.);
+}
+
+// ---- helpers ----
+
+/// Draws a frame (the workbench takes pending notification changes while it renders).
+fn draw(h: &Harness, cx: &mut TestAppContext) {
+    h.bounds(cx, "status-bar");
+}
+
+fn visible(h: &Harness, cx: &mut TestAppContext) -> Vec<NotificationId> {
+    draw(h, cx);
+    h.window.update(cx, |wb, _, _| wb.visible_toasts()).unwrap()
+}
+
+fn total(h: &Harness, cx: &mut TestAppContext) -> usize {
+    draw(h, cx);
+    h.window
+        .update(cx, |wb, _, _| wb.notifications().items().len())
+        .unwrap()
+}
+
+fn texts(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    draw(h, cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .map(|n| n.text().to_string())
+                .collect()
+        })
+        .unwrap()
+}
+
+fn notify(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    severity: Severity,
+    text: &str,
+) -> Option<NotificationId> {
+    let spec = NotificationSpec {
+        severity: Some(severity),
+        message: text.to_string(),
+        ..NotificationSpec::default()
+    };
+    let id = h
+        .window
+        .update(cx, |wb, _, cx| wb.notify(spec, cx))
+        .unwrap();
+    cx.run_until_parked();
+    id
+}
+
+fn info(h: &Harness, cx: &mut TestAppContext, text: &str) -> NotificationId {
+    notify(h, cx, Severity::Info, text).unwrap()
+}
+
+fn run(h: &Harness, cx: &mut TestAppContext, command: &str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(command, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    draw(h, cx);
+}
+
+fn center_visible(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window
+        .update(cx, |wb, _, _| wb.notification_center_visible())
+        .unwrap()
+}
+
+fn bell(h: &Harness, cx: &mut TestAppContext) -> StatusEntry {
+    draw(h, cx);
+    h.window.update(cx, |wb, _, _| wb.bell_entry()).unwrap()
+}
+
+fn advance(cx: &mut TestAppContext, by: Duration) {
+    cx.executor().advance_clock(by);
+    cx.run_until_parked();
+}
+
+// ---- toasts ----
+
+#[gpui::test]
+fn an_error_from_a_failed_open_shows_a_toast_with_the_message(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let missing = h.dir.join("gone").join("a.txt");
+    h.open(cx, &missing);
+    let ids = visible(&h, cx);
+    assert_eq!(ids.len(), 1);
+    let all = texts(&h, cx);
+    assert!(all[0].contains("a.txt"), "{all:?}");
+    let severity = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.notifications().get(ids[0]).unwrap().severity()
+        })
+        .unwrap();
+    assert_eq!(severity, Severity::Error);
+    assert!(h.bounds(cx, "notification-toast-0").is_some(), "drawn");
+}
+
+#[gpui::test]
+fn a_toast_is_removed_after_ten_seconds_when_the_window_is_active(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    info(&h, cx, "hello");
+    assert_eq!(visible(&h, cx).len(), 1);
+    advance(cx, Duration::from_secs(9));
+    assert_eq!(visible(&h, cx).len(), 1);
+    advance(cx, Duration::from_secs(2));
+    assert!(visible(&h, cx).is_empty());
+    assert_eq!(total(&h, cx), 1, "the notification stays in the center");
+}
+
+#[gpui::test]
+fn an_error_toast_stays_fifteen_seconds(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    notify(&h, cx, Severity::Error, "bad");
+    advance(cx, Duration::from_secs(14));
+    assert_eq!(visible(&h, cx).len(), 1);
+    advance(cx, Duration::from_secs(2));
+    assert!(visible(&h, cx).is_empty());
+    assert_eq!(total(&h, cx), 1);
+}
+
+#[gpui::test]
+fn a_toast_with_the_mouse_over_it_stays(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    info(&h, cx, "hover me");
+    draw(&h, cx);
+    let bounds = h.bounds(cx, "notification-toast-0").expect("a toast");
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    vcx.run_until_parked();
+    advance(cx, Duration::from_secs(25));
+    assert_eq!(visible(&h, cx).len(), 1, "hovered toasts are re-armed");
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(
+        gpui::point(gpui::px(1.), gpui::px(1.)),
+        None,
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    advance(cx, Duration::from_secs(25));
+    assert!(visible(&h, cx).is_empty());
+}
+
+#[gpui::test]
+fn four_notifications_within_800ms_show_three_toasts_and_all_four_in_the_center(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    for n in 0..4 {
+        info(&h, cx, &format!("note {n}"));
+    }
+    assert_eq!(visible(&h, cx).len(), 3);
+    assert_eq!(total(&h, cx), 4);
+}
+
+#[gpui::test]
+fn the_same_error_twice_shows_one_toast_and_one_row(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    notify(&h, cx, Severity::Error, "boom");
+    notify(&h, cx, Severity::Error, "boom");
+    assert_eq!(visible(&h, cx).len(), 1);
+    assert_eq!(total(&h, cx), 1);
+}
+
+// ---- the center ----
+
+#[gpui::test]
+fn show_notifications_opens_the_center_with_the_newest_first_and_sets_the_context_key(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    info(&h, cx, "first");
+    info(&h, cx, "second");
+    assert!(!h.context_true(cx, "notificationCenterVisible"));
+    run(&h, cx, "notifications.showList");
+    assert!(center_visible(&h, cx));
+    assert!(h.context_true(cx, "notificationCenterVisible"));
+    assert_eq!(texts(&h, cx), ["second", "first"]);
+    assert!(visible(&h, cx).is_empty(), "the toasts went away");
+    assert!(h.bounds(cx, "notification-center").is_some());
+    assert!(h.bounds(cx, "notification-row-0").is_some());
+}
+
+#[gpui::test]
+fn escape_closes_the_center_and_returns_focus_to_the_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.file("a.txt", "abc");
+    h.open(cx, &path);
+    info(&h, cx, "hi");
+    run(&h, cx, "notifications.showList");
+    assert!(center_visible(&h, cx));
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert!(!center_visible(&h, cx));
+    assert!(!h.context_true(cx, "notificationCenterVisible"));
+    assert!(h.context_true(cx, "editorTextFocus"));
+}
+
+#[gpui::test]
+fn escape_hides_toasts_without_dismissing_the_notifications(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.file("a.txt", "abc");
+    h.open(cx, &path);
+    info(&h, cx, "hi");
+    draw(&h, cx);
+    assert!(h.context_true(cx, "notificationToastsVisible"));
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert!(visible(&h, cx).is_empty());
+    assert_eq!(total(&h, cx), 1);
+    assert!(!h.context_true(cx, "notificationToastsVisible"));
+}
+
+#[gpui::test]
+fn opening_the_center_hides_the_toasts_and_resets_the_bell_count(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    info(&h, cx, "one");
+    info(&h, cx, "two");
+    assert_eq!(bell(&h, cx).text, "$(bell-dot)");
+    assert_eq!(bell(&h, cx).tooltip.as_deref(), Some("2 New Notifications"));
+    run(&h, cx, "notifications.showList");
+    assert_eq!(bell(&h, cx).text, "$(bell)");
+    assert_eq!(bell(&h, cx).tooltip.as_deref(), Some("Hide Notifications"));
+    run(&h, cx, "notifications.hideList");
+    assert_eq!(
+        bell(&h, cx).tooltip.as_deref(),
+        Some("No New Notifications")
+    );
+    info(&h, cx, "three");
+    assert_eq!(bell(&h, cx).tooltip.as_deref(), Some("1 New Notification"));
+}
+
+#[gpui::test]
+fn clearing_the_last_notification_closes_the_center(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let id = info(&h, cx, "only");
+    run(&h, cx, "notifications.showList");
+    assert!(center_visible(&h, cx));
+    h.window
+        .update(cx, |wb, window, cx| wb.close_notification(id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    draw(&h, cx);
+    assert!(!center_visible(&h, cx));
+    assert_eq!(total(&h, cx), 0);
+}
+
+#[gpui::test]
+fn clear_all_removes_everything_except_active_progress(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    info(&h, cx, "a");
+    info(&h, cx, "b");
+    let spec = NotificationSpec {
+        message: "working".into(),
+        progress: Some(Progress::Infinite),
+        ..NotificationSpec::default()
+    };
+    h.window
+        .update(cx, |wb, _, cx| wb.notify(spec, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(total(&h, cx), 3);
+    run(&h, cx, "notifications.clearAll");
+    assert_eq!(texts(&h, cx), ["working"]);
+}
+
+// ---- the bell ----
+
+#[gpui::test]
+fn the_bell_shows_a_dot_for_new_notifications_and_opens_and_closes_the_center_on_click(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let e = bell(&h, cx);
+    assert_eq!(
+        (e.text.as_str(), e.tooltip.as_deref(), e.command),
+        (
+            "$(bell)",
+            Some("No Notifications"),
+            Some("notifications.showList")
+        )
+    );
+    info(&h, cx, "ping");
+    let e = bell(&h, cx);
+    assert_eq!(e.text, "$(bell-dot)");
+    h.click(cx, "status.notifications");
+    assert!(center_visible(&h, cx));
+    assert_eq!(bell(&h, cx).command, Some("notifications.hideList"));
+    h.click(cx, "status.notifications");
+    assert!(!center_visible(&h, cx));
+}
+
+#[gpui::test]
+fn the_remote_entry_click_shows_the_unavailable_info_notification(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.click(cx, "status.host");
+    let all = texts(&h, cx);
+    assert_eq!(all, ["Remote development is not available in notvscode."]);
+    let severity = h
+        .window
+        .update(cx, |wb, _, _| wb.notifications().items()[0].severity())
+        .unwrap();
+    assert_eq!(severity, Severity::Info);
+}
+
+// ---- do not disturb ----
+
+#[gpui::test]
+fn do_not_disturb_turns_the_bell_into_bell_slash_and_silences_toasts_but_not_errors(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    run(&h, cx, "notifications.toggleDoNotDisturbMode");
+    let e = bell(&h, cx);
+    assert_eq!(e.text, "$(bell-slash)");
+    assert_eq!(e.tooltip.as_deref(), Some("Do Not Disturb Mode is Enabled"));
+    info(&h, cx, "quiet");
+    assert!(visible(&h, cx).is_empty());
+    assert_eq!(bell(&h, cx).text, "$(bell-slash-dot)");
+    notify(&h, cx, Severity::Error, "loud");
+    assert_eq!(visible(&h, cx).len(), 1);
+    run(&h, cx, "notifications.toggleDoNotDisturbMode");
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| !wb.notifications().do_not_disturb())
+            .unwrap()
+    );
+}
+
+#[gpui::test]
+fn do_not_disturb_survives_a_new_window_via_storage(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    run(&h, cx, "notifications.toggleDoNotDisturbMode");
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.set_source_do_not_disturb("ext.noisy", true, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.update(|cx| nv_shell::folder::storage(cx).unwrap().notifications_dnd));
+    let second = cx.add_window(nv_shell::Workbench::new);
+    second.update(cx, |_, w, _| w.activate_window()).unwrap();
+    cx.run_until_parked();
+    let (dnd, silenced) = second
+        .update(cx, |wb, _, _| {
+            let n = wb.notifications();
+            (
+                n.do_not_disturb(),
+                n.sources()
+                    .into_iter()
+                    .filter(|(_, silenced)| *silenced)
+                    .map(|(s, _)| s.id)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .unwrap();
+    assert!(dnd);
+    assert_eq!(silenced, ["ext.noisy"]);
+}
+
+#[gpui::test]
+fn toggle_do_not_disturb_by_source_silences_only_that_sources_notifications(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let from = |id: &str, label: &str, text: &str| NotificationSpec {
+        message: text.to_string(),
+        source: Some(Source {
+            id: id.into(),
+            label: label.into(),
+        }),
+        ..NotificationSpec::default()
+    };
+    for spec in [
+        from("ext.a", "Alpha", "a one"),
+        from("ext.b", "Beta", "b one"),
+    ] {
+        h.window
+            .update(cx, |wb, _, cx| wb.notify(spec, cx))
+            .unwrap();
+    }
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.set_source_do_not_disturb("ext.a", true, cx)
+        })
+        .unwrap();
+    // 800 ms later, so the spam counter starts over.
+    advance(cx, Duration::from_secs(1));
+    advance(cx, Duration::from_secs(30));
+    for spec in [
+        from("ext.a", "Alpha", "a two"),
+        from("ext.b", "Beta", "b two"),
+    ] {
+        h.window
+            .update(cx, |wb, _, cx| wb.notify(spec, cx))
+            .unwrap();
+    }
+    cx.run_until_parked();
+    let shown: Vec<String> = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.visible_toasts()
+                .into_iter()
+                .map(|id| wb.notifications().get(id).unwrap().text().to_string())
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(shown, ["b two"]);
+    let stored = cx.update(|cx| {
+        nv_shell::folder::storage(cx)
+            .unwrap()
+            .notifications_silenced
+            .clone()
+    });
+    assert_eq!(stored, ["ext.a"]);
+}
+
+// ---- keyboard ----
+
+#[gpui::test]
+fn keyboard_navigation_moves_between_toasts_expands_and_clears(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.file("a.txt", "abc");
+    h.open(cx, &path);
+    let a = info(&h, cx, "alpha");
+    let b = info(&h, cx, "beta");
+    let c = info(&h, cx, "gamma");
+    assert_eq!(visible(&h, cx), [c, b, a]);
+    assert!(!h.context_true(cx, "notificationFocus"));
+    run(&h, cx, "notifications.focusToasts");
+    assert!(h.context_true(cx, "notificationFocus"));
+    let focused = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.focused_notification())
+            .unwrap()
+    };
+    assert_eq!(focused(&h, cx), Some(c));
+    cx.simulate_keystrokes(h.any, "down");
+    cx.run_until_parked();
+    assert_eq!(focused(&h, cx), Some(b));
+    cx.simulate_keystrokes(h.any, "right");
+    cx.run_until_parked();
+    let expanded = |h: &Harness, cx: &mut TestAppContext, id| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.notifications().get(id).unwrap().expanded()
+            })
+            .unwrap()
+    };
+    assert!(expanded(&h, cx, b));
+    cx.simulate_keystrokes(h.any, "space");
+    cx.run_until_parked();
+    assert!(!expanded(&h, cx, b));
+    cx.simulate_keystrokes(h.any, "cmd-backspace");
+    cx.run_until_parked();
+    draw(&h, cx);
+    assert_eq!(texts(&h, cx), ["gamma", "alpha"]);
+}
+
+// ---- links, actions, keys ----
+
+#[gpui::test]
+fn a_link_in_a_message_opens_its_target_and_a_command_link_runs_the_command(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_notification_link("https://example.com/docs", window, cx)
+        })
+        .unwrap();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/docs"));
+    let before = h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_notification_link(
+                "command:workbench.action.toggleSidebarVisibility",
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let after = h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap();
+    assert_ne!(before, after);
+}
+
+#[gpui::test]
+fn a_notification_action_button_runs_its_command_and_closes_a_non_sticky_notification(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let spec = NotificationSpec {
+        message: "Do it?".into(),
+        actions: Actions {
+            primary: vec![Action {
+                id: "toggle".into(),
+                label: "Toggle".into(),
+                command: Some("workbench.action.toggleSidebarVisibility".into()),
+            }],
+            secondary: Vec::new(),
+        },
+        ..NotificationSpec::default()
+    };
+    let id = h
+        .window
+        .update(cx, |wb, _, cx| wb.notify(spec, cx))
+        .unwrap()
+        .unwrap();
+    cx.run_until_parked();
+    let before = h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_notification_action(id, 0, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_ne!(
+        before,
+        h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap()
+    );
+    assert_eq!(total(&h, cx), 0);
+}
+
+// ---- error routing ----
+
+#[gpui::test]
+fn an_open_failure_notification_closes_when_that_file_later_opens(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let missing = h.dir.join("later").join("b.txt");
+    h.open(cx, &missing);
+    assert_eq!(total(&h, cx), 1);
+    // An unrelated open does not close it.
+    let other = h.file("other.txt", "o");
+    h.open(cx, &other);
+    assert_eq!(total(&h, cx), 1);
+    std::fs::create_dir_all(missing.parent().unwrap()).unwrap();
+    std::fs::write(&missing, "b").unwrap();
+    h.open(cx, &missing);
+    assert_eq!(total(&h, cx), 0);
+}
+
+#[gpui::test]
+fn a_save_failure_notification_closes_when_the_save_succeeds(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let folder = h.dir.join("sub");
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("a.txt");
+    std::fs::write(&file, "a").unwrap();
+    h.open(cx, &file);
+    cx.simulate_input(h.any, "x");
+    // The folder vanishes: the save fails and says so.
+    std::fs::remove_dir_all(&folder).unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(total(&h, cx), 1, "{:?}", texts(&h, cx));
+    // Another document saving does not close it.
+    let good = h.file("good.txt", "g");
+    h.open(cx, &good);
+    cx.simulate_input(h.any, "y");
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(total(&h, cx), 1);
+    // The folder is back: saving the first document again closes it.
+    std::fs::create_dir(&folder).unwrap();
+    h.open(cx, &file);
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    cx.run_until_parked();
+    assert_eq!(total(&h, cx), 0, "{:?}", texts(&h, cx));
+}
+
+#[gpui::test]
+fn lsp_show_message_warning_becomes_a_warning_notification_with_the_server_as_source(
+    cx: &mut TestAppContext,
+) {
+    use nv_lsp::lsp::MessageType;
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.lsp_show_message(
+                "rust-analyzer",
+                MessageType::WARNING,
+                "cargo check failed",
+                cx,
+            );
+            wb.lsp_show_message("rust-analyzer", MessageType::LOG, "just a log line", cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    draw(&h, cx);
+    let (count, severity, source, text) = h
+        .window
+        .update(cx, |wb, _, _| {
+            let n = &wb.notifications().items()[0];
+            (
+                wb.notifications().items().len(),
+                n.severity(),
+                n.source_label().map(str::to_string),
+                n.text().to_string(),
+            )
+        })
+        .unwrap();
+    assert_eq!(count, 1, "LOG is only logged");
+    assert_eq!(severity, Severity::Warning);
+    assert_eq!(source.as_deref(), Some("rust-analyzer"));
+    assert_eq!(text, "cargo check failed");
+}
+
+// ---- layering and sizes ----
+
+#[gpui::test]
+fn the_quick_input_and_context_menus_draw_above_notifications(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    info(&h, cx, "under");
+    draw(&h, cx);
+    assert!(h.bounds(cx, "notification-toast-0").is_some());
+    run(&h, cx, "workbench.action.showCommands");
+    draw(&h, cx);
+    // The palette is open and took the keyboard; the toast is still there beneath it.
+    assert!(h.context_true(cx, "inQuickOpen"));
+    assert_eq!(visible(&h, cx).len(), 1);
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "inQuickOpen"));
+}
+
+#[gpui::test]
+fn a_tiny_window_clamps_the_toast_width_without_panicking(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_resize(gpui::size(gpui::px(120.), gpui::px(200.)));
+    info(
+        &h,
+        cx,
+        "a fairly long message that cannot fit in a tiny window at all",
+    );
+    run(&h, cx, "notifications.showList");
+    run(&h, cx, "notifications.hideList");
+    info(&h, cx, "another one");
+    let bounds = h.bounds(cx, "notification-toast-0").expect("a toast");
+    assert!(bounds.size.width.as_f32() <= 120. - 16. + 0.5, "{bounds:?}");
+}
+
+#[gpui::test]
+fn status_message_returns_the_newest_error_text_for_older_tests(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    assert_eq!(h.status_message(cx), None);
+    info(&h, cx, "not an error");
+    assert_eq!(h.status_message(cx), None);
+    notify(&h, cx, Severity::Error, "older");
+    notify(&h, cx, Severity::Error, "newer");
+    assert_eq!(h.status_message(cx).as_deref(), Some("newer"));
+}
+
+// ---- the same errors the in-bar text used to carry ----
+
+#[gpui::test]
+fn show_error_keeps_its_signature_and_adds_an_error_notification(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, _, _| wb.show_error("plain failure"))
+        .unwrap();
+    assert_eq!(texts(&h, cx), ["plain failure"]);
+    assert_eq!(visible(&h, cx).len(), 1);
+}

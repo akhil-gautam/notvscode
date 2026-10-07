@@ -380,7 +380,7 @@ impl Documents for WorkbenchDocuments {
                 .iter()
                 .find(|d| holds(d, &target))
                 .map(|d| d.cursor_view().clone());
-            let failed = wb.read(cx).message.is_some();
+            let failed = wb.read(cx).has_open_error();
             if let Some(view) = &found {
                 reveal_line(view, line, cx);
             }

@@ -48,6 +48,22 @@ pub struct Storage {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub status_hidden: Vec<String>,
+    /// `notifications.doNotDisturbMode` (`GLOBAL_FILTER_SETTINGS_KEY`): anything but `true`
+    /// reads as off.
+    #[serde(
+        rename = "notifications.doNotDisturbMode",
+        deserialize_with = "lenient_bool",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub notifications_dnd: bool,
+    /// `notifications.perSourceDoNotDisturbMode` (`PER_SOURCE_FILTER_SETTINGS_KEY`): the ids of
+    /// the sources whose notifications are silenced. Read leniently like the hidden entries.
+    #[serde(
+        rename = "notifications.perSourceDoNotDisturbMode",
+        deserialize_with = "lenient_strings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub notifications_silenced: Vec<String>,
 }
 
 /// Per-folder flags VS Code keeps in WORKSPACE-scope storage (`store(key, true, 1, 1)`):
@@ -68,6 +84,11 @@ fn lenient_session<'de, D: serde::Deserializer<'de>>(
 }
 
 /// The strings of an array; any other value is empty.
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or(false))
+}
+
 fn lenient_strings<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<String>, D::Error> {

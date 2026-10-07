@@ -37,6 +37,17 @@ pub const CARD_RADIUS: f32 = tokens::RADIUS_LARGE;
 /// Quick input top: VS Code `quickPickTop` is 6 when the title bar shows the command
 /// center (`window.commandCenter`, default on), so the palette covers the command center.
 pub const QUICK_INPUT_TOP: f32 = tokens::SPACING_6;
+/// The notification center: `right: 8px`, `bottom: 36px` (32 without the status bar).
+pub const NOTIFICATION_CENTER_RIGHT: f32 = 8.;
+pub const NOTIFICATION_CENTER_BOTTOM: f32 = 36.;
+pub const NOTIFICATION_CENTER_BOTTOM_NO_STATUS: f32 = 32.;
+/// The center's header height.
+pub const NOTIFICATION_HEADER_HEIGHT: f32 = 35.;
+/// The toasts: `right: 4px`, `bottom: 32px` (28 without the status bar), each with a 4 px margin.
+pub const TOAST_RIGHT: f32 = 4.;
+pub const TOAST_BOTTOM: f32 = 32.;
+pub const TOAST_BOTTOM_NO_STATUS: f32 = 28.;
+pub const TOAST_MARGIN: f32 = 4.;
 /// Title bar height (measured: y 0..35).
 pub const TITLE_BAR_HEIGHT: f32 = 35.;
 /// Command center box height (measured: y 6.5..30.5; CSS 22px + 1px border each side).

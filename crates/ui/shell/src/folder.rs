@@ -5,7 +5,7 @@
 use crate::{
     documents::update_workbench,
     settings::SettingsWatch,
-    workbench::{MessageSource, StatusMessage, Workbench},
+    workbench::{MessageSource, Workbench},
 };
 use gpui::{App, Context, Global, PathPromptOptions, PromptLevel, Window};
 use nv_workspace::Storage;
@@ -383,15 +383,15 @@ impl Workbench {
     }
 
     /// The folder's settings file cannot be read or parsed: the previous settings stay, and
-    /// the status bar says why (until the file is fixed, or the next open or save).
+    /// a notification says why (until the file is fixed).
     fn workspace_settings_error(&mut self, path: &Path, detail: &str, cx: &mut Context<Self>) {
-        self.message = Some(StatusMessage {
-            text: format!(
+        self.show_keyed_error(
+            &MessageSource::WorkspaceSettings,
+            format!(
                 "Unable to apply the workspace settings in '{}': {detail}",
                 tildify(path)
             ),
-            source: MessageSource::WorkspaceSettings,
-        });
+        );
         cx.notify();
     }
 
