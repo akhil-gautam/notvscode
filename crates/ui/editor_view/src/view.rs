@@ -3,6 +3,7 @@ use crate::{
     cache::{LayoutKey, LineLayoutCache},
     plan::{self, Decorations, Metrics, RectKind},
     scrollbars::{ScrollbarVisibility, SliderState},
+    zoom::{EditorZoom, WheelZoom, wheel_modifier, zoomed},
 };
 use gpui::{
     AnyWindowHandle, App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle,
@@ -228,6 +229,10 @@ pub struct EditorView {
     pub(crate) space_width: Option<Pixels>,
     /// The advance of `n`, VS Code's `typicalHalfwidthCharacterWidth`.
     pub(crate) char_width: Option<Pixels>,
+    /// The zoom level the shaped rows and widths were made at.
+    pub(crate) zoom_applied: f64,
+    wheel_zoom: WheelZoom,
+    zoom_clock: std::time::Instant,
     pub(crate) focused: bool,
     /// Focus is in the text or the find widget, as last reported by [`EditorEvent::Focused`]
     /// and [`EditorEvent::Blurred`].
@@ -329,7 +334,10 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let zoom_level = cx.default_global::<EditorZoom>().level();
         let subs = vec![
+            // Every open editor follows the window's zoom.
+            cx.observe_global::<EditorZoom>(|_, cx| cx.notify()),
             cx.on_focus(&focus_handle, window, |this, window, cx| {
                 this.focused = true;
                 this.restart_blink(cx);
@@ -383,6 +391,9 @@ impl EditorView {
             digit_width: None,
             space_width: None,
             char_width: None,
+            zoom_applied: zoom_level,
+            wheel_zoom: WheelZoom::default(),
+            zoom_clock: std::time::Instant::now(),
             focused: false,
             widget_focused: false,
             cursor_visible: true,
@@ -439,6 +450,37 @@ impl EditorView {
 
     pub fn style(&self) -> &EditorStyle {
         &self.style
+    }
+
+    /// The font size and line height in use: the style's, zoomed.
+    pub fn effective_font(&self, cx: &App) -> (Pixels, Pixels) {
+        let level = cx.try_global::<EditorZoom>().map_or(0.0, EditorZoom::level);
+        self.font_at(level)
+    }
+
+    /// The zoomed font size and line height at `level`.
+    pub(crate) fn font_at(&self, level: f64) -> (Pixels, Pixels) {
+        let (f, l) = zoomed(
+            self.style.font_size.as_f32(),
+            self.style.line_height.as_f32(),
+            level,
+        );
+        (px(f), px(l))
+    }
+
+    /// The window's zoom changed since the last paint: shaped rows and measured widths are
+    /// at the old size.
+    pub(crate) fn apply_zoom(&mut self, level: f64) {
+        if self.zoom_applied == level {
+            return;
+        }
+        self.zoom_applied = level;
+        self.cache.clear();
+        self.forget_rows();
+        self.digit_width = None;
+        self.space_width = None;
+        self.char_width = None;
+        self.max_line_width = 0.0;
     }
 
     /// A new font or theme: shaped rows and measured widths are stale (VS Code also resets
@@ -1418,6 +1460,7 @@ impl EditorView {
     fn autoscroll_tick(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
         let Some(l) = &self.layout else { return false };
         let (bounds, m) = (l.bounds, l.metrics);
+        let font_size = self.font_at(self.zoom_applied).0.as_f32();
         let Some(a) = self.autoscroll.as_mut() else {
             return false;
         };
@@ -1429,11 +1472,7 @@ impl EditorView {
         let horizontal = matches!(edge, Edge::Left | Edge::Right);
         // Speeds are in lines (vertical) or VS Code `typicalFullwidthCharacterWidth`s: the
         // advance of `水`, 1em in the CJK fallback font.
-        let unit = if horizontal {
-            self.style.font_size.as_f32()
-        } else {
-            m.line_height
-        };
+        let unit = if horizontal { font_size } else { m.line_height };
         let viewport = if horizontal {
             m.content_width(plan::line_count(&self.editor))
         } else {
@@ -1646,7 +1685,10 @@ impl EditorView {
     /// inside a zone of another scrolls alone.
     fn on_scroll(&mut self, ev: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        let lh = self.style.line_height;
+        let lh = self.font_at(self.zoom_applied).1;
+        if self.style.display.mouse_wheel_zoom && self.wheel_zoom(ev, lh, cx) {
+            return;
+        }
         let fast = if ev.modifiers.alt {
             FAST_SCROLL_SENSITIVITY
         } else {
@@ -1659,6 +1701,27 @@ impl EditorView {
         } else {
             self.set_scroll_x(self.scroll_x - d.x.as_f32(), cx);
         }
+    }
+}
+
+impl EditorView {
+    /// `_setupMouseWheelZoomListener`: a wheel with the modifier down zooms the editors and is
+    /// not scrolled. True when the event was a zoom.
+    fn wheel_zoom(&mut self, ev: &ScrollWheelEvent, lh: Pixels, cx: &mut Context<Self>) -> bool {
+        let m = ev.modifiers;
+        let physical = matches!(ev.delta, gpui::ScrollDelta::Lines(_));
+        let delta_y = ev.delta.pixel_delta(lh).y.as_f32();
+        let level = cx.global::<EditorZoom>().level();
+        let now = self.zoom_clock.elapsed().as_millis() as u64;
+        let modifier = wheel_modifier(m.platform, m.control, m.shift, m.alt);
+        let Some(to) = self
+            .wheel_zoom
+            .on_wheel(now, delta_y, physical, modifier, level)
+        else {
+            return false;
+        };
+        cx.update_global::<EditorZoom, _>(|z, _| z.set(to));
+        true
     }
 }
 

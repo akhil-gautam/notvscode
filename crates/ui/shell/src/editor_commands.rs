@@ -91,8 +91,50 @@ fn register_setting_toggles(reg: &mut Registry<AppHandler>) {
     }
 }
 
+/// `editor.action.fontZoomIn/Out/Reset`: palette-only (no keybinding), step the window's
+/// editor zoom, so they act on the app and work from any focus.
+fn register_zoom_commands(reg: &mut Registry<AppHandler>) {
+    use nv_editor_view::zoom::EditorZoom;
+    type Step = fn(f64) -> f64;
+    let commands: [(&'static str, &'static str, Step); 3] = [
+        (
+            "editor.action.fontZoomIn",
+            "Increase Editor Font Size",
+            |l| l + 1.0,
+        ),
+        (
+            "editor.action.fontZoomOut",
+            "Decrease Editor Font Size",
+            |l| l - 1.0,
+        ),
+        (
+            "editor.action.fontZoomReset",
+            "Reset Editor Font Size",
+            |_| 0.0,
+        ),
+    ];
+    for (id, title, step) in commands {
+        reg.register(
+            CommandMeta {
+                id: CommandId(id),
+                title,
+                category: None,
+            },
+            Rc::new(move |_, _window, cx| {
+                // No editor may have been opened yet, so the global may not exist.
+                let mut zoom = *cx.default_global::<EditorZoom>();
+                if zoom.set(step(zoom.level())) {
+                    cx.set_global(zoom);
+                }
+            }),
+        )
+        .expect("zoom command ids are unique");
+    }
+}
+
 pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
     register_setting_toggles(reg);
+    register_zoom_commands(reg);
     for cmd in nv_editor::COMMANDS
         .iter()
         .chain(nv_editor::DISPLAY_COMMANDS)

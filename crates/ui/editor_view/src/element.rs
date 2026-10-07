@@ -617,7 +617,13 @@ impl Element for EditorElement {
         cx: &mut App,
     ) -> Prepaint {
         self.view.update(cx, |view, cx| {
-            let style = view.style.clone();
+            let level = cx
+                .try_global::<crate::zoom::EditorZoom>()
+                .map_or(0.0, crate::zoom::EditorZoom::level);
+            view.apply_zoom(level);
+            let mut style = view.style.clone();
+            // The zoomed font and row height are what every size below is made from.
+            (style.font_size, style.line_height) = view.font_at(level);
             let digit_width = *view.digit_width.get_or_insert_with(|| {
                 let run = plain_run(&style, 1, style.foreground);
                 shape(window, &style, "0".into(), &[run]).width()

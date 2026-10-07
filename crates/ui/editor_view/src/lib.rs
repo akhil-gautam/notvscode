@@ -17,6 +17,7 @@ pub mod scrollbars;
 pub mod sticky;
 mod sticky_view;
 pub mod whitespace;
+pub mod zoom;
 pub use sticky_view::STICKY_COMMANDS;
 pub mod style;
 mod view;
