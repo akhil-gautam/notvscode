@@ -34,6 +34,8 @@ pub enum QuickKind {
     Branch(crate::branch_picker::BranchPick),
     /// The editor switcher and Show All Editors.
     Editors(crate::editor_picker::EditorPick),
+    /// Configure Language Specific Settings: the languages.
+    Language(crate::settings_commands::LanguagePick),
 }
 
 /// What an input box's text is for.
@@ -331,6 +333,14 @@ impl Workbench {
             self.refresh_branch_pick(&query, cx);
             return;
         }
+        if let QuickKind::Language(_) = &q.kind {
+            let (items, ids) = self.language_rows(&query);
+            if let Some(QuickKind::Language(pick)) = self.quick.as_mut().map(|q| &mut q.kind) {
+                pick.rows = ids;
+            }
+            picker.update(cx, |p, cx| p.set_items(items, Some(0), cx));
+            return;
+        }
         if let QuickKind::Theme(_) = &q.kind {
             let (items, new_rows, active) = crate::theme_picker::theme_items(&query, cx);
             if let Some(QuickKind::Theme(t)) = self.quick.as_mut().map(|q| &mut q.kind) {
@@ -364,6 +374,7 @@ impl Workbench {
             QuickKind::Theme(_) => self.accept_theme_row(row, window, cx),
             QuickKind::Input(_) => {}
             QuickKind::Branch(_) => self.accept_branch_row(row, window, cx),
+            QuickKind::Language(_) => self.accept_language_row(row, window, cx),
             QuickKind::Editors(pick) => {
                 if let Some(picked) = pick.rows.get(row).copied() {
                     self.close_quick(window, cx);

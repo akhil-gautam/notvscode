@@ -545,10 +545,15 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `workbench.trust.configure`: the settings of Workspace Trust. Opens `settings.json`
-    /// until the Settings editor exists (it opens with the query `@tag:workspaceTrust`).
+    /// `workbench.trust.configure`: the Settings editor on the settings of Workspace Trust
+    /// (the query `@tag:workspaceTrust`).
     pub fn configure_workspace_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_user_settings(window, cx);
+        self.open_settings_editor(
+            nv_settings::editor_model::Scope::User,
+            Some(crate::settings_commands::strings::TRUST_QUERY),
+            window,
+            cx,
+        );
     }
 }
 

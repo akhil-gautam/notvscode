@@ -885,6 +885,43 @@ def encode(rows):
     return header[:-1] + ',"settings":[\n' + ",\n".join(lines) + "\n]}\n"
 
 
+def layout(gen):
+    """The Settings editor's table of contents (`{id:"root",label:"root",children:[...]}`) and
+    its Commonly Used list, as `{"commonlyUsed": [keys], "groups": [{id, label, settings,
+    children}]}`. A group whose `hide` holds on macOS desktop is left out."""
+    s = gen.s
+    at = s.index('{id:"root",label:"root",children:[')
+    node, _ = gen.p.obj(at)
+
+    def group(n):
+        d = n[1]
+        label = gen.text_of(d["label"], at, "layout label") if "label" in d else ""
+        if "hide" in d:
+            try:
+                if gen.condition(d["hide"], at):
+                    return None
+            except Unresolvable:
+                gen.note("hide of %s" % label)
+        settings = []
+        if "settings" in d:
+            for item in d["settings"][1]:
+                try:
+                    settings.append(gen.value(item, at))
+                except (Unresolvable, PF.Unresolved):
+                    gen.note("layout glob in %s" % label)
+        out = {"id": gen.value(d["id"], at), "label": label, "settings": settings}
+        children = [c for c in (group(c) for c in d["children"][1]) if c] if "children" in d else []
+        if children:
+            out["children"] = children
+        return out
+
+    groups = [g for g in (group(c) for c in node[1]["children"][1]) if g]
+    # `var rxr=["editor.fontSize",...]` just before the layout: the Commonly Used keys.
+    m = re.search(r'var [\w$]+=\[("editor\.fontSize"[^\]]*)\];function', s[:at])
+    common = json.loads("[" + m.group(1) + "]") if m else []
+    return {"commonlyUsed": common, "groups": groups}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
@@ -897,6 +934,20 @@ def main():
         print("bundle not found: %s" % args.bundle, file=sys.stderr)
         return 2
     gen = Gen(args.bundle, args.v)
+    if args.layout:
+        text = json.dumps(layout(gen), ensure_ascii=False, separators=(",", ":")) + "\n"
+        out = Path(args.out) if args.out else LAYOUT_OUT
+        if args.v:
+            for n in gen.notes:
+                print("note:", n, file=sys.stderr)
+        if args.check:
+            if out.read_text() != text:
+                print("%s is out of date; run scripts/gen_settings_schema.py --layout" % out,
+                      file=sys.stderr)
+                return 1
+            return 0
+        out.write_text(text)
+        return 0
     rows = gen.schema()
     text = encode(rows)
     if args.v:

@@ -45,6 +45,7 @@ pub(crate) struct AgentWriteRefused {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneKind {
     WorkspaceTrust,
+    Settings,
 }
 
 impl PaneKind {
@@ -52,6 +53,7 @@ impl PaneKind {
     pub fn title(&self) -> &'static str {
         match self {
             PaneKind::WorkspaceTrust => crate::trust::strings::EDITOR_INPUT_NAME,
+            PaneKind::Settings => crate::settings_commands::strings::EDITOR_TITLE,
         }
     }
 }
@@ -103,6 +105,9 @@ pub struct Document {
     /// A pane tab (Manage Workspace Trust): its own view instead of an editor (the primary view
     /// is an empty placeholder), no path, never dirty, never saved.
     pub pane: Option<PaneDoc>,
+    /// A read-only document made of text, not of a file (Default Settings): its tab's name.
+    /// No path, never dirty, never saved, not remembered by the session.
+    pub virtual_name: Option<String>,
     pub meta: FileMeta,
     /// The file is gone from disk while its tab stays (VS Code's `ORPHAN` model state).
     pub deleted: bool,
@@ -466,7 +471,8 @@ impl Document {
 
     pub fn is_dirty(&self, cx: &App) -> bool {
         let ed = self.primary_view().read(cx).editor();
-        if self.loading || self.diff.is_some() || self.pane.is_some() {
+        if self.loading || self.diff.is_some() || self.pane.is_some() || self.virtual_name.is_some()
+        {
             false
         } else if self.new_file {
             true
@@ -815,6 +821,7 @@ impl Workbench {
             others: Vec::new(),
             diff: None,
             pane: None,
+            virtual_name: None,
             meta,
             deleted: false,
             disk: None,
@@ -1148,6 +1155,51 @@ impl Workbench {
         self.focus_active_editor(window, cx);
     }
 
+    /// A read-only document of `text` named `name` (VS Code's `Default Settings`): language
+    /// `language` (a language id), no file behind it. One open under `name` is shown again.
+    pub fn open_virtual_document(
+        &mut self,
+        name: &str,
+        text: String,
+        language: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
+        if let Some(id) = self
+            .documents
+            .iter()
+            .find(|d| d.virtual_name.as_deref() == Some(name))
+            .map(|d| d.id)
+        {
+            self.show_document(id, OpenMode::Pinned, window, cx);
+            return id;
+        }
+        let editor = Editor::new(
+            Buffer::new(&text),
+            self.languages.by_id(language),
+            EditorOptions {
+                read_only: true,
+                ..EditorOptions::default()
+            },
+        );
+        let id = self.insert_document(
+            None,
+            None,
+            editor,
+            FileMeta::new_utf8(LineEnding::Lf),
+            window,
+            cx,
+        );
+        if let Some(doc) = self.doc_mut(id) {
+            doc.virtual_name = Some(name.to_string());
+        }
+        self.refresh_name(id, cx);
+        let replaced = self.groups.open(id, OpenMode::Pinned, None);
+        self.drop_unshown(replaced);
+        self.focus_active_editor(window, cx);
+        id
+    }
+
     /// Forget a document no group shows any more (a replaced preview, a closed tab).
     pub(crate) fn drop_unshown(&mut self, id: Option<DocId>) {
         if let Some(id) = id
@@ -1351,7 +1403,7 @@ impl Workbench {
         };
         let dir = self.default_save_dir();
         let doc = &self.documents[ix];
-        if doc.loading || doc.diff.is_some() || doc.pane.is_some() {
+        if doc.loading || doc.diff.is_some() || doc.pane.is_some() || doc.virtual_name.is_some() {
             return Task::ready(false);
         }
         self.documents[ix].conflict = false;
@@ -2669,6 +2721,9 @@ fn doc_name(doc: &Document, cx: &App) -> String {
     }
     if let Some(pane) = &doc.pane {
         return pane.kind.title().to_string();
+    }
+    if let Some(name) = &doc.virtual_name {
+        return name.clone();
     }
     if let Some(path) = &doc.path {
         return path

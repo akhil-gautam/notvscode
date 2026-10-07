@@ -46,6 +46,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::scm::register_scm_commands(reg);
     crate::diff_editor::register_diff_commands(reg);
     crate::lsp::register_lsp_commands(reg);
+    crate::settings_commands::register_settings_commands(reg);
     crate::marker_widget::register_marker_commands(reg);
     crate::definition::register_definition_commands(reg);
     crate::peek::register_peek_commands(reg);
@@ -389,23 +390,6 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
         }),
     )
     .expect("unique");
-    // No Settings editor yet: Open Settings opens the JSON file, as with VS Code's
-    // `"workbench.settings.editor": "json"`.
-    for (id, title) in [
-        (
-            "workbench.action.openSettingsJson",
-            "Open User Settings (JSON)",
-        ),
-        ("workbench.action.openSettings", "Open Settings"),
-    ] {
-        reg.register(
-            meta(id, title, "Preferences"),
-            Rc::new(|_, _window, cx| {
-                Workbench::update_active(cx, |wb, window, cx| wb.open_user_settings(window, cx))
-            }),
-        )
-        .expect("unique");
-    }
     reg.register(
         meta("workbench.action.closeActiveEditor", "Close Editor", "View"),
         Rc::new(|args: &Args, _window, cx| {

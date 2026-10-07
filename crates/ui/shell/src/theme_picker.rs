@@ -245,7 +245,11 @@ pub(crate) fn write_setting(
 }
 
 /// Replace the settings file's `text` with `edited`, if they differ.
-fn commit(path: &std::path::Path, text: &str, edited: String) -> Result<bool, WriteError> {
+pub(crate) fn commit(
+    path: &std::path::Path,
+    text: &str,
+    edited: String,
+) -> Result<bool, WriteError> {
     if edited == text {
         return Ok(false);
     }

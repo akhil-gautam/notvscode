@@ -3,6 +3,7 @@
 //! reads. No UI dependencies; the shell loads the files and watches them.
 mod display_settings;
 pub mod display_toggles;
+pub mod editor_model;
 mod layer;
 mod restricted;
 pub mod schema;
@@ -58,6 +59,9 @@ pub struct SettingsStore {
     workspace: Layer,
     /// The workspace file as parsed, before any filtering; re-filtered when trust changes.
     workspace_raw: Value,
+    /// `workspace_raw` as a layer, nothing filtered: what the Settings editor shows in its
+    /// Workspace tab (a restricted key is listed there with "Requires workspace trust").
+    workspace_unfiltered: Layer,
     /// Fail closed: a store nobody told about trust is untrusted.
     workspace_trusted: bool,
     merged: Settings,
@@ -81,6 +85,7 @@ impl SettingsStore {
             user: Layer::empty(),
             workspace: Layer::empty(),
             workspace_raw: Value::Object(Default::default()),
+            workspace_unfiltered: Layer::empty(),
             workspace_trusted: false,
             merged,
             revision: 0,
@@ -131,6 +136,8 @@ impl SettingsStore {
             !is_application_scoped(path) && (trusted || !is_restricted(path))
         });
         self.workspace = Layer::from_value(filtered).unwrap_or_default();
+        self.workspace_unfiltered =
+            Layer::from_value(self.workspace_raw.clone()).unwrap_or_default();
         self.remerge();
     }
 
@@ -152,6 +159,21 @@ impl SettingsStore {
     /// The merged raw value of `key` (dotted), for settings without a typed field.
     pub fn value(&self, key: &str) -> Option<Value> {
         layer::merged_value(self.layers().as_slice(), key)
+    }
+
+    /// `key` (dotted) as the user's `settings.json` holds it, if it does.
+    pub fn user_value(&self, key: &str) -> Option<Value> {
+        self.user.get(key).cloned()
+    }
+
+    /// `key` as the workspace file holds it, before the trust and scope filters.
+    pub fn workspace_file_value(&self, key: &str) -> Option<Value> {
+        self.workspace_unfiltered.get(key).cloned()
+    }
+
+    /// `key` in the defaults layer (settings notvscode reads; see `data/defaults.json`).
+    pub fn default_value(&self, key: &str) -> Option<Value> {
+        self.default.get(key).cloned()
     }
 
     fn layers(&self) -> [&Layer; 3] {

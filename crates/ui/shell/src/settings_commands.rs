@@ -1,0 +1,553 @@
+//! The commands that open settings (VS Code's `preferences.contribution`) and the editor's own
+//! keyboard commands (`settings.action.*`), plus the one place settings files are written
+//! from: [`Workbench::edit_settings`].
+use crate::{
+    commands::register_on_workbench,
+    documents::PaneKind,
+    globals::AppHandler,
+    quick_input::QuickKind,
+    settings::{self, Change, EditError, edit_error_text, edit_settings_file},
+    settings_editor::{SettingsEditor, SettingsFocus},
+    workbench::Workbench,
+};
+use gpui::{Context, Entity, Window};
+use nv_command::Registry;
+use nv_palette::QuickPickItem;
+use nv_settings::editor_model::{Scope, default_settings_text};
+
+/// The bundle's nls strings, verbatim.
+pub mod strings {
+    pub const EDITOR_TITLE: &str = "Settings"; // nls 21393
+    pub const DEFAULT_SETTINGS_NAME: &str = "Default Settings";
+    pub const SELECT_LANGUAGE: &str = "Select Language"; // nls 21413
+    /// `({0})`, nls 21412.
+    pub fn language_description(id: &str) -> String {
+        format!("({id})")
+    }
+    pub const ACCESSIBILITY_QUERY: &str = "@tag:accessibility";
+    pub const TRUST_QUERY: &str = "@tag:workspaceTrust";
+}
+
+/// What `settings.action.*` does to the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsAction {
+    Search,
+    ClearSearchResults,
+    FocusList,
+    FocusToc,
+    FocusControl,
+    FocusLevelUp,
+    FocusFromSearch,
+    FocusFromSearchOnEnter,
+    FocusSearchFromSettings,
+    FocusSettingsFile,
+    ShowContextMenu,
+    ShowPreviousSearch,
+    SuggestFilters,
+}
+
+const ACTIONS: &[(&str, &str, Option<&str>, SettingsAction)] = &[
+    // Titles and categories: the palette fixture's rows where VS Code lists the command, else
+    // the bundle's own (nls 21395..21404, 21455).
+    (
+        "settings.action.search",
+        "Focus Settings Search",
+        Some("Preferences"),
+        SettingsAction::Search,
+    ),
+    (
+        "settings.action.clearSearchResults",
+        "Clear Settings Search Results",
+        Some("Preferences"),
+        SettingsAction::ClearSearchResults,
+    ),
+    (
+        "settings.action.focusSettingsList",
+        "Focus settings list",
+        None,
+        SettingsAction::FocusList,
+    ),
+    (
+        "settings.action.focusTOC",
+        "Focus Settings Table of Contents",
+        Some("Preferences"),
+        SettingsAction::FocusToc,
+    ),
+    (
+        "settings.action.focusSettingControl",
+        "Focus Setting Control",
+        None,
+        SettingsAction::FocusControl,
+    ),
+    (
+        "settings.action.focusLevelUp",
+        "Move Focus Up One Level",
+        Some("Preferences"),
+        SettingsAction::FocusLevelUp,
+    ),
+    (
+        "settings.action.focusSettingsFromSearch",
+        "Focus First Setting from Search",
+        None,
+        SettingsAction::FocusFromSearch,
+    ),
+    (
+        "settings.action.focusSettingsFromSearchOnEnter",
+        "Focus First Setting from Search",
+        None,
+        SettingsAction::FocusFromSearchOnEnter,
+    ),
+    (
+        "settings.action.focusSearchFromSettings",
+        "Focus Settings Search from Settings",
+        None,
+        SettingsAction::FocusSearchFromSettings,
+    ),
+    (
+        "settings.action.focusSettingsFile",
+        "Focus settings file",
+        None,
+        SettingsAction::FocusSettingsFile,
+    ),
+    (
+        "settings.action.showContextMenu",
+        "Show Setting Context Menu",
+        Some("Preferences"),
+        SettingsAction::ShowContextMenu,
+    ),
+    (
+        "settings.action.showPreviousSearch",
+        "Show Previous Search in Settings",
+        None,
+        SettingsAction::ShowPreviousSearch,
+    ),
+    (
+        "settings.action.suggestFilters",
+        "Filter Settings",
+        None,
+        SettingsAction::SuggestFilters,
+    ),
+];
+
+type OpenRun = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
+
+const OPEN_COMMANDS: &[(&str, &str, Option<&str>, OpenRun)] = &[
+    (
+        "workbench.action.openSettings",
+        "Open Settings",
+        None,
+        |wb, w, cx| wb.open_settings(w, cx),
+    ),
+    (
+        "workbench.action.openSettings2",
+        "Open Settings (UI)",
+        Some("Preferences"),
+        |wb, w, cx| {
+            wb.open_settings_editor(Scope::User, None, w, cx);
+        },
+    ),
+    (
+        "workbench.action.openGlobalSettings",
+        "Open User Settings",
+        Some("Preferences"),
+        |wb, w, cx| {
+            wb.open_settings_editor(Scope::User, None, w, cx);
+        },
+    ),
+    (
+        "workbench.action.openSettingsJson",
+        "Open User Settings (JSON)",
+        Some("Preferences"),
+        |wb, w, cx| wb.open_user_settings(w, cx),
+    ),
+    (
+        "workbench.action.openRawDefaultSettings",
+        "Open Default Settings (JSON)",
+        Some("Preferences"),
+        |wb, w, cx| wb.open_default_settings(w, cx),
+    ),
+    (
+        "workbench.action.openWorkspaceSettings",
+        "Open Workspace Settings",
+        Some("Preferences"),
+        |wb, w, cx| {
+            if wb.folder.is_some() {
+                wb.open_settings_editor(Scope::Workspace, None, w, cx);
+            }
+        },
+    ),
+    (
+        "workbench.action.openWorkspaceSettingsFile",
+        "Open Workspace Settings (JSON)",
+        Some("Preferences"),
+        |wb, w, cx| wb.open_workspace_settings_file(w, cx),
+    ),
+    (
+        "workbench.action.openAccessibilitySettings",
+        "Open Accessibility Settings",
+        Some("Preferences"),
+        |wb, w, cx| {
+            wb.open_settings_editor(Scope::User, Some(strings::ACCESSIBILITY_QUERY), w, cx);
+        },
+    ),
+    (
+        "workbench.action.configureLanguageBasedSettings",
+        "Configure Language Specific Settings...",
+        None,
+        |wb, w, cx| wb.pick_language_for_settings(w, cx),
+    ),
+];
+
+pub fn register_settings_commands(reg: &mut Registry<AppHandler>) {
+    for &(id, title, category, run) in OPEN_COMMANDS {
+        register_on_workbench(reg, id, title, category, run);
+    }
+    for &(id, title, category, action) in ACTIONS {
+        // A plain `fn` per action: `register_on_workbench` takes a `Copy` closure.
+        register_on_workbench(reg, id, title, category, move |wb, window, cx| {
+            wb.settings_action(action, window, cx)
+        });
+    }
+}
+
+/// The rows of the language picker: the language names, sorted, each with its id.
+pub struct LanguagePick {
+    /// Language ids, one per shown row.
+    pub rows: Vec<&'static str>,
+}
+
+impl Workbench {
+    /// `workbench.action.openSettings`: the editor, or `settings.json` when
+    /// `workbench.settings.editor` is `json`.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let json = self
+            .settings
+            .value("workbench.settings.editor")
+            .and_then(|v| v.as_str().map(|s| s == "json"))
+            .unwrap_or(false);
+        if json {
+            self.open_user_settings(window, cx);
+        } else {
+            self.open_settings_editor(Scope::User, None, window, cx);
+        }
+    }
+
+    /// The Settings editor tab, showing `scope` and (when given) `query`.
+    pub fn open_settings_editor(
+        &mut self,
+        scope: Scope,
+        query: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_pane(PaneKind::Settings, window, cx);
+        if let Some(view) = self.settings_editor_view() {
+            view.update(cx, |editor, cx| {
+                editor.show(scope, query.unwrap_or(""), cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn settings_editor_view(&self) -> Option<Entity<SettingsEditor>> {
+        self.documents
+            .iter()
+            .filter_map(|d| d.pane.as_ref())
+            .find(|p| p.kind == PaneKind::Settings)
+            .and_then(|p| p.view.clone().downcast::<SettingsEditor>().ok())
+    }
+
+    /// The open Settings editor's scope and query. For tests.
+    #[doc(hidden)]
+    pub fn settings_editor_state(&self, cx: &gpui::App) -> Option<(Scope, String)> {
+        let view = self.settings_editor_view()?;
+        let editor = view.read(cx);
+        Some((editor.scope, editor.query.clone()))
+    }
+
+    /// `workbench.action.openRawDefaultSettings`: the read-only Default Settings document.
+    pub fn open_default_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_virtual_document(
+            strings::DEFAULT_SETTINGS_NAME,
+            default_settings_text(),
+            "json",
+            window,
+            cx,
+        );
+    }
+
+    /// `workbench.action.openWorkspaceSettingsFile`: `.vscode/settings.json` of the folder,
+    /// created as `{\n}` when absent.
+    pub fn open_workspace_settings_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        let path = nv_settings::workspace_settings_path(&folder);
+        if let Err(err) = settings::create_if_not_exists(&path) {
+            tracing::warn!(path = %path.display(), %err, "cannot create workspace settings");
+            self.show_error(format!("Unable to create '{}' ({err}).", path.display()));
+            cx.notify();
+            return;
+        }
+        self.open_path(path, window, cx);
+    }
+
+    /// `workbench.action.configureLanguageBasedSettings`: pick a language, then `settings.json`
+    /// with an empty `"[<id>]": {}` entry and the cursor inside it.
+    pub fn pick_language_for_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut languages: Vec<_> = self
+            .languages
+            .languages()
+            .iter()
+            .map(|l| (l.config.name, l.config.id))
+            .collect();
+        languages.sort_by_key(|(name, _)| name.to_lowercase());
+        let pick = LanguagePick {
+            rows: languages.iter().map(|(_, id)| *id).collect(),
+        };
+        self.show_quick(
+            strings::SELECT_LANGUAGE,
+            QuickKind::Language(pick),
+            window,
+            cx,
+        );
+    }
+
+    /// The rows of the language picker for `query`.
+    pub(crate) fn language_rows(&self, query: &str) -> (Vec<QuickPickItem>, Vec<&'static str>) {
+        let query = query.trim().to_lowercase();
+        let mut languages: Vec<_> = self
+            .languages
+            .languages()
+            .iter()
+            .map(|l| (l.config.name, l.config.id))
+            .filter(|(name, id)| {
+                query.is_empty()
+                    || name.to_lowercase().contains(&query)
+                    || id.to_lowercase().contains(&query)
+            })
+            .collect();
+        languages.sort_by_key(|(name, _)| name.to_lowercase());
+        let items = languages
+            .iter()
+            .map(|(name, id)| QuickPickItem {
+                label: (*name).to_string(),
+                description: Some(strings::language_description(id)),
+                ..QuickPickItem::default()
+            })
+            .collect();
+        (items, languages.into_iter().map(|(_, id)| id).collect())
+    }
+
+    pub(crate) fn accept_language_row(
+        &mut self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(QuickKind::Language(pick)) = self.quick.as_ref().map(|q| &q.kind) else {
+            return;
+        };
+        let Some(id) = pick.rows.get(row).copied() else {
+            return;
+        };
+        self.close_quick(window, cx);
+        self.open_language_settings(id, window, cx);
+    }
+
+    /// The user's `settings.json` with an entry `"[<id>]": {}` (kept when there already) and
+    /// the cursor between its braces.
+    fn open_language_settings(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = format!("[{id}]");
+        if let Err(err) = self.edit_settings_if_absent(&key, window, cx) {
+            self.show_error(err);
+            cx.notify();
+            return;
+        }
+        let Some(path) = settings::user_settings_file(cx) else {
+            return;
+        };
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let inside = cursor_in_block(&text, &key);
+        // Line and character (UTF-16) of the spot between the braces.
+        let before = &text[..inside];
+        let line = before.matches('\n').count() as u32;
+        let start = before.rfind('\n').map_or(0, |i| i + 1);
+        let character = text[start..inside].encode_utf16().count() as u32;
+        let at = nv_lsp::lsp::Position::new(line, character);
+        self.reveal_lsp_range_as(
+            path,
+            nv_lsp::lsp::Range::new(at, at),
+            true,
+            crate::navigation::SelectionSource::Jump,
+            window,
+            cx,
+        );
+    }
+
+    fn edit_settings_if_absent(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let present = settings::user_settings_file(cx)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|text| nv_settings::Layer::parse_value(&text).ok())
+            .is_some_and(|v| v.get(key).is_some());
+        if present {
+            return Ok(());
+        }
+        self.edit_settings(
+            Scope::User,
+            &Change::Set(key.to_string(), serde_json::json!({})),
+            window,
+            cx,
+        )
+        .map(|_| ())
+    }
+
+    /// Write `change` into the settings file of `scope` and apply it. The file is refused while
+    /// it is open with unsaved changes, while it is not a JSONC object, and an application-scope
+    /// key is never written into the workspace file; the error is VS Code's text. Whether the
+    /// file changed.
+    pub fn edit_settings(
+        &mut self,
+        scope: Scope,
+        change: &Change,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let workspace = scope == Scope::Workspace;
+        let path = match scope {
+            Scope::User => settings::user_settings_file(cx),
+            Scope::Workspace => self
+                .folder
+                .as_deref()
+                .map(nv_settings::workspace_settings_path),
+        };
+        let Some(path) = path else {
+            return Err("Unable to write into settings: there is no settings file".to_string());
+        };
+        let text = |e: EditError| edit_error_text(&e, workspace);
+        // A refusal that needs no file first: the key can never go there.
+        if workspace && nv_settings::is_application_scoped(change.key()) {
+            return Err(text(EditError::ApplicationScopeInWorkspace(
+                change.key().to_string(),
+            )));
+        }
+        let key = crate::documents::dedupe_key(&path);
+        if self.documents.iter().any(|d| {
+            (d.path.as_ref() == Some(&path) || d.key.as_ref() == Some(&key)) && d.is_dirty(cx)
+        }) {
+            return Err(text(EditError::Dirty));
+        }
+        let changed = edit_settings_file(&path, change).map_err(text)?;
+        if changed {
+            match scope {
+                Scope::User => settings::reload_user_settings(cx),
+                Scope::Workspace => self.reload_workspace_settings(window, cx),
+            }
+            // A settings.json open in a tab shows what was just written.
+            self.check_documents_on_disk(None, window, cx);
+        }
+        Ok(changed)
+    }
+
+    /// `settings.action.*`.
+    pub fn settings_action(
+        &mut self,
+        action: SettingsAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.settings_editor_view() else {
+            return;
+        };
+        view.update(cx, |editor, cx| {
+            use SettingsAction as A;
+            use SettingsFocus as F;
+            match action {
+                A::Search | A::SuggestFilters => editor.set_focus_target(F::Search, cx),
+                A::ClearSearchResults => {
+                    editor.set_query("", cx);
+                    editor.set_focus_target(F::Search, cx);
+                }
+                A::FocusList | A::FocusFromSearch | A::FocusFromSearchOnEnter => {
+                    editor.set_focus_target(F::FirstRow, cx)
+                }
+                A::FocusToc => editor.set_focus_target(F::Toc, cx),
+                A::FocusControl => editor.set_focus_target(F::Control, cx),
+                A::FocusSearchFromSettings => editor.set_focus_target(F::Search, cx),
+                A::FocusLevelUp => {
+                    // Control -> row -> TOC -> search box (VS Code's `focusLevelUp`).
+                    let up = match editor.focus_target {
+                        F::Control => F::List,
+                        F::List | F::FirstRow => F::Toc,
+                        _ => F::Search,
+                    };
+                    editor.set_focus_target(up, cx)
+                }
+                A::ShowPreviousSearch => {
+                    let next = match editor.history_cursor {
+                        None => editor.history.len().checked_sub(1),
+                        Some(i) => i.checked_sub(1),
+                    };
+                    if let Some(i) = next {
+                        let q = editor.history[i].clone();
+                        editor.query = q;
+                        editor.history_cursor = Some(i);
+                        cx.notify();
+                    }
+                }
+                A::FocusSettingsFile | A::ShowContextMenu => {}
+            }
+        });
+        if action == SettingsAction::FocusSettingsFile {
+            self.open_user_settings(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// `inSettingsEditor` and the keys of the focused part of it.
+    pub(crate) fn write_settings_context(&self, keys: &mut nv_keymap::ContextKeys, cx: &gpui::App) {
+        use SettingsFocus as F;
+        let in_editor = self
+            .active_document()
+            .and_then(|d| d.pane.as_ref())
+            .is_some_and(|p| p.kind == PaneKind::Settings);
+        let target = self
+            .settings_editor_view()
+            .filter(|_| in_editor)
+            .map(|v| v.read(cx).focus_target)
+            .unwrap_or_default();
+        keys.set_bool("inSettingsEditor", in_editor);
+        keys.set_bool("inSettingsJSONEditor", false);
+        keys.set_bool("inSettingsSearch", in_editor && target == F::Search);
+        keys.set_bool("settingsTocRowFocus", in_editor && target == F::Toc);
+        keys.set_bool(
+            "settingRowFocus",
+            in_editor && matches!(target, F::List | F::Control | F::FirstRow),
+        );
+        keys.set_bool("settingFirstRowFocus", in_editor && target == F::FirstRow);
+    }
+}
+
+/// The byte offset between the braces of the top-level `"<key>": {` entry of `text` (an empty
+/// block), or before the closing brace of one that has content; the end of the text when
+/// there is no such entry.
+fn cursor_in_block(text: &str, key: &str) -> usize {
+    let needle = format!("\"{key}\"");
+    let Some(at) = text.find(&needle) else {
+        return text.len();
+    };
+    let Some(open) = text[at..].find('{').map(|i| at + i + 1) else {
+        return text.len();
+    };
+    let close = text[open..].find('}').map_or(open, |i| open + i);
+    if text[open..close].trim().is_empty() {
+        open
+    } else {
+        close
+    }
+}

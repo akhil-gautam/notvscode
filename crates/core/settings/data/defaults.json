@@ -165,6 +165,7 @@
 "workbench.editor.restoreViewState":true,
 "workbench.iconTheme":"vs-seti",
 "workbench.sash.hoverDelay":300,
+"workbench.settings.editor":"ui",
 "workbench.startupEditor":"welcomePage",
 "[chatagent][instructions][prompt][skill]":{"diffEditor.ignoreTrimWhitespace":false,"editor.autoIndent":"advanced","editor.insertSpaces":true,"editor.quickSuggestions":{"comments":"off","other":"on","strings":"on"},"editor.tabSize":2,"editor.unicodeHighlight.ambiguousCharacters":false,"editor.unicodeHighlight.invisibleCharacters":false,"editor.wordBasedSuggestions":"off","editor.wordWrap":"on"},
 "[clojure][fsharp][jade]":{"diffEditor.ignoreTrimWhitespace":false},

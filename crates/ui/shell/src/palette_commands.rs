@@ -97,8 +97,8 @@ pub const NOT_VS_CODES_COMMAND: [&str; 1] = ["~remote.forwardedPorts"];
 
 /// Commands whose palette entry has a `precondition` (VS Code lists an entry only while it
 /// holds): the symbol navigation actions, until the language server provides them, and the
-/// Workspace Trust commands while trust is on.
-pub const REQUIRES_CONTEXT: [(&str, &str); 8] = [
+/// Workspace Trust commands while trust is on, and the workspace settings while a folder is open.
+pub const REQUIRES_CONTEXT: [(&str, &str); 10] = [
     (
         "editor.action.revealDefinition",
         "editorHasDefinitionProvider",
@@ -124,6 +124,15 @@ pub const REQUIRES_CONTEXT: [(&str, &str); 8] = [
     // the key is false when the setting is off.
     ("workbench.trust.manage", "isWorkspaceTrustEnabled"),
     ("workbench.trust.configure", "isWorkspaceTrustEnabled"),
+    // `precondition: workbenchState != empty`: a folder is open.
+    (
+        "workbench.action.openWorkspaceSettings",
+        "workspaceFolderCount",
+    ),
+    (
+        "workbench.action.openWorkspaceSettingsFile",
+        "workspaceFolderCount",
+    ),
 ];
 
 /// Whether VS Code can list `id` in the Command Palette.

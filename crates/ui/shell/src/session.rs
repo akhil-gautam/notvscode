@@ -118,6 +118,7 @@ fn panel_view_named(name: &str) -> Option<PanelView> {
 fn pane_name(kind: &PaneKind) -> &'static str {
     match kind {
         PaneKind::WorkspaceTrust => "workspaceTrust",
+        PaneKind::Settings => "settings",
     }
 }
 
@@ -381,6 +382,9 @@ impl Workbench {
                     }
                     TabSession::Pane { pane } if pane == "workspaceTrust" => {
                         Some(self.open_pane(PaneKind::WorkspaceTrust, window, cx))
+                    }
+                    TabSession::Pane { pane } if pane == "settings" => {
+                        Some(self.open_pane(PaneKind::Settings, window, cx))
                     }
                     // Untitled editors keep nothing yet, and an unknown pane is not ours.
                     TabSession::Untitled { .. } | TabSession::Pane { .. } => None,

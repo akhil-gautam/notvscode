@@ -205,7 +205,8 @@ fn choosing_settings_from_the_manage_menu_runs_open_settings(cx: &mut TestAppCon
             .update(cx, |wb, _, _| wb.context_menu_open())
             .unwrap()
     );
-    assert_eq!(h.title(cx), "settings.json");
+    // Open Settings now opens the Settings editor (`workbench.settings.editor` is `ui`).
+    assert_eq!(h.title(cx), "Settings");
 }
 
 #[gpui::test]

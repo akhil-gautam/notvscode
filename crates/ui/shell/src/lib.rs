@@ -56,6 +56,8 @@ pub mod search_view;
 pub mod semantic_tokens;
 pub mod session;
 pub mod settings;
+pub mod settings_commands;
+pub mod settings_editor;
 pub mod suggest;
 pub mod suggest_accept;
 pub mod suggest_details;
@@ -92,7 +94,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 132] = [
+pub const CONTEXT_KEYS: [&str; 139] = [
     "panelPosition",
     "panelAlignment",
     "sideBarVisible",
@@ -107,6 +109,7 @@ pub const CONTEXT_KEYS: [&str; 132] = [
     "inQuickOpen",
     "editorIsOpen",
     "workbenchState",
+    "workspaceFolderCount",
     "activeEditorGroupEmpty",
     "multipleEditorGroups",
     "activeEditorIsPinned",
@@ -225,6 +228,12 @@ pub const CONTEXT_KEYS: [&str; 132] = [
     "hasWordHighlights",
     "isWorkspaceTrustEnabled",
     "isWorkspaceTrusted",
+    "inSettingsEditor",
+    "inSettingsSearch",
+    "inSettingsJSONEditor",
+    "settingRowFocus",
+    "settingsTocRowFocus",
+    "settingFirstRowFocus",
 ];
 
 pub fn init(cx: &mut App) {

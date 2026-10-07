@@ -370,6 +370,7 @@ impl Workbench {
         ];
         let mut context = ContextKeys::new();
         context.set("workbenchState", "empty");
+        context.set("workspaceFolderCount", 0.0);
         let mut lsp = crate::lsp::LspState::new(window, cx);
         let mut settings = SettingsStore::new();
         if let Err(err) = settings.set_user(crate::settings::user_settings_text(cx).as_deref()) {
@@ -613,6 +614,7 @@ impl Workbench {
         self.write_references_context(&mut view);
         self.write_nav_context(&mut view);
         self.write_part_context(&mut view);
+        self.write_settings_context(&mut view, cx);
         if let Some((doc, focused)) = self.documents.iter().find_map(|d| {
             d.views()
                 .map(|(_, v)| v)

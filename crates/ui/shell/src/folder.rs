@@ -274,6 +274,7 @@ impl Workbench {
             self.lsp_folder_changed(cx);
         }
         self.context.set("workbenchState", "folder");
+        self.context.set("workspaceFolderCount", 1.0);
         let settings = nv_settings::workspace_settings_path(&folder);
         self.workspace_watcher = Some(SettingsWatch::new(
             cx,
@@ -326,6 +327,7 @@ impl Workbench {
         self.refresh_trust(window, cx);
         self.workspace_watcher = None;
         self.context.set("workbenchState", "empty");
+        self.context.set("workspaceFolderCount", 0.0);
         self.clear_workspace_settings(window, cx);
         self.on_folder_changed(window, cx);
         self.sync_editor_state(window, cx);

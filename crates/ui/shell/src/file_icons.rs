@@ -37,6 +37,7 @@ pub fn file_icon(path: &Path, label_size: f32, label_fg: Hsla, cx: &App) -> Div 
 pub fn pane_icon(kind: &crate::documents::PaneKind, _label_size: f32, fg: Hsla) -> Div {
     let glyph = match kind {
         crate::documents::PaneKind::WorkspaceTrust => nv_icons::Icon::Shield,
+        crate::documents::PaneKind::Settings => nv_icons::Icon::SettingsGear,
     };
     div()
         .flex_none()

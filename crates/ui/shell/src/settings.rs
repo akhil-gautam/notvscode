@@ -478,6 +478,89 @@ pub fn cursor_blinks(settings: &Settings) -> bool {
     settings.editor.cursor_blinking != CursorBlinking::Solid
 }
 
+/// One edit of a `settings.json`: a top-level key set to a JSON value, or removed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Set(String, serde_json::Value),
+    Remove(String),
+}
+
+impl Change {
+    pub fn key(&self) -> &str {
+        match self {
+            Change::Set(key, _) | Change::Remove(key) => key,
+        }
+    }
+}
+
+/// Why a settings file was not edited (VS Code's `ConfigurationEditingErrorCode`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditError {
+    /// The file is not a JSONC object (nls 26082 for user settings, 26084 for workspace).
+    NotAnObject,
+    /// The file is open with unsaved changes (nls 26076 / 26078). Found by the workbench, which
+    /// knows its open documents; [`edit_settings_file`] reads only the disk.
+    Dirty,
+    /// A workspace file is never written an application-scope key (nls 26093); the key.
+    ApplicationScopeInWorkspace(String),
+    Io(String),
+}
+
+/// Whether `path` is a workspace's `.vscode/settings.json` (see
+/// [`nv_settings::workspace_settings_path`]).
+pub fn is_workspace_settings_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == "settings.json")
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == ".vscode")
+}
+
+/// The text VS Code shows for `error` on the user's (`workspace` false) or the workspace's
+/// settings file.
+pub fn edit_error_text(error: &EditError, workspace: bool) -> String {
+    match (error, workspace) {
+        (EditError::NotAnObject, false) => "Unable to write into user settings. Please open the user settings to correct errors/warnings in it and try again.".into(),
+        (EditError::NotAnObject, true) => "Unable to write into workspace settings. Please open the workspace settings to correct errors/warnings in the file and try again.".into(),
+        (EditError::Dirty, false) => "Unable to write into user settings because the file has unsaved changes. Please save the user settings file first and then try again.".into(),
+        (EditError::Dirty, true) => "Unable to write into workspace settings because the file has unsaved changes. Please save the workspace settings file first and then try again.".into(),
+        (EditError::ApplicationScopeInWorkspace(key), _) => format!(
+            "Unable to write {key} to Workspace Settings. This setting can be written only into User settings."
+        ),
+        (EditError::Io(err), false) => format!("Unable to write into user settings. {err}"),
+        (EditError::Io(err), true) => format!("Unable to write into workspace settings. {err}"),
+    }
+}
+
+/// Apply `change` to the `settings.json` at `path`, keeping its comments, formatting and other
+/// settings (a missing file is an empty one; a removal from it changes nothing). Whether the
+/// file changed. An unparsable file is not touched.
+pub fn edit_settings_file(path: &Path, change: &Change) -> Result<bool, EditError> {
+    if is_workspace_settings_file(path) && nv_settings::is_application_scoped(change.key()) {
+        return Err(EditError::ApplicationScopeInWorkspace(
+            change.key().to_string(),
+        ));
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(EditError::Io(err.to_string())),
+    };
+    let edited = match change {
+        Change::Set(key, value) => {
+            let value = serde_json::to_string(value).map_err(|e| EditError::Io(e.to_string()))?;
+            nv_jsonc::set_top_level_property(&text, key, &value)
+        }
+        Change::Remove(_) if text.trim().is_empty() => return Ok(false),
+        Change::Remove(key) => nv_jsonc::remove_top_level_property(&text, key),
+    }
+    .ok_or(EditError::NotAnObject)?;
+    crate::theme_picker::commit(path, &text, edited).map_err(|e| match e {
+        crate::theme_picker::WriteError::Invalid => EditError::NotAnObject,
+        crate::theme_picker::WriteError::Io(err) => EditError::Io(err),
+    })
+}
+
 /// Create the settings file with VS Code's initial content when it does not exist.
 pub fn create_if_not_exists(path: &Path) -> std::io::Result<()> {
     if path.exists() {

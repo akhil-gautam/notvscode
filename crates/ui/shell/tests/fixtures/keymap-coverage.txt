@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 302 implemented, 701 deferred
-# when keys: 107 implemented, 328 deferred
+# commands: 313 implemented, 690 deferred
+# when keys: 113 implemented, 322 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -176,6 +176,17 @@ implemented selectNextSuggestion
 implemented selectPrevCodeAction
 implemented selectPrevPageSuggestion
 implemented selectPrevSuggestion
+implemented settings.action.clearSearchResults
+implemented settings.action.focusLevelUp
+implemented settings.action.focusSearchFromSettings
+implemented settings.action.focusSettingControl
+implemented settings.action.focusSettingsFromSearch
+implemented settings.action.focusSettingsFromSearchOnEnter
+implemented settings.action.focusSettingsList
+implemented settings.action.focusTOC
+implemented settings.action.search
+implemented settings.action.showContextMenu
+implemented settings.action.showPreviousSearch
 implemented showNextParameterHint
 implemented showPrevParameterHint
 implemented tab
@@ -727,17 +738,6 @@ deferred search.focus.nextInputBox
 deferred search.focus.previousInputBox
 deferred search.searchEditor.action.deleteFileResults
 deferred selectAllSearchEditorMatches
-deferred settings.action.clearSearchResults
-deferred settings.action.focusLevelUp
-deferred settings.action.focusSearchFromSettings
-deferred settings.action.focusSettingControl
-deferred settings.action.focusSettingsFromSearch
-deferred settings.action.focusSettingsFromSearchOnEnter
-deferred settings.action.focusSettingsList
-deferred settings.action.focusTOC
-deferred settings.action.search
-deferred settings.action.showContextMenu
-deferred settings.action.showPreviousSearch
 deferred settings.action.toggleAiSearch
 deferred suggestWidgetCopy
 deferred terminalSuggestToggleExplainMode
@@ -1060,6 +1060,9 @@ when-implemented inChat
 when-implemented inChatInput
 when-implemented inEditorsPicker
 when-implemented inQuickOpen
+when-implemented inSettingsEditor
+when-implemented inSettingsJSONEditor
+when-implemented inSettingsSearch
 when-implemented inSnippetChoice
 when-implemented inSnippetMode
 when-implemented isEditableItem
@@ -1082,6 +1085,9 @@ when-implemented replaceInputFocussed
 when-implemented scmRepository
 when-implemented searchViewletFocus
 when-implemented searchViewletVisible
+when-implemented settingFirstRowFocus
+when-implemented settingRowFocus
+when-implemented settingsTocRowFocus
 when-implemented stickyScrollFocused
 when-implemented suggestWidgetHasFocusedSuggestion
 when-implemented suggestWidgetMultipleSuggestions
@@ -1276,9 +1282,6 @@ when-deferred inQuickInput
 when-deferred inRecentFilesPicker
 when-deferred inReferenceSearchEditor
 when-deferred inSearchEditor
-when-deferred inSettingsEditor
-when-deferred inSettingsJSONEditor
-when-deferred inSettingsSearch
 when-deferred inViewsPicker
 when-deferred inWelcome
 when-deferred inZenMode
@@ -1378,9 +1381,6 @@ when-deferred scopedVoiceChatInProgress
 when-deferred searchInputBoxFocus
 when-deferred searchState
 when-deferred selectionAnchorSet
-when-deferred settingFirstRowFocus
-when-deferred settingRowFocus
-when-deferred settingsTocRowFocus
 when-deferred sideBySideEditorActive
 when-deferred simpleSuggestWidgetExplicitlyInvoked
 when-deferred simpleSuggestWidgetFirstSuggestionFocused

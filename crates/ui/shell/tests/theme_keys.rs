@@ -17,6 +17,8 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "workbench.editor.showTabs",
     "workbench.editor.editorActionsLocation",
     "keybindings.json",
+    // The setting that picks the Settings editor or settings.json (settings_commands.rs).
+    "workbench.settings.editor",
     // A status bar entry id.
     "status.workspaceTrust",
     "terminal.integrated.allowInUntrustedWorkspace",
