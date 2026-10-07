@@ -23,20 +23,27 @@ const CURSOR_HISTORY_LIMIT: usize = 50;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorOptions {
     pub tab_size: u32,
+    /// `editor.indentSize`: the columns one indent moves by (Tab, indent and outdent lines,
+    /// indent guides). `None` follows `tab_size`.
+    pub indent_size: Option<u32>,
     pub insert_spaces: bool,
     pub auto_closing_brackets: bool,
     pub word_separators: String,
     pub read_only: bool,
+    /// `editor.scrollBeyondLastLine`: the last line can scroll up to the top of the viewport.
+    pub scroll_beyond_last_line: bool,
 }
 
 impl Default for EditorOptions {
     fn default() -> Self {
         Self {
             tab_size: 4,
+            indent_size: None,
             insert_spaces: true,
             auto_closing_brackets: true,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             read_only: false,
+            scroll_beyond_last_line: true,
         }
     }
 }
@@ -125,9 +132,11 @@ pub struct Editor {
     pub options: EditorOptions,
     pub(crate) display_map: DisplayMap,
     syntax: Option<SyntaxState>,
-    language: LanguageInfo,
+    pub(crate) language: LanguageInfo,
     scroll_row: f32,
     viewport_rows: u32,
+    /// The viewport's height in rows, fractional (`viewport_rows` is its floor).
+    pub(crate) viewport_extent: f32,
     pub(crate) cursor_history: Vec<CursorState>,
     pub(crate) cursor_redo: Vec<CursorState>,
     /// Offsets of closing chars the editor auto-inserted (for overtype and pair delete).
@@ -156,6 +165,34 @@ pub struct Editor {
     pub(crate) semantic_generation: u64,
     pub(crate) zones: Vec<crate::zones::Zone>,
     pub(crate) next_zone: u64,
+    /// Injected text, ordered by (offset, side, owner), and the same without owners for the
+    /// display layer.
+    pub(crate) injections: Vec<(crate::InjectOwner, nv_display::Injection)>,
+    pub(crate) injection_flat: Vec<nv_display::Injection>,
+    pub(crate) injection_generation: u64,
+    /// Code folding: the regions, the settings that shape them, the language server's
+    /// ranges when there are any, the buffer rows before the last change and how often the
+    /// provider has run.
+    pub(crate) folding: crate::folding::FoldingModel,
+    pub(crate) fold_options: crate::folding::FoldingOptions,
+    pub(crate) provider_ranges: Option<(u64, Vec<crate::folding::FoldRange>)>,
+    pub(crate) known_rows: u32,
+    /// Sticky scroll's scope trees, one per model kind, and how often one was built.
+    pub(crate) sticky_models: Vec<(
+        nv_settings::StickyModel,
+        u64,
+        std::sync::Arc<Vec<crate::sticky::StickyNode>>,
+    )>,
+    pub(crate) sticky_builds: u64,
+    /// Rows a newline inserted after a visible row put inside a collapsed region: they show
+    /// until the next refresh or fold operation sets the hidden rows from the model.
+    pub(crate) fold_exposed: Vec<std::ops::Range<u32>>,
+    pub(crate) folding_refreshes: u64,
+    /// `editor.action.toggleWordWrap`: this document's own wrap state, over the setting.
+    pub(crate) word_wrap_override: Option<bool>,
+    /// Whether `editor.wordWrap` asks for wrapping (the view keeps it current), the state
+    /// the toggle flips when there is no override.
+    pub(crate) word_wrap_setting: bool,
     /// Snippet mode, while a snippet's placeholders are being filled in.
     pub(crate) snippet: Option<crate::snippet_session::SnippetSession>,
 }
@@ -178,6 +215,7 @@ impl Editor {
             ..options
         };
         let syntax = language.map(|l| SyntaxState::new(l, shared.borrow().rope()));
+        let known_rows = shared.borrow().rope().len_lines() as u32;
         let reader = shared.borrow_mut().open_reader();
         Self {
             shared,
@@ -189,6 +227,7 @@ impl Editor {
             language: info,
             scroll_row: 0.0,
             viewport_rows: 40,
+            viewport_extent: 40.0,
             cursor_history: Vec::new(),
             cursor_redo: Vec::new(),
             autoclosed: Vec::new(),
@@ -207,6 +246,19 @@ impl Editor {
             semantic_generation: 0,
             zones: Vec::new(),
             next_zone: 0,
+            injections: Vec::new(),
+            injection_flat: Vec::new(),
+            injection_generation: 0,
+            folding: Default::default(),
+            fold_options: Default::default(),
+            provider_ranges: None,
+            known_rows,
+            sticky_models: Vec::new(),
+            sticky_builds: 0,
+            fold_exposed: Vec::new(),
+            folding_refreshes: 0,
+            word_wrap_override: None,
+            word_wrap_setting: false,
             snippet: None,
         }
     }
@@ -222,6 +274,7 @@ impl Editor {
         self.syntax = language.map(|l| SyntaxState::new(l, &self.rope()));
         self.symbols = None;
         self.brackets.reset();
+        self.refresh_folding();
     }
 
     /// A plain-text editor with default options (tests, scratch buffers).
@@ -283,7 +336,9 @@ impl Editor {
 
     pub fn set_tab_size(&mut self, tab_size: u32) {
         self.options.tab_size = tab_size.clamp(1, MAX_TAB_SIZE);
-        self.display_map.set_tab_size(self.options.tab_size);
+        let tab_size = self.options.tab_size;
+        self.rewrap_keeping_top(|map, rope| map.set_tab_size(rope, tab_size));
+        self.refresh_folding();
     }
 
     /// Replace the selections as a cursor change: recorded for `cursorUndo`, ends the current
@@ -326,6 +381,16 @@ impl Editor {
             Some(s) => s.highlights(range),
             None => Vec::new(),
         }
+    }
+
+    /// The highlights of each of `ranges` (ascending, apart), as one sorted list: a query per
+    /// run of visible rows, so text a fold hides is neither read nor counted against the
+    /// query's size cap.
+    pub fn highlights_in(&mut self, ranges: Vec<Range<usize>>) -> Vec<(Range<usize>, HighlightId)> {
+        ranges
+            .into_iter()
+            .flat_map(|range| self.highlights(range))
+            .collect()
     }
 
     /// The brackets of `range` (whole lines are read) with the class each is coloured by,
@@ -446,10 +511,14 @@ impl Editor {
     }
 
     /// Clamped to `0..=` the last row's layout row (VS Code lets the last line scroll to the
-    /// top).
+    /// top), or, with `editor.scrollBeyondLastLine` off, to where the last row is at the
+    /// bottom of the viewport.
     pub fn set_scroll_row(&mut self, row: f32) {
         let last = self.display_map.row_count(&self.rope()).saturating_sub(1);
-        let max = self.layout_row(last);
+        let mut max = self.layout_row(last);
+        if !self.options.scroll_beyond_last_line {
+            max = (max + 1.0 - self.viewport_extent).max(0.0);
+        }
         self.scroll_row = row.clamp(0.0, max);
     }
 
@@ -457,14 +526,33 @@ impl Editor {
         self.viewport_rows
     }
 
+    /// The viewport's height in rows, fractional.
+    pub fn viewport_extent(&self) -> f32 {
+        self.viewport_extent
+    }
+
     /// Fully visible rows; set by the view every layout. Drives page moves and reveal.
     pub fn set_viewport_rows(&mut self, rows: u32) {
-        self.viewport_rows = rows.max(1);
+        self.set_viewport_extent(rows as f32);
+    }
+
+    /// The viewport's height in rows, fractional: `viewport_rows` is its floor, and with
+    /// `editor.scrollBeyondLastLine` off the scroll stops where the last row meets its bottom.
+    /// A change re-clamps the scroll (a taller window pulls it back).
+    pub fn set_viewport_extent(&mut self, rows: f32) {
+        let extent = rows.max(1.0);
+        let rows = extent.floor() as u32;
+        if rows == self.viewport_rows && extent == self.viewport_extent {
+            return;
+        }
+        self.viewport_rows = rows;
+        self.viewport_extent = extent;
+        self.set_scroll_row(self.scroll_row);
     }
 
     /// Scroll so the primary cursor's row is visible.
     pub fn reveal_primary(&mut self) {
-        let row = self.layout_row(self.display_point(self.selections.primary().head).row);
+        let row = self.layout_row(self.cursor_display_point().row);
         let rows = self.viewport_rows as f32;
         if row < self.scroll_row {
             self.set_scroll_row(row);
@@ -485,8 +573,12 @@ impl Editor {
 
     /// VS Code's status bar position of the primary cursor: 1-based line and visual column.
     pub fn cursor_position(&self) -> (u32, u32) {
-        let p = self.display_point(self.selections.primary().head);
-        (p.row + 1, p.column + 1)
+        let head = self.selections.primary().head;
+        // The line and column are the buffer's: folded and wrapped rows do not count.
+        (
+            self.rope().byte_to_line(head) as u32 + 1,
+            self.buffer_visual_column(head) + 1,
+        )
     }
 
     pub(crate) fn row_of(&self, offset: usize) -> usize {
@@ -515,9 +607,16 @@ impl Editor {
     pub(crate) fn eol(&self) -> &'static str {
         self.line_ending().as_str()
     }
+    /// The columns one indent moves by: `editor.indentSize`, else the tab size.
+    pub fn indent_size(&self) -> u32 {
+        self.options
+            .indent_size
+            .unwrap_or(self.options.tab_size)
+            .clamp(1, MAX_TAB_SIZE)
+    }
     pub(crate) fn indent_unit(&self) -> String {
         if self.options.insert_spaces {
-            " ".repeat(self.options.tab_size as usize)
+            " ".repeat(self.indent_size() as usize)
         } else {
             "\t".to_string()
         }
@@ -650,6 +749,33 @@ impl Editor {
             .unwrap_or_default()
     }
 
+    /// Move every piece of view state that is anchored in the text across one change: the
+    /// syntax tree and the bracket cache, find scope, diagnostics, semantic tokens, zones,
+    /// inline injections, the snippet session, the folds and the auto-closed positions. The one place a new kind of view
+    /// state is added; remote changes go through here too. `text_after` is the text once
+    /// `changes` applied (the folds and injections re-derive rows from it).
+    pub fn map_view_state(&mut self, changes: &ChangeSet, text_after: &Rope) {
+        // A closer whose own char was deleted is gone, even if another closer moves in.
+        self.autoclosed.retain(|&pos| !deletes(changes, pos));
+        if let Some(s) = &mut self.syntax {
+            s.edit(changes, text_after);
+        }
+        if let Some(first) = changes.changed_ranges().first() {
+            self.brackets.edited(first.start);
+        }
+        self.map_find_scope(changes);
+        self.map_diagnostics(changes);
+        self.map_semantic_tokens(changes);
+        self.map_zones(changes);
+        self.map_injections(changes, text_after);
+        self.map_snippet(changes);
+        self.fold_after_change(changes, text_after);
+        self.fold_settle(text_after);
+        for pos in &mut self.autoclosed {
+            *pos = changes.map(*pos, Assoc::After);
+        }
+    }
+
     /// Feed the changes this editor made to the syntax tree and its view state. Any change
     /// empties the cursor history, as VS Code's `CursorUndoRedoController` does on
     /// `onDidChangeModelContent`. Selections were already set by the edit; changes other
@@ -715,31 +841,10 @@ impl Editor {
         self.find_session = None;
         self.cursor_history.clear();
         self.cursor_redo.clear();
-        if let Some(s) = &mut self.syntax {
-            s.edit(&change.changes, &change.text_after);
-        }
-        if let Some(first) = change.changes.changed_ranges().first() {
-            self.brackets.edited(first.start);
-        }
         if let Some(log) = &mut self.tracked {
             log.push(ChangeSet::clone(&change.changes));
         }
-        self.map_view_state(&change.changes);
-    }
-
-    /// Every per-change update of this editor's view state (positions it keeps besides its
-    /// selections). One plain list of per-field updates: a new field adds its line here.
-    pub fn map_view_state(&mut self, change: &ChangeSet) {
-        // A closer whose own char was deleted is gone, even if another closer moves in.
-        self.autoclosed.retain(|&pos| !deletes(change, pos));
-        self.map_find_scope(change);
-        self.map_diagnostics(change);
-        self.map_semantic_tokens(change);
-        self.map_zones(change);
-        self.map_snippet(change);
-        for pos in &mut self.autoclosed {
-            *pos = change.map(*pos, Assoc::After);
-        }
+        self.map_view_state(&change.changes, &change.text_after);
     }
 
     /// Keep only auto-closed positions that still hold a closing char.
@@ -757,7 +862,7 @@ impl Editor {
     }
 
     /// An editor on the same text with its own selections (a cursor at 0), scroll, display
-    /// map, syntax tree, zones and find state. The diagnostics and semantic tokens the
+    /// map, folds, wrap, syntax tree, zones and find state. The diagnostics and semantic tokens the
     /// text carries are copied, so a new view of a file with errors shows them at once.
     pub fn sibling(&self) -> Editor {
         let language = self.syntax.as_ref().map(|s| s.language().clone());
@@ -766,15 +871,27 @@ impl Editor {
         other.diagnostics_generation = self.diagnostics_generation;
         other.semantic_tokens = self.semantic_tokens.clone();
         other.semantic_generation = self.semantic_generation;
+        // Folding is per editor (VS Code keeps one folding model per code editor): the new
+        // view starts with every region open, from the same settings and provider ranges.
+        // Soft wrap and the word wrap toggle follow too, so the view wraps at once.
+        other.provider_ranges = self.provider_ranges.clone();
+        other.word_wrap_override = self.word_wrap_override;
+        other.set_folding_options(self.fold_options);
+        other.set_wrap(self.wrap_spec());
+        other
+            .display_map
+            .set_render_control_characters(self.display_map.render_control_characters());
         other
     }
 
-    /// Like [`Editor::sibling`], standing where this editor stands: selections, scroll.
+    /// Like [`Editor::sibling`], standing where this editor stands: selections, folds, scroll.
     pub fn sibling_here(&self) -> Editor {
         let mut other = self.sibling();
         // Not `set_selections`: that would end the undo step the user is typing in.
         other.selections = clip_selections(&self.rope(), &self.selections);
         other.find.start = other.selections.primary().head;
+        // The scroll row counts display rows: fold first so it names the same line.
+        other.apply_folded_ranges(&self.folded_ranges());
         other.set_scroll_row(self.scroll_row);
         other
     }

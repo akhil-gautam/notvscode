@@ -22,6 +22,7 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "workbench.navigationControl.enabled",
     "workbench.sash.size",
     "workbench.editor.mouseBackForwardToNavigate",
+    "editor.stickyScroll.enabled",
     "vscode.openFolder",
     // Manage menu rows whose commands are still to come.
     "workbench.action.openGlobalKeybindings",

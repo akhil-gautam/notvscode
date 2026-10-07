@@ -83,7 +83,10 @@ const EXPECTED: &[&str] = &[
 fn command_ids_match_the_golden_list() {
     let ids: Vec<&str> = COMMANDS.iter().map(|c| c.meta.id.0).collect();
     assert_eq!(ids, EXPECTED);
-    assert_eq!(registry().len(), EXPECTED.len());
+    assert_eq!(
+        registry().len(),
+        EXPECTED.len() + nv_editor::DISPLAY_COMMANDS.len()
+    );
 }
 
 /// Real VS Code commands with no default macOS binding (`type` comes from text input).

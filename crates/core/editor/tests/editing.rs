@@ -444,3 +444,11 @@ fn tab_size_is_clamped_when_the_editor_is_created() {
         assert_eq!(nv_editor::testing::marked(&ed), "|x");
     }
 }
+
+/// Tab fills to the next stop in cells (`visibleColumnFromColumn2`): a fullwidth char is two.
+#[test]
+fn tab_stops_count_fullwidth_chars_as_two_cells() {
+    assert_eq!(run("\u{65e5}|x", "tab"), "\u{65e5}  |x");
+    assert_eq!(run("\u{65e5}\u{65e5}|x", "tab"), "\u{65e5}\u{65e5}    |x");
+    assert_eq!(run("\u{1f600}|x", "tab"), "\u{1f600}  |x");
+}

@@ -5,20 +5,28 @@ pub mod cache;
 mod content_widget;
 mod element;
 pub mod find_widget;
+mod fold;
+mod inline;
 mod input;
 mod link;
 mod message;
+pub mod overview;
 pub mod plan;
 pub mod scrollbars;
+pub mod sticky;
+mod sticky_view;
+pub mod whitespace;
+pub use sticky_view::STICKY_COMMANDS;
 pub mod style;
 mod view;
 mod zones;
 
 pub use content_widget::{ContentWidget, LineBox, Placement, WidgetPlacement};
 pub use element::EditorElement;
+pub use inline::{DecorationOwner, InjectSide, InjectStyle, InlayKind, InlineDecoration};
 pub use plan::WordHighlight;
 pub use style::{
-    BracketStyle, DiffStyle, EditorStyle, FindStyle, GuideStyle, MessageStyle, MinimapStyle,
-    SemanticPaint, TokenPaint,
+    BracketStyle, CONTROL_BACKGROUND, CONTROL_FOREGROUND, DiffStyle, EditorStyle, FindStyle,
+    GuideStyle, InlayStyle, MessageStyle, MinimapStyle, SemanticPaint, StickyStyle, TokenPaint,
 };
 pub use view::{CONTEXT_KEYS, DecorationState, EditorEvent, EditorView};

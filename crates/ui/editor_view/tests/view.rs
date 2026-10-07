@@ -75,7 +75,7 @@ fn focus_and_blur_drive_events_and_context_keys(cx: &mut TestAppContext) {
     let sink = events.clone();
     cx.update(|_, cx| {
         cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
-            sink.borrow_mut().push(*ev)
+            sink.borrow_mut().push(ev.clone())
         })
         .detach()
     });
@@ -253,7 +253,7 @@ fn scrolling_alone_does_not_announce_a_change(cx: &mut TestAppContext) {
     let sink = events.clone();
     cx.update(|_, cx| {
         cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
-            sink.borrow_mut().push(*ev)
+            sink.borrow_mut().push(ev.clone())
         })
         .detach()
     });
@@ -279,7 +279,7 @@ fn set_editor_replaces_the_text_and_announces_it(cx: &mut TestAppContext) {
     let sink = events.clone();
     cx.update(|_, cx| {
         cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
-            sink.borrow_mut().push(*ev)
+            sink.borrow_mut().push(ev.clone())
         })
         .detach()
     });
@@ -509,7 +509,7 @@ fn focusing_the_find_widget_does_not_say_the_editor_changed(cx: &mut TestAppCont
     let sink = events.clone();
     cx.update(|_, cx| {
         cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
-            sink.borrow_mut().push(*ev)
+            sink.borrow_mut().push(ev.clone())
         })
         .detach()
     });

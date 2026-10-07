@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 269 implemented, 734 deferred
-# when keys: 104 implemented, 331 deferred
+# commands: 296 implemented, 707 deferred
+# when keys: 106 implemented, 329 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -61,6 +61,7 @@ implemented editor.action.deleteLines
 implemented editor.action.formatDocument
 implemented editor.action.formatDocument.none
 implemented editor.action.formatSelection
+implemented editor.action.goToFocusedStickyScrollLine
 implemented editor.action.goToImplementation
 implemented editor.action.goToReferences
 implemented editor.action.indentLines
@@ -89,13 +90,39 @@ implemented editor.action.replaceOne
 implemented editor.action.revealDefinition
 implemented editor.action.selectAll
 implemented editor.action.selectAllMatches
+implemented editor.action.selectEditor
 implemented editor.action.selectHighlights
+implemented editor.action.selectNextStickyScrollLine
+implemented editor.action.selectPreviousStickyScrollLine
 implemented editor.action.showHover
 implemented editor.action.startFindReplaceAction
+implemented editor.action.toggleWordWrap
 implemented editor.action.triggerParameterHints
 implemented editor.action.triggerSuggest
 implemented editor.action.wordHighlight.next
 implemented editor.action.wordHighlight.prev
+implemented editor.createFoldingRangeFromSelection
+implemented editor.fold
+implemented editor.foldAll
+implemented editor.foldAllBlockComments
+implemented editor.foldAllExcept
+implemented editor.foldAllMarkerRegions
+implemented editor.foldLevel1
+implemented editor.foldLevel2
+implemented editor.foldLevel3
+implemented editor.foldLevel4
+implemented editor.foldLevel5
+implemented editor.foldLevel6
+implemented editor.foldLevel7
+implemented editor.foldRecursively
+implemented editor.removeManualFoldingRanges
+implemented editor.toggleFold
+implemented editor.toggleFoldRecursively
+implemented editor.unfold
+implemented editor.unfoldAll
+implemented editor.unfoldAllExcept
+implemented editor.unfoldAllMarkerRegions
+implemented editor.unfoldRecursively
 implemented explorer.openAndPassFocus
 implemented explorer.openToSide
 implemented filesExplorer.cancelCut
@@ -372,7 +399,6 @@ deferred editor.action.extensioneditor.findNext
 deferred editor.action.extensioneditor.findPrevious
 deferred editor.action.extensioneditor.showfind
 deferred editor.action.goToBottomHover
-deferred editor.action.goToFocusedStickyScrollLine
 deferred editor.action.goToTopHover
 deferred editor.action.hideColorPicker
 deferred editor.action.inPlaceReplace.down
@@ -407,10 +433,7 @@ deferred editor.action.scrollDownHover
 deferred editor.action.scrollLeftHover
 deferred editor.action.scrollRightHover
 deferred editor.action.scrollUpHover
-deferred editor.action.selectEditor
 deferred editor.action.selectFromAnchorToCursor
-deferred editor.action.selectNextStickyScrollLine
-deferred editor.action.selectPreviousStickyScrollLine
 deferred editor.action.setSelectionAnchor
 deferred editor.action.showContextMenu
 deferred editor.action.smartSelect.expand
@@ -419,7 +442,6 @@ deferred editor.action.submitComment
 deferred editor.action.toggleOvertypeInsertMode
 deferred editor.action.toggleScreenReaderAccessibilityMode
 deferred editor.action.toggleTabFocusMode
-deferred editor.action.toggleWordWrap
 deferred editor.action.transposeLetters
 deferred editor.action.trimTrailingWhitespace
 deferred editor.action.webvieweditor.findNext
@@ -432,45 +454,23 @@ deferred editor.changePasteType
 deferred editor.closeCallHierarchy
 deferred editor.closeTestPeek
 deferred editor.closeTypeHierarchy
-deferred editor.createFoldingRangeFromSelection
 deferred editor.debug.action.closeExceptionWidget
 deferred editor.debug.action.showDebugHover
 deferred editor.debug.action.toggleBreakpoint
 deferred editor.debug.action.toggleInlineBreakpoint
 deferred editor.detectLanguage
 deferred editor.emmet.action.expandAbbreviation
-deferred editor.fold
-deferred editor.foldAll
-deferred editor.foldAllBlockComments
-deferred editor.foldAllExcept
-deferred editor.foldAllMarkerRegions
-deferred editor.foldLevel1
-deferred editor.foldLevel2
-deferred editor.foldLevel3
-deferred editor.foldLevel4
-deferred editor.foldLevel5
-deferred editor.foldLevel6
-deferred editor.foldLevel7
-deferred editor.foldRecursively
 deferred editor.gotoNextSymbolFromResult
 deferred editor.gotoNextSymbolFromResult.cancel
 deferred editor.hideDropWidget
 deferred editor.hidePasteWidget
 deferred editor.refocusCallHierarchy
 deferred editor.refocusTypeHierarchy
-deferred editor.removeManualFoldingRanges
 deferred editor.showCallHierarchy
 deferred editor.showIncomingCalls
 deferred editor.showOutgoingCalls
 deferred editor.showSubtypes
 deferred editor.showSupertypes
-deferred editor.toggleFold
-deferred editor.toggleFoldRecursively
-deferred editor.unfold
-deferred editor.unfoldAll
-deferred editor.unfoldAllExcept
-deferred editor.unfoldAllMarkerRegions
-deferred editor.unfoldRecursively
 deferred execCopy
 deferred execCut
 deferred execPaste
@@ -1050,6 +1050,7 @@ when-implemented filesExplorerFocus
 when-implemented findInputFocussed
 when-implemented findWidgetVisible
 when-implemented foldersViewVisible
+when-implemented foldingEnabled
 when-implemented hasNextTabstop
 when-implemented hasPrevTabstop
 when-implemented hasSearchResult
@@ -1080,6 +1081,7 @@ when-implemented replaceInputFocussed
 when-implemented scmRepository
 when-implemented searchViewletFocus
 when-implemented searchViewletVisible
+when-implemented stickyScrollFocused
 when-implemented suggestWidgetHasFocusedSuggestion
 when-implemented suggestWidgetMultipleSuggestions
 when-implemented suggestWidgetVisible
@@ -1244,7 +1246,6 @@ when-deferred focusedSessionIsAttach
 when-deferred focusedView
 when-deferred folderMatchFocus
 when-deferred folderMatchWithResourceFocus
-when-deferred foldingEnabled
 when-deferred hasAIResultProviderKey
 when-deferred hasOtherSuggestions
 when-deferred hasSnippetCompletions
@@ -1390,7 +1391,6 @@ when-deferred standaloneColorPickerFocused
 when-deferred standaloneColorPickerVisible
 when-deferred statusBarFocused
 when-deferred stepIntoTargetsSupported
-when-deferred stickyScrollFocused
 when-deferred suggestWidgetDetailsFocused
 when-deferred supportedCodeAction
 when-deferred tabShouldAcceptInlineEdit

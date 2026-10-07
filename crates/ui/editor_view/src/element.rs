@@ -42,11 +42,18 @@ impl EditorElement {
 
 pub struct Prepaint {
     plan: Rc<RenderPlan>,
+    sticky: Option<StickyPaint>,
     /// The minimap's rows, from its first row down.
     minimap: MinimapFrame,
     /// The slider's colour when it shows (hovered, dragged or `showSlider: always`).
     slider: Option<Hsla>,
     lines: Vec<ShapedLine>,
+    /// Hints at a font size of their own, with their x (from the text start) and row y.
+    hints: Vec<(ShapedLine, f32, f32)>,
+    /// The folding controls' chevrons with their x and y.
+    fold_icons: Vec<(ShapedLine, f32, f32)>,
+    /// The wrap indicator of each row that has one, with its x and y in the element.
+    wrap_indicators: Vec<(ShapedLine, f32, f32)>,
     numbers: Vec<(ShapedLine, f32)>,
     style: EditorStyle,
     focused: bool,
@@ -58,6 +65,213 @@ pub struct Prepaint {
     arrow_hitboxes: Vec<Hitbox>,
     /// Each zone arrow's colour.
     zone_arrows: Vec<(nv_editor::ZoneId, Hsla)>,
+}
+
+/// Render whitespace: per row one filled path in `editorWhitespace.foreground`, a circle for
+/// each space and the arrow polygon for each tab (VS Code's `<svg><path>`).
+fn paint_whitespace(
+    window: &mut Window,
+    style: &EditorStyle,
+    origin: gpui::Point<Pixels>,
+    lh: Pixels,
+    plan: &RenderPlan,
+) {
+    use crate::whitespace::{arrow, circle};
+    const SEGMENTS: usize = 16;
+    let (lh, space) = (lh.as_f32(), plan.space_width);
+    for row in &plan.whitespace {
+        let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(row.y + y));
+        let mut path = PathBuilder::fill();
+        for glyph in &row.glyphs {
+            if glyph.tab {
+                let points: Vec<_> = arrow(lh, space, glyph.x)
+                    .iter()
+                    .map(|&(x, y)| at(x, y))
+                    .collect();
+                path.add_polygon(&points, true);
+            } else {
+                let c = circle(lh, space, glyph.x);
+                let points: Vec<_> = (0..SEGMENTS)
+                    .map(|k| {
+                        let a = k as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+                        at(c.cx + c.r * a.cos(), c.cy + c.r * a.sin())
+                    })
+                    .collect();
+                path.add_polygon(&points, true);
+            }
+        }
+        match path.build() {
+            Ok(path) => window.paint_path(path, style.whitespace),
+            Err(err) => tracing::warn!(%err, "failed to build whitespace marks"),
+        }
+    }
+}
+
+/// The overview ruler: background, the marks in their lanes, the cursors in the full lane,
+/// then the border (VS Code's canvas, in this order).
+fn paint_overview(
+    window: &mut Window,
+    origin: gpui::Point<Pixels>,
+    ruler: &crate::overview::OverviewPlan,
+) {
+    use crate::overview::Lane;
+    let colour = |rgba: u32| -> Hsla { gpui::rgba(rgba).into() };
+    let at = |x: f32, y: f32, w: f32, h: f32| {
+        Bounds::new(
+            point(origin.x + px(x), origin.y + px(y)),
+            size(px(w), px(h)),
+        )
+    };
+    let area = at(ruler.x, 0.0, ruler.width, ruler.height);
+    if let Some(background) = ruler.background {
+        window.paint_quad(fill(area, colour(background)));
+    }
+    window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+        for mark in &ruler.marks {
+            let (x, w) = ruler.lane_span(mark.lane);
+            window.paint_quad(fill(at(x, mark.y, w, mark.h), colour(mark.rgba)));
+        }
+        let (x, w) = ruler.lane_span(Lane::Full);
+        for cursor in &ruler.cursors {
+            window.paint_quad(fill(at(x, cursor.y, w, cursor.h), colour(cursor.rgba)));
+        }
+        if let Some(border) = ruler.border {
+            let line = 1.0 / ruler.ratio;
+            window.paint_quad(fill(at(ruler.x, 0.0, line, ruler.height), colour(border)));
+            window.paint_quad(fill(
+                at(ruler.x + line, 0.0, ruler.width - line, line),
+                colour(border),
+            ));
+        }
+    });
+}
+
+/// The sticky scroll widget: shadow, then each line (the last one first, as it is under the
+/// others) with its numbers panel, tint, fold icon and text, clipped to the widget's box.
+fn paint_sticky(
+    window: &mut Window,
+    cx: &mut App,
+    style: &EditorStyle,
+    origin: gpui::Point<Pixels>,
+    lh: Pixels,
+    s: &crate::sticky::StickyPlan,
+    paints: &StickyPaint,
+) {
+    let sticky = &style.sticky;
+    let area = Bounds::new(origin, size(px(s.width), px(s.height)));
+    // `box-shadow: shadow 0 4px 2px -2px`.
+    window.paint_drop_shadows(
+        area,
+        gpui::Corners::default(),
+        &[gpui::BoxShadow {
+            color: sticky.shadow,
+            offset: point(px(0.), px(4.)),
+            blur_radius: px(2.),
+            spread_radius: px(-2.),
+            inset: false,
+        }],
+    );
+    window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+        let order = s
+            .lines
+            .iter()
+            .filter(|l| l.under)
+            .chain(s.lines.iter().filter(|l| !l.under));
+        for line in order {
+            let top = origin.y + px(line.top);
+            let row = |x: f32, w: f32| Bounds::new(point(origin.x + px(x), top), size(px(w), lh));
+            window.paint_quad(fill(row(0.0, s.numbers_width), sticky.gutter_background));
+            let text_bg = if paints.tinted.contains(&line.index) {
+                sticky.hover_background
+            } else {
+                sticky.background
+            };
+            window.paint_quad(fill(
+                row(s.numbers_width, s.width - s.numbers_width),
+                text_bg,
+            ));
+            if let Some(number) = &paints.numbers[line.index] {
+                let at = point(origin.x + px(s.number_right) - number.width(), top);
+                if let Err(err) = number.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint a sticky line number");
+                }
+            }
+            if let Some((icon, x)) = &paints.icons[line.index] {
+                let at = point(origin.x + px(*x), top);
+                if let Err(err) = icon.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint a sticky fold icon");
+                }
+            }
+            // The horizontal scroll never moves the text over the numbers.
+            let text_area = Bounds::new(
+                point(origin.x + px(s.numbers_width), origin.y),
+                size(px((s.width - s.numbers_width).max(0.0)), px(s.height)),
+            );
+            window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+                let at = point(origin.x + px(s.text_left), top);
+                if let Err(err) =
+                    paints.lines[line.index].paint(at, lh, TextAlign::Left, None, window, cx)
+                {
+                    tracing::warn!(%err, "failed to paint a sticky line");
+                }
+            });
+        }
+    });
+}
+
+/// The sticky widget's shaped lines, numbers and fold icons (one per plan line).
+struct StickyPaint {
+    lines: Vec<ShapedLine>,
+    numbers: Vec<Option<ShapedLine>>,
+    /// The chevron and its x (from the editor's left), shaped at the icon's size.
+    icons: Vec<Option<(ShapedLine, f32)>>,
+    /// The line the pointer is over, and the focused one: they get the hover tint.
+    tinted: Vec<usize>,
+}
+
+fn sticky_paint(
+    window: &mut Window,
+    style: &EditorStyle,
+    palette: &[SemanticPaint],
+    s: &crate::sticky::StickyPlan,
+    view: &EditorView,
+) -> StickyPaint {
+    let mut lines = Vec::with_capacity(s.lines.len());
+    let mut numbers = Vec::with_capacity(s.lines.len());
+    let mut icons = Vec::with_capacity(s.lines.len());
+    for line in &s.lines {
+        let runs = text_runs(style, palette, &line.runs);
+        lines.push(shape(window, style, line.text.clone(), &runs));
+        numbers.push(line.number.as_ref().map(|n| {
+            let run = plain_run(style, n.len(), style.line_number);
+            shape(window, style, n.clone(), &[run])
+        }));
+        icons.push(line.fold.filter(|f| f.visible).map(|mark| {
+            let icon = if mark.collapsed {
+                nv_icons::Icon::ChevronRight
+            } else {
+                nv_icons::Icon::ChevronDown
+            };
+            let text: SharedString = icon.glyph().to_string().into();
+            let run = TextRun {
+                font: font(nv_icons::FONT_FAMILY),
+                ..plain_run(style, text.len(), style.fold_control)
+            };
+            let shaped = window
+                .text_system()
+                .shape_line(text, px(s.fold_size), &[run], None);
+            let x = s.fold_x_center - shaped.width().as_f32() / 2.0;
+            (shaped, x)
+        }));
+    }
+    let hovered = view.pointer.and_then(|p| view.sticky_line_at(p));
+    let tinted = hovered.into_iter().chain(view.sticky.focused).collect();
+    StickyPaint {
+        lines,
+        numbers,
+        icons,
+        tinted,
+    }
 }
 
 struct Shaped<'a>(&'a [(DisplayLine, ShapedLine)]);
@@ -83,6 +297,17 @@ fn run_font(style: &EditorStyle, bold: bool, italic: bool) -> Font {
     f
 }
 
+/// A hint whose font size is not the editor's: shaped rows have one size, so its text is
+/// shaped and painted on its own (see [`Prepaint::hints`]).
+fn hint_font_differs(style: &EditorStyle, inject: nv_display::InjectStyle) -> bool {
+    match inject {
+        nv_display::InjectStyle::Inlay { kind, .. } => {
+            style.inlay_paint(kind).font_size != style.font_size.as_f32()
+        }
+        _ => false,
+    }
+}
+
 fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run]) -> Vec<TextRun> {
     runs.iter()
         .map(|r| {
@@ -96,6 +321,15 @@ fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run])
                 struck |= p.strikethrough.unwrap_or(false);
             }
             let mut color = t.color.unwrap_or(style.foreground);
+            // Injected text has its own colour; a hint at a smaller font size is painted
+            // over its slot (the shaped row keeps the editor's advance), so it is clear here.
+            if let Some(inject) = r.inject {
+                color = if hint_font_differs(style, inject) {
+                    gpui::transparent_black()
+                } else {
+                    style.inject_color(inject)
+                };
+            }
             // `.bracket-highlighting-N { color }`, a decoration class over the token's.
             if let Some(c) = r.bracket.and_then(|c| style.brackets.color(c)) {
                 color = c;
@@ -107,11 +341,17 @@ fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run])
             if r.faded {
                 color = color.opacity(style.diagnostics.unnecessary_opacity);
             }
+            // `.mtkcontrol { color: #fff !important; background: #960000 !important }`.
+            let mut background_color = None;
+            if r.control {
+                color = gpui::rgb(crate::style::CONTROL_FOREGROUND).into();
+                background_color = Some(gpui::rgb(crate::style::CONTROL_BACKGROUND).into());
+            }
             TextRun {
                 len: r.len,
                 font: run_font(style, t.bold, t.italic),
                 color,
-                background_color: None,
+                background_color,
                 underline: (r.underline || t.underline || r.link).then_some(UnderlineStyle {
                     color: Some(color),
                     thickness: px(1.),
@@ -224,6 +464,93 @@ fn paint_squiggles(
     }
 }
 
+/// The text of hints that have their own font size, shaped at it, with the x they sit at
+/// and their row's y. `lines` are the shaped rows of `plan.rows`, in order.
+/// The chevrons of the folding controls in view, shaped, with their x and y in the element.
+fn fold_icons(
+    window: &mut Window,
+    style: &EditorStyle,
+    plan: &RenderPlan,
+) -> Vec<(ShapedLine, f32, f32)> {
+    plan.fold_marks
+        .iter()
+        .filter(|mark| mark.visible)
+        .map(|mark| {
+            let icon = if mark.collapsed {
+                nv_icons::Icon::ChevronRight
+            } else {
+                nv_icons::Icon::ChevronDown
+            };
+            let text: SharedString = icon.glyph().to_string().into();
+            let run = TextRun {
+                font: font(nv_icons::FONT_FAMILY),
+                ..plain_run(style, text.len(), style.fold_control)
+            };
+            let shaped = window
+                .text_system()
+                .shape_line(text, px(mark.size), &[run], None);
+            let x = mark.x_center - shaped.width().as_f32() / 2.0;
+            (shaped, x, mark.y)
+        })
+        .collect()
+}
+
+/// The `↩` of each planned row that continues, with its x and y in the element.
+fn wrap_indicators(
+    window: &mut Window,
+    style: &EditorStyle,
+    plan: &RenderPlan,
+) -> Vec<(ShapedLine, f32, f32)> {
+    if plan.rows.iter().all(|r| r.indicator_x.is_none()) {
+        return Vec::new();
+    }
+    let text = plan::WRAP_INDICATOR.to_string();
+    let run = plain_run(style, text.len(), style.word_wrap_indicator_color);
+    let shaped = shape(window, style, text, &[run]);
+    plan.rows
+        .iter()
+        .filter_map(|r| Some((shaped.clone(), r.indicator_x?, r.y)))
+        .collect()
+}
+
+fn hint_lines(
+    window: &mut Window,
+    style: &EditorStyle,
+    plan: &RenderPlan,
+    lines: &[ShapedLine],
+) -> Vec<(ShapedLine, f32, f32)> {
+    let mut out = Vec::new();
+    for (row, shaped) in plan.rows.iter().zip(lines) {
+        let mut at = 0;
+        for run in &row.runs {
+            let start = at;
+            at += run.len;
+            let Some(inject @ nv_display::InjectStyle::Inlay { kind, .. }) = run.inject else {
+                continue;
+            };
+            if !hint_font_differs(style, inject) {
+                continue;
+            }
+            let paint = style.inlay_paint(kind);
+            let Some(text) = row.text.get(start..at) else {
+                continue;
+            };
+            let text_run = TextRun {
+                color: paint.foreground,
+                ..plain_run(style, text.len(), paint.foreground)
+            };
+            let line = window.text_system().shape_line(
+                SharedString::from(text.to_string()),
+                px(paint.font_size),
+                &[text_run],
+                None,
+            );
+            out.push((line, shaped.x_for_index(start).as_f32(), row.y));
+        }
+    }
+    out
+}
+
 impl IntoElement for EditorElement {
     type Element = Self;
     fn into_element(self) -> Self {
@@ -282,18 +609,57 @@ impl Element for EditorElement {
                 height: bounds.size.height.as_f32(),
                 cursor_width: style.cursor_width.as_f32(),
                 minimap_width: 0.0,
-                folding: style.folding,
+                folding: style.folding
+                    && style.display.folding
+                    && style.display.show_folding_controls
+                        != nv_settings::ShowFoldingControls::Never,
                 glyph_margin: style.glyph_margin,
             };
-            view.editor.set_viewport_rows(metrics.full_rows());
+            view.editor
+                .set_viewport_extent(metrics.height / metrics.line_height);
             let total = view.editor.display_row_count();
+            // The number column follows the document's lines, not the rows folds leave.
+            let lines = plan::line_count(&view.editor);
             let minimap_max_column = style.minimap.as_ref().map(|m| m.max_column);
             if let Some(max) = minimap_max_column {
-                let text_x = metrics.text_x(total);
+                let text_x = metrics.text_x(lines);
                 let scroll = view.editor.display_scroll(view.editor.scroll_row());
                 metrics.minimap_width =
                     plan::MinimapLayout::new(&metrics, text_x, total, scroll, max).width;
             }
+            // Wrap at what the text area holds (after the minimap's width): the document's own
+            // Alt+Z state wins over the setting. The rows below are the wrapped ones.
+            let mode = match view.editor.word_wrap_override() {
+                Some(true) => nv_settings::WordWrap::On,
+                Some(false) => nv_settings::WordWrap::Off,
+                None => style.word_wrap,
+            };
+            view.viewport_wrapping = plan::is_viewport_wrapping(mode);
+            let spec = metrics
+                .wrapping_column(
+                    lines,
+                    mode,
+                    style.word_wrap_column,
+                    style.display.word_wrap_indicator,
+                )
+                .map(|column| nv_display::WrapSpec {
+                    column,
+                    indent: match style.display.wrapping_indent {
+                        nv_settings::WrappingIndent::None => nv_display::WrapIndent::None,
+                        nv_settings::WrappingIndent::Same => nv_display::WrapIndent::Same,
+                        nv_settings::WrappingIndent::Indent => nv_display::WrapIndent::Indent,
+                        nv_settings::WrappingIndent::DeepIndent => {
+                            nv_display::WrapIndent::DeepIndent
+                        }
+                    },
+                    word_break: match style.display.word_break {
+                        nv_settings::WordBreak::Normal => nv_display::WordBreak::Normal,
+                        nv_settings::WordBreak::KeepAll => nv_display::WordBreak::KeepAll,
+                    },
+                    tab_size: view.editor.options.tab_size,
+                });
+            view.editor.set_wrap(spec);
+            let total = view.editor.display_row_count();
             let rows = plan::editor_rows_to_shape(&view.editor, &metrics);
             let marked = view.marked.clone();
             let key = RowsKey {
@@ -304,6 +670,8 @@ impl Element for EditorElement {
                 diagnostics: view.editor.diagnostics_generation(),
                 semantic: view.editor.semantic_generation(),
                 link: view.link.clone(),
+                injections: view.editor.injection_generation(),
+                display: view.editor.display_generation(),
             };
             // A blink or a repaint reuses the last frame's rows: no row text, highlight query
             // or shaping (and the line cache keeps its generations).
@@ -319,12 +687,11 @@ impl Element for EditorElement {
                         view.row_builds += 1;
                         // The rows' bracket colours: the editor reads the text around them, once.
                         let brackets: Rc<[BracketMark]> = if style.brackets.enabled {
-                            let range = view
-                                .editor
-                                .display_map()
-                                .render_range(&view.editor.rope(), rows.clone());
                             view.editor
-                                .bracket_marks(range, style.brackets.independent_color_pool)
+                                .bracket_marks_in_rows(
+                                    rows.clone(),
+                                    style.brackets.independent_color_pool,
+                                )
                                 .into()
                         } else {
                             Rc::default()
@@ -351,6 +718,8 @@ impl Element for EditorElement {
                                         .iter()
                                         .map(|(r, s)| (r.start, r.end, *s))
                                         .collect(),
+                                    injections: key.injections,
+                                    display: key.display,
                                 };
                                 let s = view.cache.get_or_insert_with(cache_key, || {
                                     let runs = text_runs(
@@ -375,7 +744,10 @@ impl Element for EditorElement {
                 .filter(|(l, _)| visible.contains(&l.row))
                 .map(|(_, s)| s.width().as_f32().ceil())
                 .fold(0.0, f32::max);
-            view.max_line_width = if visible.start == 0 && visible.end == total {
+            view.max_line_width = if view.viewport_wrapping {
+                // Wrapped text never scrolls sideways.
+                0.0
+            } else if visible.start == 0 && visible.end == total {
                 widest
             } else {
                 view.max_line_width.max(widest)
@@ -386,7 +758,7 @@ impl Element for EditorElement {
             view.scroll_x = view
                 .scroll_x
                 .trunc()
-                .clamp(0.0, metrics.max_scroll_x(total, view.max_line_width));
+                .clamp(0.0, view.max_scroll_x_in(&metrics));
 
             let (find_matches, current_match, find_scope) = if view.editor.find_state().revealed {
                 (
@@ -414,6 +786,19 @@ impl Element for EditorElement {
                 highlights: view.highlights.clone(),
                 word_highlights: view.word_highlights.clone(),
                 brackets: brackets.clone(),
+                inlay_font_size: style.inlay_paint(nv_display::InlayKind::Other).font_size,
+                fold: plan::FoldViewState {
+                    controls_hover: view.fold_hover,
+                },
+                sticky: view.sticky,
+                whitespace: crate::whitespace::WhitespaceOptions {
+                    mode: style.render_whitespace,
+                    space_width: space_width.as_f32(),
+                },
+                fold_controls: style.display.show_folding_controls,
+                fold_highlight: style.display.folding_highlight,
+                font_size: style.font_size.as_f32(),
+                wrap_indicator: style.display.word_wrap_indicator,
                 guides: plan::GuideOptions {
                     indentation: style.guides.indentation,
                     highlight_active: style.guides.highlight_active,
@@ -422,13 +807,33 @@ impl Element for EditorElement {
                 },
             };
             let display_lines: Vec<&DisplayLine> = shaped.iter().map(|(l, _)| l).collect();
-            let plan = Rc::new(plan::build_plan(
+            let mut plan = plan::build_plan(
                 &view.editor,
                 &display_lines,
                 &metrics,
                 &Shaped(&shaped),
                 &state,
-            ));
+            );
+            crate::sticky::attach_sticky(&mut plan, &mut view.editor, &style, &metrics, &state);
+            crate::overview::attach_overview(
+                &mut plan,
+                &view.editor,
+                &style,
+                &metrics,
+                &state,
+                &mut view.overview_cache,
+            );
+            // The focus follows the widget: it goes with the lines, and stays inside them.
+            view.sticky.focused = match (&plan.sticky, view.sticky.focused) {
+                (Some(s), Some(i)) => Some(i.min(s.lines.len() - 1)),
+                _ => None,
+            };
+            let sticky = plan
+                .sticky
+                .as_ref()
+                .map(|s| sticky_paint(window, &style, &view.semantic_palette, s, view));
+            let sticky_lines = sticky.as_ref().map(|p| p.lines.clone()).unwrap_or_default();
+            let plan = Rc::new(plan);
 
             let numbers = plan
                 .rows
@@ -476,11 +881,14 @@ impl Element for EditorElement {
             };
             let slider = view.minimap_slider_color();
             // The plan's rows are the shaped rows inside the viewport, in order.
-            let lines_out = shaped
+            let lines_out: Vec<ShapedLine> = shaped
                 .iter()
                 .filter(|(l, _)| plan.rows.iter().any(|r| r.row == l.row))
                 .map(|(_, s)| s.clone())
                 .collect();
+            let hints = hint_lines(window, &style, &plan, &lines_out);
+            let fold_icons = fold_icons(window, &style, &plan);
+            let wrap_indicators = wrap_indicators(window, &style, &plan);
             // The find widget fits the editor's width: draw it again once that changes.
             if view.editor.find_state().revealed
                 && view.layout.as_ref().map(|l| l.bounds.size.width) != Some(bounds.size.width)
@@ -499,6 +907,7 @@ impl Element for EditorElement {
                 brackets,
                 rows_key: Some(key),
                 plan: plan.clone(),
+                sticky_lines,
                 minimap: (minimap_key, minimap.clone()),
             });
             if first {
@@ -512,7 +921,7 @@ impl Element for EditorElement {
                 height: metrics.height,
                 scroll_height: plan::scroll_height(&view.editor, &metrics),
                 width: metrics.width,
-                scroll_width: metrics.scroll_width(total, view.max_line_width),
+                scroll_width: metrics.scroll_width(lines, view.max_line_width),
             };
             let has = |kind| plan.rects.iter().any(|r| r.kind == kind);
             let needed = (
@@ -533,9 +942,13 @@ impl Element for EditorElement {
                 .collect();
             Prepaint {
                 plan,
+                sticky,
                 minimap,
                 slider,
                 lines: lines_out,
+                hints,
+                fold_icons,
+                wrap_indicators,
                 numbers,
                 style,
                 focused: state.focused,
@@ -630,6 +1043,8 @@ impl Element for EditorElement {
                 if matches!(
                     r.kind,
                     RectKind::CurrentLine
+                        | RectKind::FoldedBackground
+                        | RectKind::InlayBackground(_)
                         | RectKind::Selection
                         | RectKind::SelectionCutout
                         | RectKind::IndentGuide { .. }
@@ -694,6 +1109,22 @@ impl Element for EditorElement {
                     tracing::warn!(%err, "failed to paint line");
                 }
             }
+            for (indicator, x, y) in &prepaint.wrap_indicators {
+                let at = point(origin.x + px(*x), origin.y + px(*y));
+                if let Err(err) = indicator.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint a wrap indicator");
+                }
+            }
+            for (hint, x, y) in &prepaint.hints {
+                let at = point(
+                    origin.x + px(plan.text_x - plan.scroll_x + x),
+                    origin.y + px(*y),
+                );
+                if let Err(err) = hint.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint an inlay hint");
+                }
+            }
+            paint_whitespace(window, style, origin, lh, plan);
             for r in plan.rects.iter().filter(|r| r.kind == RectKind::Cursor) {
                 paint(window, r);
             }
@@ -760,7 +1191,28 @@ impl Element for EditorElement {
                     tracing::warn!(%err, "failed to paint line number");
                 }
             }
+            for (icon, x, y) in &prepaint.fold_icons {
+                let at = point(origin.x + px(*x), origin.y + px(*y));
+                if let Err(err) = icon.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint a folding control");
+                }
+            }
             if let Some(mm) = &plan.minimap {
+                // Folded headers tint their minimap rows, under the characters.
+                for mark in &plan.minimap_marks {
+                    let columns = mm.columns();
+                    let (from, to) = (mark.start_col.min(columns), mark.end_col.min(columns));
+                    if to > from && mark.row >= mm.start_row {
+                        let r = plan::Rect::new(
+                            RectKind::FoldedBackground,
+                            mm.x + plan::MINIMAP_GUTTER + from as f32 * plan::MINIMAP_CHAR_WIDTH,
+                            (mark.row - mm.start_row) as f32 * plan::MINIMAP_LINE_HEIGHT,
+                            (to - from) as f32 * plan::MINIMAP_CHAR_WIDTH,
+                            plan::MINIMAP_LINE_HEIGHT,
+                        );
+                        paint(window, &r);
+                    }
+                }
                 let runs = (mm.start_row..)
                     .zip(prepaint.minimap.iter())
                     .flat_map(|(row, runs)| runs.iter().map(move |r| mm.place(row, r)));
@@ -788,6 +1240,19 @@ impl Element for EditorElement {
                     let mut q = quad(&r);
                     q.background = c.into();
                     window.paint_quad(q);
+                }
+            }
+            if let Some(ruler) = &plan.overview {
+                paint_overview(window, origin, ruler);
+            }
+            if let (Some(widget), Some(paints)) = (&plan.sticky, &prepaint.sticky) {
+                paint_sticky(window, cx, style, origin, lh, widget, paints);
+                for r in plan
+                    .rects
+                    .iter()
+                    .filter(|r| r.kind == RectKind::StickyBorder)
+                {
+                    paint(window, r);
                 }
             }
             for r in &plan.rects {
@@ -819,8 +1284,16 @@ impl Element for EditorElement {
         });
         let view = self.view.clone();
         window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-            if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            if ev.button == MouseButton::Left {
                 view.update(cx, |v, cx| v.end_drag(cx));
+            }
+            if matches!(ev.button, MouseButton::Left | MouseButton::Middle) {
+                view.update(cx, |v, cx| {
+                    v.fold_mouse_up(ev.position, ev.button, ev.modifiers, cx)
+                });
             }
         });
     }
@@ -842,6 +1315,8 @@ mod tests {
             link,
             semantic: None,
             bracket,
+            inject: None,
+            control: false,
         }
     }
 

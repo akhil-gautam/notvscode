@@ -149,6 +149,8 @@ pub struct EditorSettings {
     pub occurrences_highlight_delay: u64,
     /// `editor.semanticHighlighting.enabled`.
     pub semantic_highlighting: SemanticHighlighting,
+    /// Folding, wrapping, sticky scroll, rulers, cursor and highlight settings.
+    pub display: crate::display_settings::DisplaySettings,
 }
 
 /// `editor.semanticHighlighting.enabled`: `true`, `false`, or `"configuredByTheme"` (the
@@ -722,6 +724,7 @@ impl Settings {
                 }
                 _ => None,
             }),
+            display: crate::display_settings::read(&mut r),
         };
         let workbench = WorkbenchSettings {
             color_theme: r.string("workbench.colorTheme"),

@@ -4,6 +4,10 @@ use gpui::{Hsla, Pixels, Rgba, SharedString, px};
 use nv_syntax::HIGHLIGHT_NAMES;
 use nv_theme::Theme;
 
+/// `.mtkcontrol`: the colours of a control character's picture (`!important`).
+pub const CONTROL_FOREGROUND: u32 = 0xffffff;
+pub const CONTROL_BACKGROUND: u32 = 0x960000;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TokenPaint {
     pub color: Option<Hsla>,
@@ -79,6 +83,156 @@ pub struct EditorStyle {
     pub snippet_final_border: Option<Hsla>,
     pub brackets: BracketStyle,
     pub guides: GuideStyle,
+    /// `editorInlayHint.*` and `editor.inlayHints.fontSize`.
+    pub inlay: InlayStyle,
+    /// `editor.foldPlaceholderForeground`: the folded range's `⋯`.
+    pub fold_placeholder: Hsla,
+    /// `editor.foldBackground`: a collapsed header's row (and its minimap tint).
+    pub fold_background: Hsla,
+    /// `editorGutter.foldingControlForeground`: the chevrons.
+    pub fold_control: Hsla,
+    /// The folding, wrapping, ruler, cursor and highlight settings the view reads.
+    pub display: nv_settings::DisplaySettings,
+    /// `editor.wordWrap` and `editor.wordWrapColumn`; Alt+Z overrides them per document.
+    pub word_wrap: nv_settings::WordWrap,
+    pub word_wrap_column: u32,
+    /// `editorWordWrapIndicator.foreground`: the `↩` of `editor.wordWrapIndicator`.
+    pub word_wrap_indicator_color: Hsla,
+    /// The sticky scroll widget's colours.
+    pub sticky: StickyStyle,
+    pub overview: OverviewStyle,
+    /// `editor.renderWhitespace`.
+    pub render_whitespace: nv_settings::RenderWhitespace,
+    /// `editorWhitespace.foreground`: the marks of render whitespace.
+    pub whitespace: Hsla,
+}
+
+/// `editorStickyScroll.*`: the widget's text area, its line numbers panel, a hovered line, the
+/// bottom border (none in the stock themes) and the shadow under it (`scrollbar.shadow`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StickyStyle {
+    pub background: Hsla,
+    pub gutter_background: Hsla,
+    pub hover_background: Hsla,
+    pub border: Option<Hsla>,
+    pub shadow: Hsla,
+}
+
+impl StickyStyle {
+    pub fn from_theme(theme: &Theme, editor_background: Hsla) -> Self {
+        let get = |key: &str| theme.color(key).map(hsla);
+        let background = get("editorStickyScroll.background").unwrap_or(editor_background);
+        Self {
+            background,
+            gutter_background: get("editorStickyScrollGutter.background").unwrap_or(background),
+            hover_background: get("editorStickyScrollHover.background")
+                .unwrap_or_else(gpui::transparent_black),
+            border: get("editorStickyScroll.border"),
+            shadow: get("editorStickyScroll.shadow")
+                .or_else(|| get("scrollbar.shadow"))
+                .unwrap_or_else(gpui::transparent_black),
+        }
+    }
+}
+
+/// The overview ruler's colours as 0xRRGGBBAA (they are group keys of its collector); `None`:
+/// the theme has no colour, and the decoration is not drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverviewStyle {
+    pub find: Option<u32>,
+    pub selection_highlight: Option<u32>,
+    pub word_read: Option<u32>,
+    pub word_write: Option<u32>,
+    pub word_text: Option<u32>,
+    pub range: Option<u32>,
+    pub error: Option<u32>,
+    pub warning: Option<u32>,
+    pub info: Option<u32>,
+    pub bracket: Option<u32>,
+    pub modified: Option<u32>,
+    pub added: Option<u32>,
+    pub deleted: Option<u32>,
+    pub border: Option<u32>,
+    pub background: Option<u32>,
+    /// The editor's background, the ruler's with the minimap on.
+    pub editor_background: u32,
+    /// The cursor colours at alpha x 0.7 (`transparent(.7)`).
+    pub cursor: Option<u32>,
+    pub cursor_primary: Option<u32>,
+    pub cursor_secondary: Option<u32>,
+}
+
+/// A colour as 0xRRGGBBAA.
+pub fn rgba_u32(c: nv_theme::Rgba) -> u32 {
+    let byte = |v: f32| (f64::from(v) * 255.0).round().clamp(0.0, 255.0) as u32;
+    byte(c.r) << 24 | byte(c.g) << 16 | byte(c.b) << 8 | byte(c.a)
+}
+
+impl OverviewStyle {
+    pub fn from_theme(theme: &Theme, editor_background: nv_theme::Rgba) -> Self {
+        let get = |key: &str| theme.color(key).map(rgba_u32);
+        // `transparent(.7)`: the byte rounds in f64, where 0.7 x 255 is exactly half a byte.
+        let fade = |key: &str| {
+            theme.color(key).map(|c| {
+                let a = (f64::from(c.a) * 0.7 * 255.0).round().clamp(0.0, 255.0) as u32;
+                rgba_u32(c) & !0xff | a
+            })
+        };
+        Self {
+            find: get("editorOverviewRuler.findMatchForeground"),
+            selection_highlight: get("editorOverviewRuler.selectionHighlightForeground"),
+            word_read: get("editorOverviewRuler.wordHighlightForeground"),
+            word_write: get("editorOverviewRuler.wordHighlightStrongForeground"),
+            word_text: get("editorOverviewRuler.wordHighlightTextForeground"),
+            range: get("editorOverviewRuler.rangeHighlightForeground"),
+            error: get("editorOverviewRuler.errorForeground"),
+            warning: get("editorOverviewRuler.warningForeground"),
+            info: get("editorOverviewRuler.infoForeground"),
+            bracket: get("editorOverviewRuler.bracketMatchForeground"),
+            modified: get("editorOverviewRuler.modifiedForeground"),
+            added: get("editorOverviewRuler.addedForeground"),
+            deleted: get("editorOverviewRuler.deletedForeground"),
+            border: get("editorOverviewRuler.border"),
+            background: get("editorOverviewRuler.background"),
+            editor_background: rgba_u32(editor_background),
+            cursor: fade("editorCursor.foreground"),
+            cursor_primary: fade("editorMultiCursor.primary.foreground"),
+            cursor_secondary: fade("editorMultiCursor.secondary.foreground"),
+        }
+    }
+}
+
+/// The colours of inlay hints by kind, as (background, foreground), and
+/// `editor.inlayHints.fontSize` (`None` or 0: the editor's).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlayStyle {
+    pub base: (Option<Hsla>, Hsla),
+    pub type_: (Option<Hsla>, Hsla),
+    pub parameter: (Option<Hsla>, Hsla),
+    pub font_size: Option<f32>,
+}
+
+impl InlayStyle {
+    pub fn from_theme(theme: &Theme, foreground: Hsla) -> Self {
+        let pair = |bg: &str, fg: &str| {
+            (
+                theme.color(bg).map(hsla),
+                theme.color(fg).map(hsla).unwrap_or(foreground),
+            )
+        };
+        Self {
+            base: pair("editorInlayHint.background", "editorInlayHint.foreground"),
+            type_: pair(
+                "editorInlayHint.typeBackground",
+                "editorInlayHint.typeForeground",
+            ),
+            parameter: pair(
+                "editorInlayHint.parameterBackground",
+                "editorInlayHint.parameterForeground",
+            ),
+            font_size: None,
+        }
+    }
 }
 
 /// Bracket pair colourization: `editor.bracketPairColorization.*` and the
@@ -406,12 +560,13 @@ impl EditorStyle {
         let magenta = nv_theme::Rgba::rgb(0xff, 0x00, 0xff);
         let color = |key: &str| hsla(theme.color_or(key, magenta));
         let foreground = color("editor.foreground");
+        let background = color("editor.background");
         Self {
             font_family: "Menlo".into(),
             font_size: px(12.),
             line_height: px(18.),
             cursor_width: px(2.),
-            background: color("editor.background"),
+            background,
             foreground,
             line_highlight: theme.color("editor.lineHighlightBackground").map(hsla),
             inactive_line_highlight: theme
@@ -471,6 +626,59 @@ impl EditorStyle {
                 .map(hsla),
             brackets: BracketStyle::from_theme(theme),
             guides: GuideStyle::from_theme(theme),
+            inlay: InlayStyle::from_theme(theme, foreground),
+            fold_placeholder: theme
+                .color("editor.foldPlaceholderForeground")
+                .map(hsla)
+                .unwrap_or(foreground),
+            fold_background: color("editor.foldBackground"),
+            fold_control: color("editorGutter.foldingControlForeground"),
+            display: nv_settings::DisplaySettings::default(),
+            word_wrap: nv_settings::WordWrap::Off,
+            word_wrap_column: 80,
+            word_wrap_indicator_color: theme
+                .color("editorWordWrapIndicator.foreground")
+                .or_else(|| theme.color("editorWhitespace.foreground"))
+                .map(hsla)
+                .unwrap_or(foreground),
+            sticky: StickyStyle::from_theme(theme, background),
+            render_whitespace: nv_settings::RenderWhitespace::Selection,
+            whitespace: color("editorWhitespace.foreground"),
+            overview: OverviewStyle::from_theme(
+                theme,
+                theme.color_or("editor.background", magenta),
+            ),
+        }
+    }
+
+    /// How an inlay hint of `kind` paints. VS Code `_fillInColors` picks the pair by kind;
+    /// `_getLayoutInfo` takes `editor.inlayHints.fontSize` only from 5 up to the editor's size.
+    pub fn inlay_paint(&self, kind: nv_display::InlayKind) -> crate::plan::InlayPaint {
+        use nv_display::InlayKind::*;
+        let (background, foreground) = match kind {
+            Type => self.inlay.type_,
+            Parameter => self.inlay.parameter,
+            Other => self.inlay.base,
+        };
+        let editor = self.font_size.as_f32();
+        let font_size = match self.inlay.font_size {
+            Some(n) if n >= 5.0 && n <= editor => n,
+            _ => editor,
+        };
+        crate::plan::InlayPaint {
+            background,
+            foreground,
+            font_size,
+        }
+    }
+
+    /// The colour of injected text of `style`.
+    pub fn inject_color(&self, style: nv_display::InjectStyle) -> Hsla {
+        use nv_display::InjectStyle::*;
+        match style {
+            FoldPlaceholder => self.fold_placeholder,
+            Inlay { kind, .. } => self.inlay_paint(kind).foreground,
+            Plain => self.foreground,
         }
     }
 
@@ -492,8 +700,12 @@ impl EditorStyle {
             WordHighlightStrong => Some(self.word_highlight_strong),
             WordHighlightText => Some(self.word_highlight_text),
             SnippetTabstop | SnippetFinalTabstop => None,
+            InlayBackground(kind) => self.inlay_paint(kind).background,
+            FoldedBackground => Some(self.fold_background),
             IndentGuide { level, active } => self.guides.color(level, active),
             Cursor => Some(self.cursor),
+            StickyShadow => Some(self.sticky.shadow),
+            StickyBorder => self.sticky.border,
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),
             Line(crate::plan::LineKind::Inserted) => Some(self.diff.inserted_line),
             Line(crate::plan::LineKind::Removed) => Some(self.diff.removed_line),

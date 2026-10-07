@@ -821,7 +821,7 @@ impl Workbench {
             view
         });
         let subscription = cx.subscribe_in(&view, window, move |wb, emitter, ev, window, cx| {
-            wb.on_editor_event(id, emitter.entity_id(), *ev, window, cx);
+            wb.on_editor_event(id, emitter.entity_id(), ev.clone(), window, cx);
         });
         DocView {
             group,
@@ -955,11 +955,19 @@ impl Workbench {
             .read(cx)
             .editor()
             .version();
-        let editor = Editor::new(
+        // The document's Alt+Z state survives a reload (VS Code keeps the model, and with it its
+        // transient wrap state, through a revert); siblings copy it from this editor.
+        let word_wrap_override = self.documents[ix]
+            .primary_view()
+            .read(cx)
+            .editor()
+            .word_wrap_override();
+        let mut editor = Editor::new(
             Buffer::from_rope(loaded.rope).starting_at_version(version + 1),
             language,
             options,
         );
+        editor.set_word_wrap_override(word_wrap_override);
         let style = crate::settings::editor_style(&settings, cx);
         let blinks = crate::settings::cursor_blinks(&settings);
         let doc = &mut self.documents[ix];
@@ -2271,6 +2279,9 @@ impl Workbench {
         {
             doc.cursor_group.set(group);
         }
+        if self.on_display_event(id, from, &ev, window, cx) {
+            return;
+        }
         self.handle_editor_event(id, from, ev, window, cx);
         self.follow_active_group();
     }
@@ -2282,6 +2293,32 @@ impl Workbench {
             if doc.view_in(group).is_some() {
                 doc.cursor_group.set(group);
             }
+        }
+    }
+
+    /// Alt+Z belongs to the document (VS Code keeps it as a transient model property and every
+    /// editor of the model applies it): every view of `from`'s document takes its state.
+    pub(crate) fn share_word_wrap(&mut self, from: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let state = from.read(cx).editor().word_wrap_override();
+        // The document holding `from`, not the active one: a diff tab's original pane is no
+        // view of any document, and its state stays its own.
+        let Some(doc) = self
+            .documents
+            .iter()
+            .find(|d| d.views().any(|(_, v)| v.entity_id() == from.entity_id()))
+        else {
+            return;
+        };
+        let others: Vec<_> = doc
+            .views()
+            .map(|(_, v)| v.clone())
+            .filter(|v| v.entity_id() != from.entity_id())
+            .collect();
+        for view in others {
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| ed.set_word_wrap_override(state));
+                cx.notify();
+            });
         }
     }
 

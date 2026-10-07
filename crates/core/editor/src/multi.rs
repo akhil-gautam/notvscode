@@ -191,14 +191,17 @@ fn insert_cursor(ed: &mut Editor, down: bool) -> R {
     let last_row = ed.display_map.row_count(&ed.rope()).saturating_sub(1) as i64;
     let mut ranges: Vec<SelRange> = ed.selections.ranges().to_vec();
     for r in ed.selections.ranges() {
-        let p = ed.display_point(r.head);
+        let p = ed.display_point_with(r.head, r.affinity);
         let goal = r.goal_x.unwrap_or(p.column as f32);
         let row = p.row as i64 + if down { 1 } else { -1 };
         if !(0..=last_row).contains(&row) {
             continue;
         }
-        let at = movement::nearest_offset(ed, row as u32, goal);
-        ranges.push(SelRange::cursor(at).with_goal_x(Some(goal)));
+        let (at, affinity) = movement::nearest_offset(ed, row as u32, goal);
+        ranges.push(SelRange {
+            affinity,
+            ..SelRange::cursor(at).with_goal_x(Some(goal))
+        });
     }
     ed.selections = Selections::from_ranges(ranges, ed.selections.primary_index());
     Ok(())

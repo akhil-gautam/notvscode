@@ -12,6 +12,7 @@ nv_display.workspace = true
 nv_editor.workspace = true
 nv_icons.workspace = true
 nv_keymap.workspace = true
+nv_settings.workspace = true
 nv_syntax.workspace = true
 nv_text.workspace = true
 nv_theme.workspace = true

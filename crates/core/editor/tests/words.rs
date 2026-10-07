@@ -38,7 +38,10 @@ fn is_whole_word_checks_both_neighbours() {
 
 #[test]
 fn the_registry_builds_and_unknown_ids_are_not_run() {
-    assert_eq!(registry().len(), nv_editor::COMMANDS.len());
+    assert_eq!(
+        registry().len(),
+        nv_editor::COMMANDS.len() + nv_editor::DISPLAY_COMMANDS.len()
+    );
     let mut ed = editor("a|b");
     assert!(
         !ed.run("no.such.command", &nv_command::Args::none())

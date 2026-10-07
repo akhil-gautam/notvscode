@@ -1,4 +1,5 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
+use crate::display_commands::DISPLAY_COMMANDS;
 use crate::{Editor, EditorError, editing, find, history, lines, movement, multi, snippet_session};
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
@@ -26,7 +27,7 @@ pub struct EditorCommand {
     pub run: CommandFn,
 }
 
-const fn cmd(
+pub(crate) const fn cmd(
     id: &'static str,
     title: &'static str,
     kind: CommandKind,
@@ -436,13 +437,16 @@ pub const COMMANDS: &[EditorCommand] = &[
 ];
 
 pub fn find_command(id: &str) -> Option<&'static EditorCommand> {
-    COMMANDS.iter().find(|c| c.meta.id.0 == id)
+    COMMANDS
+        .iter()
+        .chain(DISPLAY_COMMANDS)
+        .find(|c| c.meta.id.0 == id)
 }
 
 /// The table as an `nv_command` registry (for `contains` checks when loading keymaps).
 pub fn registry() -> Registry<CommandFn> {
     let mut reg = Registry::new();
-    for c in COMMANDS {
+    for c in COMMANDS.iter().chain(DISPLAY_COMMANDS) {
         reg.register(c.meta, c.run)
             .expect("editor command ids are unique");
     }
