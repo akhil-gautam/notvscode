@@ -4,7 +4,7 @@ mod support;
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use nv_shell::{
-    notifications::{bell_text, bell_tooltip, center_size, toast_width},
+    notifications::{bell_text, bell_tooltip, center_row_separator, center_size, toast_width},
     statusbar::StatusEntry,
 };
 use nv_workspace::notifications::{
@@ -747,4 +747,26 @@ fn copy_text_copies_the_raw_message_with_its_lines_and_full_length(cx: &mut Test
         .unwrap();
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some(long.as_str()));
+}
+
+#[test]
+fn center_rows_are_separated_except_after_the_last() {
+    // `.monaco-list-row:not(:last-child)>.notification-list-item{border-bottom:1px solid
+    // notifications.border}`
+    assert!(center_row_separator(0, 3));
+    assert!(center_row_separator(1, 3));
+    assert!(!center_row_separator(2, 3));
+    assert!(!center_row_separator(0, 1));
+}
+
+#[gpui::test]
+fn stacked_toasts_are_four_pixels_apart(cx: &mut TestAppContext) {
+    // `.notification-toast{margin:4px}` and, in the modern layout,
+    // `.notification-toast-container:not(:last-child)>.notification-toast{margin-bottom:0}`.
+    let h = setup(cx);
+    info(&h, cx, "one");
+    info(&h, cx, "two");
+    let upper = h.bounds(cx, "notification-toast-0").unwrap();
+    let lower = h.bounds(cx, "notification-toast-1").unwrap();
+    assert_eq!((lower.top() - upper.bottom()).as_f32(), 4.);
 }

@@ -110,6 +110,11 @@ pub fn center_size(window: (f32, f32), status_bar: bool, title_bar: bool) -> (f3
     )
 }
 
+/// Whether the center draws a 1 px `notifications.border` line under row `index` of `total`.
+pub fn center_row_separator(index: usize, total: usize) -> bool {
+    index + 1 < total
+}
+
 /// A toast's width: `min(450, w - 16)`.
 pub fn toast_width(window_width: f32) -> f32 {
     (window_width - SIDE_MARGIN).clamp(0., MAX_WIDTH)
@@ -1049,6 +1054,8 @@ impl Workbench {
             return None;
         }
         let width = toast_width(size.0) - 2. * l::TOAST_MARGIN;
+        let last = ids.len().saturating_sub(1);
+        let rounded_shadow = |d: gpui::Div| d.rounded(px(8.)).shadow_lg().overflow_hidden();
         let rows: Vec<AnyElement> = ids
             .iter()
             .enumerate()
@@ -1061,7 +1068,18 @@ impl Workbench {
                     colors,
                     cx,
                 );
-                Some(div().m(px(l::TOAST_MARGIN)).child(row).into_any_element())
+                // `margin: 4px`, with no bottom margin on all but the last (modern layout),
+                // radius `cornerRadius.large` and `shadow-lg`.
+                Some(
+                    rounded_shadow(
+                        div()
+                            .mx(px(l::TOAST_MARGIN))
+                            .mt(px(l::TOAST_MARGIN))
+                            .when(i == last, |d| d.mb(px(l::TOAST_MARGIN))),
+                    )
+                    .child(row)
+                    .into_any_element(),
+                )
             })
             .collect();
         let bottom = if self.status.visible {
@@ -1178,21 +1196,30 @@ impl Workbench {
                     .child(title.to_uppercase()),
             )
             .child(toolbar);
+        // The rows draw no border of their own; a line under each but the last separates them.
         let row_colors = ToastColors {
-            border: colors.background,
+            border: gpui::transparent_black(),
             ..colors
         };
+        let separator = color(cx.theme(), "notifications.border");
+        let count = items.len();
         let rows: Vec<AnyElement> = items
             .iter()
             .enumerate()
             .map(|(i, n)| {
-                self.render_notification_row(
+                let row = self.render_notification_row(
                     n,
                     (width - 2.).max(0.),
                     format!("notification-row-{i}"),
                     row_colors,
                     cx,
-                )
+                );
+                div()
+                    .when(center_row_separator(i, count), |d| {
+                        d.border_b_1().border_color(separator)
+                    })
+                    .child(row)
+                    .into_any_element()
             })
             .collect();
         let bottom = if self.status.visible {
