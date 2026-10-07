@@ -904,3 +904,63 @@ fn a_pending_text_edit_is_written_to_the_scope_it_was_typed_in(cx: &mut TestAppC
     );
     assert_eq!(read(&ws), "{\n}\n", "the workspace file is untouched");
 }
+
+/// An untrusted workspace with a folder, the editor open on its Workspace tab.
+fn untrusted_workspace_tab(h: &Harness, cx: &mut TestAppContext) -> PathBuf {
+    user_settings(cx, h, "{\n}\n");
+    git::open_folder(h, cx, &h.dir.clone());
+    let ws = h.dir.join(".vscode").join("settings.json");
+    std::fs::create_dir_all(ws.parent().unwrap()).unwrap();
+    std::fs::write(&ws, "{\n}\n").unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.reload_workspace_settings(window, cx);
+            wb.set_workspace_trust(false, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    open(h, cx);
+    h.click(cx, "settings-tab-workspace");
+    ws
+}
+
+#[gpui::test]
+fn untrusted_rows_are_flagged_on_the_workspace_tab_only_and_reset_does_nothing(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let ws = untrusted_workspace_tab(&h, cx);
+    std::fs::write(&ws, "{\"terminal.integrated.cwd\": \"/x\"}\n").unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.reload_workspace_settings(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    query(&h, cx, "@id:terminal.integrated.cwd,editor.fontSize");
+    let labels = |h: &Harness, cx: &mut TestAppContext, k: &str| {
+        state(h, cx, |e| {
+            e.items().into_iter().find_map(|i| match i {
+                Item::Setting(r) if r.spec.key == k => Some(indicator_labels(&r)),
+                _ => None,
+            })
+        })
+    };
+    assert_eq!(
+        labels(&h, cx, "terminal.integrated.cwd"),
+        Some(vec!["Requires workspace trust".to_string()])
+    );
+    assert_eq!(labels(&h, cx, "editor.fontSize"), Some(vec![]));
+    // Reset Setting is a no-op on an untrusted row (WB 8309957).
+    let ed = view(&h, cx);
+    h.window
+        .update(cx, |_, window, cx| {
+            ed.update(cx, |ed, cx| ed.reset("terminal.integrated.cwd", window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(read(&ws).contains("/x"), "{}", read(&ws));
+    // On the User tab nothing says "Requires workspace trust".
+    h.click(cx, "settings-tab-user");
+    assert_eq!(labels(&h, cx, "terminal.integrated.cwd"), Some(vec![]));
+}

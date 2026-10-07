@@ -772,6 +772,13 @@ impl SettingsEditor {
     /// `Reset Setting`: the key is removed from the file.
     pub fn reset(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.popup = None;
+        // A no-op for an untrusted setting (WB 8309957: `u.isUntrusted||this._onDidChangeSetting.fire`).
+        if self.scope == Scope::Workspace
+            && !self.trusted
+            && nv_settings::schema::get(key).is_some_and(|s| s.restricted)
+        {
+            return;
+        }
         self.errors.remove(key);
         self.write(Change::Remove(key.to_string()), window, cx);
     }

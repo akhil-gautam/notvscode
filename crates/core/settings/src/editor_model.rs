@@ -173,7 +173,7 @@ pub struct Row {
     pub modified: bool,
     /// The other scope's file sets this key ("Modified elsewhere" / "Also modified in").
     pub modified_elsewhere: Option<Scope>,
-    /// The workspace file sets a restricted key while the workspace is untrusted.
+    /// A restricted setting on the Workspace tab while the workspace is untrusted (WB 8242251).
     pub requires_trust: bool,
     /// "Default value changed": notvscode keeps no history of defaults, so never set.
     pub is_default_changed: bool,
@@ -381,6 +381,11 @@ impl<'a> SettingsModel<'a> {
     fn row(&self, spec: &'static SettingSpec, group: &str) -> Row {
         let key = spec.key.as_str();
         let (user, ws) = (self.in_user(key), self.in_workspace(key));
+        // What the workspace sets, as VS Code inspects it (`workspaceValue`, WB 8231924
+        // `updateScopeOverrides`): never for a key a workspace cannot set, and not a restricted
+        // key while untrusted. Only the Workspace tab shows the raw file (it is what is edited).
+        let ws_applies = self.workspace_can_set(spec) && !(spec.restricted && !self.trusted);
+        let ws_inspected = if ws_applies { ws.clone() } else { None };
         let default = || {
             self.store
                 .default_value(key)
@@ -390,7 +395,7 @@ impl<'a> SettingsModel<'a> {
             Scope::User => (
                 user.clone().unwrap_or_else(default),
                 user.is_some(),
-                ws.is_some().then_some(Scope::Workspace),
+                ws_inspected.is_some().then_some(Scope::Workspace),
             ),
             Scope::Workspace => (
                 ws.clone().or_else(|| user.clone()).unwrap_or_else(default),
@@ -406,16 +411,23 @@ impl<'a> SettingsModel<'a> {
             value,
             modified,
             modified_elsewhere: elsewhere,
-            requires_trust: spec.restricted && !self.trusted && ws.is_some(),
+            // WB 8242251 `update`: every restricted setting of the Workspace target while the
+            // workspace is untrusted, whatever the file holds; never on the User tab.
+            requires_trust: self.scope == Scope::Workspace && spec.restricted && !self.trusted,
             is_default_changed: false,
             group: group.to_string(),
         }
     }
 
+    /// A workspace can hold `spec` (not application or machine scope).
+    fn workspace_can_set(&self, spec: &SettingSpec) -> bool {
+        !(1..=3).contains(&spec.scope) && !is_application_scoped(&spec.key)
+    }
+
     fn visible(&self, spec: &SettingSpec) -> bool {
         match self.scope {
             Scope::User => true,
-            Scope::Workspace => !(1..=3).contains(&spec.scope) && !is_application_scoped(&spec.key),
+            Scope::Workspace => self.workspace_can_set(spec),
         }
     }
 

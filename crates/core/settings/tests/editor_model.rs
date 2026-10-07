@@ -166,10 +166,11 @@ fn a_restricted_setting_in_an_untrusted_workspace_requires_trust() {
     assert!(rows[0].requires_trust, "{key}");
     let trusted = SettingsModel::new(&store, Scope::Workspace, true);
     assert!(!trusted.rows(&q)[0].requires_trust);
-    // A restricted key the workspace does not hold needs nothing.
+    // A restricted key the workspace does not hold is flagged too (WB 8242251: every
+    // restricted setting of the Workspace target while untrusted).
     let bare = SettingsStore::new();
     let m = SettingsModel::new(&bare, Scope::Workspace, false);
-    assert!(!m.rows(&q)[0].requires_trust);
+    assert!(m.rows(&q)[0].requires_trust);
 }
 
 #[test]
@@ -376,4 +377,52 @@ fn group_paths_run_from_the_top_group_down() {
         [("commonlyUsed".to_string(), "Commonly Used".to_string())]
     );
     assert!(group_path("nope").is_empty());
+}
+
+/// WB 8231924 `updateScopeOverrides`: the User tab names the workspace only for what the
+/// workspace really sets; WB 8242251 `update`: the Workspace tab flags every restricted
+/// setting while untrusted (and the User tab never).
+#[test]
+fn restricted_and_application_rows_are_shown_as_the_bundle_shows_them() {
+    let ws = r#"{"security.workspace.trust.enabled": false, "terminal.integrated.cwd": "/x", "editor.fontSize": 20}"#;
+    let mut store = SettingsStore::new();
+    store.set_workspace(Some(ws)).unwrap();
+    let row = |scope, trusted, q: &str| {
+        SettingsModel::new(&store, scope, trusted).rows(&query(q))[0].clone()
+    };
+    // (a) A key the workspace can never set: no "Modified in Workspace" on the User tab.
+    let r = row(Scope::User, true, "@id:security.workspace.trust.enabled");
+    assert_eq!(r.modified_elsewhere, None);
+    // ... and a restricted key while untrusted is not applied, so not an override either.
+    let r = row(Scope::User, false, "@id:terminal.integrated.cwd");
+    assert_eq!(r.modified_elsewhere, None);
+    let r = row(Scope::User, true, "@id:terminal.integrated.cwd");
+    assert_eq!(r.modified_elsewhere, Some(Scope::Workspace));
+    assert!(
+        row(Scope::User, true, "@id:editor.fontSize")
+            .modified_elsewhere
+            .is_some()
+    );
+    // (b) "Requires workspace trust" never on the User tab.
+    assert!(!row(Scope::User, false, "@id:terminal.integrated.cwd").requires_trust);
+    // (c) Every restricted setting on the Workspace tab, whatever the file holds.
+    let model = SettingsModel::new(&store, Scope::Workspace, false);
+    let rows = model.rows(&query(""));
+    let restricted: Vec<_> = rows.iter().filter(|r| r.spec.restricted).collect();
+    assert!(!restricted.is_empty());
+    assert!(restricted.iter().all(|r| r.requires_trust));
+    assert!(
+        rows.iter()
+            .filter(|r| !r.spec.restricted)
+            .all(|r| !r.requires_trust)
+    );
+    let empty = SettingsStore::new();
+    let r = &SettingsModel::new(&empty, Scope::Workspace, false)
+        .rows(&query("@id:terminal.integrated.cwd"))[..];
+    assert!(
+        r.len() == 1 && r[0].requires_trust,
+        "flagged though the file holds nothing"
+    );
+    let trusted = SettingsModel::new(&store, Scope::Workspace, true).rows(&query(""));
+    assert!(trusted.iter().all(|r| !r.requires_trust));
 }
