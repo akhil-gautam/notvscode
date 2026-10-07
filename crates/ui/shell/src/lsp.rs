@@ -643,10 +643,6 @@ impl Workbench {
         for (key, value) in provider_keys(caps) {
             keys.set_bool(key, value);
         }
-        keys.set_bool(
-            "markersNavigationVisible",
-            self.markers_navigation_visible(id),
-        );
     }
 }
 

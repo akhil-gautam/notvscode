@@ -1097,19 +1097,24 @@ impl Workbench {
         self.suggest.as_ref().map(|s| s.widget.clone())
     }
 
-    /// `suggestWidgetVisible` and the keys its bindings use, for document `id`.
-    pub(crate) fn write_suggest_context(&self, id: DocId, keys: &mut ContextKeys, cx: &App) {
-        let widget = self
-            .suggest
-            .as_ref()
-            .filter(|s| s.doc == id)
-            .map(|s| s.widget.read(cx));
+    /// `suggestWidgetVisible` and the keys its bindings use, for `view` of document `id`
+    /// (VS Code: `this._ctxSuggestWidgetVisible=Wr.Visible.bindTo(t)`, the editor's scoped
+    /// context).
+    pub(crate) fn write_suggest_context(
+        &self,
+        id: DocId,
+        view: &Entity<EditorView>,
+        keys: &mut ContextKeys,
+        cx: &App,
+    ) {
+        let session = self.suggest.as_ref().filter(|s| s.view == *view);
+        let widget = session.map(|s| s.widget.read(cx));
         let state = widget.map(|w| w.state);
         let visible = state.is_some_and(|s| s != WidgetState::Pending);
         let count = widget.map_or(0, |w| w.matches().len());
         let focused = visible && state == Some(WidgetState::Open) && count > 0;
         keys.set_bool("suggestWidgetVisible", visible);
-        self.write_suggest_details_context(keys, cx);
+        self.write_suggest_details_context(session.is_some(), keys, cx);
         keys.set_bool("suggestWidgetMultipleSuggestions", visible && count > 1);
         keys.set_bool("suggestWidgetHasFocusedSuggestion", focused);
         let accept_on_enter = self
@@ -1122,18 +1127,14 @@ impl Workbench {
                     .accept_on_enter
             })
             .unwrap_or(nv_settings::AcceptOnEnter::On);
-        let makes_edit = self
-            .suggest
-            .as_ref()
-            .filter(|s| s.doc == id)
-            .is_some_and(|s| {
-                let editor = s.view.read(cx).editor();
-                let smart_auto = accept_on_enter == nv_settings::AcceptOnEnter::Smart && s.auto;
-                s.widget
-                    .read(cx)
-                    .selected_suggestion()
-                    .is_some_and(|x| makes_text_edit(x, editor, smart_auto))
-            });
+        let makes_edit = session.is_some_and(|s| {
+            let editor = s.view.read(cx).editor();
+            let smart_auto = accept_on_enter == nv_settings::AcceptOnEnter::Smart && s.auto;
+            s.widget
+                .read(cx)
+                .selected_suggestion()
+                .is_some_and(|x| makes_text_edit(x, editor, smart_auto))
+        });
         keys.set_bool("suggestionMakesTextEdit", focused && makes_edit);
         keys.set_bool(
             "acceptSuggestionOnEnter",

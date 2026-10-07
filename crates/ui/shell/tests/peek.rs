@@ -465,3 +465,143 @@ fn a_preview_on_a_huge_line_takes_the_text_around_the_location() {
     assert!(text.len() < 1500, "{}", text.len());
     assert_eq!(highlight.start, 0);
 }
+
+// ---- the peek's keys hold only inside its editor (VS Code binds `referenceSearchVisible` in
+// the editor's scoped context) ----
+
+fn notify_info(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    text: &str,
+) -> nv_workspace::notifications::NotificationId {
+    let spec = nv_workspace::notifications::NotificationSpec {
+        severity: Some(nv_workspace::notifications::Severity::Info),
+        message: text.to_string(),
+        ..Default::default()
+    };
+    let id = h
+        .window
+        .update(cx, |wb, _, cx| wb.notify(spec, cx))
+        .unwrap();
+    cx.run_until_parked();
+    id.expect("shown")
+}
+
+fn run(h: &Harness, cx: &mut TestAppContext, command: &str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(command, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn expanded(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    id: nv_workspace::notifications::NotificationId,
+) -> bool {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.notifications().get(id).unwrap().expanded()
+        })
+        .unwrap()
+}
+
+/// Opens the references peek on `foo` in a.rs, with the focus in its list.
+fn open_references_peek(h: &Harness, cx: &mut TestAppContext) {
+    let p = h.file("a.rs", "fn foo\nfoo\nx foo\n");
+    h.open(cx, &p);
+    ready(h, cx);
+    cursor_at(h, cx, 8);
+    keys(h, cx, "shift-f12");
+    until(cx, "the peek", |cx| is_open(h, cx));
+    assert!(
+        h.context_true(cx, "referenceSearchVisible"),
+        "in the peek's list"
+    );
+}
+
+#[gpui::test]
+fn with_a_peek_open_enter_on_a_focused_toast_toggles_the_notification(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    open_references_peek(&h, cx);
+    let before = marked(&h, cx);
+    let id = notify_info(&h, cx, "one");
+    run(&h, cx, "notifications.focusToasts");
+    assert!(
+        !h.context_true(cx, "referenceSearchVisible"),
+        "not in a toast"
+    );
+    keys(&h, cx, "enter");
+    assert!(expanded(&h, cx, id), "notification.toggle ran");
+    assert!(is_open(&h, cx), "the peek stays open");
+    assert_eq!(marked(&h, cx), before, "the editor did not move");
+}
+
+#[gpui::test]
+fn with_a_peek_open_the_center_rows_keep_their_keys(cx: &mut TestAppContext) {
+    // `list.select` (cmd+down) on the notifications list sets a selection the list drops at
+    // once; `notification.toggle` (enter) expands the row.
+    let h = setup(cx, &[]);
+    open_references_peek(&h, cx);
+    let before = marked(&h, cx);
+    let id = notify_info(&h, cx, "one");
+    run(&h, cx, "notifications.showList");
+    assert!(
+        !h.context_true(cx, "referenceSearchVisible"),
+        "not in the center"
+    );
+    keys(&h, cx, "cmd-down");
+    assert!(is_open(&h, cx), "cmd-down: the peek stays open");
+    assert_eq!(marked(&h, cx), before, "cmd-down: the editor did not move");
+    assert!(!expanded(&h, cx, id), "cmd-down: nothing to do on the row");
+    keys(&h, cx, "enter");
+    assert!(expanded(&h, cx, id), "enter: notification.toggle ran");
+    assert!(is_open(&h, cx), "enter: the peek stays open");
+    assert_eq!(marked(&h, cx), before, "enter: the editor did not move");
+}
+
+#[gpui::test]
+fn escape_outside_the_peeks_editor_leaves_the_peek_open(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    open_references_peek(&h, cx);
+    // The side bar's view has the focus (no folder: the explorer's welcome).
+    keys(&h, cx, "shift-cmd-e");
+    assert!(!h.context_true(cx, "referenceSearchVisible"));
+    keys(&h, cx, "escape");
+    assert!(
+        is_open(&h, cx),
+        "escape in the side bar leaves the peek alone"
+    );
+    // Back in the editor the peek's keys apply again; in its list, enter still reveals.
+    let view = h
+        .window
+        .update(cx, |wb, _, _| wb.active_view().unwrap())
+        .unwrap();
+    h.window
+        .update(cx, |_, window, cx| {
+            window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        h.context_true(cx, "referenceSearchVisible"),
+        "in the editor"
+    );
+    let tree = h
+        .window
+        .update(cx, |wb, _, cx| {
+            gpui::Focusable::focus_handle(wb.peek_widget().unwrap().read(cx), cx)
+        })
+        .unwrap();
+    h.window
+        .update(cx, |_, window, cx| window.focus(&tree, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        h.context_true(cx, "referenceSearchVisible"),
+        "in the peek's list"
+    );
+    keys(&h, cx, "down enter");
+    assert!(!is_open(&h, cx));
+    assert_eq!(marked(&h, cx), "fn foo\nfoo\nx |foo\n");
+}

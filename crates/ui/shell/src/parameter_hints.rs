@@ -694,10 +694,15 @@ impl Workbench {
         self.parameter_hints_trigger(id, HintTrigger::ContentChange, DELAY, window, cx);
     }
 
-    /// `parameterHintsVisible` and `parameterHintsMultipleSignatures`, for document `id`.
-    pub(crate) fn write_parameter_hints_context(&self, id: DocId, keys: &mut ContextKeys) {
+    /// `parameterHintsVisible` and `parameterHintsMultipleSignatures`, for `view` (VS Code:
+    /// `this.keyVisible=aJ.Visible.bindTo(i)`, the editor's scoped context).
+    pub(crate) fn write_parameter_hints_context(
+        &self,
+        view: &Entity<EditorView>,
+        keys: &mut ContextKeys,
+    ) {
         let s = &self.parameter_hints;
-        let visible = s.doc == Some(id) && s.shown.is_some();
+        let visible = s.shown.as_ref().is_some_and(|(v, _)| v == view);
         let multiple = s.active.as_ref().is_some_and(|h| h.signatures.len() > 1);
         keys.set_bool("parameterHintsVisible", visible);
         keys.set_bool("parameterHintsMultipleSignatures", visible && multiple);

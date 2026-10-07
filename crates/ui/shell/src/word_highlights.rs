@@ -395,13 +395,18 @@ impl Workbench {
         });
     }
 
-    /// `hasWordHighlights`, for document `id`.
-    pub(crate) fn write_word_highlight_context(&self, id: DocId, keys: &mut ContextKeys) {
+    /// `hasWordHighlights`, for `view` (VS Code: `this._hasWordHighlights=y5i.bindTo(i)`, the
+    /// editor's scoped context).
+    pub(crate) fn write_word_highlight_context(
+        &self,
+        view: &Entity<EditorView>,
+        keys: &mut ContextKeys,
+    ) {
         let has = self
             .word_highlight
             .shown
             .as_ref()
-            .is_some_and(|s| s.doc == id);
+            .is_some_and(|s| s.view == *view);
         keys.set_bool("hasWordHighlights", has);
     }
 }

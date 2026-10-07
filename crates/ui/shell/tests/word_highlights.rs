@@ -259,3 +259,29 @@ fn a_large_file_gets_no_word_highlights(cx: &mut TestAppContext) {
     assert_eq!(marked(&h, cx), []);
     assert!(!h.context_true(cx, "hasWordHighlights"));
 }
+
+#[gpui::test]
+fn has_word_highlights_holds_only_in_the_editor_that_shows_them(cx: &mut TestAppContext) {
+    // VS Code binds `hasWordHighlights` in each editor's scoped context: a second editor on
+    // the same file has its own.
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let apple = 1;\napple + apple;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 5);
+    rest(&h, cx, "the highlights", |m| m.len() == 3);
+    assert!(h.context_true(cx, "hasWordHighlights"));
+    keys(&h, cx, "cmd-\\");
+    let views = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            (view.read(cx).word_highlights().len(), wb.groups.len())
+        })
+        .unwrap();
+    assert_eq!(views, (0, 2), "the new editor shows none yet");
+    assert!(
+        !h.context_true(cx, "hasWordHighlights"),
+        "the other editor's highlights"
+    );
+}

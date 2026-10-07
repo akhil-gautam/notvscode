@@ -608,7 +608,7 @@ impl Workbench {
         self.write_panel_context(&mut view);
         self.write_terminal_context(&mut view, cx);
         self.write_scm_context(&mut view);
-        self.write_peek_context(&mut view);
+        self.write_peek_context(&mut view, cx);
         self.write_references_context(&mut view);
         self.write_nav_context(&mut view);
         self.write_part_context(&mut view);
@@ -623,10 +623,16 @@ impl Workbench {
         }) {
             focused.read(cx).write_context(&mut view);
             self.write_lsp_context(doc.id, &mut view);
-            self.write_suggest_context(doc.id, &mut view, cx);
-            self.write_parameter_hints_context(doc.id, &mut view);
-            self.write_code_action_context(doc.id, &mut view);
-            self.write_word_highlight_context(doc.id, &mut view);
+            // The widgets' keys hold only in the editor that shows them (VS Code binds each
+            // in that editor's scoped context).
+            self.write_suggest_context(doc.id, focused, &mut view, cx);
+            self.write_parameter_hints_context(focused, &mut view);
+            self.write_code_action_context(focused, &mut view);
+            self.write_word_highlight_context(focused, &mut view);
+            view.set_bool(
+                "markersNavigationVisible",
+                self.markers_navigation_visible_in(focused),
+            );
         }
         self.write_diff_context(&mut view, cx);
         ContextKeys::layered(&[

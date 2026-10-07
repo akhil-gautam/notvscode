@@ -315,10 +315,16 @@ impl Workbench {
     }
 
     /// `suggestWidgetDetailsVisible`.
-    pub(crate) fn write_suggest_details_context(&self, keys: &mut ContextKeys, cx: &gpui::App) {
+    /// `here`: the suggest widget belongs to the focused editor.
+    pub(crate) fn write_suggest_details_context(
+        &self,
+        here: bool,
+        keys: &mut ContextKeys,
+        cx: &gpui::App,
+    ) {
         keys.set_bool(
             "suggestWidgetDetailsVisible",
-            self.suggest.is_some() && self.suggest_details_visible(cx),
+            here && self.suggest_details_visible(cx),
         );
     }
 }

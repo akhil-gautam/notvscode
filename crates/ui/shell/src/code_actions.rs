@@ -1041,9 +1041,18 @@ impl Workbench {
         self.code_action_show_menu(id, actions, offset, cx);
     }
 
-    /// `codeActionMenuVisible`, for document `id`.
-    pub(crate) fn write_code_action_context(&self, id: DocId, keys: &mut ContextKeys) {
-        let visible = self.code_actions.menu.as_ref().is_some_and(|m| m.doc == id);
+    /// `codeActionMenuVisible`, for `view`: the menu keeps the focus in the editor it opened
+    /// from, so the key holds while that editor has the focus.
+    pub(crate) fn write_code_action_context(
+        &self,
+        view: &Entity<EditorView>,
+        keys: &mut ContextKeys,
+    ) {
+        let visible = self
+            .code_actions
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.view == *view);
         keys.set_bool("codeActionMenuVisible", visible);
     }
 }

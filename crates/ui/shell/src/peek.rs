@@ -772,9 +772,13 @@ pub struct PeekSession {
     pub(crate) doc: DocId,
     zone: ZoneId,
     pub(crate) widget: Entity<PeekWidget>,
+    /// The editor the peek is a zone of: its keys hold while the focus is in there.
+    view: Entity<EditorView>,
+    /// The peek's list has the focus.
+    list_focused: bool,
     /// Where the peek points (VS Code `widget.position`).
     position: usize,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 3],
 }
 
 impl Workbench {
@@ -885,12 +889,27 @@ impl Workbench {
                 cx,
             )
         });
+        let list = widget.read(cx).focus_handle.clone();
+        let set_list_focused = |focused: bool| {
+            move |wb: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                if let Some(p) = &mut wb.peek {
+                    p.list_focused = focused;
+                    cx.notify();
+                }
+            }
+        };
         self.peek = Some(PeekSession {
             doc: id,
             zone,
             widget: widget.clone(),
+            view: view.clone(),
+            list_focused: false,
             position: at.start,
-            _subscription: subscription,
+            _subscriptions: [
+                subscription,
+                cx.on_focus(&list, window, set_list_focused(true)),
+                cx.on_blur(&list, window, set_list_focused(false)),
+            ],
         });
         widget.update(cx, |w, cx| {
             if let Some(n) = nearest {
@@ -1071,14 +1090,17 @@ impl Workbench {
         self.peek.as_ref().map(|p| p.widget.clone())
     }
 
-    /// `referenceSearchVisible`.
-    pub(crate) fn write_peek_context(&self, keys: &mut nv_keymap::ContextKeys) {
-        // Scoped to the editor that owns the peek (VS Code's per-editor context key).
-        let owns = self
-            .peek
-            .as_ref()
-            .is_some_and(|p| self.groups.active_doc() == Some(p.doc));
-        keys.set_bool("referenceSearchVisible", owns);
+    /// `referenceSearchVisible`. VS Code binds it in the peek's editor's scoped context
+    /// (`this._referenceSearchVisible=zwe.bindTo(t)` in the references controller), so it
+    /// holds only while the focus is in that editor or in the peek, which is a zone of it
+    /// (its list or its preview).
+    pub(crate) fn write_peek_context(&self, keys: &mut nv_keymap::ContextKeys, cx: &gpui::App) {
+        let inside = self.peek.as_ref().is_some_and(|p| {
+            p.list_focused
+                || p.view.read(cx).contains_focus()
+                || p.widget.read(cx).preview().read(cx).contains_focus()
+        });
+        keys.set_bool("referenceSearchVisible", inside);
     }
 }
 

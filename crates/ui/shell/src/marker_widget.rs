@@ -10,6 +10,7 @@ use gpui::{
     Subscription, Window, div, point, prelude::*, px, rgba,
 };
 use nv_editor::ZoneId;
+use nv_editor_view::EditorView;
 use nv_icons::{Icon, icon};
 use nv_lsp::{Marker, MarkerNav, Severity, lsp};
 use std::path::Path;
@@ -358,6 +359,8 @@ pub struct MarkerSession {
     multi: bool,
     nav: MarkerNav,
     zone: Option<ZoneId>,
+    /// The editor the zone is in: `markersNavigationVisible` holds there.
+    view: Option<Entity<EditorView>>,
     pub(crate) widget: Entity<MarkerWidget>,
     /// Where the widget points (VS Code `widget.position`).
     position: lsp::Position,
@@ -451,6 +454,7 @@ impl Workbench {
                 multi,
                 nav,
                 zone: None,
+                view: None,
                 widget,
                 position: cursor,
                 _subscription: subscription,
@@ -509,6 +513,7 @@ impl Workbench {
         });
         if let Some(session) = &mut self.marker_nav {
             session.zone = Some(zone);
+            session.view = Some(view.clone());
         }
         cx.notify();
     }
@@ -620,6 +625,14 @@ impl Workbench {
         self.marker_nav
             .as_ref()
             .is_some_and(|s| s.doc == id && s.zone.is_some())
+    }
+
+    /// `markersNavigationVisible` for `view`: VS Code binds it in the editor's scoped context
+    /// (`this._widgetVisible=zjo.bindTo(this._contextKeyService)` in the marker controller).
+    pub(crate) fn markers_navigation_visible_in(&self, view: &Entity<EditorView>) -> bool {
+        self.marker_nav
+            .as_ref()
+            .is_some_and(|s| s.zone.is_some() && s.view.as_ref() == Some(view))
     }
 
     /// The navigator's widget, if it is open (tests read its content).
