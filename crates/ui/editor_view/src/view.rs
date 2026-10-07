@@ -973,6 +973,19 @@ impl EditorView {
         .detach();
     }
 
+    /// Tells the document's syntax state whether a view of it is on screen (the shell does it
+    /// for every document each frame): the visible ones parse first and keep their trees
+    /// under the memory budget; one whose tree was dropped parses again when shown.
+    pub fn set_syntax_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.editor.set_visible(visible) {
+            self.editor.poll_syntax();
+            self.forget_rows();
+            self.cache.clear();
+            self.start_syntax_poll(cx);
+            cx.notify();
+        }
+    }
+
     /// A task is polling for a finished background parse (tests).
     pub fn syntax_poll_active(&self) -> bool {
         self.syntax_poll_active

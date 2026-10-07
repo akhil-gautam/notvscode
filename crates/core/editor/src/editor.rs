@@ -516,6 +516,24 @@ impl Editor {
         changed
     }
 
+    /// Whether a view of this document is on screen: a visible document's parse goes first
+    /// and its tree is never dropped for the memory budget. True when its tree was dropped or
+    /// is wanted again, so the view must poll and repaint.
+    pub fn set_visible(&mut self, visible: bool) -> bool {
+        self.syntax
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|s| s.set_visible(visible))
+    }
+
+    /// The memory budget dropped this document's syntax tree (it parses again when shown).
+    pub fn syntax_evicted(&self) -> bool {
+        self.syntax
+            .borrow_mut()
+            .as_ref()
+            .is_some_and(SyntaxState::is_evicted)
+    }
+
     /// The document's syntax state, shared with every view of it. Hold it briefly.
     pub fn syntax(&mut self) -> Option<std::cell::RefMut<'_, SyntaxState>> {
         std::cell::RefMut::filter_map(self.syntax.borrow_mut(), Option::as_mut).ok()

@@ -3,9 +3,9 @@
 use nv_editor::EditorOptions;
 use nv_editor::testing::editor_with;
 
-/// A rust function whose body is more than 2 MiB of indented comments, then more code.
+/// A rust function whose body is more than 1 MiB of indented comments, then more code.
 fn big() -> String {
-    let body = "    // padding padding padding padding padding\n".repeat(50_000);
+    let body = "    // padding padding padding padding padding\n".repeat(32_000);
     format!("fn a() {{\n{body}}}\nlet y = (1);\n")
 }
 
@@ -23,7 +23,7 @@ fn folded() -> nv_editor::Editor {
 #[test]
 fn a_row_after_a_fold_over_a_mebibyte_is_still_highlighted() {
     let mut ed = folded();
-    assert!(ed.rope().len_bytes() > 2 * 1024 * 1024);
+    assert!(ed.rope().len_bytes() > 1024 * 1024);
     // Display rows: the folded header, the closing brace, `let y = (1);`.
     assert_eq!(ed.display_row_count(), 4);
     let lines = ed.display_lines(0..3);

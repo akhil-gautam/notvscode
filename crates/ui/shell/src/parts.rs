@@ -1379,6 +1379,7 @@ impl Render for Workbench {
         self.renders += 1;
         self.sync_status_bar_setting();
         self.sync_menu_state(cx);
+        self.sync_syntax_visibility(cx);
         self.sync_context_menu(window, cx);
         self.sync_part_sizes(window);
         self.sync_notifications(window, cx);
