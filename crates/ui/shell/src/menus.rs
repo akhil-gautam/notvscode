@@ -390,12 +390,12 @@ pub(crate) const MENU_SETTINGS: &[(&str, SettingDefault)] = &[
 
 impl crate::Workbench {
     /// The window's visible parts: `sideBarVisible`, `auxiliaryBarVisible`, `panelVisible`
-    /// and `statusBarVisible` (the status bar always shows).
+    /// and `statusBarVisible`.
     pub(crate) fn write_part_context(&self, ctx: &mut ContextKeys) {
         ctx.set_bool("sideBarVisible", self.sidebar_visible);
         ctx.set_bool("auxiliaryBarVisible", self.aux_visible);
         ctx.set_bool("panelVisible", self.panel_visible);
-        ctx.set_bool("statusBarVisible", true);
+        ctx.set_bool("statusBarVisible", self.status.visible);
         // The panel is always at the bottom, centered (it cannot be moved yet).
         ctx.set("panelPosition", "bottom");
         ctx.set("panelAlignment", "center");
@@ -429,7 +429,8 @@ impl crate::Workbench {
             | u16::from(self.nav.selections.can_go_back()) << 3
             | u16::from(self.nav.selections.can_go_forward()) << 4
             | u16::from(self.recently_closed.can_reopen()) << 5
-            | u16::from(self.nav.edits.can_go_last()) << 6;
+            | u16::from(self.nav.edits.can_go_last()) << 6
+            | u16::from(self.status.visible) << 7;
         // Every value `menu_context` reads that is not a window fact is a setting: the
         // settings revision covers all of them without reading any.
         let fingerprint = (mask, self.settings.revision());

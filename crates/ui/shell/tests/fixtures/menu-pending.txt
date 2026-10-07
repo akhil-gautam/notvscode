@@ -69,7 +69,6 @@ workbench.action.toggleDevTools
 workbench.action.toggleFullScreen
 workbench.action.toggleMultiCursorModifier
 workbench.action.toggleSidebarPosition
-workbench.action.toggleStatusbarVisibility
 workbench.action.toggleZenMode
 workbench.action.zoomIn
 workbench.action.zoomOut

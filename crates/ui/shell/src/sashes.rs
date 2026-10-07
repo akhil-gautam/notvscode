@@ -105,11 +105,16 @@ impl Workbench {
     }
 
     /// The row the cards sit in, as far as the window size says.
-    fn row_extent(window: &Window) -> (f32, f32) {
+    fn row_extent(&self, window: &Window) -> (f32, f32) {
         let vp = window.viewport_size();
+        let status = if self.status.visible {
+            STATUS_BAR_HEIGHT
+        } else {
+            0.
+        };
         (
             vp.width.as_f32(),
-            vp.height.as_f32() - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT,
+            vp.height.as_f32() - TITLE_BAR_HEIGHT - status,
         )
     }
 
@@ -127,7 +132,7 @@ impl Workbench {
         }
         let mut eff = self.sizes;
         let shown = self.shown_parts();
-        let (w, h) = Self::row_extent(window);
+        let (w, h) = self.row_extent(window);
         let row = w
             - 2.0 * CARD_MARGIN
             - ACTIVITY_BAR_WIDTH
@@ -221,7 +226,7 @@ impl Workbench {
         let (min, max) = PartSizes::limits(
             part,
             PANEL_POSITION,
-            self.available(part, Self::row_extent(window)),
+            self.available(part, self.row_extent(window)),
         );
         let current = self.eff_sizes.get(part);
         let step = if grow {

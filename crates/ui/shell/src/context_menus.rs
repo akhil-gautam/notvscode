@@ -1093,6 +1093,12 @@ impl Workbench {
                 cx.notify();
             }
             ContextMenuEvent::Activate(command) => {
+                // A row of the status bar's menu that is not a command.
+                if let Some(action) = crate::statusbar::parse_menu_id(&command) {
+                    self.close_context_menu(window, cx);
+                    self.run_status_menu_action(action, cx);
+                    return;
+                }
                 let input = self.context_menu.as_ref().and_then(|m| m.input.clone());
                 // The focus goes back first (VS Code hides the menu, then runs the action).
                 if let Some(args) = self.close_context_menu(window, cx) {

@@ -39,6 +39,15 @@ pub struct Storage {
     /// Per-folder flags (VS Code's WORKSPACE-scope storage).
     #[serde(deserialize_with = "lenient_flags")]
     workspace_flags: BTreeMap<PathBuf, WorkspaceFlags>,
+    /// The status bar entries the user hid (`workbench.statusbar.hidden`, a JSON array of
+    /// entry ids in the profile's storage). Read leniently: anything but an array of strings
+    /// hides nothing.
+    #[serde(
+        rename = "workbench.statusbar.hidden",
+        deserialize_with = "lenient_strings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub status_hidden: Vec<String>,
 }
 
 /// Per-folder flags VS Code keeps in WORKSPACE-scope storage (`store(key, true, 1, 1)`):
@@ -56,6 +65,21 @@ fn lenient_session<'de, D: serde::Deserializer<'de>>(
 ) -> Result<SessionState, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(SessionState::from_value(&value))
+}
+
+/// The strings of an array; any other value is empty.
+fn lenient_strings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 /// Entries with a relative path or the wrong shape are skipped; a non-object value is empty.

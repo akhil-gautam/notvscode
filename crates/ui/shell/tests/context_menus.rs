@@ -1707,8 +1707,9 @@ fn a_right_click_on_a_surface_without_a_menu_only_closes_the_open_menu(cx: &mut 
     two_tabs(&h, cx);
     right_click_selector(&h, cx, "tab-0");
     assert!(open(&h, cx));
-    right_click_selector(&h, cx, "status-bar");
-    assert!(!open(&h, cx), "closed, and the status bar has no menu");
+    // (The status bar has a menu of its own since P7B-T11; a title bar button has none.)
+    right_click_selector(&h, cx, "title-back");
+    assert!(!open(&h, cx), "closed, and a title bar button has no menu");
     assert_eq!(tab_names(&h, cx), ["a.txt", "b.txt"]);
 }
 

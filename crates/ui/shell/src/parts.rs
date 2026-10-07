@@ -6,7 +6,7 @@ use crate::part_sizes::Part;
 use crate::search_view::SidebarView;
 use crate::{documents::DocId, file_icons::file_icon};
 use crate::{
-    globals::{KeymapGlobal, ThemeExt, dispatch_command},
+    globals::{ThemeExt, dispatch_command},
     layout::{self as l, ShellColors},
     theme_ext::{color, hsla_of},
     workbench::{ActiveWorkbench, Workbench},
@@ -1313,98 +1313,43 @@ impl Workbench {
 
     fn render_status_bar(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
         let fg = hsla_of(c.status_foreground);
-        let message = crate::keys::pending_chord_status(&cx.global::<KeymapGlobal>().pending)
-            .or_else(|| self.status_message())
-            .or_else(|| self.lsp_notice(cx));
-        // One status item: the item box, then its label box (margin, padding).
-        let item = |selector: String,
-                    child: AnyElement,
-                    background: Option<Hsla>,
-                    item_pad: (f32, f32),
-                    margin: f32,
-                    pad: (f32, f32)| {
-            div().h_full().pl(px(item_pad.0)).pr(px(item_pad.1)).child(
-                div()
-                    .debug_selector(move || selector)
-                    .h_full()
-                    .mx(px(margin))
-                    .pl(px(pad.0))
-                    .pr(px(pad.1))
-                    .flex()
-                    .items_center()
-                    .when_some(background, |d, bg| d.bg(bg))
-                    .child(child),
-            )
-        };
-        let ic = |i: Icon, selector: &'static str| {
-            icon(i, px(l::STATUS_ICON), fg)
-                .debug_selector(move || selector.into())
-                .into_any_element()
-        };
-        // VS Code's label text is `$(error) 0 $(warning) 0` (then `$(info) N` when there
-        // are infos): the spaces separate the parts.
-        let counts = self.problem_counts();
-        let mut problems = div()
-            .flex()
-            .items_center()
-            .child(ic(Icon::Error, "status-errors-icon"))
-            .child(format!(" {} ", nv_lsp::pack_number(counts.errors)))
-            .child(ic(Icon::Warning, "status-warnings-icon"))
-            .child(format!(" {}", nv_lsp::pack_number(counts.warnings)));
-        if counts.infos > 0 {
-            problems = problems
-                .child(" ")
-                .child(ic(Icon::Info, "status-infos-icon"))
-                .child(format!(" {}", nv_lsp::pack_number(counts.infos)));
-        }
-        // `workbench.actions.view.toggleProblems`.
-        let problems = problems
-            .id("status-problems")
-            .debug_selector(|| "status-problems".into())
-            .cursor_pointer()
-            .on_click(cx.listener(|wb, _, window, cx| {
-                // The click is on the status bar, not in the panel: it toggles by
-                // visibility (VS Code's `isViewVisible ? closeView : openView`), not by focus.
-                if wb.panel_visible && wb.panel_view == crate::panel::PanelView::Problems {
-                    wb.hide_panel(window, cx);
-                } else {
-                    wb.toggle_panel_view(crate::panel::PanelView::Problems, window, cx);
-                }
-            }));
-        let mut left: Vec<(AnyElement, Option<Hsla>)> =
-            vec![(ic(Icon::Remote, "status-remote-icon"), None)];
-        // Restricted Mode (`status.workspaceTrust`) comes right after the remote indicator.
-        left.extend(
-            self.restricted_status(cx)
-                .map(|(entry, background)| (entry, Some(background))),
+        let palette = crate::statusbar::StatusPalette::new(fg, cx);
+        let model = self.status_entries(cx);
+        let (left, right) = (
+            model.visible(crate::statusbar::Align::Left),
+            model.visible(crate::statusbar::Align::Right),
         );
-        // The checkout item (`$(git-branch) main*`) comes before the problems.
-        if let Some((i, label)) = self.scm_branch() {
-            left.push((
-                div()
-                    .id("status-branch")
-                    .debug_selector(|| "status-branch".into())
-                    .flex()
-                    .items_center()
-                    .on_click(
-                        cx.listener(|wb, _, window, cx| wb.run_command("git.checkout", window, cx)),
-                    )
-                    .child(ic(i, "status-branch-icon"))
-                    .child(format!(" {label}"))
-                    .into_any_element(),
-                None,
-            ));
-        }
-        left.push((problems.into_any_element(), None));
-        left.extend(message.map(|m| (m.into_any_element(), None)));
-        let mut right: Vec<AnyElement> = self
-            .status_items(cx)
-            .into_iter()
-            .map(|s| s.into_any_element())
-            .collect();
-        right.push(ic(Icon::Bell, "status-bell-icon"));
-        let right_count = right.len();
         let (m, p) = (l::STATUS_ITEM_MARGIN, l::STATUS_ITEM_PADDING);
+        let first = l::STATUS_FIRST_ITEM_PADDING;
+        let edge = l::STATUS_EDGE_LABEL_PADDING;
+        let left_items: Vec<AnyElement> = left
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let selector = format!("status-left-{i}");
+                // The first item has the card margin's padding; the others a margin and padding.
+                let geometry = if i == 0 {
+                    ((first, 0.), 0., (first, edge))
+                } else {
+                    ((0., 0.), m, (p, p))
+                };
+                self.render_status_item(entry, selector, geometry, &palette, cx)
+            })
+            .collect();
+        let right_count = right.len();
+        let right_items: Vec<AnyElement> = right
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let selector = format!("status-right-{i}");
+                let geometry = if i + 1 == right_count {
+                    ((0., l::STATUS_LAST_ITEM_PADDING), 0., (edge, edge))
+                } else {
+                    ((0., 0.), m, (p, p))
+                };
+                self.render_status_item(entry, selector, geometry, &palette, cx)
+            })
+            .collect();
         div()
             .debug_selector(|| "status-bar".into())
             .flex_none()
@@ -1417,54 +1362,22 @@ impl Workbench {
             .justify_between()
             .text_color(fg)
             .text_size(px(l::STATUS_FONT))
-            .child(
-                div()
-                    .h_full()
-                    .flex()
-                    .children(left.into_iter().enumerate().map(|(i, (child, bg))| {
-                        let selector = format!("status-left-{i}");
-                        if i == 0 {
-                            let first = l::STATUS_FIRST_ITEM_PADDING;
-                            item(
-                                selector,
-                                child,
-                                bg,
-                                (first, 0.),
-                                0.,
-                                (first, l::STATUS_EDGE_LABEL_PADDING),
-                            )
-                        } else {
-                            item(selector, child, bg, (0., 0.), m, (p, p))
-                        }
-                    })),
+            // A right click off every entry (an entry's own handler stops this one).
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|wb, ev: &gpui::MouseDownEvent, window, cx| {
+                    wb.show_status_bar_menu(None, ev.position, window, cx)
+                }),
             )
-            .child(
-                div()
-                    .h_full()
-                    .flex()
-                    .children(right.into_iter().enumerate().map(move |(i, child)| {
-                        let selector = format!("status-right-{i}");
-                        if i + 1 == right_count {
-                            let edge = l::STATUS_EDGE_LABEL_PADDING;
-                            item(
-                                selector,
-                                child,
-                                None,
-                                (0., l::STATUS_LAST_ITEM_PADDING),
-                                0.,
-                                (edge, edge),
-                            )
-                        } else {
-                            item(selector, child, None, (0., 0.), m, (p, p))
-                        }
-                    })),
-            )
+            .child(div().h_full().flex().children(left_items))
+            .child(div().h_full().flex().children(right_items))
     }
 }
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        self.sync_status_bar_setting();
         self.sync_menu_state(cx);
         self.sync_context_menu(window, cx);
         self.sync_part_sizes(window);
@@ -1505,7 +1418,7 @@ impl Render for Workbench {
         });
         let panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
         let aux = self.aux_visible.then(|| self.render_aux_card(&c, cx));
-        let status = self.render_status_bar(&c, cx);
+        let status = self.status.visible.then(|| self.render_status_bar(&c, cx));
         let palette = self.quick.as_ref().map(|q| q.picker.clone());
         let picker = self.render_breadcrumb_picker(window, cx);
         let context_menu = self.context_menu.as_ref().map(|m| m.menu.clone());
@@ -1579,7 +1492,7 @@ impl Render for Workbench {
                     .child(sidebar_sash)
                     .children(aux_sash),
             )
-            .child(status)
+            .children(status)
             .children(picker)
             .children(palette.map(|p| {
                 // VS Code `quickPickTop`: 6 with the command center on (it covers it).

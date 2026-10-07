@@ -6,6 +6,7 @@
 use crate::{
     completion::{Completer, Completion, completion},
     labels::{tab_descriptions, tildify, untitled_name},
+    statusbar::{Align, Kind, StatusEntry},
     workbench::{MessageSource, StatusMessage, Workbench},
 };
 use gpui::{
@@ -2679,8 +2680,19 @@ impl Workbench {
         tab_descriptions(&tabs)
     }
 
-    /// VS Code's editor status bar items, left to right.
+    /// VS Code's editor status bar items, left to right: the labels of
+    /// [`Workbench::editor_status_entries`].
     pub fn status_items(&self, cx: &gpui::App) -> Vec<String> {
+        self.editor_status_entries(cx)
+            .into_iter()
+            .map(|e| e.text)
+            .collect()
+    }
+
+    /// The active text editor's status bar entries (`EditorStatus`): selection, indentation,
+    /// encoding, end of line and language, by the ids, priorities, commands and tooltips of the
+    /// bundle (`updateElement(..., "status.editor.selection", 1, 100.5)` and its siblings).
+    pub(crate) fn editor_status_entries(&self, cx: &gpui::App) -> Vec<StatusEntry> {
         let (Some(doc), Some(view)) = (self.active_document(), self.active_view()) else {
             return Vec::new();
         };
@@ -2704,12 +2716,57 @@ impl Workbench {
             LineEnding::Cr => "CR",
             LineEnding::Lf => "LF",
         };
+        let entry = |id, name, priority, text: String, tooltip, command| StatusEntry {
+            id,
+            name,
+            align: Align::Right,
+            priority,
+            text,
+            tooltip: Some(String::from(tooltip)),
+            command: Some(command),
+            kind: Kind::Standard,
+        };
         vec![
-            position,
-            indent,
-            doc.meta.encoding.label().to_string(),
-            eol.to_string(),
-            ed.language().name.to_string(),
+            entry(
+                "status.editor.selection",
+                "Editor Selection",
+                100.5,
+                position,
+                "Go to Line/Column",
+                "workbench.action.gotoLine",
+            ),
+            entry(
+                "status.editor.indentation",
+                "Editor Indentation",
+                100.4,
+                indent,
+                "Select Indentation",
+                "changeEditorIndentation",
+            ),
+            entry(
+                "status.editor.encoding",
+                "Editor Encoding",
+                100.3,
+                doc.meta.encoding.label().to_string(),
+                "Select Encoding",
+                "workbench.action.editor.changeEncoding",
+            ),
+            entry(
+                "status.editor.eol",
+                "Editor End of Line",
+                100.2,
+                eol.to_string(),
+                "Select End of Line Sequence",
+                "workbench.action.editor.changeEOL",
+            ),
+            entry(
+                "status.editor.mode",
+                "Editor Language",
+                100.1,
+                ed.language().name.to_string(),
+                "Select Language Mode",
+                "workbench.action.editor.changeLanguageMode",
+            ),
         ]
     }
 }

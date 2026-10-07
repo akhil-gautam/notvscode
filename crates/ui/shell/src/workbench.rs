@@ -93,6 +93,8 @@ pub struct Workbench {
     pub(crate) close_confirmed: bool,
     /// What the window keeps between launches (`storage.json`'s session).
     pub(crate) session: crate::session::WindowState,
+    /// The status bar's own state (`workbench.statusBar.visible`).
+    pub(crate) status: crate::statusbar::StatusState,
     /// Last open/save error, shown in the status bar until the same file opens or the same
     /// document saves.
     pub(crate) message: Option<StatusMessage>,
@@ -404,6 +406,7 @@ impl Workbench {
         context.set_bool("isWorkspaceTrusted", trust.is_trusted());
         Self {
             message,
+            status: Default::default(),
             focus_handle: cx.focus_handle(),
             sidebar_visible: true,
             panel_visible: false,

@@ -17,7 +17,7 @@ use crate::{
 };
 use crate::{globals::ThemeExt, theme_ext::color};
 use futures::channel::oneshot;
-use gpui::{AnyElement, App, Context, Global, Hsla, Task, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Global, Task, Window, div, prelude::*, px};
 use nv_agent_host::{AgentSession, Input};
 use nv_agent_panel::Launcher;
 use nv_agents::Detected;
@@ -644,34 +644,6 @@ impl Workbench {
                 )
                 .into_any_element(),
         )
-    }
-
-    /// The Restricted Mode entry of the status bar, with its background.
-    pub(crate) fn restricted_status(&self, cx: &Context<Self>) -> Option<(AnyElement, Hsla)> {
-        let entry = status_entry(self)?;
-        let theme = cx.theme();
-        let fg = color(theme, "statusBarItem.prominentForeground");
-        let bg = color(theme, "statusBarItem.prominentBackground");
-        let text = entry
-            .text
-            .strip_prefix("$(shield) ")
-            .unwrap_or(&entry.text)
-            .to_string();
-        let command = entry.command;
-        Some((
-            div()
-                .id("status-restricted-mode")
-                .debug_selector(|| "status-restricted-mode".into())
-                .flex()
-                .items_center()
-                .text_color(fg)
-                .cursor_pointer()
-                .on_click(cx.listener(move |wb, _, window, cx| wb.run_command(command, window, cx)))
-                .child(icon(Icon::Shield, px(crate::layout::STATUS_ICON), fg))
-                .child(format!(" {text}"))
-                .into_any_element(),
-            bg,
-        ))
     }
 }
 

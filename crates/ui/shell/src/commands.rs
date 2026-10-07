@@ -6,6 +6,11 @@ use std::rc::Rc;
 /// A workbench method a command runs.
 pub(crate) type WorkbenchFn = fn(&mut Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>);
 
+/// Whether a command with this id is registered (what an entry's click needs).
+pub fn is_registered(cx: &App, id: &str) -> bool {
+    cx.global::<crate::globals::Commands>().0.contains(id)
+}
+
 pub(crate) fn meta(id: &'static str, title: &'static str, category: &'static str) -> CommandMeta {
     CommandMeta {
         id: CommandId(id),
@@ -64,6 +69,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::navigation::register_navigation_commands(reg);
     crate::reopen::register_reopen_commands(reg);
     crate::editor_picker::register_editor_picker_commands(reg);
+    crate::statusbar::register_status_commands(reg);
     reg.register(
         meta(
             "workbench.action.toggleSidebarVisibility",

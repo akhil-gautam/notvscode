@@ -58,6 +58,7 @@ pub mod session;
 pub mod settings;
 pub mod settings_commands;
 pub mod settings_editor;
+pub mod statusbar;
 pub mod suggest;
 pub mod suggest_accept;
 pub mod suggest_details;
