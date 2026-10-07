@@ -68,12 +68,20 @@ impl MenuState {
 fn items(entries: &'static [Item], state: &MenuState) -> Vec<MenuItem> {
     entries
         .iter()
+        .filter(|e| match e {
+            Item::Command {
+                shown_when: Some(w),
+                ..
+            } => state.holds(w),
+            _ => true,
+        })
         .map(|e| match e {
             Item::Command {
                 title,
                 id,
                 toggled,
                 enabled_when,
+                ..
             } => MenuItem::action(*title, RunCommand(id))
                 .disabled(
                     !state.registered.contains(id) || enabled_when.is_some_and(|w| !state.holds(w)),
@@ -357,6 +365,29 @@ fn run(id: &'static str, cx: &mut App) {
     });
 }
 
+/// A setting's value when no layer sets it.
+pub(crate) enum SettingDefault {
+    Bool(bool),
+    Str(&'static str),
+}
+
+/// The settings the menu table's expressions read, as `config.<key>`, with VS Code's
+/// defaults.
+pub(crate) const MENU_SETTINGS: &[(&str, SettingDefault)] = &[
+    ("files.autoSave", SettingDefault::Str("off")),
+    ("editor.wordWrap", SettingDefault::Str("off")),
+    ("editor.stickyScroll.enabled", SettingDefault::Bool(true)),
+    ("editor.minimap.enabled", SettingDefault::Bool(true)),
+    ("editor.renderControlCharacters", SettingDefault::Bool(true)),
+    ("breadcrumbs.enabled", SettingDefault::Bool(true)),
+    ("workbench.sideBar.location", SettingDefault::Str("left")),
+    ("workbench.editor.showTabs", SettingDefault::Str("multiple")),
+    (
+        "workbench.editor.editorActionsLocation",
+        SettingDefault::Str("default"),
+    ),
+];
+
 impl crate::Workbench {
     /// The window's visible parts: `sideBarVisible`, `auxiliaryBarVisible`, `panelVisible`
     /// and `statusBarVisible` (the status bar always shows).
@@ -365,22 +396,25 @@ impl crate::Workbench {
         ctx.set_bool("auxiliaryBarVisible", self.aux_visible);
         ctx.set_bool("panelVisible", self.panel_visible);
         ctx.set_bool("statusBarVisible", true);
+        // The panel is always at the bottom, centered (it cannot be moved yet).
+        ctx.set("panelPosition", "bottom");
+        ctx.set("panelAlignment", "center");
     }
 
-    /// The context the menu items' `toggled` and `enabled_when` expressions see: the
-    /// window's context keys and the settings they name as `config.<key>`.
+    /// The context the menu items' `toggled`, `enabled_when` and `shown_when` expressions
+    /// see: the window's context keys and the settings they name as `config.<key>`
+    /// ([`MENU_SETTINGS`], with the value VS Code defaults them to when no layer sets one).
     pub(crate) fn menu_context(&self, cx: &App) -> ContextKeys {
         let mut ctx = self.context(cx);
-        for key in [
-            "files.autoSave",
-            "editor.wordWrap",
-            "editor.stickyScroll.enabled",
-            "breadcrumbs.enabled",
-        ] {
+        for (key, default) in MENU_SETTINGS {
+            let name = format!("config.{key}");
             match self.settings.value(key) {
-                Some(serde_json::Value::Bool(b)) => ctx.set_bool(format!("config.{key}"), b),
-                Some(serde_json::Value::String(s)) => ctx.set(format!("config.{key}"), s),
-                _ => {}
+                Some(serde_json::Value::Bool(b)) => ctx.set_bool(name, b),
+                Some(serde_json::Value::String(s)) => ctx.set(name, s),
+                _ => match default {
+                    SettingDefault::Bool(b) => ctx.set_bool(name, *b),
+                    SettingDefault::Str(s) => ctx.set(name, *s),
+                },
             }
         }
         ctx
@@ -389,15 +423,18 @@ impl crate::Workbench {
     /// The menu bar's disabled and checked states depend on a few facts; when one of them
     /// changed since the last frame the menus are set again, once, after this update.
     pub(crate) fn sync_menu_state(&mut self, cx: &mut gpui::Context<Self>) {
-        let mask = u8::from(self.sidebar_visible)
-            | u8::from(self.aux_visible) << 1
-            | u8::from(self.panel_visible) << 2
-            | u8::from(self.nav.selections.can_go_back()) << 3
-            | u8::from(self.nav.selections.can_go_forward()) << 4
-            | u8::from(self.recently_closed.can_reopen()) << 5
-            | u8::from(self.nav.edits.can_go_last()) << 6;
-        if mask != self.menu_mask {
-            self.menu_mask = mask;
+        let mask = u16::from(self.sidebar_visible)
+            | u16::from(self.aux_visible) << 1
+            | u16::from(self.panel_visible) << 2
+            | u16::from(self.nav.selections.can_go_back()) << 3
+            | u16::from(self.nav.selections.can_go_forward()) << 4
+            | u16::from(self.recently_closed.can_reopen()) << 5
+            | u16::from(self.nav.edits.can_go_last()) << 6;
+        // Every value `menu_context` reads that is not a window fact is a setting: the
+        // settings revision covers all of them without reading any.
+        let fingerprint = (mask, self.settings.revision());
+        if fingerprint != self.menu_mask {
+            self.menu_mask = fingerprint;
             cx.defer(refresh_dynamic);
         }
     }

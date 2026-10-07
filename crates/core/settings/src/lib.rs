@@ -61,6 +61,9 @@ pub struct SettingsStore {
     /// Fail closed: a store nobody told about trust is untrusted.
     workspace_trusted: bool,
     merged: Settings,
+    /// Counts merges: any change to any layer bumps it, so a reader can tell cheaply that
+    /// some setting may have changed.
+    revision: u64,
 }
 
 impl Default for SettingsStore {
@@ -80,7 +83,13 @@ impl SettingsStore {
             workspace_raw: Value::Object(Default::default()),
             workspace_trusted: false,
             merged,
+            revision: 0,
         }
+    }
+
+    /// A number that changes whenever the merged settings may have (see `revision`).
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Replace the user layer with the text of the user's `settings.json` (`None`: the file
@@ -156,6 +165,7 @@ impl SettingsStore {
     }
 
     fn remerge(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.merged = Settings::from_layers_scoped(
             self.layers().as_slice(),
             None,

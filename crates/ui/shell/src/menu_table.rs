@@ -36,12 +36,14 @@ impl WindowItem {
 /// One menu entry.
 pub enum Item {
     /// Runs the command `id`. Checked while the context-key expression `toggled` holds;
-    /// disabled while `enabled_when` does not (and always when `id` is not registered).
+    /// disabled while `enabled_when` does not (and always when `id` is not registered);
+    /// absent from the menu while `shown_when` does not hold.
     Command {
         title: &'static str,
         id: &'static str,
         toggled: Option<&'static str>,
         enabled_when: Option<&'static str>,
+        shown_when: Option<&'static str>,
     },
     /// A standard application item (`NSApplication` hide and unhide).
     App {
@@ -65,6 +67,7 @@ const fn c(title: &'static str, id: &'static str) -> Item {
         id,
         toggled: None,
         enabled_when: None,
+        shown_when: None,
     }
 }
 
@@ -75,6 +78,7 @@ const fn t(title: &'static str, id: &'static str, toggled: &'static str) -> Item
         id,
         toggled: Some(toggled),
         enabled_when: None,
+        shown_when: None,
     }
 }
 
@@ -85,6 +89,34 @@ const fn e(title: &'static str, id: &'static str, enabled_when: &'static str) ->
         id,
         toggled: None,
         enabled_when: Some(enabled_when),
+        shown_when: None,
+    }
+}
+
+/// A command with a check, shown only while `shown_when` holds.
+const fn s_t(
+    title: &'static str,
+    id: &'static str,
+    toggled: &'static str,
+    shown_when: &'static str,
+) -> Item {
+    Item::Command {
+        title,
+        id,
+        toggled: Some(toggled),
+        enabled_when: None,
+        shown_when: Some(shown_when),
+    }
+}
+
+/// A command shown only while `shown_when` holds.
+const fn v(title: &'static str, id: &'static str, shown_when: &'static str) -> Item {
+    Item::Command {
+        title,
+        id,
+        toggled: None,
+        enabled_when: None,
+        shown_when: Some(shown_when),
     }
 }
 
@@ -179,13 +211,6 @@ const EDIT: &[Item] = &[
     SEP,
     c("Cut", "editor.action.clipboardCutAction"),
     c("Copy", "editor.action.clipboardCopyAction"),
-    sub(
-        "Copy As",
-        &[c(
-            "Copy With Syntax Highlighting",
-            "editor.action.clipboardCopyWithSyntaxHighlightingAction",
-        )],
-    ),
     c("Paste", "editor.action.clipboardPasteAction"),
     SEP,
     c("Find", "actions.find"),
@@ -269,13 +294,17 @@ const APPEARANCE: &[Item] = &[
     ),
     t("Panel", "workbench.action.togglePanel", "panelVisible"),
     SEP,
-    c(
-        "Move Primary Side Bar Left",
-        "workbench.action.moveSideBarLeft",
-    ),
-    c(
+    // Group 3_workbench_layout_move, order 2: one item that runs `toggleSidebarPosition`, its
+    // title naming the side the bar moves to (by `config.workbench.sideBar.location`).
+    v(
         "Move Primary Side Bar Right",
-        "workbench.action.moveSideBarRight",
+        "workbench.action.toggleSidebarPosition",
+        "config.workbench.sideBar.location != right",
+    ),
+    v(
+        "Move Primary Side Bar Left",
+        "workbench.action.toggleSidebarPosition",
+        "config.workbench.sideBar.location == right",
     ),
     sub(
         "Activity Bar Position",
@@ -289,33 +318,102 @@ const APPEARANCE: &[Item] = &[
     sub(
         "Panel Position",
         &[
-            c("Top", "workbench.action.positionPanelTop"),
-            c("Left", "workbench.action.positionPanelLeft"),
-            c("Right", "workbench.action.positionPanelRight"),
-            c("Bottom", "workbench.action.positionPanelBottom"),
+            t(
+                "Top",
+                "workbench.action.positionPanelTop",
+                "panelPosition == top",
+            ),
+            t(
+                "Left",
+                "workbench.action.positionPanelLeft",
+                "panelPosition == left",
+            ),
+            t(
+                "Right",
+                "workbench.action.positionPanelRight",
+                "panelPosition == right",
+            ),
+            t(
+                "Bottom",
+                "workbench.action.positionPanelBottom",
+                "panelPosition == bottom",
+            ),
         ],
     ),
     sub(
         "Align Panel",
         &[
-            c("Center", "workbench.action.alignPanelCenter"),
-            c("Justify", "workbench.action.alignPanelJustify"),
-            c("Left", "workbench.action.alignPanelLeft"),
-            c("Right", "workbench.action.alignPanelRight"),
+            t(
+                "Center",
+                "workbench.action.alignPanelCenter",
+                "panelAlignment == center",
+            ),
+            t(
+                "Justify",
+                "workbench.action.alignPanelJustify",
+                "panelAlignment == justify",
+            ),
+            t(
+                "Left",
+                "workbench.action.alignPanelLeft",
+                "panelAlignment == left",
+            ),
+            t(
+                "Right",
+                "workbench.action.alignPanelRight",
+                "panelAlignment == right",
+            ),
         ],
     ),
     sub(
         "Tab Bar",
         &[
-            c("Multiple Tabs", "workbench.action.showMultipleEditorTabs"),
-            c("Single Tab", "workbench.action.showEditorTab"),
-            c("Hidden", "workbench.action.hideEditorTabs"),
+            t(
+                "Multiple Tabs",
+                "workbench.action.showMultipleEditorTabs",
+                "config.workbench.editor.showTabs == multiple",
+            ),
+            t(
+                "Single Tab",
+                "workbench.action.showEditorTab",
+                "config.workbench.editor.showTabs == single",
+            ),
+            t(
+                "Hidden",
+                "workbench.action.hideEditorTabs",
+                "config.workbench.editor.showTabs == none",
+            ),
+        ],
+    ),
+    // Group 3_workbench_layout_move, order 11.
+    sub(
+        "Editor Actions Position",
+        &[
+            s_t(
+                "Tab Bar",
+                "workbench.action.editorActionsDefault",
+                "config.workbench.editor.editorActionsLocation == default",
+                "config.workbench.editor.showTabs != none",
+            ),
+            t(
+                "Title Bar",
+                "workbench.action.editorActionsTitleBar",
+                "config.workbench.editor.editorActionsLocation == titleBar || (config.workbench.editor.showTabs == none && config.workbench.editor.editorActionsLocation == default)",
+            ),
+            t(
+                "Hidden",
+                "workbench.action.hideEditorActions",
+                "config.workbench.editor.editorActionsLocation == hidden",
+            ),
         ],
     ),
     SEP,
-    c(
-        "Toggle Overtype/Insert Mode",
-        "editor.action.toggleOvertypeInsertMode",
+    // Group 4_editor: Minimap 1, Breadcrumbs 2, Sticky Scroll 3, Render Whitespace 4,
+    // Render Control Characters 5.
+    t(
+        "Minimap",
+        "editor.action.toggleMinimap",
+        "config.editor.minimap.enabled",
     ),
     t(
         "Breadcrumbs",
@@ -328,6 +426,13 @@ const APPEARANCE: &[Item] = &[
         "config.editor.stickyScroll.enabled",
     ),
     c("Render Whitespace", "editor.action.toggleRenderWhitespace"),
+    t(
+        "Render Control Characters",
+        "editor.action.toggleRenderControlCharacter",
+        "config.editor.renderControlCharacters",
+    ),
+    SEP,
+    // Group 5_zoom.
     c("Zoom In", "workbench.action.zoomIn"),
     c("Zoom Out", "workbench.action.zoomOut"),
     c("Reset Zoom", "workbench.action.zoomReset"),
@@ -457,12 +562,18 @@ const RUN: &[Item] = &[
     c("Toggle Breakpoint", "editor.debug.action.toggleBreakpoint"),
 ];
 
+// Groups: 1_create (New Terminal 1, New Terminal Window 2, Split Terminal 2), 3_run (Run Task 1,
+// Run Build Task 2, Run Active File 3, Run Selected Text 4: one group, no separators).
 const TERMINAL: &[Item] = &[
     c("New Terminal", "workbench.action.terminal.new"),
+    c(
+        "New Terminal Window",
+        "workbench.action.terminal.newInNewWindow",
+    ),
     c("Split Terminal", "workbench.action.terminal.split"),
     SEP,
     c("Run Task...", "workbench.action.tasks.runTask"),
-    SEP,
+    c("Run Build Task...", "workbench.action.tasks.build"),
     c("Run Active File", "workbench.action.terminal.runActiveFile"),
     c(
         "Run Selected Text",

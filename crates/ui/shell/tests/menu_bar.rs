@@ -344,3 +344,166 @@ fn menu_items_show_vs_codes_keybindings(cx: &mut TestAppContext) {
         "a chord has no key equivalent"
     );
 }
+
+fn write_user_settings(h: &Harness, cx: &mut TestAppContext, json: &str) {
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, json).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+}
+
+/// A frame later, with no explicit `refresh_dynamic`: the workbench notices on its own.
+fn next_frame(h: &Harness, cx: &mut TestAppContext) {
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn setting_driven_checks_follow_a_settings_change_without_a_refresh(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    next_frame(&h, cx);
+    let checks = |cx: &mut TestAppContext| {
+        (
+            find(cx, "File", "Auto Save").checked,
+            find(cx, "View", "Word Wrap").checked,
+            find(cx, "View > Appearance", "Sticky Scroll").checked,
+            find(cx, "View > Appearance", "Breadcrumbs").checked,
+            find(cx, "View > Appearance", "Minimap").checked,
+            find(cx, "View > Appearance", "Render Control Characters").checked,
+        )
+    };
+    assert_eq!(
+        checks(cx),
+        (false, false, true, true, true, true),
+        "VS Code's defaults"
+    );
+    write_user_settings(
+        &h,
+        cx,
+        r#"{ "files.autoSave": "afterDelay", "editor.wordWrap": "on",
+             "editor.stickyScroll.enabled": false, "breadcrumbs.enabled": false,
+             "editor.minimap.enabled": false, "editor.renderControlCharacters": false }"#,
+    );
+    next_frame(&h, cx);
+    assert_eq!(checks(cx), (true, true, false, false, false, false));
+    write_user_settings(&h, cx, "{}");
+    next_frame(&h, cx);
+    assert_eq!(
+        checks(cx),
+        (false, false, true, true, true, true),
+        "back to the defaults"
+    );
+}
+
+#[gpui::test]
+fn the_side_bar_move_item_names_the_side_it_moves_to(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    next_frame(&h, cx);
+    let appearance = |cx: &mut TestAppContext| -> Vec<String> {
+        entries(cx)
+            .into_iter()
+            .filter(|e| e.path == "View > Appearance" && e.name.starts_with("Move Primary"))
+            .map(|e| e.name)
+            .collect()
+    };
+    assert_eq!(appearance(cx), ["Move Primary Side Bar Right"]);
+    write_user_settings(&h, cx, r#"{ "workbench.sideBar.location": "right" }"#);
+    next_frame(&h, cx);
+    assert_eq!(appearance(cx), ["Move Primary Side Bar Left"]);
+}
+
+#[gpui::test]
+fn tab_bar_and_panel_position_items_show_their_state(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    next_frame(&h, cx);
+    let state = |cx: &mut TestAppContext, path: &str, names: &[&str]| -> Vec<bool> {
+        names.iter().map(|n| find(cx, path, n).checked).collect()
+    };
+    let tabs = |cx: &mut TestAppContext| {
+        state(
+            cx,
+            "View > Appearance > Tab Bar",
+            &["Multiple Tabs", "Single Tab", "Hidden"],
+        )
+    };
+    assert_eq!(tabs(cx), [true, false, false]);
+    write_user_settings(&h, cx, r#"{ "workbench.editor.showTabs": "none" }"#);
+    next_frame(&h, cx);
+    assert_eq!(tabs(cx), [false, false, true]);
+    assert_eq!(
+        state(
+            cx,
+            "View > Appearance > Panel Position",
+            &["Top", "Left", "Right", "Bottom"]
+        ),
+        [false, false, false, true],
+        "the panel is at the bottom"
+    );
+    assert_eq!(
+        state(
+            cx,
+            "View > Appearance > Align Panel",
+            &["Center", "Justify", "Left", "Right"]
+        ),
+        [true, false, false, false]
+    );
+}
+
+#[gpui::test]
+fn the_appearance_and_terminal_menus_follow_the_bundle_s_groups(cx: &mut TestAppContext) {
+    setup(cx);
+    let menus = bar(cx);
+    let outline_of = |name: &str| {
+        let m = menus.iter().find(|m| m.name == name).unwrap();
+        let mut out = Vec::new();
+        outline(m, 0, &mut out);
+        out
+    };
+    // 3_workbench_layout_move, 4_editor and 5_zoom end the Appearance submenu.
+    let view = outline_of("View");
+    let a = view.iter().position(|l| l == "> Appearance").unwrap();
+    let tail: Vec<&str> = view[a + 1..]
+        .iter()
+        .take_while(|l| l.starts_with("  "))
+        .map(|l| l.trim_start())
+        .filter(|l| !l.starts_with("Left ") && !l.starts_with("Right "))
+        .collect();
+    let zoom = tail.iter().position(|l| l.starts_with("Zoom In")).unwrap();
+    assert_eq!(tail[zoom - 1], "---", "5_zoom is its own group");
+    assert_eq!(
+        tail[zoom - 7..zoom],
+        [
+            "---",
+            "Minimap → editor.action.toggleMinimap",
+            "Breadcrumbs → breadcrumbs.toggle",
+            "Sticky Scroll → editor.action.toggleStickyScroll",
+            "Render Whitespace → editor.action.toggleRenderWhitespace",
+            "Render Control Characters → editor.action.toggleRenderControlCharacter",
+            "---",
+        ]
+    );
+    assert!(
+        view.iter().all(|l| !l.contains("Overtype")),
+        "Toggle Overtype is not a menu bar item"
+    );
+    let edit = outline_of("Edit");
+    assert!(
+        edit.iter()
+            .all(|l| !l.contains("Copy As") && !l.contains("Syntax Highlighting")),
+        "Copy As has no menu bar item, so no submenu"
+    );
+    assert_eq!(
+        outline_of("Terminal"),
+        [
+            "New Terminal → workbench.action.terminal.new",
+            "New Terminal Window → workbench.action.terminal.newInNewWindow",
+            "Split Terminal → workbench.action.terminal.split",
+            "---",
+            "Run Task... → workbench.action.tasks.runTask",
+            "Run Build Task... → workbench.action.tasks.build",
+            "Run Active File → workbench.action.terminal.runActiveFile",
+            "Run Selected Text → workbench.action.terminal.runSelectedText",
+        ]
+    );
+}
