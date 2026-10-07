@@ -303,6 +303,12 @@ impl Workbench {
         // one revealed or activated later must not keep a stale frame, such as the loading
         // placeholder of a file that loaded meanwhile.
         cx.observe_window_activation(window, |wb: &mut Self, window, cx| {
+            // A toast whose purge timer fired meanwhile starts a new timeout now
+            // (`hostService.onDidChangeFocus(true)` in the bundle's `purgeNotification`).
+            wb.notif.window_active = window.is_window_active();
+            if wb.notif.window_active {
+                wb.purge_toasts(cx);
+            }
             if !window.is_window_active() {
                 crate::keys::clear_pending_chord(cx);
                 // A menu goes away when the window loses focus.

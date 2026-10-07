@@ -770,3 +770,26 @@ fn stacked_toasts_are_four_pixels_apart(cx: &mut TestAppContext) {
     let lower = h.bounds(cx, "notification-toast-1").unwrap();
     assert_eq!((lower.top() - upper.bottom()).as_f32(), 4.);
 }
+
+#[gpui::test]
+fn a_toast_that_expired_while_the_window_was_inactive_goes_ten_seconds_after_focus_returns(
+    cx: &mut TestAppContext,
+) {
+    // The bundle's purge timer, fired without window focus, waits for `onDidChangeFocus(true)`
+    // and then starts a whole new `PURGE_TIMEOUT`.
+    let h = setup(cx);
+    info(&h, cx, "while you were away");
+    assert_eq!(visible(&h, cx).len(), 1);
+    VisualTestContext::from_window(h.any, cx).deactivate_window();
+    advance(cx, Duration::from_secs(11));
+    assert_eq!(visible(&h, cx).len(), 1, "an inactive window keeps its toasts");
+    h.window
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    advance(cx, Duration::from_secs(9));
+    assert_eq!(visible(&h, cx).len(), 1, "the timeout starts over");
+    advance(cx, Duration::from_secs(2));
+    assert!(visible(&h, cx).is_empty(), "then the toast goes");
+    assert_eq!(total(&h, cx), 1);
+}
