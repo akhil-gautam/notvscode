@@ -323,9 +323,14 @@ fn every_terminal_key_notvscode_reads_that_the_bundle_restricts_is_restricted() 
     let src =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/terminal.rs")).unwrap();
     let mut seen = 0;
-    for literal in src.split('"').skip(1).step_by(2) {
-        if literal.starts_with("terminal.integrated.") && RESTRICTED_IN_BUNDLE.contains(&literal) {
-            assert!(is_restricted(literal), "{literal}");
+    // The reader names its keys `key("cwd")` under `terminal.integrated.`.
+    for part in src.split("key(\"").skip(1) {
+        let literal = format!(
+            "terminal.integrated.{}",
+            part.split('"').next().unwrap_or("")
+        );
+        if RESTRICTED_IN_BUNDLE.contains(&literal.as_str()) {
+            assert!(is_restricted(&literal), "{literal}");
             seen += 1;
         }
     }

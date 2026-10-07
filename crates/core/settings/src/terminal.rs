@@ -119,59 +119,6 @@ impl TerminalSettings {
     }
 }
 
-/// VS Code 1.139.1's `terminal.integrated.*` defaults on macOS.
-pub(crate) fn defaults() -> Value {
-    serde_json::json!({
-        "terminal.integrated.fontFamily": "",
-        "terminal.integrated.fontSize": 12,
-        "terminal.integrated.lineHeight": 1,
-        "terminal.integrated.letterSpacing": 0,
-        "terminal.integrated.fontWeight": "normal",
-        "terminal.integrated.fontWeightBold": "bold",
-        "terminal.integrated.cursorStyle": "block",
-        "terminal.integrated.cursorStyleInactive": "outline",
-        "terminal.integrated.cursorBlinking": false,
-        "terminal.integrated.cursorWidth": 1,
-        "terminal.integrated.scrollback": 1000,
-        "terminal.integrated.defaultProfile.osx": null,
-        "terminal.integrated.profiles.osx": default_profiles(),
-        "terminal.integrated.cwd": "",
-        "terminal.integrated.env.osx": {},
-        "terminal.integrated.detectLocale": "auto",
-        "terminal.integrated.wordSeparators": " ()[]{}',\"`\u{2500}\u{2018}\u{2019}\u{201C}\u{201D}|",
-        "terminal.integrated.copyOnSelection": false,
-        "terminal.integrated.macOptionIsMeta": false,
-        "terminal.integrated.minimumContrastRatio": 4.5,
-        "terminal.integrated.drawBoldTextInBrightColors": true,
-        "terminal.integrated.mouseWheelScrollSensitivity": 1,
-        "terminal.integrated.fastScrollSensitivity": 5,
-        "terminal.integrated.allowChords": true,
-        "terminal.integrated.sendKeybindingsToShell": false,
-        "terminal.integrated.commandsToSkipShell": [],
-        "terminal.integrated.splitCwd": "inherited",
-        "terminal.integrated.showExitAlert": true,
-        "terminal.integrated.tabs.enabled": true,
-        "terminal.integrated.tabs.hideCondition": "singleTerminal",
-        "terminal.integrated.tabs.location": "right",
-        "terminal.integrated.ignoreBracketedPasteMode": false,
-        "terminal.integrated.fontLigatures.enabled": false,
-        "terminal.integrated.hideOnLastClosed": true,
-        "terminal.integrated.allowedLinkSchemes": ["file", "http", "https", "mailto", "vscode", "vscode-insiders"],
-        "terminal.integrated.enableMultiLinePasteWarning": "auto"
-    })
-}
-
-/// VS Code's `terminal.integrated.profiles.osx` default.
-fn default_profiles() -> Value {
-    serde_json::json!({
-        "bash": { "path": "bash", "args": ["-l"], "icon": "terminal-bash" },
-        "zsh": { "path": "zsh", "args": ["-l"] },
-        "fish": { "path": "fish", "args": ["-l"] },
-        "tmux": { "path": "tmux", "icon": "terminal-tmux" },
-        "pwsh": { "path": "pwsh", "icon": "terminal-powershell" }
-    })
-}
-
 /// A string, or each string of an array (profile `path` and `args`).
 fn strings(v: Option<&Value>) -> Vec<String> {
     match v {

@@ -3,7 +3,7 @@
 //! are its `EditorOption` ids), with its validation: a value of the wrong type or outside an
 //! enum falls back to the default, numbers are clamped.
 use crate::typed::Reader;
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShowFoldingControls {
@@ -380,50 +380,4 @@ fn rulers(v: &Value) -> Option<Vec<Ruler>> {
         .collect();
     out.sort_by_key(|r| r.column);
     Some(out)
-}
-
-/// VS Code 1.140.0's defaults for these keys on macOS.
-pub(crate) fn defaults() -> Map<String, Value> {
-    let Value::Object(map) = json!({
-        "editor.folding": true,
-        "editor.indentSize": "tabSize",
-        "editor.scrollBeyondLastLine": true,
-        "editor.foldingStrategy": "auto",
-        "editor.foldingHighlight": true,
-        "editor.foldingImportsByDefault": false,
-        "editor.foldingMaximumRegions": 5000,
-        "editor.unfoldOnClickAfterEndOfLine": false,
-        "editor.showFoldingControls": "mouseover",
-        "editor.wrappingIndent": "same",
-        "editor.wrappingStrategy": "simple",
-        "editor.wordBreak": "normal",
-        "editor.stickyScroll.enabled": true,
-        "editor.stickyScroll.maxLineCount": 5,
-        "editor.stickyScroll.defaultModel": "outlineModel",
-        "editor.stickyScroll.scrollWithEditor": true,
-        "editor.lineNumbers": "on",
-        "editor.rulers": [],
-        "editor.cursorStyle": "line",
-        "editor.cursorWidth": 0,
-        "editor.renderLineHighlight": "line",
-        "editor.renderLineHighlightOnlyWhenFocus": false,
-        "editor.renderControlCharacters": true,
-        "editor.matchBrackets": "always",
-        "editor.selectionHighlight": true,
-        "editor.selectionHighlightMaxLength": 200,
-        "editor.selectionHighlightMultiline": false,
-        "editor.largeFileOptimizations": true,
-        "editor.mouseWheelZoom": false,
-        "editor.minimap.side": "right",
-        "editor.minimap.size": "proportional",
-        "editor.minimap.autohide": "none",
-        "editor.wordWrapIndicator": false,
-        "editor.selectedTextMatchMode": "findOptions",
-        "editor.renderFinalNewline": "dimmed",
-        "editor.overviewRulerBorder": true,
-        "editor.hideCursorInOverviewRuler": false
-    }) else {
-        unreachable!("an object literal")
-    };
-    map
 }

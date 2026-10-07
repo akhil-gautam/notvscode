@@ -1,6 +1,7 @@
 //! One settings file as VS Code's configuration model holds it: a tree built from dotted
 //! keys, plus `[language]` override blocks.
 use serde_json::{Map, Value, json};
+use std::sync::OnceLock;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
@@ -76,177 +77,31 @@ impl Layer {
         Ok(layer)
     }
 
-    /// VS Code's defaults for every setting notvscode reads (macOS values).
+    /// VS Code's defaults for every setting notvscode reads (macOS values): `data/defaults.json`,
+    /// parsed once.
+    pub fn defaults_static() -> &'static Layer {
+        static DEFAULTS: OnceLock<Layer> = OnceLock::new();
+        DEFAULTS.get_or_init(|| {
+            let value: Value = serde_json::from_str(include_str!("../data/defaults.json"))
+                .expect("data/defaults.json is JSON");
+            Layer::from_value(value).expect("the defaults are an object")
+        })
+    }
+
+    /// A copy of [`Layer::defaults_static`].
     pub fn defaults() -> Self {
-        let mut defaults = json!({
-            "editor.fontFamily": "Menlo, Monaco, 'Courier New', monospace",
-            "editor.fontSize": 12,
-            "editor.lineHeight": 0,
-            "editor.tabSize": 4,
-            "editor.insertSpaces": true,
-            "editor.detectIndentation": true,
-            "editor.wordWrap": "off",
-            "editor.wordWrapColumn": 80,
-            "editor.minimap.enabled": true,
-            "editor.minimap.renderCharacters": true,
-            "editor.minimap.maxColumn": 120,
-            "editor.minimap.scale": 1,
-            "editor.minimap.showSlider": "mouseover",
-            "editor.bracketPairColorization.enabled": true,
-            "editor.bracketPairColorization.independentColorPoolPerBracketType": false,
-            "editor.guides.indentation": true,
-            "editor.guides.highlightActiveIndentation": true,
-            "editor.renderWhitespace": "selection",
-            "editor.cursorBlinking": "blink",
-            "editor.formatOnSave": false,
-            "editor.quickSuggestions": {"other": "on", "comments": "off", "strings": "off"},
-            "editor.quickSuggestionsDelay": 10,
-            "editor.suggestOnTriggerCharacters": true,
-            "editor.acceptSuggestionOnCommitCharacter": true,
-            "editor.acceptSuggestionOnEnter": "on",
-            "editor.suggest.insertMode": "insert",
-            "editor.suggest.filterGraceful": true,
-            "editor.suggest.matchOnWordStartOnly": true,
-            "editor.hover.enabled": "on",
-            "editor.hover.delay": 300,
-            "editor.hover.sticky": true,
-            "editor.hover.hidingDelay": 300,
-            "editor.hover.above": true,
-            "editor.parameterHints.enabled": true,
-            "editor.parameterHints.cycle": true,
-            "editor.lightbulb.enabled": "onCode",
-            "editor.codeActionWidget.showHeaders": true,
-            "editor.occurrencesHighlight": "singleFile",
-            "editor.occurrencesHighlightDelay": 0,
-            "editor.semanticHighlighting.enabled": "configuredByTheme",
-            "workbench.colorTheme": "Dark 2026",
-            "workbench.iconTheme": "vs-seti",
-            "workbench.sash.hoverDelay": 300,
-            "workbench.editor.preventPinnedEditorClose": "keyboardAndMouse",
-            "workbench.editor.enablePreview": true,
-            "workbench.editor.restoreEditors": true,
-            "workbench.editor.restoreViewState": true,
-            "workbench.editor.closeOnFileDelete": false,
-            "workbench.editor.decorations.colors": true,
-            "workbench.editor.decorations.badges": true,
-            "window.restoreWindows": "all",
-            "window.restoreFullscreen": false,
-            "files.autoSave": "off",
-            "files.autoSaveDelay": 1000,
-            "files.refactoring.autoSave": true,
-            "files.eol": "auto",
-            "files.exclude": {
-                "**/.git": true,
-                "**/.svn": true,
-                "**/.hg": true,
-                "**/.jj": true,
-                "**/.DS_Store": true,
-                "**/Thumbs.db": true
-            },
-            "files.watcherExclude": {
-                ".git/objects/**": true,
-                ".git/subtree-cache/**": true,
-                ".hg/store/**": true,
-                "*/.git/objects/**": true,
-                "*/.git/subtree-cache/**": true,
-                "*/.hg/store/**": true
-            },
-            "search.exclude": {
-                "**/node_modules": true,
-                "**/bower_components": true,
-                "**/*.code-search": true
-            },
-            "search.useIgnoreFiles": true,
-            "search.searchOnTypeDebouncePeriod": 300,
-            "explorer.excludeGitIgnore": false,
-            "explorer.autoReveal": true,
-            "diffEditor.renderSideBySide": true,
-            "diffEditor.ignoreTrimWhitespace": true,
-            "git.enableSmartCommit": false,
-            "git.suggestSmartCommit": true,
-            "git.promptToSaveFilesBeforeCommit": "always",
-            "git.showReferenceDetails": true,
-            "security.workspace.trust.enabled": true,
-            "security.workspace.trust.startupPrompt": "never",
-            "security.workspace.trust.banner": "untilDismissed",
-            "security.workspace.trust.untrustedFiles": "prompt",
-            "security.workspace.trust.emptyWindow": true,
-            "terminal.integrated.allowInUntrustedWorkspace": false
-        });
-        // Language defaults: the workbench's `registerDefaultConfigurations` and the
-        // built-in extensions' `configurationDefaults` (1.139.1), merged per language.
-        let languages = json!({
-            "[plaintext]": {
-                "editor.unicodeHighlight.ambiguousCharacters": false,
-                "editor.unicodeHighlight.invisibleCharacters": false
-            },
-            "[markdown]": {
-                "editor.wordWrap": "on",
-                "editor.quickSuggestions": {"comments": "off", "strings": "off", "other": "off"},
-                "editor.unicodeHighlight.ambiguousCharacters": false,
-                "editor.unicodeHighlight.invisibleCharacters": false,
-                "diffEditor.ignoreTrimWhitespace": false
-            },
-            "[go]": {"editor.insertSpaces": false},
-            "[makefile]": {"editor.insertSpaces": false},
-            "[shellscript]": {"files.eol": "\n", "editor.defaultColorDecorators": "never"},
-            "[yaml]": {
-                "editor.insertSpaces": true,
-                "editor.tabSize": 2,
-                "editor.autoIndent": "advanced",
-                "diffEditor.ignoreTrimWhitespace": false,
-                "editor.defaultColorDecorators": "never",
-                "editor.quickSuggestions": {"strings": "on"}
-            },
-            "[dockercompose]": {
-                "editor.insertSpaces": true,
-                "editor.tabSize": 2,
-                "editor.autoIndent": "advanced"
-            },
-            "[prompt][instructions][chatagent][skill]": {
-                "editor.insertSpaces": true,
-                "editor.tabSize": 2,
-                "editor.autoIndent": "advanced",
-                "editor.unicodeHighlight.ambiguousCharacters": false,
-                "editor.unicodeHighlight.invisibleCharacters": false,
-                "diffEditor.ignoreTrimWhitespace": false,
-                "editor.wordWrap": "on",
-                "editor.quickSuggestions": {"comments": "off", "strings": "on", "other": "on"},
-                "editor.wordBasedSuggestions": "off"
-            },
-            "[git-commit]": {
-                "editor.rulers": [50, 72],
-                "editor.wordWrap": "off",
-                "workbench.editor.restoreViewState": false
-            },
-            "[git-rebase]": {"workbench.editor.restoreViewState": false},
-            "[clojure][fsharp][jade]": {"diffEditor.ignoreTrimWhitespace": false},
-            "[coffeescript][python]": {
-                "diffEditor.ignoreTrimWhitespace": false,
-                "editor.defaultColorDecorators": "never"
-            },
-            "[julia][ruby]": {"editor.defaultColorDecorators": "never"},
-            "[csharp][javascript]": {"editor.maxTokenizationLineLength": 2500},
-            "[css][scss][less][html][handlebars]": {"editor.suggest.insertMode": "replace"},
-            "[json][jsonc][snippets]": {
-                "editor.quickSuggestions": {"strings": true},
-                "editor.suggest.insertMode": "replace"
-            },
-            "[dockerfile]": {"editor.quickSuggestions": {"strings": true}},
-            "[search-result]": {"editor.lineNumbers": "off"}
-        });
-        if let (Value::Object(d), Value::Object(l)) = (&mut defaults, languages) {
-            d.extend(l);
-        }
-        if let (Value::Object(all), Value::Object(terminal)) =
-            (&mut defaults, crate::terminal::defaults())
-        {
-            all.extend(terminal);
-        }
-        if let Value::Object(all) = &mut defaults {
-            all.extend(crate::display_settings::defaults());
-        }
-        Self::from_value(defaults).expect("defaults are an object")
+        Self::defaults_static().clone()
+    }
+
+    /// The layer as one JSON value, `{"tree": {...}, "overrides": {"<language>": {...}}}`, for
+    /// tools and golden tests.
+    pub fn to_value(&self) -> Value {
+        let overrides: Map<String, Value> = self
+            .overrides
+            .iter()
+            .map(|(lang, tree)| (lang.clone(), Value::Object(tree.clone())))
+            .collect();
+        json!({ "tree": self.tree, "overrides": overrides })
     }
 
     pub(crate) fn get(&self, key: &str) -> Option<&Value> {

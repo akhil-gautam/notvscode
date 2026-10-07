@@ -403,8 +403,7 @@ impl Reader<'_> {
 
     /// The default, with the default `[language]` block applied.
     fn default_raw(&self, key: &str) -> Option<Value> {
-        static DEFAULTS: std::sync::OnceLock<Layer> = std::sync::OnceLock::new();
-        merged_value_for(&[DEFAULTS.get_or_init(Layer::defaults)], key, self.language)
+        merged_value_for(&[Layer::defaults_static()], key, self.language)
     }
 
     fn default_num(&self, key: &str) -> f64 {

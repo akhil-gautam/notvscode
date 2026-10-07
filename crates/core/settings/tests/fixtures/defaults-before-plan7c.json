@@ -1,0 +1,572 @@
+{
+  "overrides": {
+    "chatagent": {
+      "diffEditor": {
+        "ignoreTrimWhitespace": false
+      },
+      "editor": {
+        "autoIndent": "advanced",
+        "insertSpaces": true,
+        "quickSuggestions": {
+          "comments": "off",
+          "other": "on",
+          "strings": "on"
+        },
+        "tabSize": 2,
+        "unicodeHighlight": {
+          "ambiguousCharacters": false,
+          "invisibleCharacters": false
+        },
+        "wordBasedSuggestions": "off",
+        "wordWrap": "on"
+      }
+    },
+    "clojure": {
+      "diffEditor": {
+        "ignoreTrimWhitespace": false
+      }
+    },
+    "coffeescript": {
+      "diffEditor": {
+        "ignoreTrimWhitespace": false
+      },
+      "editor": {
+        "defaultColorDecorators": "never"
+      }
+    },
+    "csharp": {
+      "editor": {
+        "maxTokenizationLineLength": 2500
+      }
+    },
+    "css": {
+      "editor": {
+        "suggest": {
+          "insertMode": "replace"
+        }
+      }
+    },
+    "dockercompose": {
+      "editor": {
+        "autoIndent": "advanced",
+        "insertSpaces": true,
+        "tabSize": 2
+      }
+    },
+    "dockerfile": {
+      "editor": {
+        "quickSuggestions": {
+          "strings": true
+        }
+      }
+    },
+    "fsharp": {
+      "diffEditor": {
+        "ignoreTrimWhitespace": false
+      }
+    },
+    "git-commit": {
+      "editor": {
+        "rulers": [
+          50,
+          72
+        ],
+        "wordWrap": "off"
+      },
+      "workbench": {
+        "editor": {
+          "restoreViewState": false
+        }
+      }
+    },
+    "git-rebase": {
+      "workbench": {
+        "editor": {
+          "restoreViewState": false
+        }
+      }
+    },
+    "go": {
+      "editor": {
+        "insertSpaces": false
+      }
+    },
+    "handlebars": {
+      "editor": {
+        "suggest": {
+          "insertMode": "replace"
+        }
+      }
+    },
+    "html": {
+      "editor": {
+        "suggest": {
+          "insertMode": "replace"
+        }
+      }
+    },
+    "instructions": {
+      "diffEditor": {
+        "ignoreTrimWhitespace": false
+      },
+      "editor": {
+        "autoIndent": "advanced",
+        "insertSpaces": true,
+        "quickSuggestions": {
+          "comments": "off",
+          "other": "on",
+          "strings": "on"
+        },
+        "tabSize": 2,
+        "unicodeHighlight": {
+          "ambiguousCharacters": false,
+          "invisibleCharacters": false
+        },
+        "wordBasedSuggestions": "off",
+        "wordWrap": "on"
+      }
+    },
+    "jade": {
+      "diffEditor": {
+        "ignoreTrimWhitespace": false
+      }
+    },
+    "javascript": {
+      "editor": {
+        "maxTokenizationLineLength": 2500
+      }
+    },
+    "json": {
+      "editor": {
+        "quickSuggestions": {
+          "strings": true
+        },
+        "suggest": {
+          "insertMode": "replace"
+        }
+      }
+    },
+    "jsonc": {
+      "editor": {
+        "quickSuggestions": {
+          "strings": true
+        },
+        "suggest": {
+          "insertMode": "replace"
+        }
+      }
+    },
+    "julia": {
+      "editor": {
+        "defaultColorDecorators": "never"
+      }
+    },
+    "less": {
+      "editor": {
+        "suggest": {
+          "insertMode": "replace"
+        }
+      }
+    },
+    "makefile": {
+      "editor": {
+        "insertSpaces": false
+      }
+    },
+    "markdown": {
+      "diffEditor": {
+        "ignoreTrimWhitespace": false
+      },
+      "editor": {
+        "quickSuggestions": {
+          "comments": "off",
+          "other": "off",
+          "strings": "off"
+        },
+        "unicodeHighlight": {
+          "ambiguousCharacters": false,
+          "invisibleCharacters": false
+        },
+        "wordWrap": "on"
+      }
+    },
+    "plaintext": {
+      "editor": {
+        "unicodeHighlight": {
+          "ambiguousCharacters": false,
+          "invisibleCharacters": false
+        }
+      }
+    },
+    "prompt": {
+      "diffEditor": {
+        "ignoreTrimWhitespace": false
+      },
+      "editor": {
+        "autoIndent": "advanced",
+        "insertSpaces": true,
+        "quickSuggestions": {
+          "comments": "off",
+          "other": "on",
+          "strings": "on"
+        },
+        "tabSize": 2,
+        "unicodeHighlight": {
+          "ambiguousCharacters": false,
+          "invisibleCharacters": false
+        },
+        "wordBasedSuggestions": "off",
+        "wordWrap": "on"
+      }
+    },
+    "python": {
+      "diffEditor": {
+        "ignoreTrimWhitespace": false
+      },
+      "editor": {
+        "defaultColorDecorators": "never"
+      }
+    },
+    "ruby": {
+      "editor": {
+        "defaultColorDecorators": "never"
+      }
+    },
+    "scss": {
+      "editor": {
+        "suggest": {
+          "insertMode": "replace"
+        }
+      }
+    },
+    "search-result": {
+      "editor": {
+        "lineNumbers": "off"
+      }
+    },
+    "shellscript": {
+      "editor": {
+        "defaultColorDecorators": "never"
+      },
+      "files": {
+        "eol": "\n"
+      }
+    },
+    "skill": {
+      "diffEditor": {
+        "ignoreTrimWhitespace": false
+      },
+      "editor": {
+        "autoIndent": "advanced",
+        "insertSpaces": true,
+        "quickSuggestions": {
+          "comments": "off",
+          "other": "on",
+          "strings": "on"
+        },
+        "tabSize": 2,
+        "unicodeHighlight": {
+          "ambiguousCharacters": false,
+          "invisibleCharacters": false
+        },
+        "wordBasedSuggestions": "off",
+        "wordWrap": "on"
+      }
+    },
+    "snippets": {
+      "editor": {
+        "quickSuggestions": {
+          "strings": true
+        },
+        "suggest": {
+          "insertMode": "replace"
+        }
+      }
+    },
+    "yaml": {
+      "diffEditor": {
+        "ignoreTrimWhitespace": false
+      },
+      "editor": {
+        "autoIndent": "advanced",
+        "defaultColorDecorators": "never",
+        "insertSpaces": true,
+        "quickSuggestions": {
+          "strings": "on"
+        },
+        "tabSize": 2
+      }
+    }
+  },
+  "tree": {
+    "diffEditor": {
+      "ignoreTrimWhitespace": true,
+      "renderSideBySide": true
+    },
+    "editor": {
+      "acceptSuggestionOnCommitCharacter": true,
+      "acceptSuggestionOnEnter": "on",
+      "bracketPairColorization": {
+        "enabled": true,
+        "independentColorPoolPerBracketType": false
+      },
+      "codeActionWidget": {
+        "showHeaders": true
+      },
+      "cursorBlinking": "blink",
+      "cursorStyle": "line",
+      "cursorWidth": 0,
+      "detectIndentation": true,
+      "folding": true,
+      "foldingHighlight": true,
+      "foldingImportsByDefault": false,
+      "foldingMaximumRegions": 5000,
+      "foldingStrategy": "auto",
+      "fontFamily": "Menlo, Monaco, 'Courier New', monospace",
+      "fontSize": 12,
+      "formatOnSave": false,
+      "guides": {
+        "highlightActiveIndentation": true,
+        "indentation": true
+      },
+      "hideCursorInOverviewRuler": false,
+      "hover": {
+        "above": true,
+        "delay": 300,
+        "enabled": "on",
+        "hidingDelay": 300,
+        "sticky": true
+      },
+      "indentSize": "tabSize",
+      "insertSpaces": true,
+      "largeFileOptimizations": true,
+      "lightbulb": {
+        "enabled": "onCode"
+      },
+      "lineHeight": 0,
+      "lineNumbers": "on",
+      "matchBrackets": "always",
+      "minimap": {
+        "autohide": "none",
+        "enabled": true,
+        "maxColumn": 120,
+        "renderCharacters": true,
+        "scale": 1,
+        "showSlider": "mouseover",
+        "side": "right",
+        "size": "proportional"
+      },
+      "mouseWheelZoom": false,
+      "occurrencesHighlight": "singleFile",
+      "occurrencesHighlightDelay": 0,
+      "overviewRulerBorder": true,
+      "parameterHints": {
+        "cycle": true,
+        "enabled": true
+      },
+      "quickSuggestions": {
+        "comments": "off",
+        "other": "on",
+        "strings": "off"
+      },
+      "quickSuggestionsDelay": 10,
+      "renderControlCharacters": true,
+      "renderFinalNewline": "dimmed",
+      "renderLineHighlight": "line",
+      "renderLineHighlightOnlyWhenFocus": false,
+      "renderWhitespace": "selection",
+      "rulers": [],
+      "scrollBeyondLastLine": true,
+      "selectedTextMatchMode": "findOptions",
+      "selectionHighlight": true,
+      "selectionHighlightMaxLength": 200,
+      "selectionHighlightMultiline": false,
+      "semanticHighlighting": {
+        "enabled": "configuredByTheme"
+      },
+      "showFoldingControls": "mouseover",
+      "stickyScroll": {
+        "defaultModel": "outlineModel",
+        "enabled": true,
+        "maxLineCount": 5,
+        "scrollWithEditor": true
+      },
+      "suggest": {
+        "filterGraceful": true,
+        "insertMode": "insert",
+        "matchOnWordStartOnly": true
+      },
+      "suggestOnTriggerCharacters": true,
+      "tabSize": 4,
+      "unfoldOnClickAfterEndOfLine": false,
+      "wordBreak": "normal",
+      "wordWrap": "off",
+      "wordWrapColumn": 80,
+      "wordWrapIndicator": false,
+      "wrappingIndent": "same",
+      "wrappingStrategy": "simple"
+    },
+    "explorer": {
+      "autoReveal": true,
+      "excludeGitIgnore": false
+    },
+    "files": {
+      "autoSave": "off",
+      "autoSaveDelay": 1000,
+      "eol": "auto",
+      "exclude": {
+        "**/.DS_Store": true,
+        "**/.git": true,
+        "**/.hg": true,
+        "**/.jj": true,
+        "**/.svn": true,
+        "**/Thumbs.db": true
+      },
+      "refactoring": {
+        "autoSave": true
+      },
+      "watcherExclude": {
+        "*/.git/objects/**": true,
+        "*/.git/subtree-cache/**": true,
+        "*/.hg/store/**": true,
+        ".git/objects/**": true,
+        ".git/subtree-cache/**": true,
+        ".hg/store/**": true
+      }
+    },
+    "git": {
+      "enableSmartCommit": false,
+      "promptToSaveFilesBeforeCommit": "always",
+      "showReferenceDetails": true,
+      "suggestSmartCommit": true
+    },
+    "search": {
+      "exclude": {
+        "**/*.code-search": true,
+        "**/bower_components": true,
+        "**/node_modules": true
+      },
+      "searchOnTypeDebouncePeriod": 300,
+      "useIgnoreFiles": true
+    },
+    "security": {
+      "workspace": {
+        "trust": {
+          "banner": "untilDismissed",
+          "emptyWindow": true,
+          "enabled": true,
+          "startupPrompt": "never",
+          "untrustedFiles": "prompt"
+        }
+      }
+    },
+    "terminal": {
+      "integrated": {
+        "allowChords": true,
+        "allowInUntrustedWorkspace": false,
+        "allowedLinkSchemes": [
+          "file",
+          "http",
+          "https",
+          "mailto",
+          "vscode",
+          "vscode-insiders"
+        ],
+        "commandsToSkipShell": [],
+        "copyOnSelection": false,
+        "cursorBlinking": false,
+        "cursorStyle": "block",
+        "cursorStyleInactive": "outline",
+        "cursorWidth": 1,
+        "cwd": "",
+        "defaultProfile": {
+          "osx": null
+        },
+        "detectLocale": "auto",
+        "drawBoldTextInBrightColors": true,
+        "enableMultiLinePasteWarning": "auto",
+        "env": {
+          "osx": {}
+        },
+        "fastScrollSensitivity": 5,
+        "fontFamily": "",
+        "fontLigatures": {
+          "enabled": false
+        },
+        "fontSize": 12,
+        "fontWeight": "normal",
+        "fontWeightBold": "bold",
+        "hideOnLastClosed": true,
+        "ignoreBracketedPasteMode": false,
+        "letterSpacing": 0,
+        "lineHeight": 1,
+        "macOptionIsMeta": false,
+        "minimumContrastRatio": 4.5,
+        "mouseWheelScrollSensitivity": 1,
+        "profiles": {
+          "osx": {
+            "bash": {
+              "args": [
+                "-l"
+              ],
+              "icon": "terminal-bash",
+              "path": "bash"
+            },
+            "fish": {
+              "args": [
+                "-l"
+              ],
+              "path": "fish"
+            },
+            "pwsh": {
+              "icon": "terminal-powershell",
+              "path": "pwsh"
+            },
+            "tmux": {
+              "icon": "terminal-tmux",
+              "path": "tmux"
+            },
+            "zsh": {
+              "args": [
+                "-l"
+              ],
+              "path": "zsh"
+            }
+          }
+        },
+        "scrollback": 1000,
+        "sendKeybindingsToShell": false,
+        "showExitAlert": true,
+        "splitCwd": "inherited",
+        "tabs": {
+          "enabled": true,
+          "hideCondition": "singleTerminal",
+          "location": "right"
+        },
+        "wordSeparators": " ()[]{}',\"`─‘’“”|"
+      }
+    },
+    "window": {
+      "restoreFullscreen": false,
+      "restoreWindows": "all"
+    },
+    "workbench": {
+      "colorTheme": "Dark 2026",
+      "editor": {
+        "closeOnFileDelete": false,
+        "decorations": {
+          "badges": true,
+          "colors": true
+        },
+        "enablePreview": true,
+        "preventPinnedEditorClose": "keyboardAndMouse",
+        "restoreEditors": true,
+        "restoreViewState": true
+      },
+      "iconTheme": "vs-seti",
+      "sash": {
+        "hoverDelay": 300
+      }
+    }
+  }
+}
