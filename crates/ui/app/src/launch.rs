@@ -27,8 +27,7 @@ pub struct Env {
 impl Env {
     pub fn from_process(settings: &nv_settings::Settings) -> Env {
         Env {
-            restore: RestoreSetting::parse(settings.window.restore_windows.as_str())
-                .unwrap_or(RestoreSetting::All),
+            restore: settings.window.restore_windows.into(),
             restore_editors: settings.workbench.restore_editors,
             bounds: std::env::var(nv_shell::window::BOUNDS_ENV).ok(),
             exists: Path::exists,

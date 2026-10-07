@@ -22,12 +22,13 @@ pub use terminal::{
     TerminalCursorStyle, TerminalProfileSetting, TerminalSettings,
 };
 pub use typed::{
-    AcceptOnEnter, AutoReveal, AutoSave, BannerMode, BracketPairColorization, CursorBlinking,
-    EditorSettings, Eol, ExcludeValue, ExplorerSettings, FilesSettings, GitSettings, GuideSettings,
-    HoverSettings, Lightbulb, MinimapSettings, ParameterHintsSettings, PromptToSave,
-    RenderWhitespace, RestoreWindows, SearchSettings, SecuritySettings, SemanticHighlighting,
-    Settings, StartupPrompt, SuggestSettings, UntrustedFiles, WindowSettings, WordWrap,
-    WorkbenchSettings,
+    AcceptOnEnter, AutoReveal, AutoSave, BannerMode, BracketPairColorization, ConfirmBeforeClose,
+    CursorBlinking, EditorSettings, Eol, EolSetting, ExcludeValue, ExplorerSettings, FilesSettings,
+    FormatOnSaveMode, GitSettings, GuideSettings, HotExit, HoverSettings, Lightbulb,
+    MinimapSettings, NewWindowDimensions, OnOffDefault, ParameterHintsSettings, PromptToSave,
+    RenderWhitespace, RestoreWindows, SaveConflictResolution, SearchSettings, SecuritySettings,
+    SemanticHighlighting, Settings, StartupEditor, StartupPrompt, SuggestSettings, UntrustedFiles,
+    WindowSettings, WordWrap, WorkbenchSettings,
 };
 
 use serde_json::Value;

@@ -254,6 +254,70 @@ pub struct WorkbenchSettings {
     pub restore_view_state: bool,
 }
 
+/// `files.eol`.
+pub type EolSetting = Eol;
+
+/// `files.saveConflictResolution`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveConflictResolution {
+    AskUser,
+    OverwriteFileOnDisk,
+}
+
+/// `files.hotExit` (application scope).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotExit {
+    Off,
+    OnExit,
+    OnExitAndWindowClose,
+}
+
+/// `editor.formatOnSaveMode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormatOnSaveMode {
+    File,
+    Modifications,
+    ModificationsIfAvailable,
+}
+
+/// `workbench.startupEditor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupEditor {
+    None,
+    WelcomePage,
+    Readme,
+    NewUntitledFile,
+    WelcomePageInEmptyWorkbench,
+    Terminal,
+    AgentSessionsWelcomePage,
+}
+
+/// `window.newWindowDimensions`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewWindowDimensions {
+    Default,
+    Inherit,
+    Offset,
+    Maximized,
+    Fullscreen,
+}
+
+/// `window.openFoldersInNewWindow` and `window.openFilesInNewWindow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnOffDefault {
+    On,
+    Off,
+    Default,
+}
+
+/// `window.confirmBeforeClose`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmBeforeClose {
+    Always,
+    KeyboardOnly,
+    Never,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilesSettings {
     pub auto_save: AutoSave,
@@ -266,6 +330,30 @@ pub struct FilesSettings {
     pub exclude: Vec<(String, ExcludeValue)>,
     /// `files.watcherExclude`: changes under these are not reported by the watcher.
     pub watcher_exclude: Vec<(String, ExcludeValue)>,
+    /// `files.trimTrailingWhitespace` (scope 6).
+    pub trim_trailing_whitespace: bool,
+    /// `files.trimTrailingWhitespaceInRegexAndStrings` (scope 6).
+    pub trim_trailing_whitespace_in_regex_and_strings: bool,
+    /// `files.insertFinalNewline` (scope 6).
+    pub insert_final_newline: bool,
+    /// `files.trimFinalNewlines` (scope 6).
+    pub trim_final_newlines: bool,
+    /// `files.encoding` (scope 6): a key of `SUPPORTED_ENCODINGS`.
+    pub encoding: String,
+    /// `files.autoGuessEncoding` (scope 6).
+    pub auto_guess_encoding: bool,
+    /// `files.candidateGuessEncodings` (scope 6).
+    pub candidate_guess_encodings: Vec<String>,
+    /// `files.saveConflictResolution` (scope 6).
+    pub save_conflict_resolution: SaveConflictResolution,
+    /// `files.restoreUndoStack` (window scope: no language override).
+    pub restore_undo_stack: bool,
+    /// `files.participants.timeout`, ms (window scope).
+    pub participants_timeout_ms: u64,
+    /// `files.hotExit` (application scope: user and default layers only).
+    pub hot_exit: HotExit,
+    /// `files.defaultLanguage` (window scope); "" for none.
+    pub default_language: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -349,11 +437,18 @@ impl RestoreWindows {
     }
 }
 
-/// `window.restore*`: application scope, read from the default and user layers only.
+/// `window.*` that notvscode reads: application scope, read from the default and user layers
+/// only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowSettings {
     pub restore_windows: RestoreWindows,
     pub restore_fullscreen: bool,
+    pub new_window_dimensions: NewWindowDimensions,
+    pub open_folders_in_new_window: OnOffDefault,
+    pub open_files_in_new_window: OnOffDefault,
+    pub confirm_before_close: ConfirmBeforeClose,
+    /// `window.openWithoutArgumentsInNewWindow` is `on`.
+    pub open_without_arguments_in_new_window: bool,
 }
 
 /// `security.workspace.trust.*`: application scope, so they are read from the default and
@@ -379,6 +474,10 @@ pub struct Settings {
     pub git: GitSettings,
     pub security: SecuritySettings,
     pub window: WindowSettings,
+    /// `editor.formatOnSaveMode` (scope 6).
+    pub format_on_save_mode: FormatOnSaveMode,
+    /// `workbench.startupEditor` (resource scope: no language override).
+    pub startup_editor: StartupEditor,
     /// Values that had the wrong type or an unknown enum member and were replaced by the
     /// default.
     pub problems: usize,
@@ -442,6 +541,49 @@ impl Reader<'_> {
         self.get(key, |v| {
             let s = v.as_str()?;
             table.iter().find(|(n, _)| *n == s).map(|(_, t)| *t)
+        })
+    }
+
+    /// Run `f` with the `[language]` overrides off: for settings whose scope is not
+    /// language-overridable.
+    pub(crate) fn without_language<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.language.take();
+        let value = f(self);
+        self.language = saved;
+        value
+    }
+
+    /// An array of strings: members of other types are dropped, counted as one problem.
+    pub(crate) fn strings(&mut self, key: &str) -> Vec<String> {
+        if let Some(Value::Array(items)) = self.raw(key) {
+            let strings: Vec<String> = items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            if strings.len() != items.len() {
+                tracing::warn!(key, "setting has non-string members; they are dropped");
+                self.problems += 1;
+            }
+            return strings;
+        }
+        self.get(key, |v| {
+            v.as_array().map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+        })
+    }
+
+    /// `files.encoding`: one of the bundle's `SUPPORTED_ENCODINGS` keys (the schema's enum).
+    pub(crate) fn encoding(&mut self, key: &str) -> String {
+        self.get(key, |v| {
+            let s = v.as_str()?;
+            // The default needs no look at the schema.
+            (s == "utf8"
+                || crate::schema::get(key)
+                    .is_some_and(|spec| spec.enum_values.iter().any(|e| e == s)))
+            .then(|| s.to_string())
         })
     }
 
@@ -562,8 +704,38 @@ fn window_settings(r: &mut Reader) -> WindowSettings {
             ],
         ),
         restore_fullscreen: r.bool("window.restoreFullscreen"),
+        new_window_dimensions: r.one_of(
+            "window.newWindowDimensions",
+            &[
+                ("default", NewWindowDimensions::Default),
+                ("inherit", NewWindowDimensions::Inherit),
+                ("offset", NewWindowDimensions::Offset),
+                ("maximized", NewWindowDimensions::Maximized),
+                ("fullscreen", NewWindowDimensions::Fullscreen),
+            ],
+        ),
+        open_folders_in_new_window: r.one_of("window.openFoldersInNewWindow", ON_OFF_DEFAULT),
+        open_files_in_new_window: r.one_of("window.openFilesInNewWindow", ON_OFF_DEFAULT),
+        confirm_before_close: r.one_of(
+            "window.confirmBeforeClose",
+            &[
+                ("always", ConfirmBeforeClose::Always),
+                ("keyboardOnly", ConfirmBeforeClose::KeyboardOnly),
+                ("never", ConfirmBeforeClose::Never),
+            ],
+        ),
+        open_without_arguments_in_new_window: r.one_of(
+            "window.openWithoutArgumentsInNewWindow",
+            &[("on", true), ("off", false)],
+        ),
     }
 }
+
+const ON_OFF_DEFAULT: &[(&str, OnOffDefault)] = &[
+    ("on", OnOffDefault::On),
+    ("off", OnOffDefault::Off),
+    ("default", OnOffDefault::Default),
+];
 
 fn hover_settings(r: &mut Reader) -> HoverSettings {
     let millis = |r: &mut Reader, key: &str| r.num(key).clamp(0.0, 1_073_741_824.0) as u64;
@@ -606,6 +778,14 @@ impl Settings {
         };
         let security = security_settings(&mut app);
         let window = window_settings(&mut app);
+        let hot_exit = app.one_of(
+            "files.hotExit",
+            &[
+                ("off", HotExit::Off),
+                ("onExit", HotExit::OnExit),
+                ("onExitAndWindowClose", HotExit::OnExitAndWindowClose),
+            ],
+        );
         let mut r = Reader {
             layers,
             language,
@@ -753,7 +933,63 @@ impl Settings {
             ),
             exclude: r.excludes("files.exclude"),
             watcher_exclude: r.excludes("files.watcherExclude"),
+            trim_trailing_whitespace: r.bool("files.trimTrailingWhitespace"),
+            trim_trailing_whitespace_in_regex_and_strings: r
+                .bool("files.trimTrailingWhitespaceInRegexAndStrings"),
+            insert_final_newline: r.bool("files.insertFinalNewline"),
+            trim_final_newlines: r.bool("files.trimFinalNewlines"),
+            encoding: r.encoding("files.encoding"),
+            auto_guess_encoding: r.bool("files.autoGuessEncoding"),
+            candidate_guess_encodings: r.strings("files.candidateGuessEncodings"),
+            save_conflict_resolution: r.one_of(
+                "files.saveConflictResolution",
+                &[
+                    ("askUser", SaveConflictResolution::AskUser),
+                    (
+                        "overwriteFileOnDisk",
+                        SaveConflictResolution::OverwriteFileOnDisk,
+                    ),
+                ],
+            ),
+            // The window-scope keys are not language-overridable (their bundle scope is 4).
+            restore_undo_stack: r.without_language(|r| r.bool("files.restoreUndoStack")),
+            participants_timeout_ms: r
+                .without_language(|r| r.num("files.participants.timeout"))
+                .max(0.0) as u64,
+            hot_exit,
+            default_language: r.without_language(|r| r.string("files.defaultLanguage")),
         };
+        let format_on_save_mode = r.one_of(
+            "editor.formatOnSaveMode",
+            &[
+                ("file", FormatOnSaveMode::File),
+                ("modifications", FormatOnSaveMode::Modifications),
+                (
+                    "modificationsIfAvailable",
+                    FormatOnSaveMode::ModificationsIfAvailable,
+                ),
+            ],
+        );
+        let startup_editor = r.without_language(|r| {
+            r.one_of(
+                "workbench.startupEditor",
+                &[
+                    ("none", StartupEditor::None),
+                    ("welcomePage", StartupEditor::WelcomePage),
+                    ("readme", StartupEditor::Readme),
+                    ("newUntitledFile", StartupEditor::NewUntitledFile),
+                    (
+                        "welcomePageInEmptyWorkbench",
+                        StartupEditor::WelcomePageInEmptyWorkbench,
+                    ),
+                    ("terminal", StartupEditor::Terminal),
+                    (
+                        "agentSessionsWelcomePage",
+                        StartupEditor::AgentSessionsWelcomePage,
+                    ),
+                ],
+            )
+        });
         let search = SearchSettings {
             exclude: r.excludes("search.exclude"),
             use_ignore_files: r.bool("search.useIgnoreFiles"),
@@ -798,6 +1034,8 @@ impl Settings {
             git,
             security,
             window,
+            format_on_save_mode,
+            startup_editor,
             problems: r.problems + app.problems,
         }
     }

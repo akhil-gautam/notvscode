@@ -502,7 +502,10 @@ class Gen:
         out["description"] = text or ""
         out["markdown"] = bool(mark)
         scope = get("scope")
-        out["scope"] = int(scope) if isinstance(scope, float) else 4
+        group_scope = category[2] if len(category) > 2 else None
+        # A property without a scope takes its group's (`registerConfiguration({scope, ...})`).
+        out["scope_explicit"] = isinstance(scope, float)
+        out["scope"] = int(scope) if isinstance(scope, float) else (group_scope or 4)
         tags = get("tags")
         out["tags"] = [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else []
         out["restricted"] = get("restricted") is True
@@ -579,7 +582,7 @@ class Gen:
             entries = self.rs.sc.entries(brace)
         except (ValueError, IndexError):
             return None
-        title = order = None
+        title = order = scope = None
         has_properties = False
         for key, vs, ve in entries:
             try:
@@ -592,6 +595,10 @@ class Gen:
                     node, _ = self.p.expr(vs)
                     v = self.value(node, brace)
                     order = int(v) if isinstance(v, float) and v == int(v) else v
+                elif key == "scope":
+                    node, _ = self.p.expr(vs)
+                    v = self.value(node, brace)
+                    scope = int(v) if isinstance(v, float) else None
                 elif key == "...":
                     node, _ = self.p.expr(vs)
                     base = self.pf.value(node, brace)
@@ -600,11 +607,13 @@ class Gen:
                             title = base["title"]
                         if isinstance(base.get("order"), float) and order is None:
                             order = int(base["order"])
+                        if isinstance(base.get("scope"), float) and scope is None:
+                            scope = int(base["scope"])
             except (Unresolvable, PF.Unresolved, PF.Unresolved.__mro__[0], ValueError, IndexError):
                 continue
         if not has_properties or not isinstance(title, str):
             return None
-        return title, order if isinstance(order, (int, float)) else None
+        return title, order if isinstance(order, (int, float)) else None, scope
 
     def discover(self):
         """Every (key, object start) of a setting registered by a property object."""
@@ -757,8 +766,9 @@ class Gen:
                         "minimum": prop.get("minimum"),
                         "maximum": prop.get("maximum"),
                         "order": prop.get("order"),
-                        "category": (title, order if isinstance(order, int) else None),
-                        "unresolved": "default" not in prop and False,
+                        "category": (title, order if isinstance(order, int) else None, None),
+                        "scope_explicit": True,
+                        "unresolved": False,
                     })
         return rows
 
@@ -810,6 +820,9 @@ class Gen:
                 counter = votes.get(".".join(parts[:n]))
                 if counter:
                     row["category"] = counter.most_common(1)[0][0]
+                    if (not row.get("scope_explicit") and row["key"].startswith("editor.")
+                            and row["category"][2]):
+                        row["scope"] = row["category"][2]
                     break
 
     def schema(self):
@@ -827,7 +840,8 @@ class Gen:
             if row is not None:
                 rows[key] = row
         self.pf.env = {}
-        editor_group = rows["editor.tabSize"]["category"] if "editor.tabSize" in rows else ("Editor", 5)
+        editor_group = (rows["editor.tabSize"]["category"] if "editor.tabSize" in rows
+                        else ("Editor", 5, 6))
         for row in self.editor_rows(editor_group):
             rows.setdefault(row["key"], row)
         for row in self.extension_rows():
@@ -837,7 +851,10 @@ class Gen:
         for key, row in rows.items():
             f = flags.get(key)
             if f:
-                row["scope"], row["restricted"] = f[0], bool(f[1]) or row["restricted"]
+                # The table is exact for application and machine scopes and for `restricted`.
+                if f[0] in (1, 2, 3):
+                    row["scope"] = f[0]
+                row["restricted"] = bool(f[1]) or row["restricted"]
         return rows
 
 
@@ -847,7 +864,7 @@ def encode(rows):
     NONE = 10**6
     order_of = {}
     for r in rows.values():
-        title, order = r["category"]
+        title, order = r["category"][:2]
         o = order if order is not None else NONE
         order_of[title] = min(order_of.get(title, NONE), o)
     ordered = sorted(order_of, key=lambda t: (order_of[t], t))

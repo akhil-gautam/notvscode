@@ -445,6 +445,20 @@ impl RestoreSetting {
     }
 }
 
+/// `nv_settings::RestoreWindows` is the setting's one definition; this is its restore-plan name.
+impl From<nv_settings::RestoreWindows> for RestoreSetting {
+    fn from(setting: nv_settings::RestoreWindows) -> Self {
+        use nv_settings::RestoreWindows as R;
+        match setting {
+            R::Preserve => RestoreSetting::Preserve,
+            R::All => RestoreSetting::All,
+            R::Folders => RestoreSetting::Folders,
+            R::One => RestoreSetting::One,
+            R::None => RestoreSetting::None,
+        }
+    }
+}
+
 impl fmt::Display for RestoreSetting {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
