@@ -45,7 +45,7 @@ impl Editor {
         }
         self.large_file = on;
         if on {
-            self.syntax = None;
+            self.syntax.set(None, self.version());
             self.syntax_seen = 0;
             self.symbols_reset();
             // Wrapping and folds go; the wrapping the view asked for is kept for later.
@@ -61,10 +61,14 @@ impl Editor {
             self.set_scroll_row(self.scroll_row());
         } else {
             self.syntax_seen = 0;
-            self.syntax = self
-                .grammar
-                .clone()
-                .map(|l| SyntaxState::new(l, &self.rope()));
+            // A sibling that left large-file mode first already built the document's state.
+            if !self.syntax.is_some() {
+                let state = self
+                    .grammar
+                    .clone()
+                    .map(|l| SyntaxState::new(l, &self.rope()));
+                self.syntax.set(state, self.version());
+            }
             self.symbols_reset();
             self.brackets.reset();
             if let Some(spec) = self.wrap_request.take() {

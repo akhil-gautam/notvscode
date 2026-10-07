@@ -1,3 +1,4 @@
+use crate::syntax_slot::SyntaxSlot;
 use crate::{
     commands::{CommandKind, find_command},
     language_config::{BracketConfig, PLAIN_TEXT_BRACKETS, bracket_config},
@@ -140,7 +141,7 @@ pub struct Editor {
     pub(crate) selections: Selections,
     pub options: EditorOptions,
     pub(crate) display_map: DisplayMap,
-    pub(crate) syntax: Option<SyntaxState>,
+    pub(crate) syntax: SyntaxSlot,
     /// The syntax state's [`SyntaxState::generation`] this editor last reacted to.
     pub(crate) syntax_seen: u64,
     /// The language syntax is built from (kept while a large file holds `syntax` back).
@@ -229,6 +230,16 @@ impl Editor {
         language: Option<Arc<Language>>,
         options: EditorOptions,
     ) -> Self {
+        Self::build(shared, language, options, None)
+    }
+
+    /// `syntax` is the document's state when an editor of it exists: it is shared, not built.
+    fn build(
+        shared: SharedBuffer,
+        language: Option<Arc<Language>>,
+        options: EditorOptions,
+        syntax: Option<SyntaxSlot>,
+    ) -> Self {
         let info = language_info(language.as_deref());
         // VS Code's `editor.tabSize` schema: minimum 1, maximum 100.
         let options = EditorOptions {
@@ -247,10 +258,16 @@ impl Editor {
                     && buffer.rope().len_utf16() > options.heap_operation_threshold,
             )
         };
-        let syntax = match (&language, large_file) {
-            (Some(l), false) => Some(SyntaxState::new(l.clone(), shared.borrow().rope())),
-            _ => None,
-        };
+        let syntax = syntax.unwrap_or_else(|| {
+            let version = shared.borrow().version();
+            SyntaxSlot::new(
+                match (&language, large_file) {
+                    (Some(l), false) => Some(SyntaxState::new(l.clone(), shared.borrow().rope())),
+                    _ => None,
+                },
+                version,
+            )
+        });
         let known_rows = shared.borrow().rope().len_lines() as u32;
         let reader = shared.borrow_mut().open_reader();
         Self {
@@ -314,10 +331,18 @@ impl Editor {
         }
         self.language = info;
         self.syntax_seen = 0;
-        self.syntax = match (&language, self.large_file) {
-            (Some(l), false) => Some(SyntaxState::new(l.clone(), &self.rope())),
-            _ => None,
+        // The state is the document's: a sibling that renamed it first already built it.
+        let shared_already = match (&language, self.large_file) {
+            (Some(l), false) => self.syntax.has_language(l),
+            (None, _) | (_, true) => !self.syntax.is_some(),
         };
+        if !shared_already {
+            let state = match (&language, self.large_file) {
+                (Some(l), false) => Some(SyntaxState::new(l.clone(), &self.rope())),
+                _ => None,
+            };
+            self.syntax.set(state, self.version());
+        }
         self.grammar = language;
         self.symbols = None;
         self.brackets.reset();
@@ -424,7 +449,7 @@ impl Editor {
 
     /// Syntax highlights inside `range` (empty for plain text or disabled syntax).
     pub fn highlights(&mut self, range: Range<usize>) -> Vec<(Range<usize>, HighlightId)> {
-        match &mut self.syntax {
+        match self.syntax.borrow_mut().as_mut() {
             Some(s) => s.highlights(range),
             None => Vec::new(),
         }
@@ -452,7 +477,7 @@ impl Editor {
         crate::brackets::marks(
             &mut self.brackets,
             &rope,
-            self.syntax.as_mut(),
+            self.syntax.borrow_mut().as_mut(),
             self.language.brackets,
             range,
             independent,
@@ -462,7 +487,7 @@ impl Editor {
     /// A background parse is running, or edits wait for one (a big text): the view polls
     /// [`Editor::poll_syntax`] until this is false. Never true for a text that parses in place.
     pub fn syntax_parsing(&self) -> bool {
-        self.syntax.as_ref().is_some_and(|s| {
+        self.syntax.borrow_mut().as_ref().is_some_and(|s| {
             s.is_parsing()
                 || (s.is_stale() && s.parses_in_background())
                 || s.generation() != self.syntax_seen
@@ -475,7 +500,7 @@ impl Editor {
     pub fn poll_syntax(&mut self) -> bool {
         let seen = self.syntax_seen;
         let mut generation = seen;
-        if let Some(s) = self.syntax.as_mut() {
+        if let Some(s) = self.syntax.borrow_mut().as_mut() {
             s.poll();
             generation = s.generation();
         }
@@ -491,8 +516,15 @@ impl Editor {
         changed
     }
 
-    pub fn syntax(&mut self) -> Option<&mut SyntaxState> {
-        self.syntax.as_mut()
+    /// The document's syntax state, shared with every view of it. Hold it briefly.
+    pub fn syntax(&mut self) -> Option<std::cell::RefMut<'_, SyntaxState>> {
+        std::cell::RefMut::filter_map(self.syntax.borrow_mut(), Option::as_mut).ok()
+    }
+
+    /// True when both editors show the same syntax state (one tree for a document and its
+    /// splits).
+    pub fn shares_syntax_with(&self, other: &Editor) -> bool {
+        self.syntax.same(&other.syntax)
     }
 
     /// Is the token at `offset` a string or comment? Like VS Code's
@@ -503,7 +535,8 @@ impl Editor {
     pub(crate) fn token_context(&mut self, offset: usize) -> TokenContext {
         let at_line_start = offset == self.line_start(self.row_of(offset));
         let probe = if at_line_start { offset } else { offset - 1 };
-        let Some(tree) = self.syntax.as_mut().and_then(|s| s.tree()) else {
+        let mut syntax = self.syntax.borrow_mut();
+        let Some(tree) = syntax.as_mut().and_then(|s| s.tree()) else {
             return TokenContext::default();
         };
         let mut ctx = TokenContext::default();
@@ -526,7 +559,7 @@ impl Editor {
     /// plain text always does (a TextMate model without a tokenizer answers `true`); a
     /// language only while its syntax tree exists (not after a timeout or when too large).
     pub(crate) fn has_accurate_tokens(&mut self) -> bool {
-        match &mut self.syntax {
+        match self.syntax.borrow_mut().as_mut() {
             Some(s) => s.tree().is_some(),
             None => true,
         }
@@ -535,7 +568,8 @@ impl Editor {
     /// Byte ranges of the strings and comments in the syntax tree, in order (VS Code's
     /// bracket pair tree ignores brackets in them). Empty without a tree.
     pub(crate) fn string_and_comment_ranges(&mut self) -> Vec<Range<usize>> {
-        let Some(tree) = self.syntax.as_mut().and_then(|s| s.tree()) else {
+        let mut syntax = self.syntax.borrow_mut();
+        let Some(tree) = syntax.as_mut().and_then(|s| s.tree()) else {
             return Vec::new();
         };
         let mut ranges = Vec::new();
@@ -565,6 +599,7 @@ impl Editor {
         if self.symbols.as_ref().is_none_or(|(v, _)| *v != version) {
             let symbols = self
                 .syntax
+                .borrow_mut()
                 .as_mut()
                 .map(nv_syntax::document_symbols)
                 .unwrap_or_default();
@@ -840,9 +875,6 @@ impl Editor {
     pub fn map_view_state(&mut self, changes: &ChangeSet, text_after: &Rope) {
         // A closer whose own char was deleted is gone, even if another closer moves in.
         self.autoclosed.retain(|&pos| !deletes(changes, pos));
-        if let Some(s) = &mut self.syntax {
-            s.edit(changes, text_after);
-        }
         if let Some(first) = changes.changed_ranges().first() {
             self.brackets.edited(first.start);
         }
@@ -870,6 +902,22 @@ impl Editor {
             self.apply_change(&change);
         }
         self.settle_autoclosed();
+        self.resync_syntax();
+    }
+
+    /// The state is edited by whichever editor of the file reads a change first. If the
+    /// editor that held the unread changes is gone, the state is behind the text: parse it
+    /// again from the text.
+    fn resync_syntax(&mut self) {
+        let version = self.version();
+        if self.syntax.applied() >= version || !self.syntax.is_some() {
+            return;
+        }
+        let state = self
+            .grammar
+            .clone()
+            .map(|l| SyntaxState::new(l, &self.rope()));
+        self.syntax.set(state, version);
     }
 
     /// Pull the changes other editors made to the shared text and map this editor's state
@@ -878,6 +926,7 @@ impl Editor {
     pub fn catch_up(&mut self) -> bool {
         let changes = self.buf_mut().read_changes(self.reader);
         if changes.is_empty() {
+            self.resync_syntax();
             return false;
         }
         for change in changes {
@@ -887,6 +936,7 @@ impl Editor {
         // may be gone), and the next one starts its own undo step.
         self.composing = false;
         self.settle_autoclosed();
+        self.resync_syntax();
         // The text may have shrunk under the viewport.
         self.set_scroll_row(self.scroll_row);
         true
@@ -927,6 +977,8 @@ impl Editor {
         if let Some(log) = &mut self.tracked {
             log.push(ChangeSet::clone(&change.changes));
         }
+        self.syntax
+            .edit(change.version, &change.changes, &change.text_after);
         self.map_view_state(&change.changes, &change.text_after);
     }
 
@@ -948,10 +1000,12 @@ impl Editor {
     /// map, folds, wrap, syntax tree, zones and find state. The diagnostics and semantic tokens the
     /// text carries are copied, so a new view of a file with errors shows them at once.
     pub fn sibling(&self) -> Editor {
-        let mut other = Editor::from_shared(
+        // One syntax state per document: the split reads the tree this editor keeps current.
+        let mut other = Editor::build(
             self.shared.clone(),
             self.grammar.clone(),
             self.options.clone(),
+            Some(self.syntax.clone()),
         );
         other.wrap_request = self.wrap_request;
         other.set_large_file(self.large_file);

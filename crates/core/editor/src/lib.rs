@@ -27,6 +27,7 @@ pub mod semantic;
 pub mod snippet;
 mod snippet_session;
 pub mod sticky;
+mod syntax_slot;
 pub mod testing;
 pub mod words;
 mod wrapping;

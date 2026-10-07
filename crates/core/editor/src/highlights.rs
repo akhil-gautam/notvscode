@@ -139,7 +139,7 @@ impl Editor {
             let found = crate::brackets::match_pair(
                 &mut self.brackets,
                 &rope,
-                self.syntax.as_mut(),
+                self.syntax.borrow_mut().as_mut(),
                 config,
                 head,
             );
@@ -149,7 +149,7 @@ impl Editor {
                     crate::brackets::enclosing_pair(
                         &mut self.brackets,
                         &rope,
-                        self.syntax.as_mut(),
+                        self.syntax.borrow_mut().as_mut(),
                         config,
                         head,
                     ),
