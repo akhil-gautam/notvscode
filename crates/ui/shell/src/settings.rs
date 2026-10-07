@@ -550,7 +550,11 @@ pub fn edit_settings_file(path: &Path, change: &Change) -> Result<bool, EditErro
     // Any syntax error refuses the write, as VS Code does (`hasParseErrors`, error 11): the
     // store would keep the last good contents and the edit would silently do nothing.
     // Trailing commas and empty content are allowed.
-    if !text.trim().is_empty() && nv_settings::Layer::parse_value(&text).is_err() {
+    // Empty is what holds no tokens: blank, a BOM, or only comments (`allowEmptyContent`).
+    let empty = nv_jsonc::strip_comments(text.trim_start_matches('\u{feff}'))
+        .trim()
+        .is_empty();
+    if !empty && nv_settings::Layer::parse_value(&text).is_err() {
         return Err(EditError::NotAnObject);
     }
     let edited = match change {

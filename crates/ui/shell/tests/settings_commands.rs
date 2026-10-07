@@ -506,12 +506,24 @@ fn a_settings_file_with_a_syntax_error_is_not_edited(cx: &mut TestAppContext) {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
         }
     }
-    for fine in ["", "  \n", "{\n  // c\n  \"a\": 1,\n}\n"] {
+    for fine in [
+        "",
+        "  \n",
+        "// only a comment\n",
+        "/* block */\n",
+        "\u{feff}",
+        "{\n  // c\n  \"a\": 1,\n}\n",
+    ] {
         let path = tmp_file(&h, "settings.json", fine);
         assert_eq!(
             edit_settings_file(&path, &Change::Set("b".into(), json!(2))),
             Ok(true),
             "{fine:?}"
+        );
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            nv_settings::Layer::parse_value(&after).is_ok_and(|v| v["b"] == 2),
+            "{fine:?} -> {after:?}"
         );
     }
 }
