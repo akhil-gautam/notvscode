@@ -685,3 +685,37 @@ fn a_focused_toast_is_a_list_whose_list_keys_leave_the_explorer_alone(cx: &mut T
         );
     }
 }
+
+#[gpui::test]
+fn list_keys_with_the_search_results_focused_leave_the_explorer_alone(cx: &mut TestAppContext) {
+    // The search results take their own keys; no `list.*` command finds a list there.
+    let h = setup(cx);
+    workspace(&h, cx);
+    select_main_rs(&h, cx);
+    let before = tree(&h, cx);
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "main");
+    cx.executor()
+        .advance_clock(nv_shell::search_view::SEARCH_ON_TYPE_DELAY);
+    cx.run_until_parked();
+    h.click(cx, "search-row-1");
+    cx.run_until_parked();
+    let results_focused = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, window, _| wb.search_results_focused(window))
+            .unwrap()
+    };
+    assert!(results_focused(&h, cx), "the results have the focus");
+    assert!(!h.context_true(cx, "listFocus"));
+    for keys in ["cmd-left", "shift-cmd-up"] {
+        cx.simulate_keystrokes(h.any, keys);
+        cx.run_until_parked();
+        assert_eq!(tree(&h, cx), before, "{keys}: nothing collapsed");
+        assert_eq!(selected(&h, cx).as_deref(), Some("src/main.rs"), "{keys}");
+        assert!(
+            results_focused(&h, cx),
+            "{keys}: the results keep the focus"
+        );
+    }
+}
