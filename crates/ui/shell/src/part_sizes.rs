@@ -1,6 +1,6 @@
 //! The sizes of the side bar, the secondary side bar and the panel, and the rules for
 //! changing them (VS Code's `Layout` sizes and splitview `snap`). Pure: no gpui.
-use crate::layout::{AUX_BAR_WIDTH, PANEL_HEIGHT, PanelPosition, SIDEBAR_WIDTH};
+use crate::layout::{AUX_BAR_WIDTH, PanelPosition, SIDEBAR_WIDTH};
 
 /// `SidebarPart.minimumWidth`.
 pub const SIDEBAR_MIN: f32 = 170.0;
@@ -56,13 +56,17 @@ fn finite_or(v: f32, fallback: f32) -> f32 {
 
 impl PartSizes {
     /// `min(300, W/4)` for the side bars (our constants where a quarter of the window is
-    /// wider) and the panel's height.
+    /// wider) and `H/3` for the bottom panel's height. The bundle's `Layout.load` sets
+    /// `PANEL_SIZE.defaultValue = isBottom ? mainContainerDimension.height / 3 : width / 4`
+    /// (workbench.desktop.main.js offset 18579190, next to `Math.min(300, r.width/4)` for the
+    /// side bars); `mainContainerDimension` is the whole window, so H includes the title bar
+    /// and status bar. The panel sits at the bottom here, so only the `H/3` branch applies.
     pub fn defaults(window: (f32, f32)) -> PartSizes {
         let quarter = finite_or(window.0, 0.0) / 4.0;
         PartSizes {
             sidebar: SIDEBAR_WIDTH.min(quarter),
             aux: AUX_BAR_WIDTH.min(quarter),
-            panel: PANEL_HEIGHT,
+            panel: finite_or(window.1, 0.0) / 3.0,
         }
     }
 

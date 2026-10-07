@@ -186,7 +186,7 @@ fn toggling_parts_reflows_the_cards(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let panel = rect(h.bounds(cx, "panel-card").unwrap());
     assert_eq!(panel[3], 868.);
-    assert_eq!(panel[1], 868. - layout::PANEL_HEIGHT);
+    assert_eq!(panel[1], 868. - (layout::REFERENCE_WINDOW.1 / 3.0));
     assert_eq!(rect(h.bounds(cx, "editor-card").unwrap())[3], panel[1] - 4.);
 }
 

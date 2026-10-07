@@ -4,13 +4,19 @@ use nv_shell::part_sizes::{DragOutcome::*, Part::*, *};
 #[test]
 fn defaults_follow_min_of_the_constant_and_a_quarter_of_the_window() {
     let d = PartSizes::defaults((1440.0, 900.0));
-    assert_eq!((d.sidebar, d.aux, d.panel), (300.0, 292.0, 200.0));
+    assert_eq!((d.sidebar, d.aux, d.panel), (300.0, 292.0, 300.0));
     let d = PartSizes::defaults((800.0, 600.0));
     assert_eq!(
         (d.sidebar, d.aux),
         (200.0, 200.0),
         "W/4 under the constants"
     );
+    // The panel's default is a third of the window height (bundle `height / 3`), never a
+    // fixed number.
+    assert_eq!(d.panel, 200.0);
+    assert_eq!(PartSizes::defaults((1440.0, 900.0)).panel, 300.0);
+    assert_eq!(PartSizes::defaults((1200.0, 800.0)).panel, 800.0 / 3.0);
+    assert_eq!(PartSizes::default_of(Panel, (1000.0, 1200.0)), 400.0);
 }
 
 #[test]

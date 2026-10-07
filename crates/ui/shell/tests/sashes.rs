@@ -158,9 +158,15 @@ fn the_panel_sash_resizes_the_panel_height_and_cannot_cross_the_editors_minimum(
     reference_window(&h, cx);
     cx.simulate_keystrokes(h.any, "cmd-j");
     cx.run_until_parked();
-    assert_eq!(height(&h, cx, "panel-card"), layout::PANEL_HEIGHT);
+    assert_eq!(
+        height(&h, cx, "panel-card"),
+        (layout::REFERENCE_WINDOW.1 / 3.0)
+    );
     drag_by(&h, cx, "sash-panel", 0.0, -100.0);
-    assert_eq!(height(&h, cx, "panel-card"), layout::PANEL_HEIGHT + 100.0);
+    assert_eq!(
+        height(&h, cx, "panel-card"),
+        (layout::REFERENCE_WINDOW.1 / 3.0) + 100.0
+    );
     // Dragged to the top of the window the editor keeps its minimum height.
     let from = center(&h, cx, "sash-panel");
     let top = point(from.x, px(0.0));
@@ -170,7 +176,7 @@ fn the_panel_sash_resizes_the_panel_height_and_cannot_cross_the_editors_minimum(
         editor >= nv_shell::part_sizes::EDITOR_MIN_HEIGHT,
         "the editor kept {editor}"
     );
-    assert!(height(&h, cx, "panel-card") > layout::PANEL_HEIGHT + 100.0);
+    assert!(height(&h, cx, "panel-card") > (layout::REFERENCE_WINDOW.1 / 3.0) + 100.0);
 }
 
 #[gpui::test]

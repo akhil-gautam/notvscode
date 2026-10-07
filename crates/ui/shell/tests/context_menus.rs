@@ -1044,6 +1044,11 @@ fn the_panel_tab_menu_starts_with_hiding_that_view(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_panel_tab_menu_is_anchored_at_the_bottom_centre_of_the_tab(cx: &mut TestAppContext) {
     let h = setup(cx);
+    // A short window, so the panel (a third of the height) is too low for the menu to fit
+    // below its tabs.
+    gpui::VisualTestContext::from_window(h.any, cx)
+        .simulate_resize(gpui::size(px(900.0), px(400.0)));
+    cx.run_until_parked();
     show_panel(&h, cx);
     right_click_selector(&h, cx, "panel-tab-output");
     let tab = h.bounds(cx, "panel-tab-item-output").expect("drawn");

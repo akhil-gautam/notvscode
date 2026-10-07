@@ -56,7 +56,12 @@ fn maximize_gives_the_panel_the_editor_area(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(h.any, "cmd-j");
     cx.run_until_parked();
     let normal = h.bounds(cx, "panel-card").unwrap();
-    assert_eq!(normal.size.height, px(nv_shell::layout::PANEL_HEIGHT));
+    // The default bottom panel is a third of the window's height (bundle `height / 3`).
+    let window_height = h
+        .window
+        .update(cx, |_, w, _| w.viewport_size().height.as_f32())
+        .unwrap();
+    assert_eq!(normal.size.height, px(window_height / 3.0));
     h.click(cx, "panel-maximize");
     assert_eq!(state(&h, cx), (true, PanelView::Terminal, true));
     assert!(
@@ -64,7 +69,7 @@ fn maximize_gives_the_panel_the_editor_area(cx: &mut TestAppContext) {
         "the editor area is hidden"
     );
     let max = h.bounds(cx, "panel-card").unwrap();
-    assert!(max.size.height > normal.size.height * 3.);
+    assert!(max.size.height > normal.size.height * 2.);
     h.click(cx, "panel-maximize");
     assert!(!state(&h, cx).2);
     h.bounds(cx, "editor-card").expect("back");

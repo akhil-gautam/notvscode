@@ -221,8 +221,6 @@ pub const PANEL_TAB_INDICATOR_BOTTOM: f32 = 6.;
 pub const PANEL_ACTION_GAP: f32 = 4.;
 /// `.markers-panel .message-box-container { padding-left: 20px; line-height: 22px }`.
 pub const PANEL_MESSAGE_PADDING: f32 = 20.;
-/// Panel card height when shown (VS Code's initial panel size is not in the reference).
-pub const PANEL_HEIGHT: f32 = 200.;
 /// The terminal tabs list: 120px wide in a bottom panel (`_getLastListWidth`), 22px rows
 /// inset 4px (`.modern-ui .monaco-pane-view .pane-body .monaco-list-row`) with 8px padding
 /// (`.modern-ui-tabs … .terminal-tabs-entry`), the codicon 4px before the title.
