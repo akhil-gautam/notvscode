@@ -10,6 +10,12 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // Settings the menu bar reads (menus.rs MENU_SETTINGS).
+    "editor.minimap.enabled",
+    "editor.renderControlCharacters",
+    "workbench.sideBar.location",
+    "workbench.editor.showTabs",
+    "workbench.editor.editorActionsLocation",
     "keybindings.json",
     // A status bar entry id.
     "status.workspaceTrust",
