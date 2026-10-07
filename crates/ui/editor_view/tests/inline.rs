@@ -112,7 +112,8 @@ fn a_hint_widens_the_row_but_not_the_buffer_columns() {
         .find(|r| r.kind == RectKind::Cursor)
         .expect("a cursor");
     // "f(a: 1" is six chars before the cursor.
-    assert_eq!(cursor.x, TEXT_X + (CHAR * 6.0).round());
+    // A bar of 2px starts a pixel left of its character.
+    assert_eq!(cursor.x, TEXT_X + (CHAR * 6.0).round() - 1.0);
     assert_eq!(ed.display_point(3).column, 3);
 }
 
@@ -131,8 +132,14 @@ fn the_caret_is_drawn_after_a_before_hint_and_before_an_after_hint() {
             .expect("a cursor")
             .x
     };
-    assert_eq!(cursor_x(InjectSide::Before), TEXT_X + (CHAR * 5.0).round());
-    assert_eq!(cursor_x(InjectSide::After), TEXT_X + (CHAR * 2.0).round());
+    assert_eq!(
+        cursor_x(InjectSide::Before),
+        TEXT_X + (CHAR * 5.0).round() - 1.0
+    );
+    assert_eq!(
+        cursor_x(InjectSide::After),
+        TEXT_X + (CHAR * 2.0).round() - 1.0
+    );
 }
 
 #[test]

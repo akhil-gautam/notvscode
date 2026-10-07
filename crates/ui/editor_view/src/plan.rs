@@ -7,7 +7,8 @@ use nv_editor::{
     SelectionHighlightOptions, SemanticToken, Squiggle, ZoneId,
 };
 use nv_settings::{
-    DisplaySettings, LineNumbers, RenderFinalNewline, ShowFoldingControls, WordWrap,
+    CursorStyle, DisplaySettings, LineNumbers, RenderFinalNewline, RenderLineHighlight,
+    ShowFoldingControls, WordWrap,
 };
 use nv_syntax::HighlightId;
 use nv_text::Affinity;
@@ -456,6 +457,37 @@ pub struct ViewState {
     pub line_numbers: LineNumbers,
     /// `editor.renderFinalNewline`.
     pub render_final_newline: RenderFinalNewline,
+    /// `editor.cursorStyle` and the advance of a typical half-width character (a block over
+    /// a tab or a line end is that wide).
+    pub cursor_style: CursorStyle,
+    pub char_width: f32,
+    /// `editor.renderLineHighlight` and `renderLineHighlightOnlyWhenFocus`.
+    pub line_highlight: RenderLineHighlight,
+    pub line_highlight_only_when_focus: bool,
+    /// The theme has a current-line border ([`crate::EditorStyle::line_highlight_border`]).
+    pub line_highlight_border: bool,
+    /// The wrapping follows the viewport (`isViewportWrapping`): every row of a cursor's
+    /// line is highlighted, not only the cursor's row.
+    pub viewport_wrapping: bool,
+}
+
+/// `min(cursorWidth, typicalHalfwidthCharacterWidth)` when `cursorWidth > 0`, else 2: the
+/// bar of the `line` cursor style.
+pub fn line_cursor_width(setting: u32, char_width: f32) -> f32 {
+    if setting == 0 {
+        2.0
+    } else {
+        (setting as f32).min(char_width)
+    }
+}
+
+/// The grapheme under a block or wide line cursor, drawn in the cursor's text colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CursorGlyph {
+    pub row: u32,
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
 }
 
 /// What a line number shows (`_getLineRenderLineNumber`).
@@ -709,6 +741,17 @@ pub enum RectKind {
     Line(LineKind),
     /// A diff pane's changed characters.
     Text(TextKind),
+    /// The current line's margin overlay (`current-line-margin`), as wide as the gutter.
+    CurrentLineMargin,
+    /// The 2px (1px in high contrast) frame of `current-line-exact`, in the content
+    /// (`margin: false`) or the margin; `no_right` drops the margin's right edge when the
+    /// content is highlighted too (`current-line-margin-both`).
+    CurrentLineBorder {
+        margin: bool,
+        no_right: bool,
+    },
+    /// The unfilled box of the `block-outline` cursor.
+    CursorOutline,
     /// A ruler (`.view-ruler`): a 1px line, in its own colour or `editorRuler.foreground`.
     Ruler {
         color: Option<u32>,
@@ -934,6 +977,8 @@ pub struct RenderPlan {
     pub overview: Option<crate::overview::OverviewPlan>,
     /// The blanks to mark, per row in view (`editor.renderWhitespace`).
     pub whitespace: Vec<crate::whitespace::WhitespaceRow>,
+    /// The graphemes under the block and wide line cursors.
+    pub cursor_glyphs: Vec<CursorGlyph>,
     /// The space advance the marks were sized for.
     pub space_width: f32,
 }
@@ -1577,26 +1622,91 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             }
         }
     }
-    // Current line: every cursor's row, hidden while any selection is non-empty (VS Code
-    // `_selectionIsEmpty = selections.every(isEmpty)`).
-    if sels.iter().all(|s| s.is_empty()) {
-        let mut highlighted: Vec<u32> = Vec::new();
+    // Current line (VS Code `$zt`): the content overlay needs every selection empty, the
+    // margin one ignores the selections; "only when focus" asks for the editor's focus.
+    let line_focus = !state.line_highlight_only_when_focus || state.focused;
+    let content_on = matches!(
+        state.line_highlight,
+        RenderLineHighlight::Line | RenderLineHighlight::All
+    ) && sels.iter().all(|s| s.is_empty())
+        && line_focus;
+    let margin_on = matches!(
+        state.line_highlight,
+        RenderLineHighlight::Gutter | RenderLineHighlight::All
+    ) && line_focus;
+    if content_on || margin_on {
+        // The cursors' own rows (`current-line-exact`).
+        let mut exact: Vec<u32> = Vec::new();
         for s in touching() {
-            let Some(ix) = line_at(s.head, s.affinity) else {
-                continue;
-            };
-            let row = lines[ix].row;
-            if highlighted.contains(&row) || !in_view(row) {
+            if let Some(ix) = line_at(s.head, s.affinity) {
+                let row = lines[ix].row;
+                if in_view(row) && !exact.contains(&row) {
+                    exact.push(row);
+                }
+            }
+        }
+        // With viewport wrapping every row of a cursor's line is highlighted.
+        let rope = editor.rope();
+        let on_cursor_line = |l: &DisplayLine| {
+            let Some(r) = l.buffer_row else { return false };
+            let range = rope.line_range(r as usize);
+            let first = sels.partition_point(|s| s.end() < range.start);
+            sels[first..]
+                .iter()
+                .take_while(|s| s.start() <= range.end)
+                .any(|s| s.head >= range.start && s.head <= range.end)
+        };
+        let content_width = m.scroll_width(line_count, state.max_line_width);
+        for l in lines.iter().filter(|l| in_view(l.row)) {
+            let is_exact = exact.contains(&l.row);
+            if !is_exact && !(state.viewport_wrapping && on_cursor_line(l)) {
                 continue;
             }
-            highlighted.push(row);
-            rects.push(Rect::new(
-                RectKind::CurrentLine,
-                text_x,
-                y_of(row),
-                (content_right - text_x).max(0.0),
-                m.line_height,
-            ));
+            let y = y_of(l.row);
+            if content_on {
+                rects.push(Rect::new(
+                    RectKind::CurrentLine,
+                    text_x,
+                    y,
+                    (content_right - text_x).max(0.0),
+                    m.line_height,
+                ));
+            }
+            if margin_on {
+                rects.push(Rect::new(
+                    RectKind::CurrentLineMargin,
+                    0.0,
+                    y,
+                    text_x,
+                    m.line_height,
+                ));
+            }
+            if is_exact && state.line_highlight_border {
+                if content_on {
+                    rects.push(Rect::new(
+                        RectKind::CurrentLineBorder {
+                            margin: false,
+                            no_right: false,
+                        },
+                        origin_x,
+                        y,
+                        content_width.max(m.content_width(line_count)),
+                        m.line_height,
+                    ));
+                }
+                if margin_on {
+                    rects.push(Rect::new(
+                        RectKind::CurrentLineBorder {
+                            margin: true,
+                            no_right: content_on,
+                        },
+                        0.0,
+                        y,
+                        text_x,
+                        m.line_height,
+                    ));
+                }
+            }
         }
     }
     // Selections, VS Code `SelectionsOverlay` with `roundedSelection`.
@@ -1949,7 +2059,11 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             }
         }
     }
+    // Cursors (`Flt._prepareRender`): the style decides the box; a blinking-off phase draws
+    // none of them.
+    let mut cursor_glyphs = Vec::new();
     if state.focused && state.cursor_visible {
+        let rope = editor.rope();
         for s in touching() {
             let Some(ix) = line_at(s.head, s.affinity) else {
                 continue;
@@ -1958,17 +2072,68 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             if !in_view(l.row) {
                 continue;
             }
+            let y = y_of(l.row);
             // VS Code places the cursor at the rounded left of its position.
-            let x = measure
-                .x_for_index(l, l.text_index(s.head - l.buffer_start))
-                .round();
-            rects.push(Rect::new(
-                RectKind::Cursor,
-                origin_x + x,
-                y_of(l.row),
-                m.cursor_width,
-                m.line_height,
-            ));
+            let x0 = measure.x_for_index(l, l.text_index(s.head - l.buffer_start));
+            let left = x0.round();
+            let grapheme = editor.grapheme_at(s.head);
+            let glyph = |cursor_glyphs: &mut Vec<CursorGlyph>| {
+                if !grapheme.is_empty() {
+                    cursor_glyphs.push(CursorGlyph {
+                        row: l.row,
+                        x: origin_x + left,
+                        y,
+                        text: rope.slice(grapheme.clone()).into_owned(),
+                    });
+                }
+            };
+            match state.cursor_style {
+                CursorStyle::Line | CursorStyle::LineThin => {
+                    let line = state.cursor_style == CursorStyle::Line;
+                    let width = if line { m.cursor_width } else { 1.0 };
+                    // A bar of 2px or more starts a pixel left of the character.
+                    let shift = if width >= 2.0 && left >= 1.0 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    rects.push(Rect::new(
+                        RectKind::Cursor,
+                        origin_x + left - shift,
+                        y,
+                        width,
+                        m.line_height,
+                    ));
+                    if line && width > 2.0 {
+                        glyph(&mut cursor_glyphs);
+                    }
+                }
+                style => {
+                    // The grapheme's width, a typical character for a tab, a line end or
+                    // anything under a pixel.
+                    let measured = if grapheme.is_empty() {
+                        0.0
+                    } else {
+                        measure.x_for_index(l, l.text_index(grapheme.end - l.buffer_start)) - x0
+                    };
+                    let tab = !grapheme.is_empty() && rope.slice(grapheme.clone()) == "\t";
+                    let w = if tab || measured < 1.0 {
+                        state.char_width
+                    } else {
+                        measured
+                    };
+                    let (kind, top, h) = match style {
+                        CursorStyle::BlockOutline => (RectKind::CursorOutline, 0.0, m.line_height),
+                        CursorStyle::Underline => (RectKind::Cursor, m.line_height - 2.0, 2.0),
+                        CursorStyle::UnderlineThin => (RectKind::Cursor, m.line_height - 1.0, 1.0),
+                        _ => (RectKind::Cursor, 0.0, m.line_height),
+                    };
+                    rects.push(Rect::new(kind, origin_x + left, y + top, w, h));
+                    if style == CursorStyle::Block {
+                        glyph(&mut cursor_glyphs);
+                    }
+                }
+            }
         }
     }
     // Scrollbar: content is every row plus a viewport below the last (scrollBeyondLastLine).
@@ -2117,6 +2282,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         sticky: None,
         overview: None,
         whitespace,
+        cursor_glyphs,
         space_width: state.whitespace.space_width,
     }
 }

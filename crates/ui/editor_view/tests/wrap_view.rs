@@ -163,7 +163,7 @@ fn a_continuation_row_text_starts_with_the_wrap_indent() {
     assert_eq!(p.rows[1].text, "    ghij ");
     let cursor = of_kind(&p, RectKind::Cursor);
     assert_eq!(cursor.len(), 1);
-    assert_eq!((cursor[0].0, cursor[0].1), (70.0 + 4.0 * 8.0, 20.0));
+    assert_eq!((cursor[0].0, cursor[0].1), (70.0 + 4.0 * 8.0 - 1.0, 20.0));
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn the_cursor_on_a_row_end_is_drawn_at_the_end_of_that_row() {
     let mut ed = wrapped(W, 10, WrapIndent::None);
     cursor_at(&mut ed, 10, Affinity::Before);
     let c = of_kind(&plan(&mut ed, &state()), RectKind::Cursor);
-    assert_eq!((c[0].0, c[0].1), (70.0 + 80.0, 0.0));
+    assert_eq!((c[0].0, c[0].1), (70.0 + 80.0 - 1.0, 0.0));
     cursor_at(&mut ed, 10, Affinity::After);
     let c = of_kind(&plan(&mut ed, &state()), RectKind::Cursor);
     assert_eq!((c[0].0, c[0].1), (70.0, 20.0));

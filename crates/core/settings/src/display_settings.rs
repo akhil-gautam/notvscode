@@ -62,8 +62,9 @@ pub enum LineNumbers {
     Interval,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CursorStyle {
+    #[default]
     Line,
     Block,
     Underline,
@@ -72,10 +73,11 @@ pub enum CursorStyle {
     UnderlineThin,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RenderLineHighlight {
     None,
     Gutter,
+    #[default]
     Line,
     All,
 }

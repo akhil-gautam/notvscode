@@ -46,6 +46,22 @@ pub(crate) fn next_grapheme(ed: &Editor, offset: usize) -> usize {
             .unwrap_or(line.len())
 }
 
+impl Editor {
+    /// The grapheme cluster that starts at `offset` within its line: empty at a line end.
+    /// Reads a bounded window, so a cursor on a huge line costs nothing.
+    pub fn grapheme_at(&self, offset: usize) -> std::ops::Range<usize> {
+        const WINDOW: usize = 64;
+        let rope = self.rope();
+        let end = rope.line_range(rope.byte_to_line(offset)).end;
+        if offset >= end {
+            return offset..offset;
+        }
+        let text = rope.slice(offset..(offset + WINDOW).min(end));
+        let len = text.graphemes(true).next().map_or(0, str::len);
+        offset..offset + len
+    }
+}
+
 /// Replace every range with `f(range)` = (new head, goal). `select` keeps anchors. The
 /// affinity of a moved head is `After`.
 fn move_each(

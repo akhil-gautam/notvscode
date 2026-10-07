@@ -111,7 +111,7 @@ row 0 y=0.0 n=1 \"fn main() {\" [2:keyword 1:- 4:function 2:punctuation.bracket 
 row 1 y=18.0 n=2* \"    let x = 1;\" [4:- 3:keyword.storage.type 5:- 1:number 1:punctuation.delimiter]
 row 2 y=36.0 n=3 \"}\" [1:punctuation.bracket]
 CurrentLine x=66.0 y=18.0 w=334.0 h=18.0
-Cursor x=95.0 y=18.0 w=2.0 h=18.0
+Cursor x=94.0 y=18.0 w=2.0 h=18.0
 ScrollbarThumb x=386.0 y=0.0 w=14.0 h=32.0 r=4/4/4/4
 ";
     assert_eq!(snap, expected);
@@ -134,7 +134,7 @@ Selection x=80.0 y=18.0 w=10.0 h=18.0
 SelectionCutout x=80.0 y=18.0 w=10.0 h=18.0 r=3/0/0/0
 Selection x=73.0 y=0.0 w=14.0 h=18.0 r=3/3/3/0
 Selection x=66.0 y=18.0 w=14.0 h=18.0 r=3/0/3/3
-Cursor x=80.0 y=18.0 w=2.0 h=18.0
+Cursor x=79.0 y=18.0 w=2.0 h=18.0
 ScrollbarThumb x=386.0 y=0.0 w=14.0 h=40.0 r=4/4/4/4
 ";
     assert_eq!(snap, expected);
@@ -213,7 +213,7 @@ fn tabs_expand_and_cursors_sit_at_visual_columns() {
     let mut ed = editor("\t|x");
     let snap = plan(&mut ed, &focused()).snapshot();
     assert!(snap.contains("row 0 y=0.0 n=1* \"    x\""), "{snap}");
-    assert!(snap.contains("Cursor x=95.0"), "{snap}");
+    assert!(snap.contains("Cursor x=94.0"), "{snap}");
 }
 
 #[test]
@@ -325,7 +325,7 @@ fn horizontal_scroll_shifts_the_text_and_sizes_a_12px_scrollbar() {
         snap.starts_with("text_x=66.0 numbers_right=40.0 scroll_x=20.0\n"),
         "{snap}"
     );
-    assert!(snap.contains("Cursor x=82.0 y=0.0"), "{snap}");
+    assert!(snap.contains("Cursor x=81.0 y=0.0"), "{snap}");
     assert!(snap.contains("CurrentLine x=66.0 y=0.0 w=334.0"), "{snap}");
     assert!(
         snap.contains("HorizontalScrollbarThumb x=79.0 y=42.0 w=225.0 h=12.0 r=4/4/4/4"),

@@ -55,6 +55,8 @@ pub struct Prepaint {
     /// The wrap indicator of each row that has one, with its x and y in the element.
     wrap_indicators: Vec<(ShapedLine, f32, f32)>,
     numbers: Vec<(ShapedLine, f32, bool)>,
+    /// The graphemes under block and wide line cursors, shaped, with their x and y.
+    cursor_glyphs: Vec<(ShapedLine, f32, f32)>,
     style: EditorStyle,
     focused: bool,
     /// The vertical and horizontal sliders' opacity and state.
@@ -105,6 +107,24 @@ fn paint_whitespace(
             Err(err) => tracing::warn!(%err, "failed to build whitespace marks"),
         }
     }
+}
+
+/// A transparent box with `editor.lineHighlightBorder` all round (or on three sides).
+fn paint_frame(window: &mut Window, style: &EditorStyle, quad: &gpui::PaintQuad, no_right: bool) {
+    let Some(border) = style.line_highlight_border else {
+        return;
+    };
+    let w = px(style.line_highlight_border_width);
+    let mut q = quad.clone();
+    q.background = gpui::transparent_black().into();
+    q.border_widths = gpui::Edges {
+        top: w,
+        right: if no_right { px(0.) } else { w },
+        bottom: w,
+        left: w,
+    };
+    q.border_color = border;
+    window.paint_quad(q);
 }
 
 /// The overview ruler: background, the marks in their lanes, the cursors in the full lane,
@@ -615,7 +635,10 @@ impl Element for EditorElement {
                 digit_width: digit_width.as_f32(),
                 width: bounds.size.width.as_f32(),
                 height: bounds.size.height.as_f32(),
-                cursor_width: style.cursor_width.as_f32(),
+                cursor_width: plan::line_cursor_width(
+                    style.display.cursor_width,
+                    char_width.as_f32(),
+                ),
                 minimap_width: 0.0,
                 folding: style.folding
                     && style.display.folding
@@ -809,6 +832,12 @@ impl Element for EditorElement {
                 },
                 line_numbers: style.display.line_numbers,
                 render_final_newline: style.display.render_final_newline,
+                cursor_style: style.display.cursor_style,
+                char_width: char_width.as_f32(),
+                line_highlight: style.display.render_line_highlight,
+                line_highlight_only_when_focus: style.display.render_line_highlight_only_when_focus,
+                line_highlight_border: style.line_highlight_border.is_some(),
+                viewport_wrapping: view.viewport_wrapping,
                 inlay_font_size: style.inlay_paint(nv_display::InlayKind::Other).font_size,
                 fold: plan::FoldViewState {
                     controls_hover: view.fold_hover,
@@ -908,6 +937,14 @@ impl Element for EditorElement {
             let hints = hint_lines(window, &style, &plan, &lines_out);
             let fold_icons = fold_icons(window, &style, &plan);
             let wrap_indicators = wrap_indicators(window, &style, &plan);
+            let cursor_glyphs = plan
+                .cursor_glyphs
+                .iter()
+                .map(|g| {
+                    let run = plain_run(&style, g.text.len(), style.cursor_text);
+                    (shape(window, &style, g.text.clone(), &[run]), g.x, g.y)
+                })
+                .collect();
             // The find widget fits the editor's width: draw it again once that changes.
             if view.editor.find_state().revealed
                 && view.layout.as_ref().map(|l| l.bounds.size.width) != Some(bounds.size.width)
@@ -968,6 +1005,7 @@ impl Element for EditorElement {
                 hints,
                 fold_icons,
                 wrap_indicators,
+                cursor_glyphs,
                 numbers,
                 style,
                 focused: state.focused,
@@ -1033,8 +1071,20 @@ impl Element for EditorElement {
                 if matches!(
                     r.kind,
                     RectKind::Line(LineKind::Inserted | LineKind::Removed)
+                        | RectKind::CurrentLineMargin
                 ) {
                     paint(window, r);
+                }
+            }
+            // The margin's frame (`current-line-exact-margin`), without the right edge where
+            // the content's overlay continues it.
+            for r in &plan.rects {
+                if let RectKind::CurrentLineBorder {
+                    margin: true,
+                    no_right,
+                } = r.kind
+                {
+                    paint_frame(window, style, &quad(r), no_right);
                 }
             }
         });
@@ -1088,6 +1138,14 @@ impl Element for EditorElement {
                         q.border_color = border;
                     }
                     window.paint_quad(q);
+                }
+                // `current-line-exact`: a frame over the row's overlay.
+                if let RectKind::CurrentLineBorder {
+                    margin: false,
+                    no_right,
+                } = r.kind
+                {
+                    paint_frame(window, style, &quad(r), no_right);
                 }
                 // `box-sizing: border-box` with a 1px border where the theme has one.
                 if matches!(
@@ -1163,8 +1221,24 @@ impl Element for EditorElement {
                 }
             }
             paint_whitespace(window, style, origin, lh, plan);
-            for r in plan.rects.iter().filter(|r| r.kind == RectKind::Cursor) {
-                paint(window, r);
+            for r in &plan.rects {
+                match r.kind {
+                    RectKind::Cursor => paint(window, r),
+                    // A transparent box with a 1px border.
+                    RectKind::CursorOutline => {
+                        let mut q = quad(r);
+                        q.border_widths = gpui::Edges::all(px(1.));
+                        q.border_color = style.cursor;
+                        window.paint_quad(q);
+                    }
+                    _ => {}
+                }
+            }
+            for (glyph, x, y) in &prepaint.cursor_glyphs {
+                let at = point(origin.x + px(*x), origin.y + px(*y));
+                if let Err(err) = glyph.paint(at, lh, TextAlign::Left, None, window, cx) {
+                    tracing::warn!(%err, "failed to paint the character under the cursor");
+                }
             }
         });
         window.with_content_mask(Some(ContentMask { bounds }), |window| {

@@ -53,6 +53,14 @@ pub struct EditorStyle {
     pub line_number_dimmed: Hsla,
     /// `editorRuler.foreground`.
     pub ruler: Hsla,
+    /// The grapheme under a block or wide line cursor: `editorCursor.background`, else the
+    /// inverse of the cursor colour (`Color.opposite()`).
+    pub cursor_text: Hsla,
+    /// `editor.lineHighlightBorder`, when the current line has a frame: the theme has no
+    /// (or a transparent) `editor.lineHighlightBackground`, or sets the border itself.
+    pub line_highlight_border: Option<Hsla>,
+    /// 2px; 1px in the high-contrast themes.
+    pub line_highlight_border_width: f32,
     /// `scrollbarSlider.background`, `.hoverBackground` and `.activeBackground`.
     pub scrollbar_thumb: Hsla,
     pub scrollbar_thumb_hover: Hsla,
@@ -590,6 +598,14 @@ impl FindStyle {
     }
 }
 
+/// `border: 2px solid`, `1px` where `isHighContrast` (`Df(type)`).
+pub fn line_highlight_border_width(kind: nv_theme::RegistryType) -> f32 {
+    match kind {
+        nv_theme::RegistryType::HcDark | nv_theme::RegistryType::HcLight => 1.0,
+        _ => 2.0,
+    }
+}
+
 pub fn hsla(c: nv_theme::Rgba) -> Hsla {
     Rgba {
         r: c.r,
@@ -636,6 +652,29 @@ impl EditorStyle {
                     hsla(nv_theme::Rgba { a: a as f32, ..c })
                 }),
             ruler: color("editorRuler.foreground"),
+            cursor_text: {
+                let c = theme.color("editorCursor.foreground");
+                theme
+                    .color("editorCursor.background")
+                    .map(hsla)
+                    .unwrap_or_else(|| match c {
+                        Some(c) => hsla(nv_theme::Rgba {
+                            r: 1.0 - c.r,
+                            g: 1.0 - c.g,
+                            b: 1.0 - c.b,
+                            a: c.a,
+                        }),
+                        None => foreground,
+                    })
+            },
+            line_highlight_border: {
+                let background = theme.color("editor.lineHighlightBackground");
+                (background.is_none_or(|c| c.a <= 0.0)
+                    || theme.defines("editor.lineHighlightBorder"))
+                .then(|| theme.color("editor.lineHighlightBorder").map(hsla))
+                .flatten()
+            },
+            line_highlight_border_width: line_highlight_border_width(theme.registry_type()),
             scrollbar_thumb: color("scrollbarSlider.background"),
             scrollbar_thumb_hover: color("scrollbarSlider.hoverBackground"),
             scrollbar_thumb_active: color("scrollbarSlider.activeBackground"),
@@ -762,7 +801,10 @@ impl EditorStyle {
             Ruler { color } => Some(color.map(|c| gpui::rgba(c).into()).unwrap_or(self.ruler)),
             BracketMatch => Some(self.highlights.bracket_background),
             SelectionHighlight => Some(self.highlights.selection_background),
-            Cursor => Some(self.cursor),
+            Cursor | CursorOutline => Some(self.cursor),
+            CurrentLineMargin if focused => self.line_highlight,
+            CurrentLineMargin => self.inactive_line_highlight,
+            CurrentLineBorder { .. } => self.line_highlight_border,
             StickyShadow => Some(self.sticky.shadow),
             StickyBorder => self.sticky.border,
             ScrollbarThumb | HorizontalScrollbarThumb => Some(self.scrollbar_thumb),
