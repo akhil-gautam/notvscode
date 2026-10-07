@@ -730,3 +730,21 @@ fn show_error_keeps_its_signature_and_adds_an_error_notification(cx: &mut TestAp
     assert_eq!(texts(&h, cx), ["plain failure"]);
     assert_eq!(visible(&h, cx).len(), 1);
 }
+
+#[gpui::test]
+fn copy_text_copies_the_raw_message_with_its_lines_and_full_length(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let long = format!("first line\nsecond line\n{}", "x".repeat(1200));
+    let id = notify(&h, cx, Severity::Error, &long).unwrap();
+    // The display text is flattened and cut; the clipboard gets what was given.
+    let shown = h
+        .window
+        .update(cx, |wb, _, _| wb.notifications().get(id).unwrap().text().to_string())
+        .unwrap();
+    assert_ne!(shown, long);
+    h.window
+        .update(cx, |wb, _, cx| wb.copy_notification_text(id, cx))
+        .unwrap();
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some(long.as_str()));
+}

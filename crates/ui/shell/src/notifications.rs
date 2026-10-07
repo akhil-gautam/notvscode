@@ -822,11 +822,15 @@ impl Workbench {
             MenuAction::SecondaryAction(id, index) => {
                 self.run_secondary_action(id, index, window, cx)
             }
-            MenuAction::CopyText(id) => {
-                if let Some(n) = self.notif.model.get(id) {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(n.text().to_string()));
-                }
-            }
+            MenuAction::CopyText(id) => self.copy_notification_text(id, cx),
+        }
+    }
+
+    /// "Copy Text": the message as it was given (`message.raw` in the bundle's
+    /// `copyNotificationMessage`), not the one-line display text.
+    pub fn copy_notification_text(&mut self, id: NotificationId, cx: &mut Context<Self>) {
+        if let Some(n) = self.notif.model.get(id) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(n.raw_message().to_string()));
         }
     }
 
