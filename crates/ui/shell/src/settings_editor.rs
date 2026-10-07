@@ -518,6 +518,31 @@ impl SettingsEditor {
         self.inputs.get(key).map(|c| c.input.clone())
     }
 
+    /// The folder the editor lists the Workspace tab of.
+    pub fn folder(&self) -> Option<&std::path::Path> {
+        self.folder.as_deref()
+    }
+
+    /// Test hook: `write_to` for `folder` as if typed there.
+    #[doc(hidden)]
+    pub fn write_for_test(
+        &mut self,
+        scope: Scope,
+        folder: Option<std::path::PathBuf>,
+        key: &str,
+        value: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.write_to(
+            scope,
+            folder,
+            Change::Set(key.to_string(), value.into()),
+            window,
+            cx,
+        );
+    }
+
     /// The scope tabs: User, and Workspace while a folder is open.
     pub fn tabs(&self) -> Vec<Scope> {
         if self.folder.is_some() {
@@ -748,6 +773,11 @@ impl SettingsEditor {
         let editor = cx.weak_entity();
         self.act(cx, window, move |wb, window, cx| {
             if scope == Scope::Workspace && wb.folder != folder {
+                // Never written into another folder, and never silently.
+                wb.show_error(
+                    "Unable to write into workspace settings: the folder changed.".to_string(),
+                );
+                cx.notify();
                 return;
             }
             let result = wb.edit_settings(scope, &change, window, cx);

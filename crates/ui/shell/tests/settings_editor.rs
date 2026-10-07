@@ -1046,3 +1046,98 @@ fn a_pending_workspace_edit_is_not_written_into_a_folder_opened_during_the_debou
         "the pending edit is lost, as on a window reload"
     );
 }
+
+/// A folder switch re-syncs the Settings editor even when nothing applies: untrusted to
+/// untrusted changes no trust, and a broken settings file in the new folder applies nothing.
+/// A Workspace-tab write then goes to the new folder and its refusal is shown.
+#[gpui::test]
+fn a_folder_switch_resyncs_the_editor_and_a_write_that_cannot_go_through_is_shown(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    user_settings(cx, &h, "{\n}\n");
+    let (a, b) = (h.dir.join("a"), h.dir.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(b.join(".vscode")).unwrap();
+    let b_file = b.join(".vscode").join("settings.json");
+    std::fs::write(&b_file, "{ \"editor.tabSize\": 2 \"x\": 1 }").unwrap();
+    // Both folders are remembered as untrusted, so the switch changes no trust.
+    for dir in [&b, &a] {
+        git::open_folder(&h, cx, dir);
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.set_workspace_trust(false, window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+    open(&h, cx);
+    h.click(cx, "settings-tab-workspace");
+    let canon = |p: &PathBuf| p.canonicalize().unwrap();
+    assert_eq!(
+        state(&h, cx, |e| e.folder().map(PathBuf::from)),
+        Some(canon(&a))
+    );
+    git::open_folder(&h, cx, &b);
+    assert_eq!(
+        state(&h, cx, |e| e.folder().map(PathBuf::from)),
+        Some(canon(&b)),
+        "the editor follows the folder although B's settings file is broken"
+    );
+    // A write on the Workspace tab goes to B, whose file is refused with the nls 26084 text.
+    let ed = view(&h, cx);
+    h.window
+        .update(cx, |_, window, cx| {
+            ed.update(cx, |ed, cx| {
+                ed.set_value("editor.insertSpaces", serde_json::json!(false), window, cx)
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        read(&b_file),
+        "{ \"editor.tabSize\": 2 \"x\": 1 }",
+        "the broken file is not edited"
+    );
+    assert_eq!(
+        h.status_message(cx).as_deref(),
+        Some(
+            "Unable to write into workspace settings. Please open the workspace settings to correct errors/warnings in the file and try again."
+        )
+    );
+}
+
+/// The write-time guard on its own: an edit for a folder the window no longer has open is
+/// dropped with a message, and nothing is created in the folder that is open.
+#[gpui::test]
+fn a_workspace_write_for_another_folder_is_dropped_with_a_message(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    user_settings(cx, &h, "{\n}\n");
+    let (a, b) = (h.dir.join("a"), h.dir.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    git::open_folder(&h, cx, &b);
+    open(&h, cx);
+    h.click(cx, "settings-tab-workspace");
+    let ed = view(&h, cx);
+    h.window
+        .update(cx, |_, window, cx| {
+            ed.update(cx, |ed, cx| {
+                ed.write_for_test(
+                    Scope::Workspace,
+                    Some(a.clone()),
+                    "editor.tabSize",
+                    3,
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!b.join(".vscode").exists());
+    assert_eq!(
+        h.status_message(cx).as_deref(),
+        Some("Unable to write into workspace settings: the folder changed.")
+    );
+}

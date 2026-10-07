@@ -282,6 +282,10 @@ impl Workbench {
             reload_every_workspace_settings,
         ));
         self.reload_workspace_settings(window, cx);
+        // Whether the folder's settings applied or not (a broken or unreadable file applies
+        // nothing, and untrusted to untrusted changes no trust), the Settings editor follows
+        // the folder: its Workspace tab and its pending edits belong to the new one.
+        self.sync_settings_editor(cx);
         self.on_folder_changed(window, cx);
         self.sync_editor_state(window, cx);
         // The window has the new folder and its trust: the startup dialog, if the rules ask.
