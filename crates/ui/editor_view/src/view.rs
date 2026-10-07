@@ -88,6 +88,10 @@ pub enum EditorEvent {
     },
     /// `editor.action.toggleStickyScroll`: the host writes `editor.stickyScroll.enabled`.
     StickyScrollToggleRequested,
+    /// An editor with a large file (`editor.largeFileOptimizations`: over 20 MiB or 300 000
+    /// lines) was attached to the view: the host warns once that the display features are
+    /// off (VS Code's `largeFileOptimizationsWarner` runs on every model change).
+    LargeFileNotice,
 }
 
 /// What the rows of a frame depend on: a frame with the same key reuses the last one's rows
@@ -418,6 +422,14 @@ impl EditorView {
         };
         this.sync_folding_options();
         this.sync_display_options();
+        if this.editor.is_large_file() {
+            // Nobody has subscribed yet: say it once the creating update is over.
+            cx.spawn(async move |this, cx| {
+                this.update(cx, |_, cx| cx.emit(EditorEvent::LargeFileNotice))
+                    .ok();
+            })
+            .detach();
+        }
         this
     }
 
@@ -602,6 +614,9 @@ impl EditorView {
         self.reveal_x = false;
         self.autoscroll = None;
         cx.emit(EditorEvent::Changed);
+        if self.editor.is_large_file() {
+            cx.emit(EditorEvent::LargeFileNotice);
+        }
         cx.notify();
     }
 

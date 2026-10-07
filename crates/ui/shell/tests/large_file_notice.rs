@@ -1,0 +1,168 @@
+//! The large-file warner: the notice text and actions, "Forcefully Enable Features" writing
+//! the setting, "Don't Show Again" for the session, and the notice when a big file opens.
+mod support;
+
+use gpui::TestAppContext;
+use nv_shell::large_file::{
+    FORCE_ENABLE_COMMAND, NEVER_SHOW_AGAIN_COMMAND, NOTICE_ID, large_file_notification,
+    notice_message,
+};
+use nv_workspace::notifications::{NotificationId, Severity};
+use support::{Harness, setup};
+
+const MESSAGE: &str = "big.log: tokenization, wrapping, folding, codelens, word highlighting and sticky scroll have been turned off for this large file in order to reduce memory usage and avoid freezing or crashing.";
+
+fn user_settings(cx: &mut TestAppContext, h: &Harness, json: &str) -> std::path::PathBuf {
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, json).unwrap();
+    let p = path.clone();
+    cx.update(|cx| nv_shell::load_user_settings(cx, p));
+    cx.run_until_parked();
+    path
+}
+
+fn notices(h: &Harness, cx: &mut TestAppContext) -> Vec<(NotificationId, Severity, String)> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .map(|n| (n.id(), n.severity(), n.text().to_string()))
+                .collect()
+        })
+        .unwrap()
+}
+
+fn show(h: &Harness, cx: &mut TestAppContext) -> Option<NotificationId> {
+    let id = h
+        .window
+        .update(cx, |wb, _, cx| wb.show_large_file_notice("big.log", cx))
+        .unwrap();
+    cx.run_until_parked();
+    id
+}
+
+fn action(h: &Harness, cx: &mut TestAppContext, id: NotificationId, index: usize) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_notification_action(id, index, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[test]
+fn the_notice_has_the_vs_code_text_and_actions() {
+    assert_eq!(notice_message("big.log"), MESSAGE);
+    let spec = large_file_notification("big.log");
+    assert_eq!(spec.id.as_deref(), Some(NOTICE_ID));
+    assert_eq!(NOTICE_ID, "editor.contrib.largeFileOptimizationsWarner");
+    assert_eq!(spec.severity, Some(Severity::Info));
+    assert_eq!(spec.message, MESSAGE);
+    let labels: Vec<_> = spec
+        .actions
+        .primary
+        .iter()
+        .map(|a| a.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Don't Show Again", "Forcefully Enable Features"]);
+    assert_eq!(
+        spec.actions.primary[0].command.as_deref(),
+        Some(NEVER_SHOW_AGAIN_COMMAND)
+    );
+    assert_eq!(
+        spec.actions.primary[1].command.as_deref(),
+        Some(FORCE_ENABLE_COMMAND)
+    );
+    assert!(spec.actions.secondary.is_empty());
+}
+
+#[gpui::test]
+fn force_enable_writes_the_setting_and_asks_for_a_reopen(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = user_settings(cx, &h, "{}\n");
+    let id = show(&h, cx).expect("the notice shows");
+    action(&h, cx, id, 1);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains(r#""editor.largeFileOptimizations": false"#),
+        "{text}"
+    );
+    let n = notices(&h, cx);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].1, Severity::Info);
+    assert_eq!(
+        n[0].2,
+        "Please reopen file in order for this setting to take effect."
+    );
+}
+
+#[gpui::test]
+fn a_failed_write_is_an_error_notification(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    // A settings file that is not valid JSON is refused rather than overwritten.
+    let path = user_settings(cx, &h, "{ \"a\": \n");
+    let id = show(&h, cx).expect("the notice shows");
+    action(&h, cx, id, 1);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ \"a\": \n");
+    // The load error of the broken file is there too; the write's own error is the new one.
+    let n = notices(&h, cx);
+    assert!(
+        n.iter()
+            .any(|(_, severity, text)| *severity == Severity::Error
+                && text.starts_with("Unable to write into user settings")),
+        "{n:?}"
+    );
+    assert!(
+        n.iter()
+            .all(|(_, _, text)| !text.starts_with("Please reopen"))
+    );
+}
+
+#[gpui::test]
+fn dont_show_again_suppresses_the_notice_for_the_session(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let id = show(&h, cx).expect("the first notice shows");
+    assert_eq!(notices(&h, cx).len(), 1);
+    action(&h, cx, id, 0);
+    assert!(notices(&h, cx).is_empty(), "the notice closed");
+    assert_eq!(show(&h, cx), None);
+    assert!(notices(&h, cx).is_empty());
+}
+
+#[gpui::test]
+fn choosing_an_action_closes_the_notification(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    user_settings(cx, &h, "{}\n");
+    let id = show(&h, cx).unwrap();
+    action(&h, cx, id, 1);
+    assert!(
+        notices(&h, cx).iter().all(|(n, _, _)| *n != id),
+        "the warning is gone"
+    );
+}
+
+#[gpui::test]
+fn opening_a_big_file_shows_the_notice_once(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    user_settings(cx, &h, "{}\n");
+    let big = h.file("big.log", &"aaaa\n".repeat(300_001));
+    h.open(cx, &big);
+    let n = notices(&h, cx);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].2, MESSAGE);
+    // A small file adds nothing.
+    let small = h.file("small.log", "aaaa\n");
+    h.open(cx, &small);
+    assert_eq!(notices(&h, cx).len(), 1);
+}
+
+#[gpui::test]
+fn with_the_setting_off_a_big_file_opens_without_the_notice(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    user_settings(cx, &h, r#"{ "editor.largeFileOptimizations": false }"#);
+    let big = h.file("big.log", &"aaaa\n".repeat(300_001));
+    h.open(cx, &big);
+    assert!(notices(&h, cx).is_empty());
+}

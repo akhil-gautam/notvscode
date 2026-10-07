@@ -135,6 +135,7 @@ fn register_zoom_commands(reg: &mut Registry<AppHandler>) {
 pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
     register_setting_toggles(reg);
     register_zoom_commands(reg);
+    crate::large_file::register_large_file_commands(reg);
     for cmd in nv_editor::COMMANDS
         .iter()
         .chain(nv_editor::DISPLAY_COMMANDS)

@@ -986,6 +986,7 @@ impl Workbench {
             read_only: loaded.meta.read_only,
             tab_size,
             insert_spaces,
+            large_file_optimizations: settings.editor.display.large_file_optimizations,
             ..EditorOptions::default()
         };
         // A reload goes on from the old editor's version: see `Buffer::starting_at_version`.

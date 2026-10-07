@@ -187,7 +187,8 @@ impl Editor {
         opts: &SelectionHighlightOptions,
         text_focused: bool,
     ) -> Rc<[Range<usize>]> {
-        if !opts.enabled {
+        // `isTooLargeForTokenization`: no occurrence search over a huge text.
+        if !opts.enabled || self.large_file {
             return Rc::from([]);
         }
         let key = SelectionKey {

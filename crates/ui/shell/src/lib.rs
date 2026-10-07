@@ -27,6 +27,7 @@ pub mod hover;
 pub mod keyboard;
 pub mod keys;
 pub mod labels;
+pub mod large_file;
 pub mod layout;
 pub mod lsp;
 pub mod markdown_view;

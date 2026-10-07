@@ -268,6 +268,9 @@ impl Editor {
 
     /// The stuck lines for the current scroll position and viewport.
     pub fn sticky_state(&mut self, kind: StickyModel, max_line_count: u32) -> StickyState {
+        if self.large_file {
+            return StickyState::default();
+        }
         let model = self.sticky_model(kind);
         self.sticky_state_of(&model, max_line_count)
     }
@@ -275,6 +278,9 @@ impl Editor {
     /// [`Editor::sticky_state`] over the last tree built for `kind`, however old (a view
     /// rebuilds 50 ms after a change, as VS Code does); one is built when there is none.
     pub fn sticky_state_stale(&mut self, kind: StickyModel, max_line_count: u32) -> StickyState {
+        if self.large_file {
+            return StickyState::default();
+        }
         let last = self
             .sticky_models
             .iter()

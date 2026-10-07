@@ -17,6 +17,7 @@ pub mod indentation;
 mod injections;
 mod input;
 pub mod language_config;
+pub mod large_file;
 mod lines;
 mod mouse;
 mod movement;

@@ -32,6 +32,9 @@ pub struct EditorOptions {
     pub read_only: bool,
     /// `editor.scrollBeyondLastLine`: the last line can scroll up to the top of the viewport.
     pub scroll_beyond_last_line: bool,
+    /// `editor.largeFileOptimizations`: a file over 20 MiB or 300 000 lines turns the display
+    /// features off (see [`crate::large_file`]).
+    pub large_file_optimizations: bool,
 }
 
 impl Default for EditorOptions {
@@ -44,6 +47,7 @@ impl Default for EditorOptions {
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             read_only: false,
             scroll_beyond_last_line: true,
+            large_file_optimizations: true,
         }
     }
 }
@@ -132,6 +136,12 @@ pub struct Editor {
     pub options: EditorOptions,
     pub(crate) display_map: DisplayMap,
     pub(crate) syntax: Option<SyntaxState>,
+    /// The language syntax is built from (kept while a large file holds `syntax` back).
+    pub(crate) grammar: Option<Arc<Language>>,
+    /// Too large for tokenization: decided when the editor is made (see [`crate::large_file`]).
+    pub(crate) large_file: bool,
+    /// The wrapping the view asked for while the file is large, applied if it stops being.
+    pub(crate) wrap_request: Option<nv_display::WrapSpec>,
     pub(crate) language: LanguageInfo,
     scroll_row: f32,
     viewport_rows: u32,
@@ -216,7 +226,18 @@ impl Editor {
             tab_size: options.tab_size.clamp(1, MAX_TAB_SIZE),
             ..options
         };
-        let syntax = language.map(|l| SyntaxState::new(l, shared.borrow().rope()));
+        let large_file = {
+            let buffer = shared.borrow();
+            crate::large_file::too_large_for_tokenization(
+                options.large_file_optimizations,
+                buffer.rope().len_utf16(),
+                buffer.rope().len_lines(),
+            )
+        };
+        let syntax = match (&language, large_file) {
+            (Some(l), false) => Some(SyntaxState::new(l.clone(), shared.borrow().rope())),
+            _ => None,
+        };
         let known_rows = shared.borrow().rope().len_lines() as u32;
         let reader = shared.borrow_mut().open_reader();
         Self {
@@ -226,6 +247,9 @@ impl Editor {
             display_map: DisplayMap::new(options.tab_size),
             options,
             syntax,
+            grammar: language,
+            large_file,
+            wrap_request: None,
             language: info,
             scroll_row: 0.0,
             viewport_rows: 40,
@@ -274,7 +298,11 @@ impl Editor {
             return;
         }
         self.language = info;
-        self.syntax = language.map(|l| SyntaxState::new(l, &self.rope()));
+        self.syntax = match (&language, self.large_file) {
+            (Some(l), false) => Some(SyntaxState::new(l.clone(), &self.rope())),
+            _ => None,
+        };
+        self.grammar = language;
         self.symbols = None;
         self.brackets.reset();
         self.refresh_folding();
@@ -495,6 +523,10 @@ impl Editor {
             self.symbols = Some((version, symbols));
         }
         self.symbols.as_ref().map_or(&[], |(_, s)| s)
+    }
+
+    pub(crate) fn symbols_reset(&mut self) {
+        self.symbols = None;
     }
 
     /// The last outline [`Editor::document_symbols`] built, and whether it is for the
@@ -868,8 +900,13 @@ impl Editor {
     /// map, folds, wrap, syntax tree, zones and find state. The diagnostics and semantic tokens the
     /// text carries are copied, so a new view of a file with errors shows them at once.
     pub fn sibling(&self) -> Editor {
-        let language = self.syntax.as_ref().map(|s| s.language().clone());
-        let mut other = Editor::from_shared(self.shared.clone(), language, self.options.clone());
+        let mut other = Editor::from_shared(
+            self.shared.clone(),
+            self.grammar.clone(),
+            self.options.clone(),
+        );
+        other.wrap_request = self.wrap_request;
+        other.set_large_file(self.large_file);
         other.diagnostics = self.diagnostics.clone();
         other.diagnostics_generation = self.diagnostics_generation;
         other.semantic_tokens = self.semantic_tokens.clone();

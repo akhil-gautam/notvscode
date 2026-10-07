@@ -9,6 +9,11 @@ impl Editor {
     /// Wrap every line at `spec` (`None`: no wrap). Keeps the model position at the top of the
     /// viewport at the top. Returns whether anything changed.
     pub fn set_wrap(&mut self, spec: Option<WrapSpec>) -> bool {
+        if self.large_file {
+            // The display stays unwrapped; the spec is kept for `reevaluate_large_file`.
+            self.wrap_request = spec;
+            return false;
+        }
         self.rewrap_keeping_top(|map, rope| map.set_wrap(rope, spec))
     }
 

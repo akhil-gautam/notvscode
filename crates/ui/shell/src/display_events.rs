@@ -8,7 +8,7 @@ impl Workbench {
     /// A display event of a view. True when it is used up.
     pub(crate) fn on_display_event(
         &mut self,
-        _id: DocId,
+        id: DocId,
         from: EntityId,
         ev: &EditorEvent,
         window: &mut Window,
@@ -17,6 +17,10 @@ impl Workbench {
         match ev {
             EditorEvent::StickyScrollToggleRequested => {
                 self.toggle_sticky_scroll(Some(from), window, cx);
+                true
+            }
+            EditorEvent::LargeFileNotice => {
+                self.warn_large_file(id, cx);
                 true
             }
             _ => false,

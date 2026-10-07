@@ -816,7 +816,7 @@ const PLACEHOLDER: &str = "\u{22ef}";
 impl Editor {
     pub fn set_folding_options(&mut self, options: FoldingOptions) {
         self.fold_options = options;
-        if options.enabled {
+        if self.folding_enabled() {
             self.refresh_folding();
         } else {
             self.folding = FoldingModel::default();
@@ -830,7 +830,7 @@ impl Editor {
 
     /// `editor.folding` and not a file too large for tokenization (Task 20).
     pub fn folding_enabled(&self) -> bool {
-        self.fold_options.enabled
+        self.fold_options.enabled && !self.large_file
     }
 
     /// How many buffer rows the display keeps showing against their folds until the next
@@ -1092,7 +1092,7 @@ impl Editor {
 
     /// Hand the model's hidden rows and the placeholder injections to the display. Returns
     /// whether either changed.
-    fn push_hidden(&mut self) -> bool {
+    pub(crate) fn push_hidden(&mut self) -> bool {
         self.fold_exposed.clear();
         let rope = self.rope();
         self.push_hidden_in(&rope)
