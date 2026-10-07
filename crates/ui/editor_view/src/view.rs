@@ -678,6 +678,8 @@ impl EditorView {
         self.highlight = Default::default();
         self.marked = None;
         self.autoscroll = None;
+        // A big text parses in the background: poll for its tree, as `set_editor` does.
+        self.start_syntax_poll(cx);
         cx.emit(EditorEvent::Changed);
         cx.notify();
     }

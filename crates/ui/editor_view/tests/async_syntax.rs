@@ -127,3 +127,27 @@ fn a_tree_a_row_build_took_in_still_recolours_the_rows(cx: &mut TestAppContext) 
     );
     assert!(coloured(cx), "the rows carry the tree's colours");
 }
+
+#[gpui::test]
+fn replacing_the_editor_with_a_big_text_polls_for_its_tree(cx: &mut TestAppContext) {
+    // A diff pane's editor is replaced when the text changes.
+    let editor = editor_with("|fn a() {}\n", Some("rust"), EditorOptions::default());
+    let (view, cx) = open(cx, editor);
+    assert!(!view.read_with(cx, |v, _| v.syntax_poll_active()));
+    let big = editor_with(
+        &format!("|{}", big_source()),
+        Some("rust"),
+        EditorOptions::default(),
+    );
+    view.update(cx, |v, cx| v.replace_editor_keeping_view(big, |o| o, cx));
+    assert!(view.read_with(cx, |v, _| v.syntax_poll_active()));
+    tick_until_idle(&view, cx);
+    frame(cx);
+    assert!(
+        view.read_with(cx, |v, _| v.last_plan().is_some_and(|p| p
+            .rows
+            .iter()
+            .any(|r| r.runs.iter().any(|run| run.highlight.is_some())))),
+        "the replaced editor's rows are coloured"
+    );
+}
