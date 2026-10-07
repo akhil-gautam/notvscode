@@ -291,7 +291,14 @@ impl Workbench {
             }
             PaneKind::Settings => {
                 let wb = cx.entity().downgrade();
-                let editor = cx.new(|cx| crate::settings_editor::SettingsEditor::new(wb, cx));
+                let store = self.settings.clone();
+                let trusted = self.is_workspace_trusted();
+                let has_folder = self.folder.is_some();
+                let editor = cx.new(|cx| {
+                    crate::settings_editor::SettingsEditor::new(
+                        wb, store, trusted, has_folder, window, cx,
+                    )
+                });
                 let focus = editor.focus_handle(cx);
                 (editor.into(), focus)
             }

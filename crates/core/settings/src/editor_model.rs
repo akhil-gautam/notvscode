@@ -323,6 +323,29 @@ fn glob(pattern: &str, key: &str) -> bool {
     true
 }
 
+/// The groups from the top of the table of contents down to group `id`: `(id, label)` each.
+/// Commonly Used is a group of its own; an unknown id is an empty path.
+pub fn group_path(id: &str) -> Vec<(String, String)> {
+    if id == COMMONLY_USED {
+        return vec![(COMMONLY_USED.into(), "Commonly Used".into())];
+    }
+    let layout = layout();
+    let Some(mut at) = layout.groups.iter().position(|g| g.id == id) else {
+        return Vec::new();
+    };
+    let mut path = Vec::new();
+    loop {
+        let g = &layout.groups[at];
+        path.push((g.id.clone(), g.label.clone()));
+        match g.parent {
+            Some(p) => at = p,
+            None => break,
+        }
+    }
+    path.reverse();
+    path
+}
+
 pub struct SettingsModel<'a> {
     store: &'a SettingsStore,
     scope: Scope,

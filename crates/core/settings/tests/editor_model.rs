@@ -363,3 +363,17 @@ fn restricted_and_application_keys_stay_gated_through_the_model() {
     let row = &model.rows(&query("@id:security.workspace.trust.enabled"))[0];
     assert_eq!(row.value, json!(true));
 }
+
+#[test]
+fn group_paths_run_from_the_top_group_down() {
+    use nv_settings::editor_model::group_path;
+    let path = group_path("editor/cursor");
+    let ids: Vec<&str> = path.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["editor", "editor/cursor"]);
+    assert_eq!(path[1].1, "Cursor");
+    assert_eq!(
+        group_path("commonlyUsed"),
+        [("commonlyUsed".to_string(), "Commonly Used".to_string())]
+    );
+    assert!(group_path("nope").is_empty());
+}

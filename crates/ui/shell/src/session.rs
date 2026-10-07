@@ -332,7 +332,7 @@ impl Workbench {
         // A group none of whose tabs can come back is not made.
         let comes_back = |t: &TabSession| match t {
             TabSession::File { path, .. } => std::fs::metadata(path).is_ok_and(|m| m.is_file()),
-            TabSession::Pane { pane } => pane == "workspaceTrust",
+            TabSession::Pane { pane } => pane == "workspaceTrust" || pane == "settings",
             TabSession::Untitled { .. } => false,
         };
         let kept: Vec<usize> = (0..ws.groups.len())

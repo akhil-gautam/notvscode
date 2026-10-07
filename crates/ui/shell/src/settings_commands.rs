@@ -243,13 +243,14 @@ impl Workbench {
         self.open_pane(PaneKind::Settings, window, cx);
         if let Some(view) = self.settings_editor_view() {
             view.update(cx, |editor, cx| {
-                editor.show(scope, query.unwrap_or(""), cx);
+                editor.show(scope, query.unwrap_or(""), window, cx);
             });
         }
         cx.notify();
     }
 
-    pub(crate) fn settings_editor_view(&self) -> Option<Entity<SettingsEditor>> {
+    #[doc(hidden)]
+    pub fn settings_editor_view(&self) -> Option<Entity<SettingsEditor>> {
         self.documents
             .iter()
             .filter_map(|d| d.pane.as_ref())
@@ -468,25 +469,25 @@ impl Workbench {
             use SettingsAction as A;
             use SettingsFocus as F;
             match action {
-                A::Search | A::SuggestFilters => editor.set_focus_target(F::Search, cx),
+                A::Search | A::SuggestFilters | A::FocusSearchFromSettings => {
+                    editor.focus_search(window, cx)
+                }
                 A::ClearSearchResults => {
-                    editor.set_query("", cx);
-                    editor.set_focus_target(F::Search, cx);
+                    editor.set_query_now("", cx);
+                    editor.focus_search(window, cx);
                 }
                 A::FocusList | A::FocusFromSearch | A::FocusFromSearchOnEnter => {
-                    editor.set_focus_target(F::FirstRow, cx)
+                    editor.focus_body(F::FirstRow, window, cx)
                 }
-                A::FocusToc => editor.set_focus_target(F::Toc, cx),
-                A::FocusControl => editor.set_focus_target(F::Control, cx),
-                A::FocusSearchFromSettings => editor.set_focus_target(F::Search, cx),
+                A::FocusToc => editor.focus_body(F::Toc, window, cx),
+                A::FocusControl => editor.focus_body(F::Control, window, cx),
                 A::FocusLevelUp => {
                     // Control -> row -> TOC -> search box (VS Code's `focusLevelUp`).
-                    let up = match editor.focus_target {
-                        F::Control => F::List,
-                        F::List | F::FirstRow => F::Toc,
-                        _ => F::Search,
-                    };
-                    editor.set_focus_target(up, cx)
+                    match editor.focus_target {
+                        F::Control => editor.focus_body(F::List, window, cx),
+                        F::List | F::FirstRow => editor.focus_body(F::Toc, window, cx),
+                        _ => editor.focus_search(window, cx),
+                    }
                 }
                 A::ShowPreviousSearch => {
                     let next = match editor.history_cursor {
@@ -495,9 +496,8 @@ impl Workbench {
                     };
                     if let Some(i) = next {
                         let q = editor.history[i].clone();
-                        editor.query = q;
+                        editor.set_query_now(&q, cx);
                         editor.history_cursor = Some(i);
-                        cx.notify();
                     }
                 }
                 A::FocusSettingsFile | A::ShowContextMenu => {}
