@@ -335,6 +335,22 @@ fn the_cursor_is_a_two_pixel_mark_clamped_to_the_ruler() {
 }
 
 #[test]
+fn the_primary_cursor_takes_the_primary_colour_wherever_it_sits() {
+    // `onCursorStateChanged` colours `selections[0]`, the primary, not the first in the text.
+    let mut ed = rows();
+    let mut style = style();
+    style.overview.cursor_primary = Some(0x11223344);
+    style.overview.cursor_secondary = Some(0x55667788);
+    let at = |row| ed.rope().line_to_byte(row);
+    let sels = Selections::from_ranges(vec![SelRange::cursor(at(10)), SelRange::cursor(at(60))], 1);
+    ed.set_selections(sels);
+    let plan = overview(&ed, &style, &state());
+    assert_eq!(plan.cursors.len(), 2);
+    assert_eq!(Some(plan.cursors[0].rgba), style.overview.cursor_secondary);
+    assert_eq!(Some(plan.cursors[1].rgba), style.overview.cursor_primary);
+}
+
+#[test]
 fn hide_cursor_drops_the_cursor_marks_and_the_border_follows_the_setting() {
     let ed = rows();
     let mut style = style();

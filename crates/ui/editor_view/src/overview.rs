@@ -383,6 +383,7 @@ pub fn build_overview_with(
     } else {
         let sels = editor.selections();
         let many = sels.len() > 1;
+        let primary = sels.primary_index();
         let mut at: Vec<(usize, u32, u32)> = sels
             .ranges()
             .iter()
@@ -390,7 +391,7 @@ pub fn build_overview_with(
             .map(|(i, r)| {
                 let colour = if !many {
                     style.overview.cursor
-                } else if i == 0 {
+                } else if i == primary {
                     style.overview.cursor_primary
                 } else {
                     style.overview.cursor_secondary
