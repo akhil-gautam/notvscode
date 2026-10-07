@@ -1,3 +1,4 @@
+use crate::budget::{Account, TREE_BYTES_PER_TEXT_BYTE, rebalance};
 use crate::{HighlightId, Language, background, input_edits};
 use nv_text::{ChangeSet, Rope};
 use std::{
@@ -11,7 +12,7 @@ use tree_sitter::{
 };
 
 /// Files above this size get no syntax tree.
-pub const MAX_PARSE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_PARSE_BYTES: usize = 2 * 1024 * 1024;
 /// Texts of at least this many bytes parse on a background thread; smaller ones parse in
 /// place (with [`PARSE_TIMEOUT`]). A first guess that the perf harness (7E) tunes.
 pub const SYNC_PARSE_MAX_BYTES: usize = 1024 * 1024;
@@ -62,11 +63,21 @@ pub struct SyntaxState {
     /// Bumped whenever a background parse's outcome is taken in, whoever calls `poll`: an
     /// owner compares it with the one it last saw ([`SyntaxState::generation`]).
     generation: u64,
+    /// This document's tree as the shared budget sees it.
+    account: Arc<Account>,
+    /// A view of the document is on screen: its parse goes first and its tree is kept.
+    visible: bool,
+    /// The budget dropped the tree; it parses again when the document is shown.
+    evicted: bool,
 }
 
 impl Drop for SyntaxState {
     fn drop(&mut self) {
         self.cancel_job();
+        // A big tree is freed on the drop thread, not here on the UI thread.
+        if let Some(tree) = self.tree.take() {
+            background::discard_tree(tree, self.rope.len_bytes());
+        }
     }
 }
 
@@ -126,6 +137,9 @@ impl SyntaxState {
             parses_started: 0,
             job_delay,
             generation: 0,
+            account: Account::register(),
+            visible: false,
+            evicted: false,
         };
         if s.disabled.is_none()
             && let Err(e) = s.language.highlight_query()
@@ -194,9 +208,14 @@ impl SyntaxState {
     /// Record a change. `text_after` is the text after `changes` was applied to the text this
     /// state last saw.
     pub fn edit(&mut self, changes: &ChangeSet, text_after: &Rope) {
+        // A job the worker has not started parses text that is already gone: replace it with
+        // one for the newest text instead of parsing twice.
+        if self.job.as_ref().is_some_and(|j| !j.started()) {
+            self.cancel_job();
+        }
         if changes.len_before() != self.rope.len_bytes() {
             tracing::warn!("syntax edit does not match the tracked text; reparsing from scratch");
-            self.tree = None;
+            self.set_tree(None);
             // What a running job returns describes text that is gone: its result is dropped
             // (cancelled and forgotten), and the next parse starts from nothing.
             self.cancel_job();
@@ -212,7 +231,14 @@ impl SyntaxState {
             }
         }
         self.rope = text_after.clone();
-        self.dirty = true;
+        if self.tree.is_some() {
+            self.account.bytes.store(
+                self.rope.len_bytes() * TREE_BYTES_PER_TEXT_BYTE,
+                Ordering::SeqCst,
+            );
+        }
+        // An evicted tree is parsed again when the document is shown, from the text then.
+        self.dirty = !self.evicted;
         if self.disabled == Some(DisabledReason::Timeout) {
             self.edits_since_timeout += 1;
             let wait = 1 << self.timeouts.saturating_sub(1).min(MAX_RETRY_SHIFT);
@@ -225,6 +251,11 @@ impl SyntaxState {
     /// The current tree, reparsing first if edits are pending. `None` when disabled.
     pub fn tree(&mut self) -> Option<&Tree> {
         self.poll();
+        // Asked for outright: parse it again.
+        if self.evicted {
+            self.evicted = false;
+            self.dirty = true;
+        }
         if self.dirty {
             self.reparse();
         }
@@ -237,7 +268,7 @@ impl SyntaxState {
     /// parses in the background it also starts the job a pending edit is waiting for, so the
     /// owner's polling is enough to get a stale tree replaced.
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.apply_eviction();
         if let Some(job) = &self.job {
             let result = match job.rx.try_recv() {
                 Ok(result) => result,
@@ -247,7 +278,7 @@ impl SyntaxState {
             self.finish_job(result);
             changed = true;
         }
-        if self.job.is_none() && self.dirty && self.parses_in_background() {
+        if self.job.is_none() && self.dirty && !self.evicted && self.parses_in_background() {
             self.reparse();
         }
         changed
@@ -284,7 +315,7 @@ impl SyntaxState {
 
     fn cancel_job(&mut self) {
         if let Some(job) = self.job.take() {
-            job.cancel.store(true, Ordering::Relaxed);
+            job.cancel();
         }
         self.pending_edits.clear();
     }
@@ -297,7 +328,7 @@ impl SyntaxState {
                 for e in self.pending_edits.drain(..) {
                     tree.edit(&e);
                 }
-                self.tree = Some(tree);
+                self.set_tree(Some(tree));
                 self.timeouts = 0;
                 // Edits that arrived during the job are in `dirty`: one catch-up job.
                 if self.dirty {
@@ -310,13 +341,86 @@ impl SyntaxState {
                     "background parse failed; syntax off"
                 );
                 self.pending_edits.clear();
-                self.tree = None;
+                self.set_tree(None);
                 self.dirty = false;
                 self.disabled = Some(DisabledReason::Timeout);
                 self.timeouts = self.timeouts.saturating_add(1);
                 self.edits_since_timeout = 0;
             }
         }
+    }
+
+    /// Installs `tree`; the old one is freed on the drop thread when it is big.
+    fn set_tree(&mut self, tree: Option<Tree>) {
+        let bytes = if tree.is_some() {
+            self.rope.len_bytes() * TREE_BYTES_PER_TEXT_BYTE
+        } else {
+            0
+        };
+        if let Some(old) = std::mem::replace(&mut self.tree, tree) {
+            background::discard_tree(old, self.rope.len_bytes());
+        }
+        self.account.bytes.store(bytes, Ordering::SeqCst);
+        if bytes > 0 {
+            rebalance();
+            self.apply_eviction();
+        }
+    }
+
+    fn job_priority(&self) -> u64 {
+        background::priority(self.visible, self.account.stamp.load(Ordering::SeqCst))
+    }
+
+    /// A view of the document is on screen (or none is): a visible document's parse goes
+    /// first and its tree is never dropped for the budget. Coming back after its tree was
+    /// dropped, it parses again. Call it for every document each time the layout settles.
+    /// True when the tree was dropped now or is wanted again.
+    pub fn set_visible(&mut self, visible: bool) -> bool {
+        let mut changed = false;
+        if visible != self.visible {
+            self.visible = visible;
+            self.account.visible.store(visible, Ordering::SeqCst);
+            // Most recently shown, or most recently hidden: the budget drops the oldest.
+            self.account
+                .stamp
+                .store(background::next_stamp(), Ordering::SeqCst);
+            if let Some(job) = &self.job {
+                job.set_priority(self.job_priority());
+            }
+        }
+        if visible {
+            self.account.evict.store(false, Ordering::SeqCst);
+            if self.evicted {
+                self.evicted = false;
+                self.dirty = true;
+                changed = true;
+            }
+        }
+        changed | self.apply_eviction()
+    }
+
+    /// The budget dropped this document's tree (it parses again when shown).
+    pub fn is_evicted(&self) -> bool {
+        self.evicted
+    }
+
+    /// The estimated size of the tree held now.
+    pub fn tree_bytes(&self) -> usize {
+        self.account.bytes.load(Ordering::SeqCst)
+    }
+
+    /// Drops the tree if the budget asked for it. A visible document keeps it.
+    fn apply_eviction(&mut self) -> bool {
+        if !self.account.evict.swap(false, Ordering::SeqCst) || self.visible || self.tree.is_none()
+        {
+            return false;
+        }
+        self.cancel_job();
+        self.set_tree(None);
+        self.evicted = true;
+        self.dirty = false;
+        self.generation += 1;
+        true
     }
 
     /// Starts the background parse of the current text. With one running the state stays
@@ -330,6 +434,7 @@ impl SyntaxState {
             self.tree.clone(),
             self.async_timeout,
             self.job_delay,
+            self.job_priority(),
         ) else {
             return false;
         };
@@ -339,7 +444,7 @@ impl SyntaxState {
     }
 
     fn reparse(&mut self) {
-        if self.job.is_some() {
+        if self.job.is_some() || self.evicted {
             return;
         }
         self.dirty = false;
@@ -351,7 +456,7 @@ impl SyntaxState {
         }
         if self.rope.len_bytes() > MAX_PARSE_BYTES {
             self.disabled = Some(DisabledReason::TooLarge);
-            self.tree = None;
+            self.set_tree(None);
             return;
         }
         self.disabled = None;
@@ -377,7 +482,7 @@ impl SyntaxState {
         );
         match tree {
             Some(t) => {
-                self.tree = Some(t);
+                self.set_tree(Some(t));
                 self.timeouts = 0;
             }
             None => {
@@ -386,7 +491,7 @@ impl SyntaxState {
                     "parse timed out; syntax off"
                 );
                 self.parser.reset();
-                self.tree = None;
+                self.set_tree(None);
                 self.disabled = Some(DisabledReason::Timeout);
                 self.timeouts = self.timeouts.saturating_add(1);
                 self.edits_since_timeout = 0;

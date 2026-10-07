@@ -1,103 +1,296 @@
-//! Parse jobs for big texts: a thread with its own `Parser`, a snapshot of the rope (a
-//! clone shares the text, it is not a copy) and a clone of the current tree (a reference
-//! count) as the old tree. The result comes back over a channel the owner polls.
+//! Parse jobs for big texts, run by one shared worker thread: every document's job goes into
+//! one queue, the visible documents' first and, among equals, the newest. A job holds a
+//! snapshot of the rope (a clone shares the text, it is not a copy) and a clone of the
+//! current tree (a reference count) as the old tree. The result comes back over a channel the
+//! owner polls. The worker never runs two parses at once, so restoring many big documents
+//! costs one parse's working memory, not one per document.
+//!
+//! Big trees are also dropped here, off the UI thread: freeing millions of nodes takes
+//! tens of milliseconds.
 use crate::Language;
 use nv_text::Rope;
 use std::{
     ops::ControlFlow,
+    panic::AssertUnwindSafe,
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc::{Receiver, channel},
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{Receiver, Sender, channel},
     },
+    thread::ThreadId,
     time::{Duration, Instant},
 };
 use tree_sitter::{ParseOptions, ParseState, Parser, Tree};
 
-/// Jobs whose thread is alive.
+/// Jobs queued or running.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// Parses running on the worker right now, and the most there ever were.
+static EXECUTING: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+/// Source of recency stamps.
+static STAMP: AtomicU64 = AtomicU64::new(1);
 
-/// How many parse threads are alive right now (a test checks a dropped state cancels its job).
+/// How many parse jobs are queued or running right now (a test checks a dropped state
+/// cancels its job).
 #[doc(hidden)]
 pub fn parse_jobs_running() -> usize {
     RUNNING.load(Ordering::SeqCst)
 }
 
-/// Counts a thread for as long as it lives, a panic included.
-struct Alive;
-impl Alive {
-    fn new() -> Self {
-        RUNNING.fetch_add(1, Ordering::SeqCst);
-        Alive
-    }
+/// The most parses that ever ran at once since [`reset_parse_peak`] (the worker keeps it at 1).
+#[doc(hidden)]
+pub fn parse_peak_concurrency() -> usize {
+    PEAK.load(Ordering::SeqCst)
 }
-impl Drop for Alive {
-    fn drop(&mut self) {
-        RUNNING.fetch_sub(1, Ordering::SeqCst);
+
+#[doc(hidden)]
+pub fn reset_parse_peak() {
+    PEAK.store(EXECUTING.load(Ordering::SeqCst), Ordering::SeqCst);
+}
+
+/// A fresh recency stamp: larger is newer.
+pub(crate) fn next_stamp() -> u64 {
+    STAMP.fetch_add(1, Ordering::Relaxed)
+}
+
+const VISIBLE_BIT: u64 = 1 << 63;
+
+/// Visible documents first, then the newest.
+pub(crate) fn priority(visible: bool, stamp: u64) -> u64 {
+    if visible { VISIBLE_BIT | stamp } else { stamp }
+}
+
+/// What the owner and the worker share about one job.
+struct Meta {
+    priority: AtomicU64,
+    started: AtomicBool,
+    cancelled: AtomicBool,
+    /// Set once, by whoever ends the job (the worker when it is done, the owner on cancel).
+    done: AtomicBool,
+}
+
+impl Meta {
+    fn finish(&self) {
+        if !self.done.swap(true, Ordering::SeqCst) {
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
-/// A running parse: the result (`None`: timed out, cancelled or failed), and the flag that
-/// stops it.
+/// A queued or running parse: the result (`None`: timed out, cancelled or failed), and the
+/// handle that reorders or stops it.
 pub(crate) struct Job {
     pub rx: Receiver<Option<Tree>>,
-    pub cancel: Arc<AtomicBool>,
+    meta: Arc<Meta>,
 }
 
-/// Parses `rope` on a new thread, from `old_tree` (already edited to match `rope`). After
-/// `delay` (tests), which a cancel cuts short. `None` when no thread could be started.
+impl Job {
+    /// Stops the job: dropped from the queue, or cut short while it parses.
+    pub fn cancel(&self) {
+        self.meta.cancelled.store(true, Ordering::Relaxed);
+        self.meta.finish();
+    }
+
+    /// The worker has taken the job up (it is no longer a candidate for being replaced).
+    pub fn started(&self) -> bool {
+        self.meta.started.load(Ordering::Relaxed)
+    }
+
+    pub fn set_priority(&self, priority: u64) {
+        self.meta.priority.store(priority, Ordering::Relaxed);
+    }
+}
+
+struct Task {
+    meta: Arc<Meta>,
+    language: tree_sitter::Language,
+    rope: Rope,
+    old_tree: Option<Tree>,
+    timeout: Duration,
+    delay: Duration,
+    tx: Sender<Option<Tree>>,
+}
+
+#[derive(Default)]
+struct Queue {
+    tasks: Mutex<Vec<Task>>,
+    wake: Condvar,
+}
+
+static QUEUE: OnceLock<Option<Arc<Queue>>> = OnceLock::new();
+
+/// The shared queue, with its worker thread started on first use. `None` when no thread
+/// could be started.
+fn queue() -> Option<&'static Arc<Queue>> {
+    QUEUE
+        .get_or_init(|| {
+            let queue = Arc::new(Queue::default());
+            let worker = queue.clone();
+            match std::thread::Builder::new()
+                .name("syntax-parse".into())
+                .spawn(move || work(&worker))
+            {
+                Ok(_) => Some(queue),
+                Err(err) => {
+                    tracing::warn!(%err, "could not start the parse worker; parsing in place");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// Queues the parse of `rope` from `old_tree` (already edited to match `rope`), after `delay`
+/// (tests), which a cancel cuts short. `None` when there is no worker.
 pub(crate) fn spawn(
     language: &Arc<Language>,
     rope: Rope,
     old_tree: Option<Tree>,
     timeout: Duration,
     delay: Duration,
+    priority: u64,
 ) -> Option<Job> {
-    let cancel = Arc::new(AtomicBool::new(false));
-    let flag = cancel.clone();
-    let ts_language = language.ts_language();
+    let queue = queue()?;
+    let meta = Arc::new(Meta {
+        priority: AtomicU64::new(priority),
+        started: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
+        done: AtomicBool::new(false),
+    });
     let (tx, rx) = channel();
-    let alive = Alive::new();
-    let started = std::thread::Builder::new()
-        .name("syntax-parse".into())
-        .spawn(move || {
-            let _alive = alive;
-            let wake = Instant::now() + delay;
-            while let Some(left) = wake.checked_duration_since(Instant::now()) {
-                if flag.load(Ordering::Relaxed) {
-                    return;
+    RUNNING.fetch_add(1, Ordering::SeqCst);
+    let task = Task {
+        meta: meta.clone(),
+        language: language.ts_language(),
+        rope,
+        old_tree,
+        timeout,
+        delay,
+        tx,
+    };
+    queue
+        .tasks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(task);
+    queue.wake.notify_one();
+    Some(Job { rx, meta })
+}
+
+fn work(queue: &Queue) {
+    loop {
+        let task = {
+            let mut tasks = queue.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                tasks.retain(|t| !t.meta.cancelled.load(Ordering::Relaxed));
+                let best = tasks
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, t)| t.meta.priority.load(Ordering::Relaxed))
+                    .map(|(i, _)| i);
+                if let Some(i) = best {
+                    break tasks.swap_remove(i);
                 }
-                std::thread::sleep(left.min(Duration::from_millis(5)));
+                tasks = queue.wake.wait(tasks).unwrap_or_else(|e| e.into_inner());
             }
-            let mut parser = Parser::new();
-            if parser.set_language(&ts_language).is_err() {
-                tx.send(None).ok();
-                return;
-            }
-            // A timeout past the clock's range means no deadline.
-            let deadline = Instant::now().checked_add(timeout);
-            let mut on_progress = |_: &ParseState| {
-                if flag.load(Ordering::Relaxed) || deadline.is_some_and(|d| Instant::now() >= d) {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                }
-            };
-            // Raw chunks, never clipped: tree-sitter may resume between `\r` and `\n`.
-            let mut input = |byte: usize, _: tree_sitter::Point| rope.bytes_from(byte);
-            let tree = parser.parse_with_options(
-                &mut input,
-                old_tree.as_ref(),
-                Some(ParseOptions::new().progress_callback(&mut on_progress)),
-            );
-            tx.send(tree).ok();
-        });
-    match started {
-        Ok(_) => Some(Job { rx, cancel }),
-        Err(err) => {
-            // The closure never ran, so `alive` was dropped with it.
-            tracing::warn!(%err, "could not start a parse thread; parsing in place");
-            None
+        };
+        let meta = task.meta.clone();
+        meta.started.store(true, Ordering::Relaxed);
+        let now = EXECUTING.fetch_add(1, Ordering::SeqCst) + 1;
+        PEAK.fetch_max(now, Ordering::SeqCst);
+        // A panicking parse drops its sender: the owner sees a failed job, the worker lives.
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
+        EXECUTING.fetch_sub(1, Ordering::SeqCst);
+        meta.finish();
+    }
+}
+
+fn run(task: Task) {
+    let Task {
+        meta,
+        language,
+        rope,
+        old_tree,
+        timeout,
+        delay,
+        tx,
+    } = task;
+    let flag = &meta.cancelled;
+    let wake = Instant::now() + delay;
+    while let Some(left) = wake.checked_duration_since(Instant::now()) {
+        if flag.load(Ordering::Relaxed) {
+            return;
         }
+        std::thread::sleep(left.min(Duration::from_millis(5)));
+    }
+    let mut parser = Parser::new();
+    if parser.set_language(&language).is_err() {
+        tx.send(None).ok();
+        return;
+    }
+    // A timeout past the clock's range means no deadline.
+    let deadline = Instant::now().checked_add(timeout);
+    let mut on_progress = |_: &ParseState| {
+        if flag.load(Ordering::Relaxed) || deadline.is_some_and(|d| Instant::now() >= d) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    // Raw chunks, never clipped: tree-sitter may resume between `\r` and `\n`.
+    let mut input = |byte: usize, _: tree_sitter::Point| rope.bytes_from(byte);
+    let tree = parser.parse_with_options(
+        &mut input,
+        old_tree.as_ref(),
+        Some(ParseOptions::new().progress_callback(&mut on_progress)),
+    );
+    // The old tree and the parser go with the thread's stack: free them here, not on the UI.
+    tx.send(tree).ok();
+}
+
+// ---- dropping big trees off the UI thread --------------------------------------------------
+
+/// Text bytes from which a tree is freed on the drop thread.
+pub(crate) const OFF_THREAD_DROP_BYTES: usize = 128 * 1024;
+
+static DROPPER: OnceLock<Option<Mutex<Sender<Tree>>>> = OnceLock::new();
+static DROPPED: AtomicUsize = AtomicUsize::new(0);
+static DROP_THREAD: Mutex<Option<ThreadId>> = Mutex::new(None);
+
+/// Trees the drop thread has freed so far (tests).
+#[doc(hidden)]
+pub fn trees_dropped_off_thread() -> usize {
+    DROPPED.load(Ordering::SeqCst)
+}
+
+/// The thread that freed the last tree (tests).
+#[doc(hidden)]
+pub fn last_tree_drop_thread() -> Option<ThreadId> {
+    *DROP_THREAD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Frees `tree`, which describes a text of `text_bytes`: a big one on the drop thread.
+pub(crate) fn discard_tree(tree: Tree, text_bytes: usize) {
+    if text_bytes < OFF_THREAD_DROP_BYTES {
+        return;
+    }
+    let sender = DROPPER.get_or_init(|| {
+        let (tx, rx) = channel::<Tree>();
+        std::thread::Builder::new()
+            .name("syntax-drop".into())
+            .spawn(move || {
+                for tree in rx {
+                    *DROP_THREAD.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(std::thread::current().id());
+                    drop(tree);
+                    DROPPED.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+            .ok()
+            .map(|_| Mutex::new(tx))
+    });
+    if let Some(sender) = sender {
+        // A failed send hands the tree back: it is freed here after all.
+        let _ = sender.lock().unwrap_or_else(|e| e.into_inner()).send(tree);
     }
 }
