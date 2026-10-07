@@ -482,6 +482,40 @@ fn an_invalid_settings_file_is_not_edited_and_reports_nls_26082(cx: &mut TestApp
     );
 }
 
+/// VS Code refuses any parse error (`hasParseErrors`, error 11, nls 26082), not only a broken
+/// structure; trailing commas, comments and empty content are fine.
+#[gpui::test]
+fn a_settings_file_with_a_syntax_error_is_not_edited(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    for broken in [
+        "{\n  \"a\": 1\n  \"b\": 2\n}\n",
+        "{\n  \"a\": 1\n} trailing\n",
+        "{\n  \"a\": tru\n}\n",
+        "{\n  \"a\": 1\n}\n{}\n",
+    ] {
+        let path = tmp_file(&h, "settings.json", broken);
+        for change in [
+            Change::Set("b".into(), json!(1)),
+            Change::Remove("a".into()),
+        ] {
+            assert_eq!(
+                edit_settings_file(&path, &change),
+                Err(EditError::NotAnObject),
+                "{broken}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
+    }
+    for fine in ["", "  \n", "{\n  // c\n  \"a\": 1,\n}\n"] {
+        let path = tmp_file(&h, "settings.json", fine);
+        assert_eq!(
+            edit_settings_file(&path, &Change::Set("b".into(), json!(2))),
+            Ok(true),
+            "{fine:?}"
+        );
+    }
+}
+
 #[gpui::test]
 fn a_dirty_settings_document_is_not_written_under_and_reports_nls_26076(cx: &mut TestAppContext) {
     let h = setup(cx);

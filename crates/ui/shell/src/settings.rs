@@ -535,7 +535,7 @@ pub fn edit_error_text(error: &EditError, workspace: bool) -> String {
 
 /// Apply `change` to the `settings.json` at `path`, keeping its comments, formatting and other
 /// settings (a missing file is an empty one; a removal from it changes nothing). Whether the
-/// file changed. An unparsable file is not touched.
+/// file changed. A file with a syntax error, or that is not an object, is not touched.
 pub fn edit_settings_file(path: &Path, change: &Change) -> Result<bool, EditError> {
     if is_workspace_settings_file(path) && nv_settings::is_application_scoped(change.key()) {
         return Err(EditError::ApplicationScopeInWorkspace(
@@ -547,6 +547,12 @@ pub fn edit_settings_file(path: &Path, change: &Change) -> Result<bool, EditErro
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(EditError::Io(err.to_string())),
     };
+    // Any syntax error refuses the write, as VS Code does (`hasParseErrors`, error 11): the
+    // store would keep the last good contents and the edit would silently do nothing.
+    // Trailing commas and empty content are allowed.
+    if !text.trim().is_empty() && nv_settings::Layer::parse_value(&text).is_err() {
+        return Err(EditError::NotAnObject);
+    }
     let edited = match change {
         Change::Set(key, value) => {
             let value = serde_json::to_string(value).map_err(|e| EditError::Io(e.to_string()))?;
