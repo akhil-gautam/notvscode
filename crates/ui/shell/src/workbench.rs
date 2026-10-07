@@ -167,6 +167,8 @@ pub struct Workbench {
     pub(crate) selection_source: crate::navigation::SelectionSource,
     /// What the history last saw of the tabs and the text.
     pub(crate) nav_tracking: crate::navigation::NavTracking,
+    /// When each tab was last active, for the editor switcher's recency order.
+    pub(crate) activations: crate::editor_picker::Activations,
     /// The editors closed lately, for Reopen Closed Editor.
     pub(crate) recently_closed: nv_workspace::recently_closed::RecentlyClosed,
     /// What closed files showed (cursor, scroll), to put back when they open again.
@@ -465,6 +467,7 @@ impl Workbench {
             nav: Default::default(),
             selection_source: Default::default(),
             nav_tracking: Default::default(),
+            activations: Default::default(),
             recently_closed: Default::default(),
             view_memento: Default::default(),
             pending_lsp_source: crate::navigation::SelectionSource::Navigation,

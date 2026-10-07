@@ -3,13 +3,13 @@
 //! owner supplies (and re-filters) the items on every query change; the widget draws them,
 //! moves the active row and reports what happened.
 use gpui::{
-    AnyElement, App, BoxShadow, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, Hsla, KeyDownEvent, ListAlignment, ListState, Render, ScrollStrategy,
-    SharedString, StyledText, Subscription, UniformListScrollHandle, Window, div, hsla, point,
-    prelude::*, px, relative, uniform_list,
+    AnyElement, AnyView, App, BoxShadow, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, HighlightStyle, Hsla, KeyDownEvent, ListAlignment, ListState, Modifiers, Render,
+    ScrollStrategy, SharedString, StyledText, Subscription, UniformListScrollHandle, Window, div,
+    hsla, point, prelude::*, px, relative, uniform_list,
 };
 use nv_widgets::{TextInput, TextInputEvent, TextInputStyle};
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 /// `.quick-input-list{line-height:22px}`.
 pub const QUICK_INPUT_ROW_HEIGHT: f32 = 22.;
@@ -50,6 +50,8 @@ const KEY_MARGIN: f32 = 2.;
 const KEY_MIN_WIDTH: f32 = 12.;
 const KEY_RADIUS: f32 = 3.;
 const CHORD_GAP: f32 = 6.;
+/// A row button: a 16px codicon in a 18px square (`.quick-input-list .actions-container`).
+const BUTTON_SIZE: f32 = 18.;
 
 /// The widget's left (outer) edge and CSS width, VS Code `updateLayout`: `width = min(62%
 /// of the window, 600)` and `left = round(50% of the window - width / 2)`. The width is the
@@ -151,6 +153,16 @@ pub struct QuickPickItem {
     pub strikethrough: bool,
     /// A second line under the label (VS Code's `detail`, `.quick-input-list-label-meta`).
     pub detail: Option<Vec<DetailPart>>,
+    /// A button at the row's right edge (`IQuickPickItemButton`): a click on it reports
+    /// [`QuickPickEvent::ItemButton`] and does not accept the row.
+    pub button: Option<ItemButton>,
+}
+
+/// A row's button, drawn from a codicon, always visible.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemButton {
+    pub glyph: Glyph,
+    pub tooltip: String,
 }
 
 /// A run of a detail line: text, or an inline codicon (`$(name)`).
@@ -187,13 +199,48 @@ pub enum QuickPickEvent {
     Accepted(usize),
     /// Enter in an input box ([`QuickPick::set_input_box`]): the text typed.
     Submitted(String),
+    /// The button of row `usize` was clicked.
+    ItemButton(usize),
     /// Focus left the widget (VS Code's quick input closes on focus loss). The widget never
     /// closes itself.
     Dismissed,
 }
 
+/// The modifier whose release accepts the active row (`quickNavigate`: the picker was opened
+/// by a chord such as Ctrl+Tab, and lifting the keys picks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseKey {
+    Control,
+    Alt,
+    Command,
+    Shift,
+}
+
+impl ReleaseKey {
+    fn held(self, m: &Modifiers) -> bool {
+        match self {
+            ReleaseKey::Control => m.control,
+            ReleaseKey::Alt => m.alt,
+            ReleaseKey::Command => m.platform,
+            ReleaseKey::Shift => m.shift,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickNavigate {
+    pub release_modifier: ReleaseKey,
+}
+
 pub struct QuickPick {
     input: Entity<TextInput>,
+    /// While `Some`, releasing the key accepts the active row, once.
+    quick_navigate: Option<QuickNavigate>,
+    /// The modifiers at the last [`QuickPick::modifiers_changed`] (at first: the chord's
+    /// own key is down).
+    held: Modifiers,
+    /// Builds the tooltip of a row's button.
+    tooltip: Option<Rc<dyn Fn(&str, &mut App) -> AnyView>>,
     items: Vec<QuickPickItem>,
     active: Option<usize>,
     style: QuickPickStyle,
@@ -234,6 +281,9 @@ impl QuickPick {
         window.focus(&input.focus_handle(cx), cx);
         Self {
             input,
+            quick_navigate: None,
+            held: Modifiers::default(),
+            tooltip: None,
             items: Vec::new(),
             active: None,
             style,
@@ -327,6 +377,54 @@ impl QuickPick {
         if n > 0 {
             self.set_active(Some(self.active.map_or(n - 1, |a| (a + n - 1) % n)), cx);
         }
+    }
+
+    /// Opened by a chord: releasing `q.release_modifier` accepts the active row (VS Code's
+    /// `registerQuickNavigation`). `None` ends it.
+    pub fn set_quick_navigate(&mut self, q: Option<QuickNavigate>) {
+        self.held = Modifiers::default();
+        if let Some(q) = &q {
+            match q.release_modifier {
+                ReleaseKey::Control => self.held.control = true,
+                ReleaseKey::Alt => self.held.alt = true,
+                ReleaseKey::Command => self.held.platform = true,
+                ReleaseKey::Shift => self.held.shift = true,
+            }
+        }
+        self.quick_navigate = q;
+    }
+
+    pub fn quick_navigate(&self) -> Option<&QuickNavigate> {
+        self.quick_navigate.as_ref()
+    }
+
+    /// The host forwards every modifier change here. A release of the quick-navigate key
+    /// (`Shift` only when no other modifier is down) accepts the active row and ends the
+    /// quick navigation, so a second release does nothing.
+    pub fn modifiers_changed(&mut self, m: &Modifiers, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.held, *m);
+        let Some(q) = &self.quick_navigate else {
+            return;
+        };
+        let key = q.release_modifier;
+        let released = key.held(&before) && !key.held(m);
+        let alone = key != ReleaseKey::Shift || !(m.control || m.alt || m.platform);
+        if released && alone {
+            self.quick_navigate = None;
+            self.accept(cx);
+        }
+    }
+
+    /// The last row becomes the active one (Ctrl+Shift+Tab: the least recently used).
+    pub fn activate_last(&mut self, cx: &mut Context<Self>) {
+        if let Some(last) = self.items.len().checked_sub(1) {
+            self.set_active(Some(last), cx);
+        }
+    }
+
+    /// How a row button's tooltip is drawn.
+    pub fn set_tooltip(&mut self, build: Rc<dyn Fn(&str, &mut App) -> AnyView>) {
+        self.tooltip = Some(build);
     }
 
     /// Make this an input box: Enter emits [`QuickPickEvent::Submitted`].
@@ -478,6 +576,31 @@ impl QuickPick {
                 }
             }))
             .child(div().flex_1())
+            .children(item.button.clone().map(|b| {
+                let tip = self.tooltip.clone();
+                let text = b.tooltip.clone();
+                let g = b.glyph;
+                div()
+                    .id(("quick-pick-button", row))
+                    .debug_selector(move || format!("palette-row-{row}-button"))
+                    .flex_none()
+                    .size(px(BUTTON_SIZE))
+                    .mr(px(2.))
+                    .rounded(px(ROW_RADIUS))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(g.font_family)
+                    .text_size(px(g.size))
+                    .text_color(g.color.unwrap_or(fg))
+                    .hover(move |s| s.bg(st.hover_background))
+                    .child(g.character.to_string())
+                    .when_some(tip, move |d, tip| d.tooltip(move |_, cx| tip(&text, cx)))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(QuickPickEvent::ItemButton(row));
+                        cx.stop_propagation();
+                    }))
+            }))
             .children(
                 item.keybinding
                     .as_deref()

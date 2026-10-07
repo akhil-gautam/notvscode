@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 297 implemented, 706 deferred
-# when keys: 106 implemented, 329 deferred
+# commands: 302 implemented, 701 deferred
+# when keys: 107 implemented, 328 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -257,12 +257,17 @@ implemented workbench.action.output.toggleOutput
 implemented workbench.action.pinEditor
 implemented workbench.action.previousEditor
 implemented workbench.action.quickOpen
+implemented workbench.action.quickOpenLeastRecentlyUsedEditorInGroup
+implemented workbench.action.quickOpenNavigateNextInEditorPicker
+implemented workbench.action.quickOpenNavigatePreviousInEditorPicker
+implemented workbench.action.quickOpenPreviousRecentlyUsedEditorInGroup
 implemented workbench.action.quickOpenSelectNext
 implemented workbench.action.quickOpenSelectPrevious
 implemented workbench.action.quit
 implemented workbench.action.reopenClosedEditor
 implemented workbench.action.search.toggleQueryDetails
 implemented workbench.action.selectTheme
+implemented workbench.action.showAllEditors
 implemented workbench.action.showAllSymbols
 implemented workbench.action.showCommands
 implemented workbench.action.splitEditor
@@ -902,23 +907,18 @@ deferred workbench.action.openChat
 deferred workbench.action.openGlobalKeybindings
 deferred workbench.action.previousEditorInGroup
 deferred workbench.action.quickInputBack
-deferred workbench.action.quickOpenLeastRecentlyUsedEditorInGroup
-deferred workbench.action.quickOpenNavigateNextInEditorPicker
 deferred workbench.action.quickOpenNavigateNextInFilePicker
 deferred workbench.action.quickOpenNavigateNextInRecentFilesPicker
 deferred workbench.action.quickOpenNavigateNextInViewPicker
-deferred workbench.action.quickOpenNavigatePreviousInEditorPicker
 deferred workbench.action.quickOpenNavigatePreviousInFilePicker
 deferred workbench.action.quickOpenNavigatePreviousInRecentFilesPicker
 deferred workbench.action.quickOpenNavigatePreviousInViewPicker
-deferred workbench.action.quickOpenPreviousRecentlyUsedEditorInGroup
 deferred workbench.action.quickOpenView
 deferred workbench.action.quickchat.toggle
 deferred workbench.action.reloadWindow
 deferred workbench.action.remote.showMenu
 deferred workbench.action.replaceInFiles
 deferred workbench.action.restoreAuxiliaryBar
-deferred workbench.action.showAllEditors
 deferred workbench.action.showHover
 deferred workbench.action.speech.stopReadAloud
 deferred workbench.action.splitEditorDown
@@ -1058,6 +1058,7 @@ when-implemented hasUndecidedChatEditingResource
 when-implemented hasWordHighlights
 when-implemented inChat
 when-implemented inChatInput
+when-implemented inEditorsPicker
 when-implemented inQuickOpen
 when-implemented inSnippetChoice
 when-implemented inSnippetMode
@@ -1267,7 +1268,6 @@ when-deferred inCompositeEditor
 when-deferred inDebugMode
 when-deferred inDebugRepl
 when-deferred inDiffEditor
-when-deferred inEditorsPicker
 when-deferred inFilesPicker
 when-deferred inInlineEditsPreviewEditor
 when-deferred inKeybindings

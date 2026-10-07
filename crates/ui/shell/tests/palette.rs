@@ -285,17 +285,18 @@ fn group_labels_sit_in_the_row_and_rows_touch(cx: &mut TestAppContext) {
 fn matches_are_highlighted_and_keybindings_drawn_as_caps(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     cx.simulate_keystrokes(h.any, "cmd-shift-p");
-    cx.simulate_input(h.any, "show all");
-    let highlights = h
+    // "Show All Commands" (no category in VS Code); "show all" alone now also finds the
+    // Show All Editors commands.
+    cx.simulate_input(h.any, "show all comm");
+    let (label, highlights) = h
         .window
         .update(cx, |wb, _, cx| {
-            wb.quick.as_ref().unwrap().picker.read(cx).items()[0]
-                .label_highlights
-                .clone()
+            let first = &wb.quick.as_ref().unwrap().picker.read(cx).items()[0];
+            (first.label.clone(), first.label_highlights.clone())
         })
         .unwrap();
-    // "Show All Commands" (no category in VS Code).
-    assert_eq!(highlights, vec![0..8; 1]);
+    assert_eq!(label, "Show All Commands");
+    assert_eq!(highlights, vec![0..13; 1]);
     // ⇧ ⌘ P: three 18pt caps.
     let keys = h.bounds(cx, "palette-row-0-keys").unwrap();
     assert_eq!(keys.size.height.as_f32(), 18.0);

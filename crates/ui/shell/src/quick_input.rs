@@ -32,6 +32,8 @@ pub enum QuickKind {
     Input(InputPurpose),
     /// `git.checkout`'s branches and tags.
     Branch(crate::branch_picker::BranchPick),
+    /// The editor switcher and Show All Editors.
+    Editors(crate::editor_picker::EditorPick),
 }
 
 /// What an input box's text is for.
@@ -157,6 +159,7 @@ impl Workbench {
             _subscription: subscription,
         });
         self.context.set_bool("inQuickOpen", true);
+        self.sync_editors_picker_key();
         self.refresh_quick(String::new(), cx);
         cx.notify();
     }
@@ -176,6 +179,7 @@ impl Workbench {
         };
         self.workspace_symbols_closed();
         self.context.set_bool("inQuickOpen", false);
+        self.context.set_bool("inEditorsPicker", false);
         let previous = quick.restore_focus.filter(|h| !h.is_focused(window));
         match (previous, self.active_view()) {
             (Some(handle), _) if self.restorable_focus(&handle, cx) => window.focus(&handle, cx),
@@ -248,6 +252,7 @@ impl Workbench {
         if focus_moved {
             if self.quick.take().is_some() {
                 self.context.set_bool("inQuickOpen", false);
+                self.context.set_bool("inEditorsPicker", false);
                 cx.notify();
             }
         } else {
@@ -266,6 +271,7 @@ impl Workbench {
             QuickPickEvent::QueryChanged(q) => self.refresh_quick(q, cx),
             QuickPickEvent::Accepted(row) => self.accept_quick_row(row, window, cx),
             QuickPickEvent::Submitted(text) => self.submit_input(text, window, cx),
+            QuickPickEvent::ItemButton(row) => self.close_picked_editor(row, window, cx),
             QuickPickEvent::ActiveChanged(Some(row)) => {
                 self.preview_access_row(row, cx);
                 self.preview_theme_row(row, cx);
@@ -289,8 +295,13 @@ impl Workbench {
 
     /// Re-filter the open quick input for `query`.
     pub(crate) fn refresh_quick(&mut self, query: String, cx: &mut Context<Self>) {
+        self.sync_editors_picker_key();
         let Some(q) = &self.quick else { return };
         let picker = q.picker.clone();
+        if let QuickKind::Editors(_) = &q.kind {
+            self.refresh_editor_pick(&query, cx);
+            return;
+        }
         if let QuickKind::OpenRecent { entries, .. } = &q.kind {
             let (items, new_rows) = recent_items(entries, &query, cx);
             if let Some(QuickKind::OpenRecent { rows, .. }) =
@@ -353,6 +364,12 @@ impl Workbench {
             QuickKind::Theme(_) => self.accept_theme_row(row, window, cx),
             QuickKind::Input(_) => {}
             QuickKind::Branch(_) => self.accept_branch_row(row, window, cx),
+            QuickKind::Editors(pick) => {
+                if let Some(picked) = pick.rows.get(row).copied() {
+                    self.close_quick(window, cx);
+                    self.activate_editor_row(picked, window, cx);
+                }
+            }
             QuickKind::OpenRecent { entries, rows } => {
                 let Some(&ix) = rows.get(row) else { return };
                 let entry = entries[ix].clone();

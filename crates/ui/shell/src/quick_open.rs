@@ -41,11 +41,15 @@ pub enum AccessMode {
     Line,
     Symbols,
     WorkspaceSymbols,
+    /// `edt `, `edt active ` and `edt mru `: the open editors.
+    Editors,
 }
 
 /// The provider for `query` and the text it filters on.
 pub fn mode_of(query: &str) -> (AccessMode, &str) {
-    if let Some(rest) = query.strip_prefix('>') {
+    if let Some((_, rest)) = crate::editor_picker::scope_of_query(query) {
+        (AccessMode::Editors, rest)
+    } else if let Some(rest) = query.strip_prefix('>') {
         (AccessMode::Commands, rest)
     } else if let Some(rest) = query.strip_prefix(':') {
         (AccessMode::Line, rest)
@@ -78,6 +82,8 @@ pub enum AccessRow {
         /// For a symbol without a range: the server that can resolve it, and the symbol.
         resolve: Option<(nv_lsp::ServerId, Box<nv_lsp::lsp::WorkspaceSymbol>)>,
     },
+    /// An open editor of the editor switcher.
+    Editor(crate::editor_picker::EditorRow),
     /// A message row ("No matching results"): accepting it does nothing.
     None,
 }
@@ -168,6 +174,13 @@ impl Workbench {
                 let text_editor = self.groups.active_group().active_index().is_some();
                 command_items(rest, &ctx, text_editor, cx)
             }
+            AccessMode::Editors => {
+                let scope = crate::editor_picker::scope_of_query(query)
+                    .map_or(crate::editor_picker::Scope::AllByAppearance, |(s, _)| s);
+                let (items, rows) = self.editor_pick_items(scope, rest, cx);
+                let rows = rows.into_iter().map(AccessRow::Editor).collect();
+                (items, rows, Some(0))
+            }
             AccessMode::Line => self.line_items(rest, cx),
             AccessMode::Symbols => self.symbol_items(rest, cx),
             // The rows come when the servers answer.
@@ -178,6 +191,7 @@ impl Workbench {
         if items.is_empty() {
             let label = match mode {
                 AccessMode::Commands => NO_COMMANDS,
+                AccessMode::Editors => crate::editor_picker::NO_EDITORS,
                 _ => NO_RESULTS,
             };
             return (
@@ -439,6 +453,10 @@ impl Workbench {
     ) {
         match row {
             AccessRow::None => {}
+            AccessRow::Editor(row) => {
+                self.close_quick(window, cx);
+                self.activate_editor_row(row, window, cx);
+            }
             AccessRow::Command(id) => {
                 self.close_quick(window, cx);
                 cx.default_global::<CommandHistory>().push(id);

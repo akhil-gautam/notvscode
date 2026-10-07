@@ -62,6 +62,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::activity_bar::register_activity_commands(reg);
     crate::navigation::register_navigation_commands(reg);
     crate::reopen::register_reopen_commands(reg);
+    crate::editor_picker::register_editor_picker_commands(reg);
     reg.register(
         meta(
             "workbench.action.toggleSidebarVisibility",

@@ -14,6 +14,7 @@ pub mod diff_editor;
 mod display_events;
 pub mod documents;
 pub mod editor_commands;
+pub mod editor_picker;
 pub mod explorer;
 pub mod explorer_clipboard;
 pub mod explorer_ops;
@@ -90,11 +91,12 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 125] = [
+pub const CONTEXT_KEYS: [&str; 126] = [
     "isMac",
     "isMacNative",
     "openFolderWorkspaceSupport",
     "emptyWorkspaceSupport",
+    "inEditorsPicker",
     "inQuickOpen",
     "editorIsOpen",
     "workbenchState",

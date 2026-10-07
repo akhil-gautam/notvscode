@@ -257,6 +257,10 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     match resolution {
         Resolution::Match { command, args } => {
             cx.stop_propagation();
+            // The switcher commands learn which key's release accepts.
+            let args =
+                crate::editor_picker::keybinding_args(&command, &ev.keystroke.modifiers, &args)
+                    .unwrap_or(args);
             dispatch_command(&command, &args, window, cx);
         }
         Resolution::Pending => {

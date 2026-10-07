@@ -271,7 +271,13 @@ impl Workbench {
             Pane::Text { group, doc, .. } | Pane::Other { group, doc } => Some((group, doc)),
             Pane::None => None,
         };
+        let groups = &self.groups;
+        self.activations
+            .retain(|g, d| groups.groups().iter().any(|x| x.id == g && x.contains(d)));
         if active != self.nav_tracking.active {
+            if let Some(doc) = self.groups.active_doc() {
+                self.activations.bump(self.groups.active_group().id, doc);
+            }
             self.nav_tracking.active = active;
             self.nav.handle_active_editor_change(pane);
         }

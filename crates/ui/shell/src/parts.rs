@@ -1518,6 +1518,10 @@ impl Render for Workbench {
             .bg(hsla_of(c.shell))
             .font_family(".SystemUIFont")
             .text_size(px(13.))
+            // A picker opened by a chord (Ctrl+Tab) accepts when the chord's key is released.
+            .on_modifiers_changed(cx.listener(|wb, ev: &gpui::ModifiersChangedEvent, _, cx| {
+                wb.on_modifiers_changed(ev, cx)
+            }))
             // The mouse's back and forward buttons (`workbench.editor.mouseBackForwardToNavigate`)
             // act on the press and swallow it, as the bundle's mousedown handler does.
             .on_mouse_down(
