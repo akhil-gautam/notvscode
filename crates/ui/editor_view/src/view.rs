@@ -105,6 +105,8 @@ pub(crate) struct RowsKey {
     pub injections: u64,
     /// Folds changed the rows without a text change.
     pub display: u64,
+    /// The matched brackets, when the theme colours their characters.
+    pub bracket_match: Option<Rc<[nv_editor::BracketHighlight]>>,
 }
 
 /// What a frame's minimap rows were gathered from (its rows follow the scroll, its columns
@@ -227,7 +229,7 @@ pub struct EditorView {
     pub(crate) focused: bool,
     /// Focus is in the text or the find widget, as last reported by [`EditorEvent::Focused`]
     /// and [`EditorEvent::Blurred`].
-    widget_focused: bool,
+    pub(crate) widget_focused: bool,
     pub(crate) cursor_visible: bool,
     /// Horizontal scroll offset of the text (whole pixels, like VS Code's scroll state).
     pub(crate) scroll_x: f32,
@@ -301,6 +303,10 @@ pub struct EditorView {
         crate::overview::OverviewKey,
         Vec<crate::overview::OverviewMark>,
     )>,
+    /// The matching-bracket and selection highlight lists and what they were made for.
+    pub(crate) highlight: crate::highlights::HighlightFrame,
+    /// [`EditorView::set_document_highlights_active`].
+    pub(crate) document_highlights_active: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -362,6 +368,8 @@ impl EditorView {
             sticky: Default::default(),
             sticky_epoch: 0,
             overview_cache: None,
+            highlight: Default::default(),
+            document_highlights_active: false,
             highlights: Vec::new(),
             word_highlights: Vec::new(),
             semantic_palette: Vec::new(),
@@ -533,6 +541,7 @@ impl EditorView {
         self.message = None;
         self.cache.clear();
         self.forget_rows();
+        self.highlight = Default::default();
         self.marked = None;
         self.scroll_x = 0.0;
         self.max_line_width = 0.0;
@@ -570,6 +579,7 @@ impl EditorView {
         self.editor = editor;
         self.cache.clear();
         self.forget_rows();
+        self.highlight = Default::default();
         self.marked = None;
         self.autoscroll = None;
         cx.emit(EditorEvent::Changed);

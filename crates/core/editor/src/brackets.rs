@@ -568,6 +568,12 @@ impl<'a> Scanner<'a> {
     }
 
     fn line_tokens(&mut self, m: &mut Machine, range: Range<usize>) {
+        self.line_into(range, &mut |at, t| m.token(at, t));
+    }
+
+    /// The bracket tokens of one line (skipped regions and non-bracket angles left out), in
+    /// order, as (offset, token number).
+    fn line_into(&mut self, range: Range<usize>, sink: &mut dyn FnMut(usize, u16)) {
         let mut chunks = self.rope.byte_chunks(range.clone());
         let first = chunks.next();
         let second = chunks.next();
@@ -626,7 +632,7 @@ impl<'a> Scanner<'a> {
             {
                 continue;
             }
-            m.token(at, t);
+            sink(at, t);
         }
     }
 }
@@ -833,4 +839,279 @@ fn closed_in_tree(machine: &Machine, table: &Table, syntax: &mut Option<&mut Syn
             }
             _ => false,
         })
+}
+
+// ---- pairs around a position (the matching-bracket highlight) -------------------------------
+
+/// Bytes read in one step looking for a partner.
+const PAIR_STEP: usize = 16 * 1024;
+/// How far from the position a partner is looked for, bytes, in each direction. VS Code gives
+/// `matchBracket` 20 ms; the bound here is the work, not the clock.
+pub const MAX_PAIR_REACH: usize = 128 * 1024;
+
+/// A bracket pair, buffer bytes.
+pub(crate) type Pair = (Range<usize>, Range<usize>);
+
+/// One bracket token: where it is and which token of the table.
+type Tok = (Range<usize>, u16);
+
+impl Table {
+    fn is_open(&self, t: u16) -> bool {
+        matches!(self.tokens[t as usize].kind, Kind::Open)
+    }
+
+    /// The openers closer `c` closes.
+    fn opens_of(&self, c: u16) -> &[u16] {
+        match &self.tokens[c as usize].kind {
+            Kind::Close { opens, .. } => opens,
+            Kind::Open => &[],
+        }
+    }
+
+    /// Whether token `c` is a closer of opener `o`.
+    fn closes(&self, c: u16, o: u16) -> bool {
+        self.opens_of(c).contains(&o)
+    }
+
+    /// The openers that count when looking for the closer of `o`: `o` and every opener sharing
+    /// a closer with it (`${` and `{` both end at `}`).
+    fn family(&self, o: u16) -> Vec<u16> {
+        let mut out = vec![o];
+        for tok in &self.tokens {
+            if let Kind::Close { opens, .. } = &tok.kind
+                && opens.contains(&o)
+            {
+                for &other in opens {
+                    if !out.contains(&other) {
+                        out.push(other);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn family_closes(&self, c: u16, family: &[u16]) -> bool {
+        self.opens_of(c).iter().any(|o| family.contains(o))
+    }
+}
+
+/// Reads bracket tokens in line windows, outside strings and comments.
+struct PairReader<'a> {
+    rope: &'a Rope,
+    table: &'a Table,
+    syntax: Option<&'a mut SyntaxState>,
+    scanned: usize,
+}
+
+impl PairReader<'_> {
+    /// The tokens of the whole lines from the one holding `from` up to the line holding
+    /// `to - 1`, in order.
+    fn lines(&mut self, from: usize, to: usize) -> Vec<Tok> {
+        let rope = self.rope;
+        let first = rope.byte_to_line(from);
+        let w0 = rope.line_to_byte(first);
+        let regions = self
+            .syntax
+            .as_deref_mut()
+            .and_then(|s| s.bracket_regions(w0..to.max(w0 + 1), self.table.config.angle_parents));
+        let mut scanner = Scanner::new(rope, self.table, regions.as_ref());
+        let mut out: Vec<Tok> = Vec::new();
+        let mut row = first;
+        while row < rope.len_lines() {
+            let range = rope.line_range(row);
+            if range.start >= to {
+                break;
+            }
+            if !too_long(rope, &range) {
+                self.scanned += range.len();
+                let table = self.table;
+                scanner.line_into(range, &mut |at, t| {
+                    out.push((at..at + table.tokens[t as usize].text.len(), t));
+                });
+            }
+            row += 1;
+        }
+        out
+    }
+
+    /// The closer of the opener `o` ending at `after`, looking forward.
+    fn find_close(&mut self, o: u16, after: usize) -> Option<Range<usize>> {
+        let len = self.rope.len_bytes();
+        let family = self.table.family(o);
+        let limit = (after + MAX_PAIR_REACH).min(len);
+        let mut depth = 1usize;
+        let mut at = after;
+        while at < limit {
+            let to = (at + PAIR_STEP).min(limit);
+            for (range, t) in self.lines(at, to) {
+                if range.start < after {
+                    continue;
+                }
+                if self.table.is_open(t) {
+                    if family.contains(&t) {
+                        depth += 1;
+                    }
+                } else if self.table.family_closes(t, &family) {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.table.closes(t, o).then_some(range);
+                    }
+                }
+            }
+            // The first line start at or after `to`.
+            let row = self.rope.byte_to_line(to);
+            at = if self.rope.line_to_byte(row) >= to {
+                to
+            } else if row + 1 < self.rope.len_lines() {
+                self.rope.line_to_byte(row + 1)
+            } else {
+                len
+            };
+        }
+        None
+    }
+
+    /// The opener of the closer `c` starting at `before`, looking backward.
+    fn find_open(&mut self, c: u16, before: usize) -> Option<Range<usize>> {
+        let opens = self.table.opens_of(c).to_vec();
+        let mut family: Vec<u16> = Vec::new();
+        for &o in &opens {
+            for f in self.table.family(o) {
+                if !family.contains(&f) {
+                    family.push(f);
+                }
+            }
+        }
+        let floor = before.saturating_sub(MAX_PAIR_REACH);
+        let mut depth = 1usize;
+        let mut to = before;
+        loop {
+            let from = to.saturating_sub(PAIR_STEP).max(floor);
+            for (range, t) in self.lines(from, to).into_iter().rev() {
+                if range.end > before {
+                    continue;
+                }
+                if self.table.is_open(t) {
+                    if family.contains(&t) {
+                        depth -= 1;
+                        if depth == 0 {
+                            return opens.contains(&t).then_some(range);
+                        }
+                    }
+                } else if self.table.family_closes(t, &family) {
+                    depth += 1;
+                }
+            }
+            let start = self.rope.line_to_byte(self.rope.byte_to_line(from));
+            if start <= floor || start == 0 {
+                return None;
+            }
+            to = start;
+        }
+    }
+}
+
+/// The pairs having a bracket whose range touches `pos` (a range contains its end), and the
+/// one whose touching bracket starts last: `)|(` picks the bracket after the cursor, `((a)|)`
+/// the outer pair. VS Code's `matchBracket` reads its pair tree for the same.
+pub(crate) fn match_pair(
+    cache: &mut BracketCache,
+    rope: &Rope,
+    syntax: Option<&mut SyntaxState>,
+    config: &'static BracketConfig,
+    pos: usize,
+) -> Option<Pair> {
+    let table = cache.table(config);
+    if table.tokens.is_empty() || too_big(rope) || pos > rope.len_bytes() {
+        return None;
+    }
+    let mut reader = PairReader {
+        rope,
+        table: &table,
+        syntax,
+        scanned: 0,
+    };
+    let row = rope.byte_to_line(pos);
+    let line = rope.line_range(row);
+    let mut touching: Vec<Tok> = reader
+        .lines(line.start, line.end.max(line.start + 1))
+        .into_iter()
+        .filter(|(r, _)| r.start <= pos && pos <= r.end && r.start >= line.start)
+        .collect();
+    // The bracket that starts last first.
+    touching.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    let mut found = None;
+    for (range, t) in touching {
+        let pair = if table.is_open(t) {
+            reader
+                .find_close(t, range.end)
+                .map(|close| (range.clone(), close))
+        } else {
+            reader
+                .find_open(t, range.start)
+                .map(|open| (open, range.clone()))
+        };
+        if pair.is_some() {
+            found = pair;
+            break;
+        }
+    }
+    let scanned = reader.scanned;
+    cache.scanned += scanned;
+    found
+}
+
+/// The innermost pair around `pos` (`findEnclosingBrackets`): the nearest opener before it
+/// that no closer between it and `pos` closes, with its closer.
+pub(crate) fn enclosing_pair(
+    cache: &mut BracketCache,
+    rope: &Rope,
+    syntax: Option<&mut SyntaxState>,
+    config: &'static BracketConfig,
+    pos: usize,
+) -> Option<Pair> {
+    let table = cache.table(config);
+    if table.tokens.is_empty() || too_big(rope) || pos > rope.len_bytes() {
+        return None;
+    }
+    let mut reader = PairReader {
+        rope,
+        table: &table,
+        syntax,
+        scanned: 0,
+    };
+    let floor = pos.saturating_sub(MAX_PAIR_REACH);
+    let mut closers: Vec<u16> = Vec::new();
+    let mut to = pos;
+    let mut found = None;
+    'outer: loop {
+        let from = to.saturating_sub(PAIR_STEP).max(floor);
+        let toks = reader.lines(from, to.max(from + 1));
+        for (range, t) in toks.into_iter().rev() {
+            if range.end > pos {
+                continue;
+            }
+            if !table.is_open(t) {
+                closers.push(t);
+            } else if let Some(&top) = closers.last() {
+                if table.closes(top, t) {
+                    closers.pop();
+                }
+            } else if let Some(close) = reader.find_close(t, range.end)
+                && close.start >= pos
+            {
+                found = Some((range, close));
+                break 'outer;
+            }
+        }
+        let start = rope.line_to_byte(rope.byte_to_line(from));
+        if start <= floor || start == 0 {
+            break;
+        }
+        to = start;
+    }
+    let scanned = reader.scanned;
+    cache.scanned += scanned;
+    found
 }

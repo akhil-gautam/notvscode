@@ -131,7 +131,7 @@ pub struct Editor {
     pub(crate) selections: Selections,
     pub options: EditorOptions,
     pub(crate) display_map: DisplayMap,
-    syntax: Option<SyntaxState>,
+    pub(crate) syntax: Option<SyntaxState>,
     pub(crate) language: LanguageInfo,
     scroll_row: f32,
     viewport_rows: u32,
@@ -152,6 +152,8 @@ pub struct Editor {
     pub(crate) bracket_scans: usize,
     /// Bracket pair colourization: the language's brackets and the stacks at checkpoints.
     pub(crate) brackets: crate::brackets::BracketCache,
+    /// The last matching-bracket and selection highlight lists.
+    pub(crate) highlight_cache: crate::highlights::HighlightCache,
     pub(crate) find: crate::find::FindModel,
     /// Document symbols and the buffer version they were computed for.
     symbols: Option<(u64, Vec<nv_syntax::Symbol>)>,
@@ -235,6 +237,7 @@ impl Editor {
             composing: false,
             bracket_scans: 0,
             brackets: Default::default(),
+            highlight_cache: Default::default(),
             drag: None,
             selection_start: None,
             find: Default::default(),

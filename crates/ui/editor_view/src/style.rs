@@ -105,6 +105,46 @@ pub struct EditorStyle {
     pub render_whitespace: nv_settings::RenderWhitespace,
     /// `editorWhitespace.foreground`: the marks of render whitespace.
     pub whitespace: Hsla,
+    /// The matching-bracket and selection highlight colours.
+    pub highlights: HighlightStyle,
+}
+
+/// `editorBracketMatch.*`, `editor.selectionHighlight*` and `minimap.selectionOccurrenceHighlight`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HighlightStyle {
+    pub bracket_background: Hsla,
+    pub bracket_border: Option<Hsla>,
+    /// `editorBracketMatch.foreground`: no default; set, the matched brackets' characters
+    /// take it (`.bracket-match-inline`).
+    pub bracket_foreground: Option<Hsla>,
+    /// `editor.selectionHighlightBackground` with its alpha halved (the theme participant's
+    /// `.transparent(0.5)`).
+    pub selection_background: Hsla,
+    pub selection_border: Option<Hsla>,
+    /// `minimap.selectionOccurrenceHighlight`.
+    pub minimap_selection: Hsla,
+}
+
+impl HighlightStyle {
+    pub fn from_theme(theme: &Theme) -> Self {
+        let get = |key: &str| theme.color(key).map(hsla);
+        let clear = gpui::transparent_black();
+        let selection =
+            theme
+                .color("editor.selectionHighlightBackground")
+                .map(|c| nv_theme::Rgba {
+                    a: ((f64::from(c.a) * 0.5 * 255.0).round() / 255.0) as f32,
+                    ..c
+                });
+        Self {
+            bracket_background: get("editorBracketMatch.background").unwrap_or(clear),
+            bracket_border: get("editorBracketMatch.border"),
+            bracket_foreground: get("editorBracketMatch.foreground"),
+            selection_background: selection.map(hsla).unwrap_or(clear),
+            selection_border: get("editor.selectionHighlightBorder"),
+            minimap_selection: get("minimap.selectionOccurrenceHighlight").unwrap_or(clear),
+        }
+    }
 }
 
 /// `editorStickyScroll.*`: the widget's text area, its line numbers panel, a hovered line, the
@@ -644,6 +684,7 @@ impl EditorStyle {
             sticky: StickyStyle::from_theme(theme, background),
             render_whitespace: nv_settings::RenderWhitespace::Selection,
             whitespace: color("editorWhitespace.foreground"),
+            highlights: HighlightStyle::from_theme(theme),
             overview: OverviewStyle::from_theme(
                 theme,
                 theme.color_or("editor.background", magenta),
@@ -703,6 +744,8 @@ impl EditorStyle {
             InlayBackground(kind) => self.inlay_paint(kind).background,
             FoldedBackground => Some(self.fold_background),
             IndentGuide { level, active } => self.guides.color(level, active),
+            BracketMatch => Some(self.highlights.bracket_background),
+            SelectionHighlight => Some(self.highlights.selection_background),
             Cursor => Some(self.cursor),
             StickyShadow => Some(self.sticky.shadow),
             StickyBorder => self.sticky.border,

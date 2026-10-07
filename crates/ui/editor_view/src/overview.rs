@@ -319,6 +319,17 @@ pub fn overview_items(
     if let Some(range) = &state.range_highlight {
         push(o.range, 0, Lane::Full, range);
     }
+    // A pair `matchBracket` found marks both brackets; an enclosing one does not.
+    for pair in state.bracket_match.iter().filter(|p| p.overview) {
+        push(o.bracket, 0, Lane::Center, &pair.open);
+        push(o.bracket, 0, Lane::Center, &pair.close);
+    }
+    // The occurrences of the selection are the provider's marks when one is registered.
+    if !state.document_highlights_active {
+        for r in state.selection_highlights.iter() {
+            push(o.selection_highlight, 0, Lane::Center, r);
+        }
+    }
     for d in editor.diagnostics() {
         let (colour, z) = match d.squiggle {
             Some(Squiggle::Error) => (o.error, 30),
@@ -456,6 +467,8 @@ pub struct OverviewKey {
     current: Option<std::ops::Range<usize>>,
     words: Vec<(std::ops::Range<usize>, WordHighlight)>,
     range: Option<std::ops::Range<usize>>,
+    brackets: (usize, usize),
+    selection: (usize, usize, bool),
     decorations: usize,
     sizes: [u32; 3],
 }
@@ -472,6 +485,15 @@ pub fn overview_key(editor: &Editor, state: &ViewState, m: &Metrics) -> Overview
         current: state.current_match.clone(),
         words: state.word_highlights.clone(),
         range: state.range_highlight.clone(),
+        brackets: (
+            state.bracket_match.as_ptr() as usize,
+            state.bracket_match.len(),
+        ),
+        selection: (
+            state.selection_highlights.as_ptr() as usize,
+            state.selection_highlights.len(),
+            state.document_highlights_active,
+        ),
         decorations: std::rc::Rc::as_ptr(&state.decorations) as usize,
         sizes: [
             m.height.to_bits(),

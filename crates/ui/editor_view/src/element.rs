@@ -334,6 +334,10 @@ fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run])
             if let Some(c) = r.bracket.and_then(|c| style.brackets.color(c)) {
                 color = c;
             }
+            // `.bracket-match-inline { color: <editorBracketMatch.foreground> !important }`.
+            if let (true, Some(c)) = (r.match_foreground, style.highlights.bracket_foreground) {
+                color = c;
+            }
             // `color: var(--vscode-editorLink-activeForeground) !important`.
             if r.link {
                 color = style.link;
@@ -661,6 +665,8 @@ impl Element for EditorElement {
             view.editor.set_wrap(spec);
             let total = view.editor.display_row_count();
             let rows = plan::editor_rows_to_shape(&view.editor, &metrics);
+            let highlights = view.frame_highlights(cx);
+            let bracket_foreground = style.highlights.bracket_foreground.is_some();
             let marked = view.marked.clone();
             let key = RowsKey {
                 version: view.editor.version(),
@@ -672,6 +678,7 @@ impl Element for EditorElement {
                 link: view.link.clone(),
                 injections: view.editor.injection_generation(),
                 display: view.editor.display_generation(),
+                bracket_match: bracket_foreground.then(|| highlights.brackets.clone()),
             };
             // A blink or a repaint reuses the last frame's rows: no row text, highlight query
             // or shaping (and the line cache keeps its generations).
@@ -708,6 +715,7 @@ impl Element for EditorElement {
                                     view.editor.semantic_tokens(),
                                     &brackets,
                                     key.link.as_ref(),
+                                    key.bracket_match.as_deref().unwrap_or(&[]),
                                 );
                                 let cache_key = LayoutKey {
                                     version: key.version,
@@ -786,6 +794,10 @@ impl Element for EditorElement {
                 highlights: view.highlights.clone(),
                 word_highlights: view.word_highlights.clone(),
                 brackets: brackets.clone(),
+                bracket_match: highlights.brackets,
+                selection_highlights: highlights.selection,
+                document_highlights_active: view.document_highlights_active,
+                bracket_match_foreground: bracket_foreground,
                 inlay_font_size: style.inlay_paint(nv_display::InlayKind::Other).font_size,
                 fold: plan::FoldViewState {
                     controls_hover: view.fold_hover,
@@ -1069,6 +1081,24 @@ impl Element for EditorElement {
                     }
                     window.paint_quad(q);
                 }
+                // `box-sizing: border-box` with a 1px border where the theme has one.
+                if matches!(
+                    r.kind,
+                    RectKind::BracketMatch | RectKind::SelectionHighlight
+                ) {
+                    let h = &style.highlights;
+                    let (fill_color, border) = match r.kind {
+                        RectKind::BracketMatch => (h.bracket_background, h.bracket_border),
+                        _ => (h.selection_background, h.selection_border),
+                    };
+                    let mut q = quad(r);
+                    q.background = fill_color.into();
+                    if let Some(border) = border {
+                        q.border_widths = gpui::Edges::all(px(1.));
+                        q.border_color = border;
+                    }
+                    window.paint_quad(q);
+                }
                 // `outline: 1px solid`: outside the placeholder's box.
                 if matches!(
                     r.kind,
@@ -1203,14 +1233,27 @@ impl Element for EditorElement {
                     let columns = mm.columns();
                     let (from, to) = (mark.start_col.min(columns), mark.end_col.min(columns));
                     if to > from && mark.row >= mm.start_row {
+                        let kind = match mark.kind {
+                            plan::MinimapMarkKind::Fold => RectKind::FoldedBackground,
+                            plan::MinimapMarkKind::SelectionHighlight => {
+                                RectKind::SelectionHighlight
+                            }
+                        };
                         let r = plan::Rect::new(
-                            RectKind::FoldedBackground,
+                            kind,
                             mm.x + plan::MINIMAP_GUTTER + from as f32 * plan::MINIMAP_CHAR_WIDTH,
                             (mark.row - mm.start_row) as f32 * plan::MINIMAP_LINE_HEIGHT,
                             (to - from) as f32 * plan::MINIMAP_CHAR_WIDTH,
                             plan::MINIMAP_LINE_HEIGHT,
                         );
-                        paint(window, &r);
+                        if mark.kind == plan::MinimapMarkKind::SelectionHighlight {
+                            // The minimap has its own colour for the occurrences.
+                            let mut q = quad(&r);
+                            q.background = style.highlights.minimap_selection.into();
+                            window.paint_quad(q);
+                        } else {
+                            paint(window, &r);
+                        }
                     }
                 }
                 let runs = (mm.start_row..)
@@ -1317,6 +1360,7 @@ mod tests {
             bracket,
             inject: None,
             control: false,
+            match_foreground: false,
         }
     }
 

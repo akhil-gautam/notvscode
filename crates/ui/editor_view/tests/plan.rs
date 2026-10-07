@@ -670,6 +670,7 @@ fn runs_with_reference(
                 }),
                 inject: None,
                 control: styled(InlineStyle::Control),
+                match_foreground: styled(InlineStyle::BracketMatch),
             });
         }
     }

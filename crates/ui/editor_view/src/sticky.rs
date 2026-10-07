@@ -144,8 +144,14 @@ pub fn build_sticky(
         let line = editor.display_lines(row..row + 1).pop();
         let (text, runs) = match &line {
             Some(l) => {
-                let inline =
-                    line_inline(l, editor.diagnostics(), editor.semantic_tokens(), &[], None);
+                let inline = line_inline(
+                    l,
+                    editor.diagnostics(),
+                    editor.semantic_tokens(),
+                    &[],
+                    None,
+                    &[],
+                );
                 (l.text.clone(), runs_with(l, None, &inline))
             }
             None => (String::new(), Vec::new()),

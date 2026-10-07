@@ -6,6 +6,7 @@ mod content_widget;
 mod element;
 pub mod find_widget;
 mod fold;
+mod highlights;
 mod inline;
 mod input;
 mod link;
@@ -27,6 +28,7 @@ pub use inline::{DecorationOwner, InjectSide, InjectStyle, InlayKind, InlineDeco
 pub use plan::WordHighlight;
 pub use style::{
     BracketStyle, CONTROL_BACKGROUND, CONTROL_FOREGROUND, DiffStyle, EditorStyle, FindStyle,
-    GuideStyle, InlayStyle, MessageStyle, MinimapStyle, SemanticPaint, StickyStyle, TokenPaint,
+    GuideStyle, HighlightStyle, InlayStyle, MessageStyle, MinimapStyle, SemanticPaint, StickyStyle,
+    TokenPaint,
 };
 pub use view::{CONTEXT_KEYS, DecorationState, EditorEvent, EditorView};

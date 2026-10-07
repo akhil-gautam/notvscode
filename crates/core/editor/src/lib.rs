@@ -11,6 +11,7 @@ pub mod find;
 pub mod folding;
 mod goto;
 pub mod guides;
+mod highlights;
 mod history;
 pub mod indentation;
 mod injections;
@@ -40,6 +41,10 @@ pub use editor::{
 };
 pub use find::{FindFocus, FindState, MATCHES_LIMIT, MatchInfo, ReplacePattern};
 pub use goto::GotoLine;
+pub use highlights::{
+    BRACKET_DELAY_MS, BracketHighlight, MAX_BRACKET_CURSORS, SELECTION_HIGHLIGHT_DELAY_MS,
+    SELECTION_HIGHLIGHT_LIMIT, SelectionHighlightOptions,
+};
 pub use indentation::{GuessedIndentation, guess_indentation};
 pub use injections::InjectOwner;
 pub use mouse::ClickKind;

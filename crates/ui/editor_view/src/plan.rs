@@ -3,10 +3,10 @@
 use nv_display::{ColumnRun, DisplayLine, InjectStyle, InlayKind};
 use nv_editor::folding::FoldSource;
 use nv_editor::{
-    BracketClass, BracketMark, DiagnosticDecoration, Editor, InlineStyle, SemanticToken, Squiggle,
-    ZoneId,
+    BracketClass, BracketHighlight, BracketMark, DiagnosticDecoration, Editor, InlineStyle,
+    SelectionHighlightOptions, SemanticToken, Squiggle, ZoneId,
 };
-use nv_settings::{ShowFoldingControls, WordWrap};
+use nv_settings::{DisplaySettings, ShowFoldingControls, WordWrap};
 use nv_syntax::HighlightId;
 use nv_text::Affinity;
 use std::{borrow::Borrow, fmt::Write as _, ops::Range, rc::Rc};
@@ -431,6 +431,71 @@ pub struct ViewState {
     pub sticky: crate::sticky::StickyViewState,
     /// `editor.renderWhitespace` and the advance of a space; the default draws nothing.
     pub whitespace: crate::whitespace::WhitespaceOptions,
+    /// The bracket pairs to box (`Editor::bracket_highlights`).
+    pub bracket_match: Rc<[BracketHighlight]>,
+    /// The other occurrences of the selected text (`Editor::selection_highlights`), sorted.
+    pub selection_highlights: Rc<[Range<usize>]>,
+    /// A document highlight provider is registered: the selection highlight is then the plain
+    /// `selection-highlight` decoration, without an overview ruler or minimap mark.
+    pub document_highlights_active: bool,
+    /// The theme sets `editorBracketMatch.foreground`: the matched brackets' runs carry
+    /// [`Run::match_foreground`].
+    pub bracket_match_foreground: bool,
+}
+
+/// The lists [`refresh_highlights`] hands to the plan.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HighlightState {
+    pub brackets: Rc<[BracketHighlight]>,
+    pub selection: Rc<[Range<usize>]>,
+}
+
+/// The brackets to box, from the editor's cache: `widget_focused` is
+/// `focused || find_focused || replace_focused`.
+pub fn refresh_brackets(
+    editor: &mut Editor,
+    display: &DisplaySettings,
+    widget_focused: bool,
+) -> Rc<[BracketHighlight]> {
+    editor.bracket_highlights_shared(display.match_brackets, widget_focused)
+}
+
+/// The occurrences of the selected text, from the editor's cache.
+pub fn refresh_selection_highlights(
+    editor: &mut Editor,
+    display: &DisplaySettings,
+    text_focused: bool,
+    cached_selection: &Rc<[Range<usize>]>,
+) -> Rc<[Range<usize>]> {
+    let opts = SelectionHighlightOptions {
+        enabled: display.selection_highlight,
+        max_length: display.selection_highlight_max_length,
+        multiline: display.selection_highlight_multiline,
+        match_mode: display.selected_text_match_mode,
+    };
+    let fresh = editor.selection_highlights_shared(&opts, text_focused);
+    // The same list keeps the same allocation, which is what the overview ruler's cache
+    // compares.
+    if **cached_selection == *fresh {
+        cached_selection.clone()
+    } else {
+        fresh
+    }
+}
+
+/// What the view hands to the plan each frame. `widget_focused` is `focused || find_focused
+/// || replace_focused`; `cached_selection` is last frame's list.
+pub fn refresh_highlights(
+    editor: &mut Editor,
+    display: &DisplaySettings,
+    text_focused: bool,
+    widget_focused: bool,
+    cached_selection: &Rc<[Range<usize>]>,
+) -> HighlightState {
+    HighlightState {
+        brackets: refresh_brackets(editor, display, widget_focused),
+        selection: refresh_selection_highlights(editor, display, text_focused, cached_selection),
+    }
 }
 
 /// What the plan needs to draw the indent guides (`editor.guides.indentation` and
@@ -562,6 +627,10 @@ pub enum RectKind {
     Line(LineKind),
     /// A diff pane's changed characters.
     Text(TextKind),
+    /// A matched bracket (`.bracket-match`): a box with `editorBracketMatch.border`.
+    BracketMatch,
+    /// Another occurrence of the selected text (`.selectionHighlight`).
+    SelectionHighlight,
     /// An inserted or removed line's sign (`codicon-diff-insert` / `-remove`), the lane it
     /// sits in.
     Sign(LineKind),
@@ -646,6 +715,9 @@ pub struct Run {
     pub inject: Option<InjectStyle>,
     /// A control character's picture or `[U+XXXX]` form: white on red (`mtkcontrol`).
     pub control: bool,
+    /// A matched bracket's character takes `editorBracketMatch.foreground`
+    /// (`.bracket-match-inline`).
+    pub match_foreground: bool,
 }
 
 /// The blanks of each planned row that render whitespace marks (`prepareRender` of the
@@ -799,6 +871,8 @@ pub struct FoldMark {
 pub enum MinimapMarkKind {
     /// A collapsed header, with `editor.foldingHighlight` on.
     Fold,
+    /// Another occurrence of the selected text (`minimap.selectionOccurrenceHighlight`).
+    SelectionHighlight,
 }
 
 /// A tint on a minimap row, in text columns.
@@ -902,16 +976,42 @@ pub fn brackets_in_line(
         .collect()
 }
 
-/// [`inline_in_line`], the semantic tokens, the bracket colours and the part of `link` on
-/// `line`.
+/// The matched brackets on `line`, as text indices.
+pub fn bracket_match_in_line(
+    line: &DisplayLine,
+    pairs: &[BracketHighlight],
+) -> Vec<(Range<usize>, InlineStyle)> {
+    let start = line.buffer_start;
+    let end = start + line.buffer_len;
+    let mut out = Vec::new();
+    for p in pairs {
+        for r in [&p.open, &p.close] {
+            if r.end <= start || r.start >= end {
+                continue;
+            }
+            let a = line.text_index(r.start.max(start) - start);
+            let b = line.text_index(r.end.min(end) - start);
+            if a < b {
+                out.push((a..b, InlineStyle::BracketMatch));
+            }
+        }
+    }
+    out
+}
+
+/// [`inline_in_line`], the semantic tokens, the bracket colours, the matched brackets (when
+/// `matched` is given: only a theme with `editorBracketMatch.foreground` colours them) and
+/// the part of `link` on `line`.
 pub fn line_inline(
     line: &DisplayLine,
     decorations: &[DiagnosticDecoration],
     semantic: &[SemanticToken],
     brackets: &[BracketMark],
     link: Option<&Range<usize>>,
+    matched: &[BracketHighlight],
 ) -> Vec<(Range<usize>, InlineStyle)> {
     let mut inline = inline_in_line(line, decorations);
+    inline.extend(bracket_match_in_line(line, matched));
     inline.extend(semantic_in_line(line, semantic));
     inline.extend(brackets_in_line(line, brackets));
     inline.extend(line.control_spans().map(|r| (r, InlineStyle::Control)));
@@ -975,8 +1075,8 @@ pub fn runs_with(
     }
     edges.sort_by_key(|e| e.0);
     let mut next_edge = 0;
-    let (mut underline, mut faded, mut struck, mut link, mut control) =
-        (0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut underline, mut faded, mut struck, mut link, mut control, mut matched) =
+        (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
     // The semantic marks covering the window, by their place in `inline` (the first wins).
     let mut semantic: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     let mut bracket: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
@@ -1017,6 +1117,7 @@ pub fn runs_with(
                         InlineStyle::Deprecated => delta(&mut struck),
                         InlineStyle::Link => delta(&mut link),
                         InlineStyle::Control => delta(&mut control),
+                        InlineStyle::BracketMatch => delta(&mut matched),
                         InlineStyle::Semantic(_) => {
                             if start {
                                 semantic.insert(i);
@@ -1052,6 +1153,7 @@ pub fn runs_with(
                 }),
                 inject: None,
                 control: control > 0,
+                match_foreground: matched > 0,
             });
             at = to;
             if at >= r.end {
@@ -1287,6 +1389,11 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                     editor.semantic_tokens(),
                     &state.brackets,
                     state.link.as_ref(),
+                    if state.bracket_match_foreground {
+                        &state.bracket_match
+                    } else {
+                        &[]
+                    },
                 ),
             ),
             continues: l.continues,
@@ -1472,6 +1579,43 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         }
     }
     rects.append(&mut mains);
+    // A buffer range's piece on each row (a covered line break adds a half-width sliver).
+    let range_rects = |r: &Range<usize>, kind: RectKind, rects: &mut Vec<Rect>| {
+        for (ix, l) in lines.iter().enumerate() {
+            let (start, end) = (l.buffer_start, ends[ix]);
+            if !in_view(l.row)
+                || r.end < start
+                || r.start > end
+                || (r.end == start && r.start < start)
+            {
+                continue;
+            }
+            let x0 = measure.x_for_index(l, l.text_index(r.start.max(start) - start));
+            let mut x1 = measure.x_for_index(l, l.text_index(r.end.min(end) - start));
+            if r.end > end && !l.continues {
+                x1 += m.digit_width;
+            }
+            if x1 > x0 {
+                rects.push(Rect::new(
+                    kind,
+                    origin_x + x0,
+                    y_of(l.row),
+                    x1 - x0,
+                    m.line_height,
+                ));
+            }
+        }
+    };
+    // The other occurrences of the selected text (`.selectionHighlight`), over the selections.
+    let begin = state
+        .selection_highlights
+        .partition_point(|r| r.end < first_byte);
+    for r in state.selection_highlights[begin..]
+        .iter()
+        .take_while(|r| !lines.is_empty() && r.start <= last_byte)
+    {
+        range_rects(r, RectKind::SelectionHighlight, &mut rects);
+    }
     // Indent guides (VS Code `IndentGuidesOverlay`), after the selections.
     if state.guides.indentation && state.guides.space_width > 0.0 {
         indent_guide_rects(
@@ -1505,33 +1649,6 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             }
         }
     }
-    // A buffer range's piece on each row (a covered line break adds a half-width sliver).
-    let range_rects = |r: &Range<usize>, kind: RectKind, rects: &mut Vec<Rect>| {
-        for (ix, l) in lines.iter().enumerate() {
-            let (start, end) = (l.buffer_start, ends[ix]);
-            if !in_view(l.row)
-                || r.end < start
-                || r.start > end
-                || (r.end == start && r.start < start)
-            {
-                continue;
-            }
-            let x0 = measure.x_for_index(l, l.text_index(r.start.max(start) - start));
-            let mut x1 = measure.x_for_index(l, l.text_index(r.end.min(end) - start));
-            if r.end > end && !l.continues {
-                x1 += m.digit_width;
-            }
-            if x1 > x0 {
-                rects.push(Rect::new(
-                    kind,
-                    origin_x + x0,
-                    y_of(l.row),
-                    x1 - x0,
-                    m.line_height,
-                ));
-            }
-        }
-    };
     let begin = decorations
         .text
         .partition_point(|(r, _)| r.end < first_byte);
@@ -1567,6 +1684,14 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             RectKind::FindMatch
         };
         range_rects(r, kind, &mut rects);
+    }
+    // The matched brackets (`.bracket-match`), after the find matches.
+    for p in state.bracket_match.iter() {
+        for r in [&p.open, &p.close] {
+            if !lines.is_empty() && r.end >= first_byte && r.start <= last_byte {
+                range_rects(r, RectKind::BracketMatch, &mut rects);
+            }
+        }
     }
     // Ranges the peek widget and the like mark, drawn like find matches.
     let begin = state.highlights.partition_point(|r| r.end < first_byte);
@@ -1786,6 +1911,45 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                     start_col: 0,
                     end_col: visual_width(&text, editor.options.tab_size),
                 });
+            }
+        }
+    }
+    // The other occurrences of the selected text tint the minimap rows they are on, unless a
+    // document highlight provider owns that mark.
+    if let (Some(mm), false) = (minimap, state.document_highlights_active) {
+        let drawn = mm.rows(m, total);
+        let map = editor.display_map();
+        let rope = editor.rope();
+        let bytes = map.render_range(&rope, drawn.clone());
+        let from = state
+            .selection_highlights
+            .partition_point(|r| r.end < bytes.start);
+        for r in state.selection_highlights[from..]
+            .iter()
+            .take_while(|r| r.start <= bytes.end)
+        {
+            let (row_a, row_b) = (rope.byte_to_line(r.start), rope.byte_to_line(r.end));
+            for buffer_row in row_a..=row_b {
+                let buffer_row = buffer_row as u32;
+                if map.is_hidden(buffer_row) {
+                    continue;
+                }
+                let row = map.first_row_of(&rope, buffer_row);
+                if !drawn.contains(&row) {
+                    continue;
+                }
+                let line = rope.line_range(buffer_row as usize);
+                let (start, end) = (r.start.max(line.start), r.end.min(line.end));
+                let start_col = editor.buffer_visual_column(start);
+                let end_col = editor.buffer_visual_column(end);
+                if end_col > start_col {
+                    minimap_marks.push(MinimapMark {
+                        row,
+                        kind: MinimapMarkKind::SelectionHighlight,
+                        start_col,
+                        end_col,
+                    });
+                }
             }
         }
     }

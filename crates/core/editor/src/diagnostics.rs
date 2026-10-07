@@ -51,6 +51,8 @@ pub enum InlineStyle {
     Bracket(crate::BracketClass),
     /// A control character's picture or `[U+XXXX]` form (`mtkcontrol`).
     Control,
+    /// A matched bracket (`bracket-match-inline`): its colour is `editorBracketMatch.foreground`.
+    BracketMatch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
