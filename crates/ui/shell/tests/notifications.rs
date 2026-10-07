@@ -4,7 +4,7 @@ mod support;
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use nv_shell::{
-    notifications::{bell_text, bell_tooltip, center_row_separator, center_size, toast_width},
+    notifications::{bell_text, bell_tooltip, center_row_separator, center_size, shadow_lg, toast_width},
     statusbar::StatusEntry,
 };
 use nv_workspace::notifications::{
@@ -897,4 +897,20 @@ fn accept_notification_primary_action_runs_from_the_palette(cx: &mut TestAppCont
         h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap()
     );
     assert_eq!(total(&h, cx), 0);
+}
+
+#[test]
+fn the_toast_and_center_shadow_is_the_bundles_shadow_lg() {
+    // `--vscode-shadow-lg: 0 0 12px rgba(0, 0, 0, .14)`, applied by
+    // `.notifications-toasts .notifications-list-container` and `.notifications-center`.
+    let shadows = shadow_lg();
+    assert_eq!(shadows.len(), 1);
+    let s = &shadows[0];
+    assert_eq!((s.offset.x.as_f32(), s.offset.y.as_f32()), (0., 0.));
+    assert_eq!(s.blur_radius.as_f32(), 12.);
+    assert_eq!(s.spread_radius.as_f32(), 0.);
+    assert!(!s.inset);
+    let c = gpui::Rgba::from(s.color);
+    assert_eq!((c.r, c.g, c.b), (0., 0., 0.));
+    assert!((c.a - 0.14).abs() < 1e-4, "{}", c.a);
 }

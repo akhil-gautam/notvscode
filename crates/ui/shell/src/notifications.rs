@@ -110,6 +110,18 @@ pub fn center_size(window: (f32, f32), status_bar: bool, title_bar: bool) -> (f3
     )
 }
 
+/// `--vscode-shadow-lg`, `0 0 12px rgba(0, 0, 0, .14)`: the shadow of the toasts and the center
+/// (gpui's own `shadow_lg()` is Tailwind's two-layer one).
+pub fn shadow_lg() -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: gpui::hsla(0., 0., 0., 0.14),
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(12.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
+
 /// Whether the center draws a 1 px `notifications.border` line under row `index` of `total`.
 pub fn center_row_separator(index: usize, total: usize) -> bool {
     index + 1 < total
@@ -1067,7 +1079,7 @@ impl Workbench {
         }
         let width = toast_width(size.0) - 2. * l::TOAST_MARGIN;
         let last = ids.len().saturating_sub(1);
-        let rounded_shadow = |d: gpui::Div| d.rounded(px(8.)).shadow_lg().overflow_hidden();
+        let rounded_shadow = |d: gpui::Div| d.rounded(px(8.)).shadow(shadow_lg()).overflow_hidden();
         let rows: Vec<AnyElement> = ids
             .iter()
             .enumerate()
@@ -1271,7 +1283,7 @@ impl Workbench {
             .border_1()
             .border_color(border)
             .rounded(px(8.))
-            .shadow_lg()
+            .shadow(shadow_lg())
             .child(header)
             .when(!empty, |d| {
                 d.child(
