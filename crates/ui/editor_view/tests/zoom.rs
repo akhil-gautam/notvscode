@@ -107,7 +107,7 @@ fn open(cx: &mut TestAppContext, wheel_zoom: bool) -> (Entity<EditorView>, &mut 
             ..EditorStyle::from_theme(&Theme::dark_2026())
         };
         style.display.mouse_wheel_zoom = wheel_zoom;
-        EditorView::new(editor(&format!("|{body}")), style, window, cx)
+        EditorView::new(editor(&format!("|abcdefgh\n{body}")), style, window, cx)
     });
     let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
     cx.update(|window, cx| {
@@ -217,12 +217,57 @@ fn the_wheel_zooms_only_with_the_setting_on_and_the_modifier_down(cx: &mut TestA
 #[gpui::test]
 fn the_cache_is_rebuilt_when_the_font_size_changes(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, false);
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(4)))
+        })
+    });
     paint(cx);
+    let cursor_x = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            let p = v.last_plan().expect("a plan");
+            let c = p
+                .rects
+                .iter()
+                .find(|r| r.kind == nv_editor_view::plan::RectKind::Cursor)
+                .expect("a cursor");
+            (c.x, p.text_x)
+        })
+    };
+    let (x, text_x) = cursor_x(&view, cx);
+    assert!((x - (text_x + 4.0 * 7.2 - 1.0)).abs() < 0.5, "{x} {text_x}");
     let before = view.read_with(cx, |v, _| v.row_builds());
-    set_level(cx, 1.0);
+    // Level 10 doubles the font: the shaped row must be made again at the new size, not
+    // taken from the cache (a stale one puts the cursor at the old advance).
+    set_level(cx, 10.0);
     assert_eq!(view.read_with(cx, |v, _| v.row_builds()), before + 1);
-    paint(cx);
+    let (x, text_x) = cursor_x(&view, cx);
+    assert!(
+        (x - (text_x + 4.0 * 14.4 - 1.0)).abs() < 0.5,
+        "{x} {text_x}"
+    );
     // A repaint at the same level reuses the rows.
+    paint(cx);
     assert_eq!(view.read_with(cx, |v, _| v.row_builds()), before + 1);
+    set_level(cx, 0.0);
+}
+
+#[gpui::test]
+fn the_message_is_placed_at_the_zoomed_text_width(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, false);
+    view.update(cx, |v, cx| v.update_editor(cx, |ed| ed.set_scroll_row(0.0)));
+    set_level(cx, 10.0);
+    // Level 10 doubles the 12px font: 14.4px per char on the test platform.
+    view.update(cx, |v, cx| v.show_message("hi", 4, cx));
+    paint(cx);
+    let bounds = cx
+        .debug_bounds("editor-message")
+        .expect("the message renders");
+    let text_x = view.read_with(cx, |v, _| v.last_plan().unwrap().text_x);
+    assert!(
+        (bounds.origin.x.as_f32() - (text_x + 4.0 * 14.4 - 6.0)).abs() < 0.5,
+        "{:?} text_x {text_x}",
+        bounds.origin
+    );
     set_level(cx, 0.0);
 }

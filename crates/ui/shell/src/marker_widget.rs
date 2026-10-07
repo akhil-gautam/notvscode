@@ -416,7 +416,7 @@ impl Workbench {
             if reuse {
                 nav.step(true, &path, cursor, word_at);
             }
-            let style = view.read(cx).style().clone();
+            let style = view.read(cx).zoomed_style(cx);
             let widget = cx.new(|_| {
                 MarkerWidget::new(
                     MarkerContent {
@@ -497,7 +497,7 @@ impl Workbench {
             // `_getMaximumHeightInLines`: at most 80% of the editor, at least 12 lines.
             let max = v
                 .last_bounds()
-                .map(|b| b.size.height.as_f32() / v.style().line_height.as_f32() * 0.8)
+                .map(|b| b.size.height.as_f32() / v.effective_font(cx).1.as_f32() * 0.8)
                 .unwrap_or(f32::INFINITY)
                 .max(12.0);
             v.update_editor(cx, |e| {

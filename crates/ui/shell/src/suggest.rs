@@ -74,8 +74,8 @@ pub struct SuggestWidget {
 }
 
 impl SuggestWidget {
-    fn new(view: &EditorView, workbench: WeakEntity<Workbench>) -> Self {
-        let style = view.style();
+    fn new(view: &EditorView, workbench: WeakEntity<Workbench>, cx: &App) -> Self {
+        let style = view.zoomed_style(cx);
         SuggestWidget {
             model: None,
             state: WidgetState::Pending,
@@ -514,7 +514,7 @@ impl Workbench {
         view: &Entity<EditorView>,
         cx: &mut Context<Self>,
     ) -> Entity<SuggestDetails> {
-        let editor_style = view.read(cx).style().clone();
+        let editor_style = view.read(cx).zoomed_style(cx);
         let t = cx.theme();
         let style = crate::markdown_view::MarkdownStyle {
             ui_font: ".SystemUIFont".into(),
@@ -609,7 +609,7 @@ impl Workbench {
             first_match_can_be_weak: !settings.match_on_word_start_only,
             ..FuzzyOptions::default()
         };
-        let widget = SuggestWidget::new(view.read(cx), cx.entity().downgrade());
+        let widget = SuggestWidget::new(view.read(cx), cx.entity().downgrade(), cx);
         let session = SuggestSession {
             doc: id,
             widget: cx.new(|_| widget),
@@ -942,7 +942,7 @@ impl Workbench {
         };
         let mut model = CompletionModel::new(items, false, fuzzy);
         model.graceful = settings.filter_graceful;
-        let mut widget = SuggestWidget::new(view.read(cx), cx.entity().downgrade());
+        let mut widget = SuggestWidget::new(view.read(cx), cx.entity().downgrade(), cx);
         widget.model = Some(model);
         let details = self.suggest_details_entity(&view, cx);
         let (line, indentation, suffix) = (

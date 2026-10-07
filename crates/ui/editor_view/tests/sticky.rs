@@ -595,3 +595,28 @@ fn a_sibling_view_rebuilds_its_widget_when_the_other_edits(cx: &mut TestAppConte
         builds + 1
     );
 }
+
+#[gpui::test]
+fn a_sticky_fold_click_scrolls_by_the_zoomed_row_height(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, STICKY);
+    cx.update(|_, cx| {
+        let mut zoom = *cx.default_global::<nv_editor_view::zoom::EditorZoom>();
+        zoom.set(1.0);
+        cx.set_global(zoom);
+    });
+    scroll_to(&view, cx, 3.0);
+    // Rows are 19px at level 1; the icon of sticky line 1 is in its lane.
+    let icon = point(px(TEXT_X - 13.0), px(19.0 + 5.0));
+    press(cx, icon, Modifiers::default());
+    assert!(collapsed(&view, cx, 2));
+    let (top, end) = view.read_with(cx, |v, _| {
+        let ed = v.editor();
+        (ed.scroll_row() * 19.0, ed.layout_row(2) * 19.0)
+    });
+    assert!((top - (end - 19.0 + 1.0)).abs() < 0.01, "{top} vs {end}");
+    cx.update(|_, cx| {
+        let mut zoom = *cx.default_global::<nv_editor_view::zoom::EditorZoom>();
+        zoom.set(0.0);
+        cx.set_global(zoom);
+    });
+}

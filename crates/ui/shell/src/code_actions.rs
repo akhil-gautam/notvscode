@@ -942,7 +942,7 @@ impl Workbench {
             let head = editor.selections().primary().head;
             let line = rope.byte_to_line(head);
             let column = rope.slice(rope.line_to_byte(line)..head).chars().count();
-            let style = v.style().clone();
+            let style = v.zoomed_style(cx);
             let space_width = {
                 let ts = cx.text_system();
                 let font_id = ts.resolve_font(&font(style.font_family.clone()));

@@ -458,6 +458,14 @@ impl EditorView {
         self.font_at(level)
     }
 
+    /// The style with the zoomed font size and line height: what popups sized to the editor's
+    /// text (hover, suggest, rename, code actions) are built from.
+    pub fn zoomed_style(&self, cx: &App) -> EditorStyle {
+        let mut style = self.style.clone();
+        (style.font_size, style.line_height) = self.effective_font(cx);
+        style
+    }
+
     /// The zoomed font size and line height at `level`.
     pub(crate) fn font_at(&self, level: f64) -> (Pixels, Pixels) {
         let (f, l) = zoomed(

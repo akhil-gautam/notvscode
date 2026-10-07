@@ -294,3 +294,27 @@ fn a_minimap_click_centres_the_row_in_layout_rows(cx: &mut TestAppContext) {
     );
     assert_eq!(got, expected);
 }
+
+fn set_zoom(cx: &mut VisualTestContext, level: f64) {
+    cx.update(|_, cx| {
+        let mut zoom = *cx.default_global::<nv_editor_view::zoom::EditorZoom>();
+        zoom.set(level);
+        cx.set_global(zoom);
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_zone_widget_follows_the_zoomed_row_height(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "|ab\ncd\nef");
+    let probe = cx.update(|_, cx| cx.new(|_| Probe));
+    view.update(cx, |v, cx| {
+        v.add_zone_widget(0, 2.0, probe.into(), None, cx)
+    });
+    set_zoom(cx, 1.0);
+    // Level 1: 12 x 1.1 px font, rows 19px. The zone is two rows below row 0.
+    let bounds = cx.debug_bounds("zone-probe").expect("the widget renders");
+    assert_eq!((bounds.origin.y, bounds.size.height), (px(19.0), px(38.0)));
+    set_zoom(cx, 0.0);
+}

@@ -243,6 +243,11 @@ impl Editor {
                     SelectedTextMatchMode::CaseSensitive => (true, false),
                     SelectedTextMatchMode::CaseInsensitive => (false, false),
                 };
+                // A UTF-16 unit is at most three bytes, so a selection over three times the
+                // limit in bytes is too long whatever it holds: decided before it is copied.
+                if opts.max_length > 0 && primary.range().len() > 3 * opts.max_length as usize {
+                    return Vec::new();
+                }
                 let text = selection_text(&rope.slice(primary.range()));
                 if self.selections.len() > 1 {
                     let fold = |s: &str| {

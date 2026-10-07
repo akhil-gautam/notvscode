@@ -243,7 +243,7 @@ impl Workbench {
                 0..name.len()
             };
             let columns = rope.slice(range.clone()).chars().count();
-            (v.style().clone(), selection, columns)
+            (v.zoomed_style(cx), selection, columns)
         };
         let char_width = {
             let ts = cx.text_system();

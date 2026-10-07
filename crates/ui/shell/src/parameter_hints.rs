@@ -491,7 +491,7 @@ impl Workbench {
         let view = doc.cursor_view().clone();
         let (head, editor_style) = {
             let v = view.read(cx);
-            (v.editor().selections().primary().head, v.style().clone())
+            (v.editor().selections().primary().head, v.zoomed_style(cx))
         };
         let index = help.active_signature.unwrap_or(0) as usize;
         let Some(sig) = help.signatures.get(index) else {

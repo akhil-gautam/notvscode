@@ -277,3 +277,49 @@ fn whole_word_matches_stop_at_line_breaks() {
     ed.set_find_options(false, true, true);
     assert_eq!(ed.selection_highlights(&opts(), true), vec![8..11, 12..15]);
 }
+
+#[test]
+fn a_selection_over_three_times_the_limit_in_bytes_is_decided_without_a_search() {
+    let at = |max_length| SelectionHighlightOptions {
+        max_length,
+        ..opts()
+    };
+    let long = "a".repeat(601);
+    assert_eq!(
+        editor(&format!("«{long}» {long}")).selection_highlights(&at(200), true),
+        none()
+    );
+    // 200 two-byte chars are 200 UTF-16 units: within the limit although over 200 bytes.
+    let wide = "é".repeat(200);
+    let found = editor(&format!("«{wide}» {wide}")).selection_highlights(&at(200), true);
+    assert_eq!(found.len(), 1);
+    // Three-byte chars: one unit each, 600 bytes for 200 units, still within.
+    let tri = "€".repeat(200);
+    assert_eq!(
+        editor(&format!("«{tri}» {tri}"))
+            .selection_highlights(&at(200), true)
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn one_call_over_many_unmatched_openers_stops_at_its_byte_budget() {
+    // `matchBracket` and `findEnclosingBrackets` give 20 ms (bundle `timeoutMs`); the work
+    // bound is PAIR_CALL_BUDGET bytes. Every `(` here is unmatched, so each would send a
+    // forward search over the rest of the reach.
+    let line = "((((((((((((((((((((((((((((((((((((((((((((((((((\n";
+    let text: String = line.repeat(2_500);
+    let mut ed = editor(&format!("{text}|x"));
+    let before = bracket_work(&ed);
+    let found = ed.bracket_highlights(MatchBrackets::Always, true);
+    let work = bracket_work(&ed) - before;
+    assert!(found.is_empty(), "{found:?}");
+    // The pair search and the enclosing search each get the budget, plus one line of
+    // overshoot at most.
+    assert!(
+        work <= 2 * nv_editor::PAIR_CALL_BUDGET + line.len(),
+        "{work} bytes against {}",
+        nv_editor::PAIR_CALL_BUDGET
+    );
+}

@@ -848,6 +848,11 @@ const PAIR_STEP: usize = 16 * 1024;
 /// How far from the position a partner is looked for, bytes, in each direction. VS Code gives
 /// `matchBracket` 20 ms; the bound here is the work, not the clock.
 pub const MAX_PAIR_REACH: usize = 128 * 1024;
+/// The most bytes one `match_pair` or `enclosing_pair` call reads in all, whatever the number
+/// of unmatched openers it walks past. VS Code bounds the same lookups by time:
+/// `matchBracket(position, 20)` and `findEnclosingBrackets(position, 20)` give up after 20 ms
+/// (`timeoutMs`, `TextModel`); the bound here is the work, so it cannot depend on the machine.
+pub const PAIR_CALL_BUDGET: usize = 512 * 1024;
 
 /// A bracket pair, buffer bytes.
 pub(crate) type Pair = (Range<usize>, Range<usize>);
@@ -905,9 +910,17 @@ struct PairReader<'a> {
 }
 
 impl PairReader<'_> {
+    /// The call's byte budget is used up: nothing more is read and searches end unfound.
+    fn spent(&self) -> bool {
+        self.scanned >= PAIR_CALL_BUDGET
+    }
+
     /// The tokens of the whole lines from the one holding `from` up to the line holding
     /// `to - 1`, in order.
     fn lines(&mut self, from: usize, to: usize) -> Vec<Tok> {
+        if self.spent() {
+            return Vec::new();
+        }
         let rope = self.rope;
         let first = rope.byte_to_line(from);
         let w0 = rope.line_to_byte(first);
@@ -920,7 +933,7 @@ impl PairReader<'_> {
         let mut row = first;
         while row < rope.len_lines() {
             let range = rope.line_range(row);
-            if range.start >= to {
+            if range.start >= to || self.spent() {
                 break;
             }
             if !too_long(rope, &range) {
@@ -943,6 +956,9 @@ impl PairReader<'_> {
         let mut depth = 1usize;
         let mut at = after;
         while at < limit {
+            if self.spent() {
+                return None;
+            }
             let to = (at + PAIR_STEP).min(limit);
             for (range, t) in self.lines(at, to) {
                 if range.start < after {
@@ -987,6 +1003,9 @@ impl PairReader<'_> {
         let mut depth = 1usize;
         let mut to = before;
         loop {
+            if self.spent() {
+                return None;
+            }
             let from = to.saturating_sub(PAIR_STEP).max(floor);
             for (range, t) in self.lines(from, to).into_iter().rev() {
                 if range.end > before {
@@ -1086,6 +1105,9 @@ pub(crate) fn enclosing_pair(
     let mut to = pos;
     let mut found = None;
     'outer: loop {
+        if reader.spent() {
+            break;
+        }
         let from = to.saturating_sub(PAIR_STEP).max(floor);
         let toks = reader.lines(from, to.max(from + 1));
         for (range, t) in toks.into_iter().rev() {

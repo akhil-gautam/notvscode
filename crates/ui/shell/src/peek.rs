@@ -835,7 +835,7 @@ impl Workbench {
             .color("peekViewEditor.matchHighlightBorder")
             .map(crate::theme_ext::hsla_of);
         let arrow = color(theme, "peekView.border");
-        let line_height = style.line_height;
+        let line_height = view.read(cx).effective_font(cx).1;
         let preview = cx.new(|cx| {
             EditorView::new(
                 Editor::new(
@@ -869,7 +869,7 @@ impl Workbench {
         let zone = view.update(cx, |v, cx| {
             let max = v
                 .last_bounds()
-                .map(|b| b.size.height.as_f32() / v.style().line_height.as_f32() * 0.8)
+                .map(|b| b.size.height.as_f32() / v.effective_font(cx).1.as_f32() * 0.8)
                 .unwrap_or(f32::INFINITY)
                 .max(12.0);
             v.add_zone_widget(

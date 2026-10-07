@@ -67,7 +67,7 @@ impl EditorView {
         if self.zone_views.is_empty() {
             return Vec::new();
         }
-        let lh = self.style.line_height.as_f32();
+        let lh = self.font_at(self.zoom_applied).1.as_f32();
         let scroll = self.editor.scroll_row();
         let (width, height) = match &self.layout {
             Some(l) => (

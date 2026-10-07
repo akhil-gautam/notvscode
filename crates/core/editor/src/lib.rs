@@ -31,7 +31,7 @@ pub mod words;
 mod wrapping;
 pub mod zones;
 
-pub use brackets::{BracketClass, BracketMark};
+pub use brackets::{BracketClass, BracketMark, PAIR_CALL_BUDGET};
 pub use clipboard::ClipboardPayload;
 pub use commands::{COMMANDS, CommandFn, CommandKind, EditorCommand, find_command, registry};
 pub use diagnostics::{Diagnostic, DiagnosticDecoration, InlineStyle, Severity, Squiggle};

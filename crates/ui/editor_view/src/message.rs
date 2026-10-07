@@ -88,7 +88,12 @@ impl EditorView {
             };
             window
                 .text_system()
-                .shape_line(before.into(), self.style.font_size, &[run], None)
+                .shape_line(
+                    before.into(),
+                    self.font_at(self.zoom_applied).0,
+                    &[run],
+                    None,
+                )
                 .width()
                 .as_f32()
         };

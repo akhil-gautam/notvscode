@@ -406,7 +406,7 @@ impl Workbench {
                 editor.rope().clone(),
                 word_at(editor, offset),
                 editor.language().id,
-                v.style().clone(),
+                v.zoomed_style(cx),
             )
         };
         let settings = self.settings.for_language(language).editor.hover;

@@ -168,7 +168,7 @@ impl EditorView {
             return true;
         }
         if let StickyHit::Fold(_) = hit {
-            let (start, lh) = (line.buffer_row, self.style.line_height.as_f32());
+            let (start, lh) = (line.buffer_row, self.font_at(self.zoom_applied).1.as_f32());
             self.update_editor(cx, |ed| {
                 ed.sticky_fold_click(start, index, lh);
             });
