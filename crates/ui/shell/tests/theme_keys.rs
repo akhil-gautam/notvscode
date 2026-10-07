@@ -12,6 +12,9 @@ use std::{
 const NOT_COLOR_KEYS: &[&str] = &[
     // Settings the menu bar reads (menus.rs MENU_SETTINGS).
     "editor.minimap.enabled",
+    // The large-file warner (large_file.rs): a notification id and a setting.
+    "editor.contrib.largeFileOptimizationsWarner",
+    "editor.largeFileOptimizations",
     "editor.renderControlCharacters",
     "workbench.sideBar.location",
     "workbench.editor.showTabs",

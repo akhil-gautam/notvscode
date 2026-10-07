@@ -36,6 +36,7 @@ const M: Metrics = Metrics {
     height: 400.0,
     cursor_width: 2.0,
     minimap_width: 0.0,
+    minimap_left: false,
     folding: true,
     glyph_margin: true,
     line_numbers: true,
@@ -195,7 +196,7 @@ fn the_minimap_gets_a_fold_tint_on_the_header_row() {
     let mut ed = tree();
     ed.fold_toggle(&[1]);
     let mut s = state();
-    s.minimap_max_column = Some(120);
+    s.minimap = Some(nv_editor_view::minimap::MinimapOptions::default());
     let with = plan(&mut ed, &s);
     assert_eq!(
         with.minimap_marks,

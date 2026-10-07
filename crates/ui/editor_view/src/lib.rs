@@ -11,6 +11,7 @@ mod inline;
 mod input;
 mod link;
 mod message;
+pub mod minimap;
 pub mod overview;
 pub mod plan;
 pub mod scrollbars;

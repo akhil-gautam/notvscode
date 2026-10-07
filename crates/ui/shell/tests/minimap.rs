@@ -93,3 +93,45 @@ fn max_column_and_show_slider_come_from_the_settings(cx: &mut TestAppContext) {
         "always shown, without the pointer over it"
     );
 }
+
+#[gpui::test]
+fn the_minimap_settings_reach_the_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{ "editor.minimap.side": "left", "editor.minimap.scale": 2,
+             "editor.minimap.renderCharacters": false, "editor.minimap.size": "fill" }"#,
+    )
+    .unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+    let p = h.file("a.txt", &"line\n".repeat(100));
+    h.open(cx, &p);
+    h.bounds(cx, "editor-card").expect("drawn");
+    let g = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap().read(cx);
+            v.last_plan()
+                .and_then(|p| p.minimap)
+                .expect("the minimap is on")
+                .geometry
+        })
+        .unwrap();
+    assert_eq!(g.left, 0.0);
+    // The window's scale factor is 2 in the test platform: scale 2 is 4 device pixels.
+    let ratio = h
+        .window
+        .update(cx, |_, window, _| window.scale_factor())
+        .unwrap();
+    let want = if ratio >= 2.0 { 4 } else { 2 };
+    assert_eq!(
+        (g.scale, ratio),
+        (want, ratio),
+        "device scale at ratio {ratio}"
+    );
+    assert_eq!(g.render, nv_editor_view::minimap::MinimapRender::Blocks);
+    assert!(g.height_is_editor_height);
+}

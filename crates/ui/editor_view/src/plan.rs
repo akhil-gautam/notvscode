@@ -1,5 +1,6 @@
 //! One frame of the editor as plain data (no gpui types), so layout is snapshot-tested
 //! headlessly. Coordinates are pixels relative to the element's top-left corner.
+use crate::minimap::{GeometryInput, MinimapGeometry, MinimapOptions, StableFit, compute_geometry};
 use nv_display::{ColumnRun, DisplayLine, InjectStyle, InlayKind};
 use nv_editor::folding::FoldSource;
 use nv_editor::{
@@ -71,17 +72,18 @@ pub const QUICK_DIFF_WIDTH: f32 = 3.0;
 pub const QUICK_DIFF_DELETED_WIDTH: f32 = 4.0;
 pub const QUICK_DIFF_DELETED_HEIGHT: f32 = 8.0;
 
-/// Minimap rows and chars in CSS pixels (`renderCharacters`: 2px lines, 1px chars at
-/// `editor.minimap.scale` 1 on any pixel ratio).
+/// Minimap rows and chars in CSS pixels at `editor.minimap.scale` 1 on a pixel ratio of 1
+/// (`renderCharacters`: 2px lines, 1px chars); the geometry scales them
+/// ([`crate::minimap::MinimapGeometry`]).
 pub const MINIMAP_LINE_HEIGHT: f32 = 2.0;
 pub const MINIMAP_CHAR_WIDTH: f32 = 1.0;
-/// `MINIMAP_GUTTER_WIDTH`.
-pub const MINIMAP_GUTTER: f32 = 8.0;
+/// `MINIMAP_GUTTER_WIDTH`, at scale 1 and ratio 1.
+pub const MINIMAP_GUTTER: f32 = crate::minimap::MINIMAP_GUTTER_PX;
 
-/// Where the minimap sits and what it shows (VS Code `MinimapLayout`, `size: proportional`).
+/// Where the minimap sits and what it shows (VS Code `MinimapLayout`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MinimapLayout {
-    /// Left edge; the minimap ends at the vertical scrollbar.
+    /// Left edge; with the minimap on the right it ends at the vertical scrollbar.
     pub x: f32,
     pub width: f32,
     /// First display row drawn at the minimap's top.
@@ -89,37 +91,119 @@ pub struct MinimapLayout {
     pub slider_top: f32,
     pub slider_height: f32,
     /// Whether every row (and the scroll-beyond-last-line space) fits: the slider then
-    /// moves 2px per row instead of across the whole height.
+    /// moves one row pitch per row instead of across the whole height.
     pub fits: bool,
     pub max_scroll: f32,
+    pub geometry: MinimapGeometry,
+    /// Slider pixels per scroll pixel when the minimap is as tall as the editor (`fill`,
+    /// `fit` and a sampled minimap); 0 otherwise.
+    pub slider_ratio: f32,
+    /// Minimap lines when the minimap samples the document (0: it does not).
+    pub sample_lines: u32,
+    /// The display rows of the document the layout was computed for.
+    pub total_rows: u32,
 }
 
 impl MinimapLayout {
-    /// VS Code `EditorLayoutInfoComputer`: the minimap takes a share of the width left of
-    /// the gutter, at most `max_column` chars.
+    /// VS Code `EditorLayoutInfoComputer` and `MinimapLayout.create`: the minimap takes a
+    /// share of the width left of the gutter (`base_text_x` is where the text would start
+    /// without a minimap on the left), at most `max_column` chars.
     pub fn new(
         m: &Metrics,
-        text_x: f32,
+        base_text_x: f32,
         total_rows: u32,
         scroll_row: f32,
-        max_column: u32,
+        opts: &MinimapOptions,
     ) -> Self {
-        let remaining = (m.width - text_x).max(0.0);
-        let mut width = ((remaining - SCROLLBAR_WIDTH - 2.0) * MINIMAP_CHAR_WIDTH
-            / (m.digit_width + MINIMAP_CHAR_WIDTH))
-            .floor()
-            .max(0.0)
-            + MINIMAP_GUTTER;
-        if width / MINIMAP_CHAR_WIDTH > max_column as f32 {
-            width = (max_column as f32 * MINIMAP_CHAR_WIDTH).floor();
-        }
-        let x = (m.width - SCROLLBAR_WIDTH - width).max(0.0);
-        let viewport_rows = m.height / m.line_height;
-        let slider_height = (viewport_rows * MINIMAP_LINE_HEIGHT).floor();
+        Self::with_stable(
+            m,
+            base_text_x,
+            total_rows,
+            scroll_row,
+            opts,
+            StableFit::default(),
+        )
+    }
+
+    /// [`MinimapLayout::new`] continuing a `fit` layout the previous frame left in
+    /// `geometry.stable` (only wrapping viewports use it: see [`StableFit`]).
+    pub fn with_stable(
+        m: &Metrics,
+        base_text_x: f32,
+        total_rows: u32,
+        scroll_row: f32,
+        opts: &MinimapOptions,
+        stable: StableFit,
+    ) -> Self {
+        Self::compute(m, base_text_x, total_rows, scroll_row, opts, stable, false)
+    }
+
+    /// [`MinimapLayout::with_stable`] for a viewport that `wrapping` says wraps.
+    pub fn compute(
+        m: &Metrics,
+        base_text_x: f32,
+        total_rows: u32,
+        scroll_row: f32,
+        opts: &MinimapOptions,
+        stable: StableFit,
+        wrapping: bool,
+    ) -> Self {
+        let remaining = (m.width - base_text_x).max(0.0);
+        let geometry = compute_geometry(
+            opts,
+            &GeometryInput {
+                outer_width: m.width,
+                outer_height: m.height,
+                line_height: m.line_height,
+                typical_char_width: m.digit_width,
+                vertical_scrollbar_width: SCROLLBAR_WIDTH,
+                view_line_count: total_rows,
+                remaining_width: remaining,
+                is_viewport_wrapping: wrapping,
+            },
+            stable,
+        );
+        let x = geometry.left.max(0.0);
+        let pitch = geometry.row_pitch;
+        let viewport = m.height / m.line_height;
         let max_scroll = total_rows.saturating_sub(1) as f32;
-        let fits = (total_rows as f32 + viewport_rows - 1.0) * MINIMAP_LINE_HEIGHT <= m.height;
+        if geometry.height_is_editor_height {
+            // `MinimapLayout.create`'s first branch: the slider's height is the viewport's
+            // share of the scroll height, and it moves over what the slider leaves free.
+            let sample_lines = if geometry.sampling {
+                crate::minimap::contained_line_count(
+                    total_rows,
+                    m.height,
+                    m.line_height,
+                    opts.pixel_ratio,
+                )
+                .minimap_line_count
+            } else {
+                0
+            };
+            let scroll_height = total_rows as f32 * m.line_height + (m.height - m.line_height);
+            let slider_height = (m.height * m.height / scroll_height).floor().max(1.0);
+            let free = (m.height - slider_height).max(0.0);
+            let travel = scroll_height - m.height;
+            let slider_ratio = if travel > 0.0 { free / travel } else { 0.0 };
+            return Self {
+                x,
+                width: geometry.width,
+                start_row: 0,
+                slider_top: scroll_row * m.line_height * slider_ratio,
+                slider_height,
+                fits: false,
+                max_scroll,
+                geometry,
+                slider_ratio,
+                sample_lines,
+                total_rows,
+            };
+        }
+        let slider_height = (viewport * pitch).floor();
+        let fits = (total_rows as f32 + viewport - 1.0) * pitch <= m.height;
         let (start_row, slider_top) = if fits {
-            (0, scroll_row * MINIMAP_LINE_HEIGHT)
+            (0, scroll_row * pitch)
         } else {
             let max_top = (m.height - slider_height).max(0.0);
             let top = if max_scroll > 0.0 {
@@ -127,30 +211,47 @@ impl MinimapLayout {
             } else {
                 0.0
             };
-            let start = (scroll_row - top / MINIMAP_LINE_HEIGHT).floor().max(0.0) as u32;
+            let start = (scroll_row - top / pitch).floor().max(0.0) as u32;
             (start, top)
         };
         Self {
             x,
-            width,
+            width: geometry.width,
             start_row,
             slider_top,
             slider_height,
             fits,
             max_scroll,
+            geometry,
+            slider_ratio: 0.0,
+            sample_lines: 0,
+            total_rows,
         }
     }
 
-    /// Display rows the minimap draws.
+    /// Display rows the minimap draws (minimap rows while it samples).
     pub fn rows(&self, m: &Metrics, total_rows: u32) -> Range<u32> {
-        let count = (m.height / MINIMAP_LINE_HEIGHT).ceil() as u32 + 1;
+        if self.geometry.sampling {
+            return 0..self.sample_lines;
+        }
+        if self.geometry.height_is_editor_height {
+            let fit = self.geometry.canvas_height / self.geometry.device_line_height.max(1);
+            return 0..total_rows.min(fit);
+        }
+        let count = (m.height / self.geometry.row_pitch).ceil() as u32 + 1;
         self.start_row.min(total_rows)..(self.start_row + count).min(total_rows)
     }
 
     /// The scroll row that puts the slider's top at `top` (dragging the slider).
     pub fn scroll_for_slider_top(&self, m: &Metrics, top: f32) -> f32 {
-        let row = if self.fits {
-            top / MINIMAP_LINE_HEIGHT
+        let row = if self.geometry.height_is_editor_height {
+            if self.slider_ratio > 0.0 {
+                top / self.slider_ratio / m.line_height
+            } else {
+                0.0
+            }
+        } else if self.fits {
+            top / self.geometry.row_pitch
         } else {
             let max_top = (m.height - self.slider_height).max(0.0);
             if max_top > 0.0 {
@@ -164,7 +265,39 @@ impl MinimapLayout {
 
     /// The display row drawn at minimap-relative `y`.
     pub fn row_at(&self, y: f32) -> f32 {
-        self.start_row as f32 + (y / MINIMAP_LINE_HEIGHT).max(0.0)
+        self.start_row as f32 + (y / self.geometry.row_pitch).max(0.0)
+    }
+
+    /// The display row (0-based) a minimap row shows: the row itself unless the minimap
+    /// samples the document.
+    pub fn display_row(&self, minimap_row: u32, total_rows: u32) -> u32 {
+        if !self.geometry.sampling || self.sample_lines == 0 {
+            return minimap_row;
+        }
+        let k = minimap_row.min(self.sample_lines - 1);
+        crate::minimap::sampled_line(k, total_rows, self.sample_lines).saturating_sub(1)
+    }
+}
+
+impl MinimapLayout {
+    /// The minimap row that shows display row `row` (0-based): the row itself unless the
+    /// minimap samples, then the first sampled line at or after it (VS Code
+    /// `modelLineToMinimapLine`).
+    pub fn minimap_row(&self, row: u32) -> u32 {
+        if !self.geometry.sampling || self.sample_lines == 0 {
+            return row;
+        }
+        let (total, count) = (self.total_rows, self.sample_lines);
+        let (mut lo, mut hi) = (0, count);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if crate::minimap::sampled_line(mid, total, count) < row + 1 {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo.min(count - 1)
     }
 }
 
@@ -175,6 +308,8 @@ pub struct MinimapRun {
     pub x: f32,
     pub y: f32,
     pub w: f32,
+    /// The chars' height (`2 * scale` device pixels, in CSS pixels).
+    pub h: f32,
     pub highlight: Option<HighlightId>,
 }
 
@@ -182,17 +317,20 @@ impl MinimapLayout {
     /// Char columns after the gutter (where VS Code draws decorations); text past them is
     /// cut.
     pub fn columns(&self) -> u32 {
-        ((self.width - MINIMAP_GUTTER).max(0.0) / MINIMAP_CHAR_WIDTH) as u32
+        let g = &self.geometry;
+        ((self.width - g.gutter).max(0.0) / g.char_width) as u32
     }
 
-    /// Where row `row`'s column run is drawn: each char `MINIMAP_CHAR_WIDTH` wide, rows from
+    /// Where row `row`'s column run is drawn: each char `char_width` wide, rows from
     /// `start_row` down. Runs are kept in columns, so they follow the minimap when a resize
     /// moves it.
     pub fn place(&self, row: u32, run: &ColumnRun) -> MinimapRun {
+        let g = &self.geometry;
         MinimapRun {
-            x: self.x + MINIMAP_GUTTER + run.start as f32 * MINIMAP_CHAR_WIDTH,
-            y: row.saturating_sub(self.start_row) as f32 * MINIMAP_LINE_HEIGHT,
-            w: run.len as f32 * MINIMAP_CHAR_WIDTH,
+            x: self.x + g.gutter + run.start as f32 * g.char_width,
+            y: row.saturating_sub(self.start_row) as f32 * g.row_pitch + g.text_offset,
+            w: run.len as f32 * g.char_width,
+            h: g.text_height,
             highlight: run.highlight,
         }
     }
@@ -208,6 +346,8 @@ pub struct Metrics {
     pub cursor_width: f32,
     /// The minimap's width (0 without one): the text area ends where it starts.
     pub minimap_width: f32,
+    /// The minimap is on the left: the gutter and the text move right by `minimap_width`.
+    pub minimap_left: bool,
     /// `editor.folding`: the line decorations lane has room for the folding controls.
     pub folding: bool,
     /// `editor.glyphMargin` (off only in a diff's original pane while it is hidden).
@@ -258,10 +398,13 @@ impl Metrics {
         } else {
             LINE_DECORATIONS - FOLDING_WIDTH
         };
-        let line_numbers_left = glyph_margin_width;
+        // A minimap on the left comes first: every column of the layout moves right by its
+        // width (`Rt.minimapLeft === 0 && (he += width, ...)` in `computeLayout`).
+        let shift = self.minimap_shift();
+        let line_numbers_left = shift + glyph_margin_width;
         let decorations_left = line_numbers_left + line_numbers_width;
         GutterLayout {
-            glyph_margin_left: 0.0,
+            glyph_margin_left: shift,
             glyph_margin_width,
             line_numbers_left,
             line_numbers_width,
@@ -269,6 +412,21 @@ impl Metrics {
             decorations_width,
             content_left: decorations_left + decorations_width,
         }
+    }
+
+    /// `minimap_width` when the minimap is on the left, else 0.
+    pub fn minimap_shift(&self) -> f32 {
+        if self.minimap_left {
+            self.minimap_width
+        } else {
+            0.0
+        }
+    }
+
+    /// [`Metrics::text_x`] as if the minimap were not on the left: what the minimap's own
+    /// width is computed from.
+    pub fn base_text_x(&self, total_rows: u32) -> f32 {
+        self.text_x(total_rows) - self.minimap_shift()
     }
 
     /// Right edge of the line numbers (they are right-aligned in their column).
@@ -311,7 +469,7 @@ impl Metrics {
     /// Width of the text area (VS Code `contentWidth`, `remainingWidth - minimapWidth`: the
     /// vertical scrollbar lies over its right end).
     pub fn content_width(&self, total_rows: u32) -> f32 {
-        (self.width - self.text_x(total_rows) - self.minimap_width).max(0.0)
+        (self.width - self.base_text_x(total_rows) - self.minimap_width).max(0.0)
     }
 
     /// VS Code `_computeContentWidth`: the longest line seen, room for
@@ -413,8 +571,10 @@ pub struct ViewState {
     pub find_scope: Vec<Range<usize>>,
     /// A `rangeHighlight` over whole lines (the breadcrumb picker's symbol preview).
     pub range_highlight: Option<Range<usize>>,
-    /// `editor.minimap.maxColumn` with the minimap on.
-    pub minimap_max_column: Option<u32>,
+    /// `editor.minimap.*` with the minimap on.
+    pub minimap: Option<MinimapOptions>,
+    /// What the last frame's `fit` layout left for the next (see [`StableFit`]).
+    pub minimap_stable: StableFit,
     pub decorations: Rc<Decorations>,
     /// The cmd+hover link, buffer bytes.
     pub link: Option<Range<usize>>,
@@ -1454,11 +1614,23 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         y < m.height && y + m.line_height > 0.0
     };
     let sels = editor.selections().ranges();
-    let minimap = state
-        .minimap_max_column
-        .map(|max| MinimapLayout::new(m, text_x, total, editor.display_scroll(scroll), max));
-    // Whole-line highlights stop at the minimap.
-    let content_right = minimap.map_or(m.width, |mm| mm.x);
+    let minimap = state.minimap.as_ref().map(|opts| {
+        MinimapLayout::compute(
+            m,
+            m.base_text_x(line_count),
+            total,
+            editor.display_scroll(scroll),
+            opts,
+            state.minimap_stable,
+            state.viewport_wrapping,
+        )
+    });
+    // Whole-line highlights stop at the minimap (a minimap on the left leaves the right to
+    // the scrollbar).
+    let content_right = match minimap {
+        Some(mm) if !m.minimap_left => mm.x,
+        _ => m.width,
+    };
     // Each line's buffer range (to its end, not just its rendered part), looked up once.
     let ends: Vec<usize> = lines
         .iter()

@@ -22,6 +22,7 @@ const M: Metrics = Metrics {
     height: 54.0,
     cursor_width: 2.0,
     minimap_width: 0.0,
+    minimap_left: false,
     folding: true,
     glyph_margin: true,
     line_numbers: true,

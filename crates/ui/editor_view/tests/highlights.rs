@@ -27,6 +27,7 @@ const M: Metrics = Metrics {
     height: 400.0,
     cursor_width: 2.0,
     minimap_width: 0.0,
+    minimap_left: false,
     folding: true,
     glyph_margin: true,
     line_numbers: true,
@@ -209,7 +210,7 @@ fn the_selection_highlight_is_a_rect_a_minimap_mark_and_an_overview_mark() {
     let style = EditorStyle::from_theme(&Theme::dark_modern());
     let mut ed = editor("foo\n«foo»");
     let mut state = with_highlights(&mut ed);
-    state.minimap_max_column = Some(120);
+    state.minimap = Some(nv_editor_view::minimap::MinimapOptions::default());
     let p = plan(&mut ed, &state);
     let found = of_kind(&p, RectKind::SelectionHighlight);
     assert_eq!(found.len(), 1);
@@ -249,7 +250,7 @@ fn a_document_highlight_provider_hides_the_overview_and_minimap_marks_but_not_th
     let style = EditorStyle::from_theme(&Theme::dark_modern());
     let mut ed = editor("foo\n«foo»");
     let mut state = with_highlights(&mut ed);
-    state.minimap_max_column = Some(120);
+    state.minimap = Some(nv_editor_view::minimap::MinimapOptions::default());
     state.document_highlights_active = true;
     let p = plan(&mut ed, &state);
     assert_eq!(of_kind(&p, RectKind::SelectionHighlight).len(), 1);

@@ -5,6 +5,7 @@ use crate::{
     EditorStyle, EditorView, SemanticPaint,
     cache::LayoutKey,
     cache::MinimapRowsKey,
+    minimap::MinimapOptions,
     plan::{self, LineKind, LineMeasure, Metrics, QuickDiffKind, RectKind, RenderPlan, ViewState},
     scrollbars::SliderState,
     view::{self, LayoutSnapshot, MinimapFrame, MinimapKey, RowsKey, ScrollState},
@@ -646,6 +647,7 @@ impl Element for EditorElement {
                     char_width.as_f32(),
                 ),
                 minimap_width: 0.0,
+                minimap_left: false,
                 folding: style.folding
                     && style.display.folding
                     && style.display.show_folding_controls
@@ -658,13 +660,6 @@ impl Element for EditorElement {
             let total = view.editor.display_row_count();
             // The number column follows the document's lines, not the rows folds leave.
             let lines = plan::line_count(&view.editor);
-            let minimap_max_column = style.minimap.as_ref().map(|m| m.max_column);
-            if let Some(max) = minimap_max_column {
-                let text_x = metrics.text_x(lines);
-                let scroll = view.editor.display_scroll(view.editor.scroll_row());
-                metrics.minimap_width =
-                    plan::MinimapLayout::new(&metrics, text_x, total, scroll, max).width;
-            }
             // Wrap at what the text area holds (after the minimap's width): the document's own
             // Alt+Z state wins over the setting. The rows below are the wrapped ones.
             let mode = match view.editor.word_wrap_override() {
@@ -673,6 +668,30 @@ impl Element for EditorElement {
                 None => style.word_wrap,
             };
             view.viewport_wrapping = plan::is_viewport_wrapping(mode);
+            let minimap_opts = style.minimap.as_ref().map(|m| MinimapOptions {
+                side: m.side,
+                size: m.size,
+                render_characters: m.render_characters,
+                max_column: m.max_column,
+                scale: m.scale,
+                pixel_ratio: window.scale_factor(),
+            });
+            if let Some(opts) = &minimap_opts {
+                // The minimap's width comes from the room left of the gutter without it; with
+                // it on the left, the gutter and the text then move right by that width.
+                let scroll = view.editor.display_scroll(view.editor.scroll_row());
+                let mm = plan::MinimapLayout::compute(
+                    &metrics,
+                    metrics.base_text_x(lines),
+                    total,
+                    scroll,
+                    opts,
+                    view.minimap_stable,
+                    view.viewport_wrapping,
+                );
+                metrics.minimap_width = mm.width;
+                metrics.minimap_left = opts.side == crate::minimap::MinimapSide::Left;
+            }
             let spec = metrics
                 .wrapping_column(
                     lines,
@@ -822,7 +841,8 @@ impl Element for EditorElement {
                 current_match,
                 find_scope,
                 range_highlight: view.range_highlight.clone(),
-                minimap_max_column,
+                minimap: minimap_opts,
+                minimap_stable: view.minimap_stable,
                 decorations: view.decorations.clone(),
                 link: view.link.clone(),
                 highlights: view.highlights.clone(),
@@ -891,6 +911,10 @@ impl Element for EditorElement {
                 .as_ref()
                 .map(|s| sticky_paint(window, &style, &view.semantic_palette, s, view));
             let sticky_lines = sticky.as_ref().map(|p| p.lines.clone()).unwrap_or_default();
+            view.minimap_stable = plan
+                .minimap
+                .map(|mm| mm.geometry.stable)
+                .unwrap_or_default();
             let plan = Rc::new(plan);
 
             let numbers = plan
@@ -911,6 +935,8 @@ impl Element for EditorElement {
                 rows: mm.rows(&metrics, total),
                 tab_size: key.tab_size,
                 columns: mm.columns(),
+                sampled: mm.geometry.sampling,
+                total,
             });
             let reused = view
                 .layout
@@ -927,9 +953,19 @@ impl Element for EditorElement {
                         columns: k.columns,
                     };
                     let editor = &mut view.editor;
-                    Rc::new(view.minimap_rows.rows(rows_key, k.rows.clone(), |rows| {
-                        editor.column_runs(rows, k.columns)
-                    }))
+                    match (k.sampled, plan.minimap) {
+                        // A sampled minimap shows every n-th display row.
+                        (true, Some(mm)) => {
+                            let shown: Vec<u32> =
+                                k.rows.clone().map(|r| mm.display_row(r, total)).collect();
+                            Rc::new(view.minimap_rows.rows_of(rows_key, &shown, |rows| {
+                                editor.column_runs(rows, k.columns)
+                            }))
+                        }
+                        _ => Rc::new(view.minimap_rows.rows(rows_key, k.rows.clone(), |rows| {
+                            editor.column_runs(rows, k.columns)
+                        })),
+                    }
                 }
                 _ => Rc::default(),
             };
@@ -1321,10 +1357,12 @@ impl Element for EditorElement {
             }
             if let Some(mm) = &plan.minimap {
                 // Folded headers tint their minimap rows, under the characters.
+                let g = &mm.geometry;
                 for mark in &plan.minimap_marks {
                     let columns = mm.columns();
                     let (from, to) = (mark.start_col.min(columns), mark.end_col.min(columns));
-                    if to > from && mark.row >= mm.start_row {
+                    let row = mm.minimap_row(mark.row);
+                    if to > from && row >= mm.start_row {
                         let kind = match mark.kind {
                             plan::MinimapMarkKind::Fold => RectKind::FoldedBackground,
                             plan::MinimapMarkKind::SelectionHighlight => {
@@ -1333,10 +1371,10 @@ impl Element for EditorElement {
                         };
                         let r = plan::Rect::new(
                             kind,
-                            mm.x + plan::MINIMAP_GUTTER + from as f32 * plan::MINIMAP_CHAR_WIDTH,
-                            (mark.row - mm.start_row) as f32 * plan::MINIMAP_LINE_HEIGHT,
-                            (to - from) as f32 * plan::MINIMAP_CHAR_WIDTH,
-                            plan::MINIMAP_LINE_HEIGHT,
+                            mm.x + g.gutter + from as f32 * g.char_width,
+                            (row - mm.start_row) as f32 * g.row_pitch,
+                            (to - from) as f32 * g.char_width,
+                            g.row_pitch,
                         );
                         if mark.kind == plan::MinimapMarkKind::SelectionHighlight {
                             // The minimap has its own colour for the occurrences.
@@ -1353,13 +1391,7 @@ impl Element for EditorElement {
                     .flat_map(|(row, runs)| runs.iter().map(move |r| mm.place(row, r)));
                 for run in runs {
                     let c = style.token(run.highlight).color.unwrap_or(style.foreground);
-                    let r = plan::Rect::new(
-                        RectKind::Selection,
-                        run.x,
-                        run.y,
-                        run.w,
-                        plan::MINIMAP_LINE_HEIGHT,
-                    );
+                    let r = plan::Rect::new(RectKind::Selection, run.x, run.y, run.w, run.h);
                     let mut q = quad(&r);
                     q.background = c.opacity(MINIMAP_CHAR_OPACITY).into();
                     window.paint_quad(q);

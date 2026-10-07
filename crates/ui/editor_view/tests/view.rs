@@ -1,13 +1,13 @@
 //! EditorView in a test window. The test platform's text system advances every char by
 //! 0.6 × 12px = 7.2px, so the gutter is 18 + round(3 × 7.2) + 26 = 66px wide and rows are 18px.
 use gpui::{
-    Entity, EntityInputHandler, Focusable, Pixels, Point, TestAppContext, VisualTestContext, point,
-    px,
+    Entity, EntityInputHandler, Focusable, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+    VisualTestContext, point, px,
 };
 use nv_editor::testing::{editor, marked};
 use nv_editor_view::{
     EditorEvent, EditorStyle, EditorView,
-    plan::{Decorations, MINIMAP_GUTTER, QuickDiffKind, QuickDiffMark, RectKind},
+    plan::{Decorations, QuickDiffKind, QuickDiffMark, RectKind},
 };
 use nv_keymap::ContextKeys;
 use nv_theme::Theme;
@@ -350,17 +350,96 @@ fn the_minimap_chars_follow_a_resize_that_keeps_its_width(cx: &mut TestAppContex
     };
     let (wide, runs) = frame(cx);
     assert_eq!(wide.width, 120.0);
-    assert_eq!(runs[0].x, wide.x + MINIMAP_GUTTER);
+    // The minimap draws its first char 8 device pixels in: 4 CSS pixels at the test
+    // window's scale factor of 2.
+    assert_eq!(runs[0].x, wide.x + wide.geometry.gutter);
     cx.simulate_resize(gpui::size(px(1500.), px(1080.)));
     let (narrow, runs) = frame(cx);
     assert_eq!(narrow.width, 120.0, "still capped");
     assert_ne!(narrow.x, wide.x);
     assert_eq!(
         runs[0].x,
-        narrow.x + MINIMAP_GUTTER,
+        narrow.x + narrow.geometry.gutter,
         "drawn where the minimap is now"
     );
     assert_eq!(runs.len(), 200);
+}
+
+#[gpui::test]
+fn the_minimap_follows_the_window_scale_factor(cx: &mut TestAppContext) {
+    // gpui's test window has a scale factor of 2.0.
+    let (view, cx) = open(cx, &format!("|{}", "line\n".repeat(20)));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (mm, runs) = view.read_with(cx, |v, _| {
+        (
+            v.last_plan()
+                .and_then(|p| p.minimap)
+                .expect("the minimap is on"),
+            v.minimap_runs(),
+        )
+    });
+    let g = mm.geometry;
+    assert_eq!(g.scale, 2);
+    assert_eq!(g.device_line_height, 4);
+    assert_eq!(g.row_pitch, 2.0);
+    assert_eq!(g.char_width, 1.0);
+    assert_eq!(g.gutter, 4.0);
+    assert_eq!(runs[0].x, mm.x + 4.0);
+}
+
+#[gpui::test]
+fn a_left_minimap_leaves_the_right_edge_to_the_scrollbar(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, &format!("|{}", "line\n".repeat(200)));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let right_text_x = view.read_with(cx, |v, _| v.last_plan().unwrap().text_x);
+    let mut style = EditorStyle::from_theme(&Theme::dark_2026());
+    style.minimap.as_mut().unwrap().side = nv_editor_view::minimap::MinimapSide::Left;
+    view.update(cx, |v, cx| v.set_style(style, cx));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (mm, runs, text_x, width) = view.read_with(cx, |v, _| {
+        (
+            v.last_plan().and_then(|p| p.minimap).unwrap(),
+            v.minimap_runs(),
+            v.last_plan().unwrap().text_x,
+            v.minimap_width(),
+        )
+    });
+    assert_eq!(mm.x, 0.0);
+    assert!(
+        runs.iter().all(|r| r.x < width),
+        "every char is inside the minimap"
+    );
+    assert_eq!(text_x, right_text_x + width);
+}
+
+#[gpui::test]
+fn a_press_on_a_fill_minimap_drags_the_slider_from_its_centre(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, &format!("|{}", "line\n".repeat(300)));
+    let mut style = EditorStyle::from_theme(&Theme::dark_2026());
+    style.minimap.as_mut().unwrap().size = nv_editor_view::minimap::MinimapSize::Fill;
+    view.update(cx, |v, cx| v.set_style(style, cx));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (mm, bounds) = view.read_with(cx, |v, _| {
+        (
+            v.last_plan().and_then(|p| p.minimap).unwrap(),
+            v.last_bounds().unwrap(),
+        )
+    });
+    assert!(mm.geometry.height_is_editor_height);
+    let press = |cx: &mut VisualTestContext, y: f32| {
+        let at = gpui::point(bounds.origin.x + px(mm.x + 10.0), bounds.origin.y + px(y));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| v.editor().scroll_row())
+    };
+    // A press at the slider's centre (it is at the top): no scroll, and no revealing a line.
+    assert_eq!(press(cx, mm.slider_height / 2.0), 0.0);
+    assert!(press(cx, 200.0) > 0.0);
 }
 
 #[gpui::test]

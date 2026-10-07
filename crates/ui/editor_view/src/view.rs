@@ -125,6 +125,9 @@ pub(crate) struct MinimapKey {
     pub rows: Range<u32>,
     pub tab_size: u32,
     pub columns: u32,
+    /// The minimap shows every n-th display row of `total` rows (`sampling`).
+    pub sampled: bool,
+    pub total: u32,
 }
 
 /// The minimap rows a frame draws, from its first row down.
@@ -228,6 +231,8 @@ pub struct EditorView {
     pub(crate) row_builds: usize,
     /// Frames that gathered the minimap's rows (tests check blink frames reuse them).
     pub(crate) minimap_builds: usize,
+    /// What the last frame's `fit` layout leaves for the next one (see `StableFit`).
+    pub(crate) minimap_stable: crate::minimap::StableFit,
     /// The minimap's rows, kept across scrolls.
     pub(crate) minimap_rows: crate::cache::MinimapRows,
     pub(crate) cache: LineLayoutCache<LayoutKey, ShapedLine>,
@@ -420,6 +425,7 @@ impl EditorView {
             window: window.window_handle(),
             row_builds: 0,
             minimap_builds: 0,
+            minimap_stable: Default::default(),
             minimap_rows: Default::default(),
             autoscroll_epoch: 0,
             blinking: true,
@@ -1653,6 +1659,19 @@ impl EditorView {
     ) {
         if y >= mm.slider_top && y < mm.slider_top + mm.slider_height {
             self.minimap_drag = Some(y - mm.slider_top);
+            cx.notify();
+            return;
+        }
+        // `fill` and `fit` minimaps do not reveal a line: the slider's centre goes under the
+        // pointer and follows it (`_startSliderDragging(e, sliderCentreY, layout)`).
+        let proportional = self
+            .style
+            .minimap
+            .as_ref()
+            .is_none_or(|m| m.size == nv_settings::MinimapSize::Proportional);
+        if !proportional {
+            self.minimap_drag = Some(mm.slider_height / 2.0);
+            self.drag_minimap_to(y - mm.slider_height / 2.0, cx);
             cx.notify();
             return;
         }

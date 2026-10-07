@@ -384,6 +384,13 @@ pub struct MessageStyle {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinimapStyle {
     pub max_column: u32,
+    /// `editor.minimap.side`, `size` and `autohide`.
+    pub side: nv_settings::MinimapSide,
+    pub size: nv_settings::MinimapSize,
+    pub autohide: nv_settings::MinimapAutohide,
+    /// `editor.minimap.renderCharacters`, and `scale` (1, 2 or 3).
+    pub render_characters: bool,
+    pub scale: u32,
     /// `showSlider: always` (the default `mouseover` shows it while hovered).
     pub show_slider_always: bool,
     pub slider: Hsla,
@@ -402,6 +409,11 @@ impl MinimapStyle {
         let color = |key: &str| hsla(theme.color_or(key, clear));
         Self {
             max_column: 120,
+            side: nv_settings::MinimapSide::Right,
+            size: nv_settings::MinimapSize::Proportional,
+            autohide: nv_settings::MinimapAutohide::None,
+            render_characters: true,
+            scale: 1,
             show_slider_always: false,
             slider: color("minimapSlider.background"),
             slider_hover: color("minimapSlider.hoverBackground"),

@@ -144,6 +144,55 @@ impl MinimapRows {
             .collect()
     }
 
+    /// [`MinimapRows::rows`] for rows that are not consecutive (a sampled minimap shows every
+    /// n-th display row): `rows` ascending, consecutive ones are built in one call.
+    pub fn rows_of(
+        &mut self,
+        key: MinimapRowsKey,
+        rows: &[u32],
+        mut build: impl FnMut(Range<u32>) -> Vec<ColumnRuns>,
+    ) -> Vec<Rc<[ColumnRun]>> {
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.rows.clear();
+        }
+        let mut built_any = false;
+        let mut i = 0;
+        while i < rows.len() {
+            if self.rows.contains_key(&rows[i]) {
+                i += 1;
+                continue;
+            }
+            // A run of missing rows that follow one another.
+            let first = i;
+            while i + 1 < rows.len()
+                && rows[i + 1] == rows[i] + 1
+                && !self.rows.contains_key(&rows[i + 1])
+            {
+                i += 1;
+            }
+            i += 1;
+            let range = rows[first]..rows[i - 1] + 1;
+            let mut runs = build(range.clone()).into_iter();
+            for r in range.clone() {
+                let r_runs = runs
+                    .next()
+                    .map_or_else(|| Rc::from([]), |v| Rc::from(&v[..]));
+                self.rows.insert(r, r_runs);
+            }
+            self.built += (range.end - range.start) as usize;
+            built_any = true;
+        }
+        if built_any && let (Some(&lo), Some(&hi)) = (rows.first(), rows.last()) {
+            let span = (hi - lo).max(rows.len() as u32);
+            let keep = lo.saturating_sub(span)..hi.saturating_add(span).saturating_add(1);
+            self.rows.retain(|r, _| keep.contains(r));
+        }
+        rows.iter()
+            .map(|r| self.rows.get(r).cloned().unwrap_or_else(|| Rc::from([])))
+            .collect()
+    }
+
     pub fn clear(&mut self) {
         self.key = None;
         self.rows.clear();

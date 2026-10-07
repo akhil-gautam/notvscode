@@ -12,6 +12,7 @@ use nv_editor::{
     Editor, EditorOptions,
     testing::{editor_with, marked},
 };
+use nv_editor_view::minimap::MinimapOptions;
 use nv_editor_view::{
     EditorStyle, EditorView,
     plan::{
@@ -31,6 +32,7 @@ const W_METRICS: Metrics = Metrics {
     height: 400.0,
     cursor_width: 2.0,
     minimap_width: 0.0,
+    minimap_left: false,
     folding: true,
     glyph_margin: true,
     line_numbers: true,
@@ -247,7 +249,9 @@ fn the_minimap_width_does_not_depend_on_the_row_count() {
     use nv_editor_view::plan::MinimapLayout;
     let widths: Vec<f32> = [1u32, 10, 1000, 100_000]
         .iter()
-        .map(|&rows| MinimapLayout::new(&W_METRICS, 70.0, rows, 0.0, 120).width)
+        .map(|&rows| {
+            MinimapLayout::new(&W_METRICS, 70.0, rows, 0.0, &MinimapOptions::default()).width
+        })
         .collect();
     assert!(
         widths.iter().all(|&w| w == widths[0] && w > 0.0),
@@ -260,7 +264,8 @@ fn the_minimap_width_does_not_depend_on_the_row_count() {
     };
     let column = m.wrapping_column(3, WordWrap::On, 80, false);
     let again = Metrics {
-        minimap_width: MinimapLayout::new(&W_METRICS, 70.0, 77, 0.0, 120).width,
+        minimap_width: MinimapLayout::new(&W_METRICS, 70.0, 77, 0.0, &MinimapOptions::default())
+            .width,
         ..W_METRICS
     }
     .wrapping_column(3, WordWrap::On, 80, false);

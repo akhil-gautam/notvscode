@@ -446,6 +446,11 @@ pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
         .filter(|_| minimap.enabled)
         .map(|m| MinimapStyle {
             max_column: minimap.max_column,
+            side: settings.editor.display.minimap_side,
+            size: settings.editor.display.minimap_size,
+            autohide: settings.editor.display.minimap_autohide,
+            render_characters: minimap.render_characters,
+            scale: minimap.scale,
             show_slider_always: minimap.show_slider_always,
             ..m
         });
