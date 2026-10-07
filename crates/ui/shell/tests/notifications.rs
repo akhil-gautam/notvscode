@@ -793,3 +793,19 @@ fn a_toast_that_expired_while_the_window_was_inactive_goes_ten_seconds_after_foc
     assert!(visible(&h, cx).is_empty(), "then the toast goes");
     assert_eq!(total(&h, cx), 1);
 }
+
+#[gpui::test]
+fn a_center_with_many_notifications_builds_only_the_rows_in_view(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    for n in 0..500 {
+        info(&h, cx, &format!("notification number {n}"));
+    }
+    run(&h, cx, "notifications.showList");
+    assert_eq!(total(&h, cx), 500);
+    assert!(h.bounds(cx, "notification-row-0").is_some(), "the newest row shows");
+    let built = h
+        .window
+        .update(cx, |wb, _, _| wb.notification_rows_built())
+        .unwrap();
+    assert!(built > 0 && built < 60, "built {built} of 500 rows");
+}

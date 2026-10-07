@@ -18,8 +18,8 @@ use crate::{
     workbench::{MessageSource, Workbench},
 };
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, IntoElement, ParentElement, Styled, Task,
-    Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, IntoElement, ListAlignment, ListSizingBehavior,
+    ListState, ParentElement, Styled, Task, Window, div, list, prelude::*, px,
 };
 use nv_command::Registry;
 use nv_icons::{Icon, icon};
@@ -141,6 +141,12 @@ pub(crate) struct NotificationsState {
     pub window_active: bool,
     /// The editor gets the focus back at the next frame (the center emptied itself).
     refocus_editor: bool,
+    /// The center's list: only the rows in view are built.
+    list: Option<ListState>,
+    /// A notification's content or expansion changed: the list measures its rows again.
+    list_stale: bool,
+    /// Rows the center built in the last frame it drew.
+    pub rows_built: usize,
 }
 
 impl NotificationsState {
@@ -345,6 +351,12 @@ impl Workbench {
             .any(|n| n.key().is_some_and(|k| k.starts_with("open:")))
     }
 
+    /// How many rows the center built in its last frame. For tests.
+    #[doc(hidden)]
+    pub fn notification_rows_built(&self) -> usize {
+        self.notif.rows_built
+    }
+
     /// The text of the newest error.
     pub(crate) fn newest_error(&self) -> Option<String> {
         self.notif
@@ -534,7 +546,7 @@ impl Workbench {
                         self.notif.refocus_editor = true;
                     }
                 }
-                Change::Updated(_) | Change::Expansion(_) => {}
+                Change::Updated(_) | Change::Expansion(_) => self.notif.list_stale = true,
             }
         }
         self.rearm_toast_timer(cx);
@@ -1114,8 +1126,8 @@ impl Workbench {
         let hover = color(t, "toolbar.hoverBackground");
         let disabled = color(t, "disabledForeground");
         let (width, list_height) = center_size(window_size, self.status.visible, true);
-        let items: Vec<Notification> = self.notif.model.items().to_vec();
-        let empty = items.is_empty();
+        let count = self.notif.model.items().len();
+        let empty = count == 0;
         let title = if empty {
             "No new notifications"
         } else {
@@ -1202,26 +1214,43 @@ impl Workbench {
             ..colors
         };
         let separator = color(cx.theme(), "notifications.border");
-        let count = items.len();
-        let rows: Vec<AnyElement> = items
-            .iter()
-            .enumerate()
-            .map(|(i, n)| {
-                let row = self.render_notification_row(
-                    n,
-                    (width - 2.).max(0.),
-                    format!("notification-row-{i}"),
+        let row_width = (width - 2.).max(0.);
+        // Only the rows in view are built (the bundle's list is virtualised too).
+        let state = self
+            .notif
+            .list
+            .get_or_insert_with(|| ListState::new(count, ListAlignment::Top, px(80.)))
+            .clone();
+        if state.item_count() != count {
+            state.reset(count);
+        } else if std::mem::take(&mut self.notif.list_stale) {
+            state.remeasure();
+        }
+        self.notif.rows_built = 0;
+        let rows = list(
+            state,
+            cx.processor(move |wb, ix, _window, cx| {
+                let Some(n) = wb.notif.model.items().get(ix).cloned() else {
+                    return div().into_any_element();
+                };
+                wb.notif.rows_built += 1;
+                let total = wb.notif.model.items().len();
+                let row = wb.render_notification_row(
+                    &n,
+                    row_width,
+                    format!("notification-row-{ix}"),
                     row_colors,
                     cx,
                 );
                 div()
-                    .when(center_row_separator(i, count), |d| {
+                    .when(center_row_separator(ix, total), |d| {
                         d.border_b_1().border_color(separator)
                     })
                     .child(row)
                     .into_any_element()
-            })
-            .collect();
+            }),
+        )
+        .with_sizing_behavior(ListSizingBehavior::Infer);
         let bottom = if self.status.visible {
             l::NOTIFICATION_CENTER_BOTTOM
         } else {
@@ -1248,9 +1277,10 @@ impl Workbench {
                 d.child(
                     div()
                         .id("notification-list")
+                        .debug_selector(|| "notification-list".into())
                         .max_h(px(list_height))
-                        .overflow_y_scroll()
-                        .children(rows),
+                        .overflow_hidden()
+                        .child(rows),
                 )
             })
             .into_any_element()
