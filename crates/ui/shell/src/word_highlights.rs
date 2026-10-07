@@ -211,6 +211,12 @@ impl Workbench {
         let Some(view) = doc.view_by_id(from).cloned() else {
             return;
         };
+        // No wordHighlighter for a model too large for tokenization (bundle 1.141.0 offset
+        // 3 686 558: `!model.isTooLargeForTokenization()`).
+        if view.read(cx).editor().is_large_file() {
+            self.word_highlight_stop(cx);
+            return;
+        }
         let path = doc.path.clone();
         let (rope, head, word, version, language, separators) = {
             let v = view.read(cx);

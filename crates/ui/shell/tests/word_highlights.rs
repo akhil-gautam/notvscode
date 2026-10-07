@@ -190,8 +190,10 @@ fn the_textual_scan_stops_at_999_matches(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_huge_document_is_scanned_around_the_cursor_only(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
-    // 6 MiB: over the size above which only the lines around the cursor are scanned.
-    let line = "pear x\n";
+    // 6 MiB: over the size above which only the lines around the cursor are scanned, in lines
+    // long enough to stay under the 300 000 lines of a large file (which gets none).
+    let line = format!("pear x{}\n", " ".repeat(58));
+    let line = line.as_str();
     let lines = 6 * 1024 * 1024 / line.len();
     let mut body = line.repeat(lines);
     // The cursor's word occurs here only: the window around it holds it, the rest of the
@@ -232,4 +234,28 @@ fn a_huge_document_is_scanned_around_the_cursor_only(cx: &mut TestAppContext) {
         "{:?}",
         &found[..3]
     );
+}
+
+#[gpui::test]
+fn a_large_file_gets_no_word_highlights(cx: &mut TestAppContext) {
+    // VS Code creates no wordHighlighter for a model too large for tokenization (bundle
+    // 1.141.0 offset 3 686 558: `!model.isTooLargeForTokenization()`).
+    let h = setup(cx, &[]);
+    let p = h.file("big.txt", &"apple\n".repeat(300_001));
+    h.open(cx, &p);
+    assert!(
+        h.window
+            .update(cx, |wb, _, cx| wb
+                .active_view()
+                .unwrap()
+                .read(cx)
+                .editor()
+                .is_large_file())
+            .unwrap()
+    );
+    cursor_at(&h, cx, 2);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(marked(&h, cx), []);
+    assert!(!h.context_true(cx, "hasWordHighlights"));
 }
