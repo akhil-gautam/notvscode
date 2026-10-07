@@ -171,6 +171,7 @@ fn a_minimap_scroll_step_builds_two_rows_inside_the_frame_budget() {
             version: ed.version(),
             tab_size: 4,
             columns: mm.columns(),
+            display: ed.display_generation(),
         };
         let mut asked = Vec::new();
         let rows = cache.rows(key, mm.rows(&m, total), |r| {
@@ -413,6 +414,7 @@ fn rows_of_builds_each_run_of_consecutive_rows_once() {
         version: 1,
         tab_size: 4,
         columns: 80,
+        display: 0,
     };
     let mut cache = MinimapRows::new();
     let mut asked = Vec::new();

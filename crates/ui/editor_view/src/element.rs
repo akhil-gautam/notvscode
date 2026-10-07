@@ -944,6 +944,7 @@ impl Element for EditorElement {
                     columns: mm.columns(),
                     sampled: mm.geometry.sampling,
                     total,
+                    display: view.editor.display_generation(),
                 });
             let reused = view
                 .layout
@@ -958,6 +959,7 @@ impl Element for EditorElement {
                         version: k.version,
                         tab_size: k.tab_size,
                         columns: k.columns,
+                        display: k.display,
                     };
                     let editor = &mut view.editor;
                     match (k.sampled, plan.minimap) {

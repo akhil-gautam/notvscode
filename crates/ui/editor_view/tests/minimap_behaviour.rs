@@ -286,3 +286,28 @@ fn a_right_click_on_the_scrollbar_or_the_minimap_asks_for_the_scrollbar_menu(
     let text = point(origin.x + px(300.), origin.y + px(100.));
     assert_eq!(click(cx, text), [EditorEvent::ContextMenu(text)]);
 }
+
+#[gpui::test]
+fn a_fold_without_an_edit_refreshes_the_minimap_rows(cx: &mut TestAppContext) {
+    // Plenty of rows, so the minimap shows the same row range before and after the fold: only
+    // what is on those rows changes.
+    let tail: String = (0..2000).map(|i| format!("let v{i} = {i};\n")).collect();
+    let mut ed = nv_editor::testing::editor_with(
+        &format!("|fn a() {{\n    one\n    two\n    three\n}}\n{tail}"),
+        None,
+        nv_editor::EditorOptions::default(),
+    );
+    ed.refresh_folding();
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(ed, style(MinimapAutohide::None), window, cx)
+    });
+    cx.run_until_parked();
+    frame(cx);
+    let runs = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.minimap_runs());
+    let open = runs(cx);
+    let version = view.read_with(cx, |v, _| v.editor().version());
+    view.update(cx, |v, cx| v.update_editor(cx, |ed| ed.fold_toggle(&[0])));
+    frame(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.editor().version()), version);
+    assert_ne!(runs(cx), open, "the folded rows are gone from the minimap");
+}

@@ -132,6 +132,8 @@ pub(crate) struct MinimapKey {
     /// The minimap shows every n-th display row of `total` rows (`sampling`).
     pub sampled: bool,
     pub total: u32,
+    /// Folds and wrapping move the display rows without an edit.
+    pub display: u64,
 }
 
 /// The minimap rows a frame draws, from its first row down.

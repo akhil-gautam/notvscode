@@ -73,6 +73,7 @@ fn minimap_rows_are_kept_across_scrolls_and_dropped_far_away() {
         version: 1,
         tab_size: 4,
         columns: 112,
+        display: 0,
     };
     let calls = std::cell::RefCell::new(Vec::new());
     let build = |r: std::ops::Range<u32>| {

@@ -84,6 +84,9 @@ pub struct MinimapRowsKey {
     pub tab_size: u32,
     /// The minimap's char columns: text past them is not built.
     pub columns: u32,
+    /// The display rows changed with no edit: a fold, an unfold, a rewrap
+    /// ([`nv_editor::Editor::display_generation`]).
+    pub display: u64,
 }
 
 /// The minimap's rows as column runs, built once per key and kept while they are near the
