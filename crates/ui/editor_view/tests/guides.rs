@@ -17,6 +17,7 @@ const M: Metrics = Metrics {
     minimap_width: 0.0,
     folding: true,
     glyph_margin: true,
+    line_numbers: true,
 };
 
 const CODE: &str = "fn a() {\n    if x {\n        y();\n        z();\n    }\n}";

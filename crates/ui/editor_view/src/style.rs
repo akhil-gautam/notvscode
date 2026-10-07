@@ -48,6 +48,11 @@ pub struct EditorStyle {
     pub cursor: Hsla,
     pub line_number: Hsla,
     pub active_line_number: Hsla,
+    /// `editorLineNumber.dimmedForeground`, else `editorLineNumber.foreground` at alpha 0.4:
+    /// the empty last line's number with `renderFinalNewline: dimmed`.
+    pub line_number_dimmed: Hsla,
+    /// `editorRuler.foreground`.
+    pub ruler: Hsla,
     /// `scrollbarSlider.background`, `.hoverBackground` and `.activeBackground`.
     pub scrollbar_thumb: Hsla,
     pub scrollbar_thumb_hover: Hsla,
@@ -621,6 +626,16 @@ impl EditorStyle {
                 .unwrap_or(foreground),
             line_number: color("editorLineNumber.foreground"),
             active_line_number: color("editorLineNumber.activeForeground"),
+            line_number_dimmed: theme
+                .color("editorLineNumber.dimmedForeground")
+                .map(hsla)
+                .unwrap_or_else(|| {
+                    // `.transparent(.4)`: the alpha scaled and rounded to a byte.
+                    let c = theme.color_or("editorLineNumber.foreground", magenta);
+                    let a = (f64::from(c.a) * 0.4 * 255.0).round() / 255.0;
+                    hsla(nv_theme::Rgba { a: a as f32, ..c })
+                }),
+            ruler: color("editorRuler.foreground"),
             scrollbar_thumb: color("scrollbarSlider.background"),
             scrollbar_thumb_hover: color("scrollbarSlider.hoverBackground"),
             scrollbar_thumb_active: color("scrollbarSlider.activeBackground"),
@@ -744,6 +759,7 @@ impl EditorStyle {
             InlayBackground(kind) => self.inlay_paint(kind).background,
             FoldedBackground => Some(self.fold_background),
             IndentGuide { level, active } => self.guides.color(level, active),
+            Ruler { color } => Some(color.map(|c| gpui::rgba(c).into()).unwrap_or(self.ruler)),
             BracketMatch => Some(self.highlights.bracket_background),
             SelectionHighlight => Some(self.highlights.selection_background),
             Cursor => Some(self.cursor),
@@ -769,6 +785,18 @@ impl EditorStyle {
             Active => self.scrollbar_thumb_active,
         };
         c.opacity(opacity)
+    }
+
+    /// The colour of a line number: the dimmed one wins over the active one (its rule is
+    /// registered after it), then the active one, then the plain one.
+    pub fn number_color(&self, active: bool, dimmed: bool) -> Hsla {
+        if dimmed {
+            self.line_number_dimmed
+        } else if active {
+            self.active_line_number
+        } else {
+            self.line_number
+        }
     }
 
     pub fn token(&self, id: Option<nv_syntax::HighlightId>) -> TokenPaint {

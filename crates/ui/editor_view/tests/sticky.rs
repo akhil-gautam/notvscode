@@ -28,6 +28,7 @@ const W_METRICS: Metrics = Metrics {
     minimap_width: 0.0,
     folding: true,
     glyph_margin: true,
+    line_numbers: true,
 };
 const STICKY: &str = "|fn main() {\n    let a = 1;\n    if a > 0 {\n        b();\n        c();\n    }\n    d();\n}\n\nfn other() {\n    e();\n    f();\n}";
 

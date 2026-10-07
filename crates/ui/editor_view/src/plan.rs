@@ -6,7 +6,9 @@ use nv_editor::{
     BracketClass, BracketHighlight, BracketMark, DiagnosticDecoration, Editor, InlineStyle,
     SelectionHighlightOptions, SemanticToken, Squiggle, ZoneId,
 };
-use nv_settings::{DisplaySettings, ShowFoldingControls, WordWrap};
+use nv_settings::{
+    DisplaySettings, LineNumbers, RenderFinalNewline, ShowFoldingControls, WordWrap,
+};
 use nv_syntax::HighlightId;
 use nv_text::Affinity;
 use std::{borrow::Borrow, fmt::Write as _, ops::Range, rc::Rc};
@@ -209,6 +211,8 @@ pub struct Metrics {
     pub folding: bool,
     /// `editor.glyphMargin` (off only in a diff's original pane while it is hidden).
     pub glyph_margin: bool,
+    /// `editor.lineNumbers` is not `off`: with it off the number column is 0 wide.
+    pub line_numbers: bool,
 }
 
 /// The left of VS Code's editor layout (`EditorLayoutInfoComputer.computeLayout`), pixels
@@ -237,7 +241,12 @@ impl Metrics {
     /// The gutter for a document of `total_rows` lines (`editor.lineNumbers` on).
     pub fn gutter(&self, total_rows: u32) -> GutterLayout {
         let digits = (total_rows.max(1).ilog10() as usize + 1).max(MIN_NUMBER_CHARS);
-        let line_numbers_width = (digits as f32 * self.digit_width).round();
+        // `lineNumbers: off` is `lineNumbersWidth = 0`, whatever the digits.
+        let line_numbers_width = if self.line_numbers {
+            (digits as f32 * self.digit_width).round()
+        } else {
+            0.0
+        };
         let glyph_margin_width = if self.glyph_margin {
             self.line_height.trunc() * GLYPH_MARGIN_LANES
         } else {
@@ -441,6 +450,79 @@ pub struct ViewState {
     /// The theme sets `editorBracketMatch.foreground`: the matched brackets' runs carry
     /// [`Run::match_foreground`].
     pub bracket_match_foreground: bool,
+    /// `editor.rulers` and the advance of a typical half-width character.
+    pub rulers: RulerOptions,
+    /// `editor.lineNumbers` (`Off` also takes the column away: [`Metrics::line_numbers`]).
+    pub line_numbers: LineNumbers,
+    /// `editor.renderFinalNewline`.
+    pub render_final_newline: RenderFinalNewline,
+}
+
+/// What a line number shows (`_getLineRenderLineNumber`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberLabel {
+    Plain(u32),
+    /// The cursor's line in `relative` mode: its real number, left-aligned
+    /// (`.relative-current-line-number`).
+    CurrentRelative(u32),
+}
+
+/// `_getLineRenderLineNumber` for model line `line` (1-based); `None` renders nothing.
+/// `line_count` is the view model's line count (`viewModel.getLineCount()`: the display
+/// rows, which is the document's lines without folds or wrapping).
+pub fn number_label(
+    mode: LineNumbers,
+    line: u32,
+    cursor_line: u32,
+    line_count: u32,
+) -> Option<NumberLabel> {
+    match mode {
+        LineNumbers::Off => None,
+        LineNumbers::On => Some(NumberLabel::Plain(line)),
+        LineNumbers::Relative => {
+            let distance = cursor_line.abs_diff(line);
+            Some(if distance == 0 {
+                NumberLabel::CurrentRelative(line)
+            } else {
+                NumberLabel::Plain(distance)
+            })
+        }
+        LineNumbers::Interval => {
+            (cursor_line == line || line.is_multiple_of(10) || line == line_count)
+                .then_some(NumberLabel::Plain(line))
+        }
+    }
+}
+
+/// One entry of `editor.rulers`: a column and its own colour as 0xRRGGBBAA (`None`:
+/// `editorRuler.foreground`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RulerMark {
+    pub column: u32,
+    pub color: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RulerOptions {
+    pub marks: Vec<RulerMark>,
+    /// `typicalHalfwidthCharacterWidth`: a ruler's `left` is `column * char_width`.
+    pub char_width: f32,
+}
+
+/// The ruler marks of the setting: a colour that does not parse is dropped (VS Code's inline
+/// declaration is void then, and the stylesheet's colour applies).
+pub fn ruler_marks(rulers: &[nv_settings::Ruler]) -> Vec<RulerMark> {
+    rulers
+        .iter()
+        .map(|r| RulerMark {
+            column: r.column,
+            color: r
+                .color
+                .as_deref()
+                .and_then(nv_theme::Rgba::parse)
+                .map(crate::style::rgba_u32),
+        })
+        .collect()
 }
 
 /// The lists [`refresh_highlights`] hands to the plan.
@@ -627,6 +709,10 @@ pub enum RectKind {
     Line(LineKind),
     /// A diff pane's changed characters.
     Text(TextKind),
+    /// A ruler (`.view-ruler`): a 1px line, in its own colour or `editorRuler.foreground`.
+    Ruler {
+        color: Option<u32>,
+    },
     /// A matched bracket (`.bracket-match`): a box with `editorBracketMatch.border`.
     BracketMatch,
     /// Another occurrence of the selected text (`.selectionHighlight`).
@@ -812,6 +898,10 @@ pub struct PlannedRow {
     pub continues: bool,
     /// Where the wrap indicator is drawn (the element's x), on rows that continue.
     pub indicator_x: Option<f32>,
+    /// The number is the cursor's line in `relative` mode: left-aligned in its column.
+    pub number_left: bool,
+    /// The number is the empty last line's (`dimmed-line-number`).
+    pub dimmed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -831,6 +921,8 @@ pub struct RenderPlan {
     /// View zones in the viewport, top to bottom.
     pub zones: Vec<ZoneRect>,
     pub number_right: f32,
+    /// The left edge of the line number column (left-aligned numbers start here).
+    pub number_left: f32,
     pub text_x: f32,
     /// Text starts at `text_x - scroll_x`; everything in the text area is clipped at `text_x`.
     pub scroll_x: f32,
@@ -1364,42 +1456,64 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         .byte_to_line(editor.selections().primary().head) as u32;
 
     let wrap_column = editor.wrap_spec().map(|w| w.column);
+    let cursor_line = primary_line + 1;
     let rows: Vec<PlannedRow> = lines
         .iter()
         .filter(|l| in_view(l.row))
-        .map(|l| PlannedRow {
-            row: l.row,
-            y: y_of(l.row),
-            // Only a line's first row has a number.
-            number: match (&state.decorations.numbers, l.wrap_index) {
+        .map(|l| {
+            // Only a line's first row has a number; the mode, then the final-newline rule.
+            let mut label = match (&state.decorations.numbers, l.wrap_index) {
+                _ if !m.line_numbers || state.line_numbers == LineNumbers::Off => None,
                 (_, 1..) => None,
                 (Some(numbers), _) => l
                     .buffer_row
-                    .and_then(|r| numbers.get(r as usize).copied().flatten()),
-                (None, _) => l.buffer_row.map(|r| r + 1),
-            },
-            active: l.wrap_index == 0 && l.buffer_row == Some(primary_line),
-            text: l.text.clone(),
-            runs: runs_with(
-                l,
-                marked_in_line(l, state.marked.as_ref()),
-                &line_inline(
+                    .and_then(|r| numbers.get(r as usize).copied().flatten())
+                    .map(NumberLabel::Plain),
+                (None, _) => l
+                    .buffer_row
+                    .and_then(|r| number_label(state.line_numbers, r + 1, cursor_line, total)),
+            };
+            // `l===lineCount && getLineLength(l)===0`: the view's last row, when it is empty.
+            let final_empty = m.line_numbers && l.row + 1 == total && l.text.is_empty();
+            let mut dimmed = false;
+            if final_empty {
+                match state.render_final_newline {
+                    RenderFinalNewline::Off => label = None,
+                    RenderFinalNewline::Dimmed => dimmed = true,
+                    RenderFinalNewline::On => {}
+                }
+            }
+            PlannedRow {
+                row: l.row,
+                y: y_of(l.row),
+                number: label.map(|n| match n {
+                    NumberLabel::Plain(n) | NumberLabel::CurrentRelative(n) => n,
+                }),
+                active: l.wrap_index == 0 && l.buffer_row == Some(primary_line),
+                text: l.text.clone(),
+                runs: runs_with(
                     l,
-                    editor.diagnostics(),
-                    editor.semantic_tokens(),
-                    &state.brackets,
-                    state.link.as_ref(),
-                    if state.bracket_match_foreground {
-                        &state.bracket_match
-                    } else {
-                        &[]
-                    },
+                    marked_in_line(l, state.marked.as_ref()),
+                    &line_inline(
+                        l,
+                        editor.diagnostics(),
+                        editor.semantic_tokens(),
+                        &state.brackets,
+                        state.link.as_ref(),
+                        if state.bracket_match_foreground {
+                            &state.bracket_match
+                        } else {
+                            &[]
+                        },
+                    ),
                 ),
-            ),
-            continues: l.continues,
-            indicator_x: wrap_column
-                .filter(|_| state.wrap_indicator && l.continues)
-                .map(|c| origin_x + c as f32 * m.digit_width),
+                continues: l.continues,
+                indicator_x: wrap_column
+                    .filter(|_| state.wrap_indicator && l.continues)
+                    .map(|c| origin_x + c as f32 * m.digit_width),
+                number_left: matches!(label, Some(NumberLabel::CurrentRelative(_))),
+                dimmed,
+            }
         })
         .collect();
 
@@ -1820,6 +1934,21 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         ..s
     })
     .collect();
+    // Rulers (`.view-ruler`): over the line and selection overlays, under the text.
+    if state.rulers.char_width > 0.0 {
+        for mark in &state.rulers.marks {
+            let x = origin_x + mark.column as f32 * state.rulers.char_width;
+            if x >= text_x && x < content_right {
+                rects.push(Rect::new(
+                    RectKind::Ruler { color: mark.color },
+                    x,
+                    0.0,
+                    1.0,
+                    m.height,
+                ));
+            }
+        }
+    }
     if state.focused && state.cursor_visible {
         for s in touching() {
             let Some(ix) = line_at(s.head, s.affinity) else {
@@ -1982,6 +2111,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         squiggles,
         zones,
         number_right,
+        number_left: m.gutter(line_count).line_numbers_left,
         text_x,
         scroll_x,
         sticky: None,

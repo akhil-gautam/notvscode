@@ -54,7 +54,7 @@ pub struct Prepaint {
     fold_icons: Vec<(ShapedLine, f32, f32)>,
     /// The wrap indicator of each row that has one, with its x and y in the element.
     wrap_indicators: Vec<(ShapedLine, f32, f32)>,
-    numbers: Vec<(ShapedLine, f32)>,
+    numbers: Vec<(ShapedLine, f32, bool)>,
     style: EditorStyle,
     focused: bool,
     /// The vertical and horizontal sliders' opacity and state.
@@ -606,6 +606,10 @@ impl Element for EditorElement {
                 let run = plain_run(&style, 1, style.foreground);
                 shape(window, &style, " ".into(), &[run]).width()
             });
+            let char_width = *view.char_width.get_or_insert_with(|| {
+                let run = plain_run(&style, 1, style.foreground);
+                shape(window, &style, "n".into(), &[run]).width()
+            });
             let mut metrics = Metrics {
                 line_height: style.line_height.as_f32(),
                 digit_width: digit_width.as_f32(),
@@ -618,6 +622,7 @@ impl Element for EditorElement {
                     && style.display.show_folding_controls
                         != nv_settings::ShowFoldingControls::Never,
                 glyph_margin: style.glyph_margin,
+                line_numbers: style.display.line_numbers != nv_settings::LineNumbers::Off,
             };
             view.editor
                 .set_viewport_extent(metrics.height / metrics.line_height);
@@ -798,6 +803,12 @@ impl Element for EditorElement {
                 selection_highlights: highlights.selection,
                 document_highlights_active: view.document_highlights_active,
                 bracket_match_foreground: bracket_foreground,
+                rulers: plan::RulerOptions {
+                    marks: plan::ruler_marks(&style.display.rulers),
+                    char_width: char_width.as_f32(),
+                },
+                line_numbers: style.display.line_numbers,
+                render_final_newline: style.display.render_final_newline,
                 inlay_font_size: style.inlay_paint(nv_display::InlayKind::Other).font_size,
                 fold: plan::FoldViewState {
                     controls_hover: view.fold_hover,
@@ -852,13 +863,9 @@ impl Element for EditorElement {
                 .iter()
                 .filter_map(|r| {
                     let n = r.number?.to_string();
-                    let color = if r.active {
-                        style.active_line_number
-                    } else {
-                        style.line_number
-                    };
+                    let color = style.number_color(r.active, r.dimmed);
                     let run = plain_run(&style, n.len(), color);
-                    Some((shape(window, &style, n, &[run]), r.y))
+                    Some((shape(window, &style, n, &[run]), r.y, r.number_left))
                 })
                 .collect();
 
@@ -1055,6 +1062,7 @@ impl Element for EditorElement {
                 if matches!(
                     r.kind,
                     RectKind::CurrentLine
+                        | RectKind::Ruler { .. }
                         | RectKind::FoldedBackground
                         | RectKind::InlayBackground(_)
                         | RectKind::Selection
@@ -1214,8 +1222,12 @@ impl Element for EditorElement {
                     tracing::warn!(%err, "failed to paint a diff sign");
                 }
             }
-            for (number, y) in &prepaint.numbers {
-                let x = origin.x + px(plan.number_right) - number.width();
+            for (number, y, left) in &prepaint.numbers {
+                let x = if *left {
+                    origin.x + px(plan.number_left)
+                } else {
+                    origin.x + px(plan.number_right) - number.width()
+                };
                 let at = point(x, origin.y + px(*y));
                 if let Err(err) = number.paint(at, lh, TextAlign::Left, None, window, cx) {
                     tracing::warn!(%err, "failed to paint line number");

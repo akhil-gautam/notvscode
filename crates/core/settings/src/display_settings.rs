@@ -53,9 +53,10 @@ pub enum StickyModel {
     Indentation,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineNumbers {
     Off,
+    #[default]
     On,
     Relative,
     Interval,
@@ -113,10 +114,12 @@ pub enum SelectedTextMatchMode {
     CaseInsensitive,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RenderFinalNewline {
     Off,
     On,
+    /// The default on macOS (`isMacintosh ? "dimmed" : "on"`).
+    #[default]
     Dimmed,
 }
 

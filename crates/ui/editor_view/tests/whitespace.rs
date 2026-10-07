@@ -22,6 +22,7 @@ const M: Metrics = Metrics {
     minimap_width: 0.0,
     folding: true,
     glyph_margin: true,
+    line_numbers: true,
 };
 
 fn indices(

@@ -19,6 +19,7 @@ const M: Metrics = Metrics {
     minimap_width: 0.0,
     folding: true,
     glyph_margin: true,
+    line_numbers: true,
 };
 
 fn focused() -> ViewState {
@@ -57,6 +58,7 @@ fn a_four_line_document_at_12pt_menlo_lays_out_like_vs_code() {
         minimap_width: 0.0,
         folding: true,
         glyph_margin: true,
+        line_numbers: true,
     };
     // glyph margin 18 (lineHeight x 1 lane), numbers round(3 x 7.22) = 22, decorations
     // 10 + 16 (folding): contentLeft 66.
@@ -496,6 +498,7 @@ fn diff_panes_drop_the_folding_lane_and_sign_their_changed_lines() {
     let inline = Metrics {
         folding: false,
         glyph_margin: false,
+        line_numbers: true,
         ..M
     };
     assert_eq!(inline.gutter(3).line_numbers_left, 0.0);

@@ -226,6 +226,8 @@ pub struct EditorView {
     pub(crate) digit_width: Option<Pixels>,
     /// The advance of a space, for the indent guides.
     pub(crate) space_width: Option<Pixels>,
+    /// The advance of `n`, VS Code's `typicalHalfwidthCharacterWidth`.
+    pub(crate) char_width: Option<Pixels>,
     pub(crate) focused: bool,
     /// Focus is in the text or the find widget, as last reported by [`EditorEvent::Focused`]
     /// and [`EditorEvent::Blurred`].
@@ -380,6 +382,7 @@ impl EditorView {
             cache: LineLayoutCache::new(),
             digit_width: None,
             space_width: None,
+            char_width: None,
             focused: false,
             widget_focused: false,
             cursor_visible: true,
@@ -451,6 +454,7 @@ impl EditorView {
         self.forget_rows();
         self.digit_width = None;
         self.space_width = None;
+        self.char_width = None;
         self.max_line_width = 0.0;
         cx.notify();
     }
