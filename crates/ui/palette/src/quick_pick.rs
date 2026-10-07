@@ -232,6 +232,9 @@ pub struct QuickNavigate {
     pub release_modifier: ReleaseKey,
 }
 
+/// Builds the hover tooltip for a row button from its tooltip text.
+pub type TooltipBuilder = Rc<dyn Fn(&str, &mut App) -> AnyView>;
+
 pub struct QuickPick {
     input: Entity<TextInput>,
     /// While `Some`, releasing the key accepts the active row, once.
@@ -240,7 +243,7 @@ pub struct QuickPick {
     /// own key is down).
     held: Modifiers,
     /// Builds the tooltip of a row's button.
-    tooltip: Option<Rc<dyn Fn(&str, &mut App) -> AnyView>>,
+    tooltip: Option<TooltipBuilder>,
     items: Vec<QuickPickItem>,
     active: Option<usize>,
     style: QuickPickStyle,
@@ -423,7 +426,7 @@ impl QuickPick {
     }
 
     /// How a row button's tooltip is drawn.
-    pub fn set_tooltip(&mut self, build: Rc<dyn Fn(&str, &mut App) -> AnyView>) {
+    pub fn set_tooltip(&mut self, build: TooltipBuilder) {
         self.tooltip = Some(build);
     }
 

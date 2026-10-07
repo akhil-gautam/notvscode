@@ -203,10 +203,13 @@ pub fn refresh_dynamic(cx: &mut App) {
     );
 }
 
+/// Runs a Window-menu item against the window.
+pub type WindowOpFn = std::rc::Rc<dyn Fn(WindowItem, &mut gpui::Window, &mut App)>;
+
 /// How the Window menu's items act on the window. A test replaces it to record them: the
 /// test platform window does not implement minimize or zoom.
 #[doc(hidden)]
-pub struct WindowOps(pub std::rc::Rc<dyn Fn(WindowItem, &mut gpui::Window, &mut App)>);
+pub struct WindowOps(pub WindowOpFn);
 impl gpui::Global for WindowOps {}
 
 fn run_window_item(item: WindowItem, cx: &mut App) {
