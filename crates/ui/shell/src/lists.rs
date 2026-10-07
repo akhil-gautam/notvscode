@@ -1,0 +1,136 @@
+//! The list service (VS Code's `IListService`): which list owns the keyboard, the list keys
+//! that list scopes (`listFocus`, `listHasSelectionOrFocus`), and the `list.*` commands, which
+//! act on that list alone (`accessor.get(IListService).lastFocusedList`) and do nothing on a
+//! list that does not support them.
+//!
+//! The other lists of the workbench (search results, source control, problems, references,
+//! peek, the breadcrumb picker, quick input, the terminal tabs) take their keys in their own
+//! element's key handler, which only runs while that element has the focus, and never set
+//! `listFocus`; the `list.*` commands find no list there and do nothing.
+use crate::commands::register_on_workbench as register;
+use crate::globals::AppHandler;
+use crate::workbench::Workbench;
+use gpui::{Context, Window};
+use nv_command::Registry;
+use nv_keymap::ContextKeys;
+
+/// The list that has the keyboard focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusedList {
+    /// The Explorer's folder tree.
+    Explorer,
+    /// The notification center's list.
+    NotificationCenter,
+    /// A toast: each is a one-row notifications list of its own.
+    NotificationToast,
+}
+
+/// A move of the focus within a list (the `list.focus*` commands).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListMove {
+    Down,
+    Up,
+    First,
+    Last,
+    PageDown,
+    PageUp,
+}
+
+/// A `list.*` command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListCommand {
+    Move(ListMove),
+    Expand,
+    Collapse,
+    CollapseAll,
+    ToggleExpand,
+    Select,
+    Clear,
+}
+
+impl Workbench {
+    /// The list that owns the keyboard, if any (VS Code's `lastFocusedList` while `listFocus`
+    /// holds).
+    pub fn focused_list(&self) -> Option<FocusedList> {
+        if self.notif.focused.is_some() {
+            Some(if self.notif.center_visible {
+                FocusedList::NotificationCenter
+            } else {
+                FocusedList::NotificationToast
+            })
+        } else if self.explorer_focused && self.explorer.is_some() {
+            Some(FocusedList::Explorer)
+        } else {
+            None
+        }
+    }
+
+    /// The keys every list binds in its own scope: they hold only in the focused list.
+    pub(crate) fn write_list_context(&self, keys: &mut ContextKeys) {
+        let list = self.focused_list();
+        keys.set_bool("listFocus", list.is_some());
+        let has_selection_or_focus = match list {
+            Some(FocusedList::Explorer) => self
+                .explorer
+                .as_ref()
+                .is_some_and(|e| e.tree.selected().is_some()),
+            // A notification row has the focus.
+            Some(FocusedList::NotificationCenter | FocusedList::NotificationToast) => true,
+            None => false,
+        };
+        keys.set_bool("listHasSelectionOrFocus", has_selection_or_focus);
+    }
+
+    /// Runs a `list.*` command on the focused list.
+    pub(crate) fn run_list_command(
+        &mut self,
+        command: ListCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.focused_list() {
+            Some(FocusedList::Explorer) => self.explorer_list_command(command, window, cx),
+            // A plain list: the moves only. `expand`, `collapse` and `collapseAll` are for
+            // trees (the bundle's handlers check `instanceof` the tree classes); `select` and
+            // `toggleExpand` set a selection that the notifications list clears at once
+            // (`onDidChangeSelection(l=>{l.indexes.length>0&&r.setSelection([])})`); `clear`
+            // is shadowed by `notifications.hideList` on escape.
+            Some(FocusedList::NotificationCenter) => {
+                if let ListCommand::Move(mv) = command {
+                    self.notification_list_move(mv, window, cx);
+                }
+            }
+            // A toast's list has a single row: every move stays on it.
+            Some(FocusedList::NotificationToast) | None => {}
+        }
+    }
+}
+
+pub(crate) fn register_list_commands(reg: &mut Registry<AppHandler>) {
+    use ListCommand as C;
+    use ListMove as M;
+    for (id, title, command) in [
+        ("list.focusDown", "Focus Down", C::Move(M::Down)),
+        ("list.focusUp", "Focus Up", C::Move(M::Up)),
+        ("list.focusFirst", "Focus First", C::Move(M::First)),
+        ("list.focusAnyFirst", "Focus First Child", C::Move(M::First)),
+        ("list.focusLast", "Focus Last", C::Move(M::Last)),
+        ("list.focusAnyLast", "Focus Last Child", C::Move(M::Last)),
+        (
+            "list.focusPageDown",
+            "Focus Page Down",
+            C::Move(M::PageDown),
+        ),
+        ("list.focusPageUp", "Focus Page Up", C::Move(M::PageUp)),
+        ("list.expand", "Expand", C::Expand),
+        ("list.collapse", "Collapse", C::Collapse),
+        ("list.collapseAll", "Collapse All", C::CollapseAll),
+        ("list.toggleExpand", "Toggle Expand", C::ToggleExpand),
+        ("list.select", "Select", C::Select),
+        ("list.clear", "Clear", C::Clear),
+    ] {
+        register(reg, id, title, None, move |wb, window, cx| {
+            wb.run_list_command(command, window, cx)
+        });
+    }
+}

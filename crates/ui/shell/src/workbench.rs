@@ -614,6 +614,7 @@ impl Workbench {
         self.write_part_context(&mut view);
         self.write_settings_context(&mut view, cx);
         self.write_notification_context(&mut view);
+        self.write_list_context(&mut view);
         if let Some((doc, focused)) = self.documents.iter().find_map(|d| {
             d.views()
                 .map(|(_, v)| v)

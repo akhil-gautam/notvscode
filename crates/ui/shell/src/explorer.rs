@@ -5,6 +5,7 @@
 //! no folder it shows VS Code's "no folder" welcome.
 use crate::commands::register_on_workbench as register;
 use crate::explorer_ops::{DraggedEntry, EditKind};
+use crate::lists::{ListCommand, ListMove};
 use crate::{
     documents::update_workbench,
     file_icons::file_icon,
@@ -342,12 +343,13 @@ impl Workbench {
         let focused = self.explorer_focused;
         let tree = self.explorer.as_ref().map(|e| &e.tree);
         let selected = tree.and_then(|t| Some((t, t.selected()?)));
+        // The tree's own keys hold only while it is the focused list (VS Code binds them in the
+        // tree element's scoped context).
+        let tree_focused = self.focused_list() == Some(crate::lists::FocusedList::Explorer);
         let is_dir = selected.is_some_and(|(t, p)| t.kind(p) == Some(EntryKind::Dir));
         let expanded = selected.is_some_and(|(t, p)| is_dir && t.is_expanded(p));
         let has_parent = selected.is_some_and(|(t, p)| p.parent() != Some(t.root()));
         let has_child = expanded && selected.is_some_and(|(t, p)| t.has_visible_children(p));
-        ctx.set_bool("listFocus", focused && tree.is_some());
-        ctx.set_bool("listHasSelectionOrFocus", focused && selected.is_some());
         ctx.set_bool("filesExplorerFocus", focused && tree.is_some());
         ctx.set_bool("explorerViewletFocus", focused);
         ctx.set_bool(
@@ -373,10 +375,10 @@ impl Workbench {
         // open a view that says they are unavailable).
         ctx.set_bool("viewContainer.workbench.view.debug.enabled", true);
         ctx.set_bool("viewContainer.workbench.view.extensions.enabled", true);
-        ctx.set_bool("treeElementCanCollapse", expanded);
-        ctx.set_bool("treeElementCanExpand", is_dir && !expanded);
-        ctx.set_bool("treeElementHasParent", has_parent);
-        ctx.set_bool("treeElementHasChild", has_child);
+        ctx.set_bool("treeElementCanCollapse", tree_focused && expanded);
+        ctx.set_bool("treeElementCanExpand", tree_focused && is_dir && !expanded);
+        ctx.set_bool("treeElementHasParent", tree_focused && has_parent);
+        ctx.set_bool("treeElementHasChild", tree_focused && has_child);
     }
 
     /// `workbench.view.explorer` (Shift+Cmd+E): show and focus the Explorer, or, when it
@@ -963,106 +965,35 @@ impl Workbench {
     }
 }
 
-pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
-    use crate::notifications::ListMove;
-    register(reg, "list.focusDown", "Focus Down", None, |wb, w, cx| {
-        if wb.notification_list_move(ListMove::Down, w, cx) {
-            return;
-        }
-        wb.tree_command(w, cx, |t| {
-            t.key_down();
-            None
-        })
-    });
-    register(reg, "list.focusUp", "Focus Up", None, |wb, w, cx| {
-        if wb.notification_list_move(ListMove::Up, w, cx) {
-            return;
-        }
-        wb.tree_command(w, cx, |t| {
-            t.key_up();
-            None
-        })
-    });
-    for (id, title) in [
-        ("list.focusFirst", "Focus First"),
-        ("list.focusAnyFirst", "Focus First Child"),
-    ] {
-        register(reg, id, title, None, |wb, w, cx| {
-            if wb.notification_list_move(ListMove::First, w, cx) {
-                return;
+impl Workbench {
+    /// A `list.*` command while the tree has the focus.
+    pub(crate) fn explorer_list_command(
+        &mut self,
+        command: ListCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            ListCommand::Move(mv) => {
+                let page = self.explorer_page_rows().saturating_sub(1).max(1);
+                self.tree_command(window, cx, |t| {
+                    match mv {
+                        ListMove::Down => t.key_down(),
+                        ListMove::Up => t.key_up(),
+                        ListMove::First => t.key_home(),
+                        ListMove::Last => t.key_end(),
+                        ListMove::PageDown => (0..page).for_each(|_| t.key_down()),
+                        ListMove::PageUp => (0..page).for_each(|_| t.key_up()),
+                    }
+                    None
+                })
             }
-            wb.tree_command(w, cx, |t| {
-                t.key_home();
+            ListCommand::Expand => self.tree_command(window, cx, FileTree::key_right),
+            ListCommand::Collapse => self.tree_command(window, cx, |t| {
+                t.key_left();
                 None
-            })
-        });
-    }
-    for (id, title) in [
-        ("list.focusLast", "Focus Last"),
-        ("list.focusAnyLast", "Focus Last Child"),
-    ] {
-        register(reg, id, title, None, |wb, w, cx| {
-            if wb.notification_list_move(ListMove::Last, w, cx) {
-                return;
-            }
-            wb.tree_command(w, cx, |t| {
-                t.key_end();
-                None
-            })
-        });
-    }
-    register(
-        reg,
-        "list.focusPageDown",
-        "Focus Page Down",
-        None,
-        |wb, w, cx| {
-            if wb.notification_list_move(ListMove::PageDown, w, cx) {
-                return;
-            }
-            let page = wb.explorer_page_rows();
-            wb.tree_command(w, cx, |t| {
-                for _ in 0..page.saturating_sub(1).max(1) {
-                    t.key_down();
-                }
-                None
-            })
-        },
-    );
-    register(
-        reg,
-        "list.focusPageUp",
-        "Focus Page Up",
-        None,
-        |wb, w, cx| {
-            if wb.notification_list_move(ListMove::PageUp, w, cx) {
-                return;
-            }
-            let page = wb.explorer_page_rows();
-            wb.tree_command(w, cx, |t| {
-                for _ in 0..page.saturating_sub(1).max(1) {
-                    t.key_up();
-                }
-                None
-            })
-        },
-    );
-    register(reg, "list.expand", "Expand", None, |wb, w, cx| {
-        wb.tree_command(w, cx, FileTree::key_right)
-    });
-    register(reg, "list.collapse", "Collapse", None, |wb, w, cx| {
-        wb.tree_command(w, cx, |t| {
-            t.key_left();
-            None
-        })
-    });
-    register(
-        reg,
-        "list.collapseAll",
-        "Collapse All",
-        None,
-        |wb, w, cx| {
-            wb.tree_command(w, cx, |t| {
+            }),
+            ListCommand::CollapseAll => self.tree_command(window, cx, |t| {
                 t.collapse_all();
                 // The selection moves to its top-level folder, which stays visible.
                 if let Some(sel) = t.selected().map(|p| p.to_path_buf()) {
@@ -1074,30 +1005,21 @@ pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
                     }
                 }
                 None
-            })
-        },
-    );
-    register(
-        reg,
-        "list.toggleExpand",
-        "Toggle Expand",
-        None,
-        |wb, w, cx| {
-            wb.tree_command(w, cx, |t| {
+            }),
+            ListCommand::ToggleExpand => self.tree_command(window, cx, |t| {
                 let sel = t.selected()?.to_path_buf();
                 (t.kind(&sel) == Some(EntryKind::Dir) && t.toggle(&sel)).then_some(sel)
-            })
-        },
-    );
-    register(reg, "list.select", "Select", None, |wb, w, cx| {
-        wb.open_selected(false, false, w, cx)
-    });
-    register(reg, "list.clear", "Clear", None, |wb, w, cx| {
-        wb.tree_command(w, cx, |t| {
-            t.clear_selection();
-            None
-        })
-    });
+            }),
+            ListCommand::Select => self.open_selected(false, false, window, cx),
+            ListCommand::Clear => self.tree_command(window, cx, |t| {
+                t.clear_selection();
+                None
+            }),
+        }
+    }
+}
+
+pub fn register_explorer_commands(reg: &mut Registry<AppHandler>) {
     register(
         reg,
         "explorer.openAndPassFocus",

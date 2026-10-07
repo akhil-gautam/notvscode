@@ -12,6 +12,7 @@ use crate::{
     context_menus::{MenuTarget, Restore, pointer_anchor},
     globals::{AppHandler, ThemeExt},
     layout as l,
+    lists::ListMove,
     quick_input::QuickKind,
     statusbar::{Align, Kind, StatusEntry},
     theme_ext::color,
@@ -52,17 +53,6 @@ const MARGIN: f32 = 24.;
 const SIDE_MARGIN: f32 = 16.;
 /// `MAX_NOTIFICATION_SOURCES`: sources the Do Not Disturb menu lists before "More...".
 const MAX_SOURCES: usize = 10;
-
-/// A move of the focus in the center's list (the `list.focus*` commands).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ListMove {
-    Down,
-    Up,
-    First,
-    Last,
-    PageDown,
-    PageUp,
-}
 
 /// Id prefix of the notification menus' rows (they are not commands).
 pub const MENU_PREFIX: &str = "notifications.menu:";
@@ -755,17 +745,13 @@ impl Workbench {
         }
     }
 
-    /// A `list.focus*` command on the center, while one of its rows has the focus. Returns
-    /// whether the center took it.
+    /// A `list.focus*` command on the center, while one of its rows has the focus.
     pub(crate) fn notification_list_move(
         &mut self,
         mv: ListMove,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.notif.center_visible || self.notif.focused.is_none() {
-            return false;
-        }
+    ) {
         match mv {
             ListMove::Down => self.move_notification_focus(
                 |o, at| at.map(|i| (i + 1).min(o.len() - 1)),
@@ -782,7 +768,6 @@ impl Workbench {
             ListMove::PageDown => self.notification_page(true, window, cx),
             ListMove::PageUp => self.notification_page(false, window, cx),
         }
-        true
     }
 
     /// The first and last rows of the list that are fully in view.
@@ -1105,10 +1090,6 @@ impl Workbench {
         keys.set_bool("notificationCenterVisible", self.notif.center_visible);
         keys.set_bool("notificationToastsVisible", !self.notif.toasts.is_empty());
         keys.set_bool("notificationFocus", self.notif.focused.is_some());
-        // The center is a list: `list.focus*` act on it while one of its rows has the focus.
-        if self.notif.center_visible && self.notif.focused.is_some() {
-            keys.set_bool("listFocus", true);
-        }
     }
 
     // ---- drawing ----

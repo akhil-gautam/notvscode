@@ -573,3 +573,115 @@ fn auto_reveal_can_be_turned_off_or_made_not_to_scroll(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_ne!(offset(&h, cx), before, "scrolled to it");
 }
+
+// ---- `list.*` act on the focused list alone (VS Code's `IListService.lastFocusedList`) ----
+
+fn notify_info(h: &Harness, cx: &mut TestAppContext, text: &str) {
+    let spec = nv_workspace::notifications::NotificationSpec {
+        severity: Some(nv_workspace::notifications::Severity::Info),
+        message: text.to_string(),
+        ..Default::default()
+    };
+    h.window
+        .update(cx, |wb, _, cx| wb.notify(spec, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn run(h: &Harness, cx: &mut TestAppContext, command: &str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(command, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn focused_notification(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window
+        .update(cx, |wb, _, _| wb.focused_notification().is_some())
+        .unwrap()
+}
+
+/// Focuses the tree, expands `src` and selects `src/main.rs` with the list keys.
+fn select_main_rs(h: &Harness, cx: &mut TestAppContext) {
+    cx.simulate_keystrokes(h.any, "shift-cmd-e");
+    for keys in ["down", "right", "right", "down"] {
+        cx.simulate_keystrokes(h.any, keys);
+        cx.run_until_parked();
+    }
+    assert_eq!(selected(h, cx).as_deref(), Some("src/main.rs"));
+}
+
+/// The list keys that have no notification binding: `list.select` (cmd+down) and
+/// `list.collapseAll` (cmd+left, shift+cmd+up), plus the moves without one (ctrl+n, ctrl+p,
+/// alt+home, alt+end).
+const UNBOUND_LIST_KEYS: &str = "cmd-down cmd-left shift-cmd-up ctrl-n ctrl-p alt-end alt-home";
+
+#[gpui::test]
+fn list_keys_with_a_center_row_focused_leave_the_explorer_alone(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    select_main_rs(&h, cx);
+    let before = tree(&h, cx);
+    notify_info(&h, cx, "one");
+    run(&h, cx, "notifications.showList");
+    assert!(focused_notification(&h, cx), "a center row has the focus");
+    assert!(h.context_true(cx, "listFocus"));
+    for keys in ["cmd-down", "cmd-left", "shift-cmd-up"] {
+        cx.simulate_keystrokes(h.any, keys);
+        cx.run_until_parked();
+        assert_eq!(tree(&h, cx), before, "{keys}: nothing collapsed");
+        assert_eq!(selected(&h, cx).as_deref(), Some("src/main.rs"), "{keys}");
+        assert_eq!(h.tabs(cx), 0, "{keys}: nothing opened");
+        assert!(
+            focused_notification(&h, cx),
+            "{keys}: the row keeps the focus"
+        );
+    }
+    // The tree's own keys are scoped to the tree, as VS Code's are to its element.
+    assert!(!h.context_true(cx, "treeElementHasParent"));
+}
+
+#[gpui::test]
+fn list_keys_with_the_explorer_focused_act_on_it_while_the_center_is_open(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    notify_info(&h, cx, "one");
+    run(&h, cx, "notifications.showList");
+    select_main_rs(&h, cx);
+    assert!(!focused_notification(&h, cx), "the tree took the focus");
+    cx.simulate_keystrokes(h.any, "cmd-left");
+    cx.run_until_parked();
+    assert!(
+        !tree(&h, cx).contains(&"  main.rs".to_string()),
+        "collapsed"
+    );
+    assert_eq!(selected(&h, cx).as_deref(), Some("src"));
+    cx.simulate_keystrokes(h.any, "end up cmd-down");
+    cx.run_until_parked();
+    assert_eq!(active_tab(&h, cx), Some(("A.txt".into(), false)));
+}
+
+#[gpui::test]
+fn a_focused_toast_is_a_list_whose_list_keys_leave_the_explorer_alone(cx: &mut TestAppContext) {
+    // Each toast is a one-row `NotificationsList` (a `WorkbenchList`), so `listFocus` holds in
+    // it; `list.select` sets a selection the list clears at once and the moves stay on its row.
+    let h = setup(cx);
+    workspace(&h, cx);
+    select_main_rs(&h, cx);
+    let before = tree(&h, cx);
+    notify_info(&h, cx, "one");
+    run(&h, cx, "notifications.focusToasts");
+    assert!(focused_notification(&h, cx), "the toast has the focus");
+    assert!(h.context_true(cx, "listFocus"));
+    for keys in UNBOUND_LIST_KEYS.split(' ') {
+        cx.simulate_keystrokes(h.any, keys);
+        cx.run_until_parked();
+        assert_eq!(tree(&h, cx), before, "{keys}: nothing collapsed");
+        assert_eq!(selected(&h, cx).as_deref(), Some("src/main.rs"), "{keys}");
+        assert_eq!(h.tabs(cx), 0, "{keys}: nothing opened");
+        assert!(
+            focused_notification(&h, cx),
+            "{keys}: the toast keeps the focus"
+        );
+    }
+}

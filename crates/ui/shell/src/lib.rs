@@ -29,6 +29,7 @@ pub mod keys;
 pub mod labels;
 pub mod large_file;
 pub mod layout;
+pub mod lists;
 pub mod lsp;
 pub mod markdown_view;
 pub mod marker_widget;
