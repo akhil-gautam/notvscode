@@ -9,6 +9,7 @@ mod gitignore;
 mod groups;
 mod names;
 pub mod nav_history;
+pub mod notifications;
 mod ops;
 pub mod quick_pick;
 pub mod recently_closed;
