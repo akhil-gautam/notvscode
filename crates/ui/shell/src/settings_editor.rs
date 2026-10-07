@@ -721,7 +721,18 @@ impl SettingsEditor {
     /// Write `change` to the file of the viewed scope. A refusal is shown as the status error
     /// and the controls go back to what the file holds.
     pub fn write(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
-        let scope = self.scope;
+        self.write_to(self.scope, change, window, cx);
+    }
+
+    /// Write `change` to the file of `scope`: a debounced edit goes to the file it was typed in,
+    /// whichever tab is open when its timer fires.
+    fn write_to(
+        &mut self,
+        scope: Scope,
+        change: Change,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let editor = cx.weak_entity();
         self.act(cx, window, move |wb, window, cx| {
             let result = wb.edit_settings(scope, &change, window, cx);
@@ -797,13 +808,14 @@ impl SettingsEditor {
         self.edit_generation += 1;
         let generation = self.edit_generation;
         let key = spec.key.clone();
+        let scope = self.scope;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(metrics::SLOW_UPDATE_DEBOUNCE_MS))
                 .await;
             this.update_in(cx, |ed, window, cx| {
                 if ed.edit_generation == generation {
-                    ed.write(Change::Set(key, value), window, cx);
+                    ed.write_to(scope, Change::Set(key, value), window, cx);
                 }
             })
             .ok();

@@ -867,3 +867,34 @@ fn a_setting_link_in_a_description_scrolls_to_that_setting(cx: &mut TestAppConte
         "@id:files.autoSave"
     );
 }
+
+#[gpui::test]
+fn a_pending_text_edit_is_written_to_the_scope_it_was_typed_in(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let user = user_settings(cx, &h, FILE);
+    git::open_folder(&h, cx, &h.dir.clone());
+    let ws = h.dir.join(".vscode").join("settings.json");
+    std::fs::create_dir_all(ws.parent().unwrap()).unwrap();
+    std::fs::write(&ws, "{\n}\n").unwrap();
+    h.window
+        .update(cx, |wb, window, cx| wb.reload_workspace_settings(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    open(&h, cx);
+    query(&h, cx, "@id:editor.fontSize");
+    h.bounds(cx, "settings-tree");
+    let input = state(&h, cx, |e| e.setting_input("editor.fontSize")).expect("the input is drawn");
+    h.window
+        .update(cx, |_, _, cx| {
+            input.update(cx, |i, cx| i.set_text("20", cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // Inside the debounce window the user clicks the Workspace tab.
+    advance(cx, 500);
+    h.click(cx, "settings-tab-workspace");
+    cx.run_until_parked();
+    advance(cx, 600);
+    assert!(read(&user).contains("\"editor.fontSize\": 20"), "{}", read(&user));
+    assert_eq!(read(&ws), "{\n}\n", "the workspace file is untouched");
+}
