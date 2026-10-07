@@ -5,9 +5,9 @@
 //! the notification model: the shell maps `nv_workspace::notifications` onto these mirrors
 //! and passes every colour in, so the crate holds no colour keys.
 use gpui::{
-    Animation, AnimationExt, AnyView, App, ElementId, Hsla, InteractiveText, IntoElement,
-    ParentElement, RenderOnce, SharedString, Styled, StyledText, Window, div, prelude::*, px,
-    relative,
+    Animation, AnimationExt, AnyView, App, Corners, ElementId, Hsla, InteractiveText, IntoElement,
+    ParentElement, Pixels, RenderOnce, SharedString, Styled, StyledText, Window, div, prelude::*,
+    px, relative,
 };
 use nv_icons::{Icon, icon};
 use std::{ops::Range, rc::Rc, time::Duration};
@@ -131,6 +131,7 @@ pub struct ToastRow {
     handlers: Rc<ToastHandlers>,
     colors: ToastColors,
     tooltip: Option<TooltipBuilder>,
+    corner_radii: Corners<Pixels>,
 }
 
 impl ToastRow {
@@ -141,6 +142,7 @@ impl ToastRow {
             handlers: Rc::new(handlers),
             colors,
             tooltip: None,
+            corner_radii: Corners::default(),
         }
     }
 
@@ -155,6 +157,13 @@ impl ToastRow {
         self.tooltip = Some(builder);
         self
     }
+
+    /// Rounds the row's own fill and border: gpui clips children to rectangles, so a row
+    /// inside a rounded container rounds itself.
+    pub fn corner_radii(mut self, radii: Corners<Pixels>) -> Self {
+        self.corner_radii = radii;
+        self
+    }
 }
 
 impl RenderOnce for ToastRow {
@@ -165,6 +174,7 @@ impl RenderOnce for ToastRow {
             handlers,
             colors,
             tooltip,
+            corner_radii,
         } = self;
         let width = clamp_width(props.width);
         let expanded = props.expanded;
@@ -399,6 +409,10 @@ impl RenderOnce for ToastRow {
             .py(px(PAD_Y))
             .px(px(PAD_X))
             .bg(colors.background)
+            .rounded_tl(corner_radii.top_left)
+            .rounded_tr(corner_radii.top_right)
+            .rounded_br(corner_radii.bottom_right)
+            .rounded_bl(corner_radii.bottom_left)
             .text_color(colors.foreground)
             .text_size(px(13.))
             .overflow_hidden()

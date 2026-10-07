@@ -1104,10 +1104,70 @@ fn ctrl_n_ctrl_p_alt_home_and_alt_end_move_the_focus_like_the_list_keys(cx: &mut
 }
 
 #[test]
-fn the_center_and_its_last_row_are_rounded_like_the_modern_layout() {
+fn the_center_and_toast_radii_are_the_modern_large_radius() {
     // `.modern-ui-notifications-dialogs.monaco-workbench>.notifications-center{border-radius:
     // var(--vscode-cornerRadius-large)}` and the `:last-child` row rule `0 0 large large`;
     // `workbench.experimental.modernUI` defaults to true in 1.141.0.
     assert_eq!(nv_shell::layout::NOTIFICATION_CENTER_RADIUS, 8.);
     assert_eq!(nv_shell::layout::NOTIFICATION_TOAST_RADIUS, 8.);
+}
+
+/// The corner radii (top left, top right, bottom right, bottom left; logical pixels) of the
+/// fills painted exactly over the element tagged `selector`.
+fn fill_radii(h: &Harness, cx: &mut TestAppContext, selector: &'static str) -> Vec<[f32; 4]> {
+    let b = h.bounds(cx, selector).expect(selector);
+    h.window
+        .update(cx, |_, window, _| {
+            let s = window.scale_factor();
+            let near =
+                |a: gpui::ScaledPixels, b: gpui::Pixels| (a.as_f32() / s - b.as_f32()).abs() < 0.5;
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| {
+                    !q.background.is_transparent()
+                        && near(q.bounds.origin.x, b.origin.x)
+                        && near(q.bounds.origin.y, b.origin.y)
+                        && near(q.bounds.size.width, b.size.width)
+                        && near(q.bounds.size.height, b.size.height)
+                })
+                .map(|q| {
+                    let r = q.corner_radii;
+                    [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(|c| c.as_f32() / s)
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_centers_last_row_fills_with_rounded_bottom_corners_and_the_others_square(
+    cx: &mut TestAppContext,
+) {
+    // gpui clips to rectangles, so the last row rounds its own fill: `.monaco-list-row:
+    // last-child{border-radius:0 0 large large}` in the modern layout.
+    let h = setup(cx);
+    many(&h, cx, 3);
+    for selector in ["notification-row-0", "notification-row-1"] {
+        let radii = fill_radii(&h, cx, selector);
+        assert!(!radii.is_empty(), "{selector} paints its background");
+        assert!(radii.iter().all(|r| *r == [0.; 4]), "{selector}: {radii:?}");
+    }
+    let last = fill_radii(&h, cx, "notification-row-2");
+    assert!(!last.is_empty(), "the last row paints its background");
+    assert!(
+        last.iter().all(|r| *r == [0., 0., 8., 8.]),
+        "last row: {last:?}"
+    );
+}
+
+#[gpui::test]
+fn a_toast_fills_with_its_large_corner_radius(cx: &mut TestAppContext) {
+    // `.notification-toast-container>.notification-toast .monaco-list-row{border-radius:
+    // var(--vscode-cornerRadius-large)}` in the modern layout.
+    let h = setup(cx);
+    info(&h, cx, "hi");
+    let radii = fill_radii(&h, cx, "notification-toast-0");
+    assert!(!radii.is_empty(), "the toast paints its background");
+    assert!(radii.iter().all(|r| *r == [8.; 4]), "toast: {radii:?}");
 }

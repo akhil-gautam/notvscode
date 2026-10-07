@@ -128,6 +128,17 @@ pub fn center_row_separator(index: usize, total: usize) -> bool {
     index + 1 < total
 }
 
+/// The corners of row `index` of `total` in the center: the last row rounds its bottom ones
+/// (`.monaco-list-row:last-child{border-radius:0 0 large large}`, modern layout).
+fn center_row_corner_radii(index: usize, total: usize) -> gpui::Corners<gpui::Pixels> {
+    let mut radii = gpui::Corners::default();
+    if index + 1 == total {
+        radii.bottom_left = px(l::NOTIFICATION_CENTER_RADIUS);
+        radii.bottom_right = px(l::NOTIFICATION_CENTER_RADIUS);
+    }
+    radii
+}
+
 /// A toast's width: `min(450, w - 16)`.
 pub fn toast_width(window_width: f32) -> f32 {
     (window_width - SIDE_MARGIN).clamp(0., MAX_WIDTH)
@@ -1118,6 +1129,7 @@ impl Workbench {
         width: f32,
         selector: String,
         colors: ToastColors,
+        radii: gpui::Corners<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = n.id();
@@ -1172,7 +1184,8 @@ impl Workbench {
         });
         let row = ToastRow::new(props_of(n, width), handlers, colors)
             .key(id.0)
-            .tooltips(tooltip);
+            .tooltips(tooltip)
+            .corner_radii(radii);
         div()
             .id(("notification", id.0))
             .debug_selector(move || selector.clone())
@@ -1231,6 +1244,8 @@ impl Workbench {
                     width.max(0.),
                     format!("notification-toast-{i}"),
                     colors,
+                    // `.notification-toast .monaco-list-row{border-radius:large}`.
+                    gpui::Corners::all(px(l::NOTIFICATION_TOAST_RADIUS)),
                     cx,
                 );
                 // `margin: 4px`, with no bottom margin on all but the last (modern layout),
@@ -1394,6 +1409,7 @@ impl Workbench {
                     row_width,
                     format!("notification-row-{ix}"),
                     row_colors,
+                    center_row_corner_radii(ix, total),
                     cx,
                 );
                 div()
