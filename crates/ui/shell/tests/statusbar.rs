@@ -552,7 +552,9 @@ fn a_failed_settings_write_leaves_the_toggled_bar_hidden_when_settings_change_la
     // Some other setting changes: the bar must not come back.
     h.window
         .update(cx, |wb, _, _| {
-            wb.settings.set_user(Some(r#"{"editor.fontSize": 15}"#)).unwrap()
+            wb.settings
+                .set_user(Some(r#"{"editor.fontSize": 15}"#))
+                .unwrap()
         })
         .unwrap();
     h.bounds(cx, "editor-text");

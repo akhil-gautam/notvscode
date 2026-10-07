@@ -739,7 +739,9 @@ fn copy_text_copies_the_raw_message_with_its_lines_and_full_length(cx: &mut Test
     // The display text is flattened and cut; the clipboard gets what was given.
     let shown = h
         .window
-        .update(cx, |wb, _, _| wb.notifications().get(id).unwrap().text().to_string())
+        .update(cx, |wb, _, _| {
+            wb.notifications().get(id).unwrap().text().to_string()
+        })
         .unwrap();
     assert_ne!(shown, long);
     h.window
@@ -782,7 +784,11 @@ fn a_toast_that_expired_while_the_window_was_inactive_goes_ten_seconds_after_foc
     assert_eq!(visible(&h, cx).len(), 1);
     VisualTestContext::from_window(h.any, cx).deactivate_window();
     advance(cx, Duration::from_secs(11));
-    assert_eq!(visible(&h, cx).len(), 1, "an inactive window keeps its toasts");
+    assert_eq!(
+        visible(&h, cx).len(),
+        1,
+        "an inactive window keeps its toasts"
+    );
     h.window
         .update(cx, |_, window, _| window.activate_window())
         .unwrap();
@@ -802,10 +808,93 @@ fn a_center_with_many_notifications_builds_only_the_rows_in_view(cx: &mut TestAp
     }
     run(&h, cx, "notifications.showList");
     assert_eq!(total(&h, cx), 500);
-    assert!(h.bounds(cx, "notification-row-0").is_some(), "the newest row shows");
+    assert!(
+        h.bounds(cx, "notification-row-0").is_some(),
+        "the newest row shows"
+    );
     let built = h
         .window
         .update(cx, |wb, _, _| wb.notification_rows_built())
         .unwrap();
     assert!(built > 0 && built < 60, "built {built} of 500 rows");
+}
+
+/// The labels the palette lists for `text`.
+fn palette_labels(h: &Harness, cx: &mut TestAppContext, text: &str) -> Vec<String> {
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    cx.simulate_input(h.any, text);
+    let labels = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.quick
+                .as_ref()
+                .map(|q| {
+                    q.picker
+                        .read(cx)
+                        .items()
+                        .iter()
+                        .map(|i| i.label.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "escape");
+    labels
+}
+
+#[gpui::test]
+fn the_palette_lists_the_notifications_commands_and_gates_two_of_them(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let mut idle = palette_labels(&h, cx, "notifications:");
+    idle.sort();
+    assert_eq!(
+        idle,
+        [
+            "Notifications: Accept Notification Primary Action",
+            "Notifications: Clear All Notifications",
+            "Notifications: Show Notifications",
+            "Notifications: Toggle Do Not Disturb Mode",
+            "Notifications: Toggle Do Not Disturb Mode By Source...",
+        ]
+    );
+    info(&h, cx, "a toast");
+    draw(&h, cx);
+    let with_toast = palette_labels(&h, cx, "focus notification toast");
+    assert_eq!(with_toast, ["Notifications: Focus Notification Toast"]);
+    run(&h, cx, "notifications.showList");
+    let with_center = palette_labels(&h, cx, "hide notifications");
+    assert_eq!(with_center, ["Notifications: Hide Notifications"]);
+}
+
+#[gpui::test]
+fn accept_notification_primary_action_runs_from_the_palette(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let spec = NotificationSpec {
+        message: "Do it?".into(),
+        actions: Actions {
+            primary: vec![Action {
+                id: "toggle".into(),
+                label: "Toggle".into(),
+                command: Some("workbench.action.toggleSidebarVisibility".into()),
+            }],
+            secondary: Vec::new(),
+        },
+        ..NotificationSpec::default()
+    };
+    h.window
+        .update(cx, |wb, _, cx| wb.notify(spec, cx))
+        .unwrap();
+    cx.run_until_parked();
+    draw(&h, cx);
+    let before = h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    cx.simulate_input(h.any, "accept notification primary");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_ne!(
+        before,
+        h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap()
+    );
+    assert_eq!(total(&h, cx), 0);
 }

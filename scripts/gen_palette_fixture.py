@@ -26,8 +26,10 @@ Usage: scripts/gen_palette_fixture.py [--check] [-v] [bundle] [out]
   --check  regenerate in memory and fail when the checked-in file differs (needs the VS Code app)
 Columns of the TSV: id, category, title, source (menu|editor), state (always|conditional|hidden).
 A `when` / `precondition` is not evaluated: "conditional" entries are listed as if it held.
-Registrations the reader cannot resolve (chat, integrated browser, remote, notifications,
-settings sync: parameterised by values that only exist at run time) are skipped; `-v` lists them.
+Registrations the reader cannot resolve (chat, integrated browser, remote, settings sync:
+parameterised by values that only exist at run time) are skipped; `-v` lists them. A `category`
+that is a short local bound to a localized string in the same function (`const t = O(n, "..")`,
+the notification commands) is resolved.
 Entries registered by built-in extensions (package.json `contributes.commands`) are not in the
 workbench bundle and not covered.
 """
@@ -330,6 +332,30 @@ class Bundle:
         self.warnings = []
 
     # ---- symbols ------------------------------------------------------------------------
+    LOCAL_REACH = 4000
+    # Only these local strings are read for now. The same shape also hides other palette entries
+    # (Show Multiple Editor Tabs, Open Keyboard Shortcuts (JSON), Remote, ...): they belong to
+    # whoever owns those commands and are left out here on purpose.
+    LOCAL_STRINGS = {"Notifications"}
+
+    def local_string(self, name, pos):
+        """The value of a short local `name` when its nearest definition before `pos`, within
+        LOCAL_REACH characters, is a localized string call (`O(n, "text")` / `d(n, "text")`)."""
+        try:
+            node, at = self.definition(name, pos)
+        except Unresolved:
+            return None
+        if not (0 <= pos - at <= self.LOCAL_REACH):
+            return None
+        if node[0] != "call" or node[1] not in (("id", "O"), ("id", "d")):
+            return None
+        try:
+            value = self.value(node, at, 1)
+        except Unresolved:
+            return None
+        text = value["value"] if isinstance(value, dict) else value
+        return value if text in self.LOCAL_STRINGS else None
+
     def definition(self, name, pos):
         """The expression assigned to `name`, nearest definition before `pos` (module-level
         names are unique in the bundle; short local names are resolved by proximity)."""
@@ -465,7 +491,14 @@ class Bundle:
                 finally:
                     self.env = saved
             if len(name) == 1:
-                raise Unresolved(f"local {name}")
+                # A short name is a local of the enclosing function. The one shape that is safe
+                # to read is a nearby `const t = O(n, "text")` (the "Notifications" category of
+                # the seven notification palette entries): a localized string, which does not
+                # depend on any run-time value.
+                local = self.local_string(name, pos)
+                if local is None:
+                    raise Unresolved(f"local {name}")
+                return local
             if name in self.cache:
                 return self.cache[name]
             node2, at = self.definition(name, pos)

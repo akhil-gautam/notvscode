@@ -29,6 +29,7 @@ breadcrumbs.focus		Focus Breadcrumbs	menu	conditional
 breadcrumbs.focusAndSelect		Focus and Select Breadcrumbs	menu	conditional
 breadcrumbs.toggle	View	Toggle Breadcrumbs	menu	always
 chat.configureToolSets	Chat	Configure Tool Sets...	menu	conditional
+chat.pet.changeColor		Change Blobby's Color	menu	conditional
 chat.pet.developer.resetAchievements	Developer	Reset Pet Achievements	menu	conditional
 chat.pet.developer.resetSize	Developer	Reset Pet Size	menu	conditional
 chat.pet.developer.unlockAllAchievements	Developer	Unlock All Pet Achievements	menu	conditional
@@ -341,6 +342,13 @@ notebook.toggleLayoutTroubleshoot	Developer	Toggle Notebook Layout Troubleshoot	
 notebook.toggleLineNumbers	Notebook	Toggle Notebook Line Numbers	menu	conditional
 notebook.toggleLineNumbersFromEditorTitle	Notebook	Toggle Notebook Line Numbers	menu	conditional
 notebook.unfold	Notebook	Unfold Cell	menu	conditional
+notification.acceptPrimaryAction	Notifications	Accept Notification Primary Action	menu	always
+notifications.clearAll	Notifications	Clear All Notifications	menu	always
+notifications.focusToasts	Notifications	Focus Notification Toast	menu	conditional
+notifications.hideList	Notifications	Hide Notifications	menu	conditional
+notifications.showList	Notifications	Show Notifications	menu	always
+notifications.toggleDoNotDisturbMode	Notifications	Toggle Do Not Disturb Mode	menu	always
+notifications.toggleDoNotDisturbModeBySource	Notifications	Toggle Do Not Disturb Mode By Source...	menu	always
 perf.event.profiling	Developer	Print Emitter Profiles	menu	always
 perf.insta.printAsyncCycles	Developer	Print Service Cycles	menu	always
 perf.insta.printTraces	Developer	Print Service Traces	menu	always
