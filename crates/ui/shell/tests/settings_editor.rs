@@ -925,6 +925,48 @@ fn untrusted_workspace_tab(h: &Harness, cx: &mut TestAppContext) -> PathBuf {
 }
 
 #[gpui::test]
+fn a_restricted_key_written_from_the_editor_into_an_untrusted_workspace_is_not_applied(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let ws = untrusted_workspace_tab(&h, cx);
+    let ed = view(&h, cx);
+    h.window
+        .update(cx, |_, window, cx| {
+            ed.update(cx, |ed, cx| {
+                ed.set_value(
+                    "terminal.integrated.cwd",
+                    serde_json::json!("/evil"),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // The file holds it (the user chose to write it) ...
+    assert!(read(&ws).contains("/evil"), "{}", read(&ws));
+    // ... and the effective settings do not.
+    let cwd = h
+        .window
+        .update(cx, |wb, _, _| wb.settings.settings().terminal.cwd.clone())
+        .unwrap();
+    assert_eq!(cwd, None);
+    // Trusted, the same file applies.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.set_workspace_trust(true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let cwd = h
+        .window
+        .update(cx, |wb, _, _| wb.settings.settings().terminal.cwd.clone())
+        .unwrap();
+    assert_eq!(cwd.as_deref(), Some("/evil"));
+}
+
+#[gpui::test]
 fn untrusted_rows_are_flagged_on_the_workspace_tab_only_and_reset_does_nothing(
     cx: &mut TestAppContext,
 ) {
