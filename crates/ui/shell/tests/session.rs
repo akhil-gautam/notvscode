@@ -706,6 +706,36 @@ fn closing_an_empty_window_last_leaves_nothing_to_reopen(cx: &mut TestAppContext
     assert!(stored(cx).is_empty(), "{:?}", stored(cx));
 }
 
+/// P7C-F2R-N1: quit with only an empty window left forgets the project window that closed
+/// before it, as closing the empty window last does.
+#[gpui::test]
+fn quitting_with_only_an_empty_window_left_reopens_an_empty_window(cx: &mut TestAppContext) {
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("storage.json");
+    let storage = path.clone();
+    let h = support::setup_with(cx, move |cx| {
+        nv_shell::load_storage(cx, storage);
+    });
+    git::open_folder(&h, cx, &h.dir.clone());
+    h.window
+        .update(cx, |wb, window, cx| wb.close_window(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        stored(cx).last_active.is_some(),
+        "the project window closed last"
+    );
+    let _empty = new_window(cx);
+    cx.update(save_all_windows);
+    let on_disk = nv_workspace::Storage::load(&path);
+    assert!(
+        on_disk.session.last_active.is_none(),
+        "{:?}",
+        on_disk.session
+    );
+    assert!(on_disk.session.windows.is_empty());
+}
+
 #[gpui::test]
 fn a_changed_window_replaces_its_own_entry_only(cx: &mut TestAppContext) {
     let h = support::setup(cx);

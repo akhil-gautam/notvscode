@@ -22,6 +22,8 @@ pub const MAX_WINDOWS: usize = 32;
 pub const MAX_GROUPS: usize = 16;
 /// Tabs per group.
 pub const MAX_TABS: usize = 512;
+/// Tabs per window, over all its groups.
+pub const MAX_WINDOW_TABS: usize = 1024;
 /// Selections kept per file (written and read).
 pub const MAX_SELECTIONS: usize = 100;
 /// The longest `backupId` read.
@@ -265,6 +267,7 @@ impl WindowSession {
                     .collect()
             })
             .unwrap_or_default();
+        cap_window_tabs(&mut groups);
         normalise_shares(&mut groups);
         let active_group: usize = field(object, "activeGroup");
         let bounds: Option<SavedBounds> = field(object, "bounds");
@@ -326,6 +329,18 @@ impl WindowSession {
         self.groups = groups;
         self.active_group = new_active_group.unwrap_or(0);
     }
+}
+
+/// At most [`MAX_WINDOW_TABS`] tabs over all groups, the earlier groups first; a group the cap
+/// would leave empty is dropped, and a kept group's active tab stays in range.
+fn cap_window_tabs(groups: &mut Vec<GroupSession>) {
+    let mut left = MAX_WINDOW_TABS;
+    for g in groups.iter_mut() {
+        g.tabs.truncate(left);
+        left -= g.tabs.len();
+        g.active = g.active.map(|a| a.min(g.tabs.len().saturating_sub(1)));
+    }
+    groups.retain(|g| !g.tabs.is_empty() || left > 0);
 }
 
 /// The position among `keep` (sorted original indices) of what was at `index`: itself if it

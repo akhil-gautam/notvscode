@@ -57,7 +57,9 @@ pub fn workspace_edit_documents(edit: &WorkspaceEdit) -> Result<Vec<DocumentEdit
                     version: Option<i32>,
                     edits: Vec<TextEdit>|
      -> Result<(), EditError> {
-        let path = uri_to_path(uri).ok_or_else(|| EditError::NotAFile(uri.as_str().to_string()))?;
+        let path = nv_fs::clean_path(
+            &uri_to_path(uri).ok_or_else(|| EditError::NotAFile(uri.as_str().to_string()))?,
+        );
         match out.iter_mut().find(|d| d.path == path) {
             Some(d) => {
                 d.version = d.version.or(version);
@@ -153,7 +155,10 @@ pub fn workspace_edit_changes(edit: &WorkspaceEdit) -> Result<Vec<Change>, EditE
             .collect());
     };
     let path_of = |uri: &lsp_types::Uri| {
-        uri_to_path(uri).ok_or_else(|| EditError::NotAFile(uri.as_str().to_string()))
+        // The cleaned path: `a/../b` and `b` are one file to every lookup that follows.
+        uri_to_path(uri)
+            .map(|p| nv_fs::clean_path(&p))
+            .ok_or_else(|| EditError::NotAFile(uri.as_str().to_string()))
     };
     let mut out: Vec<Change> = Vec::new();
     // Where the current run of text edits starts: entries before it are before an operation.

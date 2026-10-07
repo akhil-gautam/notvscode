@@ -595,6 +595,9 @@ pub fn save_all_windows(cx: &mut App) {
     let focused = cx.active_window();
     let mut sessions: Vec<WindowSession> = Vec::new();
     let mut last_active = None;
+    // The focused window is an empty one: it is what reopens, so no project window's entry
+    // stays as the one to restore.
+    let mut focused_hollow = false;
     let mut seen = 0;
     for handle in cx.windows() {
         let Some(wb) = handle.downcast::<Workbench>() else {
@@ -605,6 +608,7 @@ pub fn save_all_windows(cx: &mut App) {
         };
         seen += 1;
         if is_hollow(&ws) {
+            focused_hollow |= Some(handle) == focused;
             continue;
         }
         if Some(handle) == focused {
@@ -616,10 +620,14 @@ pub fn save_all_windows(cx: &mut App) {
     if seen == 0 {
         return;
     }
+    // Only empty windows are left: an empty window is what reopens (as when one closes last).
+    let only_empty = sessions.is_empty();
     update_storage(cx, move |s| {
         s.session.windows = sessions;
         if last_active.is_some() {
             s.session.last_active = last_active;
+        } else if only_empty || focused_hollow {
+            s.session.last_active = None;
         }
         s.session.version = nv_workspace::session::SESSION_VERSION;
     });

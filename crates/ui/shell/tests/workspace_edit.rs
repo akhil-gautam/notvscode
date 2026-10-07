@@ -623,3 +623,18 @@ fn the_setting_turns_the_refactoring_save_off(cx: &mut TestAppContext) {
     assert!(dirty(&h, cx, &a) && dirty(&h, cx, &b));
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "b\n");
 }
+
+/// P7C-F2R-N2: a server may spell a file's URI with dot segments; the document is found by
+/// the cleaned path, so the edit lands in the open tab instead of failing.
+#[gpui::test]
+fn an_edit_spelled_with_dot_segments_lands_in_the_open_document(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "a\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    let spelled = a.parent().unwrap().join("gone").join("..").join("a.rs");
+    let edit = changes(vec![(spelled.as_path(), vec![insert("x ")])]);
+    assert_eq!(apply_edit(&h, cx, &edit), Ok(()));
+    assert_eq!(text_of(&h, cx, &a).as_deref(), Some("x a\n"));
+    assert_eq!(h.tabs(cx), 1, "no second document for the same file");
+}

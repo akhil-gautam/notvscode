@@ -734,6 +734,7 @@ impl Workbench {
 
     /// The document for `path` however it was opened (by name or by resolved key).
     pub fn doc_for_any_path(&self, path: &Path) -> Option<DocId> {
+        let path = &nv_fs::clean_path(path);
         let key = dedupe_key(path);
         self.documents
             .iter()

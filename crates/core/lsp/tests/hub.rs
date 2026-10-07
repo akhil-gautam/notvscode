@@ -886,3 +886,19 @@ fn a_server_that_closes_stdout_but_stays_alive_is_reported_and_can_be_restarted(
     ready(&mut hub, &p);
     assert_eq!(server_text(&hub, &p).as_deref(), Some("a"));
 }
+
+#[test]
+fn documents_are_keyed_by_the_cleaned_path_so_set_workspace_compares_like_with_like() {
+    // P7C-F2R-N4: `/ws/../other/x.fake` is a file of `/other`, however it was spelled.
+    let mut hub = hub(&[]);
+    let spelled = PathBuf::from("/ws/../other/x.fake");
+    hub.open(&spelled, "fake", &Rope::from_str("x"));
+    hub.set_workspace(Some(PathBuf::from("/other")));
+    assert!(
+        hub.take_dropped_documents().is_empty(),
+        "a document inside the new folder was dropped"
+    );
+    assert!(hub.document(Path::new("/other/x.fake")).is_some());
+    assert!(hub.document(&spelled).is_some(), "lookups clean too");
+    hub.shutdown();
+}

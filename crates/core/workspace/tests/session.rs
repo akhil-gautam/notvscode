@@ -622,3 +622,25 @@ fn shares_that_cannot_be_normalised_become_equal() {
     let shares: Vec<f32> = s.windows[0].groups.iter().map(|g| g.share).collect();
     assert_eq!(shares, [0.5, 0.25, 0.25]);
 }
+
+#[test]
+fn a_window_total_of_tabs_is_capped_on_read() {
+    // P7C-F2R-N3: 16 groups of 512 tabs each is not 8192 restored tabs.
+    use nv_workspace::session::{MAX_GROUPS, MAX_TABS, MAX_WINDOW_TABS};
+    let tab = serde_json::json!({ "kind": "file", "path": "/a/x.rs" });
+    let group =
+        serde_json::json!({ "tabs": vec![tab; MAX_TABS], "active": MAX_TABS - 1, "share": 1.0 });
+    let s = read(serde_json::json!({ "windows": [
+        { "folder": "/a", "groups": vec![group; MAX_GROUPS] }
+    ]}));
+    let w = &s.windows[0];
+    let total: usize = w.groups.iter().map(|g| g.tabs.len()).sum();
+    assert_eq!(total, MAX_WINDOW_TABS);
+    for g in &w.groups {
+        assert!(g.active.is_none_or(|a| a < g.tabs.len()), "active in range");
+        assert!(!g.tabs.is_empty(), "no group is emptied by the cap");
+    }
+    assert!(w.active_group < w.groups.len());
+    let sum: f32 = w.groups.iter().map(|g| g.share).sum();
+    assert!((sum - 1.).abs() < 1e-4);
+}

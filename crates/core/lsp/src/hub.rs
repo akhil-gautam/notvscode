@@ -420,12 +420,12 @@ impl LspHub {
     }
 
     pub fn document(&self, path: &Path) -> Option<&Document> {
-        self.documents.get(path)
+        self.documents.get(&clean(path))
     }
 
     /// The initialized server of `path`'s document.
     pub fn server_for(&self, path: &Path) -> Option<ServerRef<'_>> {
-        let id = self.documents.get(path)?.server?;
+        let id = self.documents.get(&clean(path))?.server?;
         let instance = self.servers.iter().find(|i| i.server.id() == id)?;
         match &instance.state {
             State::Running(caps) => Some(ServerRef {
@@ -438,7 +438,7 @@ impl LspHub {
 
     /// Whether `path`'s document has a server that has not finished `initialize`.
     pub fn is_starting(&self, path: &Path) -> bool {
-        let Some(id) = self.documents.get(path).and_then(|d| d.server) else {
+        let Some(id) = self.documents.get(&clean(path)).and_then(|d| d.server) else {
             return false;
         };
         self.servers
@@ -479,6 +479,9 @@ impl LspHub {
     /// A document opened in `language` (a VS Code language id). Returns whether the servers
     /// will hear of it: one over [`MAX_SYNC_BYTES`] never is.
     pub fn open(&mut self, path: &Path, language: &str, text: &Rope) -> bool {
+        // Documents are keyed by the cleaned path (see `clean`), so `set_workspace` and every
+        // lookup compare like with like.
+        let path = &clean(path);
         if text.len_bytes() > MAX_SYNC_BYTES {
             self.close(path);
             return false;
@@ -506,6 +509,7 @@ impl LspHub {
 
     /// The document was edited: `changes` in order, ending at `text_after`.
     pub fn change(&mut self, path: &Path, changes: &[ChangeSet], text_after: &Rope) {
+        let path = &clean(path);
         if changes.is_empty() {
             return;
         }
@@ -547,6 +551,7 @@ impl LspHub {
 
     /// The document was saved.
     pub fn save(&mut self, path: &Path) {
+        let path = &clean(path);
         let Some(doc) = self.documents.get(path) else {
             return;
         };
@@ -564,6 +569,7 @@ impl LspHub {
 
     /// The document closed (its editor went away).
     pub fn close(&mut self, path: &Path) {
+        let path = &clean(path);
         let Some(doc) = self.documents.remove(path) else {
             return;
         };
@@ -581,6 +587,7 @@ impl LspHub {
     pub fn restart(&mut self, path: Option<&Path>) {
         let keys: Vec<(usize, PathBuf)> = match path {
             Some(path) => {
+                let path = &clean(path);
                 let Some(doc) = self.documents.get(path) else {
                     return;
                 };
@@ -753,7 +760,7 @@ impl LspHub {
                 self.give_up(&instance, format!("{name} failed to start: {message}"));
             }
             ServerEvent::Diagnostics(params) => {
-                let Some(path) = uri_to_path(&params.uri) else {
+                let Some(path) = uri_to_path(&params.uri).map(|p| clean(&p)) else {
                     return;
                 };
                 // Computed for text the document no longer has (`versionSupport`): the
