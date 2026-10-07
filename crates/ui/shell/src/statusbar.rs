@@ -453,10 +453,15 @@ impl Workbench {
     pub fn toggle_status_bar(&mut self, cx: &mut Context<Self>) {
         self.status.visible = !self.status.visible;
         let value = if self.status.visible { "true" } else { "false" };
-        // The write re-applies the settings, which finds the setting already agreeing.
+        // The write re-applies the settings, which finds the setting already agreeing. A write
+        // that failed changed nothing, so what was seen stays and a later settings change
+        // does not undo the toggle.
+        let seen = self.status.setting_seen;
         self.status.setting_seen = Some(self.status.visible);
         if crate::settings::write_user_setting(cx, "workbench.statusBar.visible", value).is_ok() {
             self.status.setting_revision = u64::MAX;
+        } else {
+            self.status.setting_seen = seen;
         }
         cx.notify();
     }

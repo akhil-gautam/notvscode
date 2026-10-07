@@ -537,6 +537,31 @@ fn toggle_status_bar_visibility_hides_the_whole_bar_and_the_editor_grows(cx: &mu
 }
 
 #[gpui::test]
+fn a_failed_settings_write_leaves_the_toggled_bar_hidden_when_settings_change_later(
+    cx: &mut TestAppContext,
+) {
+    // No user settings file is loaded, so the write behind the toggle fails.
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.toggleStatusbarVisibility", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "statusBarVisible"));
+    // Some other setting changes: the bar must not come back.
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings.set_user(Some(r#"{"editor.fontSize": 15}"#)).unwrap()
+        })
+        .unwrap();
+    h.bounds(cx, "editor-text");
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "statusBarVisible"));
+    assert!(h.bounds(cx, "status-bar").is_none());
+}
+
+#[gpui::test]
 fn with_no_editor_only_the_global_entries_remain(cx: &mut TestAppContext) {
     let h = setup(cx);
     assert_eq!(left(&h, cx)[0], "status.host");
