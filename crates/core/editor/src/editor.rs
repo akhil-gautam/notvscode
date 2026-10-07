@@ -35,6 +35,10 @@ pub struct EditorOptions {
     /// `editor.largeFileOptimizations`: a file over 20 MiB or 300 000 lines turns the display
     /// features off (see [`crate::large_file`]).
     pub large_file_optimizations: bool,
+    /// UTF-16 units above which the text is too large for a heap operation (the bundle's
+    /// 256 MiB; only tests change it).
+    #[doc(hidden)]
+    pub heap_operation_threshold: usize,
 }
 
 impl Default for EditorOptions {
@@ -48,6 +52,7 @@ impl Default for EditorOptions {
             read_only: false,
             scroll_beyond_last_line: true,
             large_file_optimizations: true,
+            heap_operation_threshold: crate::large_file::LARGE_FILE_HEAP_OPERATION_THRESHOLD,
         }
     }
 }
@@ -142,6 +147,8 @@ pub struct Editor {
     pub(crate) grammar: Option<Arc<Language>>,
     /// Too large for tokenization: decided when the editor is made (see [`crate::large_file`]).
     pub(crate) large_file: bool,
+    /// Too large for a heap operation: fixed with `large_file` (`_isTooLargeForHeapOperation`).
+    pub(crate) heap_large: bool,
     /// The wrapping the view asked for while the file is large, applied if it stops being.
     pub(crate) wrap_request: Option<nv_display::WrapSpec>,
     pub(crate) language: LanguageInfo,
@@ -228,12 +235,16 @@ impl Editor {
             tab_size: options.tab_size.clamp(1, MAX_TAB_SIZE),
             ..options
         };
-        let large_file = {
+        let (large_file, heap_large) = {
             let buffer = shared.borrow();
-            crate::large_file::too_large_for_tokenization(
-                options.large_file_optimizations,
-                buffer.rope().len_utf16(),
-                buffer.rope().len_lines(),
+            (
+                crate::large_file::too_large_for_tokenization(
+                    options.large_file_optimizations,
+                    buffer.rope().len_utf16(),
+                    buffer.rope().len_lines(),
+                ),
+                options.large_file_optimizations
+                    && buffer.rope().len_utf16() > options.heap_operation_threshold,
             )
         };
         let syntax = match (&language, large_file) {
@@ -252,6 +263,7 @@ impl Editor {
             syntax,
             grammar: language,
             large_file,
+            heap_large,
             wrap_request: None,
             language: info,
             scroll_row: 0.0,
@@ -943,6 +955,7 @@ impl Editor {
         );
         other.wrap_request = self.wrap_request;
         other.set_large_file(self.large_file);
+        other.heap_large = self.heap_large;
         other.diagnostics = self.diagnostics.clone();
         other.diagnostics_generation = self.diagnostics_generation;
         other.semantic_tokens = self.semantic_tokens.clone();

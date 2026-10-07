@@ -33,9 +33,9 @@ impl Editor {
         self.large_file
     }
 
+    /// Fixed like [`Editor::is_large_file`]: an edit across the threshold does not flip it.
     pub fn is_too_large_for_heap_operation(&self) -> bool {
-        let rope = self.rope();
-        too_large_for_heap_operation(self.options.large_file_optimizations, rope.len_utf16())
+        self.heap_large
     }
 
     /// For a streamed open: hold the features off while the file is still arriving.
@@ -85,6 +85,8 @@ impl Editor {
             rope.len_utf16(),
             rope.len_lines(),
         );
+        self.heap_large = self.options.large_file_optimizations
+            && rope.len_utf16() > self.options.heap_operation_threshold;
         drop(rope);
         self.set_large_file(large);
     }

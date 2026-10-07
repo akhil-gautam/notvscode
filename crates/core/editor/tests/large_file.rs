@@ -231,3 +231,46 @@ fn an_edit_in_a_large_editor_does_not_panic_or_rebuild_features() {
     assert_eq!(ed.sticky_model_builds(), 0);
     assert_eq!(ed.folding_refreshes(), 0);
 }
+
+fn heap_editor(text: &str) -> Editor {
+    Editor::new(
+        Buffer::new(text),
+        None,
+        EditorOptions {
+            heap_operation_threshold: 100,
+            ..EditorOptions::default()
+        },
+    )
+}
+
+#[test]
+fn the_heap_operation_flag_is_fixed_when_the_editor_is_made() {
+    // `_isTooLargeForHeapOperation` is set in the model's constructor and never again.
+    let mut small = heap_editor(&"a".repeat(50));
+    assert!(!small.is_too_large_for_heap_operation());
+    let end = small.rope().len_bytes();
+    small.set_selections(Selections::single(SelRange::cursor(end)));
+    type_into(&mut small, &"b".repeat(100));
+    assert!(
+        small.rope().len_utf16() > 100,
+        "the text crossed the threshold"
+    );
+    assert!(
+        !small.is_too_large_for_heap_operation(),
+        "an edit does not flip it"
+    );
+    let mut big = heap_editor(&"a".repeat(150));
+    assert!(big.is_too_large_for_heap_operation());
+    exec(&mut big, "deleteAllLeft");
+    big.set_selections(Selections::single(SelRange::new(0, 140)));
+    exec(&mut big, "deleteLeft");
+    assert!(big.rope().len_utf16() < 100);
+    assert!(big.is_too_large_for_heap_operation(), "nor does a deletion");
+    assert!(
+        big.sibling().is_too_large_for_heap_operation(),
+        "a view of it agrees"
+    );
+    // A streamed open decides again when its text is complete.
+    big.reevaluate_large_file();
+    assert!(!big.is_too_large_for_heap_operation());
+}
