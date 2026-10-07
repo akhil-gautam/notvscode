@@ -1,6 +1,9 @@
 //! One frame of the editor as plain data (no gpui types), so layout is snapshot-tested
 //! headlessly. Coordinates are pixels relative to the element's top-left corner.
-use crate::minimap::{GeometryInput, MinimapGeometry, MinimapOptions, StableFit, compute_geometry};
+use crate::minimap::{
+    GeometryInput, MinimapDeco, MinimapDecoKind, MinimapGeometry, MinimapOptions, StableFit,
+    compute_geometry,
+};
 use nv_display::{ColumnRun, DisplayLine, InjectStyle, InlayKind};
 use nv_editor::folding::FoldSource;
 use nv_editor::{
@@ -102,6 +105,8 @@ pub struct MinimapLayout {
     pub sample_lines: u32,
     /// The display rows of the document the layout was computed for.
     pub total_rows: u32,
+    /// The slider shows (`MinimapLayout.create`'s `sliderNeeded`): the document can scroll.
+    pub slider_needed: bool,
 }
 
 impl MinimapLayout {
@@ -198,6 +203,7 @@ impl MinimapLayout {
                 slider_ratio,
                 sample_lines,
                 total_rows,
+                slider_needed: m.height - slider_height > 0.0,
             };
         }
         let slider_height = (viewport * pitch).floor();
@@ -226,6 +232,7 @@ impl MinimapLayout {
             slider_ratio: 0.0,
             sample_lines: 0,
             total_rows,
+            slider_needed: !fits || (total_rows >= 3 && m.height > slider_height),
         }
     }
 
@@ -1114,6 +1121,9 @@ pub struct RenderPlan {
     pub fold_marks: Vec<FoldMark>,
     /// Tints the minimap takes from the rows it draws (a folded header's `foldBackground`).
     pub minimap_marks: Vec<MinimapMark>,
+    /// What the minimap paints over its chars, in paint order: the selections' row bands and
+    /// characters, then the marks (empty without a minimap).
+    pub minimap_decos: Vec<MinimapDeco>,
     pub rows: Vec<PlannedRow>,
     /// Paint order: diff line backgrounds, current-line highlights, selection joins
     /// (selection and cutout pieces, in order), selections, find scope, changed characters,
@@ -1170,6 +1180,10 @@ pub enum MinimapMarkKind {
     Fold,
     /// Another occurrence of the selected text (`minimap.selectionOccurrenceHighlight`).
     SelectionHighlight,
+    /// A find match (`minimap.findMatchHighlight`).
+    FindMatch,
+    /// An occurrence of the word at the cursor (`minimap.selectionOccurrenceHighlight`).
+    WordHighlight,
 }
 
 /// A tint on a minimap row, in text columns.
@@ -1588,6 +1602,153 @@ fn visual_width(text: &str, tab_size: u32) -> u32 {
             col + 1
         }
     })
+}
+
+/// The marks of `kind` for the sorted byte `ranges` that touch the minimap's rows `drawn`
+/// (`bytes` is where those rows are in the buffer), one per buffer line a range covers.
+fn minimap_range_marks(
+    editor: &Editor,
+    mm: &MinimapLayout,
+    drawn: &Range<u32>,
+    bytes: &Range<usize>,
+    ranges: &[Range<usize>],
+    kind: MinimapMarkKind,
+    out: &mut Vec<MinimapMark>,
+) {
+    let map = editor.display_map();
+    let rope = editor.rope();
+    let from = ranges.partition_point(|r| r.end < bytes.start);
+    for r in ranges[from..].iter().take_while(|r| r.start <= bytes.end) {
+        let (row_a, row_b) = (rope.byte_to_line(r.start), rope.byte_to_line(r.end));
+        for buffer_row in row_a..=row_b {
+            let buffer_row = buffer_row as u32;
+            if map.is_hidden(buffer_row) {
+                continue;
+            }
+            let row = map.first_row_of(&rope, buffer_row);
+            if !drawn.contains(&mm.minimap_row(row)) {
+                continue;
+            }
+            let line = rope.line_range(buffer_row as usize);
+            let (start, end) = (r.start.max(line.start), r.end.min(line.end));
+            let start_col = editor.buffer_visual_column(start);
+            let end_col = editor.buffer_visual_column(end);
+            if end_col > start_col {
+                out.push(MinimapMark {
+                    row,
+                    kind,
+                    start_col,
+                    end_col,
+                });
+            }
+        }
+    }
+}
+
+/// VS Code `renderDecorations`: the selections' row bands (`_renderSelectionLineHighlights`),
+/// their characters, then the marks, as rectangles in element coordinates.
+fn minimap_decorations(
+    editor: &Editor,
+    mm: &MinimapLayout,
+    m: &Metrics,
+    total: u32,
+    sels: &[nv_text::SelRange],
+    marks: &[MinimapMark],
+) -> Vec<MinimapDeco> {
+    let g = &mm.geometry;
+    let drawn = mm.rows(m, total);
+    let columns = mm.columns();
+    let map = editor.display_map();
+    let rope = editor.rope();
+    let tab = editor.options.tab_size;
+    let rect = |kind, from: u32, to: u32, row: u32, h_rows: f32| MinimapDeco {
+        kind,
+        x: mm.x + g.gutter + from as f32 * g.char_width,
+        y: (row - mm.start_row) as f32 * g.row_pitch,
+        w: (to - from) as f32 * g.char_width,
+        h: h_rows * g.row_pitch,
+    };
+    let mut decos = Vec::new();
+    let non_empty: Vec<&nv_text::SelRange> = sels.iter().filter(|s| s.start() < s.end()).collect();
+    // The minimap row of a buffer offset.
+    let row_of = |offset: usize| {
+        let buffer_row = rope.byte_to_line(offset) as u32;
+        mm.minimap_row(map.first_row_of(&rope, buffer_row))
+    };
+    // Row bands: a selection fills from its first row's top to its last row's top; those that
+    // share a row merge.
+    let flush = |band: Option<(u32, u32)>, decos: &mut Vec<MinimapDeco>| {
+        if let Some((a, e)) = band
+            && e > a
+        {
+            decos.push(MinimapDeco {
+                kind: MinimapDecoKind::SelectionLine,
+                x: mm.x + g.gutter,
+                y: (a - mm.start_row) as f32 * g.row_pitch,
+                w: mm.width - g.gutter,
+                h: (e - a) as f32 * g.row_pitch,
+            });
+        }
+    };
+    let mut band: Option<(u32, u32)> = None;
+    for s in &non_empty {
+        let (a, e) = (row_of(s.start()), row_of(s.end()));
+        if e < drawn.start || a >= drawn.end {
+            continue;
+        }
+        let a = a.max(drawn.start);
+        let e = if e >= drawn.end { drawn.end } else { e };
+        band = match band {
+            Some((from, to)) if a <= to => Some((from, to.max(e))),
+            other => {
+                flush(other, &mut decos);
+                Some((a, e))
+            }
+        };
+    }
+    flush(band, &mut decos);
+    // Characters: each drawn row takes the selected part of its line.
+    for row in drawn.clone() {
+        let display_row = mm.display_row(row, total);
+        let buffer_row = map.buffer_row_of(&rope, display_row);
+        let line = rope.line_range(buffer_row as usize);
+        let from = non_empty.partition_point(|s| s.end() < line.start);
+        let mut text = None;
+        for s in non_empty[from..]
+            .iter()
+            .take_while(|s| s.start() <= line.end)
+        {
+            let text = text.get_or_insert_with(|| rope.line_text(buffer_row as usize));
+            let start_col = if s.start() > line.start {
+                crate::minimap::visual_column(text, s.start() - line.start, tab)
+            } else {
+                0
+            };
+            let end_col = if s.end() < line.end {
+                crate::minimap::visual_column(text, s.end() - line.start, tab)
+            } else {
+                crate::minimap::visual_column(text, usize::MAX, tab)
+            };
+            let (from_col, to_col) = (start_col.min(columns), end_col.min(columns));
+            if to_col > from_col {
+                decos.push(rect(MinimapDecoKind::Selection, from_col, to_col, row, 1.0));
+            }
+        }
+    }
+    for mark in marks {
+        let (from_col, to_col) = (mark.start_col.min(columns), mark.end_col.min(columns));
+        let row = mm.minimap_row(mark.row);
+        if to_col > from_col && drawn.contains(&row) {
+            decos.push(rect(
+                MinimapDecoKind::Mark(mark.kind),
+                from_col,
+                to_col,
+                row,
+                1.0,
+            ));
+        }
+    }
+    decos
 }
 
 pub fn build_plan<L: Borrow<DisplayLine>>(
@@ -2381,44 +2542,38 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         }
     }
     // The other occurrences of the selected text tint the minimap rows they are on, unless a
-    // document highlight provider owns that mark.
-    if let (Some(mm), false) = (minimap, state.document_highlights_active) {
+    // document highlight provider owns that mark; the find matches and the occurrences of the
+    // word at the cursor tint them too.
+    if let Some(mm) = &minimap {
         let drawn = mm.rows(m, total);
-        let map = editor.display_map();
-        let rope = editor.rope();
-        let bytes = map.render_range(&rope, drawn.clone());
-        let from = state
-            .selection_highlights
-            .partition_point(|r| r.end < bytes.start);
-        for r in state.selection_highlights[from..]
-            .iter()
-            .take_while(|r| r.start <= bytes.end)
-        {
-            let (row_a, row_b) = (rope.byte_to_line(r.start), rope.byte_to_line(r.end));
-            for buffer_row in row_a..=row_b {
-                let buffer_row = buffer_row as u32;
-                if map.is_hidden(buffer_row) {
-                    continue;
-                }
-                let row = map.first_row_of(&rope, buffer_row);
-                if !drawn.contains(&row) {
-                    continue;
-                }
-                let line = rope.line_range(buffer_row as usize);
-                let (start, end) = (r.start.max(line.start), r.end.min(line.end));
-                let start_col = editor.buffer_visual_column(start);
-                let end_col = editor.buffer_visual_column(end);
-                if end_col > start_col {
-                    minimap_marks.push(MinimapMark {
-                        row,
-                        kind: MinimapMarkKind::SelectionHighlight,
-                        start_col,
-                        end_col,
-                    });
-                }
-            }
+        let bytes = if mm.geometry.sampling {
+            0..editor.rope().len_bytes()
+        } else {
+            editor
+                .display_map()
+                .render_range(&editor.rope(), drawn.clone())
+        };
+        let mut range_marks = |ranges: &[Range<usize>], kind| {
+            minimap_range_marks(editor, mm, &drawn, &bytes, ranges, kind, &mut minimap_marks)
+        };
+        if !state.document_highlights_active {
+            range_marks(
+                &state.selection_highlights,
+                MinimapMarkKind::SelectionHighlight,
+            );
         }
+        range_marks(&state.find_matches, MinimapMarkKind::FindMatch);
+        let words: Vec<Range<usize>> = state
+            .word_highlights
+            .iter()
+            .map(|(r, _)| r.clone())
+            .collect();
+        range_marks(&words, MinimapMarkKind::WordHighlight);
     }
+    let minimap_decos = match &minimap {
+        Some(mm) => minimap_decorations(editor, mm, m, total, sels, &minimap_marks),
+        None => Vec::new(),
+    };
     let zones = editor
         .zones()
         .into_iter()
@@ -2443,6 +2598,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         minimap,
         fold_marks,
         minimap_marks,
+        minimap_decos,
         rows,
         rects,
         squiggles,

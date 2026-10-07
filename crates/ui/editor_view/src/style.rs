@@ -396,9 +396,38 @@ pub struct MinimapStyle {
     pub slider: Hsla,
     pub slider_hover: Hsla,
     pub slider_active: Hsla,
+    /// `minimap.selectionHighlight`: the selected characters (and, at half alpha, their rows).
+    pub selection: Hsla,
+    /// `minimap.findMatchHighlight`.
+    pub find: Hsla,
 }
 
+/// `Minimap._hideDelayedScheduler`: how long an `autohide: scroll` minimap stays after the
+/// last scroll.
+pub const MINIMAP_HIDE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+/// The shadow left of the minimap (`.minimap-shadow-visible`: `left: -6px; width: 6px;
+/// box-shadow: 0 0 6px rgba(0, 0, 0, .08)`).
+pub const MINIMAP_SHADOW_WIDTH: f32 = 6.0;
+pub const MINIMAP_SHADOW_ALPHA: f32 = 0.08;
+
 impl MinimapStyle {
+    /// What a decoration is painted with: the selection's own row highlight is its colour at
+    /// half alpha (`transparent(.5)`).
+    pub fn color(&self, kind: crate::minimap::MinimapDecoKind, style: &EditorStyle) -> Hsla {
+        use crate::minimap::MinimapDecoKind::{Mark, Selection, SelectionLine};
+        use crate::plan::MinimapMarkKind::{FindMatch, Fold, SelectionHighlight, WordHighlight};
+        match kind {
+            SelectionLine => Hsla {
+                a: self.selection.a * 0.5,
+                ..self.selection
+            },
+            Selection => self.selection,
+            Mark(FindMatch) => self.find,
+            Mark(Fold) => style.fold_background,
+            Mark(SelectionHighlight | WordHighlight) => style.highlights.minimap_selection,
+        }
+    }
+
     pub fn from_theme(theme: &Theme) -> Self {
         let clear = nv_theme::Rgba {
             r: 0.,
@@ -418,6 +447,8 @@ impl MinimapStyle {
             slider: color("minimapSlider.background"),
             slider_hover: color("minimapSlider.hoverBackground"),
             slider_active: color("minimapSlider.activeBackground"),
+            selection: color("minimap.selectionHighlight"),
+            find: color("minimap.findMatchHighlight"),
         }
     }
 }
@@ -861,5 +892,51 @@ impl EditorStyle {
                 italic: false,
                 underline: false,
             })
+    }
+}
+
+#[cfg(test)]
+mod minimap_colour_tests {
+    use super::*;
+    use crate::minimap::MinimapDecoKind::{Mark, Selection, SelectionLine};
+    use crate::plan::MinimapMarkKind::{FindMatch, Fold, SelectionHighlight, WordHighlight};
+
+    fn rgba(hex: u32) -> Hsla {
+        let c = |shift: u32| ((hex >> shift) & 0xff) as f32 / 255.0;
+        gpui::Rgba {
+            r: c(24),
+            g: c(16),
+            b: c(8),
+            a: c(0),
+        }
+        .into()
+    }
+
+    /// The theme rounds alpha to three decimals.
+    fn same(a: Hsla, b: Hsla) -> bool {
+        [(a.h, b.h), (a.s, b.s), (a.l, b.l), (a.a, b.a)]
+            .iter()
+            .all(|(x, y)| (x - y).abs() < 0.002)
+    }
+
+    #[test]
+    fn minimap_colours_come_from_the_theme() {
+        let style = EditorStyle::from_theme(&Theme::dark_2026());
+        let ms = style.minimap.clone().expect("minimap");
+        assert!(same(ms.selection, rgba(0x276782dd)));
+        assert!(same(ms.find, rgba(0x27678280)));
+        let line = ms.color(SelectionLine, &style);
+        assert_eq!(
+            (line.h, line.s, line.l),
+            (ms.selection.h, ms.selection.s, ms.selection.l)
+        );
+        assert_eq!(line.a, ms.selection.a * 0.5);
+        assert_eq!(ms.color(Selection, &style), ms.selection);
+        assert_eq!(ms.color(Mark(FindMatch), &style), ms.find);
+        let occurrence = style.highlights.minimap_selection;
+        assert!(same(occurrence, rgba(0x27678260)));
+        assert_eq!(ms.color(Mark(SelectionHighlight), &style), occurrence);
+        assert_eq!(ms.color(Mark(WordHighlight), &style), occurrence);
+        assert_eq!(ms.color(Mark(Fold), &style), style.fold_background);
     }
 }

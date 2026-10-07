@@ -48,6 +48,9 @@ pub struct Prepaint {
     minimap: MinimapFrame,
     /// The slider's colour when it shows (hovered, dragged or `showSlider: always`).
     slider: Option<Hsla>,
+    /// The minimap is painted (`autohide`), and its shadow.
+    minimap_visible: bool,
+    minimap_shadow: bool,
     lines: Vec<ShapedLine>,
     /// Hints at a font size of their own, with their x (from the text start) and row y.
     hints: Vec<(ShapedLine, f32, f32)>,
@@ -930,14 +933,18 @@ impl Element for EditorElement {
 
             // A blink or a repaint reuses the last frame's minimap rows; a scroll builds only
             // the rows it brings in and an edit builds them all again.
-            let minimap_key = plan.minimap.map(|mm| MinimapKey {
-                version: key.version,
-                rows: mm.rows(&metrics, total),
-                tab_size: key.tab_size,
-                columns: mm.columns(),
-                sampled: mm.geometry.sampling,
-                total,
-            });
+            let minimap_visible = view.minimap_visible();
+            let minimap_key = plan
+                .minimap
+                .filter(|_| minimap_visible)
+                .map(|mm| MinimapKey {
+                    version: key.version,
+                    rows: mm.rows(&metrics, total),
+                    tab_size: key.tab_size,
+                    columns: mm.columns(),
+                    sampled: mm.geometry.sampling,
+                    total,
+                });
             let reused = view
                 .layout
                 .as_ref()
@@ -1043,6 +1050,8 @@ impl Element for EditorElement {
                 sticky,
                 minimap,
                 slider,
+                minimap_visible,
+                minimap_shadow: view.minimap_shadow_visible(),
                 lines: lines_out,
                 hints,
                 fold_icons,
@@ -1356,56 +1365,55 @@ impl Element for EditorElement {
                 }
             }
             if let Some(mm) = &plan.minimap {
-                // Folded headers tint their minimap rows, under the characters.
-                let g = &mm.geometry;
-                for mark in &plan.minimap_marks {
-                    let columns = mm.columns();
-                    let (from, to) = (mark.start_col.min(columns), mark.end_col.min(columns));
-                    let row = mm.minimap_row(mark.row);
-                    if to > from && row >= mm.start_row {
-                        let kind = match mark.kind {
-                            plan::MinimapMarkKind::Fold => RectKind::FoldedBackground,
-                            plan::MinimapMarkKind::SelectionHighlight => {
-                                RectKind::SelectionHighlight
-                            }
-                        };
-                        let r = plan::Rect::new(
-                            kind,
-                            mm.x + g.gutter + from as f32 * g.char_width,
-                            (row - mm.start_row) as f32 * g.row_pitch,
-                            (to - from) as f32 * g.char_width,
-                            g.row_pitch,
-                        );
-                        if mark.kind == plan::MinimapMarkKind::SelectionHighlight {
-                            // The minimap has its own colour for the occurrences.
+                if prepaint.minimap_visible {
+                    let runs = (mm.start_row..)
+                        .zip(prepaint.minimap.iter())
+                        .flat_map(|(row, runs)| runs.iter().map(move |r| mm.place(row, r)));
+                    for run in runs {
+                        let c = style.token(run.highlight).color.unwrap_or(style.foreground);
+                        let r = plan::Rect::new(RectKind::Selection, run.x, run.y, run.w, run.h);
+                        let mut q = quad(&r);
+                        q.background = c.opacity(MINIMAP_CHAR_OPACITY).into();
+                        window.paint_quad(q);
+                    }
+                    // The selections, then the tints, over the chars.
+                    if let Some(ms) = &style.minimap {
+                        for d in &plan.minimap_decos {
+                            let r = plan::Rect::new(RectKind::Selection, d.x, d.y, d.w, d.h);
                             let mut q = quad(&r);
-                            q.background = style.highlights.minimap_selection.into();
+                            q.background = ms.color(d.kind, style).into();
                             window.paint_quad(q);
-                        } else {
-                            paint(window, &r);
                         }
                     }
+                    if let Some(c) = prepaint.slider {
+                        let r = plan::Rect::new(
+                            RectKind::ScrollbarThumb,
+                            mm.x,
+                            mm.slider_top,
+                            mm.width,
+                            mm.slider_height,
+                        );
+                        let mut q = quad(&r);
+                        q.background = c.into();
+                        window.paint_quad(q);
+                    }
                 }
-                let runs = (mm.start_row..)
-                    .zip(prepaint.minimap.iter())
-                    .flat_map(|(row, runs)| runs.iter().map(move |r| mm.place(row, r)));
-                for run in runs {
-                    let c = style.token(run.highlight).color.unwrap_or(style.foreground);
-                    let r = plan::Rect::new(RectKind::Selection, run.x, run.y, run.w, run.h);
-                    let mut q = quad(&r);
-                    q.background = c.opacity(MINIMAP_CHAR_OPACITY).into();
-                    window.paint_quad(q);
-                }
-                if let Some(c) = prepaint.slider {
+                // `.minimap-shadow-visible`: 6px left of the minimap, a soft edge.
+                if prepaint.minimap_shadow {
                     let r = plan::Rect::new(
-                        RectKind::ScrollbarThumb,
-                        mm.x,
-                        mm.slider_top,
-                        mm.width,
-                        mm.slider_height,
+                        RectKind::Selection,
+                        mm.x - crate::style::MINIMAP_SHADOW_WIDTH,
+                        0.0,
+                        crate::style::MINIMAP_SHADOW_WIDTH,
+                        bounds.size.height.as_f32(),
                     );
                     let mut q = quad(&r);
-                    q.background = c.into();
+                    let edge = gpui::hsla(0., 0., 0., crate::style::MINIMAP_SHADOW_ALPHA);
+                    q.background = gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(gpui::hsla(0., 0., 0., 0.), 0.),
+                        gpui::linear_color_stop(edge, 1.),
+                    );
                     window.paint_quad(q);
                 }
             }

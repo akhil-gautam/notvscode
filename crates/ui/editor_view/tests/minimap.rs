@@ -6,10 +6,12 @@ use nv_editor::{
     testing::{editor, editor_with},
 };
 use nv_editor_view::cache::{MinimapRows, MinimapRowsKey};
-use nv_editor_view::minimap::{MinimapOptions, MinimapSide, MinimapSize};
+use nv_editor_view::minimap::{
+    MinimapDeco, MinimapDecoKind, MinimapOptions, MinimapSide, MinimapSize, visual_column,
+};
 use nv_editor_view::plan::{
-    MINIMAP_GUTTER, MINIMAP_LINE_HEIGHT, Metrics, MinimapLayout, MonoMeasure, RectKind, ViewState,
-    build_plan, visible_rows,
+    MINIMAP_GUTTER, MINIMAP_LINE_HEIGHT, Metrics, MinimapLayout, MinimapMarkKind, MonoMeasure,
+    RectKind, ViewState, build_plan, visible_rows,
 };
 use std::time::Instant;
 
@@ -430,4 +432,222 @@ fn rows_of_builds_each_run_of_consecutive_rows_once() {
         build(&mut asked, r)
     });
     assert_eq!(asked.len(), 3);
+}
+
+// Task 23: the slider's need, the decorations.
+
+fn mm_state() -> ViewState {
+    ViewState {
+        focused: true,
+        cursor_visible: true,
+        minimap: Some(MinimapOptions::default()),
+        ..ViewState::default()
+    }
+}
+
+fn plan_of(ed: &mut nv_editor::Editor, state: &ViewState) -> nv_editor_view::plan::RenderPlan {
+    let m = metrics(800.0, 540.0);
+    let lines = ed.display_lines(visible_rows(ed.scroll_row(), &m, ed.display_row_count()));
+    build_plan(ed, &lines, &m, &MonoMeasure(7.2), state)
+}
+
+fn deco(kind: MinimapDecoKind, x: f32, y: f32, w: f32, h: f32) -> MinimapDeco {
+    MinimapDeco { kind, x, y, w, h }
+}
+
+#[test]
+fn the_slider_is_needed_only_when_the_document_can_scroll() {
+    let m = metrics(800.0, 540.0);
+    let needed = |rows: u32, opts: MinimapOptions| {
+        MinimapLayout::new(&m, 60.0, rows, 0.0, &opts).slider_needed
+    };
+    let prop = MinimapOptions::default();
+    assert!(!needed(1, prop));
+    assert!(!needed(2, prop));
+    assert!(needed(3, prop));
+    assert!(needed(1000, prop));
+    let fill = MinimapOptions {
+        size: MinimapSize::Fill,
+        ..prop
+    };
+    assert!(!needed(1, fill));
+    assert!(needed(50, fill));
+}
+
+#[test]
+fn visual_columns_follow_tabs_and_wide_chars() {
+    assert_eq!(visual_column("a\tb", 2, 4), 4);
+    assert_eq!(visual_column("\t\tx", 2, 4), 8);
+    assert_eq!(visual_column("\u{65e5}x", 3, 4), 2);
+    assert_eq!(visual_column("ab", 9, 4), 2);
+    assert_eq!(visual_column("", 0, 4), 0);
+}
+
+#[test]
+fn a_multi_row_selection_gets_a_line_highlight_that_stops_above_its_last_row() {
+    use MinimapDecoKind::{Selection, SelectionLine};
+    let mut ed = editor("a«bc\nde»f");
+    let plan = plan_of(&mut ed, &mm_state());
+    let mm = plan.minimap.expect("on");
+    assert_eq!(
+        plan.minimap_decos,
+        [
+            deco(SelectionLine, mm.x + 8.0, 0.0, mm.width - 8.0, 2.0),
+            deco(Selection, mm.x + 9.0, 0.0, 2.0, 2.0),
+            deco(Selection, mm.x + 8.0, 2.0, 2.0, 2.0),
+        ]
+    );
+}
+
+#[test]
+fn a_single_row_selection_has_no_line_highlight() {
+    let mut ed = editor("a«bc»d");
+    let plan = plan_of(&mut ed, &mm_state());
+    let mm = plan.minimap.expect("on");
+    assert_eq!(
+        plan.minimap_decos,
+        [deco(MinimapDecoKind::Selection, mm.x + 9.0, 0.0, 2.0, 2.0)]
+    );
+}
+
+#[test]
+fn selections_that_share_a_row_merge_their_line_highlights() {
+    let lines = |text: &str| {
+        let mut ed = editor(text);
+        plan_of(&mut ed, &mm_state())
+            .minimap_decos
+            .iter()
+            .filter(|d| d.kind == MinimapDecoKind::SelectionLine)
+            .map(|d| (d.y, d.h))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines("«a\nb»\n«c\nd»"), [(0.0, 2.0), (4.0, 2.0)]);
+    assert_eq!(lines("«x\na»b«c\nd\ne»"), [(0.0, 6.0)]);
+}
+
+#[test]
+fn an_empty_selection_has_no_decoration() {
+    let mut ed = editor("a|b");
+    assert!(plan_of(&mut ed, &mm_state()).minimap_decos.is_empty());
+}
+
+#[test]
+fn a_selection_scrolled_out_of_the_minimap_is_dropped() {
+    let text = format!("{}«x»\n{}", "a\n".repeat(400), "b\n".repeat(599));
+    let mut ed = editor(&text);
+    ed.set_scroll_row(999.0);
+    let plan = plan_of(&mut ed, &mm_state());
+    assert_eq!(plan.minimap.expect("on").start_row, 759);
+    assert!(plan.minimap_decos.is_empty(), "{:?}", plan.minimap_decos);
+}
+
+#[test]
+fn marks_become_inline_character_ranges() {
+    let mut ed = editor_with(
+        "|fn a() {\n    x\n}\nlet y = 1;\n",
+        None,
+        EditorOptions::default(),
+    );
+    ed.refresh_folding();
+    ed.fold_toggle(&[0]);
+    let mut state = mm_state();
+    state.fold_highlight = true;
+    let plan = plan_of(&mut ed, &state);
+    let mm = plan.minimap.expect("on");
+    assert_eq!(
+        plan.minimap_decos,
+        [deco(
+            MinimapDecoKind::Mark(MinimapMarkKind::Fold),
+            mm.x + 8.0,
+            0.0,
+            8.0,
+            2.0
+        )]
+    );
+    // At scale 2 columns are two pixels and rows four.
+    let mut scaled = state.clone();
+    scaled.minimap = Some(MinimapOptions {
+        scale: 2,
+        ..MinimapOptions::default()
+    });
+    let plan = plan_of(&mut ed, &scaled);
+    let mm = plan.minimap.expect("on");
+    assert_eq!(
+        plan.minimap_decos,
+        [deco(
+            MinimapDecoKind::Mark(MinimapMarkKind::Fold),
+            mm.x + mm.geometry.gutter,
+            0.0,
+            8.0 * mm.geometry.char_width,
+            mm.geometry.row_pitch
+        )]
+    );
+}
+
+#[test]
+fn find_matches_and_word_highlights_are_marks() {
+    use MinimapDecoKind::Mark;
+    let mut ed = editor("|let abc = 1;\nabc");
+    let mut state = mm_state();
+    state.find_matches = std::sync::Arc::from(vec![4..7, 13..16]);
+    let plan = plan_of(&mut ed, &state);
+    let mm = plan.minimap.expect("on");
+    assert_eq!(
+        plan.minimap_decos,
+        [
+            deco(
+                Mark(MinimapMarkKind::FindMatch),
+                mm.x + 8.0 + 4.0,
+                0.0,
+                3.0,
+                2.0
+            ),
+            deco(Mark(MinimapMarkKind::FindMatch), mm.x + 8.0, 2.0, 3.0, 2.0),
+        ]
+    );
+    state.find_matches = std::sync::Arc::from(Vec::new());
+    state.word_highlights = vec![
+        (4..7, nv_editor_view::WordHighlight::Read),
+        (13..16, nv_editor_view::WordHighlight::Read),
+    ];
+    let plan = plan_of(&mut ed, &state);
+    assert_eq!(
+        plan.minimap_decos,
+        [
+            deco(
+                Mark(MinimapMarkKind::WordHighlight),
+                mm.x + 8.0 + 4.0,
+                0.0,
+                3.0,
+                2.0
+            ),
+            deco(
+                Mark(MinimapMarkKind::WordHighlight),
+                mm.x + 8.0,
+                2.0,
+                3.0,
+                2.0
+            ),
+        ]
+    );
+    // Matches below the minimap's last row are not listed.
+    let text = format!("|{}abc\n", "x\n".repeat(2000));
+    let mut ed = editor(&text);
+    ed.set_scroll_row(0.0);
+    let mut state = mm_state();
+    let at = 2000 * 2;
+    state.find_matches = std::iter::once(at..at + 3).collect();
+    assert!(plan_of(&mut ed, &state).minimap_decos.is_empty());
+}
+
+#[test]
+fn decorations_stop_at_the_minimap_edge() {
+    let long = "x".repeat(300);
+    let mut ed = editor(&format!("|{long}\n"));
+    let mut state = mm_state();
+    state.find_matches = std::iter::once(0..300).collect();
+    let plan = plan_of(&mut ed, &state);
+    let mm = plan.minimap.expect("on");
+    let d = plan.minimap_decos[0];
+    assert_eq!(d.x + d.w, mm.x + mm.width);
 }

@@ -322,3 +322,36 @@ pub fn compute_geometry(
         stable,
     }
 }
+
+/// The visual column of byte `byte` of `text` as the minimap lays its chars out: tabs to the
+/// next stop, wide chars two cells, anything else one. A `byte` past the end is the text's
+/// width.
+pub fn visual_column(text: &str, byte: usize, tab_size: u32) -> u32 {
+    text.char_indices()
+        .take_while(|&(i, _)| i < byte)
+        .fold(0, |col, (_, c)| {
+            col + nv_display::char_columns(c, col, tab_size)
+        })
+}
+
+/// What a minimap decoration is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinimapDecoKind {
+    /// The row band of a selection that spans rows (`minimap.selectionHighlight` at half
+    /// alpha).
+    SelectionLine,
+    /// A selected character range.
+    Selection,
+    /// A tint (a collapsed header, a find match, an occurrence).
+    Mark(crate::plan::MinimapMarkKind),
+}
+
+/// A decoration rectangle in element coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MinimapDeco {
+    pub kind: MinimapDecoKind,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}

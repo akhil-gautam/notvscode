@@ -30,7 +30,7 @@ pub use inline::{DecorationOwner, InjectSide, InjectStyle, InlayKind, InlineDeco
 pub use plan::WordHighlight;
 pub use style::{
     BracketStyle, CONTROL_BACKGROUND, CONTROL_FOREGROUND, DiffStyle, EditorStyle, FindStyle,
-    GuideStyle, HighlightStyle, InlayStyle, MessageStyle, MinimapStyle, SemanticPaint, StickyStyle,
-    TokenPaint,
+    GuideStyle, HighlightStyle, InlayStyle, MINIMAP_HIDE_DELAY, MINIMAP_SHADOW_ALPHA,
+    MINIMAP_SHADOW_WIDTH, MessageStyle, MinimapStyle, SemanticPaint, StickyStyle, TokenPaint,
 };
 pub use view::{CONTEXT_KEYS, DecorationState, EditorEvent, EditorView, SYNTAX_POLL_INTERVAL};

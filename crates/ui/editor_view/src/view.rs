@@ -279,6 +279,11 @@ pub struct EditorView {
     pub(crate) minimap_hover: bool,
     /// Dragging the minimap slider: where in the slider it was grabbed.
     pub(crate) minimap_drag: Option<f32>,
+    /// `autohide: scroll`: the document scrolled less than [`MINIMAP_HIDE_DELAY`] ago (the
+    /// minimap's `active` class).
+    pub(crate) minimap_active: bool,
+    /// Counts the scrolls: a hide timer only acts when no scroll came after it started.
+    pub(crate) minimap_hide_epoch: u64,
     pub(crate) decorations: Rc<Decorations>,
     /// The views shown in the editor's view zones.
     pub(crate) zone_views: Vec<(nv_editor::ZoneId, gpui::AnyView)>,
@@ -374,6 +379,8 @@ impl EditorView {
             find_widget,
             minimap_hover: false,
             minimap_drag: None,
+            minimap_active: false,
+            minimap_hide_epoch: 0,
             decorations: Rc::default(),
             zone_views: Vec::new(),
             zone_arrows: Vec::new(),
@@ -827,6 +834,15 @@ impl EditorView {
     /// `editor.minimap.showSlider: always` (VS Code's `slider-mouseover` fade otherwise).
     pub fn minimap_slider_color(&self) -> Option<gpui::Hsla> {
         let ms = self.style.minimap.as_ref()?;
+        // `display: none` when the document cannot scroll (`sliderNeeded`).
+        if !self
+            .layout
+            .as_ref()
+            .and_then(|l| l.plan.minimap)
+            .is_none_or(|mm| mm.slider_needed)
+        {
+            return None;
+        }
         if self.minimap_drag.is_some() {
             Some(ms.slider_active)
         } else if self.minimap_hover {
@@ -834,6 +850,73 @@ impl EditorView {
         } else {
             ms.show_slider_always.then_some(ms.slider)
         }
+    }
+
+    /// The minimap is painted and takes the pointer (`editor.minimap.autohide`): always with
+    /// `none`; with `mouseover` while the pointer is over it (or it is dragged); with `scroll`
+    /// for [`MINIMAP_HIDE_DELAY`] after the document scrolled.
+    pub fn minimap_visible(&self) -> bool {
+        use nv_settings::MinimapAutohide::{Mouseover, None, Scroll};
+        let Some(ms) = self.style.minimap.as_ref() else {
+            return false;
+        };
+        match ms.autohide {
+            None => true,
+            Mouseover => self.minimap_hover || self.minimap_drag.is_some(),
+            Scroll => self.minimap_active,
+        }
+    }
+
+    /// The shadow left of a right-side minimap shows while the text can still scroll right
+    /// under it (`scrollLeft + viewportWidth < scrollWidth`).
+    pub fn minimap_shadow_visible(&self) -> bool {
+        let Some(l) = &self.layout else { return false };
+        l.plan.minimap.is_some() && !l.metrics.minimap_left && self.scroll_x < self.max_scroll_x()
+    }
+
+    /// The slider is being dragged.
+    pub fn minimap_dragging(&self) -> bool {
+        self.minimap_drag.is_some()
+    }
+
+    /// `Minimap.onScrollChanged` with `autohide: scroll`: the minimap shows (`active`) and a
+    /// timer hides it [`MINIMAP_HIDE_DELAY`] after the last scroll, or once the pointer has
+    /// left it (`_hideImmediatelyIfMouseIsOutside` reschedules itself while it is over).
+    fn minimap_scrolled(&mut self, cx: &mut Context<Self>) {
+        if self
+            .style
+            .minimap
+            .as_ref()
+            .is_none_or(|m| m.autohide != nv_settings::MinimapAutohide::Scroll)
+        {
+            return;
+        }
+        self.minimap_active = true;
+        self.minimap_hide_epoch += 1;
+        self.start_minimap_hide_timer(cx);
+        cx.notify();
+    }
+
+    fn start_minimap_hide_timer(&mut self, cx: &mut Context<Self>) {
+        let epoch = self.minimap_hide_epoch;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::style::MINIMAP_HIDE_DELAY)
+                .await;
+            this.update(cx, |this, cx| {
+                if this.minimap_hide_epoch != epoch || !this.minimap_active {
+                    return;
+                }
+                if this.minimap_hover {
+                    this.start_minimap_hide_timer(cx);
+                } else {
+                    this.minimap_active = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The minimap chars the last frame drew, in element coordinates.
@@ -1244,6 +1327,11 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         self.scrollbars.set_needed(needed.0, needed.1, now);
+        if let Some(prev) = self.scroll_state
+            && (prev.top != state.top || prev.scroll_height != state.scroll_height)
+        {
+            self.minimap_scrolled(cx);
+        }
         if self.scroll_state != Some(state) {
             self.scroll_state = Some(state);
             self.scrollbars.scrolled(now);
@@ -1636,6 +1724,12 @@ impl EditorView {
     ) -> Option<(crate::plan::MinimapLayout, f32, f32)> {
         let l = self.layout.as_ref()?;
         let mm = l.plan.minimap?;
+        // A hidden `scroll` minimap has `pointer-events: none`; a `mouseover` one keeps them.
+        if self.style.minimap.as_ref().is_some_and(|m| {
+            m.autohide == nv_settings::MinimapAutohide::Scroll && !self.minimap_active
+        }) {
+            return None;
+        }
         let x = (position.x - l.bounds.origin.x).as_f32() - mm.x;
         let y = (position.y - l.bounds.origin.y).as_f32();
         (x >= 0.0 && x < mm.width && y >= 0.0 && y < l.metrics.height).then_some((mm, x, y))
