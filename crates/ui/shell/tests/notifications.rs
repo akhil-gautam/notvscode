@@ -4,7 +4,9 @@ mod support;
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use nv_shell::{
-    notifications::{bell_text, bell_tooltip, center_row_separator, center_size, shadow_lg, toast_width},
+    notifications::{
+        bell_text, bell_tooltip, center_row_separator, center_size, shadow_lg, toast_width,
+    },
     statusbar::StatusEntry,
 };
 use nv_workspace::notifications::{
@@ -913,4 +915,92 @@ fn the_toast_and_center_shadow_is_the_bundles_shadow_lg() {
     let c = gpui::Rgba::from(s.color);
     assert_eq!((c.r, c.g, c.b), (0., 0., 0.));
     assert!((c.a - 0.14).abs() < 1e-4, "{}", c.a);
+}
+
+#[gpui::test]
+fn arrowing_down_the_center_past_the_viewport_scrolls_to_the_focused_row_which_then_acts(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    for n in 0..200 {
+        info(&h, cx, &format!("notification number {n}"));
+    }
+    run(&h, cx, "notifications.showList");
+    // 40 rows down is far below the 400 px list: row 40 is not built to begin with.
+    assert!(h.bounds(cx, "notification-row-40").is_none());
+    for _ in 0..40 {
+        cx.simulate_keystrokes(h.any, "down");
+    }
+    cx.run_until_parked();
+    let focused_text = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.focused_notification()
+                .and_then(|id| wb.notifications().get(id).map(|n| n.text().to_string()))
+        })
+        .unwrap();
+    // The list is newest first: index 40 is the 41st newest.
+    assert_eq!(focused_text.as_deref(), Some("notification number 159"));
+    assert!(
+        h.bounds(cx, "notification-row-40").is_some(),
+        "the focused row was scrolled into view and built"
+    );
+    // Its key context is live: space toggles it.
+    let id = h
+        .window
+        .update(cx, |wb, _, _| wb.focused_notification())
+        .unwrap()
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "space");
+    cx.run_until_parked();
+    let expanded = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.notifications().get(id).unwrap().expanded()
+        })
+        .unwrap();
+    assert!(expanded);
+}
+
+#[gpui::test]
+fn replacing_notifications_with_the_same_net_count_measures_the_rows_again(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    info(&h, cx, "older");
+    let b = info(&h, cx, "newer");
+    run(&h, cx, "notifications.showList");
+    let before = h.bounds(cx, "notification-row-0").unwrap().size.height;
+    // One pump later the count is 2 again, but row 0 is a different, taller (it has an action
+    // button, so it is expanded) notification.
+    let with_action = NotificationSpec {
+        message: "Needs you".into(),
+        actions: Actions {
+            primary: vec![Action {
+                id: "go".into(),
+                label: "Go".into(),
+                command: None,
+            }],
+            secondary: Vec::new(),
+        },
+        ..NotificationSpec::default()
+    };
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.close_notification(b, window, cx);
+            wb.notify(with_action, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(total(&h, cx), 2);
+    let after = h.bounds(cx, "notification-row-0").unwrap().size.height;
+    assert!(
+        after > before,
+        "{after:?} vs {before:?}: the new row is taller"
+    );
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.notif_list_is_fresh())
+            .unwrap()
+    );
 }

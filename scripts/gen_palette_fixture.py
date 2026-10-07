@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Generate crates/ui/shell/src/palette_commands.tsv from the VS Code bundle.
+"""Generate crates/ui/shell/src/palette_commands.tsv from the installed VS Code bundle.
 
-The Command Palette ("Show All Commands") of VS Code 1.140.0 lists two sources
+It reads the app installed at APP (whatever version that is: 1.141.0 when the checked-in file was
+last generated), so the output follows the installed version.
+
+The Command Palette ("Show All Commands") of VS Code lists two sources
 (`AbstractCommandsQuickAccessProvider`, `Q$` in the minified bundle):
 
   * `getCodeEditorCommandPicks`: the focused text editor's supported EditorActions

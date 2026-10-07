@@ -53,6 +53,9 @@ const SIDE_MARGIN: f32 = 16.;
 /// `MAX_NOTIFICATION_SOURCES`: sources the Do Not Disturb menu lists before "More...".
 const MAX_SOURCES: usize = 10;
 
+/// Where a key moves the focus among the rows: from the order and the current index.
+type FocusMove = fn(&[NotificationId], Option<usize>) -> Option<usize>;
+
 /// Id prefix of the notification menus' rows (they are not commands).
 pub const MENU_PREFIX: &str = "notifications.menu:";
 
@@ -363,6 +366,12 @@ impl Workbench {
             .any(|n| n.key().is_some_and(|k| k.starts_with("open:")))
     }
 
+    /// Whether the center's list has no pending re-measure. For tests.
+    #[doc(hidden)]
+    pub fn notif_list_is_fresh(&self) -> bool {
+        !self.notif.list_stale
+    }
+
     /// How many rows the center built in its last frame. For tests.
     #[doc(hidden)]
     pub fn notification_rows_built(&self) -> usize {
@@ -530,6 +539,7 @@ impl Workbench {
         for change in changes {
             match change {
                 Change::Added(id) => {
+                    self.notif.list_stale = true;
                     if !self.notif.center_visible {
                         self.notif.new_count += 1;
                     }
@@ -543,6 +553,7 @@ impl Workbench {
                     }
                 }
                 Change::Removed(id) => {
+                    self.notif.list_stale = true;
                     self.notif.toasts.on_removed(id);
                     if !self.notif.center_visible {
                         self.notif.new_count = self.notif.new_count.saturating_sub(1);
@@ -687,6 +698,16 @@ impl Workbench {
     ) {
         let handle = self.notif.handle(id, cx);
         self.notif.focused = Some(id);
+        // In the center only the rows in view are built: bring this one into view so it is in
+        // the next frame's dispatch tree.
+        if self.notif.center_visible
+            && let (Some(list), Some(ix)) = (
+                &self.notif.list,
+                self.notif.model.items().iter().position(|n| n.id() == id),
+            )
+        {
+            list.scroll_to_reveal_item(ix);
+        }
         window.focus(&handle, cx);
         cx.notify();
     }
@@ -1057,6 +1078,23 @@ impl Workbench {
                     wb.show_row_menu(id, window, cx);
                 }),
             )
+            // The center's list keys (the keymap's up and down need visible toasts).
+            .on_key_down(cx.listener(move |wb, ev: &gpui::KeyDownEvent, window, cx| {
+                if !wb.notif.center_visible || ev.keystroke.modifiers.modified() {
+                    return;
+                }
+                let moved: Option<FocusMove> = match ev.keystroke.key.as_str() {
+                    "down" => Some(|order, at| at.map(|i| (i + 1).min(order.len() - 1))),
+                    "up" => Some(|_, at| at.map(|i| i.saturating_sub(1))),
+                    "home" | "pageup" => Some(|_, _| Some(0)),
+                    "end" | "pagedown" => Some(|order, _| order.len().checked_sub(1)),
+                    _ => None,
+                };
+                if let Some(to) = moved {
+                    cx.stop_propagation();
+                    wb.move_notification_focus(to, window, cx);
+                }
+            }))
             .child(row)
             .into_any_element()
     }
@@ -1233,9 +1271,10 @@ impl Workbench {
             .list
             .get_or_insert_with(|| ListState::new(count, ListAlignment::Top, px(80.)))
             .clone();
+        let stale = std::mem::take(&mut self.notif.list_stale);
         if state.item_count() != count {
             state.reset(count);
-        } else if std::mem::take(&mut self.notif.list_stale) {
+        } else if stale {
             state.remeasure();
         }
         self.notif.rows_built = 0;
