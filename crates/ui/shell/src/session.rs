@@ -134,7 +134,7 @@ fn selection_pos(rope: &nv_text::Rope, range: &SelRange) -> SelectionPos {
 
 /// The selections (the primary first) and scroll position of a view. Scroll is in rows, as the
 /// editor keeps it.
-fn view_state(view: &Entity<EditorView>, cx: &App) -> ViewState {
+pub(crate) fn view_state(view: &Entity<EditorView>, cx: &App) -> ViewState {
     let v = view.read(cx);
     let editor = v.editor();
     let rope = editor.rope();
@@ -157,6 +157,31 @@ fn view_state(view: &Entity<EditorView>, cx: &App) -> ViewState {
         scroll_left: left,
         folded: Vec::new(),
     }
+}
+
+/// Puts the selections and scroll position of `state` back on `view`.
+pub(crate) fn apply_view_state(view: &Entity<EditorView>, state: &ViewState, cx: &mut App) {
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |e| {
+            let rope = e.rope();
+            let offset =
+                |line: u32, col: u32| rope.point_to_offset(Point::new(line as usize, col as usize));
+            let ranges: Vec<SelRange> = state
+                .selections
+                .iter()
+                .map(|s| {
+                    SelRange::new(
+                        offset(s.anchor_line, s.anchor_col),
+                        offset(s.head_line, s.head_col),
+                    )
+                })
+                .collect();
+            if !ranges.is_empty() {
+                e.set_selections(Selections::from_ranges(ranges, 0));
+            }
+        });
+        v.set_scroll_position((state.scroll_top, state.scroll_left), cx);
+    });
 }
 
 /// What `window` remembers: its folder, bounds, layout and editors. Untitled and diff editors
@@ -462,30 +487,17 @@ impl Workbench {
             let Some(view) = self.doc(id).and_then(|d| d.view_in(pending.group).cloned()) else {
                 continue;
             };
-            view.update(cx, |v, cx| {
-                v.update_editor(cx, |e| {
-                    let rope = e.rope();
-                    let offset = |line: u32, col: u32| {
-                        rope.point_to_offset(Point::new(line as usize, col as usize))
-                    };
-                    let ranges: Vec<SelRange> = pending
-                        .view
-                        .selections
-                        .iter()
-                        .map(|s| {
-                            SelRange::new(
-                                offset(s.anchor_line, s.anchor_col),
-                                offset(s.head_line, s.head_col),
-                            )
-                        })
-                        .collect();
-                    if !ranges.is_empty() {
-                        e.set_selections(Selections::from_ranges(ranges, 0));
-                    }
-                });
-                v.set_scroll_position((pending.view.scroll_top, pending.view.scroll_left), cx);
-            });
+            apply_view_state(&view, &pending.view, cx);
         }
+    }
+
+    /// `state` waits for `path`'s text, to be put on its view in `group` once it has loaded.
+    pub(crate) fn queue_view_state(&mut self, path: PathBuf, group: GroupId, state: ViewState) {
+        self.session.pending_views.push(PendingView {
+            path,
+            group,
+            view: state,
+        });
     }
 
     /// Something the session keeps changed: write it [`SAVE_DELAY`] after the first change

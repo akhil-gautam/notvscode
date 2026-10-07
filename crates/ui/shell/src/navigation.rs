@@ -295,6 +295,9 @@ impl Workbench {
         for id in gone {
             self.nav.remove_doc(id);
         }
+        for path in changed.iter().filter(|p| !p.exists()) {
+            self.closed_path_gone(path);
+        }
     }
 
     /// A file or folder was renamed or moved: its entries follow it. Entries are keyed by
@@ -302,6 +305,8 @@ impl Workbench {
     #[doc(hidden)]
     pub fn nav_path_renamed(&mut self, from: &Path, from_key: &Path, to: &Path) {
         let to_key = crate::documents::dedupe_key(to);
+        self.closed_path_renamed(from, to);
+        self.closed_path_renamed(from_key, &to_key);
         for resource in &mut self.nav_tracking.resources {
             let NavResource::Path(p) = resource else {
                 continue;
@@ -473,8 +478,7 @@ impl Workbench {
         ctx.set_bool("canNavigateBackInEditLocations", edits.can_go_back());
         ctx.set_bool("canNavigateForwardInEditLocations", edits.can_go_forward());
         ctx.set_bool("canNavigateToLastEditLocation", edits.can_go_last());
-        // There is no list of recently closed editors yet.
-        ctx.set_bool("canReopenClosedEditor", false);
+        ctx.set_bool("canReopenClosedEditor", self.recently_closed.can_reopen());
     }
 
     /// The tooltip of a title bar arrow: its title and keybinding, as VS Code's.

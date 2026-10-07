@@ -1,7 +1,12 @@
 //! Editor group commands: split, focus a group by index or direction, move editors within
 //! and between groups, close groups and their editors (all, others, to the right), keep
 //! (pin) a preview editor, and open an editor by its tab index. VS Code ids and titles.
-use crate::{commands::meta, documents::DocId, globals::AppHandler, workbench::Workbench};
+use crate::{
+    commands::meta,
+    documents::{CloseOrder, DocId},
+    globals::AppHandler,
+    workbench::Workbench,
+};
 use gpui::{Context, Window};
 use nv_command::{Args, Registry};
 use nv_keymap::ContextKeys;
@@ -326,7 +331,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
                 .filter(|d| wb.doc(*d).is_some_and(|doc| !doc.is_dirty(cx)))
                 .collect();
             let docs = wb.most_recently_used(target.group, docs);
-            wb.close_docs(target.group, docs, w, cx)
+            wb.close_docs_in(target.group, docs, CloseOrder::Recent, w, cx)
         },
     );
     // Both pin the editor they keep, as VS Code does.
@@ -346,7 +351,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
                 .filter(|d| *d != keep)
                 .collect();
             let docs = wb.most_recently_used(target.group, docs);
-            wb.close_docs(target.group, docs, w, cx)
+            wb.close_docs_in(target.group, docs, CloseOrder::Recent, w, cx)
         },
     );
     register_targeted(
@@ -380,6 +385,49 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
                 .collect();
             wb.close_docs(target.group, docs, w, cx)
         },
+    );
+    // `closeEditors({direction: LEFT, except, excludeSticky: true})`: the tabs left of the
+    // target, pinned ones and the target itself stay. Palette only; it does not pin.
+    register_targeted(
+        reg,
+        meta(
+            "workbench.action.closeEditorsToTheLeft",
+            "Close Editors to the Left in Group",
+            "View",
+        ),
+        |wb, target, w, cx| {
+            let Some(keep) = target.doc else { return };
+            let Some(at) = wb
+                .groups
+                .groups()
+                .get(target.group)
+                .and_then(|g| g.index_of(keep))
+            else {
+                return;
+            };
+            let docs = wb
+                .unpinned_docs(target.group)
+                .into_iter()
+                .filter(|d| {
+                    wb.groups
+                        .groups()
+                        .get(target.group)
+                        .and_then(|g| g.index_of(*d))
+                        < Some(at)
+                })
+                .collect();
+            wb.close_docs(target.group, docs, w, cx)
+        },
+    );
+    // The `closeActiveEditor` handler with `forceCloseSticky`: a pinned tab closes too.
+    register_targeted(
+        reg,
+        meta(
+            "workbench.action.closeActivePinnedEditor",
+            "Close Pinned Editor",
+            "View",
+        ),
+        |wb, target, w, cx| wb.close_editor_command(target, false, w, cx),
     );
     register(
         reg,
@@ -609,7 +657,20 @@ impl Workbench {
         let ids: Vec<DocId> = (0..self.groups.len())
             .flat_map(|g| self.unpinned_docs(g))
             .collect();
+        // Each group's tabs close left to right, the active one last, so that Reopen Closed
+        // Editor finds each at the index it had when its turn came.
+        let per_group: Vec<_> = (0..self.groups.len())
+            .map(|g| {
+                let docs = self.closing_order(g, self.unpinned_docs(g), CloseOrder::Tabs);
+                (self.groups.groups()[g].id, docs)
+            })
+            .collect();
         self.confirm_dirty_in(Some(ids.clone()), window, cx, move |wb, window, cx| {
+            for (gid, docs) in per_group {
+                for id in docs {
+                    wb.remove_from_group(gid, id, cx);
+                }
+            }
             for id in ids {
                 wb.forget_document(id);
             }

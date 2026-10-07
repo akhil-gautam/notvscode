@@ -674,3 +674,23 @@ fn restored_shares_are_clamped_and_normalised() {
     g.set_sizes(&[3.0e38, 3.0e38, 3.0e38]);
     assert_eq!(g.sizes(), &before[..]);
 }
+
+#[test]
+fn open_at_puts_a_tab_at_an_index_and_pins_it_when_sticky() {
+    let mut g = EditorGroups::new();
+    for d in ['a', 'b', 'c'] {
+        g.open(d, Pinned, None);
+    }
+    g.open_at('x', Pinned, None, Some(1), false);
+    assert_eq!(show(&g), ">[a *x b c]");
+    // Past the end clamps.
+    g.open_at('y', Pinned, None, Some(9), false);
+    assert_eq!(show(&g), ">[a x b c *y]");
+    // Sticky goes into the pinned region.
+    g.open_at('p', Pinned, None, Some(0), true);
+    assert_eq!(show(&g), ">[*p a x b c y]");
+    assert_eq!(g.active_group().sticky_count(), 1);
+    // Without an index it goes right of the active tab.
+    g.open_at('z', Pinned, None, None, false);
+    assert_eq!(show(&g), ">[p *z a x b c y]");
+}

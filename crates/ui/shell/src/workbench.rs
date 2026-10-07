@@ -167,6 +167,10 @@ pub struct Workbench {
     pub(crate) selection_source: crate::navigation::SelectionSource,
     /// What the history last saw of the tabs and the text.
     pub(crate) nav_tracking: crate::navigation::NavTracking,
+    /// The editors closed lately, for Reopen Closed Editor.
+    pub(crate) recently_closed: nv_workspace::recently_closed::RecentlyClosed,
+    /// What closed files showed (cursor, scroll), to put back when they open again.
+    pub(crate) view_memento: nv_workspace::view_memento::ViewMemento,
     /// The source the pending LSP selection is shown with.
     pub(crate) pending_lsp_source: crate::navigation::SelectionSource,
     /// Which view the side bar shows.
@@ -461,6 +465,8 @@ impl Workbench {
             nav: Default::default(),
             selection_source: Default::default(),
             nav_tracking: Default::default(),
+            recently_closed: Default::default(),
+            view_memento: Default::default(),
             pending_lsp_source: crate::navigation::SelectionSource::Navigation,
             sidebar_view: Default::default(),
             search: None,

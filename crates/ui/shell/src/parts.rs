@@ -741,6 +741,7 @@ impl Workbench {
         let drop_at = self.tab_drop_line(gi, cx);
         let n_tabs = group.tabs().len();
         let descriptions = self.tab_descriptions(gi);
+        let (show_colors, show_badges) = self.decoration_switches();
         let tabs: Vec<_> = group
             .tabs()
             .iter()
@@ -769,6 +770,27 @@ impl Workbench {
                         )
                 };
                 let name = doc.file_name();
+                let decoration = self.tab_decoration(id, cx);
+                let name_color = decoration
+                    .as_ref()
+                    .filter(|_| show_colors)
+                    .and_then(|d| d.color)
+                    .map(|key| color(t, key));
+                let strike = show_colors && decoration.as_ref().is_some_and(|d| d.strikethrough);
+                let badge = decoration
+                    .as_ref()
+                    .filter(|_| show_badges)
+                    .and_then(|d| d.badge.clone());
+                let tip = decoration
+                    .as_ref()
+                    .and_then(|d| d.tooltip.as_ref())
+                    .map(|_| {
+                        let title = doc
+                            .path
+                            .as_ref()
+                            .map_or_else(|| name.to_string(), |p| p.display().to_string());
+                        crate::tab_decorations::tab_tooltip(&title, decoration.as_ref())
+                    });
                 let dragged = DraggedTab {
                     doc: id,
                     group: gi,
@@ -842,8 +864,40 @@ impl Workbench {
                             div()
                                 .flex_none()
                                 .when(tab.preview, |d| d.italic())
+                                .when(strike, |d| d.line_through())
+                                .when_some(name_color, |d, c| d.text_color(c))
                                 .child(name),
                         )
+                        .when_some(badge, |d, badge| {
+                            d.child(
+                                div()
+                                    .debug_selector(move || match gi {
+                                        0 => format!("tab-badge-{ix}"),
+                                        g => format!("tab-badge-{g}-{ix}"),
+                                    })
+                                    .flex_none()
+                                    .ml(px(l::TAB_DESCRIPTION_GAP))
+                                    .child(match badge {
+                                        crate::tab_decorations::Badge::Icon(name) => {
+                                            match Icon::ALL.iter().find(|i| i.name() == name) {
+                                                Some(i) => {
+                                                    icon(*i, px(l::TOOLBAR_ICON), st.foreground)
+                                                }
+                                                None => div(),
+                                            }
+                                        }
+                                        crate::tab_decorations::Badge::Text(text) => {
+                                            div().child(text)
+                                        }
+                                    }),
+                            )
+                        })
+                        .when_some(tip, |d, tip| {
+                            d.tooltip(move |_, cx| {
+                                cx.new(|_| crate::code_actions::ReasonTip(tip.clone()))
+                                    .into()
+                            })
+                        })
                         .when(!description.is_empty(), |d| {
                             d.child(
                                 div()

@@ -292,6 +292,23 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         self.groups[index].open(doc, mode)
     }
 
+    /// [`EditorGroups::open`] with the tab at `index` (`None`: right of the active tab) and
+    /// pinned when `sticky`: how Reopen Closed Editor puts a tab back.
+    pub fn open_at(
+        &mut self,
+        doc: D,
+        mode: OpenMode,
+        group: Option<usize>,
+        index: Option<usize>,
+        sticky: bool,
+    ) -> Option<D> {
+        let at = group
+            .filter(|g| *g < self.groups.len())
+            .unwrap_or(self.active);
+        self.set_active_group(at);
+        self.groups[at].open_at(doc, mode, index, sticky)
+    }
+
     /// `workbench.action.keepEditor`, or an edit to a preview document: pin it everywhere.
     pub fn pin(&mut self, doc: D) {
         for g in &mut self.groups {

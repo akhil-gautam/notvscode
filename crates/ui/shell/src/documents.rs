@@ -104,6 +104,8 @@ pub struct Document {
     /// is an empty placeholder), no path, never dirty, never saved.
     pub pane: Option<PaneDoc>,
     pub meta: FileMeta,
+    /// The file is gone from disk while its tab stays (VS Code's `ORPHAN` model state).
+    pub deleted: bool,
     /// The file's stamp when this document last read or wrote it: a different one on disk
     /// means the file changed behind its back.
     pub(crate) disk: Option<nv_fs::DiskStamp>,
@@ -129,6 +131,14 @@ pub struct Document {
     autosave_epoch: u64,
     /// The indentation settings last applied to the editor.
     indentation: Option<IndentSettings>,
+}
+
+/// The order a command closes several editors in (`doGetEditorsToClose`): most recently
+/// used first for Close Others and Close Saved, left to right for the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseOrder {
+    Tabs,
+    Recent,
 }
 
 /// `editor.detectIndentation`, `editor.tabSize` and `editor.insertSpaces`. VS Code touches
@@ -666,6 +676,20 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocId {
+        self.start_open_at(path, mode, create_missing, (None, false), window, cx)
+    }
+
+    /// [`Workbench::start_open`] with the tab at `index` (`None`: right of the active one),
+    /// pinned when `sticky`.
+    pub(crate) fn start_open_at(
+        &mut self,
+        path: PathBuf,
+        mode: OpenMode,
+        create_missing: bool,
+        (index, sticky): (Option<usize>, bool),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
         let options = EditorOptions {
             read_only: true,
             ..EditorOptions::default()
@@ -682,8 +706,13 @@ impl Workbench {
         if let Some(doc) = self.doc_mut(id) {
             doc.loading = true;
         }
-        let replaced = self.groups.open(id, mode, None);
+        let replaced = self.groups.open_at(id, mode, None, index, sticky);
         self.drop_unshown(replaced);
+        // A file that was closed lately comes back as it was left.
+        let group = self.groups.active_group().id;
+        if let Some(state) = self.view_memento.get(&path, group).cloned() {
+            self.queue_view_state(path.clone(), group, state);
+        }
         let task = cx.background_executor().spawn(async move {
             let loaded = nv_fs::load(&path);
             (dedupe_key(&path), loaded)
@@ -786,6 +815,7 @@ impl Workbench {
             diff: None,
             pane: None,
             meta,
+            deleted: false,
             disk: None,
             conflict: false,
             changed_on_disk: false,
@@ -1788,7 +1818,8 @@ impl Workbench {
     /// Compare the open documents' files (all, or those among `only`) with what each last
     /// read or wrote; a clean document whose file differs reloads. A dirty one is left alone:
     /// its save reports the conflict.
-    pub(crate) fn check_documents_on_disk(
+    #[doc(hidden)]
+    pub fn check_documents_on_disk(
         &mut self,
         only: Option<&[PathBuf]>,
         window: &mut Window,
@@ -1821,7 +1852,21 @@ impl Workbench {
                 for (id, known, now) in stamps {
                     // Still the same read or write; gone files keep their buffer.
                     let moved_on = wb.doc(id).is_none_or(|d| d.disk != known);
-                    if moved_on || now.is_none() || now == known {
+                    if moved_on {
+                        continue;
+                    }
+                    match now {
+                        // A file that had been read and is gone: the tab stays, marked
+                        // (`ORPHAN`), unless `workbench.editor.closeOnFileDelete` closes it.
+                        None => {
+                            if known.is_some() {
+                                wb.mark_deleted(id, window, cx);
+                            }
+                            continue;
+                        }
+                        Some(_) => wb.mark_restored(id, cx),
+                    }
+                    if now == known {
                         continue;
                     }
                     wb.reload_document(id, false, window, cx);
@@ -1830,6 +1875,38 @@ impl Workbench {
             .await;
         })
         .detach();
+    }
+
+    /// The file of `id` is gone from disk: its tab keeps the document, struck through. With
+    /// `workbench.editor.closeOnFileDelete` (default off) a clean document closes instead.
+    fn mark_deleted(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc_mut(id) else { return };
+        if !doc.deleted {
+            doc.deleted = true;
+            cx.notify();
+        }
+        let close = self
+            .settings
+            .value(concat!("workbench.editor.", "closeOnFileDelete"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if close && self.doc(id).is_some_and(|d| !d.is_dirty(cx)) {
+            for gi in (0..self.groups.len()).rev() {
+                if self.groups.groups()[gi].contains(id) {
+                    self.close(gi, id, window, cx);
+                }
+            }
+        }
+    }
+
+    /// The file of `id` is on disk again: the "(deleted)" marker goes.
+    fn mark_restored(&mut self, id: DocId, cx: &mut Context<Self>) {
+        if let Some(doc) = self.doc_mut(id)
+            && doc.deleted
+        {
+            doc.deleted = false;
+            cx.notify();
+        }
     }
 
     fn finish_write(
@@ -2010,6 +2087,20 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_docs_in(group, ids, CloseOrder::Tabs, window, cx);
+    }
+
+    /// [`Workbench::close_docs`] with `ids` in the order the editors are asked about, and
+    /// closed in `order` (the active editor always last, as `doCloseEditors` does): the order
+    /// decides the index each closed tab is remembered at.
+    pub(crate) fn close_docs_in(
+        &mut self,
+        group: usize,
+        ids: Vec<DocId>,
+        order: CloseOrder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(gid) = self.groups.groups().get(group).map(|g| g.id) else {
             return;
         };
@@ -2018,7 +2109,30 @@ impl Workbench {
             .copied()
             .filter(|id| self.closing_loses_edits(gid, *id, cx))
             .collect();
+        let ids = self.closing_order(group, ids, order);
         self.confirm_close(gid, ids, asking, Vec::new(), window, cx);
+    }
+
+    /// `ids` of `group` in the order they close: by tab or as given, the active tab last.
+    pub(crate) fn closing_order(
+        &self,
+        group: usize,
+        mut ids: Vec<DocId>,
+        order: CloseOrder,
+    ) -> Vec<DocId> {
+        let Some(g) = self.groups.groups().get(group) else {
+            return ids;
+        };
+        if order == CloseOrder::Tabs {
+            ids.sort_by_key(|d| g.index_of(*d));
+        }
+        if let Some(active) = g.active_doc()
+            && let Some(at) = ids.iter().position(|d| *d == active)
+        {
+            let active = ids.remove(at);
+            ids.push(active);
+        }
+        ids
     }
 
     /// `ids` close in group `gid` once every document of `asking` that is still unsaved has
@@ -2135,8 +2249,9 @@ impl Workbench {
                 .any(|g| g.id != gid && g.contains(id))
     }
 
-    fn remove_from_group(&mut self, gid: GroupId, id: DocId, cx: &mut Context<Self>) {
+    pub(crate) fn remove_from_group(&mut self, gid: GroupId, id: DocId, cx: &mut Context<Self>) {
         if let Some(group) = self.groups.index_of_group(gid) {
+            self.record_closed(gid, id, cx);
             self.groups.close(group, id);
             self.drop_unshown(Some(id));
             self.prune_views(id, cx);
