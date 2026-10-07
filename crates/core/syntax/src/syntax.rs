@@ -1,16 +1,22 @@
-use crate::{HighlightId, Language, input_edits};
+use crate::{HighlightId, Language, background, input_edits};
 use nv_text::{ChangeSet, Rope};
 use std::{
     collections::BTreeSet,
     ops::{ControlFlow, Range},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
-use tree_sitter::{Node, ParseOptions, ParseState, Parser, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{
+    InputEdit, Node, ParseOptions, ParseState, Parser, QueryCursor, StreamingIterator, Tree,
+};
 
-/// Parsing is synchronous in v1 (a later plan moves it to a background executor), so files
-/// above this size get no syntax tree.
+/// Files above this size get no syntax tree.
 pub const MAX_PARSE_BYTES: usize = 8 * 1024 * 1024;
+/// Texts of at least this many bytes parse on a background thread; smaller ones parse in
+/// place (with [`PARSE_TIMEOUT`]). A first guess that the perf harness (7E) tunes.
+pub const SYNC_PARSE_MAX_BYTES: usize = 1024 * 1024;
+/// A background parse that runs longer than this is abandoned like a timed-out sync one.
+pub const ASYNC_PARSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A parse that runs longer than this is abandoned and highlighting is disabled until an
 /// edit retries it: the next edit after the first timeout, then after 2, 4, … 64 edits while
 /// parses keep timing out, so a file that is simply too slow does not stall every keystroke.
@@ -30,7 +36,9 @@ pub enum DisabledReason {
 }
 
 /// One buffer's syntax tree. Edits are recorded with [`SyntaxState::edit`]; the tree is
-/// reparsed lazily on the next [`SyntaxState::tree`] or [`SyntaxState::highlights`].
+/// reparsed lazily on the next [`SyntaxState::tree`] or [`SyntaxState::highlights`]. A text
+/// of [`SYNC_PARSE_MAX_BYTES`] or more is parsed by a background job: until it returns, the
+/// last tree (edited to follow the text, so its nodes shift with it) keeps highlighting.
 pub struct SyntaxState {
     language: Arc<Language>,
     parser: Parser,
@@ -43,6 +51,20 @@ pub struct SyntaxState {
     timeouts: u32,
     /// Edits since the last timeout.
     edits_since_timeout: u32,
+    sync_max_bytes: usize,
+    async_timeout: Duration,
+    /// The running parse job (at most one) and the edits that arrived since it started: they
+    /// are replayed on its tree when it returns.
+    job: Option<background::Job>,
+    pending_edits: Vec<InputEdit>,
+    parses_started: u64,
+    job_delay: Duration,
+}
+
+impl Drop for SyntaxState {
+    fn drop(&mut self) {
+        self.cancel_job();
+    }
 }
 
 impl SyntaxState {
@@ -52,6 +74,33 @@ impl SyntaxState {
 
     /// Like [`SyntaxState::new`] with a parse time limit other than [`PARSE_TIMEOUT`].
     pub fn with_parse_timeout(language: Arc<Language>, rope: &Rope, timeout: Duration) -> Self {
+        Self::build(
+            language,
+            rope,
+            timeout,
+            SYNC_PARSE_MAX_BYTES,
+            Duration::ZERO,
+        )
+    }
+
+    /// Like [`SyntaxState::new`], parsing texts of `sync_max_bytes` or more in the
+    /// background from the first parse on (and `job_delay` for each job, in tests).
+    pub fn with_sync_limit(
+        language: Arc<Language>,
+        rope: &Rope,
+        sync_max_bytes: usize,
+        job_delay: Duration,
+    ) -> Self {
+        Self::build(language, rope, PARSE_TIMEOUT, sync_max_bytes, job_delay)
+    }
+
+    fn build(
+        language: Arc<Language>,
+        rope: &Rope,
+        timeout: Duration,
+        sync_max_bytes: usize,
+        job_delay: Duration,
+    ) -> Self {
         let mut parser = Parser::new();
         let disabled = match parser.set_language(&language.ts_language()) {
             Ok(()) => None,
@@ -67,6 +116,12 @@ impl SyntaxState {
             parse_timeout: timeout,
             timeouts: 0,
             edits_since_timeout: 0,
+            sync_max_bytes,
+            async_timeout: ASYNC_PARSE_TIMEOUT,
+            job: None,
+            pending_edits: Vec::new(),
+            parses_started: 0,
+            job_delay,
         };
         if s.disabled.is_none()
             && let Err(e) = s.language.highlight_query()
@@ -80,6 +135,36 @@ impl SyntaxState {
     /// Time limit for later parses.
     pub fn set_parse_timeout(&mut self, timeout: Duration) {
         self.parse_timeout = timeout;
+    }
+
+    /// Texts of at least this many bytes parse in the background.
+    pub fn set_sync_parse_max_bytes(&mut self, bytes: usize) {
+        self.sync_max_bytes = bytes;
+    }
+
+    pub fn set_async_parse_timeout(&mut self, timeout: Duration) {
+        self.async_timeout = timeout;
+    }
+
+    /// Tests: each job sleeps this long (until it is cancelled) before it parses.
+    #[doc(hidden)]
+    pub fn set_job_delay(&mut self, delay: Duration) {
+        self.job_delay = delay;
+    }
+
+    /// A parse job is running.
+    pub fn is_parsing(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// The tree lags the text: edits are waiting for a job, or a job is running.
+    pub fn is_stale(&self) -> bool {
+        self.dirty || self.job.is_some()
+    }
+
+    /// Background jobs started so far (tests).
+    pub fn parses_started(&self) -> u64 {
+        self.parses_started
     }
 
     pub fn language(&self) -> &Arc<Language> {
@@ -101,9 +186,18 @@ impl SyntaxState {
         if changes.len_before() != self.rope.len_bytes() {
             tracing::warn!("syntax edit does not match the tracked text; reparsing from scratch");
             self.tree = None;
-        } else if let Some(tree) = &mut self.tree {
-            for e in input_edits(&self.rope, changes, text_after) {
-                tree.edit(&e);
+            // What a running job returns describes text that is gone: its result is dropped
+            // (cancelled and forgotten), and the next parse starts from nothing.
+            self.cancel_job();
+        } else if self.tree.is_some() || self.job.is_some() {
+            let edits = input_edits(&self.rope, changes, text_after);
+            if let Some(tree) = &mut self.tree {
+                for e in &edits {
+                    tree.edit(e);
+                }
+            }
+            if self.job.is_some() {
+                self.pending_edits.extend(edits);
             }
         }
         self.rope = text_after.clone();
@@ -119,13 +213,123 @@ impl SyntaxState {
 
     /// The current tree, reparsing first if edits are pending. `None` when disabled.
     pub fn tree(&mut self) -> Option<&Tree> {
+        self.poll();
         if self.dirty {
             self.reparse();
         }
         self.tree.as_ref()
     }
 
+    /// Installs a finished job's tree (with the edits that arrived meanwhile applied to it)
+    /// and starts the one catch-up job those edits need. True when the tree changed.
+    /// [`SyntaxState::tree`] and [`SyntaxState::highlights`] call it first. For a text that
+    /// parses in the background it also starts the job a pending edit is waiting for, so the
+    /// owner's polling is enough to get a stale tree replaced.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(job) = &self.job {
+            let result = match job.rx.try_recv() {
+                Ok(result) => result,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            };
+            self.finish_job(result);
+            changed = true;
+        }
+        if self.job.is_none() && self.dirty && self.parses_in_background() {
+            self.reparse();
+        }
+        changed
+    }
+
+    /// Whether the current text is parsed by a job: at least [`SyntaxState::set_sync_parse_max_bytes`]
+    /// bytes and no more than [`MAX_PARSE_BYTES`].
+    pub fn parses_in_background(&self) -> bool {
+        (self.sync_max_bytes..=MAX_PARSE_BYTES).contains(&self.rope.len_bytes())
+    }
+
+    /// Block up to `timeout` for the running job and every catch-up job; true when idle
+    /// (tests, benches).
+    pub fn wait_idle(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now().checked_add(timeout);
+        loop {
+            self.poll();
+            if self.job.is_none() && self.dirty {
+                self.reparse();
+            }
+            let Some(job) = &self.job else {
+                return !self.dirty;
+            };
+            let wait = deadline.map_or(Duration::MAX, |d| {
+                d.saturating_duration_since(Instant::now())
+            });
+            match job.rx.recv_timeout(wait) {
+                Ok(result) => self.finish_job(result),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return false,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => self.finish_job(None),
+            }
+        }
+    }
+
+    fn cancel_job(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        self.pending_edits.clear();
+    }
+
+    fn finish_job(&mut self, result: Option<Tree>) {
+        self.job = None;
+        match result {
+            Some(mut tree) => {
+                for e in self.pending_edits.drain(..) {
+                    tree.edit(&e);
+                }
+                self.tree = Some(tree);
+                self.timeouts = 0;
+                // Edits that arrived during the job are in `dirty`: one catch-up job.
+                if self.dirty {
+                    self.reparse();
+                }
+            }
+            None => {
+                tracing::warn!(
+                    lang = self.language.config.id,
+                    "background parse failed; syntax off"
+                );
+                self.pending_edits.clear();
+                self.tree = None;
+                self.dirty = false;
+                self.disabled = Some(DisabledReason::Timeout);
+                self.timeouts = self.timeouts.saturating_add(1);
+                self.edits_since_timeout = 0;
+            }
+        }
+    }
+
+    /// Starts the background parse of the current text. With one running the state stays
+    /// dirty and the catch-up job starts when it returns.
+    fn start_job(&mut self) -> bool {
+        // The old tree has every edit so far, so none is pending any more.
+        self.pending_edits.clear();
+        let Some(job) = background::spawn(
+            &self.language,
+            self.rope.clone(),
+            self.tree.clone(),
+            self.async_timeout,
+            self.job_delay,
+        ) else {
+            return false;
+        };
+        self.job = Some(job);
+        self.parses_started += 1;
+        true
+    }
+
     fn reparse(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
         self.dirty = false;
         if matches!(
             self.disabled,
@@ -139,6 +343,9 @@ impl SyntaxState {
             return;
         }
         self.disabled = None;
+        if self.rope.len_bytes() >= self.sync_max_bytes && self.start_job() {
+            return;
+        }
         // A timeout past the clock's range means no deadline.
         let deadline = Instant::now().checked_add(self.parse_timeout);
         let mut on_progress = |_: &ParseState| {

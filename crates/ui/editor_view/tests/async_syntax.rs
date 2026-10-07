@@ -1,0 +1,93 @@
+//! The view polls for a background parse of a big text while one runs, repaints when its
+//! tree arrives, and has no timer when nothing parses.
+use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
+use nv_editor::testing::{editor_with, type_into};
+use nv_editor::{Editor, EditorOptions};
+use nv_editor_view::{EditorStyle, EditorView, SYNTAX_POLL_INTERVAL};
+use nv_theme::Theme;
+use std::time::{Duration, Instant};
+
+fn big_source() -> String {
+    "fn f(a: u32) -> u32 { let x = [1, 2, 3]; if a > 2 { return a; } x[0] }\n".repeat(17_500)
+}
+
+fn open(cx: &mut TestAppContext, editor: Editor) -> (Entity<EditorView>, &mut VisualTestContext) {
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(
+            editor,
+            EditorStyle::from_theme(&Theme::dark_2026()),
+            window,
+            cx,
+        )
+    });
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// Tick the poll timer until the view stops polling; the parse thread runs in real time.
+fn tick_until_idle(view: &Entity<EditorView>, cx: &mut VisualTestContext) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while view.read_with(cx, |v, _| v.syntax_poll_active()) {
+        assert!(Instant::now() < end, "the parse did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        cx.executor().advance_clock(SYNTAX_POLL_INTERVAL);
+        cx.run_until_parked();
+    }
+}
+
+fn frame(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_view_repaints_when_the_background_parse_finishes(cx: &mut TestAppContext) {
+    let src = big_source();
+    let editor = editor_with(&format!("|{src}"), Some("rust"), EditorOptions::default());
+    let (view, cx) = open(cx, editor);
+    // The first parse of the big text is a job the view polls for.
+    assert!(view.read_with(cx, |v, _| v.syntax_poll_active()));
+    tick_until_idle(&view, cx);
+    assert!(!view.read_with(cx, |v, _| v.editor().syntax_parsing()));
+    frame(cx);
+    // An edit: the stale tree still highlights, the view schedules the poll.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| type_into(ed, "x"));
+    });
+    assert!(view.read_with(cx, |v, _| v.syntax_poll_active()));
+    frame(cx);
+    let spans = view.update(cx, |v, cx| v.update_editor(cx, |ed| ed.highlights(0..200)));
+    assert!(!spans.is_empty());
+    let builds = view.read_with(cx, |v, _| v.row_builds());
+    tick_until_idle(&view, cx);
+    frame(cx);
+    assert!(
+        view.read_with(cx, |v, _| v.row_builds()) > builds,
+        "repainted"
+    );
+    assert!(!view.read_with(cx, |v, _| v.syntax_poll_active()));
+    assert!(!view.read_with(cx, |v, _| v.editor().syntax_parsing()));
+}
+
+#[gpui::test]
+fn no_poll_task_runs_for_an_idle_editor(cx: &mut TestAppContext) {
+    let editor = editor_with("|fn a() {}\n", Some("rust"), EditorOptions::default());
+    let (view, cx) = open(cx, editor);
+    assert!(!view.read_with(cx, |v, _| v.syntax_poll_active()));
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| type_into(ed, "x"));
+    });
+    assert!(!view.read_with(cx, |v, _| v.syntax_poll_active()));
+    frame(cx);
+    let builds = view.read_with(cx, |v, _| v.row_builds());
+    cx.executor().advance_clock(SYNTAX_POLL_INTERVAL * 4);
+    cx.run_until_parked();
+    frame(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.row_builds()), builds);
+    assert!(!view.read_with(cx, |v, _| v.syntax_poll_active()));
+}

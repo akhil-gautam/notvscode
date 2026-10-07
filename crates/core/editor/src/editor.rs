@@ -443,6 +443,28 @@ impl Editor {
         )
     }
 
+    /// A background parse is running, or edits wait for one (a big text): the view polls
+    /// [`Editor::poll_syntax`] until this is false. Never true for a text that parses in place.
+    pub fn syntax_parsing(&self) -> bool {
+        self.syntax
+            .as_ref()
+            .is_some_and(|s| s.is_parsing() || (s.is_stale() && s.parses_in_background()))
+    }
+
+    /// Takes in the tree a finished background parse produced and starts the next one if
+    /// edits arrived meanwhile. True when the tree changed: what was derived from the old one
+    /// (outline, bracket colours, sticky lines) is dropped and the view repaints.
+    pub fn poll_syntax(&mut self) -> bool {
+        let changed = self.syntax.as_mut().is_some_and(|s| s.poll());
+        if changed {
+            self.symbols = None;
+            self.brackets.reset();
+            self.sticky_models.clear();
+            self.highlight_cache = Default::default();
+        }
+        changed
+    }
+
     pub fn syntax(&mut self) -> Option<&mut SyntaxState> {
         self.syntax.as_mut()
     }

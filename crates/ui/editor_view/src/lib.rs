@@ -32,4 +32,4 @@ pub use style::{
     GuideStyle, HighlightStyle, InlayStyle, MessageStyle, MinimapStyle, SemanticPaint, StickyStyle,
     TokenPaint,
 };
-pub use view::{CONTEXT_KEYS, DecorationState, EditorEvent, EditorView};
+pub use view::{CONTEXT_KEYS, DecorationState, EditorEvent, EditorView, SYNTAX_POLL_INTERVAL};

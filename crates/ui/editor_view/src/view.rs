@@ -25,6 +25,9 @@ use std::{
 
 /// VS Code's cursor blink interval.
 pub const BLINK_INTERVAL: Duration = Duration::from_millis(500);
+/// While a background syntax parse runs the view asks for its result this often (no
+/// cross-thread wake-up is needed). A first guess the perf harness (7E) tunes.
+pub const SYNTAX_POLL_INTERVAL: Duration = Duration::from_millis(30);
 /// Drag autoscroll tick (VS Code steps on each animation frame).
 const AUTOSCROLL_TICK: Duration = Duration::from_millis(16);
 /// VS Code `editor.fastScrollSensitivity` (default 5): the wheel multiplier while alt is held.
@@ -301,6 +304,8 @@ pub struct EditorView {
     /// stale does nothing.
     pub(crate) fold_reveal_epoch: u64,
     pub(crate) fold_refresh_epoch: u64,
+    /// A task is polling the editor for a finished background parse.
+    syntax_poll_active: bool,
     /// The paints the editor's semantic tokens' style numbers index.
     pub(crate) semantic_palette: Vec<crate::style::SemanticPaint>,
     /// The colour of each zone's arrow.
@@ -379,6 +384,7 @@ impl EditorView {
             fold_press: None,
             fold_reveal_epoch: 0,
             fold_refresh_epoch: 0,
+            syntax_poll_active: false,
             sticky: Default::default(),
             sticky_epoch: 0,
             overview_cache: None,
@@ -422,6 +428,7 @@ impl EditorView {
         };
         this.sync_folding_options();
         this.sync_display_options();
+        this.start_syntax_poll(cx);
         if this.editor.is_large_file() {
             // Nobody has subscribed yet: say it once the creating update is over.
             cx.spawn(async move |this, cx| {
@@ -613,6 +620,7 @@ impl EditorView {
         self.max_line_width = 0.0;
         self.reveal_x = false;
         self.autoscroll = None;
+        self.start_syntax_poll(cx);
         cx.emit(EditorEvent::Changed);
         if self.editor.is_large_file() {
             cx.emit(EditorEvent::LargeFileNotice);
@@ -836,6 +844,43 @@ impl EditorView {
             .collect()
     }
 
+    /// While the editor's background parse runs (a big text), ask for its result every
+    /// [`SYNTAX_POLL_INTERVAL`] and repaint when the tree changed. One task at a time; it
+    /// ends when parsing does, so an idle view has no timer.
+    pub(crate) fn start_syntax_poll(&mut self, cx: &mut Context<Self>) {
+        if self.syntax_poll_active || !self.editor.syntax_parsing() {
+            return;
+        }
+        self.syntax_poll_active = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SYNTAX_POLL_INTERVAL).await;
+                let more = this
+                    .update(cx, |this, cx| {
+                        if this.editor.poll_syntax() {
+                            // The shaped rows carry the old tree's highlights.
+                            this.forget_rows();
+                            this.cache.clear();
+                            cx.notify();
+                        }
+                        let more = this.editor.syntax_parsing();
+                        this.syntax_poll_active = more;
+                        more
+                    })
+                    .unwrap_or(false);
+                if !more {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A task is polling for a finished background parse (tests).
+    pub fn syntax_poll_active(&self) -> bool {
+        self.syntax_poll_active
+    }
+
     /// The next frame builds its rows again.
     fn forget_rows(&mut self) {
         if let Some(l) = &mut self.layout {
@@ -873,6 +918,7 @@ impl EditorView {
             if before.0 != after.0 {
                 self.schedule_fold_refresh(cx);
                 self.schedule_sticky_refresh(cx);
+                self.start_syntax_poll(cx);
             }
             if before.1 != after.1 {
                 self.schedule_fold_reveal(cx);
@@ -902,6 +948,7 @@ impl EditorView {
             // changes, whoever made them.
             self.schedule_fold_refresh(cx);
             self.schedule_sticky_refresh(cx);
+            self.start_syntax_poll(cx);
             if *self.editor.selections() != selections {
                 self.schedule_fold_reveal(cx);
             }
