@@ -352,6 +352,14 @@ impl Workbench {
         nv_fs::write_atomic(&path, changed.as_bytes())
             .map_err(|e| strings::error_while_editing(&e.to_string()))?;
         load_user_keybindings(cx, &path);
+        // Every other window's Keyboard Shortcuts editor shows what was just written (this
+        // window's is refreshed by the caller, which also reveals the row).
+        let here = self.window;
+        crate::settings::for_each_workbench(cx, move |wb, _, cx| {
+            if wb.window != here {
+                wb.sync_keybindings_editor(None, cx);
+            }
+        });
         // A keybindings.json open in a tab shows what was just written.
         self.check_documents_on_disk(None, window, cx);
         Ok(())

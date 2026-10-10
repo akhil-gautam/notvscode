@@ -75,7 +75,8 @@ fn a_user_minus_entry_removes_the_default_binding_from_the_bound_rows_and_the_co
         model(r#"[ { "key": "cmd+b", "command": "-workbench.action.toggleSidebarVisibility" } ]"#);
     let r = row(&m, "workbench.action.toggleSidebarVisibility");
     assert_eq!(r.key, None);
-    assert!(r.is_default);
+    // It had a default rule, so it is not a "default" row: Reset restores the key.
+    assert!(!r.is_default);
     assert_eq!(m.rows("", Sort::Alphabetical, Show::All).len(), 5);
     // The removal's own entry is not a row.
     assert!(

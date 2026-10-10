@@ -833,3 +833,86 @@ fn show_system_and_show_user_filter_by_source(cx: &mut TestAppContext) {
     assert_eq!(read(&h, cx, |e| e.query().to_string()), "@source:system");
     assert!(read(&h, cx, |e| e.shown_count()) > 1000);
 }
+
+const EA: &str = "    { \"key\": \"cmd+1\", \"command\": \"my.a\" }";
+const EB: &str = "    { \"key\": \"cmd+2\", \"command\": \"my.b\" }";
+const EC: &str = "    { \"key\": \"cmd+3\", \"command\": \"my.c\" }";
+
+fn entries_file(entries: &[&str]) -> String {
+    format!("[\n{}\n]", entries.join(",\n"))
+}
+
+fn menu_action(h: &Harness, cx: &mut TestAppContext, pos: usize, action: &str) {
+    let ed = view(h, cx);
+    h.window
+        .update(cx, |_, window, cx| {
+            ed.update(cx, |e, cx| {
+                e.open_menu(pos, gpui::point(gpui::px(300.), gpui::px(200.)), window, cx)
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    click_for(h, cx, "kb-menu", action);
+}
+
+/// The file changes under an open editor (another window, a tab, another program): Remove,
+/// Reset and Change act on the entry that is in the file now, not on the one at the position
+/// the table remembers.
+#[gpui::test]
+fn remove_after_an_external_edit_deletes_the_right_entry(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = keybindings(&h, cx, &entries_file(&[EA, EB, EC]));
+    open(&h, cx);
+    query(&h, cx, "my.b");
+    let pos = position(&h, cx, "my.b", Some("cmd+2"));
+    std::fs::write(&path, entries_file(&[EB, EC])).unwrap();
+    menu_action(&h, cx, pos, "remove");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), entries_file(&[EC]));
+}
+
+#[gpui::test]
+fn reset_after_an_external_edit_deletes_the_right_entries(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let minus = "    { \"key\": \"cmd+2\", \"command\": \"-my.b\" }";
+    let path = keybindings(&h, cx, &entries_file(&[EA, EB, EC]));
+    open(&h, cx);
+    query(&h, cx, "my.b");
+    let pos = position(&h, cx, "my.b", Some("cmd+2"));
+    std::fs::write(&path, entries_file(&[EB, minus, EC])).unwrap();
+    menu_action(&h, cx, pos, "reset");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), entries_file(&[EC]));
+}
+
+#[gpui::test]
+fn a_changed_binding_after_an_external_edit_is_written_to_the_right_entry(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = keybindings(&h, cx, &entries_file(&[EA, EB, EC]));
+    open(&h, cx);
+    query(&h, cx, "my.b");
+    let pos = position(&h, cx, "my.b", Some("cmd+2"));
+    std::fs::write(&path, entries_file(&[EC, EA, EB])).unwrap();
+    select(&h, cx, pos);
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.simulate_keystrokes(h.any, "cmd-9");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    let eb9 = "    { \"key\": \"cmd+9\", \"command\": \"my.b\" }";
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        entries_file(&[EC, EA, eb9])
+    );
+}
+
+#[gpui::test]
+fn an_external_change_refreshes_the_open_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = keybindings(&h, cx, &entries_file(&[EA, EB]));
+    open(&h, cx);
+    query(&h, cx, "my.b");
+    assert_eq!(read(&h, cx, |e| e.row_key(0)).as_deref(), Some("cmd+2"));
+    let eb5 = "    { \"key\": \"cmd+5\", \"command\": \"my.b\" }";
+    std::fs::write(&path, entries_file(&[EA, eb5])).unwrap();
+    cx.update(nv_shell::simulate_keybindings_file_change);
+    cx.run_until_parked();
+    assert_eq!(read(&h, cx, |e| e.row_key(0)).as_deref(), Some("cmd+5"));
+}

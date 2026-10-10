@@ -50,6 +50,7 @@ pub fn skipped_message(report: &LoadReport) -> Option<String> {
 /// reported in the status bar ([`skipped_message`]).
 pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
     cx.set_global(UserKeybindingsFile(path.to_path_buf()));
+    watch_user_keybindings(cx, path);
     // Loading again replaces the user layer: a file that changed (or is gone) gives back the
     // default bindings it had removed.
     cx.global_mut::<KeymapGlobal>().keymap.clear_user_layer();
@@ -86,6 +87,43 @@ pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
     }
     publish_message(cx, message);
     Some(report)
+}
+
+/// The watch on the user's `keybindings.json`: an edit made elsewhere (another window, a tab,
+/// another program) reloads the keymap and refreshes every open Keyboard Shortcuts editor.
+#[derive(Default)]
+struct KeybindingsWatch(Option<crate::settings::SettingsWatch>);
+impl Global for KeybindingsWatch {}
+
+fn watch_user_keybindings(cx: &mut App, path: &Path) {
+    let mut watch = cx.default_global::<KeybindingsWatch>().0.take();
+    match &mut watch {
+        Some(w) => w.follow(cx, path, reload_user_keybindings),
+        None => {
+            watch = Some(crate::settings::SettingsWatch::new(
+                cx,
+                path,
+                reload_user_keybindings,
+            ))
+        }
+    }
+    cx.global_mut::<KeybindingsWatch>().0 = watch;
+}
+
+/// The file changed: load it again and hand every Keyboard Shortcuts editor the new keymap.
+pub(crate) fn reload_user_keybindings(cx: &mut App) {
+    let Some(path) = cx.try_global::<UserKeybindingsFile>().map(|f| f.0.clone()) else {
+        return;
+    };
+    load_user_keybindings(cx, &path);
+    crate::settings::for_each_workbench(cx, |wb, _, cx| wb.sync_keybindings_editor(None, cx));
+}
+
+/// Pretend `keybindings.json` changed on disk. For tests (the watches do not run under the
+/// test scheduler).
+#[doc(hidden)]
+pub fn simulate_keybindings_file_change(cx: &mut App) {
+    reload_user_keybindings(cx);
 }
 
 /// Every window shows `message`; new ones read the global. After the current update: a reload

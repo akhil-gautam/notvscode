@@ -145,68 +145,83 @@ fn remove_default(text: &str, row: &KeybindingRow) -> Result<String, EditError> 
     )
 }
 
+/// The index, in `text` as it is now, of the user's entry for `row`: the bundle's
+/// `findUserKeybindingEntryIndex` (the first entry with the row's command and the same `when`;
+/// WB `findUserKeybindingEntryIndex` in `KeybindingsEditingService`). The key is not part of
+/// the bundle's match; among several entries that do match, the one with the row's own key is
+/// taken first so that a command bound twice does not lose the wrong binding. Never a position
+/// remembered from when the model was built: the file may have changed since.
+fn find_user_entry(text: &str, row: &KeybindingRow) -> Option<usize> {
+    let all = entries(text);
+    let mut matching = all.iter().filter(|(_, _, command, when)| {
+        *command == row.command && same_when(when.as_deref(), row.when.as_deref())
+    });
+    let by_key = matching
+        .clone()
+        .find(|(_, key, _, _)| same_keys(key.as_deref(), row.key.as_deref()));
+    by_key.or_else(|| matching.next()).map(|e| e.0)
+}
+
 /// Gives `row` the key `key` and the `when` clause `when`: in place when the file has an entry of
-/// the rule, else as a new entry (and, for a default rule, the entry that removes the default).
+/// the rule, else as a new entry; for a default rule with a key, the entry that removes the
+/// default key follows in both cases (`doEditKeybinding`).
 pub fn edit_keybinding(
     text: &str,
     row: &KeybindingRow,
     key: &str,
     when: Option<&str>,
 ) -> Result<String, EditError> {
-    let in_place = row.user_index.or_else(|| {
-        entries(text)
-            .iter()
-            .find(|(_, _, command, w)| {
-                *command == row.command && same_when(w.as_deref(), row.when.as_deref())
-            })
-            .map(|e| e.0)
-    });
-    if let Some(index) = in_place {
-        let when = when.map(str::trim).filter(|w| !w.is_empty());
-        let json_when = when.map(json_string);
-        let out = nv_jsonc::set_array_element_property(text, index, "key", Some(&json_string(key)))
-            .and_then(|t| {
-                nv_jsonc::set_array_element_property(&t, index, "when", json_when.as_deref())
-            });
-        return out.ok_or_else(|| refusal(text));
-    }
-    let added = add_keybinding(text, key, &row.command, when)?;
+    let out = match find_user_entry(text, row) {
+        Some(index) => {
+            let when = when.map(str::trim).filter(|w| !w.is_empty());
+            let json_when = when.map(json_string);
+            nv_jsonc::set_array_element_property(text, index, "key", Some(&json_string(key)))
+                .and_then(|t| {
+                    nv_jsonc::set_array_element_property(&t, index, "when", json_when.as_deref())
+                })
+                .ok_or_else(|| refusal(text))?
+        }
+        None => add_keybinding(text, key, &row.command, when)?,
+    };
     if row.is_default && row.key.is_some() {
-        remove_default(&added, row)
+        remove_default(&out, row)
     } else {
-        Ok(added)
+        Ok(out)
     }
 }
 
-/// Removes the key from `row`: a default rule gets the `-<command>` entry, a user rule goes.
+/// Removes the key from `row`: a default rule gets the `-<command>` entry, a user rule goes (an
+/// entry that is no longer there leaves the file as it is).
 pub fn remove_keybinding(text: &str, row: &KeybindingRow) -> Result<String, EditError> {
-    if let Some(index) = row.user_index {
-        return nv_jsonc::remove_array_element(text, index).ok_or_else(|| refusal(text));
+    if row.is_default {
+        if row.key.is_none() {
+            // Nothing to remove, but a file that cannot be edited is still reported.
+            return append(text, "null").map(|_| text.to_string());
+        }
+        return remove_default(text, row);
     }
-    if row.key.is_none() {
-        // Nothing to remove, but a file that cannot be edited is still reported.
-        return append(text, "null").map(|_| text.to_string());
+    match find_user_entry(text, row) {
+        Some(index) => nv_jsonc::remove_array_element(text, index).ok_or_else(|| refusal(text)),
+        None => Ok(text.to_string()),
     }
-    remove_default(text, row)
 }
 
 /// Puts `row`'s command back to its defaults: a user rule is deleted together with the entries
-/// that removed the command's default keys.
+/// that removed the command's default keys (`doResetKeybinding`; a default row is left alone).
 pub fn reset_keybinding(text: &str, row: &KeybindingRow) -> Result<String, EditError> {
-    if row.user_index.is_none() && row.key.is_some() {
-        // A default rule as it is.
+    if row.is_default {
         return Ok(text.to_string());
     }
+    let mut out = match find_user_entry(text, row) {
+        Some(index) => nv_jsonc::remove_array_element(text, index).ok_or_else(|| refusal(text))?,
+        None => text.to_string(),
+    };
     let minus = format!("-{}", row.command);
-    let mut doomed: Vec<usize> = entries(text)
+    let doomed: Vec<usize> = entries(&out)
         .into_iter()
         .filter(|(_, _, command, _)| *command == minus)
         .map(|e| e.0)
         .collect();
-    doomed.extend(row.user_index);
-    doomed.sort_unstable();
-    doomed.dedup();
-    let mut out = text.to_string();
     for index in doomed.into_iter().rev() {
         out = nv_jsonc::remove_array_element(&out, index).ok_or_else(|| refusal(text))?;
     }

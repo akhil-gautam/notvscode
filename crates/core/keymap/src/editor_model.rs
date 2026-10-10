@@ -191,6 +191,10 @@ impl EditorModel {
         }
         let bound: std::collections::HashSet<&str> =
             rows.iter().map(|r| r.command.as_str()).collect();
+        // A command with no key that never had a default rule is a default row; one whose
+        // default keys the user removed is not (Reset then restores them).
+        let had_default: std::collections::HashSet<&str> =
+            defaults.bindings().map(|b| b.command.as_str()).collect();
         let mut unassigned: Vec<KeybindingRow> = commands
             .iter()
             .filter(|(id, _, _)| !bound.contains(id.as_str()))
@@ -201,7 +205,7 @@ impl EditorModel {
                 key: None,
                 when: None,
                 source: Source::System,
-                is_default: true,
+                is_default: !had_default.contains(id.as_str()),
                 user_index: None,
             })
             .collect();
