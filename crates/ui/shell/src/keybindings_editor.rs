@@ -191,6 +191,8 @@ pub struct KeybindingsEditor {
     /// changes), and how many were built.
     row_text: RefCell<HashMap<usize, Rc<RowText>>>,
     row_text_builds: Cell<usize>,
+    /// How many times the model was replaced (for tests: one write is one rebuild).
+    model_sets: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -278,6 +280,7 @@ impl KeybindingsEditor {
             drawn: Rc::new(RefCell::new(BTreeSet::new())),
             row_text: RefCell::new(HashMap::new()),
             row_text_builds: Cell::new(0),
+            model_sets: 0,
             _subscriptions: subscriptions,
         };
         editor.refresh(true, cx);
@@ -576,6 +579,7 @@ impl KeybindingsEditor {
             .and_then(|p| self.row_at(p))
             .map(|r| (r.command.clone(), r.key.clone(), r.when.clone()));
         self.model = model;
+        self.model_sets += 1;
         self.row_text.borrow_mut().clear();
         self.shown_for = None;
         self.refresh(false, cx);
@@ -984,6 +988,12 @@ impl KeybindingsEditor {
     }
 
     // --- drawing ---
+
+    /// How many times the model was replaced.
+    #[doc(hidden)]
+    pub fn model_sets(&self) -> usize {
+        self.model_sets
+    }
 
     /// How many rows' texts were built (for tests: drawing again builds none).
     #[doc(hidden)]

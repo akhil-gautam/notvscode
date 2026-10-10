@@ -1218,3 +1218,36 @@ fn a_double_clicked_row_leaves_the_define_widget_focused_and_blur_cancels_it(
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "[\n]");
 }
+
+/// A write rebuilds the model once per window: the watcher's echo of the app's own write
+/// finds the text already loaded and does nothing.
+#[gpui::test]
+fn our_own_write_rebuilds_the_model_once(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = keybindings(&h, cx, "[\n]");
+    open(&h, cx);
+    query(&h, cx, "workbench.action.togglePanel");
+    let pos = position(&h, cx, "workbench.action.togglePanel", Some("cmd+j"));
+    select(&h, cx, pos);
+    let before = read(&h, cx, |e| e.model_sets());
+    run(&h, cx, "keybindings.editor.removeKeybinding");
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("-workbench.action.togglePanel")
+    );
+    let written = read(&h, cx, |e| e.model_sets());
+    assert_eq!(written, before + 1, "the write rebuilds the model once");
+    cx.update(nv_shell::simulate_keybindings_file_change);
+    cx.run_until_parked();
+    assert_eq!(
+        read(&h, cx, |e| e.model_sets()),
+        written,
+        "the watcher echo rebuilds nothing"
+    );
+    // A real external change still does.
+    std::fs::write(&path, "[\n]").unwrap();
+    cx.update(nv_shell::simulate_keybindings_file_change);
+    cx.run_until_parked();
+    assert_eq!(read(&h, cx, |e| e.model_sets()), written + 1);
+}

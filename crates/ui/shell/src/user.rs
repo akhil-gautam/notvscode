@@ -33,6 +33,11 @@ pub fn user_keybindings_file(cx: &App) -> Option<PathBuf> {
 pub struct UserKeybindingsMessage(pub Option<String>);
 impl Global for UserKeybindingsMessage {}
 
+/// The text of `keybindings.json` the keymap was last loaded from: a watch event for a file
+/// that still holds it (the app's own write, already shown) loads nothing again.
+struct LoadedKeybindingsText(Option<String>);
+impl Global for LoadedKeybindingsText {}
+
 /// "N keybindings in keybindings.json were skipped", for invalid entries and unknown
 /// commands; `None` when there were none.
 pub fn skipped_message(report: &LoadReport) -> Option<String> {
@@ -57,6 +62,7 @@ pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
     let json = match std::fs::read_to_string(path) {
         Ok(json) => json,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            cx.set_global(LoadedKeybindingsText(None));
             publish_message(cx, None);
             return None;
         }
@@ -65,6 +71,7 @@ pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
             return None;
         }
     };
+    cx.set_global(LoadedKeybindingsText(Some(json.clone())));
     let registered: Vec<&'static str> = cx
         .global::<Commands>()
         .0
@@ -115,6 +122,14 @@ pub(crate) fn reload_user_keybindings(cx: &mut App) {
     let Some(path) = cx.try_global::<UserKeybindingsFile>().map(|f| f.0.clone()) else {
         return;
     };
+    // Our own write (or a touch that changed nothing) is already loaded and shown.
+    let now = std::fs::read_to_string(&path).ok();
+    if cx
+        .try_global::<LoadedKeybindingsText>()
+        .is_some_and(|loaded| loaded.0 == now)
+    {
+        return;
+    }
     load_user_keybindings(cx, &path);
     crate::settings::for_each_workbench(cx, |wb, _, cx| wb.sync_keybindings_editor(None, cx));
 }
