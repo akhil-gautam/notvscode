@@ -41,6 +41,8 @@ pub const EDITOR_CONTEXT: MenuId = MenuId("EditorContext");
 pub const EDITOR_TITLE_CONTEXT: MenuId = MenuId("EditorTitleContext");
 /// A row (or the empty area) of the Explorer.
 pub const EXPLORER_CONTEXT: MenuId = MenuId("ExplorerContext");
+/// A row (or group row) of the Explorer's Open Editors view (`MenuId.OpenEditorsContext`).
+pub const OPEN_EDITORS_CONTEXT: MenuId = MenuId("OpenEditorsContext");
 /// The tab menu's "Split & Move" submenu (`MenuId.EditorSplitMoveSubmenu`).
 pub const EDITOR_SPLIT_MOVE_SUBMENU: MenuId = MenuId("EditorSplitMoveSubmenu");
 /// A row of the Search view's results.
@@ -322,6 +324,108 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "Split & Move",
         "5_split",
         15.,
+    ),
+    // MenuId.OpenEditorsContext (the Open Editors view). `Reopen Editor With...` needs a second
+    // editor type to choose from, and Revert File / Compare with Saved have no command yet:
+    // they show once their commands are registered.
+    cmd(
+        OPEN_EDITORS_CONTEXT,
+        "explorer.openToSide",
+        "Open to the Side",
+        "navigation",
+        10.,
+        "resourceScheme == file || resourceScheme == untitled",
+        "",
+    ),
+    cmd(
+        OPEN_EDITORS_CONTEXT,
+        "copyFilePath",
+        "Copy Path",
+        "1_cutcopypaste",
+        10.,
+        "isFileSystemResource",
+        "",
+    ),
+    cmd(
+        OPEN_EDITORS_CONTEXT,
+        "copyRelativeFilePath",
+        "Copy Relative Path",
+        "1_cutcopypaste",
+        20.,
+        "isFileSystemResource",
+        "",
+    ),
+    cmd(
+        OPEN_EDITORS_CONTEXT,
+        "workbench.action.files.save",
+        "Save",
+        "2_save",
+        10.,
+        "resourceScheme == untitled || (!groupFocusedInOpenEditors && !readonlyEditorFocusedInOpenEditors && !autoSaveAfterShortDelayContext)",
+        "dirtyEditorFocusedInOpenEditors",
+    ),
+    cmd(
+        OPEN_EDITORS_CONTEXT,
+        "workbench.action.files.revert",
+        "Revert File",
+        "2_save",
+        20.,
+        "!groupFocusedInOpenEditors && !readonlyEditorFocusedInOpenEditors && resourceScheme != untitled && !autoSaveAfterShortDelayContext",
+        "dirtyEditorFocusedInOpenEditors",
+    ),
+    cmd(
+        OPEN_EDITORS_CONTEXT,
+        "workbench.files.action.saveAllInGroup",
+        "Save All",
+        "2_save",
+        30.,
+        "groupFocusedInOpenEditors",
+        "dirtyWorkingCopies",
+    ),
+    cmd(
+        OPEN_EDITORS_CONTEXT,
+        "workbench.files.action.compareWithSaved",
+        "Compare with Saved",
+        "3_compare",
+        10.,
+        "isFileSystemResource && !autoSaveAfterShortDelayContext",
+        "dirtyEditorFocusedInOpenEditors",
+    ),
+    cmd(
+        OPEN_EDITORS_CONTEXT,
+        "workbench.action.closeActiveEditor",
+        "Close",
+        "4_close",
+        10.,
+        "!groupFocusedInOpenEditors",
+        "",
+    ),
+    cmd(
+        OPEN_EDITORS_CONTEXT,
+        "workbench.action.closeOtherEditors",
+        "Close Others",
+        "4_close",
+        20.,
+        "!groupFocusedInOpenEditors",
+        "",
+    ),
+    cmd(
+        OPEN_EDITORS_CONTEXT,
+        "workbench.action.closeUnmodifiedEditors",
+        "Close Saved",
+        "4_close",
+        30.,
+        "",
+        "",
+    ),
+    cmd(
+        OPEN_EDITORS_CONTEXT,
+        "workbench.action.closeEditorsInGroup",
+        "Close All",
+        "4_close",
+        40.,
+        "",
+        "",
     ),
     // MenuId.EditorSplitMoveSubmenu (a row of groups has no Up / Down / Above / Below)
     cmd(
@@ -811,6 +915,12 @@ pub const MENU_ITEMS: &[MenuItem] = &[
 /// The context keys the rows' `when` and `precondition` clauses read besides the ones the
 /// workbench sets for keybindings ([`crate::CONTEXT_KEYS`]); each menu's source sets them.
 pub const MENU_CONTEXT_KEYS: &[&str] = &[
+    "groupFocusedInOpenEditors",
+    "dirtyEditorFocusedInOpenEditors",
+    "readonlyEditorFocusedInOpenEditors",
+    "autoSaveAfterShortDelayContext",
+    "dirtyWorkingCopies",
+    "resourceScheme",
     "panelTabMenu",
     "panelPinnedMany",
     "panelTabPinned",
@@ -1368,6 +1478,91 @@ impl Workbench {
                 restore: Restore::ActiveEditor,
                 label_arg: None,
                 target: MenuTarget::Doc(id),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The Open Editors menu (`MenuId.OpenEditorsContext`) for a right click at `position` on
+    /// row `ix`. It acts on that editor (`{ group, doc }`) without activating it; on a group
+    /// row it acts on that group.
+    pub(crate) fn show_open_editors_context_menu(
+        &mut self,
+        ix: usize,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::open_editors::{Row, rows_in};
+        let order = self.open_editors_sort_order();
+        let Some(row) = rows_in(self, order, ix..ix + 1, cx).pop() else {
+            return;
+        };
+        self.open_editors.cursor = Some(ix);
+        let mut keys = ContextKeys::new();
+        for key in ["editorFocus", "editorTextFocus", "textInputFocus"] {
+            keys.set_bool(key, false);
+        }
+        keys.set_bool("listFocus", true);
+        keys.set_bool("openEditorsFocus", true);
+        keys.set_bool(
+            "dirtyWorkingCopies",
+            self.documents.iter().any(|d| d.is_dirty(cx)),
+        );
+        let settings = self.settings.settings();
+        keys.set_bool(
+            "autoSaveAfterShortDelayContext",
+            settings.files.auto_save == nv_settings::AutoSave::AfterDelay
+                && settings.files.auto_save_delay <= 1000,
+        );
+        let (group, doc, args) = match row {
+            Row::Group { group, .. } => {
+                keys.set_bool("groupFocusedInOpenEditors", true);
+                let gi = self.groups.index_of_group(group).unwrap_or_default();
+                let doc = self.groups.groups().get(gi).and_then(|g| g.active_doc());
+                let args = match doc {
+                    Some(doc) => crate::groups::target_args(gi, doc),
+                    None => Args(serde_json::Value::Null),
+                };
+                (gi, None, args)
+            }
+            Row::Editor {
+                group, doc, dirty, ..
+            } => {
+                let gi = self.groups.index_of_group(group).unwrap_or_default();
+                let d = self.doc(doc);
+                keys.set_bool("groupFocusedInOpenEditors", false);
+                keys.set_bool("dirtyEditorFocusedInOpenEditors", dirty);
+                keys.set_bool(
+                    "readonlyEditorFocusedInOpenEditors",
+                    d.is_some_and(|d| d.meta.read_only),
+                );
+                keys.set_bool("isFileSystemResource", d.is_some_and(|d| d.path.is_some()));
+                keys.set(
+                    "resourceScheme",
+                    if d.is_some_and(|d| d.path.is_some()) {
+                        "file"
+                    } else {
+                        "untitled"
+                    },
+                );
+                (gi, Some(doc), crate::groups::target_args(gi, doc))
+            }
+        };
+        let _ = group;
+        self.show_context_menu(
+            MenuRequest {
+                menu: OPEN_EDITORS_CONTEXT,
+                keys,
+                args,
+                anchor: pointer_anchor(position),
+                restore: Restore::Previous,
+                label_arg: None,
+                target: match doc {
+                    Some(doc) => MenuTarget::Doc(doc),
+                    None => MenuTarget::Global,
+                },
             },
             window,
             cx,

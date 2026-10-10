@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 343 implemented, 660 deferred
-# when keys: 121 implemented, 314 deferred
+# commands: 344 implemented, 659 deferred
+# when keys: 122 implemented, 313 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -340,6 +340,7 @@ implemented workbench.action.toggleSidebarVisibility
 implemented workbench.action.unpinEditor
 implemented workbench.actions.view.problems
 implemented workbench.debug.action.toggleRepl
+implemented workbench.files.action.focusOpenEditorsView
 implemented workbench.view.debug
 implemented workbench.view.explorer
 implemented workbench.view.extensions
@@ -998,7 +999,6 @@ deferred workbench.debug.viewlet.action.copyValue
 deferred workbench.edit.chat.cancel
 deferred workbench.files.action.compareWithClipboard
 deferred workbench.files.action.compareWithSaved
-deferred workbench.files.action.focusOpenEditorsView
 deferred workbench.panel.chat
 deferred workbench.statusBar.clearFocus
 deferred workbench.statusBar.focusFirst
@@ -1121,6 +1121,7 @@ when-implemented viewContainer.workbench.view.debug.enabled
 when-implemented viewContainer.workbench.view.explorer.enabled
 when-implemented viewContainer.workbench.view.extensions.enabled
 when-implemented whenFocus
+when-implemented workbench.explorer.openEditorsView.active
 when-implemented workbench.panel.markers.view.active
 when-implemented workbench.panel.output.active
 when-implemented workbench.panel.repl.view.active
@@ -1437,6 +1438,5 @@ when-deferred webviewFindWidgetEnabled
 when-deferred webviewFindWidgetFocused
 when-deferred webviewFindWidgetVisible
 when-deferred withinEditSessionDiff
-when-deferred workbench.explorer.openEditorsView.active
 when-deferred workbench.panel.chat.view.copilot.active
 when-deferred workbench.view.search.active

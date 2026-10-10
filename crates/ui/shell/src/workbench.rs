@@ -137,6 +137,8 @@ pub struct Workbench {
     /// The Explorer's folder tree (with a folder open).
     pub explorer: Option<crate::explorer::Explorer>,
     pub explorer_focus: FocusHandle,
+    /// The Open Editors view above the Folders view.
+    pub(crate) open_editors: crate::open_editors::OpenEditors,
     /// The tree has keyboard focus (drives `listFocus` and the selection colors).
     pub(crate) explorer_focused: bool,
     /// The pointer is over the Explorer (its title actions show).
@@ -356,6 +358,8 @@ impl Workbench {
                 .unwrap_or(true)
         });
         let explorer_focus = cx.focus_handle();
+        let open_editors = crate::open_editors::OpenEditors::new(cx);
+        let open_editors_focus = open_editors.focus.clone();
         let picker_focus = cx.focus_handle();
         let panel_focus = cx.focus_handle();
         let focus_subscriptions = vec![
@@ -388,6 +392,14 @@ impl Workbench {
             }),
             cx.on_blur(&explorer_focus, window, |wb: &mut Self, _, cx| {
                 wb.explorer_focused = false;
+                cx.notify();
+            }),
+            cx.on_focus(&open_editors_focus, window, |wb: &mut Self, _, cx| {
+                wb.open_editors.focused = true;
+                cx.notify();
+            }),
+            cx.on_blur(&open_editors_focus, window, |wb: &mut Self, _, cx| {
+                wb.open_editors.focused = false;
                 cx.notify();
             }),
         ];
@@ -487,6 +499,7 @@ impl Workbench {
             pending_goto: None,
             explorer: None,
             explorer_focus,
+            open_editors,
             explorer_focused: false,
             explorer_hovered: false,
             explorer_clipboard: None,
@@ -624,6 +637,7 @@ impl Workbench {
         self.write_part_context(&mut view);
         self.write_settings_context(&mut view, cx);
         self.write_notification_context(&mut view);
+        self.write_open_editors_context(&mut view);
         self.write_list_context(&mut view, cx);
         self.write_keybindings_context(&mut view, cx);
         if let Some((doc, focused)) = self.documents.iter().find_map(|d| {

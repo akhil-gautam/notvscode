@@ -19,6 +19,8 @@ use nv_keymap::ContextKeys;
 pub enum FocusedList {
     /// The Explorer's folder tree.
     Explorer,
+    /// The Explorer's Open Editors list.
+    OpenEditors,
     /// The notification center's list.
     NotificationCenter,
     /// A toast: each is a one-row notifications list of its own.
@@ -62,6 +64,8 @@ impl Workbench {
             } else {
                 FocusedList::NotificationToast
             })
+        } else if self.open_editors.focused && self.open_editors.visible {
+            Some(FocusedList::OpenEditors)
         } else if self.explorer_focused && self.explorer.is_some() {
             Some(FocusedList::Explorer)
         } else {
@@ -78,6 +82,7 @@ impl Workbench {
                 .explorer
                 .as_ref()
                 .is_some_and(|e| e.tree.selected().is_some()),
+            Some(FocusedList::OpenEditors) => crate::open_editors::row_count(self) > 0,
             // A notification row has the focus.
             Some(
                 FocusedList::NotificationCenter
@@ -98,6 +103,7 @@ impl Workbench {
     ) {
         match self.focused_list(cx) {
             Some(FocusedList::Explorer) => self.explorer_list_command(command, window, cx),
+            Some(FocusedList::OpenEditors) => self.open_editors_list_command(command, window, cx),
             // A plain list: the moves only. `expand`, `collapse` and `collapseAll` are for
             // trees (the bundle's handlers check `instanceof` the tree classes); `select` and
             // `toggleExpand` set a selection that the notifications list clears at once

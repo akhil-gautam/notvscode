@@ -501,7 +501,28 @@ impl Workbench {
         ViewRows { rows, new_box }
     }
 
+    /// The Explorer container: the Open Editors view (when shown) above the Folders view,
+    /// which takes the height the first leaves.
     pub(crate) fn render_explorer(&self, c: &ShellColors, cx: &Context<Self>) -> AnyElement {
+        let folders = match &self.explorer {
+            Some(_) => self.render_folders(c, cx),
+            None => self.render_no_folder(cx),
+        };
+        let Some(open_editors) = self.render_open_editors(cx) else {
+            return folders;
+        };
+        div()
+            .debug_selector(|| "explorer-views".into())
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(open_editors)
+            .child(folders)
+            .into_any_element()
+    }
+
+    fn render_folders(&self, c: &ShellColors, cx: &Context<Self>) -> AnyElement {
         let t = cx.theme();
         let Some(explorer) = &self.explorer else {
             return self.render_no_folder(cx);

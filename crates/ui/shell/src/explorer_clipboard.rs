@@ -142,6 +142,30 @@ impl Workbench {
         }
     }
 
+    /// Open to the Side for an editor row: the editor of `group` shows in the group to its
+    /// right (a new one when there is none), where it takes the focus.
+    pub fn open_editor_to_side(
+        &mut self,
+        group: usize,
+        doc: crate::documents::DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .groups
+            .groups()
+            .get(group)
+            .is_some_and(|g| g.contains(doc))
+        {
+            return;
+        }
+        self.groups.focus_group(group + 1);
+        let side = self.groups.active_index();
+        self.groups
+            .open(doc, nv_workspace::OpenMode::Pinned, Some(side));
+        self.focus_active_editor(window, cx);
+    }
+
     /// `explorer.openToSide` (Ctrl+Enter): the file opens in the group right of the active
     /// one, a new group when there is none.
     pub fn explorer_open_to_side(
@@ -200,7 +224,16 @@ pub fn register_clipboard_commands(reg: &mut Registry<AppHandler>) {
             },
             Rc::new(move |args: &Args, _window, cx| {
                 let path = args.get::<PathBuf>("path");
-                Workbench::update_active(cx, move |wb, w, cx| action(wb, path, w, cx))
+                // An Open Editors row names its editor: it shows in the group to the side.
+                let tab = args
+                    .get::<usize>("group")
+                    .zip(args.get::<crate::documents::DocId>("doc"));
+                Workbench::update_active(cx, move |wb, w, cx| match tab {
+                    Some((group, doc)) if id == "explorer.openToSide" => {
+                        wb.open_editor_to_side(group, doc, w, cx)
+                    }
+                    _ => action(wb, path, w, cx),
+                })
             }),
         )
         .expect("unique");

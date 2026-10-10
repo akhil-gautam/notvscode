@@ -141,6 +141,8 @@ pub const PANE_TITLE_ACTIONS_PADDING: f32 = tokens::SPACING_4;
 pub const SIDEBAR_SEAM: f32 = tokens::STROKE;
 /// Tree/list rows (measured 22pt), selection inset 5pt each side (x 53..342), rounded.
 pub const LIST_ROW_HEIGHT: f32 = 22.;
+/// `OpenEditorsView.ITEM_HEIGHT`: a row of the Open Editors list.
+pub const OPEN_EDITORS_ITEM_HEIGHT: f32 = 22.;
 /// `.pane-header`: 22px, the title at 11px bold uppercase after a 16px chevron with 2px
 /// margins.
 pub const PANE_HEADER_HEIGHT: f32 = 22.;

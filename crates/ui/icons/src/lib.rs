@@ -62,6 +62,9 @@ icons! {
     LayoutSidebarRight = "layout-sidebar-right", 0xEBF4;
     LayoutSidebarRightOff = "layout-sidebar-right-off", 0xEC00;
     ScreenFull = "screen-full", 0xEB4C;
+    ScreenNormal = "screen-normal", 0xEB4D;
+    SaveAll = "save-all", 0xEB49;
+    EditorLayout = "editor-layout", 0xEAE3;
     SplitHorizontal = "split-horizontal", 0xEB56;
     Ellipsis = "ellipsis", 0xEA7C;
     ChevronRight = "chevron-right", 0xEAB6;
