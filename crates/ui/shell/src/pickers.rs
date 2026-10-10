@@ -388,18 +388,33 @@ impl Workbench {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let full = path.to_string_lossy();
+            // A file name pattern beats a path pattern, which beats a glob on the name; the
+            // longest pattern (extension) wins within one.
+            let rank = |pattern: &str| {
+                if pattern.contains('/') {
+                    1
+                } else if pattern.contains(['*', '?']) {
+                    0
+                } else {
+                    2
+                }
+            };
             let mut found = None;
+            let mut best: Option<(i32, usize)> = None;
             for (pattern, value) in &map {
                 let target = if pattern.contains('/') { &*full } else { &name };
-                if glob_match(pattern, target)
-                    && let Some(id) = value.as_str()
-                {
-                    // Plain text is a language too; one that is not here is no association.
-                    if id == nv_editor::PLAIN_TEXT.id {
-                        found = Some(None);
-                    } else if let Some(lang) = self.languages.by_id(id) {
-                        found = Some(Some(lang));
-                    }
+                let key = (rank(pattern), pattern.len());
+                if best.is_some_and(|b| b >= key) || !glob_match(pattern, target) {
+                    continue;
+                }
+                let Some(id) = value.as_str() else { continue };
+                // Plain text is a language too; one that is not here is no association.
+                if id == nv_editor::PLAIN_TEXT.id {
+                    found = Some(None);
+                    best = Some(key);
+                } else if let Some(lang) = self.languages.by_id(id) {
+                    found = Some(Some(lang));
+                    best = Some(key);
                 }
             }
             if let Some(language) = found {
@@ -585,7 +600,18 @@ impl Workbench {
     fn auto_detect_language(&mut self, doc: DocId, cx: &mut Context<Self>) {
         let Some(d) = self.doc_mut(doc) else { return };
         d.language_override = None;
-        self.redetect_language(doc, cx);
+        // Nothing detected leaves the language as it is.
+        let first = d
+            .primary_view()
+            .read(cx)
+            .editor()
+            .rope()
+            .line_text(0)
+            .into_owned();
+        let path = d.path.clone();
+        if let Some(language) = self.detect_language(path.as_deref(), &first) {
+            self.apply_language(doc, Some(language), cx);
+        }
     }
 
     pub(crate) fn apply_language(

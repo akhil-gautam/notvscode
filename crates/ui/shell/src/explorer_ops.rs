@@ -384,8 +384,38 @@ impl Workbench {
                 .into_owned();
             self.detect_language(Some(&path), &first)
         };
+        // Unchanged: leave the syntax tree alone.
+        let current = doc.primary_view().read(cx).editor().language().id;
+        if language
+            .as_ref()
+            .map_or(nv_editor::PLAIN_TEXT.id, |l| l.config.id)
+            == current
+        {
+            return;
+        }
         // The language, its syntax tree and its brackets live in each view's editor.
         doc.for_each_editor(cx, |e| e.set_language(language.clone()));
+    }
+
+    /// `files.associations` (or the language table) changed: every file document whose
+    /// language the user did not choose follows it, as VS Code's language selection does on
+    /// `languageService.onDidChange`.
+    pub(crate) fn redetect_languages(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<DocId> = self
+            .documents
+            .iter()
+            .filter(|d| {
+                !d.loading
+                    && d.path.is_some()
+                    && d.language_override.is_none()
+                    && d.diff.is_none()
+                    && d.pane.is_none()
+            })
+            .map(|d| d.id)
+            .collect();
+        for id in ids {
+            self.redetect_language(id, cx);
+        }
     }
 
     /// Point the documents at `from` (and under it) at `to`, as an Explorer rename or move

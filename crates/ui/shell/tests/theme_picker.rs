@@ -788,10 +788,13 @@ fn the_toggle_refusal_has_an_open_settings_button(cx: &mut TestAppContext) {
     let actions = h
         .window
         .update(cx, |wb, _, _| {
-            wb.notifications()
-                .items()
-                .last()
-                .map(|n| n.actions().primary.iter().map(|a| a.label.clone()).collect::<Vec<_>>())
+            wb.notifications().items().last().map(|n| {
+                n.actions()
+                    .primary
+                    .iter()
+                    .map(|a| a.label.clone())
+                    .collect::<Vec<_>>()
+            })
         })
         .unwrap();
     assert_eq!(actions, Some(vec!["Open Settings".to_string()]));

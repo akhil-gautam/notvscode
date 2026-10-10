@@ -633,3 +633,84 @@ fn save_as_redetects_the_language_of_an_untitled_document_unless_chosen(cx: &mut
     save_as(&h, cx, "two.rs");
     assert_eq!(language(&h, cx), "python", "the chosen language is kept");
 }
+
+fn rewrite_user_settings(user: &std::path::Path, cx: &mut TestAppContext, text: &str) {
+    std::fs::write(user, text).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+}
+
+/// VS Code's language selection re-evaluates on `languageService.onDidChange`: a document
+/// without an explicit language follows `files.associations` as it is edited.
+#[gpui::test]
+fn editing_files_associations_re_detects_open_documents_without_a_chosen_language(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let user = user_settings(&h, cx, "{\n}");
+    let f = h.file("a.foo", "x = 1\n");
+    h.open(cx, &f);
+    assert_eq!(language(&h, cx), "plaintext");
+    rewrite_user_settings(
+        &user,
+        cx,
+        r#"{ "files.associations": { "*.foo": "python" } }"#,
+    );
+    assert_eq!(language(&h, cx), "python");
+    // A chosen language stays when the association changes again.
+    run(&h, cx, "workbench.action.editor.changeLanguageMode");
+    cx.simulate_input(h.any, "rust");
+    cx.simulate_keystrokes(h.any, "down enter");
+    cx.run_until_parked();
+    assert_eq!(language(&h, cx), "rust", "chosen");
+    rewrite_user_settings(
+        &user,
+        cx,
+        r#"{ "files.associations": { "*.foo": "javascript" } }"#,
+    );
+    assert_eq!(language(&h, cx), "rust");
+}
+
+/// Filename pattern, then path pattern, then the longest extension, whatever the map order.
+#[gpui::test]
+fn association_patterns_prefer_a_file_name_then_a_path_then_the_longest_extension(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    user_settings(
+        &h,
+        cx,
+        r#"{ "files.associations": { "bb.txt": "rust", "bb.txt*": "python", "*.d.foo": "rust", "*.foo": "python" } }"#,
+    );
+    let name = h.file("bb.txt", "x\n");
+    h.open(cx, &name);
+    assert_eq!(language(&h, cx), "rust", "the file name beats a glob");
+    let ext = h.file("x.d.foo", "x\n");
+    h.open(cx, &ext);
+    assert_eq!(language(&h, cx), "rust", "the longest extension wins");
+}
+
+/// Auto Detect with nothing detected leaves the language alone (it does not set Plain Text).
+#[gpui::test]
+fn auto_detect_with_nothing_detected_keeps_the_language(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let f = h.file("notes.zzz", "just words\n");
+    h.open(cx, &f);
+    run(&h, cx, "workbench.action.editor.changeLanguageMode");
+    pick(&h, cx, "python");
+    run(&h, cx, "workbench.action.editor.changeLanguageMode");
+    pick(&h, cx, "auto detect");
+    assert_eq!(language(&h, cx), "python");
+}
+
+/// An untitled document guesses from its first line too.
+#[gpui::test]
+fn auto_detect_reads_the_first_line_of_an_untitled_document(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "cmd-n");
+    cx.simulate_input(h.any, "#!/usr/bin/env python3");
+    assert_eq!(language(&h, cx), "plaintext");
+    run(&h, cx, "workbench.action.editor.changeLanguageMode");
+    pick(&h, cx, "auto detect");
+    assert_eq!(language(&h, cx), "python");
+}

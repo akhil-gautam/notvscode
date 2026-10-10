@@ -332,7 +332,7 @@ impl Workbench {
         single: bool,
         cx: &mut Context<Self>,
     ) -> (Editor, EditorStyle) {
-        let language = self.languages.for_path(file);
+        let language = self.language_for(file);
         let settings = self
             .settings
             .for_language(language.as_ref().map_or("plaintext", |l| l.config.id));

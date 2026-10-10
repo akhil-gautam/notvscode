@@ -824,7 +824,7 @@ impl Workbench {
                 p.to_path_buf(),
                 Source {
                     rope: open.unwrap_or_default(),
-                    language: self.languages.for_path(p),
+                    language: self.language_for(p),
                 },
             );
         }

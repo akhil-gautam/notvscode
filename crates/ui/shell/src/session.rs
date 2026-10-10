@@ -478,8 +478,7 @@ impl Workbench {
             return;
         }
         let language = self
-            .languages
-            .for_path(&path)
+            .language_for(&path)
             .map_or("plaintext", |l| l.config.id);
         let restore = self
             .settings

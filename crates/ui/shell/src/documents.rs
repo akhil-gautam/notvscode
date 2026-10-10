@@ -2628,6 +2628,7 @@ impl Workbench {
     /// Re-apply the merged settings (and the current theme) to every open editor.
     pub fn apply_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.settings_applied += 1;
+        self.redetect_languages(cx);
         for doc in &mut self.documents {
             let language = doc.primary_view().read(cx).editor().language().id;
             let settings = self.settings.for_language(language);
@@ -2734,7 +2735,10 @@ impl Workbench {
             command: Some(command),
             kind: Kind::Standard,
         };
-        let modes = cx.try_global::<crate::pickers::EditorModes>().copied().unwrap_or_default();
+        let modes = cx
+            .try_global::<crate::pickers::EditorModes>()
+            .copied()
+            .unwrap_or_default();
         let prominent = |id, name, priority, text: &str, tooltip: &str, command| StatusEntry {
             id,
             name,
