@@ -1233,6 +1233,7 @@ impl Workbench {
 
     /// Close `id` in every group that shows it, without asking.
     pub fn forget_document(&mut self, id: DocId) {
+        self.sync_split_sizing();
         while let Some(group) = self.groups.groups().iter().position(|g| g.contains(id)) {
             self.groups.close(group, id);
         }
@@ -2318,6 +2319,7 @@ impl Workbench {
     pub(crate) fn remove_from_group(&mut self, gid: GroupId, id: DocId, cx: &mut Context<Self>) {
         if let Some(group) = self.groups.index_of_group(gid) {
             self.record_closed(gid, id, cx);
+            self.sync_split_sizing();
             self.groups.close(group, id);
             self.drop_unshown(Some(id));
             self.prune_views(id, cx);
@@ -2628,6 +2630,7 @@ impl Workbench {
     /// Re-apply the merged settings (and the current theme) to every open editor.
     pub fn apply_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.settings_applied += 1;
+        self.sync_split_sizing();
         // The languages follow `files.associations` (VS Code re-evaluates its language
         // selection when the associations change), not every settings change.
         let associations = self.settings.value(crate::pickers::FILES_ASSOCIATIONS);

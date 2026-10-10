@@ -330,6 +330,11 @@ fn a_maximized_group_fills_the_card_and_hides_the_others_and_the_sashes(cx: &mut
     let h = setup(cx);
     open_all(&h, cx, &["a.txt"]);
     layout(&h, cx, TWO_BY_TWO);
+    // Group 3 gets an editor of its own, so its tab strip can be told from the others'.
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_group(3, window, cx))
+        .unwrap();
+    open_all(&h, cx, &["b.txt"]);
     h.window
         .update(cx, |wb, _, cx| {
             wb.groups.arrange(Arrange::Maximize, 3);
@@ -347,10 +352,22 @@ fn a_maximized_group_fills_the_card_and_hides_the_others_and_the_sashes(cx: &mut
     for i in 0..3 {
         assert!(h.bounds(cx, sash_sel(i)).is_none(), "sash-{i} drawn");
     }
-    // The tab strip stays.
-    assert!(h.bounds(cx, "tab-0").is_some() || h.bounds(cx, "editor-text-3").is_some());
+    // The maximized group's tab strip stays, and only its.
+    let strip = h
+        .bounds(cx, "tab-strip-3")
+        .expect("the maximized group's tab strip");
+    near(
+        f(strip.size.width),
+        f(inner.size.width),
+        "the strip spans the card",
+    );
+    assert!(h.bounds(cx, "tab-3-0").is_some(), "its tab");
+    assert!(
+        h.bounds(cx, "tab-strip").is_none(),
+        "group 0's strip is hidden"
+    );
+    assert!(h.bounds(cx, "tab-0").is_none(), "group 0's tab is hidden");
 }
-
 #[gpui::test]
 fn exiting_maximize_restores_the_previous_bounds_exactly(cx: &mut TestAppContext) {
     let h = setup(cx);
@@ -621,15 +638,60 @@ fn tabs_drag_between_groups_in_the_grid_still_works(cx: &mut TestAppContext) {
     assert_eq!(counts[3], 1, "the tab landed in group 3: {counts:?}");
 }
 
+/// Whether a fill of `colour` is painted over exactly the element tagged `selector`.
+fn fill_over(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    selector: &'static str,
+    colour: gpui::Hsla,
+) -> bool {
+    let b = h.bounds(cx, selector).expect(selector);
+    h.window
+        .update(cx, |_, window, _| {
+            let s = window.scale_factor();
+            let near =
+                |a: gpui::ScaledPixels, b: gpui::Pixels| (a.as_f32() / s - b.as_f32()).abs() < 0.5;
+            window.painted_quads().into_iter().any(|q| {
+                near(q.bounds.origin.x, b.origin.x)
+                    && near(q.bounds.origin.y, b.origin.y)
+                    && near(q.bounds.size.width, b.size.width)
+                    && near(q.bounds.size.height, b.size.height)
+                    && q.background.as_solid().is_some_and(|c| {
+                        (c.h - colour.h).abs() < 0.01
+                            && (c.s - colour.s).abs() < 0.01
+                            && (c.l - colour.l).abs() < 0.01
+                            && c.a > 0.5
+                    })
+            })
+        })
+        .unwrap()
+}
+
 #[gpui::test]
 fn the_active_group_is_marked_in_any_cell_of_the_grid(cx: &mut TestAppContext) {
     let h = setup(cx);
     open_all(&h, cx, &["a.txt"]);
     layout(&h, cx, TWO_BY_TWO);
+    for g in 1..4 {
+        h.window
+            .update(cx, |wb, window, cx| wb.focus_group(g, window, cx))
+            .unwrap();
+        open_all(&h, cx, &[["", "b.txt", "c.txt", "d.txt"][g]]);
+    }
+    // The modern layout's `tab.activeBorder` underline is transparent, so a group's active tab
+    // is marked by its connected surface, `editor.background`, in every cell (the unfocused
+    // group's active tab looks the same: `--modern-ui-editor-tab-unfocused-active-*`).
+    let surface = h
+        .window
+        .update(cx, |_, _, cx| {
+            nv_shell::theme_ext::color(nv_shell::ThemeExt::theme(&**cx), "editor.background")
+        })
+        .unwrap();
     for (i, sel) in [
         (1, "editor-text-1"),
         (3, "editor-text-3"),
         (2, "editor-text-2"),
+        (0, "editor-text"),
     ] {
         h.click(cx, sel);
         let active = h
@@ -637,5 +699,11 @@ fn the_active_group_is_marked_in_any_cell_of_the_grid(cx: &mut TestAppContext) {
             .update(cx, |wb, _, _| wb.groups.active_index())
             .unwrap();
         assert_eq!(active, i, "{sel}");
+        for (g, tab) in [(0, "tab-0"), (1, "tab-1-0"), (2, "tab-2-0"), (3, "tab-3-0")] {
+            assert!(
+                fill_over(&h, cx, tab, surface),
+                "group {g}'s active tab keeps its surface while group {i} is active"
+            );
+        }
     }
 }

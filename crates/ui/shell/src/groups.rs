@@ -553,6 +553,7 @@ impl Workbench {
         let docs = self.group_docs(group);
         if docs.is_empty() {
             if self.groups.len() > 1 {
+                self.sync_split_sizing();
                 self.groups.close_group(group);
             }
             self.focus_active_editor(window, cx);

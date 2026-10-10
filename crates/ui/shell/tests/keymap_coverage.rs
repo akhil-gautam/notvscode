@@ -124,3 +124,26 @@ fn context_keys_lists_exactly_the_keys_the_app_sets(cx: &mut TestAppContext) {
     let listed: BTreeSet<String> = CONTEXT_KEYS.iter().map(|k| k.to_string()).collect();
     assert_eq!(set, listed);
 }
+
+#[test]
+fn the_two_new_context_keys_are_in_the_keymap_fixture() {
+    // `editorPartMultipleEditorGroups` and `editorPartMaximizedEditorGroup` are set by the app
+    // and read by default bindings (Toggle Maximize Editor Group, the title items).
+    let golden = std::fs::read_to_string(GOLDEN).unwrap();
+    for key in [
+        "editorPartMultipleEditorGroups",
+        "editorPartMaximizedEditorGroup",
+    ] {
+        assert!(CONTEXT_KEYS.contains(&key), "{key} is not a context key");
+        assert!(
+            golden
+                .lines()
+                .any(|l| l == format!("when-implemented {key}")),
+            "{key} is not in the golden's implemented keys"
+        );
+        assert!(
+            !golden.lines().any(|l| l == format!("when-deferred {key}")),
+            "{key} is still deferred"
+        );
+    }
+}

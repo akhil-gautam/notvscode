@@ -215,7 +215,19 @@ struct Cached {
     deleted: bool,
     read_only: bool,
     path: Option<std::path::PathBuf>,
-    value: Option<TabDecoration>,
+    value: Option<std::rc::Rc<DecorationEntry>>,
+}
+
+/// A document's decoration with what a tab draws of it, worked out once with the decoration:
+/// the frame only borrows it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DecorationEntry {
+    pub decoration: TabDecoration,
+    /// The settings applied ([`Workbench::rendered_decoration`]).
+    pub rendered: RenderedDecoration,
+    /// The tab's tooltip (its path or name and the decoration's words); `None` without a
+    /// decoration tooltip.
+    pub title: Option<String>,
 }
 
 /// Decorations are computed when a document first needs one and whenever the diagnostics, the
@@ -261,6 +273,15 @@ impl crate::workbench::Workbench {
         doc: crate::documents::DocId,
         _cx: &gpui::App,
     ) -> Option<TabDecoration> {
+        self.decoration_entry(doc).map(|e| e.decoration.clone())
+    }
+
+    /// The cached [`DecorationEntry`] of `doc`: a lookup and a reference count per call, which
+    /// is what the tab strip and the Open Editors rows pay each frame.
+    pub(crate) fn decoration_entry(
+        &self,
+        doc: crate::documents::DocId,
+    ) -> Option<std::rc::Rc<DecorationEntry>> {
         let document = self.doc(doc)?;
         let stamp = self.decoration_stamp();
         let mut cache = self.decorations.borrow_mut();
@@ -275,7 +296,7 @@ impl crate::workbench::Workbench {
         {
             return c.value.clone();
         }
-        let value = self.compute_decoration(document);
+        let value = self.compute_entry(document);
         if cache.entries.len() > self.documents.len() + 8 {
             cache
                 .entries
@@ -291,6 +312,32 @@ impl crate::workbench::Workbench {
             },
         );
         value
+    }
+
+    fn compute_entry(
+        &self,
+        document: &crate::documents::Document,
+    ) -> Option<std::rc::Rc<DecorationEntry>> {
+        let decoration = self.compute_decoration(document)?;
+        let on = self.decoration_settings();
+        let rendered = RenderedDecoration {
+            color: decoration.color.filter(|_| on.colors),
+            strikethrough: decoration.strikethrough,
+            badge: decoration.badge.clone().filter(|_| on.badges),
+            tooltip: decoration.tooltip.clone(),
+        };
+        let title = decoration.tooltip.as_ref().map(|_| {
+            let title = document
+                .path
+                .as_ref()
+                .map_or_else(|| document.file_name(), |p| p.display().to_string());
+            title_with_decoration(&title, &decoration)
+        });
+        Some(std::rc::Rc::new(DecorationEntry {
+            decoration,
+            rendered,
+            title,
+        }))
     }
 
     fn compute_decoration(&self, doc: &crate::documents::Document) -> Option<TabDecoration> {
@@ -335,16 +382,9 @@ impl crate::workbench::Workbench {
     pub fn rendered_decoration(
         &self,
         doc: crate::documents::DocId,
-        cx: &gpui::App,
+        _cx: &gpui::App,
     ) -> Option<RenderedDecoration> {
-        let d = self.tab_decoration(doc, cx)?;
-        let on = self.decoration_settings();
-        Some(RenderedDecoration {
-            color: d.color.filter(|_| on.colors),
-            strikethrough: d.strikethrough,
-            badge: d.badge.filter(|_| on.badges),
-            tooltip: d.tooltip,
-        })
+        self.decoration_entry(doc).map(|e| e.rendered.clone())
     }
 
     /// The tooltip of `doc`'s tab: its path (or name) and the decoration's words, joined with
@@ -353,15 +393,8 @@ impl crate::workbench::Workbench {
     pub fn tab_decoration_title(
         &self,
         doc: crate::documents::DocId,
-        cx: &gpui::App,
+        _cx: &gpui::App,
     ) -> Option<String> {
-        let decoration = self.tab_decoration(doc, cx)?;
-        decoration.tooltip.as_ref()?;
-        let document = self.doc(doc)?;
-        let title = document
-            .path
-            .as_ref()
-            .map_or_else(|| document.file_name(), |p| p.display().to_string());
-        Some(title_with_decoration(&title, &decoration))
+        self.decoration_entry(doc)?.title.clone()
     }
 }

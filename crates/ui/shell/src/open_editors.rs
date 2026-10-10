@@ -138,23 +138,29 @@ pub fn rows_in(wb: &Workbench, order: SortOrder, range: Range<usize>, cx: &App) 
             }
             at += 1;
         }
-        let descriptions = wb.open_editors_descriptions(group.tabs().iter().map(|t| t.doc));
         let mut tabs: Vec<usize> = (0..group.tabs().len()).collect();
-        let name_of = |ix: usize| {
-            wb.doc(group.tabs()[ix].doc)
-                .map(|d| d.file_name())
-                .unwrap_or_default()
+        // Names and paths are looked up once per tab, so the comparators below only borrow.
+        let docs: Vec<_> = group.tabs().iter().map(|t| wb.doc(t.doc)).collect();
+        let names: Vec<String> = match order {
+            SortOrder::EditorOrder => Vec::new(),
+            _ => docs
+                .iter()
+                .map(|d| d.map(|d| d.file_name()).unwrap_or_default())
+                .collect(),
         };
+        let paths: Vec<Option<&std::path::Path>> = docs
+            .iter()
+            .map(|d| d.and_then(|d| d.path.as_deref()))
+            .collect();
         match order {
             SortOrder::EditorOrder => {}
             SortOrder::Alphabetical => {
-                tabs.sort_by(|a, b| compare_file_names_default(&name_of(*a), &name_of(*b)));
+                tabs.sort_by(|a, b| compare_file_names_default(&names[*a], &names[*b]));
             }
             SortOrder::FullPath => tabs.sort_by(|a, b| {
-                let path = |ix: usize| wb.doc(group.tabs()[ix].doc).and_then(|d| d.path.clone());
-                match (path(*a), path(*b)) {
+                match (paths[*a], paths[*b]) {
                     // `compare(resource, resource)` of two editors with no file: by name.
-                    (None, None) => compare_file_names_default(&name_of(*a), &name_of(*b)),
+                    (None, None) => compare_file_names_default(&names[*a], &names[*b]),
                     // A resource that is not a file (an untitled editor) sorts first.
                     (None, Some(_)) => Ordering::Less,
                     (Some(_), None) => Ordering::Greater,
@@ -177,7 +183,7 @@ pub fn rows_in(wb: &Workbench, order: SortOrder, range: Range<usize>, cx: &App) 
                 group: group.id,
                 doc: tab.doc,
                 name: doc.file_name(),
-                description: descriptions[ix].clone(),
+                description: wb.open_editors_description(tab.doc),
                 preview: tab.preview,
                 dirty: doc.is_dirty(cx),
                 pinned: group.is_sticky(ix),
@@ -188,25 +194,44 @@ pub fn rows_in(wb: &Workbench, order: SortOrder, range: Range<usize>, cx: &App) 
 }
 
 impl Workbench {
+    /// `saveAll` over the editors of `groups`: only the dirty ones are saved, so a clean
+    /// file is not rewritten and a clean untitled editor raises no Save As.
+    pub(crate) fn save_dirty_in_groups(
+        &mut self,
+        groups: &[usize],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut seen = Vec::new();
+        for &group in groups {
+            for doc in self.group_docs(group) {
+                if seen.contains(&doc) {
+                    continue;
+                }
+                seen.push(doc);
+                if self.doc(doc).is_some_and(|d| d.is_dirty(cx)) {
+                    self.save_document(doc, false, window, cx).detach();
+                }
+            }
+        }
+    }
+
     /// The dimmed text after an editor's name: its folder relative to the open folder (a file
     /// in the folder itself has none), or the folder's own path when it lies outside; an
     /// untitled editor's `Untitled-N` when that differs from its name.
-    fn open_editors_descriptions(&self, docs: impl Iterator<Item = DocId>) -> Vec<String> {
-        docs.map(|id| {
-            let Some(doc) = self.doc(id) else {
-                return String::new();
-            };
-            match (doc.file(), &self.folder) {
-                (Some(path), Some(root)) => {
-                    match path.parent().and_then(|p| p.strip_prefix(root).ok()) {
-                        Some(rest) => rest.to_string_lossy().into_owned(),
-                        None => doc.description().unwrap_or_default(),
-                    }
+    fn open_editors_description(&self, id: DocId) -> String {
+        let Some(doc) = self.doc(id) else {
+            return String::new();
+        };
+        match (doc.file(), &self.folder) {
+            (Some(path), Some(root)) => {
+                match path.parent().and_then(|p| p.strip_prefix(root).ok()) {
+                    Some(rest) => rest.to_string_lossy().into_owned(),
+                    None => doc.description().unwrap_or_default(),
                 }
-                _ => doc.description().unwrap_or_default(),
             }
-        })
-        .collect()
+            _ => doc.description().unwrap_or_default(),
+        }
     }
 
     /// `explorer.openEditors.sortOrder`.
@@ -597,9 +622,7 @@ impl Workbench {
                         actions("open-editors-group-save-all", Icon::SaveAll).on_click(
                             cx.listener(move |wb, _, window, cx| {
                                 cx.stop_propagation();
-                                for doc in wb.group_docs(gi) {
-                                    wb.save_document(doc, false, window, cx).detach();
-                                }
+                                wb.save_dirty_in_groups(&[gi], window, cx);
                             }),
                         ),
                     )
@@ -634,15 +657,15 @@ impl Workbench {
                     .unwrap_or_default();
                 let selected = gi == self.groups.active_index()
                     && self.groups.active_group().active_doc() == Some(doc);
-                let rendered = self.rendered_decoration(doc, cx);
+                let rendered = self.decoration_entry(doc);
                 let t = cx.theme();
                 let fg = if selected { k.sel_fg } else { k.fg };
                 let name_color = rendered
                     .as_ref()
-                    .and_then(|d| d.color)
+                    .and_then(|e| e.rendered.color)
                     .map(|key| color(t, key));
-                let strike = rendered.as_ref().is_some_and(|d| d.strikethrough);
-                let badge = rendered.as_ref().and_then(|d| d.badge.clone());
+                let strike = rendered.as_ref().is_some_and(|e| e.rendered.strikethrough);
+                let badge = rendered.as_ref().and_then(|e| e.rendered.badge.clone());
                 let path = self
                     .doc(doc)
                     .map(|d| d.icon_path().to_path_buf())
@@ -855,19 +878,26 @@ pub(crate) fn register_open_editors_commands(reg: &mut nv_command::Registry<AppH
         Some("File"),
         Workbench::focus_open_editors,
     );
-    crate::groups::register_targeted(
-        reg,
+    // `handler:(s,o,e)=>{...i.groupedEditors.length ? groups of the context : getGroups(1)}`
+    // then `saveAll` of those groups: the context's group, every group without one.
+    reg.register(
         crate::commands::meta(
             "workbench.files.action.saveAllInGroup",
             "Save All in Group",
             "File",
         ),
-        |wb, target, window, cx| {
-            for doc in wb.group_docs(target.group) {
-                wb.save_document(doc, false, window, cx).detach();
-            }
-        },
-    );
+        std::rc::Rc::new(|args: &nv_command::Args, _window, cx| {
+            let args = args.clone();
+            Workbench::update_active(cx, move |wb, window, cx| {
+                let groups: Vec<usize> = match args.get::<usize>("group") {
+                    Some(group) if group < wb.groups.len() => vec![group],
+                    _ => (0..wb.groups.len()).collect(),
+                };
+                wb.save_dirty_in_groups(&groups, window, cx);
+            })
+        }),
+    )
+    .expect("unique");
     register(
         reg,
         "openEditors.closeAll",

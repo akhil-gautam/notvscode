@@ -613,3 +613,88 @@ fn the_sort_order_setting_maps_to_the_three_orders() {
     );
     assert_eq!(SortOrder::from_setting(Some("x")), SortOrder::EditorOrder);
 }
+
+fn save_all_in_group(h: &Harness, cx: &mut TestAppContext, group: Option<usize>) {
+    let args = group.map_or_else(nv_command::Args::none, |g| {
+        nv_command::Args(serde_json::json!({ "group": g }))
+    });
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::globals::dispatch_command(
+                "workbench.files.action.saveAllInGroup",
+                &args,
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn save_all_in_group_saves_only_dirty_editors_and_never_asks_for_a_clean_untitled(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    open_ws(&h, cx);
+    h.window
+        .update(cx, |wb, window, cx| wb.new_untitled(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    // b.txt is the active editor and gets an edit; a.txt and the untitled editor stay clean.
+    open_all(&h, cx, &["a.txt", "b.txt"]);
+    cx.simulate_input(h.any, "x");
+    let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    let clean = h.dir.join("a.txt");
+    std::fs::File::options()
+        .write(true)
+        .open(&clean)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let bytes = std::fs::read(&clean).unwrap();
+    save_all_in_group(&h, cx, None);
+    assert!(
+        !cx.did_prompt_for_new_path(),
+        "no Save As for a clean untitled editor"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("b.txt")).unwrap(),
+        "xb.txt"
+    );
+    assert_eq!(std::fs::read(&clean).unwrap(), bytes);
+    assert_eq!(
+        std::fs::metadata(&clean).unwrap().modified().unwrap(),
+        long_ago,
+        "the clean file is not written again"
+    );
+}
+
+#[gpui::test]
+fn save_all_in_group_with_a_context_group_saves_that_group_and_without_one_every_group(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    open_ws(&h, cx);
+    open_all(&h, cx, &["a.txt"]);
+    cx.simulate_input(h.any, "x");
+    keys(&h, cx, "cmd-\\");
+    open_all(&h, cx, &["b.txt"]);
+    cx.simulate_input(h.any, "y");
+    // Group 0 only.
+    save_all_in_group(&h, cx, Some(0));
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("a.txt")).unwrap(),
+        "xa.txt"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("b.txt")).unwrap(),
+        "b.txt"
+    );
+    // No context: every group.
+    save_all_in_group(&h, cx, None);
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("b.txt")).unwrap(),
+        "yb.txt"
+    );
+}

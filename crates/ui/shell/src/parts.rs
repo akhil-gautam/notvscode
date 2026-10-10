@@ -226,6 +226,40 @@ fn disabled_button(id: &'static str, i: Icon, fg: Hsla) -> Stateful<Div> {
 }
 
 impl Workbench {
+    /// The editor title's Unmaximize Group button: the `screen-full` icon of
+    /// `toggleMaximizeEditorGroup`, toggled to the title "Unmaximize Group".
+    fn maximize_button(
+        &self,
+        gi: usize,
+        icon_fg: Hsla,
+        hover: Hsla,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tip = self.nav_tooltip(
+            crate::editor_layout::UNMAXIMIZE_TITLE,
+            "workbench.action.toggleMaximizeEditorGroup",
+            cx,
+        );
+        toolbar_button(
+            if gi == 0 {
+                "editor-maximize"
+            } else {
+                "editor-maximize-n"
+            },
+            crate::editor_layout::UNMAXIMIZE_ICON,
+            icon_fg,
+            hover,
+        )
+        .on_click(cx.listener(move |wb, _, window, cx| {
+            wb.groups.focus_group(gi);
+            wb.run_command("workbench.action.toggleMaximizeEditorGroup", window, cx)
+        }))
+        .tooltip(move |_, cx| {
+            cx.new(|_| crate::code_actions::ReasonTip(tip.clone()))
+                .into()
+        })
+    }
+
     /// The command center's label: the folder's name, else [`COMMAND_CENTER_LABEL`].
     pub fn command_center_label(&self) -> String {
         self.folder
@@ -769,15 +803,14 @@ impl Workbench {
                         )
                 };
                 let name = doc.file_name();
-                let rendered = self.rendered_decoration(id, cx);
-                let name_color = rendered
+                let entry = self.decoration_entry(id);
+                let name_color = entry
                     .as_ref()
-                    .and_then(|d| d.color)
+                    .and_then(|e| e.rendered.color)
                     .map(|key| color(t, key));
                 // The strike-through always applies; the colour and badge follow their settings.
-                let strike = rendered.as_ref().is_some_and(|d| d.strikethrough);
-                let badge = rendered.as_ref().and_then(|d| d.badge.clone());
-                let tip = self.tab_decoration_title(id, cx);
+                let strike = entry.as_ref().is_some_and(|e| e.rendered.strikethrough);
+                let has_tip = entry.as_ref().is_some_and(|e| e.title.is_some());
                 let dragged = DraggedTab {
                     doc: id,
                     group: gi,
@@ -855,34 +888,41 @@ impl Workbench {
                                 .when_some(name_color, |d, c| d.text_color(c))
                                 .child(name),
                         )
-                        .when_some(badge, |d, badge| {
-                            d.child(
-                                div()
-                                    .debug_selector(move || match gi {
-                                        0 => format!("tab-badge-{ix}"),
-                                        g => format!("tab-badge-{g}-{ix}"),
-                                    })
-                                    .flex_none()
-                                    .ml(px(l::TAB_DESCRIPTION_GAP))
-                                    .child(match badge {
-                                        crate::tab_decorations::Badge::Icon(name) => {
-                                            match Icon::ALL.iter().find(|i| i.name() == name) {
-                                                Some(i) => {
-                                                    icon(*i, px(l::TOOLBAR_ICON), st.foreground)
+                        .when_some(
+                            entry.as_ref().and_then(|e| e.rendered.badge.as_ref()),
+                            |d, badge| {
+                                d.child(
+                                    div()
+                                        .debug_selector(move || match gi {
+                                            0 => format!("tab-badge-{ix}"),
+                                            g => format!("tab-badge-{g}-{ix}"),
+                                        })
+                                        .flex_none()
+                                        .ml(px(l::TAB_DESCRIPTION_GAP))
+                                        .child(match badge {
+                                            crate::tab_decorations::Badge::Icon(name) => {
+                                                match Icon::ALL.iter().find(|i| i.name() == *name) {
+                                                    Some(i) => {
+                                                        icon(*i, px(l::TOOLBAR_ICON), st.foreground)
+                                                    }
+                                                    None => div(),
                                                 }
-                                                None => div(),
                                             }
-                                        }
-                                        crate::tab_decorations::Badge::Text(text) => {
-                                            div().child(text)
-                                        }
-                                    }),
-                            )
-                        })
-                        .when_some(tip, |d, tip| {
+                                            crate::tab_decorations::Badge::Text(text) => {
+                                                div().child(text.clone())
+                                            }
+                                        }),
+                                )
+                            },
+                        )
+                        .when(has_tip, |d| {
+                            let entry = entry.clone();
                             d.tooltip(move |_, cx| {
-                                cx.new(|_| crate::code_actions::ReasonTip(tip.clone()))
-                                    .into()
+                                let tip = entry
+                                    .as_ref()
+                                    .and_then(|e| e.title.clone())
+                                    .unwrap_or_default();
+                                cx.new(|_| crate::code_actions::ReasonTip(tip)).into()
                             })
                         })
                         .when(!description.is_empty(), |d| {
@@ -1000,36 +1040,10 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .gap(px(l::TOOLBAR_GAP))
-                    // `toggleMaximizeEditorGroup` leads the editor title's navigation group while
-                    // there is another group to hide or a maximized one to leave.
-                    .when(self.groups.len() > 1 || self.groups.is_maximized(), |d| {
-                        let maximized = self.groups.is_maximized();
-                        d.child(
-                            toolbar_button(
-                                if gi == 0 {
-                                    "editor-maximize"
-                                } else {
-                                    "editor-maximize-n"
-                                },
-                                if maximized {
-                                    Icon::ScreenNormal
-                                } else {
-                                    Icon::ScreenFull
-                                },
-                                icon_fg,
-                                hover,
-                            )
-                            .on_click(cx.listener(
-                                move |wb, _, window, cx| {
-                                    wb.groups.focus_group(gi);
-                                    wb.run_command(
-                                        "workbench.action.toggleMaximizeEditorGroup",
-                                        window,
-                                        cx,
-                                    )
-                                },
-                            )),
-                        )
+                    // `toggleMaximizeEditorGroup` leads the editor title's navigation group while a
+                    // group is maximized (`when: editorPartMaximizedEditorGroup`).
+                    .when(self.groups.is_maximized(), |d| {
+                        d.child(self.maximize_button(gi, icon_fg, hover, cx))
                     })
                     .child(
                         toolbar_button(
@@ -1104,7 +1118,28 @@ impl Workbench {
                         body.child(doc.view_in(group.id).unwrap_or(doc.primary_view()).clone())
                     }
                 }),
-            None => column.child(body),
+            // The empty group's own title area carries the same button while maximized
+            // (`MenuId.EmptyEditorGroup`).
+            None => column
+                .relative()
+                .child(body)
+                .when(self.groups.is_maximized(), |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right(px(l::TOOLBAR_GAP))
+                            .h(px(l::TAB_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .child(self.maximize_button(
+                                gi,
+                                color(t, "icon.foreground"),
+                                color(t, "toolbar.hoverBackground"),
+                                cx,
+                            )),
+                    )
+                }),
         }
     }
 

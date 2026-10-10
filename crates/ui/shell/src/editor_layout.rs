@@ -16,6 +16,11 @@ use nv_workspace::{
     grid::{Axis, Direction, Layout, Sizing},
 };
 
+/// The editor title's maximize toggle while a group is maximized: `toggled.title` of
+/// `toggleMaximizeEditorGroup` and its `screen-full` icon.
+pub const UNMAXIMIZE_TITLE: &str = "Unmaximize Group";
+pub const UNMAXIMIZE_ICON: nv_icons::Icon = nv_icons::Icon::ScreenFull;
+
 /// `(command id, title, layout JSON)` of the eight layout presets, in the bundle's order.
 pub const PRESETS: [(&str, &str, &str); 8] = [
     (
@@ -126,6 +131,13 @@ impl Workbench {
         )
     }
 
+    /// Hand the configured `workbench.editor.splitSizing` to the groups, which apply it when a
+    /// group closes (`getSplitSizingStyle` in `removeGroup`).
+    pub(crate) fn sync_split_sizing(&mut self) {
+        let sizing = self.split_sizing();
+        self.groups.set_split_sizing(sizing);
+    }
+
     /// The direction Split Editor goes.
     pub fn side_by_side(&self) -> Direction {
         side_by_side_direction(
@@ -171,15 +183,25 @@ impl Workbench {
     /// `newGroupLeft` / `Right` / `Above` / `Below`: an empty group beside the active one,
     /// focused.
     pub(crate) fn new_group(&mut self, dir: Direction, w: &mut Window, cx: &mut Context<Self>) {
+        // `r = hasFocus(editor part) || activeElement === body; activateGroup(a); r &&
+        // a.focus()`: the new group is active either way, but only takes the keyboard focus
+        // when the editor part had it (or nothing did).
+        let had_focus = self.focused_part(w, cx).is_none();
         let active = self.groups.active_index();
         let at = self.groups.add_group(active, dir, self.split_sizing());
         self.groups.focus_group(at);
-        self.focus_active_editor(w, cx);
+        if had_focus {
+            self.focus_active_editor(w, cx);
+        } else {
+            self.sync_views(w, cx);
+            cx.notify();
+        }
     }
 
     /// `joinTwoGroups`: the group's tabs go to the end of its first neighbour (right, below,
     /// left, above), and the group closes.
     pub(crate) fn join_two_groups(&mut self, group: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.sync_split_sizing();
         for dir in JOIN_ORDER {
             if let Some(other) = self
                 .groups
@@ -196,6 +218,7 @@ impl Workbench {
     /// `joinAllGroups`: every other group merges into the active one, most recently active
     /// first.
     pub(crate) fn join_all_groups(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.sync_split_sizing();
         self.groups.merge_all(self.groups.active_index());
         self.focus_active_editor(w, cx);
     }
@@ -269,7 +292,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if hide_side_bars {
-            if how == Arrange::Maximize && !self.groups.groups().iter().any(|g| !g.is_empty()) {
+            // `activeEditor &&`: the active group's editor, not any group's.
+            if how == Arrange::Maximize && self.groups.active_doc().is_none() {
                 return;
             }
             self.hide_sidebar(w, cx);
@@ -293,6 +317,7 @@ impl Workbench {
     /// ones too) and the groups collapse into one empty group.
     pub fn close_all_groups(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.close_all_editors_then(w, cx, |wb, w, cx| {
+            wb.sync_split_sizing();
             wb.groups.merge_all(wb.groups.active_index());
             wb.focus_active_editor(w, cx);
         });
@@ -384,15 +409,30 @@ pub(crate) fn register(reg: &mut Registry<AppHandler>) {
     ] {
         command(reg, id, title, move |wb, w, cx| wb.new_group(dir, w, cx));
     }
-    command(
-        reg,
-        "workbench.action.joinTwoGroups",
-        "Join Editor Group with Next Group",
-        |wb, w, cx| {
-            let active = wb.groups.active_index();
-            wb.join_two_groups(active, w, cx)
-        },
-    );
+    // `run(accessor, {groupId})`: the group named by the context, else the active one.
+    reg.register(
+        meta(
+            "workbench.action.joinTwoGroups",
+            "Join Editor Group with Next Group",
+            "View",
+        ),
+        std::rc::Rc::new(|args: &nv_command::Args, _window, cx| {
+            let args = args.clone();
+            Workbench::update_active(cx, move |wb, w, cx| {
+                let group = match args.get::<u32>("groupId") {
+                    Some(id) => wb.groups.index_of_group(nv_workspace::GroupId(id)),
+                    None => args
+                        .get::<usize>("group")
+                        .filter(|g| *g < wb.groups.len())
+                        .or(Some(wb.groups.active_index())),
+                };
+                if let Some(group) = group {
+                    wb.join_two_groups(group, w, cx);
+                }
+            })
+        }),
+    )
+    .expect("unique");
     command(
         reg,
         "workbench.action.joinAllGroups",

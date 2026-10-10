@@ -435,9 +435,11 @@ fn splitting_with_auto_sizing_equalises_equal_groups_and_halves_the_active_one_o
     for i in 0..3 {
         near(rect(&h, cx, i).unwrap().w, w / 3., "thirds");
     }
-    // Uneven groups: the active one halves, the first keeps its size.
+    // Uneven groups: the active one halves, the first keeps its size. The last group grows
+    // first so that its halves stay over the 220 px minimum (a halve under it would be raised
+    // by `SplitView`'s resize clamp, taking the room from the others).
     h.window
-        .update(cx, |wb, _, _| wb.groups.drag_sash(&[], 0, 100.))
+        .update(cx, |wb, _, _| wb.groups.drag_sash(&[], 1, -100.))
         .unwrap();
     let before = rect(&h, cx, 0).unwrap().w;
     run(&h, cx, "workbench.action.splitEditor");
@@ -821,7 +823,19 @@ fn shrinking_the_window_with_a_grid_keeps_every_group_at_its_minimum(cx: &mut Te
 }
 
 #[gpui::test]
-fn the_maximize_button_toggles_and_shows_with_more_than_one_group(cx: &mut TestAppContext) {
+fn the_maximize_button_shows_only_while_a_group_is_maximized_and_click_restores(
+    cx: &mut TestAppContext,
+) {
+    // `toggleMaximizeEditorGroup`'s EditorTitle item has `when: editorPartMaximizedEditorGroup`,
+    // the `screen-full` icon and the toggled title "Unmaximize Group".
+    assert_eq!(
+        nv_shell::editor_layout::UNMAXIMIZE_TITLE,
+        "Unmaximize Group"
+    );
+    assert_eq!(
+        nv_shell::editor_layout::UNMAXIMIZE_ICON,
+        nv_icons::Icon::ScreenFull
+    );
     let h = setup(cx);
     open_all(&h, cx, &["a.txt"]);
     assert!(
@@ -829,8 +843,160 @@ fn the_maximize_button_toggles_and_shows_with_more_than_one_group(cx: &mut TestA
         "one group: no button"
     );
     run(&h, cx, "workbench.action.splitEditor");
-    h.click(cx, "editor-maximize");
+    assert!(
+        h.bounds(cx, "editor-maximize").is_none() && h.bounds(cx, "editor-maximize-n").is_none(),
+        "two groups, none maximized: no button"
+    );
+    keys(&h, cx, "cmd-k cmd-m");
     assert!(h.context_true(cx, "editorPartMaximizedEditorGroup"));
-    h.click(cx, "editor-maximize");
+    assert!(
+        h.bounds(cx, "editor-maximize").is_some() || h.bounds(cx, "editor-maximize-n").is_some(),
+        "the maximized group's title has the button"
+    );
+    let button = if h.bounds(cx, "editor-maximize").is_some() {
+        "editor-maximize"
+    } else {
+        "editor-maximize-n"
+    };
+    h.click(cx, button);
     assert!(!h.context_true(cx, "editorPartMaximizedEditorGroup"));
+    assert!(
+        h.bounds(cx, "editor-maximize").is_none() && h.bounds(cx, "editor-maximize-n").is_none()
+    );
+}
+
+#[gpui::test]
+fn an_empty_maximized_group_draws_the_button_too(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    run(&h, cx, "workbench.action.newGroupRight");
+    keys(&h, cx, "cmd-k cmd-m");
+    assert!(h.context_true(cx, "editorPartMaximizedEditorGroup"));
+    assert!(
+        h.bounds(cx, "editor-maximize").is_some() || h.bounds(cx, "editor-maximize-n").is_some()
+    );
+}
+
+#[gpui::test]
+fn activating_a_group_while_another_is_maximized_leaves_maximize_and_shows_it(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    columns(&h, cx, &["a.txt", "b.txt"]);
+    keys(&h, cx, "cmd-k cmd-m");
+    assert!(h.context_true(cx, "editorPartMaximizedEditorGroup"));
+    assert!(rect(&h, cx, 1).is_none());
+    keys(&h, cx, "cmd-2");
+    assert_eq!(active_group(&h, cx), 1);
+    assert!(
+        !h.context_true(cx, "editorPartMaximizedEditorGroup"),
+        "the grid left maximize"
+    );
+    let r = rect(&h, cx, 1).expect("group 2 is visible");
+    assert!(r.w > 0. && r.h > 0., "{r:?}");
+    assert!(rect(&h, cx, 0).is_some());
+    cx.simulate_input(h.any, "z");
+    assert!(
+        h.text(cx).starts_with('z'),
+        "typed into the visible editor: {}",
+        h.text(cx)
+    );
+}
+
+#[gpui::test]
+fn join_all_and_layout_presets_keep_the_targets_visible_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    columns(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    // Group 0 (a.txt) is active: Join All keeps a.txt showing (`mergeAllGroups`, `inactive`).
+    run(&h, cx, "workbench.action.joinAllGroups");
+    assert_eq!(tabs_of(&h, cx), vec![vec!["a.txt", "c.txt", "b.txt"]]);
+    assert_eq!(show(&h, cx), ">[*a.txt c.txt b.txt]");
+    let h = setup(cx);
+    columns(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    run(&h, cx, "workbench.action.editorLayoutSingle");
+    assert_eq!(show(&h, cx), ">[*a.txt b.txt c.txt]");
+}
+
+#[gpui::test]
+fn closing_a_group_follows_the_split_sizing_setting(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    set(&h, cx, r#"{"workbench.editor.splitSizing":"distribute"}"#);
+    columns(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    // Uneven widths, then close the middle group: `distribute` evens the rest.
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.groups.drag_sash(&[], 0, 150.);
+        })
+        .unwrap();
+    h.window
+        .update(cx, |wb, w, cx| wb.close_group(1, w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let (r0, r1) = (rect(&h, cx, 0).unwrap(), rect(&h, cx, 1).unwrap());
+    near(r0.w, r1.w, "distribute evens the remaining groups");
+}
+
+#[gpui::test]
+fn new_group_activates_but_takes_the_focus_only_when_the_editor_part_had_it(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_explorer(window, cx))
+        .unwrap();
+    run(&h, cx, "workbench.action.newGroupRight");
+    assert_eq!(active_group(&h, cx), 1, "the new group is active");
+    let explorer_focused = h
+        .window
+        .update(cx, |wb, window, _| wb.explorer_focus.is_focused(window))
+        .unwrap();
+    assert!(explorer_focused, "the Explorer keeps the keyboard focus");
+    // With the editor focused the new group's editor takes it.
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_group(0, window, cx))
+        .unwrap();
+    run(&h, cx, "workbench.action.newGroupRight");
+    let explorer_focused = h
+        .window
+        .update(cx, |wb, window, _| wb.explorer_focus.is_focused(window))
+        .unwrap();
+    assert!(!explorer_focused);
+}
+
+#[gpui::test]
+fn maximize_editor_hide_sidebar_needs_an_editor_in_the_active_group(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    run(&h, cx, "workbench.action.newGroupRight");
+    assert_eq!(show(&h, cx), "[*a.txt] >[]");
+    run(&h, cx, "workbench.action.maximizeEditorHideSidebar");
+    let (side, aux) = h
+        .window
+        .update(cx, |wb, _, _| (wb.sidebar_visible, wb.aux_visible))
+        .unwrap();
+    assert!(side && aux, "the active group is empty: nothing changes");
+    assert!(!h.context_true(cx, "editorPartMaximizedEditorGroup"));
+}
+
+#[gpui::test]
+fn join_two_groups_honours_a_context_group(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    columns(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    // Group 0 is active; the context names group 1 (a `{groupId}` argument).
+    let id = h
+        .window
+        .update(cx, |wb, _, _| wb.groups.groups()[1].id.0)
+        .unwrap();
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::globals::dispatch_command(
+                "workbench.action.joinTwoGroups",
+                &nv_command::Args(serde_json::json!({ "groupId": id })),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(tabs_of(&h, cx), vec![vec!["a.txt"], vec!["c.txt", "b.txt"]]);
 }
