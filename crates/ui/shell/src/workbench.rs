@@ -120,6 +120,8 @@ pub struct Workbench {
     pub(crate) startup_files: Vec<PathBuf>,
     /// How many times the settings were applied. For tests.
     pub(crate) settings_applied: u64,
+    /// `files.associations` as the languages were last matched against it.
+    pub(crate) associations_seen: Option<serde_json::Value>,
     /// The modal dialog on screen, and those waiting for it.
     pub(crate) dialog: Option<crate::dialog::ActiveDialog>,
     pub(crate) dialog_queue: crate::dialog::DialogQueue,
@@ -496,6 +498,7 @@ impl Workbench {
             startup_modal_wait: None,
             startup_files: Vec::new(),
             settings_applied: 0,
+            associations_seen: None,
             dialog: None,
             dialog_queue: Default::default(),
             folder: None,

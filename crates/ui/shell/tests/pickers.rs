@@ -728,3 +728,27 @@ fn auto_detect_reads_the_first_line_of_an_untitled_document(cx: &mut TestAppCont
     pick(&h, cx, "auto detect");
     assert_eq!(language(&h, cx), "python");
 }
+
+/// Languages are re-detected when `files.associations` changes, not on every settings change:
+/// a first line that turned into a shebang is not looked at again for an unrelated edit.
+#[gpui::test]
+fn an_unrelated_settings_change_does_not_re_detect_languages(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let user = user_settings(&h, cx, "{\n}");
+    let f = h.file("script", "x\n");
+    h.open(cx, &f);
+    assert_eq!(language(&h, cx), "plaintext");
+    cx.simulate_input(h.any, "#!/usr/bin/env python3");
+    rewrite_user_settings(&user, cx, r#"{ "editor.fontSize": 15 }"#);
+    assert_eq!(
+        language(&h, cx),
+        "plaintext",
+        "an unrelated change re-detects nothing"
+    );
+    rewrite_user_settings(
+        &user,
+        cx,
+        r#"{ "files.associations": { "script": "python" } }"#,
+    );
+    assert_eq!(language(&h, cx), "python");
+}

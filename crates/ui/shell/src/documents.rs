@@ -2628,7 +2628,13 @@ impl Workbench {
     /// Re-apply the merged settings (and the current theme) to every open editor.
     pub fn apply_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.settings_applied += 1;
-        self.redetect_languages(cx);
+        // The languages follow `files.associations` (VS Code re-evaluates its language
+        // selection when the associations change), not every settings change.
+        let associations = self.settings.value(crate::pickers::FILES_ASSOCIATIONS);
+        if associations != self.associations_seen {
+            self.associations_seen = associations;
+            self.redetect_languages(cx);
+        }
         for doc in &mut self.documents {
             let language = doc.primary_view().read(cx).editor().language().id;
             let settings = self.settings.for_language(language);
