@@ -2,8 +2,9 @@
 //! queued job replaced by an edit), big trees freed off the UI thread, and the tree budget.
 use nv_syntax::{
     Language, LanguageRegistry, SyntaxState, TREE_BYTES_PER_TEXT_BYTE, advance_visibility_epoch,
-    last_tree_drop_thread, parse_jobs_running, parse_peak_concurrency, parses_executed,
-    reset_parse_peak, set_tree_budget, trees_dropped_off_thread,
+    allocate_frame_clock, last_tree_drop_thread, parse_jobs_running, parse_peak_concurrency,
+    parses_executed, release_frame_clock, reset_parse_peak, set_tree_budget,
+    trees_dropped_off_thread,
 };
 use nv_text::{Buffer, Rope, SelRange, Selections, UndoGroup};
 use std::{
@@ -62,7 +63,7 @@ fn the_visible_document_parses_first_then_the_newest() {
     let _busy = SyntaxState::with_sync_limit(rust(), &rope, 0, Duration::from_millis(400));
     // The visible one is the oldest: only being visible puts it first.
     let mut visible = job_state(&rope);
-    visible.mark_painted();
+    visible.mark_painted(0);
     let mut oldest_hidden = job_state(&rope);
     let mut newest_hidden = job_state(&rope);
     let mut order: Vec<&str> = Vec::new();
@@ -90,6 +91,16 @@ fn an_edit_replaces_a_job_that_has_not_started() {
     let mut buffer = Buffer::new(&text(300));
     let executed = parses_executed();
     let _busy = SyntaxState::with_sync_limit(rust(), buffer.rope(), 0, Duration::from_millis(400));
+    // Hold the worker on the busy state's job (its delay) before the second job is queued, so
+    // the worker cannot pick the second one first.
+    let end = Instant::now() + Duration::from_secs(10);
+    while parses_executed() == executed {
+        assert!(
+            Instant::now() < end,
+            "the worker did not take the first job"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let mut s = job_state(buffer.rope());
     for _ in 0..3 {
         let sel = Selections::single(SelRange::cursor(0));
@@ -173,7 +184,7 @@ fn over_budget_the_least_recently_shown_documents_lose_their_trees() {
     assert_eq!(states[0].tree_bytes(), 0);
     assert!(states[3].tree_bytes() > 0);
     // Showing the oldest again keeps it, and the next oldest hidden one pays.
-    assert!(states[0].mark_painted());
+    assert!(states[0].mark_painted(0));
     assert!(states[0].tree().is_some());
     assert!(!states[0].is_evicted());
     for s in &mut states {
@@ -189,7 +200,7 @@ fn a_visible_document_is_never_evicted() {
     let _turn = turn();
     let _restore = Budget(set_tree_budget(0));
     let mut visible = tree_state();
-    visible.mark_painted();
+    visible.mark_painted(0);
     let mut hidden: Vec<SyntaxState> = (0..3).map(|_| tree_state()).collect();
     for s in hidden.iter_mut() {
         s.poll();
@@ -232,26 +243,71 @@ fn a_state_installing_a_tree_is_never_evicted_and_does_not_loop() {
     assert_eq!(s.parses_started() - started, 1, "one re-parse, not a loop");
 }
 
+/// A window's frame clock, given back when the test ends.
+struct Clock(u8);
+impl Clock {
+    fn new() -> Self {
+        Clock(allocate_frame_clock().expect("a free clock"))
+    }
+}
+impl Drop for Clock {
+    fn drop(&mut self) {
+        release_frame_clock(self.0);
+    }
+}
+
 #[test]
 fn a_document_painted_this_frame_or_the_last_is_not_evicted() {
     let _turn = turn();
     let _restore = Budget(set_tree_budget(per_tree() * 3 / 2));
+    let window = Clock::new();
     let mut painted = tree_state();
-    painted.mark_painted();
+    painted.mark_painted(window.0);
     // This frame and the next: protected.
-    advance_visibility_epoch();
+    advance_visibility_epoch(window.0);
     let mut other = tree_state();
     other.poll();
     painted.poll();
     assert!(!painted.is_evicted(), "painted in the previous frame");
     assert!(other.tree_bytes() > 0, "the installer");
     // Two frames on, nothing painted it: the next install pays with it.
-    advance_visibility_epoch();
+    advance_visibility_epoch(window.0);
     let mut third = tree_state();
     third.poll();
     painted.poll();
     assert!(painted.is_evicted(), "hidden for two frames");
     assert!(!third.is_evicted());
+}
+
+#[test]
+fn one_windows_frames_never_age_another_windows_documents() {
+    let _turn = turn();
+    let _restore = Budget(set_tree_budget(per_tree() * 3 / 2));
+    let (a, b) = (Clock::new(), Clock::new());
+    assert_ne!(a.0, b.0);
+    let mut on_a = tree_state();
+    on_a.mark_painted(a.0);
+    let mut on_b = tree_state();
+    on_b.mark_painted(b.0);
+    // Window A draws and installs trees over budget, many times; B is idle.
+    for _ in 0..10 {
+        advance_visibility_epoch(a.0);
+        on_a.mark_painted(a.0);
+        let mut installed = tree_state();
+        installed.poll();
+        on_a.poll();
+        on_b.poll();
+    }
+    assert!(!on_b.is_evicted(), "B's document is still on B's screen");
+    assert!(on_b.tree_bytes() > 0);
+    assert!(!on_a.is_evicted(), "A repainted it every frame");
+    // B's own frames age it like any other.
+    advance_visibility_epoch(b.0);
+    advance_visibility_epoch(b.0);
+    let mut installed = tree_state();
+    installed.poll();
+    on_b.poll();
+    assert!(on_b.is_evicted());
 }
 
 #[test]

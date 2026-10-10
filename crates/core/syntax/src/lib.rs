@@ -15,8 +15,8 @@ pub use background::{
 };
 pub use brackets::BracketRegions;
 pub use budget::{
-    TREE_BUDGET, TREE_BYTES_PER_TEXT_BYTE, advance_visibility_epoch, set_tree_budget,
-    visibility_epoch,
+    FRAME_CLOCKS, TREE_BUDGET, TREE_BYTES_PER_TEXT_BYTE, advance_visibility_epoch,
+    allocate_frame_clock, release_frame_clock, set_tree_budget, visibility_epoch,
 };
 pub use edit::input_edits;
 pub use highlight::{HIGHLIGHT_NAMES, HighlightId, highlight_id_for_capture};

@@ -976,8 +976,8 @@ impl EditorView {
     /// Painting stamps the document's syntax state as visible (for the memory budget and the
     /// parse queue), and every view of it polls for a finished parse. Called by `render`:
     /// the view is in the frame, whatever document or pane it shows.
-    fn stamp_syntax_painted(&mut self, cx: &mut Context<Self>) {
-        if self.editor.mark_painted() {
+    fn stamp_syntax_painted(&mut self, slot: u8, cx: &mut Context<Self>) {
+        if self.editor.mark_painted(slot) {
             // The tree was dropped while no view showed the document: parse it again.
             self.editor.poll_syntax();
             self.forget_rows();
@@ -2046,7 +2046,8 @@ impl Focusable for EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.stamp_syntax_painted(cx);
+        let slot = crate::frame_clock::frame_slot(window, cx);
+        self.stamp_syntax_painted(slot, cx);
         let find_widget = self.render_find_widget(cx);
         let zones = self.render_zones();
         let message = self.render_message(window);

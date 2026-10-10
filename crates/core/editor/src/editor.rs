@@ -520,14 +520,14 @@ impl Editor {
         self.highlight_cache = Default::default();
     }
 
-    /// A view of this document is painting: it is visible for the memory budget this frame
-    /// and the next, and its parse goes first. Cheap, call it every frame. True when its
+    /// A view of this document is painting in the window whose frame clock is `slot`: it is
+    /// visible for the memory budget this frame and the next, and its parse goes first. Cheap, call it every frame. True when its
     /// tree had been dropped and is wanted again, so the view must poll and repaint.
-    pub fn mark_painted(&mut self) -> bool {
+    pub fn mark_painted(&mut self, slot: u8) -> bool {
         self.syntax
             .borrow_mut()
             .as_mut()
-            .is_some_and(SyntaxState::mark_painted)
+            .is_some_and(|s| s.mark_painted(slot))
     }
 
     /// The memory budget dropped this document's syntax tree (it parses again when shown).

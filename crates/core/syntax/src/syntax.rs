@@ -371,14 +371,15 @@ impl SyntaxState {
         }
     }
 
-    /// A view of the document paints now: it counts as visible for this frame and the next,
+    /// A view of the document paints now, in the window whose frame clock is `slot`: it counts
+    /// as visible for this frame and the next of that window,
     /// its parse goes first and its tree is kept. Cheap (an atomic store), so every view calls
     /// it every frame. True when the tree was dropped and is wanted again: the view polls and
     /// repaints.
-    pub fn mark_painted(&mut self) -> bool {
+    pub fn mark_painted(&mut self, slot: u8) -> bool {
         self.account
             .painted
-            .store(crate::visibility_epoch(), Ordering::Relaxed);
+            .store(crate::budget::paint_stamp(slot), Ordering::Relaxed);
         self.account.evict.store(false, Ordering::SeqCst);
         if self.evicted {
             self.evicted = false;

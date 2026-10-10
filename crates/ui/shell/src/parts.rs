@@ -1380,7 +1380,7 @@ impl Render for Workbench {
         self.sync_status_bar_setting();
         self.sync_menu_state(cx);
         // One frame passed: the editor views painted from here on are the visible ones.
-        nv_syntax::advance_visibility_epoch();
+        nv_editor_view::frame_clock::advance_frame(window, cx);
         self.sync_context_menu(window, cx);
         self.sync_part_sizes(window);
         self.sync_notifications(window, cx);

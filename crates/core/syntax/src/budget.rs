@@ -24,19 +24,52 @@ pub const TREE_BYTES_PER_TEXT_BYTE: usize = 32;
 /// The most the trees of all documents may hold (estimated).
 pub const TREE_BUDGET: usize = 160 * 1024 * 1024;
 
-/// Frames counted so far; starts above 1 so a state never painted is not "recent".
-static EPOCH: AtomicU64 = AtomicU64::new(2);
+/// Frame clocks: one per window, so a window's frames never age another window's documents
+/// (an idle window draws nothing, and its documents stay on screen). Slot 0 is the shared
+/// fallback clock, which never advances: what is painted on it stays visible.
+pub const FRAME_CLOCKS: usize = 64;
+/// A clock starts above 1 so a state never painted is not "recent".
+const CLOCK_START: u64 = 2;
+const FRAME_BITS: u32 = 56;
+const FRAME_MASK: u64 = (1 << FRAME_BITS) - 1;
 
-/// One frame passed: the window calls this once per frame (or refresh). A counter, nothing
-/// more.
-pub fn advance_visibility_epoch() {
-    EPOCH.fetch_add(1, Ordering::Relaxed);
+static CLOCKS: [AtomicU64; FRAME_CLOCKS] = [const { AtomicU64::new(CLOCK_START) }; FRAME_CLOCKS];
+static TAKEN: [AtomicBool; FRAME_CLOCKS] = [const { AtomicBool::new(false) }; FRAME_CLOCKS];
+
+/// Takes a clock for a new window; `None` when all are taken (use slot 0).
+pub fn allocate_frame_clock() -> Option<u8> {
+    (1..FRAME_CLOCKS)
+        .find(|&i| {
+            TAKEN[i]
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        })
+        .map(|i| i as u8)
 }
 
-/// The current frame count (tests).
+/// Gives a closed window's clock back. The count is kept, so what was painted on it stays
+/// old for the next window that takes it.
+pub fn release_frame_clock(slot: u8) {
+    if slot != 0 {
+        TAKEN[usize::from(slot) % FRAME_CLOCKS].store(false, Ordering::SeqCst);
+    }
+}
+
+/// One frame of the window with this clock passed: its workbench calls this once per frame.
+/// A counter, nothing more.
+pub fn advance_visibility_epoch(slot: u8) {
+    CLOCKS[usize::from(slot) % FRAME_CLOCKS].fetch_add(1, Ordering::Relaxed);
+}
+
+/// The frame count of a clock (tests).
 #[doc(hidden)]
-pub fn visibility_epoch() -> u64 {
-    EPOCH.load(Ordering::Relaxed)
+pub fn visibility_epoch(slot: u8) -> u64 {
+    CLOCKS[usize::from(slot) % FRAME_CLOCKS].load(Ordering::Relaxed)
+}
+
+/// Slot and frame of a paint on the clock of `slot`, packed.
+pub(crate) fn paint_stamp(slot: u8) -> u64 {
+    (u64::from(slot) << FRAME_BITS) | (visibility_epoch(slot) & FRAME_MASK)
 }
 
 /// Called when the budget flags an account: drops the owning state's tree.
@@ -63,7 +96,8 @@ pub fn set_tree_budget(bytes: usize) -> usize {
 pub(crate) struct Account {
     /// Estimated size of the tree held now; 0 without one.
     pub bytes: AtomicUsize,
-    /// The epoch a view last painted the document in; 0 when none did.
+    /// Where and when a view last painted the document: the window's clock slot and its
+    /// frame, packed (see `paint_stamp`); 0 when none did.
     pub painted: AtomicU64,
     /// When the document's state was made (larger is newer).
     pub created: u64,
@@ -87,10 +121,11 @@ impl Account {
         account
     }
 
-    /// Painted in the current or the previous frame.
+    /// Painted in the current or the previous frame of its own window.
     pub fn visible(&self) -> bool {
         let painted = self.painted.load(Ordering::Relaxed);
-        painted != 0 && painted + 1 >= visibility_epoch()
+        painted != 0
+            && (painted & FRAME_MASK) + 1 >= visibility_epoch((painted >> FRAME_BITS) as u8)
     }
 
     /// Larger parses and keeps its tree first: visible, then the most recently painted, then
@@ -98,7 +133,7 @@ impl Account {
     pub fn rank(&self) -> (bool, u64, u64) {
         (
             self.visible(),
-            self.painted.load(Ordering::Relaxed),
+            self.painted.load(Ordering::Relaxed) & FRAME_MASK,
             self.created,
         )
     }
@@ -122,44 +157,46 @@ pub(crate) fn set_hook(account: &Arc<Account>, hook: Hook) {
 /// Flags the documents painted least recently until the rest fit, never `installing` (the
 /// state that just got a tree) and never a visible one, and has each drop its tree.
 pub(crate) fn rebalance(installing: &Arc<Account>) {
-    let (budget, accounts) = REGISTRY.with(|r| {
+    // The common case, one install per keystroke: under budget, nothing allocates.
+    let (budget, total) = REGISTRY.with(|r| {
         let r = r.borrow();
-        let accounts: Vec<(Arc<Account>, Option<Hook>)> = r
+        let total: usize = r
             .entries
             .iter()
-            .filter_map(|(w, h)| w.upgrade().map(|a| (a, h.clone())))
-            .collect();
-        (r.budget, accounts)
+            .filter_map(|(w, _)| w.upgrade())
+            .filter(|a| !a.evict.load(Ordering::SeqCst))
+            .map(|a| a.bytes.load(Ordering::SeqCst))
+            .sum();
+        (r.budget, total)
     });
-    let mut total: usize = accounts
-        .iter()
-        .filter(|(a, _)| !a.evict.load(Ordering::SeqCst))
-        .map(|(a, _)| a.bytes.load(Ordering::SeqCst))
-        .sum();
-    let mut victims: Vec<usize> = Vec::new();
+    if total <= budget {
+        return;
+    }
+    let mut total = total;
+    // Over budget: flag victims one at a time, least recently painted first.
+    let mut hooks: Vec<Hook> = Vec::new();
     while total > budget {
-        let oldest = accounts
-            .iter()
-            .enumerate()
-            .filter(|(i, (a, _))| {
-                !Arc::ptr_eq(a, installing)
-                    && !a.visible()
-                    && !a.evict.load(Ordering::SeqCst)
-                    && a.bytes.load(Ordering::SeqCst) > 0
-                    && !victims.contains(i)
-            })
-            .min_by_key(|(_, (a, _))| a.rank());
-        let Some((i, (victim, _))) = oldest else {
-            break;
-        };
+        let victim = REGISTRY.with(|r| {
+            let r = r.borrow();
+            r.entries
+                .iter()
+                .filter_map(|(w, h)| w.upgrade().map(|a| (a, h)))
+                .filter(|(a, _)| {
+                    !Arc::ptr_eq(a, installing)
+                        && !a.visible()
+                        && !a.evict.load(Ordering::SeqCst)
+                        && a.bytes.load(Ordering::SeqCst) > 0
+                })
+                .min_by_key(|(a, _)| a.rank())
+                .map(|(a, h)| (a, h.clone()))
+        });
+        let Some((victim, hook)) = victim else { break };
         victim.evict.store(true, Ordering::SeqCst);
         total -= victim.bytes.load(Ordering::SeqCst);
-        victims.push(i);
+        hooks.extend(hook);
     }
     // The registry is not borrowed now: a hook may make states of its own.
-    for i in victims {
-        if let Some(hook) = &accounts[i].1 {
-            hook();
-        }
+    for hook in hooks {
+        hook();
     }
 }

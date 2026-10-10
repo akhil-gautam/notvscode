@@ -6,6 +6,7 @@ mod content_widget;
 mod element;
 pub mod find_widget;
 mod fold;
+pub mod frame_clock;
 mod highlights;
 mod inline;
 mod input;
