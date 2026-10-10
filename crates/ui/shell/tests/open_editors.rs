@@ -489,25 +489,8 @@ fn save_all_and_close_all_in_the_title_run_their_commands(cx: &mut TestAppContex
 
 #[gpui::test]
 fn the_flip_layout_action_shows_only_with_two_groups(cx: &mut TestAppContext) {
-    use nv_command::{CommandId, CommandMeta};
     let h = setup(cx);
     open_ws(&h, cx);
-    // The command belongs to the editor layout task; the action is hidden until it exists.
-    cx.update(|cx| {
-        let commands = &mut cx.global_mut::<nv_shell::Commands>().0;
-        if !commands.contains("workbench.action.toggleEditorGroupLayout") {
-            commands
-                .register(
-                    CommandMeta {
-                        id: CommandId("workbench.action.toggleEditorGroupLayout"),
-                        title: "Toggle Vertical/Horizontal Editor Layout",
-                        category: None,
-                    },
-                    std::rc::Rc::new(|_, _, _| {}),
-                )
-                .unwrap();
-        }
-    });
     open_all(&h, cx, &["a.txt"]);
     keys(&h, cx, "cmd-k e");
     assert!(h.bounds(cx, "open-editors-flip").is_none());
@@ -515,6 +498,13 @@ fn the_flip_layout_action_shows_only_with_two_groups(cx: &mut TestAppContext) {
     keys(&h, cx, "cmd-\\");
     keys(&h, cx, "cmd-k e");
     assert!(h.bounds(cx, "open-editors-flip").is_some());
+    // The action runs Toggle Vertical/Horizontal Editor Layout: two columns become two rows.
+    h.click(cx, "open-editors-flip");
+    let axis = h
+        .window
+        .update(cx, |wb, _, _| wb.groups.grid().axis())
+        .unwrap();
+    assert_eq!(axis, nv_workspace::grid::Axis::Vertical);
 }
 
 #[gpui::test]

@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 344 implemented, 659 deferred
-# when keys: 122 implemented, 313 deferred
+# commands: 356 implemented, 647 deferred
+# when keys: 124 implemented, 311 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -240,6 +240,7 @@ implemented workbench.action.chat.skipTool
 implemented workbench.action.chat.submit
 implemented workbench.action.closeActiveEditor
 implemented workbench.action.closeAllEditors
+implemented workbench.action.closeAllGroups
 implemented workbench.action.closeEditorsInGroup
 implemented workbench.action.closeFolder
 implemented workbench.action.closeGroup
@@ -256,6 +257,8 @@ implemented workbench.action.files.openFileFolder
 implemented workbench.action.files.save
 implemented workbench.action.files.saveAs
 implemented workbench.action.findInFiles
+implemented workbench.action.focusAboveGroup
+implemented workbench.action.focusBelowGroup
 implemented workbench.action.focusEighthEditorGroup
 implemented workbench.action.focusFifthEditorGroup
 implemented workbench.action.focusFirstEditorGroup
@@ -271,6 +274,10 @@ implemented workbench.action.gotoLine
 implemented workbench.action.gotoSymbol
 implemented workbench.action.keepEditor
 implemented workbench.action.lastEditorInGroup
+implemented workbench.action.moveActiveEditorGroupDown
+implemented workbench.action.moveActiveEditorGroupLeft
+implemented workbench.action.moveActiveEditorGroupRight
+implemented workbench.action.moveActiveEditorGroupUp
 implemented workbench.action.moveEditorLeftInGroup
 implemented workbench.action.moveEditorRightInGroup
 implemented workbench.action.moveEditorToFirstGroup
@@ -312,8 +319,11 @@ implemented workbench.action.showAllEditors
 implemented workbench.action.showAllSymbols
 implemented workbench.action.showCommands
 implemented workbench.action.splitEditor
+implemented workbench.action.splitEditorDown
 implemented workbench.action.splitEditorLeft
+implemented workbench.action.splitEditorOrthogonal
 implemented workbench.action.splitEditorRight
+implemented workbench.action.splitEditorUp
 implemented workbench.action.terminal.clear
 implemented workbench.action.terminal.clearSelection
 implemented workbench.action.terminal.copySelection
@@ -335,6 +345,8 @@ implemented workbench.action.terminal.sendSequence
 implemented workbench.action.terminal.split
 implemented workbench.action.terminal.toggleTerminal
 implemented workbench.action.toggleAuxiliaryBar
+implemented workbench.action.toggleEditorGroupLayout
+implemented workbench.action.toggleMaximizeEditorGroup
 implemented workbench.action.togglePanel
 implemented workbench.action.toggleSidebarVisibility
 implemented workbench.action.unpinEditor
@@ -857,7 +869,6 @@ deferred workbench.action.chat.toggleSpeechToText
 deferred workbench.action.chat.toggleThinkingContentAccessibleView
 deferred workbench.action.chat.undoEdits
 deferred workbench.action.chat.voiceInputMode.holdToTalk
-deferred workbench.action.closeAllGroups
 deferred workbench.action.closeModalEditor
 deferred workbench.action.compareEditor.openSide
 deferred workbench.action.copyEditorToNewWindow
@@ -884,8 +895,6 @@ deferred workbench.action.files.openLocalFileFolder
 deferred workbench.action.files.revealActiveFileInWindows
 deferred workbench.action.files.saveLocalFile
 deferred workbench.action.files.saveWithoutFormatting
-deferred workbench.action.focusAboveGroup
-deferred workbench.action.focusBelowGroup
 deferred workbench.action.focusNextPart
 deferred workbench.action.focusPreviousPart
 deferred workbench.action.hideComment
@@ -897,10 +906,6 @@ deferred workbench.action.issueReporter.captureScreenshot
 deferred workbench.action.issueReporter.toggleRecording
 deferred workbench.action.joinEditorInGroup
 deferred workbench.action.keybindingsReference
-deferred workbench.action.moveActiveEditorGroupDown
-deferred workbench.action.moveActiveEditorGroupLeft
-deferred workbench.action.moveActiveEditorGroupRight
-deferred workbench.action.moveActiveEditorGroupUp
 deferred workbench.action.navigateModalEditorNext
 deferred workbench.action.navigateModalEditorPrevious
 deferred workbench.action.newWindow
@@ -922,10 +927,7 @@ deferred workbench.action.replaceInFiles
 deferred workbench.action.restoreAuxiliaryBar
 deferred workbench.action.showHover
 deferred workbench.action.speech.stopReadAloud
-deferred workbench.action.splitEditorDown
 deferred workbench.action.splitEditorInGroup
-deferred workbench.action.splitEditorOrthogonal
-deferred workbench.action.splitEditorUp
 deferred workbench.action.switchWindow
 deferred workbench.action.tasks.build
 deferred workbench.action.tasks.rerunForActiveTerminal
@@ -983,9 +985,7 @@ deferred workbench.action.terminal.toggleFindRegex
 deferred workbench.action.terminal.toggleFindWholeWord
 deferred workbench.action.terminal.triggerSuggest
 deferred workbench.action.toggleDevTools
-deferred workbench.action.toggleEditorGroupLayout
 deferred workbench.action.toggleFullScreen
-deferred workbench.action.toggleMaximizeEditorGroup
 deferred workbench.action.toggleZenMode
 deferred workbench.action.zoomIn
 deferred workbench.action.zoomOut
@@ -1033,6 +1033,8 @@ when-implemented editorHasSelection
 when-implemented editorHasSignatureHelpProvider
 when-implemented editorIsOpen
 when-implemented editorLangId
+when-implemented editorPartMaximizedEditorGroup
+when-implemented editorPartMultipleEditorGroups
 when-implemented editorReadonly
 when-implemented editorTextFocus
 when-implemented emptyWorkspaceSupport
@@ -1245,10 +1247,8 @@ when-deferred editorDictation.inProgress
 when-deferred editorHasCallHierarchyProvider
 when-deferred editorHoverFocused
 when-deferred editorHoverVisible
-when-deferred editorPartMaximizedEditorGroup
 when-deferred editorPartModal
 when-deferred editorPartModalNavigation
-when-deferred editorPartMultipleEditorGroups
 when-deferred editorSimpleInput
 when-deferred editorTabMovesFocus
 when-deferred exceptionWidgetVisible

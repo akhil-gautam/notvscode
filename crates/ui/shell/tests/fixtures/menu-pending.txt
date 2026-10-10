@@ -33,8 +33,6 @@ workbench.action.editor.previousChange
 workbench.action.editorActionsDefault
 workbench.action.editorActionsTitleBar
 workbench.action.files.revert
-workbench.action.focusAboveGroup
-workbench.action.focusBelowGroup
 workbench.action.hideEditorActions
 workbench.action.hideEditorTabs
 workbench.action.keybindingsReference

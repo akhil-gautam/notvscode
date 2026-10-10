@@ -24,6 +24,9 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "explorer.openEditors.visible",
     "explorer.openEditors.minVisible",
     "workbench.action.toggleEditorGroupLayout",
+    // Split Editor reads these (editor_layout.rs).
+    "workbench.editor.splitSizing",
+    "workbench.editor.openSideBySideDirection",
     // The status bar's editor entries (documents.rs) and the picker's setting (pickers.rs).
     "status.editor.columnSelectionMode",
     "status.editor.tabFocusMode",

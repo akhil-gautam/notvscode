@@ -29,6 +29,8 @@ pub fn write_group_context(wb: &Workbench, ctx: &mut ContextKeys) {
         wb.groups.active_group().is_empty(),
     );
     ctx.set_bool("multipleEditorGroups", wb.groups.len() > 1);
+    ctx.set_bool("editorPartMultipleEditorGroups", wb.groups.len() > 1);
+    ctx.set_bool("editorPartMaximizedEditorGroup", wb.groups.is_maximized());
     let group = wb.groups.active_group();
     ctx.set_bool(
         "activeEditorIsPinned",
@@ -41,22 +43,17 @@ pub fn write_group_context(wb: &Workbench, ctx: &mut ContextKeys) {
 enum GroupStep {
     /// Next / previous: wraps around.
     Wrap(isize),
-    /// Left / right: stops at the ends.
-    Clamp(isize),
 }
 
 impl GroupStep {
     fn from(self, at: usize, groups: usize) -> usize {
         let (at, n) = (at as isize, groups as isize);
-        let target = match self {
-            GroupStep::Wrap(d) => (at + d).rem_euclid(n),
-            GroupStep::Clamp(d) => (at + d).clamp(0, n - 1),
-        };
-        target as usize
+        let GroupStep::Wrap(d) = self;
+        (at + d).rem_euclid(n) as usize
     }
 }
 
-fn register(
+pub(crate) fn register(
     reg: &mut Registry<AppHandler>,
     id: &'static str,
     title: &'static str,
@@ -124,29 +121,6 @@ pub(crate) fn register_targeted(
 pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
     register_targeted(
         reg,
-        meta("workbench.action.splitEditor", "Split Editor", "View"),
-        |wb, target, w, cx| wb.split_target(target, false, w, cx),
-    );
-    register_targeted(
-        reg,
-        meta(
-            "workbench.action.splitEditorRight",
-            "Split Editor Right",
-            "View",
-        ),
-        |wb, target, w, cx| wb.split_target(target, false, w, cx),
-    );
-    register_targeted(
-        reg,
-        meta(
-            "workbench.action.splitEditorLeft",
-            "Split Editor Left",
-            "View",
-        ),
-        |wb, target, w, cx| wb.split_target(target, true, w, cx),
-    );
-    register_targeted(
-        reg,
         meta(
             "workbench.action.moveEditorToLeftGroup",
             "Move Editor into Left Group",
@@ -208,16 +182,6 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
             "workbench.action.focusPreviousGroup",
             "Focus Previous Editor Group",
             GroupStep::Wrap(-1),
-        ),
-        (
-            "workbench.action.focusRightGroup",
-            "Focus Right Editor Group",
-            GroupStep::Clamp(1),
-        ),
-        (
-            "workbench.action.focusLeftGroup",
-            "Focus Left Editor Group",
-            GroupStep::Clamp(-1),
         ),
     ] {
         reg.register(
@@ -503,15 +467,7 @@ pub fn register_group_commands(reg: &mut Registry<AppHandler>) {
         )
         .expect("unique");
     }
-    register(
-        reg,
-        "workbench.action.evenEditorWidths",
-        "Reset Editor Group Sizes",
-        |wb, _, cx| {
-            wb.groups.even_sizes();
-            cx.notify();
-        },
-    );
+    crate::editor_layout::register(reg);
 }
 
 impl Workbench {
@@ -549,39 +505,9 @@ impl Workbench {
 
     /// Whether `doc` has one view only (a diff or a pane tab): a split moves it, as it
     /// cannot be drawn in two groups.
-    fn has_single_view(&self, doc: DocId) -> bool {
+    pub(crate) fn has_single_view(&self, doc: DocId) -> bool {
         self.doc(doc)
             .is_some_and(|d| d.diff.is_some() || d.pane.is_some())
-    }
-
-    /// Split with the tab `target`'s editor: a new group right of its group, or left, shows it
-    /// too (VS Code copies the editor; the source group keeps all its tabs and its active
-    /// one). A diff or pane tab moves instead.
-    fn split_target(&mut self, target: Target, left: bool, w: &mut Window, cx: &mut Context<Self>) {
-        match target.doc {
-            Some(doc) => {
-                let split = if self.has_single_view(doc) {
-                    self.groups.split_doc(target.group, doc, !left)
-                } else {
-                    self.groups.split_doc_copy(target.group, doc, !left)
-                };
-                if split.is_some() {
-                    self.focus_active_editor(w, cx);
-                }
-            }
-            None if left => {
-                match self
-                    .groups
-                    .active_doc()
-                    .filter(|d| self.has_single_view(*d))
-                {
-                    Some(_) => self.groups.split_left_moving(),
-                    None => self.groups.split_left(),
-                };
-                self.focus_active_editor(w, cx);
-            }
-            None => self.split_editor(w, cx),
-        }
     }
 
     /// Move the editor of `target` into the group on one side, a new group if there is none.
@@ -605,20 +531,6 @@ impl Workbench {
             .get(group)
             .map(|g| g.tabs().iter().map(|t| t.doc).collect())
             .unwrap_or_default()
-    }
-
-    /// `workbench.action.splitEditor`: a new group right of the active one shows the active
-    /// editor too, with a view of its own on the same text.
-    pub fn split_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self
-            .groups
-            .active_doc()
-            .filter(|d| self.has_single_view(*d))
-        {
-            Some(_) => self.groups.split_right_moving(),
-            None => self.groups.split_right(),
-        };
-        self.focus_active_editor(window, cx);
     }
 
     /// Cmd+1…: focus the group at `index`; one past the last opens a new empty group.

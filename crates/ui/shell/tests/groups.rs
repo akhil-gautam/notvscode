@@ -400,7 +400,7 @@ fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
 }
 
 #[gpui::test]
-fn focus_left_and_right_stop_at_the_ends_next_and_previous_wrap(cx: &mut TestAppContext) {
+fn focus_left_and_right_wrap_next_and_previous_wrap(cx: &mut TestAppContext) {
     let h = setup(cx);
     open_all(&h, cx, &["a.txt"]);
     // Cmd+2 and Cmd+3 make empty groups, which the next files open in.
@@ -411,11 +411,13 @@ fn focus_left_and_right_stop_at_the_ends_next_and_previous_wrap(cx: &mut TestApp
     keys(&h, cx, "cmd-2");
     assert_eq!(show(&h, cx), "[*a.txt] >[*b.txt] [*c.txt]");
     run(&h, cx, "workbench.action.focusRightGroup");
-    run(&h, cx, "workbench.action.focusRightGroup");
     assert_eq!(show(&h, cx), "[*a.txt] [*b.txt] >[*c.txt]");
     run(&h, cx, "workbench.action.focusNextGroup");
     assert_eq!(show(&h, cx), ">[*a.txt] [*b.txt] [*c.txt]");
+    // VS Code's `findGroup(scope, active, true)`: left and right wrap around the edges.
     run(&h, cx, "workbench.action.focusLeftGroup");
+    assert_eq!(show(&h, cx), "[*a.txt] [*b.txt] >[*c.txt]");
+    run(&h, cx, "workbench.action.focusRightGroup");
     assert_eq!(show(&h, cx), ">[*a.txt] [*b.txt] [*c.txt]");
     run(&h, cx, "workbench.action.focusPreviousGroup");
     assert_eq!(show(&h, cx), "[*a.txt] [*b.txt] >[*c.txt]");

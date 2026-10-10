@@ -1000,6 +1000,37 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .gap(px(l::TOOLBAR_GAP))
+                    // `toggleMaximizeEditorGroup` leads the editor title's navigation group while
+                    // there is another group to hide or a maximized one to leave.
+                    .when(self.groups.len() > 1 || self.groups.is_maximized(), |d| {
+                        let maximized = self.groups.is_maximized();
+                        d.child(
+                            toolbar_button(
+                                if gi == 0 {
+                                    "editor-maximize"
+                                } else {
+                                    "editor-maximize-n"
+                                },
+                                if maximized {
+                                    Icon::ScreenNormal
+                                } else {
+                                    Icon::ScreenFull
+                                },
+                                icon_fg,
+                                hover,
+                            )
+                            .on_click(cx.listener(
+                                move |wb, _, window, cx| {
+                                    wb.groups.focus_group(gi);
+                                    wb.run_command(
+                                        "workbench.action.toggleMaximizeEditorGroup",
+                                        window,
+                                        cx,
+                                    )
+                                },
+                            )),
+                        )
+                    })
                     .child(
                         toolbar_button(
                             if gi == 0 {

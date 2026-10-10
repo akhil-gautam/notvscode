@@ -14,6 +14,7 @@ pub mod diff_editor;
 mod display_events;
 pub mod documents;
 pub mod editor_commands;
+pub mod editor_layout;
 pub mod editor_picker;
 pub mod explorer;
 pub mod explorer_clipboard;
@@ -109,7 +110,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 150] = [
+pub const CONTEXT_KEYS: [&str; 152] = [
     "openEditorsVisible",
     "openEditorsFocus",
     "workbench.explorer.openEditorsView.active",
@@ -133,6 +134,8 @@ pub const CONTEXT_KEYS: [&str; 150] = [
     "workspaceFolderCount",
     "activeEditorGroupEmpty",
     "multipleEditorGroups",
+    "editorPartMultipleEditorGroups",
+    "editorPartMaximizedEditorGroup",
     "activeEditorIsPinned",
     "editorTextFocus",
     "editorFocus",
