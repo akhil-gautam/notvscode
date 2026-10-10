@@ -286,7 +286,7 @@ fn permission_denied_uses_the_generic_message_and_no_admin_action() {
         save_error_actions(&SaveFailure::ReadOnly),
         ["Overwrite", "Save As...", "Revert"]
     );
-    let other = std::io::Error::new(std::io::ErrorKind::Other, "disk on fire");
+    let other = std::io::Error::other("disk on fire");
     assert_eq!(
         save_error_message("b", &classify(&other)),
         "Failed to save 'b': disk on fire"
