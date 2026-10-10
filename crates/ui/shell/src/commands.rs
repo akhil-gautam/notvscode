@@ -400,13 +400,17 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
             }
         },
     );
-    reg.register(
+    // Like Save, it acts on the editor a tab or Open Editors row names, else the active one
+    // (`Oco(s)`: the selected editors, else the active group's active editor).
+    crate::groups::register_targeted(
+        reg,
         meta("workbench.action.files.revert", "Revert File", "File"),
-        Rc::new(|_, _window, cx| {
-            Workbench::update_active(cx, |wb, window, cx| wb.revert_active(window, cx))
-        }),
-    )
-    .expect("unique");
+        |wb, target, window, cx| {
+            if let Some(id) = target.doc {
+                wb.revert_document(id, window, cx);
+            }
+        },
+    );
     reg.register(
         meta(
             "workbench.action.toggleAutoSave",
