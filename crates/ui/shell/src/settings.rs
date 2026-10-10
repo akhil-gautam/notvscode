@@ -649,6 +649,78 @@ pub fn edit_error_text(error: &EditError, workspace: bool) -> String {
     }
 }
 
+/// What a JSONC file that is edited must hold at its top level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JsoncShape {
+    /// `settings.json`.
+    Object,
+    /// `keybindings.json`.
+    Array,
+}
+
+/// Why [`edit_jsonc_file`] refused or failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum JsoncRefusal {
+    /// The file has a syntax error (VS Code's `hasParseErrors`).
+    Syntax,
+    /// The file parses, but its top level is not the expected shape.
+    Shape,
+    Io(String),
+}
+
+/// Whether `text` is empty for VS Code's `allowEmptyContent`: it holds no tokens (blank, a BOM,
+/// or only comments). An unterminated `/*` is a scanner error, not a comment that swallows
+/// the file.
+fn is_empty_jsonc(text: &str) -> bool {
+    !nv_jsonc::has_unterminated_block_comment(text)
+        && nv_jsonc::strip_comments(text.trim_start_matches('\u{feff}'))
+            .trim()
+            .is_empty()
+}
+
+/// The one writer of the user's JSONC files (`settings.json`, `keybindings.json`): read the file
+/// (`missing` stands in for a file that does not exist), refuse it when it has any syntax error
+/// or is not `shape` (VS Code's `resolveAndValidate` / `hasParseErrors`; trailing commas and
+/// empty content are allowed), let `transform` make the new text, and write it atomically, keeping
+/// comments and formatting. Whether the file changed.
+pub(crate) fn edit_jsonc_file(
+    path: &Path,
+    shape: JsoncShape,
+    missing: &str,
+    transform: impl FnOnce(&str) -> Result<String, JsoncRefusal>,
+) -> Result<bool, JsoncRefusal> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => missing.to_string(),
+        Err(err) => return Err(JsoncRefusal::Io(err.to_string())),
+    };
+    // Any syntax error refuses the write, as VS Code does: the store would keep the last good
+    // contents and the edit would silently do nothing.
+    if nv_jsonc::has_unterminated_block_comment(&text) {
+        return Err(JsoncRefusal::Syntax);
+    }
+    if !is_empty_jsonc(&text) {
+        let cleaned = nv_jsonc::strip_comments(text.trim_start_matches('\u{feff}'));
+        match serde_json::from_str::<serde_json::Value>(&cleaned) {
+            Err(_) => return Err(JsoncRefusal::Syntax),
+            Ok(serde_json::Value::Object(_)) if shape == JsoncShape::Object => {}
+            Ok(serde_json::Value::Array(_)) if shape == JsoncShape::Array => {}
+            Ok(_) => return Err(JsoncRefusal::Shape),
+        }
+    }
+    let edited = transform(&text)?;
+    if edited == text {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| JsoncRefusal::Io(e.to_string()))?;
+    }
+    // Atomic like a save: a full disk or a crash mid-write must not leave the user's file
+    // empty (and a symlinked file stays a link).
+    nv_fs::write_atomic(path, edited.as_bytes()).map_err(|e| JsoncRefusal::Io(e.to_string()))?;
+    Ok(true)
+}
+
 /// Apply `change` to the `settings.json` at `path`, keeping its comments, formatting and other
 /// settings (a missing file is an empty one; a removal from it changes nothing). Whether the
 /// file changed. A file with a syntax error, or that is not an object, is not touched.
@@ -658,44 +730,22 @@ pub fn edit_settings_file(path: &Path, change: &Change) -> Result<bool, EditErro
             change.key().to_string(),
         ));
     }
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(EditError::Io(err.to_string())),
-    };
-    // Any syntax error refuses the write, as VS Code does (`hasParseErrors`, error 11): the
-    // store would keep the last good contents and the edit would silently do nothing.
-    // Trailing commas and empty content are allowed.
-    // Empty is what holds no tokens: blank, a BOM, or only comments (`allowEmptyContent`).
-    // An unterminated `/*` is a scanner error, not a comment that swallows the file.
-    let empty = !nv_jsonc::has_unterminated_block_comment(&text)
-        && nv_jsonc::strip_comments(text.trim_start_matches('\u{feff}'))
-            .trim()
-            .is_empty();
-    if nv_jsonc::has_unterminated_block_comment(&text)
-        || (!empty && nv_settings::Layer::parse_value(&text).is_err())
-    {
-        return Err(EditError::NotAnObject);
-    }
-    let edited = match change {
-        Change::Set(key, value) => {
-            let value = serde_json::to_string(value).map_err(|e| EditError::Io(e.to_string()))?;
-            nv_jsonc::set_top_level_property(&text, key, &value)
-        }
-        Change::Remove(_) if text.trim().is_empty() => return Ok(false),
-        Change::Remove(key) => nv_jsonc::remove_top_level_property(&text, key),
-    }
-    .ok_or(EditError::NotAnObject)?;
-    if edited == text {
-        return Ok(false);
-    }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| EditError::Io(e.to_string()))?;
-    }
-    // Atomic like a save: a full disk or a crash mid-write must not leave the user's
-    // settings.json empty (and a symlinked settings file stays a link).
-    nv_fs::write_atomic(path, edited.as_bytes()).map_err(|e| EditError::Io(e.to_string()))?;
-    Ok(true)
+    edit_jsonc_file(path, JsoncShape::Object, "", |text| {
+        let edited = match change {
+            Change::Set(key, value) => {
+                let value =
+                    serde_json::to_string(value).map_err(|e| JsoncRefusal::Io(e.to_string()))?;
+                nv_jsonc::set_top_level_property(text, key, &value)
+            }
+            Change::Remove(_) if text.trim().is_empty() => Some(text.to_string()),
+            Change::Remove(key) => nv_jsonc::remove_top_level_property(text, key),
+        };
+        edited.ok_or(JsoncRefusal::Shape)
+    })
+    .map_err(|refusal| match refusal {
+        JsoncRefusal::Syntax | JsoncRefusal::Shape => EditError::NotAnObject,
+        JsoncRefusal::Io(err) => EditError::Io(err),
+    })
 }
 
 /// Create the settings file with VS Code's initial content when it does not exist.

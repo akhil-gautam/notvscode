@@ -1547,7 +1547,8 @@ impl Workbench {
 
     /// Write a change to `keybindings.json`; a refusal is shown, and the table shows the file
     /// as it is.
-    pub(crate) fn run_keybinding_effect(
+    #[doc(hidden)]
+    pub fn run_keybinding_effect(
         &mut self,
         (edit, reveal): Effect,
         window: &mut Window,

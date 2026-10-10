@@ -336,21 +336,31 @@ impl Workbench {
         if self.settings_file_is_dirty(&path, cx) {
             return Err(strings::DIRTY.to_string());
         }
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => strings::NEW_FILE.to_string(),
-            Err(err) => return Err(strings::error_while_editing(&err.to_string())),
-        };
-        let changed = apply_edit(&text, &edit).map_err(|e| e.message().to_string())?;
-        if changed == text {
-            return Ok(());
+        // The settings writer's gate and atomic write; the edit is made on the text as it is now.
+        let result = crate::settings::edit_jsonc_file(
+            &path,
+            crate::settings::JsoncShape::Array,
+            strings::NEW_FILE,
+            |text| {
+                apply_edit(text, &edit).map_err(|e| match e {
+                    EditError::NotAnArray => crate::settings::JsoncRefusal::Shape,
+                    EditError::Invalid(_) => crate::settings::JsoncRefusal::Syntax,
+                })
+            },
+        );
+        match result {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(crate::settings::JsoncRefusal::Syntax) => {
+                return Err(EditError::Invalid(String::new()).message().to_string());
+            }
+            Err(crate::settings::JsoncRefusal::Shape) => {
+                return Err(EditError::NotAnArray.message().to_string());
+            }
+            Err(crate::settings::JsoncRefusal::Io(err)) => {
+                return Err(strings::error_while_editing(&err));
+            }
         }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| strings::error_while_editing(&e.to_string()))?;
-        }
-        nv_fs::write_atomic(&path, changed.as_bytes())
-            .map_err(|e| strings::error_while_editing(&e.to_string()))?;
         load_user_keybindings(cx, &path);
         // Every other window's Keyboard Shortcuts editor shows what was just written (this
         // window's is refreshed by the caller, which also reveals the row).

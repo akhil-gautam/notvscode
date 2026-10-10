@@ -354,6 +354,82 @@ fn the_refusals_are_the_bundles(cx: &mut TestAppContext) {
     );
 }
 
+/// Any syntax error refuses the write (the settings writer's gate, `hasParseErrors`), not only
+/// the ones the array scanner trips over: a missing comma between elements or properties, a
+/// stray token. The file's bytes stay and the user gets nls 25527's text.
+#[gpui::test]
+fn a_syntax_error_anywhere_in_the_file_refuses_the_write_and_says_so(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let add = || KeybindingEdit::Add {
+        key: "cmd+9".into(),
+        command: "workbench.action.togglePanel".into(),
+        when: None,
+    };
+    let path = keybindings(&h, cx, Some("[\n]"));
+    for broken in [
+        "[\n    { \"key\": \"a\", \"command\": \"x\" }\n    { \"key\": \"b\", \"command\": \"y\" }\n]",
+        "[\n    { \"key\": \"a\" \"command\": \"x\" }\n]",
+        "[\n    { \"key\": \"a\", \"command\": \"x\" } oops\n]",
+        "[\n    { \"key\": \"a\", \"command\": \"x\" }\n] ]",
+    ] {
+        std::fs::write(&path, broken).unwrap();
+        assert_eq!(
+            edit(&h, cx, add()),
+            Err(strings::INVALID.to_string()),
+            "{broken}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    }
+    // Comments and a trailing comma are fine, and so is an empty file.
+    for fine in [
+        "// c\n[\n    { \"key\": \"a\", \"command\": \"x\" },\n]",
+        "",
+    ] {
+        std::fs::write(&path, fine).unwrap();
+        assert!(edit(&h, cx, add()).is_ok(), "{fine:?}");
+    }
+    assert_eq!(
+        strings::INVALID,
+        "Unable to write to the keybindings configuration file. Please open it to correct errors/warnings in the file and try again."
+    );
+}
+
+/// From the Keyboard Shortcuts editor the refusal reaches the user as a notification.
+#[gpui::test]
+fn the_editor_shows_the_refusal_as_a_notification(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let broken = "[\n    { \"key\": \"a\", \"command\": \"x\" }\n    { \"key\": \"b\", \"command\": \"y\" }\n]";
+    let path = keybindings(&h, cx, Some(broken));
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_keybinding_effect(
+                (
+                    KeybindingEdit::Add {
+                        key: "cmd+9".into(),
+                        command: "workbench.action.togglePanel".into(),
+                        when: None,
+                    },
+                    None,
+                ),
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    let texts = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .map(|n| n.text().to_string())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert!(texts.contains(&strings::INVALID.to_string()), "{texts:?}");
+}
+
 #[gpui::test]
 fn copy_entry_writes_the_two_space_json(cx: &mut TestAppContext) {
     let h = setup(cx);
