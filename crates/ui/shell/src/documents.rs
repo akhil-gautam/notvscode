@@ -197,6 +197,8 @@ struct Saves {
     /// save requested meanwhile queues, and runs when the move is over, at the new path or,
     /// if the move failed, the old one.
     moving: u32,
+    /// The next write makes a read-only file writable first (the error's "Overwrite").
+    unlock: bool,
 }
 
 struct RunningSave {
@@ -367,7 +369,7 @@ impl Document {
 
     /// `files.autoSave` may save it: VS Code never auto saves an untitled editor, including
     /// one opened for a path that does not exist yet.
-    fn auto_saves(&self) -> bool {
+    pub(crate) fn auto_saves(&self) -> bool {
         self.path.is_some() && !self.new_file && !self.conflict
     }
 
@@ -1357,7 +1359,7 @@ impl Workbench {
         let dirty: Vec<DocId> = self
             .documents
             .iter()
-            .filter(|d| d.auto_saves() && d.is_dirty(cx))
+            .filter(|d| d.auto_saves() && d.is_dirty(cx) && self.auto_save_allowed(d.id))
             .map(|d| d.id)
             .collect();
         for id in dirty {
@@ -1404,6 +1406,13 @@ impl Workbench {
             })
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("/"))
+    }
+
+    /// The next write of document `id` makes a read-only file writable first.
+    pub(crate) fn unlock_next_write(&mut self, id: DocId) {
+        if let Some(doc) = self.doc_mut(id) {
+            doc.saves.unlock = true;
+        }
     }
 
     /// An explicit save of document `id`; see [`Workbench::save_document_for`].
@@ -1659,6 +1668,7 @@ impl Workbench {
         let ed = doc.primary_view().read(cx).editor();
         let (rope, version) = (ed.rope().clone(), ed.alternative_version());
         let abandon = Arc::new(AtomicBool::new(false));
+        let unlock = std::mem::take(&mut doc.saves.unlock);
         doc.saves.running = Some(RunningSave {
             version,
             started_at: doc.path.clone(),
@@ -1671,7 +1681,7 @@ impl Workbench {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    nv_fs::save_checked_unless(&path, &rope, &meta, expected, &|| {
+                    nv_fs::save_checked_unless(&path, &rope, &meta, expected, unlock, &|| {
                         abandon.load(Ordering::SeqCst)
                     })
                     .map(|stamp| {
@@ -1871,8 +1881,14 @@ impl Workbench {
         let loaded = match result {
             Ok(l) => l,
             Err(err) => {
-                // Gone or unreadable now: the buffer stays as it is.
+                // Gone or unreadable now: the buffer stays as it is. A revert says so
+                // (nls "Failed to revert '{0}': {1}").
                 tracing::warn!(%err, "reload failed");
+                if discard {
+                    let name = self.documents[ix].file_name();
+                    self.show_error(format!("Failed to revert '{name}': {err}"));
+                    cx.notify();
+                }
                 return;
             }
         };
@@ -2016,8 +2032,15 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if let Err(FsError::Stale(_)) = &result {
-            // The waiting saves stay queued behind the question.
-            self.ask_save_conflict(id, window, cx);
+            // `files.saveConflictResolution: overwriteFileOnDisk` writes over the newer file
+            // without asking; otherwise the waiting saves stay queued behind the question.
+            if self.settings.settings().files.save_conflict_resolution
+                == nv_settings::SaveConflictResolution::OverwriteFileOnDisk
+            {
+                self.resolve_save_conflict(id, 0, window, cx);
+            } else {
+                self.ask_save_conflict(id, window, cx);
+            }
             return;
         }
         let ok = result.is_ok();
@@ -2099,7 +2122,7 @@ impl Workbench {
             }
             Err(err) => {
                 tracing::warn!(%err, "save failed");
-                self.show_keyed_error(&MessageSource::Save(id), err.to_string());
+                self.show_save_error(id, &err, cx);
                 cx.notify();
             }
         }
@@ -2642,7 +2665,11 @@ impl Workbench {
                     update_workbench(&this, cx, |wb, window, cx| {
                         let Some(ix) = wb.index_of(id) else { return };
                         let doc = &wb.documents[ix];
-                        if doc.autosave_epoch == epoch && doc.auto_saves() && doc.is_dirty(cx) {
+                        if doc.autosave_epoch == epoch
+                            && doc.auto_saves()
+                            && doc.is_dirty(cx)
+                            && wb.auto_save_allowed(id)
+                        {
                             wb.save_document_with(
                                 id,
                                 false,
@@ -2659,7 +2686,7 @@ impl Workbench {
             }
             // VS Code `maybeTriggerAutoSave`: focus leaving an editor saves it only for
             // `onFocusChange`; `onWindowChange` waits for the window to lose focus.
-            (EditorEvent::Blurred, AutoSave::OnFocusChange) => {
+            (EditorEvent::Blurred, AutoSave::OnFocusChange) if self.auto_save_allowed(id) => {
                 self.save_document_with(
                     id,
                     false,

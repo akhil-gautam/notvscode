@@ -57,6 +57,14 @@ pub enum ActionRun {
 pub enum DocumentAction {
     /// The Skip button of "Running Code Actions and Formatters...".
     SkipSaveParticipants,
+    /// The failed save's "Retry": saves again as an explicit save.
+    Retry,
+    /// "Overwrite": makes a read-only file writable, then writes.
+    Overwrite,
+    /// "Save As...".
+    SaveAs,
+    /// "Revert": discards the edits and reads the file again.
+    Revert,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -33,7 +33,6 @@ workbench.action.editor.nextChange
 workbench.action.editor.previousChange
 workbench.action.editorActionsDefault
 workbench.action.editorActionsTitleBar
-workbench.action.files.revert
 workbench.action.hideEditorActions
 workbench.action.hideEditorTabs
 workbench.action.keybindingsReference
@@ -61,7 +60,6 @@ workbench.action.tasks.runTask
 workbench.action.terminal.newInNewWindow
 workbench.action.terminal.runActiveFile
 workbench.action.terminal.runSelectedText
-workbench.action.toggleAutoSave
 workbench.action.toggleCenteredLayout
 workbench.action.toggleDevTools
 workbench.action.toggleFullScreen

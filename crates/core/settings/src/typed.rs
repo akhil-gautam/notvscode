@@ -322,6 +322,10 @@ pub enum ConfirmBeforeClose {
 pub struct FilesSettings {
     pub auto_save: AutoSave,
     pub auto_save_delay: u64,
+    /// `files.autoSaveWorkspaceFilesOnly`: files outside the open folder are not auto saved.
+    pub auto_save_workspace_files_only: bool,
+    /// `files.autoSaveWhenNoErrors`: a file with error markers is not auto saved.
+    pub auto_save_when_no_errors: bool,
     /// `files.refactoring.autoSave`: a rename or code action that changes several files
     /// saves them.
     pub refactoring_auto_save: bool,
@@ -926,6 +930,8 @@ impl Settings {
                 ],
             ),
             auto_save_delay: r.num("files.autoSaveDelay").max(0.0) as u64,
+            auto_save_workspace_files_only: r.bool("files.autoSaveWorkspaceFilesOnly"),
+            auto_save_when_no_errors: r.bool("files.autoSaveWhenNoErrors"),
             refactoring_auto_save: r.bool("files.refactoring.autoSave"),
             eol: r.one_of(
                 "files.eol",

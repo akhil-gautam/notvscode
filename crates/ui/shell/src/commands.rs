@@ -401,6 +401,24 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
         },
     );
     reg.register(
+        meta("workbench.action.files.revert", "Revert File", "File"),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.revert_active(window, cx))
+        }),
+    )
+    .expect("unique");
+    reg.register(
+        meta(
+            "workbench.action.toggleAutoSave",
+            "Toggle Auto Save",
+            "File",
+        ),
+        Rc::new(|_, _window, cx| {
+            Workbench::update_active(cx, |wb, window, cx| wb.toggle_auto_save(window, cx))
+        }),
+    )
+    .expect("unique");
+    reg.register(
         meta(
             "workbench.action.files.newUntitledFile",
             "New Untitled Text File",

@@ -84,6 +84,8 @@
 "files.autoGuessEncoding":false,
 "files.autoSave":"off",
 "files.autoSaveDelay":1000,
+"files.autoSaveWhenNoErrors":false,
+"files.autoSaveWorkspaceFilesOnly":false,
 "files.candidateGuessEncodings":[],
 "files.defaultLanguage":"",
 "files.encoding":"utf8",

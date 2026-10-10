@@ -441,21 +441,26 @@ pub fn save_checked(
     meta: &FileMeta,
     expected: Option<DiskStamp>,
 ) -> Result<Option<DiskStamp>, FsError> {
-    save_checked_unless(path, rope, meta, expected, &|| false)
+    save_checked_unless(path, rope, meta, expected, false, &|| false)
 }
 
 /// [`save_checked`] that asks `abandon` right before it replaces the file: `true` drops the
 /// temp file and writes nothing ([`FsError::Abandoned`]), so a file renamed while the temp
-/// file was written is not put back at its old path.
+/// file was written is not put back at its old path. With `unlock` a read-only file is made
+/// writable by its owner first (VS Code's `writeUnlock`, the save error's "Overwrite").
 pub fn save_checked_unless(
     path: &Path,
     rope: &Rope,
     meta: &FileMeta,
     expected: Option<DiskStamp>,
+    unlock: bool,
     abandon: &dyn Fn() -> bool,
 ) -> Result<Option<DiskStamp>, FsError> {
     if meta.read_only {
         return Err(FsError::ReadOnly(path.to_path_buf()));
+    }
+    if unlock {
+        make_writable(path).map_err(|e| FsError::io(path, e))?;
     }
     // Nothing is written when the encoding cannot represent the text.
     check_encodable(rope, meta.encoding).map_err(|source| FsError::Unencodable {
@@ -468,6 +473,28 @@ pub fn save_checked_unless(
         expected,
         abandon,
     )
+}
+
+/// Gives the owner of the file at `path` (through a symbolic link) write permission. A file
+/// that is not there is left alone.
+fn make_writable(path: &Path) -> io::Result<()> {
+    let target = match fs::canonicalize(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut perms = fs::metadata(&target)?.permissions();
+    if !perms.readonly() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(perms.mode() | 0o200);
+    }
+    #[cfg(not(unix))]
+    perms.set_readonly(false);
+    fs::set_permissions(&target, perms)
 }
 
 /// Writes `bytes` to `path` the way [`save`] writes a document: atomically, keeping the

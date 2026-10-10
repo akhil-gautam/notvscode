@@ -85,6 +85,8 @@ explorer.excludeGitIgnore
 files.autoGuessEncoding
 files.autoSave
 files.autoSaveDelay
+files.autoSaveWhenNoErrors
+files.autoSaveWorkspaceFilesOnly
 files.candidateGuessEncodings
 files.defaultLanguage
 files.encoding

@@ -235,7 +235,7 @@ fn a_save_whose_file_was_renamed_during_the_write_puts_nothing_back() {
     let meta = FileMeta::new_utf8(LineEnding::Lf);
     // The rename lands after the temp file is written, with no flag set: the identity check
     // alone must notice that the path no longer names the file the save started from.
-    let result = save_checked_unless(&path, &Rope::from_str("new"), &meta, None, &|| {
+    let result = save_checked_unless(&path, &Rope::from_str("new"), &meta, None, false, &|| {
         fs::rename(&path, &moved).unwrap();
         false
     });
@@ -254,7 +254,7 @@ fn a_save_whose_path_now_names_another_file_does_not_overwrite_it() {
     fs::write(&path, "old").unwrap();
     fs::write(&other, "stranger").unwrap();
     let meta = FileMeta::new_utf8(LineEnding::Lf);
-    let result = save_checked_unless(&path, &Rope::from_str("new"), &meta, None, &|| {
+    let result = save_checked_unless(&path, &Rope::from_str("new"), &meta, None, false, &|| {
         fs::rename(&other, &path).unwrap();
         false
     });
@@ -271,7 +271,7 @@ fn the_in_place_fallback_honours_abandon_and_leaves_the_file_alone() {
     fs::write(&path, "old").unwrap();
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
     let meta = FileMeta::new_utf8(LineEnding::Lf);
-    let result = save_checked_unless(&path, &Rope::from_str("new"), &meta, None, &|| true);
+    let result = save_checked_unless(&path, &Rope::from_str("new"), &meta, None, false, &|| true);
     let content = fs::read_to_string(&path).unwrap();
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(result, Err(FsError::Abandoned(_))));
