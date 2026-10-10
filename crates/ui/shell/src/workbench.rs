@@ -141,6 +141,11 @@ pub struct Workbench {
     pub(crate) open_editors: crate::open_editors::OpenEditors,
     /// Tab decorations by document, recomputed when their inputs change.
     pub(crate) decorations: std::cell::RefCell<crate::tab_decorations::DecorationCache>,
+    /// The editor grid's drawn geometry and the grid revision it was read at.
+    pub(crate) grid_geometry:
+        std::cell::RefCell<Option<(u64, std::rc::Rc<crate::grid_view::GridGeometry>)>>,
+    /// The Restricted Mode banner's height while it is shown (it sits above the title bar).
+    pub(crate) banner_height: f32,
     /// The tree has keyboard focus (drives `listFocus` and the selection colors).
     pub(crate) explorer_focused: bool,
     /// The pointer is over the Explorer (its title actions show).
@@ -503,6 +508,8 @@ impl Workbench {
             explorer_focus,
             open_editors,
             decorations: Default::default(),
+            grid_geometry: Default::default(),
+            banner_height: 0.,
             explorer_focused: false,
             explorer_hovered: false,
             explorer_clipboard: None,

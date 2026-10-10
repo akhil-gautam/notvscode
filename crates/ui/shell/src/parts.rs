@@ -12,9 +12,9 @@ use crate::{
     workbench::{ActiveWorkbench, Workbench},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, DragMoveEvent, ElementId, FontWeight, Hsla, MouseButton,
+    AnyElement, ClickEvent, Context, Div, DragMoveEvent, FontWeight, Hsla, MouseButton,
     MouseDownEvent, NavigationDirection, Render, SharedString, Stateful, Window, div, prelude::*,
-    px, relative,
+    px,
 };
 use nv_icons::{Icon, icon};
 use nv_widgets::sash::{SASH_SIZE, SashAxis, SashDrag, sash};
@@ -1031,7 +1031,7 @@ impl Workbench {
 
     /// One editor group: tabs, breadcrumbs and the active editor, or nothing when empty.
     /// Dropping a tab on the editor moves it into this group.
-    fn render_group(&self, gi: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_group(&self, gi: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let group = &self.groups.groups()[gi];
         let doc = group.active_doc().and_then(|id| self.doc(id));
@@ -1059,12 +1059,9 @@ impl Workbench {
             );
         let column = div()
             .debug_selector(move || format!("group-{gi}"))
-            .h_full()
+            .size_full()
             .flex()
-            .flex_col()
-            .when(gi > 0, |d| {
-                d.border_l_1().border_color(color(t, "editorGroup.border"))
-            });
+            .flex_col();
         match doc {
             Some(doc) => column
                 .child(self.render_tabs(gi, cx))
@@ -1081,14 +1078,12 @@ impl Workbench {
     }
 
     fn render_editor_card(
-        &self,
+        &mut self,
         c: &ShellColors,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = cx.theme();
-        let sash_style = self.sash_style(cx);
-        let sash_size = self.sash_sizes().0;
         let card = div()
             .debug_selector(|| "editor-card".into())
             .flex_1()
@@ -1114,63 +1109,8 @@ impl Workbench {
                 ))
                 .into_any_element();
         }
-        let sizes = self.groups.sizes().to_vec();
-        let last = sizes.len() - 1;
         card.id("editor-groups")
-            .flex_row()
-            .on_drag_move(cx.listener(|wb, ev: &DragMoveEvent<SashDrag>, _, cx| {
-                let ElementId::NamedInteger(name, n) = &ev.drag(cx).id else {
-                    return;
-                };
-                if name != "sash" {
-                    return;
-                }
-                let sash = *n as usize;
-                let width = f32::from(ev.bounds.size.width).max(1.);
-                let x = f32::from(ev.event.position.x - ev.bounds.origin.x) / width;
-                // The drag outlives the layout it started in: a group may have closed.
-                let Some(shares) = wb.groups.sizes().get(..=sash) else {
-                    return;
-                };
-                let before: f32 = shares.iter().sum();
-                wb.groups.resize(sash, x - before);
-                cx.notify();
-            }))
-            .children(sizes.into_iter().enumerate().map(|(gi, size)| {
-                let group = div()
-                    .relative()
-                    .h_full()
-                    .min_w_0()
-                    .when(gi < last, |d| d.w(relative(size)).flex_none())
-                    .when(gi == last, |d| d.flex_1())
-                    .child(self.render_group(gi, cx));
-                group.when(gi < last, |d| {
-                    let workbench = cx.entity().downgrade();
-                    d.child(
-                        sash(
-                            ("sash", gi),
-                            SashAxis::Vertical,
-                            sash_style,
-                            move |_, cx| {
-                                workbench
-                                    .update(cx, |wb, cx| {
-                                        wb.groups.even_sizes();
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            },
-                            window,
-                            cx,
-                        )
-                        .debug_selector(move || format!("sash-{gi}"))
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right(px(-sash_size / 2.))
-                        .w(px(sash_size)),
-                    )
-                })
-            }))
+            .child(self.render_grid(window, cx))
             .relative()
             .child(card_corners(
                 hsla_of(c.shell),
@@ -1373,6 +1313,11 @@ impl Render for Workbench {
         self.sync_notifications(window, cx);
         let c = self.shell_colors(window, cx);
         let banner = self.render_restricted_banner(cx);
+        self.banner_height = if banner.is_some() {
+            crate::trust::BANNER_LINE_HEIGHT
+        } else {
+            0.
+        };
         let title_bar = self.render_title_bar(&c, window, cx);
         let left = self.render_left_card(&c, window, cx);
         let editor = self.render_editor_card(&c, window, cx);

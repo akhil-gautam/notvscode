@@ -1,0 +1,253 @@
+//! The editor area as a 2D grid: every group is placed absolutely from `EditorGroups`' grid
+//! (nested rows and columns), a sash sits on every boundary and a maximized group fills the
+//! card. The geometry is read from the grid once per change (`Grid::revision`), not rebuilt
+//! per frame.
+use crate::{
+    globals::ThemeExt,
+    layout::{ACTIVITY_BAR_WIDTH, CARD_MARGIN, STATUS_BAR_HEIGHT, TITLE_BAR_HEIGHT},
+    theme_ext::color,
+    workbench::Workbench,
+};
+use gpui::{AnyElement, Context, DragMoveEvent, ElementId, Window, div, prelude::*, px};
+use nv_widgets::sash::{SashAxis, SashDrag, sash};
+use nv_workspace::grid::{Axis, Rect, SashSpec};
+use std::rc::Rc;
+
+/// The card's 1 px border on each side.
+const CARD_BORDER: f32 = 1.;
+
+/// The grid as drawn: each group's index and rectangle, and the sashes.
+pub(crate) struct GridGeometry {
+    pub groups: Vec<(usize, Rect)>,
+    pub sashes: Vec<SashSpec>,
+}
+
+/// `editorGroup.border` is drawn on the left edge of every group that has a neighbour there
+/// and on the top edge of every group that has one above.
+pub fn group_border_sides(rect: Rect) -> (bool, bool) {
+    (rect.x > 0.5, rect.y > 0.5)
+}
+
+/// How far the sash must move for the pointer to be on it: the pointer's position along the
+/// sash's axis minus the line the sash sits on, in px.
+pub fn sash_target_delta(spec: &SashSpec, pointer_along_axis: f32) -> f32 {
+    let line = match spec.axis {
+        Axis::Horizontal => spec.rect.x,
+        Axis::Vertical => spec.rect.y,
+    };
+    pointer_along_axis - line
+}
+
+impl Workbench {
+    /// The size of the area the groups share (the editor card inside its border), from the
+    /// window size and the parts shown. The single source for laying out the grid.
+    pub fn editor_extent(&self, window: &Window) -> (f32, f32) {
+        let vp = window.viewport_size();
+        let sidebar = if self.sidebar_visible {
+            self.eff_sizes.sidebar
+        } else {
+            0.
+        };
+        let aux = if self.aux_visible {
+            self.eff_sizes.aux + CARD_MARGIN
+        } else {
+            0.
+        };
+        let status = if self.status.visible {
+            STATUS_BAR_HEIGHT
+        } else {
+            0.
+        };
+        let panel = if self.panel_visible {
+            self.eff_sizes.panel + CARD_MARGIN
+        } else {
+            0.
+        };
+        let width = vp.width.as_f32()
+            - 2. * CARD_MARGIN
+            - ACTIVITY_BAR_WIDTH
+            - sidebar
+            - CARD_MARGIN
+            - aux
+            - 2. * CARD_BORDER;
+        let height = vp.height.as_f32()
+            - self.banner_height
+            - TITLE_BAR_HEIGHT
+            - status
+            - CARD_MARGIN
+            - panel
+            - 2. * CARD_BORDER;
+        (width.max(0.), height.max(0.))
+    }
+
+    /// Lay the groups out for this frame (a no-op when the size did not change) and give
+    /// back the geometry, rebuilt only when the grid changed.
+    fn grid_geometry(&mut self, window: &Window) -> Rc<GridGeometry> {
+        let (w, h) = self.editor_extent(window);
+        self.groups.layout(w, h);
+        let revision = self.groups.grid().revision();
+        if let Some((seen, geometry)) = &*self.grid_geometry.borrow()
+            && *seen == revision
+        {
+            return geometry.clone();
+        }
+        let geometry = Rc::new(GridGeometry {
+            groups: self
+                .groups
+                .grid()
+                .rects()
+                .into_iter()
+                .filter_map(|(id, rect)| Some((self.groups.index_of_group(id)?, rect)))
+                .collect(),
+            sashes: self.groups.grid().sashes(),
+        });
+        *self.grid_geometry.borrow_mut() = Some((revision, geometry.clone()));
+        geometry
+    }
+
+    /// The children of the editor card: the groups placed from the grid, and a sash per
+    /// boundary. A group hidden by maximize is not drawn and has no sash.
+    pub(crate) fn render_grid(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let geometry = self.grid_geometry(window);
+        let t = cx.theme();
+        let border = color(t, "editorGroup.border");
+        let sash_style = self.sash_style(cx);
+        let sash_size = self.sash_sizes().0;
+        let mut container = div()
+            .id("editor-grid")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .on_drag_move(cx.listener(|wb, ev: &DragMoveEvent<SashDrag>, _, cx| {
+                wb.drag_grid_sash(ev, cx);
+            }));
+        for (gi, rect) in geometry.groups.iter().copied() {
+            let (left, top) = group_border_sides(rect);
+            container = container.child(
+                div()
+                    .absolute()
+                    .left(px(rect.x))
+                    .top(px(rect.y))
+                    .w(px(rect.w))
+                    .h(px(rect.h))
+                    .child(self.render_group(gi, cx))
+                    .when(left, |d| {
+                        d.child(border_line(true, border, format!("group-{gi}-border-left")))
+                    })
+                    .when(top, |d| {
+                        d.child(border_line(false, border, format!("group-{gi}-border-top")))
+                    }),
+            );
+        }
+        for (n, spec) in geometry.sashes.iter().enumerate() {
+            let workbench = cx.entity().downgrade();
+            let path = spec.path.clone();
+            let side_by_side = spec.axis == Axis::Horizontal;
+            let strip = sash(
+                ("sash", n),
+                if side_by_side {
+                    SashAxis::Vertical
+                } else {
+                    SashAxis::Horizontal
+                },
+                sash_style,
+                move |_, cx| {
+                    workbench
+                        .update(cx, |wb, cx| {
+                            wb.groups.reset_sash(&path);
+                            cx.notify();
+                        })
+                        .ok();
+                },
+                window,
+                cx,
+            )
+            .debug_selector(move || format!("sash-{n}"))
+            .absolute();
+            container = container.child(if side_by_side {
+                strip
+                    .left(px(spec.rect.x - sash_size / 2.))
+                    .top(px(spec.rect.y))
+                    .w(px(sash_size))
+                    .h(px(spec.rect.h))
+            } else {
+                strip
+                    .top(px(spec.rect.y - sash_size / 2.))
+                    .left(px(spec.rect.x))
+                    .h(px(sash_size))
+                    .w(px(spec.rect.w))
+            });
+        }
+        container.into_any_element()
+    }
+
+    /// A drag of a grid sash: the pointer is at `ev`'s position inside the grid `ev.bounds`.
+    fn drag_grid_sash(&mut self, ev: &DragMoveEvent<SashDrag>, cx: &mut Context<Self>) {
+        let drag = ev.drag(cx);
+        let ElementId::NamedInteger(name, n) = &drag.id else {
+            return;
+        };
+        if name != "sash" {
+            return;
+        }
+        let axis = drag.axis;
+        // The drag outlives the layout it started in: a sash that is gone, or now on another
+        // axis, is ignored.
+        let Some(spec) = self
+            .grid_geometry
+            .borrow()
+            .as_ref()
+            .and_then(|(_, g)| g.sashes.get(*n as usize).cloned())
+        else {
+            return;
+        };
+        let expected = if spec.axis == Axis::Horizontal {
+            SashAxis::Vertical
+        } else {
+            SashAxis::Horizontal
+        };
+        if axis != expected
+            || self
+                .groups
+                .grid()
+                .sashes()
+                .iter()
+                .all(|s| s.path != spec.path || s.index != spec.index)
+        {
+            return;
+        }
+        let pointer = match spec.axis {
+            Axis::Horizontal => (ev.event.position.x - ev.bounds.origin.x).as_f32(),
+            Axis::Vertical => (ev.event.position.y - ev.bounds.origin.y).as_f32(),
+        };
+        let delta = sash_target_delta(&self.current_sash(&spec), pointer);
+        if self.groups.drag_sash(&spec.path, spec.index, delta) != 0. {
+            cx.notify();
+        }
+    }
+
+    /// The sash `spec` stands for in the grid as it is now (its line may have moved since
+    /// the frame that drew it).
+    fn current_sash(&self, spec: &SashSpec) -> SashSpec {
+        self.groups
+            .grid()
+            .sashes()
+            .into_iter()
+            .find(|s| s.path == spec.path && s.index == spec.index)
+            .unwrap_or_else(|| spec.clone())
+    }
+}
+
+/// A 1 px `editorGroup.border` line on the left or top edge of a group.
+fn border_line(vertical: bool, color: gpui::Hsla, selector: String) -> impl IntoElement {
+    div()
+        .debug_selector(move || selector)
+        .absolute()
+        .when(vertical, |d| d.left_0().top_0().bottom_0().w(px(1.)))
+        .when(!vertical, |d| d.top_0().left_0().right_0().h(px(1.)))
+        .bg(color)
+}

@@ -19,6 +19,14 @@ const DISTRIBUTED_PX: f32 = 2.;
 /// Edges closer than this coincide.
 const EDGE: f32 = 0.5;
 
+/// Revisions are unique across grids, so a cache keyed on one never mistakes a rebuilt grid
+/// for the one it saw.
+static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The direction a branch lays its children along. `Horizontal` is side by side (editor
 /// orientation 0), `Vertical` stacked (editor orientation 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -588,7 +596,7 @@ impl Grid {
     fn relayout(&mut self, clamp: bool) {
         let rect = self.container();
         layout_list(&mut self.root, self.axis, rect, clamp);
-        self.revision += 1;
+        self.revision = next_revision();
     }
 
     /// Place the groups in a `width` x `height` container. A new size raises groups under
@@ -656,7 +664,7 @@ impl Grid {
     /// `VS Code`: any structural change leaves maximize.
     pub fn exit_maximize(&mut self) {
         if self.maximized.take().is_some() {
-            self.revision += 1;
+            self.revision = next_revision();
         }
     }
 
@@ -665,7 +673,7 @@ impl Grid {
             return false;
         }
         self.maximized = Some(id);
-        self.revision += 1;
+        self.revision = next_revision();
         true
     }
 
