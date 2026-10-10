@@ -1,6 +1,7 @@
 //! One syntax state per document: every split of it shares the tree, and an edit parses once.
-use nv_editor::EditorOptions;
 use nv_editor::testing::{editor_with, type_into};
+use nv_editor::{Editor, EditorOptions};
+use nv_text::{Buffer, SelRange, Selections, SharedBuffer, UndoGroup};
 
 const SRC: &str = "fn f(a: u32) -> u32 { let x = [1, 2, 3]; if a > 2 { return a; } x[0] }\n";
 
@@ -41,13 +42,34 @@ fn splits_of_a_document_share_one_tree_and_an_edit_parses_once() {
 }
 
 #[test]
-fn the_view_that_did_not_edit_keeps_the_state_current_when_the_editor_is_gone() {
+fn a_state_the_editor_holding_the_changes_left_behind_is_parsed_again() {
+    let rust = nv_syntax::LanguageRegistry::builtin().by_id("rust");
+    let shared = SharedBuffer::new(Buffer::new(SRC));
+    let a = Editor::from_shared(shared.clone(), rust, EditorOptions::default());
+    // Another party edits the text; `a` has not read the change yet.
+    let sel = Selections::single(SelRange::cursor(0));
+    shared
+        .borrow_mut()
+        .edit(&[(0..0, "let y = 1;\n")], &sel, UndoGroup::Break)
+        .unwrap();
+    // A split opened now never sees that change in its log, and `a` goes away unread.
+    let mut b = a.sibling();
+    drop(a);
+    b.catch_up();
+    let text = b.rope().to_string();
+    assert_eq!(b.syntax().unwrap().rope().to_string(), text);
+    // And it parses the text it has.
+    assert!(!b.highlights(0..text.len()).is_empty());
+}
+
+#[test]
+fn a_new_state_in_the_slot_reaches_the_views_that_followed_the_old_one() {
     let mut a = editor_with(&format!("|{SRC}"), Some("rust"), EditorOptions::default());
     let mut b = a.sibling();
-    type_into(&mut a, "let y = 1;\n");
-    drop(a);
-    // `b` never read the change before `a` went; it parses the text it has.
-    b.catch_up();
-    let rope = b.rope();
-    assert_eq!(b.syntax().unwrap().rope().to_string(), rope.to_string());
+    let old = b.syntax().unwrap().generation();
+    // A rename: the document gets a new state, with a generation no state had before.
+    a.set_language(nv_syntax::LanguageRegistry::builtin().by_id("json"));
+    assert_ne!(a.syntax().unwrap().generation(), old);
+    assert!(b.poll_syntax(), "the other view sees the change");
+    assert!(!b.poll_syntax());
 }

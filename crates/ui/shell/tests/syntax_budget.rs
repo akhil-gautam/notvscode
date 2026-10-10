@@ -30,21 +30,36 @@ impl Drop for Budget {
     }
 }
 
+fn frames(h: &Harness, cx: &mut TestAppContext, n: usize) {
+    for _ in 0..n {
+        h.window
+            .update(cx, |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+    }
+}
+
 #[gpui::test]
-fn the_tab_on_screen_keeps_its_tree_and_the_hidden_one_loses_it(cx: &mut TestAppContext) {
+fn the_tabs_not_painted_lose_their_trees_when_another_installs_one(cx: &mut TestAppContext) {
     let h = setup(cx);
     let a = h.file("a.rs", &rust(100));
     let b = h.file("b.rs", &rust(100));
+    let c = h.file("c.rs", &rust(100));
     let _restore = Budget(set_tree_budget(1));
     h.open(cx, &a);
+    frames(&h, cx, 3);
     h.open(cx, &b);
-    cx.run_until_parked();
-    assert_eq!(trees(&h, cx), [true, false], "a is hidden, b is shown");
-    h.open(cx, &a);
-    cx.run_until_parked();
+    frames(&h, cx, 3);
+    // c installs its tree; a and b were not painted for frames.
+    h.open(cx, &c);
+    frames(&h, cx, 1);
     assert_eq!(
         trees(&h, cx),
-        [false, true],
-        "showing a again keeps it and drops b's"
+        [true, true, false],
+        "c is shown and keeps its tree"
     );
+    // Showing a again: its view paints, the tree comes back and stays.
+    h.open(cx, &a);
+    frames(&h, cx, 3);
+    assert!(!trees(&h, cx)[0]);
 }

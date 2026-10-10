@@ -570,22 +570,6 @@ impl Workbench {
             .map(|d| d.id)
     }
 
-    /// Every document with a tab that is the active one of its group is on screen; the
-    /// syntax budget keeps those trees and drops the least recently shown of the others.
-    pub(crate) fn sync_syntax_visibility(&self, cx: &mut Context<Self>) {
-        let shown: std::collections::HashSet<DocId> = self
-            .groups
-            .groups()
-            .iter()
-            .filter_map(|g| g.active_doc())
-            .collect();
-        for d in &self.documents {
-            let visible = shown.contains(&d.id);
-            d.primary_view()
-                .update(cx, |v, cx| v.set_syntax_visible(visible, cx));
-        }
-    }
-
     /// The active group's active document.
     pub fn active_document(&self) -> Option<&Document> {
         self.groups.active_doc().and_then(|id| self.doc(id))

@@ -973,17 +973,17 @@ impl EditorView {
         .detach();
     }
 
-    /// Tells the document's syntax state whether a view of it is on screen (the shell does it
-    /// for every document each frame): the visible ones parse first and keep their trees
-    /// under the memory budget; one whose tree was dropped parses again when shown.
-    pub fn set_syntax_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.editor.set_visible(visible) {
+    /// Painting stamps the document's syntax state as visible (for the memory budget and the
+    /// parse queue), and every view of it polls for a finished parse. Called by `render`:
+    /// the view is in the frame, whatever document or pane it shows.
+    fn stamp_syntax_painted(&mut self, cx: &mut Context<Self>) {
+        if self.editor.mark_painted() {
+            // The tree was dropped while no view showed the document: parse it again.
             self.editor.poll_syntax();
             self.forget_rows();
             self.cache.clear();
-            self.start_syntax_poll(cx);
-            cx.notify();
         }
+        self.start_syntax_poll(cx);
     }
 
     /// A task is polling for a finished background parse (tests).
@@ -2046,6 +2046,7 @@ impl Focusable for EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.stamp_syntax_painted(cx);
         let find_widget = self.render_find_widget(cx);
         let zones = self.render_zones();
         let message = self.render_message(window);

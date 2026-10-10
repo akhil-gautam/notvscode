@@ -1,4 +1,4 @@
-use crate::budget::{Account, TREE_BYTES_PER_TEXT_BYTE, rebalance};
+use crate::budget::{Account, TREE_BYTES_PER_TEXT_BYTE, rebalance, set_hook};
 use crate::{HighlightId, Language, background, input_edits};
 use nv_text::{ChangeSet, Rope};
 use std::{
@@ -65,8 +65,6 @@ pub struct SyntaxState {
     generation: u64,
     /// This document's tree as the shared budget sees it.
     account: Arc<Account>,
-    /// A view of the document is on screen: its parse goes first and its tree is kept.
-    visible: bool,
     /// The budget dropped the tree; it parses again when the document is shown.
     evicted: bool,
 }
@@ -138,7 +136,6 @@ impl SyntaxState {
             job_delay,
             generation: 0,
             account: Account::register(),
-            visible: false,
             evicted: false,
         };
         if s.disabled.is_none()
@@ -185,6 +182,12 @@ impl SyntaxState {
     /// see it.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Gives the state a generation no state ever had: owners that followed another state
+    /// see a change at once (a state that replaces one in a shared slot).
+    pub fn renew_generation(&mut self) {
+        self.generation = background::next_stamp();
     }
 
     /// Background jobs started so far (tests).
@@ -268,7 +271,7 @@ impl SyntaxState {
     /// parses in the background it also starts the job a pending edit is waiting for, so the
     /// owner's polling is enough to get a stale tree replaced.
     pub fn poll(&mut self) -> bool {
-        let mut changed = self.apply_eviction();
+        let mut changed = self.apply_pending_eviction();
         if let Some(job) = &self.job {
             let result = match job.rx.try_recv() {
                 Ok(result) => result,
@@ -322,7 +325,7 @@ impl SyntaxState {
 
     fn finish_job(&mut self, result: Option<Tree>) {
         self.job = None;
-        self.generation += 1;
+        self.generation = background::next_stamp();
         match result {
             Some(mut tree) => {
                 for e in self.pending_edits.drain(..) {
@@ -362,41 +365,40 @@ impl SyntaxState {
         }
         self.account.bytes.store(bytes, Ordering::SeqCst);
         if bytes > 0 {
-            rebalance();
-            self.apply_eviction();
-        }
-    }
-
-    fn job_priority(&self) -> u64 {
-        background::priority(self.visible, self.account.stamp.load(Ordering::SeqCst))
-    }
-
-    /// A view of the document is on screen (or none is): a visible document's parse goes
-    /// first and its tree is never dropped for the budget. Coming back after its tree was
-    /// dropped, it parses again. Call it for every document each time the layout settles.
-    /// True when the tree was dropped now or is wanted again.
-    pub fn set_visible(&mut self, visible: bool) -> bool {
-        let mut changed = false;
-        if visible != self.visible {
-            self.visible = visible;
-            self.account.visible.store(visible, Ordering::SeqCst);
-            // Most recently shown, or most recently hidden: the budget drops the oldest.
-            self.account
-                .stamp
-                .store(background::next_stamp(), Ordering::SeqCst);
-            if let Some(job) = &self.job {
-                job.set_priority(self.job_priority());
-            }
-        }
-        if visible {
+            // This state just asked for its tree (or finished parsing it): it keeps it.
             self.account.evict.store(false, Ordering::SeqCst);
-            if self.evicted {
-                self.evicted = false;
-                self.dirty = true;
-                changed = true;
-            }
+            rebalance(&self.account);
         }
-        changed | self.apply_eviction()
+    }
+
+    /// A view of the document paints now: it counts as visible for this frame and the next,
+    /// its parse goes first and its tree is kept. Cheap (an atomic store), so every view calls
+    /// it every frame. True when the tree was dropped and is wanted again: the view polls and
+    /// repaints.
+    pub fn mark_painted(&mut self) -> bool {
+        self.account
+            .painted
+            .store(crate::visibility_epoch(), Ordering::Relaxed);
+        self.account.evict.store(false, Ordering::SeqCst);
+        if self.evicted {
+            self.evicted = false;
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    /// Calls `hook` when the budget flags this document: the owner drops the tree then, with
+    /// [`SyntaxState::apply_pending_eviction`], instead of waiting to be polled.
+    pub fn set_evict_hook(&self, hook: std::rc::Rc<dyn Fn()>) {
+        set_hook(&self.account, hook);
+    }
+
+    /// Tests: the budget drops this tree as if it were hidden and over budget.
+    #[doc(hidden)]
+    pub fn evict_now(&mut self) -> bool {
+        self.account.evict.store(true, Ordering::SeqCst);
+        self.apply_pending_eviction()
     }
 
     /// The budget dropped this document's tree (it parses again when shown).
@@ -410,8 +412,10 @@ impl SyntaxState {
     }
 
     /// Drops the tree if the budget asked for it. A visible document keeps it.
-    fn apply_eviction(&mut self) -> bool {
-        if !self.account.evict.swap(false, Ordering::SeqCst) || self.visible || self.tree.is_none()
+    pub fn apply_pending_eviction(&mut self) -> bool {
+        if !self.account.evict.swap(false, Ordering::SeqCst)
+            || self.account.visible()
+            || self.tree.is_none()
         {
             return false;
         }
@@ -419,7 +423,7 @@ impl SyntaxState {
         self.set_tree(None);
         self.evicted = true;
         self.dirty = false;
-        self.generation += 1;
+        self.generation = background::next_stamp();
         true
     }
 
@@ -434,7 +438,7 @@ impl SyntaxState {
             self.tree.clone(),
             self.async_timeout,
             self.job_delay,
-            self.job_priority(),
+            self.account.clone(),
         ) else {
             return false;
         };

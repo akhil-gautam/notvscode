@@ -1,9 +1,9 @@
 //! One shared parse worker (never two parses at once, visible and newest documents first, a
 //! queued job replaced by an edit), big trees freed off the UI thread, and the tree budget.
 use nv_syntax::{
-    Language, LanguageRegistry, SyntaxState, TREE_BYTES_PER_TEXT_BYTE, last_tree_drop_thread,
-    parse_jobs_running, parse_peak_concurrency, reset_parse_peak, set_tree_budget,
-    trees_dropped_off_thread,
+    Language, LanguageRegistry, SyntaxState, TREE_BYTES_PER_TEXT_BYTE, advance_visibility_epoch,
+    last_tree_drop_thread, parse_jobs_running, parse_peak_concurrency, parses_executed,
+    reset_parse_peak, set_tree_budget, trees_dropped_off_thread,
 };
 use nv_text::{Buffer, Rope, SelRange, Selections, UndoGroup};
 use std::{
@@ -62,7 +62,7 @@ fn the_visible_document_parses_first_then_the_newest() {
     let _busy = SyntaxState::with_sync_limit(rust(), &rope, 0, Duration::from_millis(400));
     // The visible one is the oldest: only being visible puts it first.
     let mut visible = job_state(&rope);
-    visible.set_visible(true);
+    visible.mark_painted();
     let mut oldest_hidden = job_state(&rope);
     let mut newest_hidden = job_state(&rope);
     let mut order: Vec<&str> = Vec::new();
@@ -88,9 +88,9 @@ fn the_visible_document_parses_first_then_the_newest() {
 fn an_edit_replaces_a_job_that_has_not_started() {
     let _turn = turn();
     let mut buffer = Buffer::new(&text(300));
+    let executed = parses_executed();
     let _busy = SyntaxState::with_sync_limit(rust(), buffer.rope(), 0, Duration::from_millis(400));
     let mut s = job_state(buffer.rope());
-    let before = parse_jobs_running();
     for _ in 0..3 {
         let sel = Selections::single(SelRange::cursor(0));
         buffer.edit(&[(0..0, "x")], &sel, UndoGroup::Break).unwrap();
@@ -99,11 +99,12 @@ fn an_edit_replaces_a_job_that_has_not_started() {
         }
         s.poll();
     }
-    // Still one queued job for the document, for the newest text.
-    assert_eq!(parse_jobs_running(), before);
     assert!(s.wait_idle(Duration::from_secs(60)));
     assert_eq!(s.rope().to_string(), buffer.rope().to_string());
     assert!(s.tree().is_some());
+    // The busy state's parse, and one parse of the newest text: the queued jobs that the
+    // edits outdated never ran.
+    assert_eq!(parses_executed() - executed, 2);
 }
 
 fn wait_for_drop(before: usize) {
@@ -172,7 +173,7 @@ fn over_budget_the_least_recently_shown_documents_lose_their_trees() {
     assert_eq!(states[0].tree_bytes(), 0);
     assert!(states[3].tree_bytes() > 0);
     // Showing the oldest again keeps it, and the next oldest hidden one pays.
-    assert!(states[0].set_visible(true));
+    assert!(states[0].mark_painted());
     assert!(states[0].tree().is_some());
     assert!(!states[0].is_evicted());
     for s in &mut states {
@@ -188,15 +189,102 @@ fn a_visible_document_is_never_evicted() {
     let _turn = turn();
     let _restore = Budget(set_tree_budget(0));
     let mut visible = tree_state();
-    visible.set_visible(true);
+    visible.mark_painted();
     let mut hidden: Vec<SyntaxState> = (0..3).map(|_| tree_state()).collect();
     for s in hidden.iter_mut() {
         s.poll();
     }
     visible.poll();
-    assert!(hidden.iter().all(|s| s.is_evicted() && s.tree_bytes() == 0));
+    // The last one made installed its tree last and keeps it; the others went.
+    assert!(
+        hidden[..2]
+            .iter()
+            .all(|s| s.is_evicted() && s.tree_bytes() == 0)
+    );
+    assert!(!hidden[2].is_evicted());
     assert!(!visible.is_evicted());
     assert!(visible.tree().is_some());
     assert!(visible.tree_bytes() > 0);
     assert!(!visible.highlights(0..200).is_empty());
+}
+
+#[test]
+fn a_state_installing_a_tree_is_never_evicted_and_does_not_loop() {
+    let _turn = turn();
+    let _restore = Budget(set_tree_budget(0));
+    // Over budget with every state hidden: a tree asked for stays, and one parse serves it.
+    let rope = Rope::from_str(&text(300));
+    let mut s = job_state(&rope);
+    assert!(s.wait_idle(Duration::from_secs(60)));
+    assert!(
+        !s.is_evicted(),
+        "the state that installed the tree keeps it"
+    );
+    assert!(s.tree_bytes() > 0);
+    assert!(s.evict_now());
+    let started = s.parses_started();
+    for _ in 0..20 {
+        s.tree();
+        s.wait_idle(Duration::from_secs(60));
+    }
+    assert!(!s.is_evicted());
+    assert!(s.tree().is_some());
+    assert_eq!(s.parses_started() - started, 1, "one re-parse, not a loop");
+}
+
+#[test]
+fn a_document_painted_this_frame_or_the_last_is_not_evicted() {
+    let _turn = turn();
+    let _restore = Budget(set_tree_budget(per_tree() * 3 / 2));
+    let mut painted = tree_state();
+    painted.mark_painted();
+    // This frame and the next: protected.
+    advance_visibility_epoch();
+    let mut other = tree_state();
+    other.poll();
+    painted.poll();
+    assert!(!painted.is_evicted(), "painted in the previous frame");
+    assert!(other.tree_bytes() > 0, "the installer");
+    // Two frames on, nothing painted it: the next install pays with it.
+    advance_visibility_epoch();
+    let mut third = tree_state();
+    third.poll();
+    painted.poll();
+    assert!(painted.is_evicted(), "hidden for two frames");
+    assert!(!third.is_evicted());
+}
+
+#[test]
+fn a_cancelled_jobs_finished_tree_is_freed_off_the_ui_thread() {
+    let _turn = turn();
+    let s = job_state(&Rope::from_str(&text(300)));
+    // The parse finishes; nobody polls; the owner goes away.
+    let end = Instant::now() + Duration::from_secs(60);
+    while parse_jobs_running() > 0 {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let before = trees_dropped_off_thread();
+    drop(s);
+    wait_for_drop(before);
+    assert_ne!(last_tree_drop_thread(), Some(std::thread::current().id()));
+}
+
+#[test]
+fn the_budget_belongs_to_the_thread_that_owns_the_states() {
+    let _turn = turn();
+    let _restore = Budget(set_tree_budget(per_tree() * 5 / 2));
+    let other = std::thread::spawn(|| {
+        // Another thread's budget of zero evicts nothing here.
+        set_tree_budget(0);
+        let mut s = tree_state();
+        s.poll();
+        s.tree_bytes()
+    });
+    let mut states: Vec<SyntaxState> = (0..2).map(|_| tree_state()).collect();
+    for s in &mut states {
+        s.poll();
+    }
+    assert!(states.iter().all(|s| !s.is_evicted()));
+    assert!(other.join().unwrap() > 0);
 }

@@ -1379,7 +1379,8 @@ impl Render for Workbench {
         self.renders += 1;
         self.sync_status_bar_setting();
         self.sync_menu_state(cx);
-        self.sync_syntax_visibility(cx);
+        // One frame passed: the editor views painted from here on are the visible ones.
+        nv_syntax::advance_visibility_epoch();
         self.sync_context_menu(window, cx);
         self.sync_part_sizes(window);
         self.sync_notifications(window, cx);

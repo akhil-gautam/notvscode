@@ -23,8 +23,17 @@ pub(crate) struct SyntaxSlot(Rc<Inner>);
 impl SyntaxSlot {
     pub(crate) fn new(state: Option<SyntaxState>, version: u64) -> Self {
         let slot = Self::default();
-        slot.set(state, version);
+        slot.install(state, version);
         slot
+    }
+
+    /// The generation of the state, 0 without one.
+    pub(crate) fn generation(&self) -> u64 {
+        self.0
+            .state
+            .borrow()
+            .as_ref()
+            .map_or(0, SyntaxState::generation)
     }
 
     /// The state, if the document has one (plain text, a large file and a disabled language
@@ -44,8 +53,29 @@ impl SyntaxSlot {
 
     /// Replaces the state; `version` is the buffer version it was built at.
     pub(crate) fn set(&self, state: Option<SyntaxState>, version: u64) {
+        self.install(state, version);
+    }
+
+    fn install(&self, mut state: Option<SyntaxState>, version: u64) {
         self.0.applied.set(version);
-        *self.0.state.borrow_mut() = state;
+        if let Some(s) = &mut state {
+            // Editors that followed an earlier state (generation counts are never reused)
+            // must see this as a change.
+            s.renew_generation();
+            // The budget drops a hidden document's tree through this, without polling it.
+            let weak = Rc::downgrade(&self.0);
+            s.set_evict_hook(Rc::new(move || {
+                if let Some(inner) = weak.upgrade()
+                    && let Ok(mut state) = inner.state.try_borrow_mut()
+                    && let Some(s) = state.as_mut()
+                {
+                    s.apply_pending_eviction();
+                }
+            }));
+        }
+        // The old state is freed after the swap, with the cell released.
+        let old = std::mem::replace(&mut *self.0.state.borrow_mut(), state);
+        drop(old);
     }
 
     /// The buffer version the state is at.

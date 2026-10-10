@@ -10,11 +10,14 @@ mod outline;
 mod syntax;
 
 pub use background::{
-    last_tree_drop_thread, parse_jobs_running, parse_peak_concurrency, reset_parse_peak,
-    trees_dropped_off_thread,
+    last_tree_drop_thread, parse_jobs_running, parse_peak_concurrency, parses_executed,
+    reset_parse_peak, trees_dropped_off_thread,
 };
 pub use brackets::BracketRegions;
-pub use budget::{TREE_BUDGET, TREE_BYTES_PER_TEXT_BYTE, set_tree_budget};
+pub use budget::{
+    TREE_BUDGET, TREE_BYTES_PER_TEXT_BYTE, advance_visibility_epoch, set_tree_budget,
+    visibility_epoch,
+};
 pub use edit::input_edits;
 pub use highlight::{HIGHLIGHT_NAMES, HighlightId, highlight_id_for_capture};
 pub use language::{HighlightQuery, Language, LanguageConfig, LanguageRegistry};

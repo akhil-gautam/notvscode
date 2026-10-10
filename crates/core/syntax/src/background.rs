@@ -7,7 +7,7 @@
 //!
 //! Big trees are also dropped here, off the UI thread: freeing millions of nodes takes
 //! tens of milliseconds.
-use crate::Language;
+use crate::{Language, budget::Account};
 use nv_text::Rope;
 use std::{
     ops::ControlFlow,
@@ -27,8 +27,16 @@ static RUNNING: AtomicUsize = AtomicUsize::new(0);
 /// Parses running on the worker right now, and the most there ever were.
 static EXECUTING: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
-/// Source of recency stamps.
+/// Source of recency stamps, and of generations: monotonic, never reused.
 static STAMP: AtomicU64 = AtomicU64::new(1);
+/// Parses the worker has started (tests).
+static STARTED: AtomicUsize = AtomicUsize::new(0);
+
+/// How many parses the worker has started since the process began (tests).
+#[doc(hidden)]
+pub fn parses_executed() -> usize {
+    STARTED.load(Ordering::SeqCst)
+}
 
 /// How many parse jobs are queued or running right now (a test checks a dropped state
 /// cancels its job).
@@ -53,16 +61,10 @@ pub(crate) fn next_stamp() -> u64 {
     STAMP.fetch_add(1, Ordering::Relaxed)
 }
 
-const VISIBLE_BIT: u64 = 1 << 63;
-
-/// Visible documents first, then the newest.
-pub(crate) fn priority(visible: bool, stamp: u64) -> u64 {
-    if visible { VISIBLE_BIT | stamp } else { stamp }
-}
-
 /// What the owner and the worker share about one job.
 struct Meta {
-    priority: AtomicU64,
+    /// The document's account: the worker reads its rank when it picks the next job.
+    account: Arc<Account>,
     started: AtomicBool,
     cancelled: AtomicBool,
     /// Set once, by whoever ends the job (the worker when it is done, the owner on cancel).
@@ -89,15 +91,18 @@ impl Job {
     pub fn cancel(&self) {
         self.meta.cancelled.store(true, Ordering::Relaxed);
         self.meta.finish();
+        // A result that finished but was never read is a whole tree: not freed here, on the
+        // owner's thread.
+        while let Ok(result) = self.rx.try_recv() {
+            if let Some(tree) = result {
+                discard_tree(tree, usize::MAX);
+            }
+        }
     }
 
     /// The worker has taken the job up (it is no longer a candidate for being replaced).
     pub fn started(&self) -> bool {
         self.meta.started.load(Ordering::Relaxed)
-    }
-
-    pub fn set_priority(&self, priority: u64) {
-        self.meta.priority.store(priority, Ordering::Relaxed);
     }
 }
 
@@ -148,11 +153,11 @@ pub(crate) fn spawn(
     old_tree: Option<Tree>,
     timeout: Duration,
     delay: Duration,
-    priority: u64,
+    account: Arc<Account>,
 ) -> Option<Job> {
     let queue = queue()?;
     let meta = Arc::new(Meta {
-        priority: AtomicU64::new(priority),
+        account,
         started: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
         done: AtomicBool::new(false),
@@ -182,12 +187,24 @@ fn work(queue: &Queue) {
         let task = {
             let mut tasks = queue.tasks.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                tasks.retain(|t| !t.meta.cancelled.load(Ordering::Relaxed));
+                // Cancelled tasks leave the queue here but are freed after the lock is
+                // released: a task holds a tree reference, and the UI thread waits on this
+                // lock to queue a job.
+                let (dead, live): (Vec<Task>, Vec<Task>) = std::mem::take(&mut *tasks)
+                    .into_iter()
+                    .partition(|t| t.meta.cancelled.load(Ordering::Relaxed));
+                *tasks = live;
                 let best = tasks
                     .iter()
                     .enumerate()
-                    .max_by_key(|(_, t)| t.meta.priority.load(Ordering::Relaxed))
+                    .max_by_key(|(_, t)| t.meta.account.rank())
                     .map(|(i, _)| i);
+                if !dead.is_empty() {
+                    drop(tasks);
+                    drop(dead);
+                    tasks = queue.tasks.lock().unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
                 if let Some(i) = best {
                     break tasks.swap_remove(i);
                 }
@@ -196,6 +213,7 @@ fn work(queue: &Queue) {
         };
         let meta = task.meta.clone();
         meta.started.store(true, Ordering::Relaxed);
+        STARTED.fetch_add(1, Ordering::SeqCst);
         let now = EXECUTING.fetch_add(1, Ordering::SeqCst) + 1;
         PEAK.fetch_max(now, Ordering::SeqCst);
         // A panicking parse drops its sender: the owner sees a failed job, the worker lives.

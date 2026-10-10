@@ -276,7 +276,7 @@ impl Editor {
             selections: Selections::single(SelRange::cursor(0)),
             display_map: DisplayMap::new(options.tab_size),
             options,
-            syntax_seen: 0,
+            syntax_seen: syntax.generation(),
             syntax,
             grammar: language,
             large_file,
@@ -330,7 +330,6 @@ impl Editor {
             return;
         }
         self.language = info;
-        self.syntax_seen = 0;
         // The state is the document's: a sibling that renamed it first already built it.
         let shared_already = match (&language, self.large_file) {
             (Some(l), false) => self.syntax.has_language(l),
@@ -344,8 +343,7 @@ impl Editor {
             self.syntax.set(state, self.version());
         }
         self.grammar = language;
-        self.symbols = None;
-        self.brackets.reset();
+        self.syntax_followed();
         self.refresh_folding();
     }
 
@@ -507,23 +505,29 @@ impl Editor {
         // A result taken in by a row build or a highlight query counts too.
         let changed = generation != seen;
         if changed {
-            self.syntax_seen = generation;
-            self.symbols = None;
-            self.brackets.reset();
-            self.sticky_models.clear();
-            self.highlight_cache = Default::default();
+            self.syntax_followed();
         }
         changed
     }
 
-    /// Whether a view of this document is on screen: a visible document's parse goes first
-    /// and its tree is never dropped for the memory budget. True when its tree was dropped or
-    /// is wanted again, so the view must poll and repaint.
-    pub fn set_visible(&mut self, visible: bool) -> bool {
+    /// This editor now follows the state's current generation: what was derived from the
+    /// tree it had (outline, bracket colours, sticky lines, highlights) is dropped.
+    pub(crate) fn syntax_followed(&mut self) {
+        self.syntax_seen = self.syntax.generation();
+        self.symbols = None;
+        self.brackets.reset();
+        self.sticky_models.clear();
+        self.highlight_cache = Default::default();
+    }
+
+    /// A view of this document is painting: it is visible for the memory budget this frame
+    /// and the next, and its parse goes first. Cheap, call it every frame. True when its
+    /// tree had been dropped and is wanted again, so the view must poll and repaint.
+    pub fn mark_painted(&mut self) -> bool {
         self.syntax
             .borrow_mut()
             .as_mut()
-            .is_some_and(|s| s.set_visible(visible))
+            .is_some_and(SyntaxState::mark_painted)
     }
 
     /// The memory budget dropped this document's syntax tree (it parses again when shown).
@@ -624,10 +628,6 @@ impl Editor {
             self.symbols = Some((version, symbols));
         }
         self.symbols.as_ref().map_or(&[], |(_, s)| s)
-    }
-
-    pub(crate) fn symbols_reset(&mut self) {
-        self.symbols = None;
     }
 
     /// The last outline [`Editor::document_symbols`] built, and whether it is for the
@@ -936,6 +936,7 @@ impl Editor {
             .clone()
             .map(|l| SyntaxState::new(l, &self.rope()));
         self.syntax.set(state, version);
+        self.syntax_followed();
     }
 
     /// Pull the changes other editors made to the shared text and map this editor's state
