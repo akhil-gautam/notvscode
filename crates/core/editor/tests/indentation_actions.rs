@@ -86,18 +86,24 @@ fn the_commands_convert_and_set_the_options() {
     assert_eq!(ed.text(), "    a\n        b");
 }
 
+/// WB `d4i` (what both commands call) returns no edits when the language has no indentation
+/// rules, and none of ours has: the text must stay as it is, not be flattened.
 #[test]
-fn reindent_commands_act_on_the_whole_text_or_the_selected_lines() {
-    let mut ed = editor("a\n  b\n      c|\n d");
+fn the_reindent_commands_change_nothing_without_language_indentation_rules() {
+    let text = "fn a() {\n        b();\n\n  c();\n\t\td();\n}\n";
+    let mut ed = editor_with(&format!("{text}|"), Some("rust"), EditorOptions::default());
     exec(&mut ed, "editor.action.reindentlines");
-    assert_eq!(
-        ed.text(),
-        "a\nb\nc\nd",
-        "all lines take the one before's indentation"
+    assert_eq!(ed.text(), text);
+    let mut ed = editor_with(
+        "fn a() {\n    «b();\n  c();»\n}\n",
+        Some("rust"),
+        EditorOptions::default(),
     );
-    let mut ed = editor("    a\n  b\n      «c\n  d»\ne");
     exec(&mut ed, "editor.action.reindentselectedlines");
-    assert_eq!(ed.text(), "    a\n  b\n  c\n  d\ne");
+    assert_eq!(ed.text(), "fn a() {\n    b();\n  c();\n}\n");
+    // Nothing was edited, so there is nothing to undo.
+    assert!(ed.run("undo", &nv_command::Args::none()).is_ok());
+    assert_eq!(ed.text(), "fn a() {\n    b();\n  c();\n}\n");
 }
 
 #[test]

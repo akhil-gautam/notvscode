@@ -160,47 +160,16 @@ fn convert(ed: &mut Editor, to_spaces: bool) -> R {
     Ok(())
 }
 
-/// Every line.
-pub(crate) fn reindent_all(ed: &mut Editor, _: &Args) -> R {
-    let rows = ed.rope().len_lines() as u32;
-    reindent(ed, 0..rows)
+/// `editor.action.reindentlines`: WB `d4i` (`getReindentEditOperations`) returns no edits when
+/// the language has no indentation rules, and no language here has any yet, so this changes
+/// nothing. [`reindent_lines`] is the copy-the-line-above building block for when they exist.
+pub(crate) fn reindent_all(_: &mut Editor, _: &Args) -> R {
+    Ok(())
 }
 
-/// The lines the selections touch.
-pub(crate) fn reindent_selected(ed: &mut Editor, _: &Args) -> R {
-    let mut edits = Vec::new();
-    let rope = ed.rope();
-    let mut rows: Vec<Range<u32>> = Vec::new();
-    for r in ed.selections.ranges() {
-        let first = ed.row_of(r.start());
-        let mut last = ed.row_of(r.end());
-        if last > first && r.end() == ed.line_start(last) {
-            last -= 1;
-        }
-        match rows.last_mut() {
-            Some(prev) if first as u32 <= prev.end => prev.end = prev.end.max(last as u32 + 1),
-            _ => rows.push(first as u32..last as u32 + 1),
-        }
-    }
-    for range in rows {
-        edits.extend(reindent_lines(
-            &rope,
-            range,
-            ed.options.tab_size,
-            ed.options.insert_spaces,
-        ));
-    }
-    ed.apply_indentation_edits(edits)
-}
-
-fn reindent(ed: &mut Editor, rows: Range<u32>) -> R {
-    let edits = reindent_lines(
-        &ed.rope(),
-        rows,
-        ed.options.tab_size,
-        ed.options.insert_spaces,
-    );
-    ed.apply_indentation_edits(edits)
+/// `editor.action.reindentselectedlines`: as [`reindent_all`], for the selected lines.
+pub(crate) fn reindent_selected(_: &mut Editor, _: &Args) -> R {
+    Ok(())
 }
 
 /// The tab size and spaces of the text's own indentation, the editor's being the defaults.
