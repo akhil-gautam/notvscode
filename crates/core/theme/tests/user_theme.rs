@@ -120,3 +120,48 @@ fn includes_resolve_next_to_the_file_and_among_the_embedded_themes() {
         Err(ThemeError::MissingInclude(_))
     ));
 }
+
+/// The listing reads and parses a file only when it changed (its modified time or size): a
+/// file whose stamp is the one listed before is not read again, an edited one is.
+#[test]
+fn listing_reads_a_theme_file_only_when_it_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(
+        dir.path(),
+        "a.json",
+        r##"{ "name": "Alpha", "colors": {} }"##,
+    );
+    let stamp = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(list_user_themes(dir.path())[0].label, "Alpha");
+    // The same length and modified time: the listing is not rebuilt.
+    std::fs::write(&file, r##"{ "name": "Omega", "colors": {} }"##).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert_eq!(
+        list_user_themes(dir.path())[0].label,
+        "Alpha",
+        "not read again"
+    );
+    // A changed modified time: read again.
+    let later = stamp + std::time::Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    assert_eq!(list_user_themes(dir.path())[0].label, "Omega");
+    // A file added or removed shows at once.
+    write(
+        dir.path(),
+        "b.json",
+        r##"{ "name": "Beta", "colors": {} }"##,
+    );
+    assert_eq!(list_user_themes(dir.path()).len(), 2);
+    std::fs::remove_file(dir.path().join("b.json")).unwrap();
+    assert_eq!(list_user_themes(dir.path()).len(), 1);
+}

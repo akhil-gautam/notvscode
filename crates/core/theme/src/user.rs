@@ -62,35 +62,56 @@ pub fn load_user_theme(path: &Path) -> Result<Theme, ThemeError> {
     )
 }
 
+/// What was last read of a theme file, and the stamp it was read at.
+type Stamp = (Option<std::time::SystemTime>, u64);
+type Listed = Option<(String, ThemeKind)>;
+
+fn header_cache() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, (Stamp, Listed)>>
+{
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, (Stamp, Listed)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
 /// The `*.json` files of `dir`, sorted by label. A file that cannot be read or is not a theme
-/// is skipped (and logged).
+/// is skipped (and logged). A file is read and parsed only when its modified time or size
+/// changed since it was last listed.
 pub fn list_user_themes(dir: &Path) -> Vec<UserThemeEntry> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
+    let mut cache = header_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut out: Vec<UserThemeEntry> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
             p.extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-                && p.is_file()
         })
         .filter_map(|path| {
-            let parsed = std::fs::read_to_string(&path)
-                .map_err(|e| ThemeError::Read(e.to_string()))
-                .and_then(|t| header(&t));
-            match parsed {
-                Ok((name, kind)) => Some(UserThemeEntry {
-                    label: name.unwrap_or_else(|| stem(&path)),
-                    path,
-                    kind,
-                }),
-                Err(err) => {
-                    tracing::warn!(path = %path.display(), %err, "skipping user theme");
-                    None
+            let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
+            let stamp = (meta.modified().ok(), meta.len());
+            let listed = match cache.get(&path) {
+                Some((seen, listed)) if *seen == stamp && stamp.0.is_some() => listed.clone(),
+                _ => {
+                    let parsed = std::fs::read_to_string(&path)
+                        .map_err(|e| ThemeError::Read(e.to_string()))
+                        .and_then(|t| header(&t));
+                    let listed = match parsed {
+                        Ok((name, kind)) => Some((name.unwrap_or_else(|| stem(&path)), kind)),
+                        Err(err) => {
+                            tracing::warn!(path = %path.display(), %err, "skipping user theme");
+                            None
+                        }
+                    };
+                    cache.insert(path.clone(), (stamp, listed.clone()));
+                    listed
                 }
-            }
+            };
+            listed.map(|(label, kind)| UserThemeEntry { path, label, kind })
         })
         .collect();
     out.sort_by_key(|e| e.label.to_lowercase());

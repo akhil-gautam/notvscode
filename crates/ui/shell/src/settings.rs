@@ -401,8 +401,16 @@ fn apply_theme_from_store(cx: &mut App, store: &SettingsStore) {
     let eff = crate::theming::effective(store, cx.window_appearance());
     let dir = user_themes_dir(cx);
     match crate::theming::source_of(&eff.value, dir.as_deref()) {
-        crate::theming::ThemeSource::Builtin(id) => set_theme_by_id(cx, id),
-        crate::theming::ThemeSource::Missing => set_theme_by_id(cx, nv_theme::DEFAULT_THEME_ID),
+        crate::theming::ThemeSource::Builtin(id) => {
+            forget_theme_file(cx);
+            set_theme_by_id(cx, id);
+        }
+        crate::theming::ThemeSource::Missing => {
+            forget_theme_file(cx);
+            set_theme_by_id(cx, nv_theme::DEFAULT_THEME_ID);
+        }
+        // The file in use, unchanged: not read again.
+        crate::theming::ThemeSource::File(path) if theme_file_unchanged(cx, &path) => {}
         crate::theming::ThemeSource::File(path) => match nv_theme::load_user_theme(&path) {
             Ok(theme) => {
                 note_theme_file(cx, &path);
@@ -437,6 +445,15 @@ pub(crate) fn note_theme_file(cx: &mut App, path: &Path) {
     let state = cx.default_global::<ThemeFile>();
     state.path = Some(path.to_path_buf());
     state.modified = modified_of(path);
+}
+
+/// A built-in theme replaced the file's: it is no longer the one showing.
+pub(crate) fn forget_theme_file(cx: &mut App) {
+    if let Some(state) = cx.try_global::<ThemeFile>()
+        && state.path.is_some()
+    {
+        cx.global_mut::<ThemeFile>().path = None;
+    }
 }
 
 /// The theme file last read.

@@ -808,3 +808,55 @@ fn the_toggle_refusal_has_an_open_settings_button(cx: &mut TestAppContext) {
         Some("window.autoDetectColorScheme")
     );
 }
+
+/// A theme file named by path is read again when it changed, not on every unrelated change to
+/// the user's settings.
+#[gpui::test]
+fn an_unrelated_settings_change_does_not_reload_the_theme_file(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let theme = write_theme(
+        &h.dir.join("elsewhere"),
+        "t.json",
+        r##"{ "name": "By Path", "type": "light", "colors": { "editor.background": "#fafafa" } }"##,
+    );
+    let text = |extra: &str| {
+        format!(
+            "{{ \"workbench.colorTheme\": {}{extra} }}",
+            serde_json::json!(theme)
+        )
+    };
+    let user = user_settings(&h, cx, &text(""));
+    assert_eq!(theme_name(cx), "By Path");
+    let before = cx.update(|cx| cx.global::<ThemeGlobal>().0.clone());
+    std::fs::write(&user, text(", \"editor.fontSize\": 15")).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    let after = cx.update(|cx| cx.global::<ThemeGlobal>().0.clone());
+    assert!(
+        std::sync::Arc::ptr_eq(&before, &after),
+        "the file was read again"
+    );
+}
+
+/// Going from a theme file to a built-in theme and back shows the file again (it is not
+/// "unchanged" any more).
+#[gpui::test]
+fn returning_to_an_unchanged_theme_file_after_a_built_in_shows_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let theme = write_theme(
+        &h.dir.join("elsewhere"),
+        "t.json",
+        r##"{ "name": "By Path", "type": "light", "colors": {} }"##,
+    );
+    let with = |value: &serde_json::Value| format!("{{ \"workbench.colorTheme\": {value} }}");
+    let user = user_settings(&h, cx, &with(&serde_json::json!(theme)));
+    assert_eq!(theme_name(cx), "By Path");
+    std::fs::write(&user, with(&serde_json::json!("Abyss"))).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert_eq!(theme_name(cx), "Abyss");
+    std::fs::write(&user, with(&serde_json::json!(theme))).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert_eq!(theme_name(cx), "By Path");
+}

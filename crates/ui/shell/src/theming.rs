@@ -213,12 +213,14 @@ impl Workbench {
             ThemeSource::Builtin(id) => {
                 self.clear_message(&MessageSource::ColorTheme);
                 settings::watch_theme_file(cx, None);
+                settings::forget_theme_file(cx);
                 settings::set_theme_by_id(cx, id);
             }
             ThemeSource::Missing => {
                 tracing::warn!(value = %eff.value, "unknown color theme; using the default");
                 self.clear_message(&MessageSource::ColorTheme);
                 settings::watch_theme_file(cx, None);
+                settings::forget_theme_file(cx);
                 settings::set_theme_by_id(cx, nv_theme::DEFAULT_THEME_ID);
             }
             ThemeSource::File(path) => {
