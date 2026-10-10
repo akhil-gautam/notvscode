@@ -173,6 +173,42 @@ fn alphabetical_and_precedence_order() {
     assert_eq!(m.rows("", Sort::Alphabetical, Show::DefaultOnly).len(), 4);
 }
 
+/// The bundle's `compareKeybindingData`: rows with a keybinding first, then rows whose command
+/// has a label, then the label; for the same command a user row before the default one.
+#[test]
+fn alphabetical_sort_is_the_bundles_compare_keybinding_data() {
+    let m = model(
+        r#"[
+        { "key": "cmd+9", "command": "zz.unknown" },
+        { "key": "cmd+8", "command": "editor.action.cancel", "when": "editorTextFocus" }
+    ]"#,
+    );
+    let rows = m.rows("", Sort::Alphabetical, Show::All);
+    let order: Vec<(String, Option<String>)> = rows
+        .iter()
+        .map(|r| (r.command.clone(), r.key.clone()))
+        .collect();
+    let s = |c: &str, k: Option<&str>| (c.to_string(), k.map(str::to_string));
+    assert_eq!(
+        order,
+        [
+            // Bound and labelled, by label ("Cancel" ...), the user's row before the default.
+            s("editor.action.cancel", Some("cmd+8")),
+            s("editor.action.cancel", Some("escape")),
+            s(
+                "workbench.action.openGlobalKeybindings",
+                Some("cmd+k cmd+s")
+            ),
+            s("workbench.action.showCommands", Some("shift+cmd+p")),
+            s("workbench.action.toggleSidebarVisibility", Some("cmd+b")),
+            // Bound, but no label: after every labelled row.
+            s("zz.unknown", Some("cmd+9")),
+            // Unassigned come after every bound row, whatever their label ("Test: Do ...").
+            s("my.unbound", None),
+        ]
+    );
+}
+
 #[test]
 fn conflicts_lists_every_row_with_the_same_key() {
     let m = model(r#"[ { "key": "escape", "command": "my.unbound" } ]"#);

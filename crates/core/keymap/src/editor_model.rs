@@ -73,6 +73,9 @@ struct Entry {
     /// Everything the plain-text search looks at, lower case, one field per line.
     haystack: String,
     chords: Option<Vec<KeyChord>>,
+    /// The command is a known one, so the row has a label (the bundle's `commandLabel`; it is
+    /// empty for a command nothing registers).
+    labelled: bool,
 }
 
 pub struct EditorModel {
@@ -121,6 +124,15 @@ fn user_entries(text: &str) -> Vec<UserEntry> {
 
 fn default_when(b: &Binding) -> Option<String> {
     b.when_text.clone()
+}
+
+/// `String.prototype.localeCompare` as far as it matters here: case-insensitive first, and an
+/// equal spelling in a different case puts the lower case first.
+fn locale_compare(a: &str, b: &str) -> std::cmp::Ordering {
+    a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| {
+        // Lower case before upper case: invert the byte order of the originals.
+        b.cmp(a)
+    })
 }
 
 impl EditorModel {
@@ -236,23 +248,46 @@ impl EditorModel {
                     haystack.push('\n');
                 }
                 let chords = row.chords();
+                let labelled = known.contains_key(row.command.as_str());
                 Entry {
                     row,
                     haystack,
                     chords,
+                    labelled,
                 }
             })
             .collect();
-        let mut alphabetical: Vec<usize> = (0..entries.len()).collect();
-        alphabetical.sort_by_cached_key(|&i| {
-            let r = &entries[i].row;
-            (r.label().to_lowercase(), r.key.clone(), r.when.clone())
-        });
         // Highest precedence first: the user's rules, newest first, then the defaults, then the
-        // commands that have no key.
+        // commands that have no key. User rules sit after the defaults in `entries`, so
+        // reversing already puts them first.
         let mut precedence: Vec<usize> = (0..bound_len).rev().collect();
         precedence.extend(bound_len..entries.len());
-        // User rules sit after the defaults in `entries`, so reversing already puts them first.
+        // The bundle's `compareKeybindingData` (WB `ZD.compareKeybindingData`), over a stable
+        // sort of the precedence order: rows with a key before rows without; rows with a
+        // command label before rows without; by label; for the same command user rows before
+        // default rows; then by command id.
+        let labels: Vec<String> = entries.iter().map(|e| e.row.label()).collect();
+        let mut alphabetical = precedence.clone();
+        alphabetical.sort_by(|&a, &b| {
+            let (ea, eb) = (&entries[a], &entries[b]);
+            let (la, lb) = (
+                ea.labelled.then(|| labels[a].as_str()),
+                eb.labelled.then(|| labels[b].as_str()),
+            );
+            eb.row
+                .key
+                .is_some()
+                .cmp(&ea.row.key.is_some())
+                .then_with(|| lb.is_some().cmp(&la.is_some()))
+                .then_with(|| match (la, lb) {
+                    (Some(la), Some(lb)) if la != lb => locale_compare(la, lb),
+                    _ if ea.row.command == eb.row.command => {
+                        // User rows before default rows; two of a kind keep their order.
+                        ea.row.is_default.cmp(&eb.row.is_default)
+                    }
+                    _ => locale_compare(&ea.row.command, &eb.row.command),
+                })
+        });
         EditorModel {
             entries,
             alphabetical,
