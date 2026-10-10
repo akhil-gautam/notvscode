@@ -274,6 +274,8 @@ pub(crate) enum MessageSource {
     WorkspaceSettings,
     /// The user's `settings.json` could not be applied; applying it clears it.
     UserSettings,
+    /// The color theme file in use could not be loaded; loading it clears it.
+    ColorTheme,
 }
 
 impl MessageSource {
@@ -285,6 +287,7 @@ impl MessageSource {
             Self::Save(id) => format!("save:{id:?}"),
             Self::WorkspaceSettings => "settings:workspace".into(),
             Self::UserSettings => "settings:user".into(),
+            Self::ColorTheme => "theme:color".into(),
         }
     }
 }
@@ -302,6 +305,11 @@ impl Workbench {
         // frames for a window it is not showing (covered, or in Stage Manager's strip), and
         // one revealed or activated later must not keep a stale frame, such as the loading
         // placeholder of a file that loaded meanwhile.
+        // The theme follows the window in front and the system's color mode.
+        cx.observe_window_appearance(window, |wb: &mut Self, window, cx| {
+            wb.appearance_changed(window, cx);
+        })
+        .detach();
         cx.observe_window_activation(window, |wb: &mut Self, window, cx| {
             // A toast whose purge timer fired meanwhile starts a new timeout now
             // (`hostService.onDidChangeFocus(true)` in the bundle's `purgeNotification`).
@@ -321,6 +329,8 @@ impl Workbench {
                     wb.auto_save_all(window, cx);
                 }
             } else {
+                // The window that comes to the front shows its own workspace's theme.
+                wb.apply_color_theme(window, false, cx);
                 // Files outside the watched folder are looked at when the user comes back.
                 wb.check_documents_on_disk(None, window, cx);
                 // VS Code's Git extension reads the status again when the window gets focus.

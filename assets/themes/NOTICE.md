@@ -1,3 +1,7 @@
 Theme JSON files copied verbatim from VS Code 1.139.1's bundled `extensions/theme-defaults/themes/` (microsoft/vscode, MIT, © Microsoft). Dark 2026 / Light 2026 are the default themes of that release.
 
 `color-registry.json` is VS Code 1.139.1's workbench color registry (every `registerColor` id with its dark / light / hcDark / hcLight default), extracted from the shipped `workbench.desktop.main.js` (microsoft/vscode, MIT, © Microsoft) and reduced to `id` + `defaults` with `jq '[.[] | {id, defaults}]'`.
+
+The eleven themes added with the Preferences work are copied verbatim from VS Code 1.141.0's bundled extensions (microsoft/vscode, MIT, © Microsoft): `hc_black.json` ("Dark High Contrast") and `hc_light.json` ("Light High Contrast") from `theme-defaults`, `abyss-color-theme.json` (`theme-abyss`), `kimbie-dark-color-theme.json` (`theme-kimbie-dark`), `monokai-color-theme.json` (`theme-monokai`), `dimmed-monokai-color-theme.json` (`theme-monokai-dimmed`), `quietlight-color-theme.json` (`theme-quietlight`), `Red-color-theme.json` (`theme-red`), `solarized-dark-color-theme.json` (`theme-solarized-dark`), `solarized-light-color-theme.json` (`theme-solarized-light`) and `tomorrow-night-blue-color-theme.json` (`theme-tomorrow-night-blue`).
+
+`color-registry.json` also carries `editorGroupHeader.connectedTabsBackground` (default: `editorGroupHeader.tabsBackground`, as VS Code 1.141.0 registers it), which Quiet Light sets and the 1.139.1 extraction predates.

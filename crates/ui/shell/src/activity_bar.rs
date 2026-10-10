@@ -114,7 +114,7 @@ pub const MANAGE_MENU: &[ManageEntry] = &[
         "Themes",
         &[
             ManageEntry::Command("workbench.action.selectTheme", "Color Theme", false),
-            ManageEntry::Command("workbench.action.selectIconTheme", "File Icon Theme", true),
+            ManageEntry::Command("workbench.action.selectIconTheme", "File Icon Theme", false),
         ],
     ),
 ];

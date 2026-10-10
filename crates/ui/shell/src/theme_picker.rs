@@ -1,33 +1,78 @@
-//! Preferences: Color Theme (`workbench.action.selectTheme`, Cmd+K Cmd+T): the embedded
-//! themes under "light themes" and "dark themes", sorted by label, the current one focused.
-//! Moving through the list previews each theme after VS Code's 200ms delay; Enter keeps it
-//! and writes `workbench.colorTheme` to the user settings; Escape puts the old one back.
+//! Preferences: Color Theme (`workbench.action.selectTheme`, Cmd+K Cmd+T): the light, dark and
+//! high contrast themes under their separators, sorted by label, user themes among them, the
+//! current one focused. Moving through the list previews each theme after VS Code's 200ms
+//! delay, one at a time; Enter keeps it and writes the setting; Escape puts the old one back.
+//! The title button opens the Settings editor on `window.autoDetectColorScheme`.
+//!
+//! The picker writes `workbench.colorTheme`, or the preferred theme of the system's color mode
+//! while auto-detect is on, to the workspace's `settings.json` when that already sets the key
+//! and to the user's otherwise.
 use crate::{
     globals::ThemeExt,
     quick_input::{QuickKind, byte_ranges},
     settings::{self, Change, EditError, edit_error_text, edit_settings_file},
+    theming::{self, strings},
     workbench::Workbench,
 };
 use gpui::{App, Context, Window};
-use nv_palette::QuickPickItem;
-use nv_theme::{BUILTIN_THEMES, ThemeKind};
+use nv_palette::{Glyph, ItemButton, QuickPickItem};
+use nv_settings::editor_model::Scope;
+use nv_theme::{BUILTIN_THEMES, Theme, ThemeCategory, UserThemeEntry};
 use nv_widgets::busy;
 use nv_workspace::fuzzy;
-use std::time::Duration;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 /// VS Code's placeholder while `window.autoDetectColorScheme` is off (its default).
-pub const SELECT_THEME_PLACEHOLDER: &str = "Select Color Theme (detect system color mode disabled)";
+pub const SELECT_THEME_PLACEHOLDER: &str = strings::PLACEHOLDER_DISABLED;
 
 /// How long a focused theme must stay focused before it is previewed.
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(200);
 
+/// A row of the picker: an embedded theme or a user theme file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThemeChoice {
+    Builtin(&'static str),
+    User { path: PathBuf, label: String },
+}
+
+impl ThemeChoice {
+    /// The `workbench.colorTheme` value that picks it.
+    pub fn setting_value(&self) -> String {
+        match self {
+            ThemeChoice::Builtin(id) => (*id).to_string(),
+            ThemeChoice::User { label, .. } => label.clone(),
+        }
+    }
+
+    fn load(&self) -> Option<Arc<Theme>> {
+        match self {
+            ThemeChoice::Builtin(id) => Theme::builtin(id).map(Arc::new),
+            ThemeChoice::User { path, .. } => match nv_theme::load_user_theme(path) {
+                Ok(theme) => Some(Arc::new(theme)),
+                Err(err) => {
+                    tracing::warn!(path = %path.display(), %err, "theme not previewed");
+                    None
+                }
+            },
+        }
+    }
+}
+
 pub struct ThemePick {
-    /// Theme id of each shown row.
-    pub rows: Vec<&'static str>,
+    /// What each shown row picks.
+    pub rows: Vec<ThemeChoice>,
+    /// The user theme files, listed when the picker opened.
+    user: Vec<UserThemeEntry>,
     /// The theme when the picker opened (restored on cancel).
-    original: String,
+    original: Arc<Theme>,
     /// Bumped on every focus change; a scheduled preview only runs if it is unchanged.
     epoch: u64,
+}
+
+impl ThemePick {
+    pub(crate) fn user(&self) -> &[UserThemeEntry] {
+        &self.user
+    }
 }
 
 impl Workbench {
@@ -37,17 +82,56 @@ impl Workbench {
         self.restore_theme(cx);
         let pick = ThemePick {
             rows: Vec::new(),
-            original: cx.theme().name.clone(),
+            user: settings::user_themes_dir(cx)
+                .map(|d| nv_theme::list_user_themes(&d))
+                .unwrap_or_default(),
+            original: cx.global::<crate::globals::ThemeGlobal>().0.clone(),
             epoch: 0,
         };
-        self.show_quick(SELECT_THEME_PLACEHOLDER, QuickKind::Theme(pick), window, cx);
+        let auto = theming::bool_setting(&self.settings, theming::AUTO_DETECT);
+        let placeholder = theming::placeholder(auto, theming::appearance_of(window, cx), None);
+        self.show_quick(placeholder, QuickKind::Theme(pick), window, cx);
+        if let Some(q) = &self.quick {
+            q.picker.update(cx, |p, cx| {
+                p.set_title_button(
+                    Some(ItemButton {
+                        glyph: Glyph {
+                            font_family: nv_icons::FONT_FAMILY.into(),
+                            character: char::from_u32(nv_icons::Icon::ColorMode.codepoint())
+                                .unwrap_or(' '),
+                            size: 16.,
+                            color: None,
+                        },
+                        tooltip: if auto {
+                            strings::DETECT_ENABLED
+                        } else {
+                            strings::DETECT_DISABLED
+                        }
+                        .into(),
+                    }),
+                    cx,
+                )
+            });
+        }
+    }
+
+    /// The title button: the Settings editor on `window.autoDetectColorScheme`.
+    pub(crate) fn configure_auto_detect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_theme(cx);
+        self.close_quick(window, cx);
+        self.open_settings_editor(
+            Scope::User,
+            Some(&format!("@id:{}", theming::AUTO_DETECT)),
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn preview_theme_row(&mut self, row: usize, cx: &mut Context<Self>) {
         let Some(QuickKind::Theme(pick)) = self.quick.as_mut().map(|q| &mut q.kind) else {
             return;
         };
-        let Some(&id) = pick.rows.get(row) else {
+        let Some(choice) = pick.rows.get(row).cloned() else {
             return;
         };
         pick.epoch += 1;
@@ -57,8 +141,9 @@ impl Workbench {
             busy::update_when_free(window, &this, cx, |wb, cx| {
                 if let Some(QuickKind::Theme(pick)) = wb.quick.as_ref().map(|q| &q.kind)
                     && pick.epoch == epoch
+                    && let Some(theme) = choice.load()
                 {
-                    settings::set_theme_by_id(cx, id);
+                    settings::set_theme(cx, theme);
                 }
             })
             .await;
@@ -71,7 +156,7 @@ impl Workbench {
         if let Some(QuickKind::Theme(pick)) = self.quick.as_mut().map(|q| &mut q.kind) {
             pick.epoch += 1;
             let original = pick.original.clone();
-            settings::set_theme_by_id(cx, &original);
+            settings::set_theme(cx, original);
         }
     }
 
@@ -84,17 +169,20 @@ impl Workbench {
         let Some(QuickKind::Theme(pick)) = self.quick.as_mut().map(|q| &mut q.kind) else {
             return;
         };
-        let Some(&id) = pick.rows.get(row) else {
+        let Some(choice) = pick.rows.get(row).cloned() else {
             return;
         };
         pick.epoch += 1;
         let original = pick.original.clone();
         self.close_quick(window, cx);
-        settings::set_theme_by_id(cx, id);
-        if let Err(err) = self.save_color_theme(id, cx) {
+        if let Some(theme) = choice.load() {
+            settings::set_theme(cx, theme);
+        }
+        let eff = theming::effective(&self.settings, theming::appearance_of(window, cx));
+        if let Err(err) = self.write_theme_setting(eff.key, &choice.setting_value(), window, cx) {
             // Not saved, so not kept (VS Code's picker sets the previous theme again).
-            settings::set_theme_by_id(cx, &original);
-            tracing::warn!(%err, "workbench.colorTheme not saved");
+            settings::set_theme(cx, original);
+            tracing::warn!(%err, "color theme not saved");
             self.show_error(err);
             cx.notify();
         } else {
@@ -103,17 +191,47 @@ impl Workbench {
         }
     }
 
-    /// Write `workbench.colorTheme` to the user settings: choosing the default removes the
-    /// setting instead, as VS Code does. (VS Code's `auto` target would write to the workspace
-    /// settings when they set the theme, but the theme here is the app's, from the user
-    /// settings only.)
-    fn save_color_theme(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        let change = if id == nv_theme::DEFAULT_THEME_ID {
-            Change::Remove(COLOR_THEME_KEY.to_string())
+    /// Write the theme `value` for `key` and show it, reporting a refusal.
+    pub(crate) fn save_theme_setting(
+        &mut self,
+        key: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = self.write_theme_setting(key, value, window, cx) {
+            self.show_error(err);
+            cx.notify();
+        }
+    }
+
+    /// Write `key` to the workspace's `settings.json` when that already sets it, else to the
+    /// user's (VS Code's `ConfigurationTarget` rule for theme settings); the default theme
+    /// removes the user's setting instead, as VS Code does.
+    fn write_theme_setting(
+        &mut self,
+        key: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let workspace = self.settings.workspace_file_value(key).is_some();
+        let (scope, change) = if workspace {
+            (
+                Scope::Workspace,
+                Change::Set(key.to_string(), serde_json::json!(value)),
+            )
+        } else if nv_settings::schema::get(key).is_some_and(|s| s.default.as_str() == Some(value))
+            && key == theming::COLOR_THEME
+        {
+            (Scope::User, Change::Remove(key.to_string()))
         } else {
-            Change::Set(COLOR_THEME_KEY.to_string(), serde_json::json!(id))
+            (
+                Scope::User,
+                Change::Set(key.to_string(), serde_json::json!(value)),
+            )
         };
-        self.write_user_change(&change, cx)
+        self.edit_settings(scope, &change, window, cx).map(|_| ())
     }
 
     /// Write `key` (a JSON `value`) to the user settings, the same way.
@@ -157,42 +275,83 @@ impl Workbench {
     }
 }
 
-/// Theme rows for `query`: light themes, then dark themes, each sorted by label and
-/// filtered on it; the current theme is focused.
+/// Theme rows for `query`: light themes, dark themes, then high contrast themes, each sorted
+/// by label and filtered on it, user themes among them; the current theme is focused.
 pub(crate) fn theme_items(
     query: &str,
+    user: &[UserThemeEntry],
     cx: &App,
-) -> (Vec<QuickPickItem>, Vec<&'static str>, Option<usize>) {
+) -> (Vec<QuickPickItem>, Vec<ThemeChoice>, Option<usize>) {
     let current = cx.theme().name.clone();
     let prepared = fuzzy::prepare_query(query);
     let mut items = Vec::new();
     let mut rows = Vec::new();
-    for (kind, separator) in [
-        (ThemeKind::Light, "light themes"),
-        (ThemeKind::Dark, "dark themes"),
+    for (category, separator) in [
+        (ThemeCategory::Light, strings::LIGHT_THEMES),
+        (ThemeCategory::Dark, strings::DARK_THEMES),
+        (ThemeCategory::HighContrast, strings::HIGH_CONTRAST_THEMES),
     ] {
-        let mut themes: Vec<_> = BUILTIN_THEMES.iter().filter(|t| t.kind == kind).collect();
-        themes.sort_by_key(|t| t.label.to_lowercase());
+        let mut themes: Vec<(&str, ThemeChoice)> = BUILTIN_THEMES
+            .iter()
+            .filter(|t| t.kind.category() == category)
+            .map(|t| (t.label, ThemeChoice::Builtin(t.id)))
+            .chain(
+                user.iter()
+                    .filter(|u| u.kind.category() == category)
+                    .map(|u| {
+                        (
+                            u.label.as_str(),
+                            ThemeChoice::User {
+                                path: u.path.clone(),
+                                label: u.label.clone(),
+                            },
+                        )
+                    }),
+            )
+            .collect();
+        themes.sort_by_key(|(label, _)| label.to_lowercase());
         let mut first = true;
-        for t in themes {
-            let Some((_, highlights)) = fuzzy::score_label(t.label, &prepared.piece) else {
+        for (label, choice) in themes {
+            let Some((_, highlights)) = fuzzy::score_label(label, &prepared.piece) else {
                 continue;
             };
             items.push(QuickPickItem {
-                label: t.label.to_string(),
-                label_highlights: byte_ranges(t.label, &highlights),
+                label: label.to_string(),
+                label_highlights: byte_ranges(label, &highlights),
                 separator: first.then(|| separator.to_string()),
                 ..QuickPickItem::default()
             });
-            rows.push(t.id);
+            rows.push(choice);
             first = false;
         }
     }
-    let active = rows.iter().position(|id| *id == current).or(Some(0));
+    let active = rows
+        .iter()
+        .position(|c| match c {
+            ThemeChoice::Builtin(id) => *id == current,
+            ThemeChoice::User { label, .. } => *label == current,
+        })
+        .or(Some(0));
     (items, rows, active)
 }
 
-const COLOR_THEME_KEY: &str = "workbench.colorTheme";
+pub(crate) fn register_theme_commands(reg: &mut nv_command::Registry<crate::globals::AppHandler>) {
+    use crate::commands::register_on_workbench as register;
+    register(
+        reg,
+        "workbench.action.toggleLightDarkThemes",
+        strings::TOGGLE_TITLE,
+        Some("Preferences"),
+        |wb, window, cx| wb.toggle_light_dark_themes(window, cx),
+    );
+    register(
+        reg,
+        "workbench.action.selectIconTheme",
+        "File Icon Theme",
+        Some("Preferences"),
+        |wb, window, cx| wb.select_icon_theme(window, cx),
+    );
+}
 
 #[cfg(test)]
 mod tests {
@@ -211,7 +370,10 @@ mod tests {
             std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap())
         };
         let before = inode(&real);
-        let theme = Change::Set(COLOR_THEME_KEY.into(), serde_json::json!("Light Modern"));
+        let theme = Change::Set(
+            crate::theming::COLOR_THEME.into(),
+            serde_json::json!("Light Modern"),
+        );
         assert!(matches!(edit_settings_file(&link, &theme), Ok(true)));
         // A temp file renamed over it, not the file truncated and written in place: a crash
         // between the two would leave an empty settings file.

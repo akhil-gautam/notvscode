@@ -461,6 +461,7 @@
  "editorGroup.emptyBackground": null,
  "editorGroup.focusedEmptyBorder": null,
  "editorGroupHeader.tabsBackground": "#202122",
+ "editorGroupHeader.connectedTabsBackground": "#202122",
  "editorGroupHeader.tabsBorder": "#2a2b2c",
  "editorGroupHeader.noTabsBackground": "#121314",
  "editorGroupHeader.border": null,

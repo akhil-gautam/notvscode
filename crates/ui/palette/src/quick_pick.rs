@@ -52,6 +52,8 @@ const KEY_RADIUS: f32 = 3.;
 const CHORD_GAP: f32 = 6.;
 /// A row button: a 16px codicon in a 18px square (`.quick-input-list .actions-container`).
 const BUTTON_SIZE: f32 = 18.;
+/// `.quick-input-titlebar` with a button: 22px.
+const TITLE_BAR_HEIGHT: f32 = 22.;
 
 /// The widget's left (outer) edge and CSS width, VS Code `updateLayout`: `width = min(62%
 /// of the window, 600)` and `left = round(50% of the window - width / 2)`. The width is the
@@ -201,6 +203,8 @@ pub enum QuickPickEvent {
     Submitted(String),
     /// The button of row `usize` was clicked.
     ItemButton(usize),
+    /// The button in the widget's title bar was clicked ([`QuickPick::set_title_button`]).
+    TitleButton,
     /// Focus left the widget (VS Code's quick input closes on focus loss). The widget never
     /// closes itself.
     Dismissed,
@@ -252,6 +256,8 @@ pub struct QuickPick {
     list: ListState,
     /// A line under the input (VS Code's `quick-input-message`), e.g. a validation message.
     message: Option<String>,
+    /// A button in a title bar above the input (`IQuickPick.buttons`).
+    title_button: Option<ItemButton>,
     /// Rows that fit in the list at the last layout (Page Up / Page Down move by this).
     page: usize,
     /// An input box (VS Code's `showInputBox`): no rows, Enter submits the text.
@@ -293,6 +299,7 @@ impl QuickPick {
             scroll: UniformListScrollHandle::new(),
             list: ListState::new(0, ListAlignment::Top, px(0.)),
             message: None,
+            title_button: None,
             page: 1,
             input_box: false,
             _subs: [changed, blurred],
@@ -325,6 +332,17 @@ impl QuickPick {
 
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
+    }
+
+    /// A button in a title bar above the input, or none (no title bar). A click reports
+    /// [`QuickPickEvent::TitleButton`].
+    pub fn set_title_button(&mut self, button: Option<ItemButton>, cx: &mut Context<Self>) {
+        self.title_button = button;
+        cx.notify();
+    }
+
+    pub fn title_button(&self) -> Option<&ItemButton> {
+        self.title_button.as_ref()
     }
 
     pub fn set_message(&mut self, message: Option<String>, cx: &mut Context<Self>) {
@@ -863,6 +881,41 @@ impl Render for QuickPick {
             .flex()
             .flex_col()
             .text_size(px(13.))
+            .children(self.title_button.clone().map(|b| {
+                let tip = self.tooltip.clone();
+                let text = b.tooltip.clone();
+                let g = b.glyph;
+                // `.quick-input-titlebar`: the buttons at the right, 22px tall.
+                div()
+                    .debug_selector(|| "palette-titlebar".to_string())
+                    .flex()
+                    .justify_end()
+                    .items_center()
+                    .h(px(TITLE_BAR_HEIGHT))
+                    .px(px(HEADER_PADDING.0))
+                    .pt(px(4.))
+                    .child(
+                        div()
+                            .id("quick-pick-title-button")
+                            .debug_selector(|| "palette-title-button".to_string())
+                            .flex_none()
+                            .size(px(BUTTON_SIZE))
+                            .rounded(px(ROW_RADIUS))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(g.font_family)
+                            .text_size(px(g.size))
+                            .text_color(g.color.unwrap_or(st.foreground))
+                            .hover(move |s| s.bg(st.hover_background))
+                            .child(g.character.to_string())
+                            .when_some(tip, move |d, tip| d.tooltip(move |_, cx| tip(&text, cx)))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(QuickPickEvent::TitleButton);
+                                cx.stop_propagation();
+                            })),
+                    )
+            }))
             .child(
                 div()
                     .px(px(HEADER_PADDING.0))

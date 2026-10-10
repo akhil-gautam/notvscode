@@ -57,12 +57,7 @@ pub(crate) fn load(
     };
     theme.name = name.to_string();
     if let Some(kind) = raw.get("type").and_then(Value::as_str) {
-        theme.kind = if kind.eq_ignore_ascii_case("light") || kind.eq_ignore_ascii_case("hc-light")
-        {
-            ThemeKind::Light
-        } else {
-            ThemeKind::Dark
-        };
+        theme.kind = ThemeKind::from_type(kind).unwrap_or(ThemeKind::Dark);
         theme.kind_declared = true;
     }
     match raw.get("colors") {
@@ -185,6 +180,8 @@ fn load_rule(theme: &mut Theme, file: &str, rule: &Value) {
     };
     let foreground = match settings.get("foreground") {
         None | Some(Value::Null) => None,
+        // An empty foreground is no foreground (vscode-textmate only takes a valid hex color).
+        Some(Value::String(s)) if s.is_empty() => None,
         Some(Value::String(s)) => {
             let c = Rgba::parse(s);
             if c.is_none() {

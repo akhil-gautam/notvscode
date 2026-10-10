@@ -7139,6 +7139,23 @@
     }
   },
   {
+    "id": "editorGroupHeader.connectedTabsBackground",
+    "defaults": {
+      "dark": {
+        "ref": "editorGroupHeader.tabsBackground"
+      },
+      "light": {
+        "ref": "editorGroupHeader.tabsBackground"
+      },
+      "hcDark": {
+        "ref": "editorGroupHeader.tabsBackground"
+      },
+      "hcLight": {
+        "ref": "editorGroupHeader.tabsBackground"
+      }
+    }
+  },
+  {
     "id": "editorGroupHeader.tabsBorder",
     "defaults": {
       "dark": null,

@@ -132,7 +132,7 @@ fn the_gear_opens_the_manage_menu_with_the_bundles_labels(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn the_themes_submenu_lists_the_color_theme_and_the_pending_icon_theme(cx: &mut TestAppContext) {
+fn the_themes_submenu_lists_the_color_theme_and_the_icon_theme(cx: &mut TestAppContext) {
     let h = setup(cx);
     h.click(cx, "activity-manage");
     let entries = h
@@ -155,7 +155,7 @@ fn the_themes_submenu_lists_the_color_theme_and_the_pending_icon_theme(cx: &mut 
         rows,
         [
             ("Color Theme".to_string(), true),
-            ("File Icon Theme".to_string(), false)
+            ("File Icon Theme".to_string(), true)
         ]
     );
 }

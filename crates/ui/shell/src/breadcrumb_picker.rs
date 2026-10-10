@@ -734,8 +734,8 @@ pub fn picker_row_style(
     let foreground = color(theme, "foreground");
     let detail_opacity = match theme.kind {
         _ if focused => 1.,
-        nv_theme::ThemeKind::Light => DETAIL_OPACITY_LIGHT,
-        nv_theme::ThemeKind::Dark => DETAIL_OPACITY,
+        nv_theme::ThemeKind::Light | nv_theme::ThemeKind::HighContrastLight => DETAIL_OPACITY_LIGHT,
+        nv_theme::ThemeKind::Dark | nv_theme::ThemeKind::HighContrastDark => DETAIL_OPACITY,
     };
     let highlight = color(theme, "list.highlightForeground");
     if !focused {

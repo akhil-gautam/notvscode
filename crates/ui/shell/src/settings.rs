@@ -334,12 +334,17 @@ pub fn reload_user_settings(cx: &mut App) {
         return;
     }
     cx.global_mut::<UserSettings>().text = text.clone();
-    set_theme_by_id(cx, &store.settings().workbench.color_theme);
+    apply_theme_from_store(cx, &store);
+    crate::file_icons::apply_icon_theme_setting(
+        cx,
+        store.settings().workbench.icon_theme.as_deref(),
+    );
     for_each_workbench(cx, move |wb, window, cx| {
         if let Err(err) = wb.settings.set_user(text.as_deref()) {
             tracing::warn!(%err, "user settings not applied");
         }
         wb.apply_settings(window, cx);
+        wb.apply_color_theme(window, false, cx);
         wb.lsp_settings_changed();
         // `security.workspace.trust.enabled` and `emptyWindow` decide the window's trust: it
         // follows them live, in both directions (a no-op when nothing changed).
@@ -381,8 +386,114 @@ pub fn set_theme(cx: &mut App, theme: Arc<Theme>) {
     if cx.global::<ThemeGlobal>().0.name == theme.name {
         return;
     }
+    force_theme(cx, theme);
+}
+
+/// Make `theme` current even when a theme of that name is (a theme file that was edited).
+pub fn force_theme(cx: &mut App, theme: Arc<Theme>) {
     cx.set_global(ThemeGlobal(theme));
     for_each_workbench(cx, |wb, window, cx| wb.apply_settings(window, cx));
+}
+
+/// The theme `store` names, shown at once, before any window can say: what the first frame
+/// is drawn with, and what a settings change shows until each window has applied its own.
+fn apply_theme_from_store(cx: &mut App, store: &SettingsStore) {
+    let eff = crate::theming::effective(store, cx.window_appearance());
+    let dir = user_themes_dir(cx);
+    match crate::theming::source_of(&eff.value, dir.as_deref()) {
+        crate::theming::ThemeSource::Builtin(id) => set_theme_by_id(cx, id),
+        crate::theming::ThemeSource::Missing => set_theme_by_id(cx, nv_theme::DEFAULT_THEME_ID),
+        crate::theming::ThemeSource::File(path) => match nv_theme::load_user_theme(&path) {
+            Ok(theme) => {
+                note_theme_file(cx, &path);
+                force_theme(cx, Arc::new(theme));
+            }
+            // The window that is in front says why.
+            Err(err) => tracing::warn!(path = %path.display(), %err, "color theme not loaded"),
+        },
+    }
+}
+
+/// The folder of user theme files, beside the user's `settings.json`.
+pub fn user_themes_dir(cx: &App) -> Option<PathBuf> {
+    user_settings_file(cx)?.parent().map(|p| p.join("themes"))
+}
+
+/// The theme file in use, and the watch that reloads it when it is edited.
+#[derive(Default)]
+struct ThemeFile {
+    path: Option<PathBuf>,
+    modified: Option<std::time::SystemTime>,
+    watch: Option<SettingsWatch>,
+}
+impl Global for ThemeFile {}
+
+fn modified_of(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Remember the state of the theme file just read.
+pub(crate) fn note_theme_file(cx: &mut App, path: &Path) {
+    let state = cx.default_global::<ThemeFile>();
+    state.path = Some(path.to_path_buf());
+    state.modified = modified_of(path);
+}
+
+/// The theme file last read.
+pub(crate) fn noted_theme_file(cx: &mut App) -> Option<PathBuf> {
+    cx.default_global::<ThemeFile>().path.clone()
+}
+
+/// The file is the one last read and has not changed since.
+pub(crate) fn theme_file_unchanged(cx: &mut App, path: &Path) -> bool {
+    let state = cx.default_global::<ThemeFile>();
+    state.path.as_deref() == Some(path)
+        && state.modified.is_some()
+        && state.modified == modified_of(path)
+}
+
+/// Watch `path` (the theme file in use) so that editing it reloads the theme; `None` stops.
+pub(crate) fn watch_theme_file(cx: &mut App, path: Option<&Path>) {
+    let Some(path) = path else {
+        if let Some(state) = cx.try_global::<ThemeFile>()
+            && state.watch.is_some()
+        {
+            cx.global_mut::<ThemeFile>().watch = None;
+        }
+        return;
+    };
+    let mut watch = cx.default_global::<ThemeFile>().watch.take();
+    match &mut watch {
+        Some(w) => w.follow(cx, path, reload_color_theme),
+        None => watch = Some(SettingsWatch::new(cx, path, reload_color_theme)),
+    }
+    cx.default_global::<ThemeFile>().watch = watch;
+}
+
+/// The theme file was edited: show it again, in the window that is in front.
+pub(crate) fn reload_color_theme(cx: &mut App) {
+    let handles: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|h| h.downcast::<Workbench>())
+        .collect();
+    let active = cx.active_window();
+    let front = handles
+        .iter()
+        .find(|h| Some(AnyWindowHandle::from(**h)) == active)
+        .or(handles.first())
+        .copied();
+    if let Some(handle) = front {
+        handle
+            .update(cx, |wb, window, cx| wb.apply_color_theme(window, true, cx))
+            .ok();
+    }
+}
+
+/// Run the reload a watch on the theme file does. For tests.
+#[doc(hidden)]
+pub fn simulate_theme_file_change(cx: &mut App) {
+    reload_color_theme(cx);
 }
 
 /// Run `f` on every workbench window after the current update (a window being updated

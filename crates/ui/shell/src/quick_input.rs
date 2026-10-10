@@ -7,7 +7,6 @@ use nv_icon_theme::{IconTheme, SETI_FONT_FAMILY};
 use nv_palette::{
     Glyph, KeybindingLabelStyle, QuickPick, QuickPickEvent, QuickPickItem, QuickPickStyle,
 };
-use nv_theme::ThemeKind;
 use nv_widgets::TextInputStyle;
 use nv_workspace::quick_pick::{compare_anything, matches_fuzzy};
 use std::{ops::Range, path::PathBuf};
@@ -28,6 +27,8 @@ pub enum QuickKind {
     Access(crate::quick_open::Access),
     /// Preferences: Color Theme.
     Theme(crate::theme_picker::ThemePick),
+    /// Preferences: File Icon Theme.
+    IconTheme(crate::icon_theme_picker::IconThemePick),
     /// A free text box (VS Code's `showInputBox`); Enter submits the text for `InputPurpose`.
     Input(InputPurpose),
     /// `git.checkout`'s branches and tags.
@@ -116,7 +117,10 @@ pub fn byte_ranges(text: &str, chars: &[Range<usize>]) -> Vec<Range<usize>> {
 
 /// The Seti glyph for `path` at `label_size`, for a quick pick row.
 pub fn file_glyph(path: &std::path::Path, label_size: f32, cx: &App) -> Option<Glyph> {
-    let light = cx.theme().kind == ThemeKind::Light;
+    if crate::file_icons::active_icon_theme(cx) == crate::file_icons::IconThemeChoice::None {
+        return None;
+    }
+    let light = cx.theme().kind.is_light();
     let icon = IconTheme::seti().icon_for_path(path, light)?;
     Some(Glyph {
         font_family: SETI_FONT_FAMILY.into(),
@@ -138,6 +142,7 @@ impl Workbench {
     ) {
         self.restore_access_preview(cx);
         self.restore_theme(cx);
+        self.restore_icon_theme(cx);
         let restore_focus = match self.quick.as_ref() {
             Some(q) => q.restore_focus.clone(),
             None => window.focused(cx),
@@ -172,6 +177,7 @@ impl Workbench {
     pub fn dismiss_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_access_preview(cx);
         self.restore_theme(cx);
+        self.restore_icon_theme(cx);
         self.close_quick(window, cx);
     }
 
@@ -276,9 +282,11 @@ impl Workbench {
             QuickPickEvent::Accepted(row) => self.accept_quick_row(row, window, cx),
             QuickPickEvent::Submitted(text) => self.submit_input(text, window, cx),
             QuickPickEvent::ItemButton(row) => self.close_picked_editor(row, window, cx),
+            QuickPickEvent::TitleButton => self.configure_auto_detect(window, cx),
             QuickPickEvent::ActiveChanged(Some(row)) => {
                 self.preview_access_row(row, cx);
                 self.preview_theme_row(row, cx);
+                self.preview_icon_theme_row(row, cx);
             }
             QuickPickEvent::ActiveChanged(None) => {}
             // The input's own menu has the focus for a moment.
@@ -292,6 +300,7 @@ impl Workbench {
             QuickPickEvent::Dismissed => {
                 self.restore_access_preview(cx);
                 self.restore_theme(cx);
+                self.restore_icon_theme(cx);
                 self.close_quick_after_blur(window, cx);
             }
         }
@@ -351,8 +360,23 @@ impl Workbench {
             picker.update(cx, |p, cx| p.set_items(items, Some(0), cx));
             return;
         }
-        if let QuickKind::Theme(_) = &q.kind {
-            let (items, new_rows, active) = crate::theme_picker::theme_items(&query, cx);
+        if let QuickKind::IconTheme(_) = &q.kind {
+            let (items, new_rows, active) = crate::icon_theme_picker::icon_theme_items(
+                &query,
+                crate::file_icons::active_icon_theme(cx),
+            );
+            if let Some(QuickKind::IconTheme(t)) = self.quick.as_mut().map(|q| &mut q.kind) {
+                t.rows = new_rows;
+            }
+            picker.update(cx, |p, cx| p.set_items(items, active, cx));
+            if let Some(row) = active {
+                self.preview_icon_theme_row(row, cx);
+            }
+            return;
+        }
+        if let QuickKind::Theme(pick) = &q.kind {
+            let (items, new_rows, active) =
+                crate::theme_picker::theme_items(&query, pick.user(), cx);
             if let Some(QuickKind::Theme(t)) = self.quick.as_mut().map(|q| &mut q.kind) {
                 t.rows = new_rows;
             }
@@ -382,6 +406,7 @@ impl Workbench {
                 }
             }
             QuickKind::Theme(_) => self.accept_theme_row(row, window, cx),
+            QuickKind::IconTheme(_) => self.accept_icon_theme_row(row, window, cx),
             QuickKind::Input(_) => {}
             QuickKind::Branch(_) => self.accept_branch_row(row, window, cx),
             QuickKind::Language(_) => self.accept_language_row(row, window, cx),

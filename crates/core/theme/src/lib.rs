@@ -4,17 +4,69 @@ mod import;
 mod registry;
 mod scopes;
 mod semantic;
+mod user;
 
 pub use color::Rgba;
 pub use registry::{ColorRegistry, RegistryType};
 pub use scopes::{CAPTURE_COUNT, known_captures, scopes_for_capture};
 pub use semantic::SemanticStyle;
 use std::collections::{HashMap, HashSet};
+pub use user::{UserThemeEntry, list_user_themes, load_user_theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeKind {
     Dark,
     Light,
+    HighContrastDark,
+    HighContrastLight,
+}
+
+/// The group the Color Theme picker puts a theme in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeCategory {
+    Light,
+    Dark,
+    HighContrast,
+}
+
+impl ThemeKind {
+    /// The kind of a package.json `uiTheme`: `vs`, `vs-dark`, `hc-black` or `hc-light`.
+    pub fn from_ui_theme(ui_theme: &str) -> Option<ThemeKind> {
+        match ui_theme {
+            "vs" => Some(ThemeKind::Light),
+            "vs-dark" => Some(ThemeKind::Dark),
+            "hc-black" => Some(ThemeKind::HighContrastDark),
+            "hc-light" => Some(ThemeKind::HighContrastLight),
+            _ => None,
+        }
+    }
+
+    /// The kind a theme file's `type` names: `dark`, `light`, `hc` or `hcLight` (also the
+    /// `hc-black` / `hc-light` spellings).
+    pub fn from_type(kind: &str) -> Option<ThemeKind> {
+        match kind.to_ascii_lowercase().as_str() {
+            "dark" | "vs-dark" => Some(ThemeKind::Dark),
+            "light" | "vs" => Some(ThemeKind::Light),
+            "hc" | "hc-black" => Some(ThemeKind::HighContrastDark),
+            "hclight" | "hc-light" => Some(ThemeKind::HighContrastLight),
+            _ => None,
+        }
+    }
+
+    pub fn category(self) -> ThemeCategory {
+        match self {
+            ThemeKind::Light => ThemeCategory::Light,
+            ThemeKind::Dark => ThemeCategory::Dark,
+            ThemeKind::HighContrastDark | ThemeKind::HighContrastLight => {
+                ThemeCategory::HighContrast
+            }
+        }
+    }
+
+    /// A light background: the light and the high contrast light themes.
+    pub fn is_light(self) -> bool {
+        matches!(self, ThemeKind::Light | ThemeKind::HighContrastLight)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -45,6 +97,8 @@ pub enum ThemeError {
     CyclicInclude(String),
     #[error("include chain too deep at `{0}`")]
     IncludeTooDeep(String),
+    #[error("cannot read theme file: {0}")]
+    Read(String),
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +157,50 @@ const EMBEDDED: &[(&str, &str)] = &[
     (
         "./light_vs.json",
         include_str!("../../../../assets/themes/light_vs.json"),
+    ),
+    (
+        "./hc_black.json",
+        include_str!("../../../../assets/themes/hc_black.json"),
+    ),
+    (
+        "./hc_light.json",
+        include_str!("../../../../assets/themes/hc_light.json"),
+    ),
+    (
+        "./abyss-color-theme.json",
+        include_str!("../../../../assets/themes/abyss-color-theme.json"),
+    ),
+    (
+        "./kimbie-dark-color-theme.json",
+        include_str!("../../../../assets/themes/kimbie-dark-color-theme.json"),
+    ),
+    (
+        "./monokai-color-theme.json",
+        include_str!("../../../../assets/themes/monokai-color-theme.json"),
+    ),
+    (
+        "./dimmed-monokai-color-theme.json",
+        include_str!("../../../../assets/themes/dimmed-monokai-color-theme.json"),
+    ),
+    (
+        "./quietlight-color-theme.json",
+        include_str!("../../../../assets/themes/quietlight-color-theme.json"),
+    ),
+    (
+        "./Red-color-theme.json",
+        include_str!("../../../../assets/themes/Red-color-theme.json"),
+    ),
+    (
+        "./solarized-dark-color-theme.json",
+        include_str!("../../../../assets/themes/solarized-dark-color-theme.json"),
+    ),
+    (
+        "./solarized-light-color-theme.json",
+        include_str!("../../../../assets/themes/solarized-light-color-theme.json"),
+    ),
+    (
+        "./tomorrow-night-blue-color-theme.json",
+        include_str!("../../../../assets/themes/tomorrow-night-blue-color-theme.json"),
     ),
 ];
 
@@ -166,9 +264,9 @@ const fn builtin(
     }
 }
 
-/// The embedded themes in VS Code's package.json order (the high contrast themes are not
-/// embedded yet).
-pub const BUILTIN_THEMES: [BuiltinTheme; 8] = [
+/// The embedded themes: `theme-defaults` in its package.json order, then the other bundled
+/// theme extensions.
+pub const BUILTIN_THEMES: [BuiltinTheme; 19] = [
     builtin(
         "Light 2026",
         "Light 2026",
@@ -207,6 +305,67 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 8] = [
         ThemeKind::Light,
         "./light_vs.json",
     ),
+    builtin(
+        "Default High Contrast",
+        "Dark High Contrast",
+        ThemeKind::HighContrastDark,
+        "./hc_black.json",
+    ),
+    builtin(
+        "Default High Contrast Light",
+        "Light High Contrast",
+        ThemeKind::HighContrastLight,
+        "./hc_light.json",
+    ),
+    builtin(
+        "Abyss",
+        "Abyss",
+        ThemeKind::Dark,
+        "./abyss-color-theme.json",
+    ),
+    builtin(
+        "Kimbie Dark",
+        "Kimbie Dark",
+        ThemeKind::Dark,
+        "./kimbie-dark-color-theme.json",
+    ),
+    builtin(
+        "Monokai",
+        "Monokai",
+        ThemeKind::Dark,
+        "./monokai-color-theme.json",
+    ),
+    builtin(
+        "Monokai Dimmed",
+        "Monokai Dimmed",
+        ThemeKind::Dark,
+        "./dimmed-monokai-color-theme.json",
+    ),
+    builtin(
+        "Quiet Light",
+        "Quiet Light",
+        ThemeKind::Light,
+        "./quietlight-color-theme.json",
+    ),
+    builtin("Red", "Red", ThemeKind::Dark, "./Red-color-theme.json"),
+    builtin(
+        "Solarized Dark",
+        "Solarized Dark",
+        ThemeKind::Dark,
+        "./solarized-dark-color-theme.json",
+    ),
+    builtin(
+        "Solarized Light",
+        "Solarized Light",
+        ThemeKind::Light,
+        "./solarized-light-color-theme.json",
+    ),
+    builtin(
+        "Tomorrow Night Blue",
+        "Tomorrow Night Blue",
+        ThemeKind::Dark,
+        "./tomorrow-night-blue-color-theme.json",
+    ),
 ];
 
 /// VS Code's `workbench.colorTheme` default on a dark system.
@@ -218,7 +377,23 @@ impl Theme {
         json: &str,
         resolve_include: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Theme, ThemeError> {
+        Self::from_json_as(name, json, resolve_include, None)
+    }
+
+    /// [`Theme::from_json`] with the kind given (a package.json `uiTheme`, a user theme's
+    /// `type`) instead of read from the file; the kind picks the registry column the
+    /// unset colors default from.
+    pub fn from_json_as(
+        name: &str,
+        json: &str,
+        resolve_include: &dyn Fn(&str) -> Option<String>,
+        kind: Option<ThemeKind>,
+    ) -> Result<Theme, ThemeError> {
         let mut theme = import::load(name, json, resolve_include, &mut HashSet::new())?;
+        if let Some(kind) = kind {
+            theme.kind = kind;
+            theme.kind_declared = true;
+        }
         theme.defaults = ColorRegistry::builtin().resolve_all(&theme.colors, theme.registry_type());
         for (ix, capture) in known_captures().enumerate() {
             theme.capture_styles[ix] = theme.style_for_scopes(scopes_for_capture(capture));
@@ -227,12 +402,13 @@ impl Theme {
         Ok(theme)
     }
 
-    /// Registry column for this theme's defaults. High-contrast themes import as Dark or
-    /// Light in v1, so they get those columns.
+    /// Registry column for this theme's defaults.
     pub fn registry_type(&self) -> RegistryType {
         match self.kind {
             ThemeKind::Dark => RegistryType::Dark,
             ThemeKind::Light => RegistryType::Light,
+            ThemeKind::HighContrastDark => RegistryType::HcDark,
+            ThemeKind::HighContrastLight => RegistryType::HcLight,
         }
     }
 
@@ -246,7 +422,7 @@ impl Theme {
     pub fn builtin(id: &str) -> Option<Theme> {
         let b = builtin_theme(id)?;
         let json = embedded(b.file)?;
-        match Self::from_json(b.id, &json, &embedded) {
+        match Self::from_json_as(b.id, &json, &embedded, Some(b.kind)) {
             Ok(t) => Some(t),
             Err(err) => {
                 tracing::warn!(id, %err, "embedded theme failed to load");

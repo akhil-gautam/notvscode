@@ -365,6 +365,7 @@ impl Workbench {
             Ok(()) => {
                 self.clear_message(&MessageSource::WorkspaceSettings);
                 self.apply_settings(window, cx);
+                self.apply_color_theme(window, false, cx);
                 self.lsp_settings_changed();
             }
             Err(err) => {
@@ -383,6 +384,7 @@ impl Workbench {
         }
         self.clear_message(&MessageSource::WorkspaceSettings);
         self.apply_settings(window, cx);
+        self.apply_color_theme(window, false, cx);
         self.lsp_settings_changed();
     }
 

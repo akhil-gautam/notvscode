@@ -162,9 +162,11 @@ fn undeclared_type_infers_light_from_background() {
 }
 
 #[test]
-fn hc_light_type_is_light() {
+fn hc_light_type_is_high_contrast_light() {
     let t = Theme::from_json("t", r##"{ "type": "hc-light" }"##, &|_| None).unwrap();
-    assert_eq!(t.kind, ThemeKind::Light);
+    assert_eq!(t.kind, ThemeKind::HighContrastLight);
+    let t = Theme::from_json("t", r##"{ "type": "hc" }"##, &|_| None).unwrap();
+    assert_eq!(t.kind, ThemeKind::HighContrastDark);
 }
 
 #[test]
@@ -243,7 +245,11 @@ fn dark_modern_matches_vs_code_1_139() {
         t.color("editorGroupHeader.tabsBackground"),
         Some(Rgba::rgb(0x2b, 0x2b, 0x2b))
     );
-    assert_eq!(t.color("editorGroupHeader.connectedTabsBackground"), None);
+    // Not set by the theme: the registry's default is the tabs background.
+    assert_eq!(
+        t.color("editorGroupHeader.connectedTabsBackground"),
+        Some(Rgba::rgb(0x2b, 0x2b, 0x2b))
+    );
 }
 
 #[test]
@@ -269,14 +275,19 @@ fn builtin_themes_load_by_id_and_label() {
         "Visual Studio Dark"
     );
     assert!(Theme::builtin(nv_theme::DEFAULT_THEME_ID).is_some());
-    assert!(Theme::builtin("Solarized Dark").is_none());
+    assert!(Theme::builtin("Solarized Dark").is_some());
+    assert!(Theme::builtin("No Such Theme").is_none());
     // The id a setting names, by id or label, without building the theme.
     assert_eq!(
         nv_theme::builtin_theme_id("Dark (Visual Studio)"),
         Some("Visual Studio Dark")
     );
     assert_eq!(nv_theme::builtin_theme_id("Dark+"), Some("Dark+"));
-    assert_eq!(nv_theme::builtin_theme_id("Solarized Dark"), None);
+    assert_eq!(
+        nv_theme::builtin_theme_id("Solarized Dark"),
+        Some("Solarized Dark")
+    );
+    assert_eq!(nv_theme::builtin_theme_id("No Such Theme"), None);
 }
 
 /// VS Code's `rgt` normalises stored theme names before the lookup: settings written for

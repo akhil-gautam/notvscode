@@ -48,6 +48,7 @@ icons! {
     SettingsGear = "settings-gear", 0xEB51;
     RecordKeys = "record-keys", 0xEA65; // the same glyph as `keyboard` (60005)
     SortPrecedence = "sort-precedence", 0xEB55;
+    ColorMode = "color-mode", 0xEAC6; // 60102: the Color Theme picker's title button
     Close = "close", 0xEA76;
     CircleFilled = "circle-filled", 0xEA71;
     CircleSmallFilled = "circle-small-filled", 0xEB8A;
