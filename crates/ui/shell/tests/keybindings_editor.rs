@@ -916,3 +916,36 @@ fn an_external_change_refreshes_the_open_editor(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(read(&h, cx, |e| e.row_key(0)).as_deref(), Some("cmd+5"));
 }
+
+/// The define widget cancels when it loses the focus (the bundle's
+/// `this._keybindingInputWidget.onBlur(() => this.onCancel())`): keys typed elsewhere afterwards
+/// write nothing.
+#[gpui::test]
+fn the_define_widget_cancels_on_blur_and_enter_elsewhere_writes_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = keybindings(&h, cx, "[\n]");
+    open(&h, cx);
+    query(&h, cx, "workbench.action.togglePanel");
+    let pos = position(&h, cx, "workbench.action.togglePanel", Some("cmd+j"));
+    select(&h, cx, pos);
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.simulate_keystrokes(h.any, "cmd-shift-9");
+    assert!(read(&h, cx, |e| e.widget()).is_some());
+    // The focus moves elsewhere: the search box.
+    let ed = view(&h, cx);
+    h.window
+        .update(cx, |_, window, cx| {
+            ed.update(cx, |e, cx| e.focus_search(window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(read(&h, cx, |e| e.widget()).is_none(), "the widget is gone");
+    assert!(
+        !h.window
+            .update(cx, |wb, _, cx| wb.keybindings_capturing(cx))
+            .unwrap()
+    );
+    cx.simulate_keystrokes(h.any, "l s enter");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[\n]");
+}

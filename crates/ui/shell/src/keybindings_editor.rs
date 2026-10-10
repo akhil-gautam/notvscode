@@ -159,6 +159,8 @@ pub struct KeybindingsEditor {
     selected: Option<usize>,
     focus: FocusHandle,
     table_focus: FocusHandle,
+    /// The define widget's: it takes the focus while it is open and cancels when it loses it.
+    widget_focus: FocusHandle,
     kb_focus: KbFocus,
     widget: Option<Widget>,
     when_edit: Option<WhenEdit>,
@@ -203,7 +205,14 @@ impl KeybindingsEditor {
         });
         let search_focus = search.focus_handle(cx);
         let table_focus = cx.focus_handle();
+        let widget_focus = cx.focus_handle();
         let mut subscriptions = vec![changed];
+        // The bundle's `this._keybindingInputWidget.onBlur(() => this.onCancel())`.
+        subscriptions.push(cx.on_blur(&widget_focus, window, |ed, _, cx| {
+            if ed.widget.take().is_some() {
+                cx.notify();
+            }
+        }));
         for (handle, part) in [
             (search_focus, KbFocus::Search),
             (table_focus.clone(), KbFocus::Table),
@@ -236,6 +245,7 @@ impl KeybindingsEditor {
             selected: None,
             focus: cx.focus_handle(),
             table_focus,
+            widget_focus,
             kb_focus: KbFocus::None,
             widget: None,
             when_edit: None,
@@ -562,11 +572,11 @@ impl KeybindingsEditor {
         let row = self.selected.and_then(|p| self.row_at(p)).cloned();
         let effect = match action {
             A::Add => {
-                self.open_widget(WidgetMode::Add, cx);
+                self.open_widget(WidgetMode::Add, window, cx);
                 None
             }
             A::Define => {
-                self.open_widget(WidgetMode::Define, cx);
+                self.open_widget(WidgetMode::Define, window, cx);
                 None
             }
             A::Remove => row
@@ -674,7 +684,7 @@ impl KeybindingsEditor {
 
     // --- the define widget ---
 
-    fn open_widget(&mut self, mode: WidgetMode, cx: &mut Context<Self>) {
+    fn open_widget(&mut self, mode: WidgetMode, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.selected.and_then(|p| self.row_at(p)).cloned() else {
             return;
         };
@@ -684,6 +694,7 @@ impl KeybindingsEditor {
             row,
             chords: Vec::new(),
         });
+        window.focus(&self.widget_focus, cx);
         cx.notify();
     }
 
@@ -992,7 +1003,7 @@ impl KeybindingsEditor {
                     ))
                     .on_click(cx.listener(move |ed, _, window, cx| {
                         ed.select(pos, window, cx);
-                        ed.open_widget(WidgetMode::Define, cx);
+                        ed.open_widget(WidgetMode::Define, window, cx);
                     })),
             );
 
@@ -1091,7 +1102,7 @@ impl KeybindingsEditor {
                 cx.listener(move |ed, e: &MouseDownEvent, window, cx| {
                     ed.select(pos, window, cx);
                     if e.click_count >= 2 {
-                        ed.open_widget(WidgetMode::Define, cx);
+                        ed.open_widget(WidgetMode::Define, window, cx);
                     }
                 }),
             )
@@ -1150,6 +1161,7 @@ impl KeybindingsEditor {
         let text = info.text.clone();
         Some(
             div()
+                .track_focus(&self.widget_focus)
                 .absolute()
                 .top(px(40.))
                 .left(relative(0.5))
@@ -1488,7 +1500,7 @@ impl Workbench {
     }
 
     /// The define widget or Record Keys takes the keys.
-    pub(crate) fn keybindings_capturing(&self, cx: &App) -> bool {
+    pub fn keybindings_capturing(&self, cx: &App) -> bool {
         self.keybindings_editor_active()
             .is_some_and(|v| v.read(cx).capturing())
     }
@@ -1522,7 +1534,9 @@ impl Workbench {
         };
         match command {
             ListCommand::Move(mv) => view.update(cx, |ed, cx| ed.move_selection(mv, window, cx)),
-            ListCommand::Select => view.update(cx, |ed, cx| ed.open_widget(WidgetMode::Define, cx)),
+            ListCommand::Select => {
+                view.update(cx, |ed, cx| ed.open_widget(WidgetMode::Define, window, cx))
+            }
             _ => {}
         }
         cx.notify();
