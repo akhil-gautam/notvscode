@@ -39,6 +39,8 @@ pub enum QuickKind {
     Language(crate::settings_commands::LanguagePick),
     /// Toggle Do Not Disturb Mode By Source: the notification sources.
     Sources(crate::notifications::SourcePick),
+    /// The status bar's pickers: language mode, end of line, indentation, tab size.
+    Items(crate::pickers::ItemsPick),
 }
 
 /// What an input box's text is for.
@@ -352,6 +354,10 @@ impl Workbench {
             picker.update(cx, |p, cx| p.set_items(items, Some(0), cx));
             return;
         }
+        if let QuickKind::Items(_) = &q.kind {
+            self.refresh_items_pick(&query, cx);
+            return;
+        }
         if let QuickKind::Sources(_) = &q.kind {
             let (items, ids) = self.source_rows(&query);
             if let Some(QuickKind::Sources(pick)) = self.quick.as_mut().map(|q| &mut q.kind) {
@@ -411,6 +417,7 @@ impl Workbench {
             QuickKind::Branch(_) => self.accept_branch_row(row, window, cx),
             QuickKind::Language(_) => self.accept_language_row(row, window, cx),
             QuickKind::Sources(_) => self.accept_source_row(row, window, cx),
+            QuickKind::Items(_) => self.accept_items_row(row, window, cx),
             QuickKind::Editors(pick) => {
                 if let Some(picked) = pick.rows.get(row).copied() {
                     self.close_quick(window, cx);

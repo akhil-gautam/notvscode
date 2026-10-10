@@ -300,6 +300,37 @@ impl Buffer {
         self.edit(&refs, selections, group)
     }
 
+    /// Make every line break of the text `ending` (VS Code `pushEOL`): one undo step, and
+    /// `ending` is what typing, pasting and saving use from now on. A text with no line break
+    /// only changes the ending.
+    pub fn set_line_ending(
+        &mut self,
+        ending: LineEnding,
+        selections: &Selections,
+    ) -> Result<(u64, Selections), TextError> {
+        let target = ending.as_str();
+        let mut edits = Vec::new();
+        for row in 0..self.rope.len_lines().saturating_sub(1) {
+            let start = self.rope.line_range(row).end;
+            let end = self.rope.line_to_byte(row + 1);
+            if &*self.rope.slice(start..end) != target {
+                edits.push(TextEdit {
+                    range: start..end,
+                    new_text: target.to_string(),
+                });
+            }
+        }
+        let result = if edits.is_empty() {
+            Ok((self.version, selections.clone()))
+        } else {
+            self.apply_edits_in(&edits, selections, UndoGroup::Break)
+        };
+        if result.is_ok() {
+            self.line_ending = ending;
+        }
+        result
+    }
+
     pub fn break_undo_group(&mut self) {
         self.history.break_group();
     }
@@ -337,6 +368,11 @@ impl Buffer {
         self.markers.clip(&self.rope);
         self.version += 1;
         self.log_change(tx.changes.clone());
+        // An undone or redone end-of-line change brings its line breaks back, and the ending
+        // goes with them (a text without a break has nothing to say).
+        if self.rope.len_lines() > 1 {
+            self.line_ending = LineEnding::detect(&self.rope);
+        }
         Ok(())
     }
 

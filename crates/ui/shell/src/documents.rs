@@ -139,6 +139,9 @@ pub struct Document {
     autosave_epoch: u64,
     /// The indentation settings last applied to the editor.
     indentation: Option<IndentSettings>,
+    /// The language the user chose in Change Language Mode: a rename or Save As keeps it
+    /// instead of detecting one from the new name. `None` while the language is detected.
+    pub language_override: Option<&'static str>,
 }
 
 /// The order a command closes several editors in (`doGetEditorsToClose`): most recently
@@ -837,6 +840,7 @@ impl Workbench {
             agent_version: None,
             user_edited: false,
             indentation: None,
+            language_override: None,
         };
         doc.name = doc_name(&doc, cx);
         self.documents.push(doc);
@@ -976,8 +980,11 @@ impl Workbench {
     fn install_loaded(&mut self, ix: usize, path: &Path, loaded: Loaded, cx: &mut Context<Self>) {
         let language = if loaded.meta.syntax_disabled {
             None
+        } else if let Some(id) = self.documents[ix].language_override {
+            self.languages.by_id(id)
         } else {
-            self.languages.for_path(path)
+            let first = loaded.rope.line_text(0);
+            self.detect_language(Some(path), &first)
         };
         let settings = self
             .settings
@@ -2026,12 +2033,17 @@ impl Workbench {
                     }
                     d.conflict = false;
                     d.changed_on_disk = false;
+                    let was_named = d.path.clone();
                     if !renamed {
                         d.disk = stamp;
-                        d.path = Some(path);
+                        d.path = Some(path.clone());
                         d.key = Some(key);
                         d.untitled = None;
                         d.new_file = false;
+                    }
+                    // Save As to a new name: the language follows it (unless the user chose one).
+                    if !renamed && was_named.as_ref() != Some(&path) {
+                        self.redetect_language(id, cx);
                     }
                     self.refresh_name(id, cx);
                     self.lsp_saved(id, cx);
@@ -2692,7 +2704,7 @@ impl Workbench {
     /// The active text editor's status bar entries (`EditorStatus`): selection, indentation,
     /// encoding, end of line and language, by the ids, priorities, commands and tooltips of the
     /// bundle (`updateElement(..., "status.editor.selection", 1, 100.5)` and its siblings).
-    pub(crate) fn editor_status_entries(&self, cx: &gpui::App) -> Vec<StatusEntry> {
+    pub fn editor_status_entries(&self, cx: &gpui::App) -> Vec<StatusEntry> {
         let (Some(doc), Some(view)) = (self.active_document(), self.active_view()) else {
             return Vec::new();
         };
@@ -2706,11 +2718,7 @@ impl Workbench {
             (count, 0) => format!("{count} selections"),
             (count, n) => format!("{count} selections ({n} characters selected)"),
         };
-        let indent = if ed.options.insert_spaces {
-            format!("Spaces: {}", ed.options.tab_size)
-        } else {
-            format!("Tab Size: {}", ed.options.tab_size)
-        };
+        let indent = indentation_label(&ed.options);
         let eol = match ed.line_ending() {
             LineEnding::CrLf => "CRLF",
             LineEnding::Cr => "CR",
@@ -2726,7 +2734,18 @@ impl Workbench {
             command: Some(command),
             kind: Kind::Standard,
         };
-        vec![
+        let modes = self.editor_modes;
+        let prominent = |id, name, priority, text: &str, tooltip: &str, command| StatusEntry {
+            id,
+            name,
+            align: Align::Right,
+            priority,
+            text: text.to_string(),
+            tooltip: Some(tooltip.to_string()),
+            command: Some(command),
+            kind: Kind::Prominent,
+        };
+        let mut entries = vec![
             entry(
                 "status.editor.selection",
                 "Editor Selection",
@@ -2767,7 +2786,52 @@ impl Workbench {
                 "Select Language Mode",
                 "workbench.action.editor.changeLanguageMode",
             ),
-        ]
+        ];
+        // Shown only while the mode is on (`updateColumnSelectionModeElement` and siblings).
+        if modes.column_selection {
+            entries.push(prominent(
+                "status.editor.columnSelectionMode",
+                "Column Selection Mode",
+                100.8,
+                "Column Selection",
+                "Disable Column Selection Mode",
+                "editor.action.toggleColumnSelection",
+            ));
+        }
+        if modes.tab_focus {
+            entries.push(prominent(
+                "status.editor.tabFocusMode",
+                "Accessibility Mode",
+                100.7,
+                "Tab Moves Focus",
+                "Disable Accessibility Mode",
+                "editor.action.toggleTabFocusMode",
+            ));
+        }
+        if modes.overtype {
+            entries.push(prominent(
+                "status.editor.inputMode",
+                "Enable Insert Mode",
+                100.6,
+                "OVR",
+                "Enable Insert Mode",
+                "editor.action.toggleOvertypeInsertMode",
+            ));
+        }
+        entries
+    }
+}
+
+/// The indentation status entry's text: `Spaces: 4`, `Spaces: 4 (Tab Size: 8)` when one
+/// indent is not a tab, `Tab Size: 4` when indenting with tabs.
+pub fn indentation_label(options: &nv_editor::EditorOptions) -> String {
+    let tab = options.tab_size;
+    if !options.insert_spaces {
+        return format!("Tab Size: {tab}");
+    }
+    match options.indent_size {
+        Some(indent) if indent != tab => format!("Spaces: {indent} (Tab Size: {tab})"),
+        _ => format!("Spaces: {tab}"),
     }
 }
 

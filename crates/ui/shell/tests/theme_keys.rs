@@ -10,6 +10,14 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // The status bar's editor entries (documents.rs) and the picker's setting (pickers.rs).
+    "status.editor.columnSelectionMode",
+    "status.editor.tabFocusMode",
+    "status.editor.inputMode",
+    "editor.action.toggleColumnSelection",
+    "editor.action.toggleTabFocusMode",
+    "editor.action.toggleOvertypeInsertMode",
+    "files.associations",
     // Theme-choice settings (theming.rs, icon_theme_picker.rs).
     "workbench.iconTheme",
     "window.autoDetectColorScheme",

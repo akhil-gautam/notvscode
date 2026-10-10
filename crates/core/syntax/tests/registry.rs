@@ -59,3 +59,15 @@ fn vocabulary_matches_the_theme_scope_table() {
         "nv_syntax and nv_theme must list the same captures"
     );
 }
+
+#[test]
+fn a_shebang_names_the_language() {
+    let reg = nv_syntax::LanguageRegistry::builtin();
+    let id = |line: &str| reg.for_first_line(line).map(|l| l.config.id);
+    assert_eq!(id("#!/usr/bin/env python3"), Some("python"));
+    assert_eq!(id("#!/usr/bin/python"), Some("python"));
+    assert_eq!(id("#!/usr/bin/env -S node --flag"), Some("javascript"));
+    assert_eq!(id("#! /usr/local/bin/node"), Some("javascript"));
+    assert_eq!(id("#!/bin/sh"), None);
+    assert_eq!(id("print('#!/usr/bin/env python')"), None);
+}

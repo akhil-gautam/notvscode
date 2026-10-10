@@ -114,6 +114,26 @@ impl LanguageRegistry {
         self.languages.iter().find(|l| l.config.id == id).cloned()
     }
 
+    /// The language a first line names: a `#!` interpreter line (`python`, `node`, `deno`,
+    /// `bun`, `ts-node`, `tsx`). `None` when it names none of ours.
+    pub fn for_first_line(&self, line: &str) -> Option<Arc<Language>> {
+        let rest = line.strip_prefix("#!")?.trim();
+        let mut words = rest.split_whitespace();
+        let mut program = words.next()?.rsplit('/').next()?;
+        if program == "env" {
+            // `env -S node`, `env VAR=1 python3`: the first word that is not an option or a
+            // variable assignment.
+            program = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
+        }
+        let id = match program {
+            p if p.starts_with("python") => "python",
+            "node" | "nodejs" | "deno" | "bun" => "javascript",
+            "ts-node" | "tsx" => "typescript",
+            _ => return None,
+        };
+        self.by_id(id)
+    }
+
     /// Exact file name first, then the extension (case-insensitive). `None` = plain text.
     pub fn for_path(&self, path: &Path) -> Option<Arc<Language>> {
         let name = path.file_name()?.to_str()?;

@@ -14,6 +14,7 @@ pub mod guides;
 mod highlights;
 mod history;
 pub mod indentation;
+mod indentation_actions;
 mod injections;
 mod input;
 pub mod language_config;
@@ -48,8 +49,10 @@ pub use highlights::{
     SELECTION_HIGHLIGHT_LIMIT, SelectionHighlightOptions,
 };
 pub use indentation::{GuessedIndentation, guess_indentation};
+pub use indentation_actions::{convert_indentation, reindent_lines};
 pub use injections::InjectOwner;
 pub use mouse::ClickKind;
+pub use nv_text::TextEdit;
 pub use semantic::SemanticToken;
 pub use snippet_session::SnippetPlaceholder;
 pub use zones::{ZoneId, ZoneLayout};

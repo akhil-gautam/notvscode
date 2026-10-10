@@ -358,7 +358,12 @@ impl Workbench {
 
     /// The user's `settings.json` with an entry `"[<id>]": {}` (kept when there already) and
     /// the cursor between its braces.
-    fn open_language_settings(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_language_settings(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let key = format!("[{id}]");
         if let Err(err) = self.edit_settings_if_absent(&key, window, cx) {
             self.show_error(err);

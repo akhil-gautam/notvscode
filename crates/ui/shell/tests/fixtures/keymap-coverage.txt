@@ -1,6 +1,6 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 341 implemented, 662 deferred
+# commands: 343 implemented, 660 deferred
 # when keys: 121 implemented, 314 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
@@ -99,6 +99,7 @@ implemented editor.action.startFindReplaceAction
 implemented editor.action.toggleWordWrap
 implemented editor.action.triggerParameterHints
 implemented editor.action.triggerSuggest
+implemented editor.action.trimTrailingWhitespace
 implemented editor.action.wordHighlight.next
 implemented editor.action.wordHighlight.prev
 implemented editor.createFoldingRangeFromSelection
@@ -248,6 +249,7 @@ implemented workbench.action.closeUnmodifiedEditors
 implemented workbench.action.closeWindow
 implemented workbench.action.compareEditor.nextChange
 implemented workbench.action.compareEditor.previousChange
+implemented workbench.action.editor.changeLanguageMode
 implemented workbench.action.files.newUntitledFile
 implemented workbench.action.files.openFile
 implemented workbench.action.files.openFileFolder
@@ -488,7 +490,6 @@ deferred editor.action.toggleOvertypeInsertMode
 deferred editor.action.toggleScreenReaderAccessibilityMode
 deferred editor.action.toggleTabFocusMode
 deferred editor.action.transposeLetters
-deferred editor.action.trimTrailingWhitespace
 deferred editor.action.webvieweditor.findNext
 deferred editor.action.webvieweditor.findPrevious
 deferred editor.action.webvieweditor.hideFind
@@ -872,7 +873,6 @@ deferred workbench.action.debug.stepIntoTarget
 deferred workbench.action.debug.stepOut
 deferred workbench.action.debug.stepOver
 deferred workbench.action.debug.stop
-deferred workbench.action.editor.changeLanguageMode
 deferred workbench.action.editor.nextChange
 deferred workbench.action.editor.previousChange
 deferred workbench.action.editorDictation.start

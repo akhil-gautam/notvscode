@@ -39,6 +39,12 @@ const EXPECTED: &[&str] = &[
     "editor.action.outdentLines",
     "editor.action.commentLine",
     "outdent",
+    "editor.action.indentationToSpaces",
+    "editor.action.indentationToTabs",
+    "editor.action.reindentlines",
+    "editor.action.reindentselectedlines",
+    "editor.action.trimTrailingWhitespace",
+    "editor.action.detectIndentation",
     "type",
     "deleteLeft",
     "deleteRight",
@@ -95,6 +101,11 @@ const UNBOUND_ON_MACOS: &[&str] = &[
     "cursorWordRight",
     "cursorWordRightSelect",
     "cursorRedo",
+    "editor.action.indentationToSpaces",
+    "editor.action.indentationToTabs",
+    "editor.action.reindentlines",
+    "editor.action.reindentselectedlines",
+    "editor.action.detectIndentation",
 ];
 
 #[test]

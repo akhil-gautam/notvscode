@@ -1,6 +1,9 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
 use crate::display_commands::DISPLAY_COMMANDS;
-use crate::{Editor, EditorError, editing, find, history, lines, movement, multi, snippet_session};
+use crate::{
+    Editor, EditorError, editing, find, history, indentation_actions, lines, movement, multi,
+    snippet_session,
+};
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
 pub type CommandFn = fn(&mut Editor, &Args) -> Result<(), EditorError>;
@@ -236,6 +239,42 @@ pub const COMMANDS: &[EditorCommand] = &[
         lines::comment_line,
     ),
     cmd("outdent", "Outdent", Edit, lines::outdent_lines),
+    cmd(
+        "editor.action.indentationToSpaces",
+        "Convert Indentation to Spaces",
+        Edit,
+        indentation_actions::indentation_to_spaces,
+    ),
+    cmd(
+        "editor.action.indentationToTabs",
+        "Convert Indentation to Tabs",
+        Edit,
+        indentation_actions::indentation_to_tabs,
+    ),
+    cmd(
+        "editor.action.reindentlines",
+        "Reindent Lines",
+        Edit,
+        indentation_actions::reindent_all,
+    ),
+    cmd(
+        "editor.action.reindentselectedlines",
+        "Reindent Selected Lines",
+        Edit,
+        indentation_actions::reindent_selected,
+    ),
+    cmd(
+        "editor.action.trimTrailingWhitespace",
+        "Trim Trailing Whitespace",
+        Edit,
+        indentation_actions::trim_trailing_whitespace,
+    ),
+    cmd(
+        "editor.action.detectIndentation",
+        "Detect Indentation from Content",
+        Movement,
+        indentation_actions::detect,
+    ),
     // typing and deletion
     cmd("type", "Type", Edit, editing::type_command),
     cmd("deleteLeft", "Delete Left", Edit, editing::delete_left),

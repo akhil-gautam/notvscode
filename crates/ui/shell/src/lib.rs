@@ -48,6 +48,7 @@ pub mod part_sizes;
 pub mod parts;
 pub mod path_commands;
 pub mod peek;
+pub mod pickers;
 pub mod problems;
 pub mod quick_diff;
 pub mod quick_input;

@@ -365,13 +365,24 @@ impl Workbench {
     /// is `from`'s [`entry_key`](crate::documents::entry_key) from before the move.
     /// The file was renamed: its language follows the new name (`foo.txt` → `foo.rs`
     /// highlights as Rust), the text, selection and undo history stay.
-    fn redetect_language(&mut self, id: DocId, cx: &mut Context<Self>) {
+    pub(crate) fn redetect_language(&mut self, id: DocId, cx: &mut Context<Self>) {
         let Some(doc) = self.doc(id) else { return };
+        // A language the user chose stays.
+        if doc.language_override.is_some() {
+            return;
+        }
         let Some(path) = doc.path.clone() else { return };
         let language = if doc.meta.syntax_disabled {
             None
         } else {
-            self.languages.for_path(&path)
+            let first = doc
+                .primary_view()
+                .read(cx)
+                .editor()
+                .rope()
+                .line_text(0)
+                .into_owned();
+            self.detect_language(Some(&path), &first)
         };
         // The language, its syntax tree and its brackets live in each view's editor.
         doc.for_each_editor(cx, |e| e.set_language(language.clone()));
