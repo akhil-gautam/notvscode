@@ -76,6 +76,8 @@ struct Entry {
     /// The command is a known one, so the row has a label (the bundle's `commandLabel`; it is
     /// empty for a command nothing registers).
     labelled: bool,
+    /// [`KeybindingRow::label`], built once.
+    label: String,
 }
 
 pub struct EditorModel {
@@ -249,11 +251,13 @@ impl EditorModel {
                 }
                 let chords = row.chords();
                 let labelled = known.contains_key(row.command.as_str());
+                let label = row.label();
                 Entry {
                     row,
                     haystack,
                     chords,
                     labelled,
+                    label,
                 }
             })
             .collect();
@@ -305,6 +309,11 @@ impl EditorModel {
 
     pub fn row(&self, index: usize) -> Option<&KeybindingRow> {
         self.entries.get(index).map(|e| &e.row)
+    }
+
+    /// The label of row `index` (`Category: Title`), built once with the model.
+    pub fn label(&self, index: usize) -> Option<&str> {
+        self.entries.get(index).map(|e| e.label.as_str())
     }
 
     /// The indexes of the rows `query` matches, in `sort` order, among `within` when given (a

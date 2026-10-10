@@ -18,8 +18,8 @@ use crate::{
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
     HighlightStyle, IntoElement, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
-    Pixels, Point, Render, StyledText, Subscription, WeakEntity, Window, anchored, deferred, div,
-    list, prelude::*, px, relative,
+    Pixels, Point, Render, SharedString, StyledText, Subscription, WeakEntity, Window, anchored,
+    deferred, div, list, prelude::*, px, relative,
 };
 use nv_icons::{Icon, icon};
 use nv_keymap::{
@@ -28,7 +28,13 @@ use nv_keymap::{
     mac_label,
 };
 use nv_widgets::{TextInput, TextInputEvent, TextInputStyle};
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+    rc::Rc,
+    time::Duration,
+};
 
 pub mod metrics {
     pub const EDITOR_PADDING: (f32, f32, f32, f32) = (11.0, 0.0, 0.0, 27.0);
@@ -103,6 +109,18 @@ pub struct WidgetInfo {
     pub existing_text: Option<String>,
 }
 
+/// What a row shows, built once per model and query rather than on every frame: shared
+/// strings (cloning one is a reference count), the highlight spans of the query, the chords.
+struct RowText {
+    label: SharedString,
+    label_spans: Vec<Range<usize>>,
+    command: SharedString,
+    command_spans: Vec<Range<usize>>,
+    when: Option<(SharedString, Vec<Range<usize>>)>,
+    chords: Vec<SharedString>,
+    shows_id: bool,
+}
+
 struct WhenEdit {
     input: Entity<TextInput>,
     /// The selected suggestion, and whether Escape hid them (until the text changes).
@@ -169,6 +187,10 @@ pub struct KeybindingsEditor {
     when_edit: Option<WhenEdit>,
     menu: Option<Menu>,
     drawn: Rc<RefCell<BTreeSet<usize>>>,
+    /// The text of each row drawn, by model row index (cleared when the model or the query
+    /// changes), and how many were built.
+    row_text: RefCell<HashMap<usize, Rc<RowText>>>,
+    row_text_builds: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -254,6 +276,8 @@ impl KeybindingsEditor {
             when_edit: None,
             menu: None,
             drawn: Rc::new(RefCell::new(BTreeSet::new())),
+            row_text: RefCell::new(HashMap::new()),
+            row_text_builds: Cell::new(0),
             _subscriptions: subscriptions,
         };
         editor.refresh(true, cx);
@@ -487,6 +511,7 @@ impl KeybindingsEditor {
             self.history.push(query.clone());
         }
         self.query = query;
+        self.row_text.borrow_mut().clear();
         self.refresh(true, cx);
     }
 
@@ -551,6 +576,7 @@ impl KeybindingsEditor {
             .and_then(|p| self.row_at(p))
             .map(|r| (r.command.clone(), r.key.clone(), r.when.clone()));
         self.model = model;
+        self.row_text.borrow_mut().clear();
         self.shown_for = None;
         self.refresh(false, cx);
         let at = match (&reveal, previous) {
@@ -956,12 +982,48 @@ impl KeybindingsEditor {
 
     // --- drawing ---
 
-    fn row_height(&self, row: &KeybindingRow) -> f32 {
-        if self.shows_id(row) {
-            metrics::ROW_HEIGHT_WITH_ID
-        } else {
-            metrics::ROW_HEIGHT
+    /// How many rows' texts were built (for tests: drawing again builds none).
+    #[doc(hidden)]
+    pub fn row_text_builds(&self) -> usize {
+        self.row_text_builds.get()
+    }
+
+    /// The text of the row at model index `index`, built on first use.
+    fn row_text(&self, index: usize, row: &KeybindingRow) -> Rc<RowText> {
+        if let Some(text) = self.row_text.borrow().get(&index) {
+            return text.clone();
         }
+        self.row_text_builds.set(self.row_text_builds.get() + 1);
+        let (_, rest) = split_source_filter(&self.query);
+        let spans = |text: &str| {
+            if rest.trim_start().starts_with('"') {
+                Vec::new()
+            } else {
+                highlight_spans(text, rest)
+            }
+        };
+        let label = self
+            .model
+            .label(index)
+            .map_or_else(|| row.label(), str::to_string);
+        let text = Rc::new(RowText {
+            label_spans: spans(&label),
+            label: label.into(),
+            command_spans: spans(&row.command),
+            command: row.command.clone().into(),
+            when: row
+                .when
+                .as_deref()
+                .map(|w| (SharedString::from(w.to_string()), spans(w))),
+            chords: row
+                .key
+                .as_deref()
+                .map(|k| k.split_whitespace().map(|c| mac_label(c).into()).collect())
+                .unwrap_or_default(),
+            shows_id: self.shows_id(row),
+        });
+        self.row_text.borrow_mut().insert(index, text.clone());
+        text
     }
 
     /// The command id is a second line when the search matched the id and the title is shown.
@@ -979,15 +1041,9 @@ impl KeybindingsEditor {
             .all(|w| id.contains(&w.to_lowercase()))
     }
 
-    fn highlighted(&self, text: &str, cx: &App) -> AnyElement {
-        let (_, rest) = split_source_filter(&self.query);
-        let spans = if rest.trim_start().starts_with('"') {
-            Vec::new()
-        } else {
-            highlight_spans(text, rest)
-        };
+    fn highlighted(&self, text: &SharedString, spans: &[Range<usize>], cx: &App) -> AnyElement {
         if spans.is_empty() {
-            return text.to_string().into_any_element();
+            return text.clone().into_any_element();
         }
         let t = cx.theme();
         let style = HighlightStyle {
@@ -995,12 +1051,12 @@ impl KeybindingsEditor {
             color: Some(color(t, "list.highlightForeground")),
             ..HighlightStyle::default()
         };
-        StyledText::new(text.to_string())
-            .with_highlights(spans.into_iter().map(|r| (r, style)))
+        StyledText::new(text.clone())
+            .with_highlights(spans.iter().map(|r| (r.clone(), style)))
             .into_any_element()
     }
 
-    fn chips(&self, key: &str, cx: &App) -> AnyElement {
+    fn chips(&self, chords: &[SharedString], cx: &App) -> AnyElement {
         let t = cx.theme();
         let (bg, fg, border) = (
             color(t, "keybindingLabel.background"),
@@ -1012,7 +1068,7 @@ impl KeybindingsEditor {
             .items_center()
             .gap(px(4.))
             .pl(px(metrics::KEY_LABEL_PADDING_LEFT))
-            .children(key.split_whitespace().map(|chord| {
+            .children(chords.iter().map(|chord| {
                 div()
                     .px(px(metrics::CHIP_PADDING.1))
                     .py(px(metrics::CHIP_PADDING.0))
@@ -1021,7 +1077,7 @@ impl KeybindingsEditor {
                     .border_color(border)
                     .bg(bg)
                     .text_color(fg)
-                    .child(mac_label(chord))
+                    .child(chord.clone())
             }))
             .into_any_element()
     }
@@ -1041,9 +1097,15 @@ impl KeybindingsEditor {
     ) -> AnyElement {
         let _ = window;
         self.drawn.borrow_mut().insert(pos);
-        let Some(row) = self.row_at(pos).cloned() else {
+        // Borrow the row from the model (a clone of the `Rc`), not a copy of it.
+        let model = self.model.clone();
+        let Some(index) = self.shown.get(pos).copied() else {
             return div().into_any_element();
         };
+        let Some(row) = model.row(index) else {
+            return div().into_any_element();
+        };
+        let text = self.row_text(index, row);
         let t = cx.theme();
         let selected = self.selected == Some(pos);
         let table_focused = matches!(self.kb_focus, KbFocus::Table | KbFocus::When);
@@ -1061,8 +1123,12 @@ impl KeybindingsEditor {
         let hover = color(t, "list.hoverBackground");
         let fg = color(t, "foreground");
         let link = color(t, "textLink.foreground");
-        let height = self.row_height(&row);
-        let show_id = self.shows_id(&row);
+        let show_id = text.shows_id;
+        let height = if show_id {
+            metrics::ROW_HEIGHT_WITH_ID
+        } else {
+            metrics::ROW_HEIGHT
+        };
         let editing_when = selected && self.when_edit.is_some();
 
         let action_cell = div()
@@ -1093,24 +1159,23 @@ impl KeybindingsEditor {
                     })),
             );
 
-        let label = row.label();
         let command_cell = div()
             .w(relative(metrics::COLUMN_WEIGHTS[0]))
             .pl(px(
                 metrics::FIRST_CELL_PADDING_LEFT - metrics::CELL_PADDING_LEFT
             ))
-            .child(self.highlighted(&label, cx))
+            .child(self.highlighted(&text.label, &text.label_spans, cx))
             .when(show_id, |d| {
                 d.child(
                     div()
                         .text_size(px(11.))
                         .opacity(metrics::DEFAULT_LABEL_OPACITY)
-                        .child(self.highlighted(&row.command, cx)),
+                        .child(self.highlighted(&text.command, &text.command_spans, cx)),
                 )
             });
         let key_cell = div()
             .w(relative(metrics::COLUMN_WEIGHTS[1]))
-            .children(row.key.as_deref().map(|k| self.chips(k, cx)));
+            .children(row.key.as_ref().map(|_| self.chips(&text.chords, cx)));
         let when_cell = div()
             .relative()
             .w(relative(metrics::COLUMN_WEIGHTS[2]))
@@ -1161,8 +1226,8 @@ impl KeybindingsEditor {
                         ))
                     })
                     .into_any_element()
-            } else if let Some(when) = &row.when {
-                self.highlighted(when, cx)
+            } else if let Some((when, spans)) = &text.when {
+                self.highlighted(when, spans, cx)
             } else {
                 div()
                     .pl(px(metrics::WHEN_EMPTY_PADDING_LEFT))

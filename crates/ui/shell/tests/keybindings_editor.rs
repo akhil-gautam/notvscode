@@ -1145,3 +1145,23 @@ fn the_search_actions_include_clear_search_results(cx: &mut TestAppContext) {
     assert_eq!(read(&h, cx, |e| e.query().to_string()), "");
     assert_eq!(read(&h, cx, |e| e.shown_count()), all);
 }
+
+/// A row's text, its highlight spans and chord labels are built once per model and query, not
+/// on every frame.
+#[gpui::test]
+fn row_texts_are_built_once_and_again_only_for_a_new_query(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    keybindings(&h, cx, "[\n]");
+    open(&h, cx);
+    let builds = |h: &Harness, cx: &mut TestAppContext| read(h, cx, |e| e.row_text_builds());
+    h.bounds(cx, "kb-editor");
+    let first = builds(&h, cx);
+    assert!(first > 0);
+    for _ in 0..3 {
+        h.bounds(cx, "kb-editor");
+    }
+    assert_eq!(builds(&h, cx), first, "drawing again builds no row text");
+    query(&h, cx, "workbench.action.togglePanel");
+    h.bounds(cx, "kb-editor");
+    assert!(builds(&h, cx) > first, "a new query rebuilds the spans");
+}
