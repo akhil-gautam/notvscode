@@ -49,7 +49,9 @@ fn crlf_and_non_utf8_files(cx: &mut TestAppContext) {
     let bin = h.dir.join("latin1.txt");
     std::fs::write(&bin, b"caf\xe9\n").unwrap();
     h.open(cx, &bin);
-    assert_eq!(h.status(cx)[2], "Unknown");
+    // VS Code has no "Unknown" encoding: bytes that are not UTF-8 show as the encoding the file
+    // was read in, with U+FFFD for what it could not decode (P7C-T18).
+    assert_eq!(h.status(cx)[2], "UTF-8");
 }
 
 #[gpui::test]

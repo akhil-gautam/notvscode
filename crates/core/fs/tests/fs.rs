@@ -1,5 +1,5 @@
 use nv_fs::{
-    CHUNK_SIZE, Encoding, EolCounts, FileMeta, FsError, LoadState, decode_reader, load,
+    CHUNK_SIZE, EolCounts, FileMeta, FsError, LoadState, ReadOptions, decode_reader, load,
     normalize_line_endings, save, save_checked_unless,
 };
 use nv_text::{Buffer, LineEnding, Rope, SelRange, Selections, UndoGroup};
@@ -23,14 +23,16 @@ impl Read for Trickle<'_> {
     }
 }
 
-fn decode(bytes: &[u8], step: usize) -> (String, Encoding) {
-    let (rope, enc) = decode_reader(
+/// The text, the encoding id and whether some bytes were not valid in it.
+fn decode(bytes: &[u8], step: usize) -> (String, &'static str, bool) {
+    let read = decode_reader(
         Trickle { data: bytes, step },
         bytes.len() as u64,
+        &ReadOptions::default(),
         &mut |_| {},
     )
     .unwrap();
-    (rope.to_string(), enc)
+    (read.rope.to_string(), read.encoding, read.replacements > 0)
 }
 
 #[test]
@@ -39,7 +41,7 @@ fn utf8_split_across_reads_is_reassembled() {
     for step in 1..=4 {
         assert_eq!(
             decode(text.as_bytes(), step),
-            (text.to_string(), Encoding::Utf8),
+            (text.to_string(), "utf8", false),
             "step {step}"
         );
     }
@@ -49,11 +51,11 @@ fn utf8_split_across_reads_is_reassembled() {
 fn bom_is_stripped_and_reported_even_when_split() {
     let bytes = [&[0xEF, 0xBB, 0xBF][..], "hi".as_bytes()].concat();
     for step in 1..=3 {
-        assert_eq!(decode(&bytes, step), ("hi".to_string(), Encoding::Utf8Bom));
+        assert_eq!(decode(&bytes, step), ("hi".to_string(), "utf8bom", false));
     }
     assert_eq!(
         decode(&[0xEF, 0xBB], 1),
-        ("\u{FFFD}".to_string(), Encoding::Unknown)
+        ("\u{FFFD}".to_string(), "utf8", true)
     );
 }
 
@@ -61,29 +63,34 @@ fn bom_is_stripped_and_reported_even_when_split() {
 fn invalid_utf8_is_lossy_and_unknown() {
     assert_eq!(
         decode(b"a\xFFb", 2),
-        ("a\u{FFFD}b".to_string(), Encoding::Unknown)
+        ("a\u{FFFD}b".to_string(), "utf8", true)
     );
     assert_eq!(
         decode(b"a\xE2\x82", 8),
-        ("a\u{FFFD}".to_string(), Encoding::Unknown),
+        ("a\u{FFFD}".to_string(), "utf8", true),
         "truncated at EOF"
     );
-    assert_eq!(decode(b"", 8), (String::new(), Encoding::Utf8));
+    assert_eq!(decode(b"", 8), (String::new(), "utf8", false));
 }
 
 #[test]
 fn progress_is_monotone_and_ends_at_total() {
     let data = vec![b'x'; CHUNK_SIZE * 3 + 7];
     let mut seen = Vec::new();
-    decode_reader(&data[..], data.len() as u64, &mut |s| {
-        if let LoadState::Loading {
-            bytes_done,
-            bytes_total,
-        } = s
-        {
-            seen.push((bytes_done, bytes_total));
-        }
-    })
+    decode_reader(
+        &data[..],
+        data.len() as u64,
+        &ReadOptions::default(),
+        &mut |s| {
+            if let LoadState::Loading {
+                bytes_done,
+                bytes_total,
+            } = s
+            {
+                seen.push((bytes_done, bytes_total));
+            }
+        },
+    )
     .unwrap();
     assert!(seen.windows(2).all(|w| w[0].0 < w[1].0));
     assert_eq!(seen.last().unwrap().0, data.len() as u64);
@@ -96,7 +103,7 @@ fn load_detects_line_ending_and_marks_non_utf8_read_only() {
     fs::write(&crlf, "a\r\nb\r\n").unwrap();
     let l = load(&crlf).unwrap();
     assert_eq!(l.meta.line_ending, LineEnding::CrLf);
-    assert_eq!(l.meta.encoding, Encoding::Utf8);
+    assert_eq!(l.meta.encoding, "utf8");
     assert!(!l.meta.read_only);
     assert_eq!(l.rope.to_string(), "a\r\nb\r\n");
 
@@ -104,7 +111,8 @@ fn load_detects_line_ending_and_marks_non_utf8_read_only() {
     fs::write(&latin1, b"caf\xE9").unwrap();
     let l = load(&latin1).unwrap();
     assert!(l.meta.read_only);
-    assert_eq!(l.meta.encoding, Encoding::Unknown);
+    assert_eq!(l.meta.encoding, "utf8");
+    assert_eq!(l.meta.replacements, 1);
 }
 
 #[test]
@@ -121,7 +129,7 @@ fn save_round_trips_bom_and_crlf_and_keeps_permissions() {
     fs::write(&path, [&[0xEF, 0xBB, 0xBF][..], b"x\r\ny"].concat()).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     let l = load(&path).unwrap();
-    assert_eq!(l.meta.encoding, Encoding::Utf8Bom);
+    assert_eq!(l.meta.encoding, "utf8bom");
     let edited = Rope::from_str("x\r\ny\r\nz");
     save(&path, &edited, &l.meta).unwrap();
     assert_eq!(
@@ -292,7 +300,7 @@ fn load_across_real_chunk_boundaries_keeps_split_crlf_and_multibyte_chars() {
     let path = dir.path().join("big.txt");
     fs::write(&path, &v).unwrap();
     let l = load(&path).unwrap();
-    assert_eq!(l.meta.encoding, Encoding::Utf8);
+    assert_eq!(l.meta.encoding, "utf8");
     assert_eq!(l.meta.line_ending, LineEnding::CrLf);
     assert!(l.meta.eol_normalized);
     assert_eq!(l.meta.len_bytes, v.len() as u64);
@@ -307,10 +315,15 @@ fn load_across_real_chunk_boundaries_keeps_split_crlf_and_multibyte_chars() {
     );
 
     // Already-uniform text decoded across the same boundaries is kept as is.
-    let (rope, enc) =
-        decode_reader(expected.as_bytes(), expected.len() as u64, &mut |_| {}).unwrap();
-    assert_eq!(enc, Encoding::Utf8);
-    let (rope, eol, changed) = normalize_line_endings(rope);
+    let read = decode_reader(
+        expected.as_bytes(),
+        expected.len() as u64,
+        &ReadOptions::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(read.encoding, "utf8");
+    let (rope, eol, changed) = normalize_line_endings(read.rope);
     assert_eq!((eol, changed), (LineEnding::CrLf, false));
     assert_eq!(rope.to_string(), expected);
 }

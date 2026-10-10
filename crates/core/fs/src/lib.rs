@@ -1,9 +1,10 @@
-//! File IO for the editor: streaming UTF-8 load into a `Rope` with BOM and line-ending
-//! detection, atomic save that preserves both, and directory watching ([`watch`]). No UI
-//! dependencies.
+//! File IO for the editor: streaming load into a `Rope` in any of VS Code's encodings
+//! ([`encoding`]) with BOM and line-ending detection, atomic save that preserves both, and
+//! directory watching ([`watch`]). No UI dependencies.
 //!
 //! v1 loads synchronously (callers run it on a background executor). `LoadState` and the
 //! progress callback are the shape the streaming large-file UX builds on in a later plan.
+pub mod encoding;
 pub mod watch;
 
 /// `path` without `.` components or doubled and trailing separators, and with each `..` resolved
@@ -43,33 +44,17 @@ pub const CHUNK_SIZE: usize = 64 * 1024;
 /// Files larger than this open with syntax highlighting disabled (spec §2 `fs`).
 pub const SYNTAX_SIZE_LIMIT: u64 = 100 * 1024 * 1024;
 
-const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Encoding {
-    Utf8,
-    Utf8Bom,
-    /// Not valid UTF-8. Decoded lossily (U+FFFD) and opened read-only in v1.
-    Unknown,
-}
-
-impl Encoding {
-    /// VS Code's status bar label.
-    pub fn label(self) -> &'static str {
-        match self {
-            Encoding::Utf8 => "UTF-8",
-            Encoding::Utf8Bom => "UTF-8 with BOM",
-            Encoding::Unknown => "Unknown",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileMeta {
-    pub encoding: Encoding,
+    /// An id of [`encoding::supported`] (`utf8`, `utf8bom`, `windows1252`, ...). A BOM the file
+    /// had is part of the id; saving writes it back.
+    pub encoding: &'static str,
     pub line_ending: LineEnding,
-    /// True when saving would lose data (non-UTF-8 input).
+    /// True when saving would lose data: some bytes were not valid in `encoding` and became
+    /// U+FFFD ([`FileMeta::replacements`]).
     pub read_only: bool,
+    /// How many byte sequences were not valid in `encoding` when the file was read.
+    pub replacements: usize,
     /// True for files above [`SYNTAX_SIZE_LIMIT`].
     pub syntax_disabled: bool,
     pub len_bytes: u64,
@@ -82,9 +67,10 @@ impl FileMeta {
     /// Metadata for a new, unsaved UTF-8 buffer.
     pub fn new_utf8(line_ending: LineEnding) -> Self {
         Self {
-            encoding: Encoding::Utf8,
+            encoding: "utf8",
             line_ending,
             read_only: false,
+            replacements: 0,
             syntax_disabled: false,
             len_bytes: 0,
             eol_normalized: false,
@@ -126,8 +112,15 @@ pub enum FsError {
         #[source]
         source: io::Error,
     },
-    #[error("{0}: not saved, the file is not valid UTF-8 and is open read-only")]
+    #[error("{0}: not saved, the file is not valid in its encoding and is open read-only")]
     ReadOnly(PathBuf),
+    /// The text has characters the document's encoding cannot represent; nothing was written.
+    #[error("{path}: not saved, {source}")]
+    Unencodable {
+        path: PathBuf,
+        #[source]
+        source: encoding::EncodeError,
+    },
     /// The file changed on disk since it was read or last written (`FILE_MODIFIED_SINCE`).
     #[error("{0}: the content of the file is newer")]
     Stale(PathBuf),
@@ -155,12 +148,56 @@ pub struct Loaded {
     pub stamp: Option<DiskStamp>,
 }
 
+/// Opens `path` as UTF-8 (a BOM wins), with no guessing.
 pub fn load(path: &Path) -> Result<Loaded, FsError> {
-    load_with_progress(path, &mut |_| {})
+    load_with(path, &ReadOptions::default(), &mut |_| {})
 }
 
 pub fn load_with_progress(
     path: &Path,
+    progress: &mut dyn FnMut(LoadState),
+) -> Result<Loaded, FsError> {
+    load_with(path, &ReadOptions::default(), progress)
+}
+
+/// How a file is decoded.
+#[derive(Clone, Copy, Debug)]
+pub struct ReadOptions<'a> {
+    /// An encoding the caller chose ("Reopen with Encoding"): it wins over a BOM, except that
+    /// `utf8` over a UTF-8 BOM is `utf8bom` (bundle `getPreferredReadEncoding`).
+    pub explicit: Option<&'a str>,
+    /// `files.encoding` for the file.
+    pub configured: &'a str,
+    /// `files.autoGuessEncoding`.
+    pub auto_guess: bool,
+    /// `files.candidateGuessEncodings`.
+    pub candidates: &'a [String],
+}
+
+impl Default for ReadOptions<'_> {
+    fn default() -> Self {
+        Self {
+            explicit: None,
+            configured: "utf8",
+            auto_guess: false,
+            candidates: &[],
+        }
+    }
+}
+
+/// What [`decode_reader`] read.
+#[derive(Debug)]
+pub struct ReadOutcome {
+    pub rope: Rope,
+    pub encoding: &'static str,
+    /// Byte sequences that were not valid in `encoding` (each became one U+FFFD).
+    pub replacements: usize,
+}
+
+/// [`load`] with the encoding options and a progress callback.
+pub fn load_with(
+    path: &Path,
+    options: &ReadOptions,
     progress: &mut dyn FnMut(LoadState),
 ) -> Result<Loaded, FsError> {
     let before = stamp(path);
@@ -188,19 +225,21 @@ pub fn load_with_progress(
         }
         let file = fs::File::open(path)?;
         let total = file.metadata()?.len();
-        let (rope, encoding) = decode_reader(file, total, progress)?;
-        Ok::<_, io::Error>((rope, encoding, total))
+        let read = decode_reader(file, total, options, progress)?;
+        Ok::<_, io::Error>((read, total))
     })();
     match result {
-        Ok((rope, encoding, total)) => {
+        Ok((read, total)) => {
             progress(LoadState::Loaded);
-            let (rope, line_ending, eol_normalized) = normalize_line_endings(rope);
+            let encoding = read.encoding;
+            let (rope, line_ending, eol_normalized) = normalize_line_endings(read.rope);
             Ok(Loaded {
                 rope,
                 meta: FileMeta {
                     encoding,
                     line_ending,
-                    read_only: encoding == Encoding::Unknown,
+                    read_only: read.replacements > 0,
+                    replacements: read.replacements,
                     syntax_disabled: total > SYNTAX_SIZE_LIMIT,
                     len_bytes: total,
                     eol_normalized,
@@ -291,19 +330,25 @@ pub fn normalize_line_endings(rope: Rope) -> (Rope, LineEnding, bool) {
     (builder.finish(), eol, true)
 }
 
-/// Streams `reader` into a rope in [`CHUNK_SIZE`] reads. Strips a UTF-8 BOM, keeps UTF-8
-/// sequences that straddle reads intact, and replaces invalid bytes with U+FFFD (reported as
-/// [`Encoding::Unknown`]). `total` is only used for progress reports.
+/// Streams `reader` into a rope in [`CHUNK_SIZE`] reads. The first [`encoding::GUESS_BYTES`]
+/// decide the encoding (BOM, UTF-16 NUL pattern, guess, `files.encoding`; see
+/// [`encoding::resolve_for_open`]); the BOM is not part of the text. Sequences that straddle
+/// reads stay intact and invalid bytes become U+FFFD (counted in
+/// [`ReadOutcome::replacements`]). The text is decoded a chunk at a time, so no second copy of
+/// the file is held. `total` is only used for progress reports.
 pub fn decode_reader<R: Read>(
     mut reader: R,
     total: u64,
+    options: &ReadOptions,
     progress: &mut dyn FnMut(LoadState),
-) -> io::Result<(Rope, Encoding)> {
+) -> io::Result<ReadOutcome> {
+    use encoding::{StreamDecoder, bom_bytes, detect_bom, info, resolve_for_open};
     let mut builder = RopeBuilder::new();
     let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut pending: Vec<u8> = Vec::with_capacity(CHUNK_SIZE + 4);
-    let mut bom: Option<bool> = None;
-    let mut lossy = false;
+    let mut head: Vec<u8> = Vec::with_capacity(CHUNK_SIZE);
+    let mut decoder: Option<StreamDecoder> = None;
+    let mut chosen = "utf8";
+    let mut text = String::new();
     let mut done: u64 = 0;
     loop {
         let n = match reader.read(&mut buf) {
@@ -312,18 +357,52 @@ pub fn decode_reader<R: Read>(
             Err(e) => return Err(e),
         };
         let eof = n == 0;
-        pending.extend_from_slice(&buf[..n]);
         done += n as u64;
-        if bom.is_none() && (pending.len() >= BOM.len() || eof) {
-            let has = pending.starts_with(&BOM);
-            if has {
-                pending.drain(..BOM.len());
+        let feed: &[u8] = &buf[..n];
+        if decoder.is_none() {
+            head.extend_from_slice(feed);
+            if head.len() < encoding::GUESS_BYTES && !eof {
+                progress(LoadState::Loading {
+                    bytes_done: done,
+                    bytes_total: total.max(done),
+                });
+                continue;
             }
-            bom = Some(has);
-        }
-        if bom.is_some() {
-            let consumed = decode_prefix(&pending, eof, &mut builder, &mut lossy);
-            pending.drain(..consumed);
+            let (id, bom_len) = match options.explicit.and_then(info) {
+                Some(explicit) => {
+                    let id = match detect_bom(&head) {
+                        Some(("utf8bom", _)) if explicit.id == "utf8" => "utf8bom",
+                        _ => explicit.id,
+                    };
+                    // A BOM of the chosen encoding is not text.
+                    let own = bom_bytes(if id == "utf8" { "utf8bom" } else { id });
+                    let len = if !own.is_empty() && head.starts_with(own) {
+                        own.len()
+                    } else {
+                        0
+                    };
+                    (id, len)
+                }
+                None => resolve_for_open(
+                    &head,
+                    options.configured,
+                    options.auto_guess,
+                    options.candidates,
+                ),
+            };
+            chosen = id;
+            decoder = StreamDecoder::new(id);
+            let d = decoder
+                .as_mut()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown encoding"))?;
+            d.decode(&head[bom_len..], eof, &mut text);
+            builder.append(&text);
+            text.clear();
+            head = Vec::new();
+        } else if let Some(d) = decoder.as_mut() {
+            d.decode(feed, eof, &mut text);
+            builder.append(&text);
+            text.clear();
         }
         if eof {
             break;
@@ -333,46 +412,12 @@ pub fn decode_reader<R: Read>(
             bytes_total: total.max(done),
         });
     }
-    let encoding = match (lossy, bom == Some(true)) {
-        (true, _) => Encoding::Unknown,
-        (false, true) => Encoding::Utf8Bom,
-        (false, false) => Encoding::Utf8,
-    };
-    Ok((builder.finish(), encoding))
-}
-
-/// Appends the decodable prefix of `bytes` to `builder`; returns how many bytes it consumed.
-/// An incomplete sequence at the end is left for the next read unless `eof`.
-fn decode_prefix(bytes: &[u8], eof: bool, builder: &mut RopeBuilder, lossy: &mut bool) -> usize {
-    let mut pos = 0;
-    while pos < bytes.len() {
-        match std::str::from_utf8(&bytes[pos..]) {
-            Ok(s) => {
-                builder.append(s);
-                return bytes.len();
-            }
-            Err(e) => {
-                let valid = e.valid_up_to();
-                // The first `valid_up_to` bytes are valid UTF-8 by definition.
-                builder.append(std::str::from_utf8(&bytes[pos..pos + valid]).unwrap_or(""));
-                pos += valid;
-                match e.error_len() {
-                    Some(bad) => {
-                        *lossy = true;
-                        builder.append("\u{FFFD}");
-                        pos += bad;
-                    }
-                    None if eof => {
-                        *lossy = true;
-                        builder.append("\u{FFFD}");
-                        return bytes.len();
-                    }
-                    None => return pos,
-                }
-            }
-        }
-    }
-    pos
+    let replacements = decoder.map_or(0, |d| d.replacements());
+    Ok(ReadOutcome {
+        rope: builder.finish(),
+        encoding: chosen,
+        replacements,
+    })
 }
 
 /// Writes `rope` to `path` atomically: a temp file in the same directory, fsync, rename, then
@@ -412,6 +457,11 @@ pub fn save_checked_unless(
     if meta.read_only {
         return Err(FsError::ReadOnly(path.to_path_buf()));
     }
+    // Nothing is written when the encoding cannot represent the text.
+    check_encodable(rope, meta.encoding).map_err(|source| FsError::Unencodable {
+        path: path.to_path_buf(),
+        source,
+    })?;
     replace(
         path,
         |file| write_contents(file, rope, meta),
@@ -575,11 +625,43 @@ fn write_in_place(
     Ok(true)
 }
 
+/// `Ok` when every character of `rope` has a byte in `id` (UTF-8 and UTF-16 hold any text).
+pub fn check_encodable(rope: &Rope, id: &str) -> Result<(), encoding::EncodeError> {
+    if matches!(id, "utf8" | "utf8bom" | "utf16le" | "utf16be") {
+        return Ok(());
+    }
+    let Some(mut enc) = encoding::StreamEncoder::new(id) else {
+        return Ok(());
+    };
+    let mut sink = Vec::new();
+    for chunk in rope.chunks_in(0..rope.len_bytes()) {
+        sink.clear();
+        enc.encode(chunk, false, &mut sink);
+    }
+    enc.encode("", true, &mut sink);
+    enc.finish()
+}
+
 fn write_contents(file: &mut fs::File, rope: &Rope, meta: &FileMeta) -> io::Result<()> {
     let mut w = BufWriter::new(file);
-    if meta.encoding == Encoding::Utf8Bom {
-        w.write_all(&BOM)?;
+    w.write_all(encoding::bom_bytes(meta.encoding))?;
+    if matches!(meta.encoding, "utf8" | "utf8bom") || encoding::info(meta.encoding).is_none() {
+        rope.write_to(&mut w)?;
+        return w.flush();
     }
-    rope.write_to(&mut w)?;
+    let Some(mut enc) = encoding::StreamEncoder::new(meta.encoding) else {
+        return w.flush();
+    };
+    let mut out = Vec::with_capacity(CHUNK_SIZE);
+    for chunk in rope.chunks_in(0..rope.len_bytes()) {
+        out.clear();
+        enc.encode(chunk, false, &mut out);
+        w.write_all(&out)?;
+    }
+    out.clear();
+    enc.encode("", true, &mut out);
+    w.write_all(&out)?;
+    enc.finish()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     w.flush()
 }

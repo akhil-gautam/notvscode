@@ -1,5 +1,5 @@
-//! The status bar's pickers: Change Language Mode, Change End of Line Sequence and Select
-//! Indentation (with the tab size step). Each is a pure function from the document's state to
+//! The status bar's pickers: Change Language Mode, Change End of Line Sequence, Select
+//! Indentation (with the tab size step) and Change File Encoding (Reopen / Save with Encoding). Each is a pure function from the document's state to
 //! [`PickItem`]s plus a handler for the picked [`PickAction`]; they share one
 //! [`QuickKind::Items`] quick input.
 //!
@@ -36,6 +36,17 @@ pub mod strings {
     pub const CONFIGURED_TAB_SIZE: &str = "Configured Tab Size";
     pub const DEFAULT_TAB_SIZE: &str = "Default Tab Size";
     pub const CURRENT_TAB_SIZE: &str = "Current Tab Size";
+    pub const NO_FILE: &str = "No file active at this time";
+    pub const ENCODING_ACTION_PLACEHOLDER: &str = "Select Action";
+    pub const REOPEN_WITH_ENCODING: &str = "Reopen with Encoding";
+    pub const SAVE_WITH_ENCODING: &str = "Save with Encoding";
+    pub const REOPEN_PLACEHOLDER: &str = "Select File Encoding to Reopen File";
+    pub const SAVE_PLACEHOLDER: &str = "Select File Encoding to Save with";
+    pub const GUESSED_FROM_CONTENT: &str = "Guessed from content";
+    pub const REOPEN_DIRTY_MESSAGE: &str =
+        "Do you want to revert the active text editor and reopen with a different encoding?";
+    pub const REOPEN_DIRTY_DETAIL: &str = "This will discard any unsaved changes.";
+    pub const DISCARD_AND_REOPEN: &str = "Discard Changes and Reopen";
 
     /// `({id})`.
     pub fn language_description(id: &str) -> String {
@@ -95,6 +106,14 @@ pub enum PickAction {
         size: u32,
         spaces: Option<bool>,
     },
+    /// Open the encoding list: to reopen the file in one, or to save it with one.
+    ChooseEncoding {
+        reopen: bool,
+    },
+    /// Read the file again in this encoding.
+    ReopenWithEncoding(&'static str),
+    /// Save the file in this encoding (and keep it for later saves).
+    SaveWithEncoding(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -327,6 +346,70 @@ pub fn indentation_picker_items(read_only: bool) -> Vec<PickItem> {
     ]
 }
 
+/// Change File Encoding's first picker: Reopen with Encoding, Save with Encoding.
+pub fn encoding_action_items() -> Vec<PickItem> {
+    vec![
+        PickItem::new(
+            strings::REOPEN_WITH_ENCODING,
+            PickAction::ChooseEncoding { reopen: true },
+        ),
+        PickItem::new(
+            strings::SAVE_WITH_ENCODING,
+            PickAction::ChooseEncoding { reopen: false },
+        ),
+    ]
+}
+
+/// The encoding list (bundle `ChangeEncodingAction`): every entry, `configured` (`files.encoding`)
+/// first, then by `order`; an entry is `labelLong` with its id as description. The guessed
+/// encoding, when it is not the configured one, leaves the list and comes first under a
+/// separator with the description "Guessed from content". To reopen, encode-only entries are
+/// hidden. Returns the items and the row that starts active: the current encoding's, else the
+/// one it is an alias of.
+pub fn encoding_picker_items(
+    configured: &str,
+    current: &str,
+    guessed: Option<&str>,
+    reopen: bool,
+) -> (Vec<PickItem>, Option<usize>) {
+    use nv_fs::encoding::{info, supported};
+    let guessed = guessed.filter(|g| info(g).is_some());
+    let mut entries: Vec<_> = supported()
+        .iter()
+        .filter(|e| !(Some(e.id) == guessed && guessed != Some(configured)))
+        .filter(|e| !reopen || !e.encode_only)
+        .collect();
+    entries.sort_by_key(|e| (e.id != configured, e.order));
+    let mut active = entries.iter().position(|e| e.id == current);
+    if active.is_none() {
+        active = entries.iter().position(|e| e.alias == Some(current));
+    }
+    let make = |id: &'static str, label: &str| {
+        let action = if reopen {
+            PickAction::ReopenWithEncoding(id)
+        } else {
+            PickAction::SaveWithEncoding(id)
+        };
+        PickItem::new(label, action).described(None)
+    };
+    let mut items: Vec<PickItem> = entries
+        .iter()
+        .map(|e| make(e.id, e.label_long).described(Some(e.id.to_string())))
+        .collect();
+    if let Some(g) = guessed.and_then(info).filter(|g| g.id != configured) {
+        // The separator (no label) starts the list proper.
+        if let Some(first) = items.first_mut() {
+            first.separator = Some(String::new());
+        }
+        items.insert(
+            0,
+            make(g.id, g.label_long).described(Some(strings::GUESSED_FROM_CONTENT.to_string())),
+        );
+        active = active.map(|a| a + 1);
+    }
+    (items, active)
+}
+
 /// The tab sizes 1 to 8. `configured` is `editor.tabSize`, `current` the document's.
 pub fn tab_size_items(configured: u32, current: u32, spaces: Option<bool>) -> Vec<PickItem> {
     (1..=8)
@@ -522,6 +605,163 @@ impl Workbench {
         );
     }
 
+    /// `workbench.action.editor.changeEncoding`: for an untitled document only Save with
+    /// Encoding; for a read-only one only Reopen with Encoding; else the two to choose from.
+    pub fn change_encoding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_document().is_none() {
+            return self.show_message_pick(strings::NO_EDITOR, window, cx);
+        }
+        let Some(doc) = self.active_text_doc() else {
+            return self.show_message_pick(strings::NO_FILE, window, cx);
+        };
+        let untitled = self
+            .doc(doc)
+            .is_some_and(|d| d.untitled.is_some() || d.new_file);
+        if untitled {
+            return self.show_encoding_picker(doc, false, window, cx);
+        }
+        if self.doc_is_read_only(doc, cx) {
+            return self.show_encoding_picker(doc, true, window, cx);
+        }
+        let pick = ItemsPick::new(encoding_action_items(), Some(doc), None);
+        self.show_quick(
+            strings::ENCODING_ACTION_PLACEHOLDER,
+            QuickKind::Items(pick),
+            window,
+            cx,
+        );
+    }
+
+    /// `files.encoding` for `path`'s language (language-overridable), with the guessing
+    /// settings.
+    fn encoding_settings(&self, path: Option<&Path>) -> nv_settings::FilesSettings {
+        let language = path
+            .and_then(|p| self.language_for(p))
+            .map_or("plaintext", |l| l.config.id);
+        self.settings.for_language(language).files
+    }
+
+    /// How a file is read when it is opened: `files.encoding` for its language, and guessing
+    /// per `files.autoGuessEncoding` and `files.candidateGuessEncodings`.
+    pub(crate) fn read_options(&self, path: &Path, explicit: Option<&'static str>) -> OwnedRead {
+        let files = self.encoding_settings(Some(path));
+        OwnedRead {
+            explicit,
+            configured: files.encoding,
+            auto_guess: files.auto_guess_encoding,
+            candidates: files.candidate_guess_encodings,
+        }
+    }
+
+    /// The metadata of a document with no file read yet: UTF-8 unless `files.encoding` says
+    /// otherwise (`utf8bom` included: such a file is written with a BOM).
+    pub(crate) fn new_file_meta(&self, path: Option<&Path>) -> nv_fs::FileMeta {
+        let mut meta = nv_fs::FileMeta::new_utf8(LineEnding::Lf);
+        let configured = self.encoding_settings(path).encoding;
+        if let Some(e) = nv_fs::encoding::info(&configured) {
+            meta.encoding = e.id;
+        }
+        meta
+    }
+
+    /// The second picker: the encodings, with the guessed one first when it differs from
+    /// `files.encoding`. The guess reads the start of the file on a background thread.
+    fn show_encoding_picker(
+        &mut self,
+        doc: DocId,
+        reopen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(d) = self.doc(doc) else { return };
+        let path = d.path.clone().filter(|_| !d.new_file);
+        let current = d.meta.encoding;
+        let files = self.encoding_settings(d.path.as_deref());
+        let (configured, candidates) = (files.encoding, files.candidate_guess_encodings);
+        let guess_for = (configured.clone(), candidates);
+        let guessed = path.map(|path| {
+            cx.background_executor().spawn(async move {
+                let head = nv_fs::encoding::read_head(&path).ok()?;
+                let (configured, candidates) = guess_for;
+                Some(nv_fs::encoding::resolve_for_open(&head, &configured, true, &candidates).0)
+            })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let guessed = match guessed {
+                Some(task) => task.await,
+                None => None,
+            };
+            crate::documents::update_workbench(&this, cx, move |wb, window, cx| {
+                // The document may have been closed while the file was read.
+                if wb.doc(doc).is_none() {
+                    return;
+                }
+                let (items, active) = encoding_picker_items(&configured, current, guessed, reopen);
+                let placeholder = if reopen {
+                    strings::REOPEN_PLACEHOLDER
+                } else {
+                    strings::SAVE_PLACEHOLDER
+                };
+                let pick = ItemsPick::new(items, Some(doc), active);
+                wb.show_quick(placeholder, QuickKind::Items(pick), window, cx);
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// Reopen with Encoding: the file is read again in `id`. A document with unsaved edits
+    /// asks first, and discards them.
+    pub fn reopen_with_encoding(
+        &mut self,
+        doc: DocId,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = self.doc(doc).is_some_and(|d| d.has_unsaved_edits(cx));
+        if !dirty {
+            self.reload_document_as(doc, true, Some(id), window, cx);
+            return;
+        }
+        let answer = window.prompt(
+            gpui::PromptLevel::Info,
+            strings::REOPEN_DIRTY_MESSAGE,
+            Some(strings::REOPEN_DIRTY_DETAIL),
+            &[strings::DISCARD_AND_REOPEN, "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() != Some(0) {
+                return;
+            }
+            crate::documents::update_workbench(&this, cx, move |wb, window, cx| {
+                wb.reload_document_as(doc, true, Some(id), window, cx)
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// Save with Encoding: the document keeps `id` from now on. A file is saved at once (even
+    /// when it was clean); an untitled document only takes the encoding.
+    pub fn save_with_encoding(
+        &mut self,
+        doc: DocId,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(d) = self.doc_mut(doc) else { return };
+        d.meta.encoding = id;
+        if d.untitled.is_some() || d.new_file {
+            return cx.notify();
+        }
+        d.force_dirty();
+        cx.notify();
+        self.save_document(doc, false, window, cx).detach();
+    }
+
     /// Re-filter the open [`QuickKind::Items`] picker.
     pub(crate) fn refresh_items_pick(&mut self, query: &str, cx: &mut Context<Self>) {
         let Some(q) = self.quick.as_mut() else { return };
@@ -573,6 +813,11 @@ impl Workbench {
             PickAction::SetEol(ending) => self.set_eol(doc, ending, cx),
             PickAction::Command(id) => self.run_command(id, window, cx),
             PickAction::TabSize { size, spaces } => self.set_indentation(doc, size, spaces, cx),
+            PickAction::ChooseEncoding { reopen } => {
+                self.show_encoding_picker(doc, reopen, window, cx)
+            }
+            PickAction::ReopenWithEncoding(id) => self.reopen_with_encoding(doc, id, window, cx),
+            PickAction::SaveWithEncoding(id) => self.save_with_encoding(doc, id, window, cx),
         }
         cx.notify();
     }
@@ -703,9 +948,37 @@ impl Workbench {
     }
 }
 
+/// [`nv_fs::ReadOptions`] a background load owns.
+pub(crate) struct OwnedRead {
+    explicit: Option<&'static str>,
+    configured: String,
+    auto_guess: bool,
+    candidates: Vec<String>,
+}
+
+impl OwnedRead {
+    /// Reads `path` the way these options say.
+    pub(crate) fn load(&self, path: &Path) -> Result<nv_fs::Loaded, nv_fs::FsError> {
+        let options = nv_fs::ReadOptions {
+            explicit: self.explicit,
+            configured: &self.configured,
+            auto_guess: self.auto_guess,
+            candidates: &self.candidates,
+        };
+        nv_fs::load_with(path, &options, &mut |_| {})
+    }
+}
+
 /// The picker commands.
 pub fn register_picker_commands(reg: &mut Registry<AppHandler>) {
     use crate::commands::register_on_workbench;
+    register_on_workbench(
+        reg,
+        "workbench.action.editor.changeEncoding",
+        "Change File Encoding",
+        None,
+        |wb, w, cx| wb.change_encoding(w, cx),
+    );
     register_on_workbench(
         reg,
         "workbench.action.editor.changeLanguageMode",

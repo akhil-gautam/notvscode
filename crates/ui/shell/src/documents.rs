@@ -475,6 +475,12 @@ impl Document {
             && self.primary_view().read(cx).editor().alternative_version() != self.saved_version
     }
 
+    /// Makes the document dirty without a change of text (Save with Encoding on a clean file):
+    /// no editor version equals the sentinel, until the next write sets the saved version.
+    pub(crate) fn force_dirty(&mut self) {
+        self.saved_version = u64::MAX;
+    }
+
     pub fn is_dirty(&self, cx: &App) -> bool {
         let ed = self.primary_view().read(cx).editor();
         if self.loading || self.diff.is_some() || self.pane.is_some() || self.virtual_name.is_some()
@@ -725,8 +731,9 @@ impl Workbench {
         if let Some(state) = self.view_memento.get(&path, group).cloned() {
             self.queue_view_state(path.clone(), group, state);
         }
+        let read_options = self.read_options(&path, None);
         let task = cx.background_executor().spawn(async move {
-            let loaded = nv_fs::load(&path);
+            let loaded = read_options.load(&path);
             (dedupe_key(&path), loaded)
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -1085,7 +1092,7 @@ impl Workbench {
             {
                 let loaded = Loaded {
                     rope: nv_text::Rope::from_str(""),
-                    meta: FileMeta::new_utf8(LineEnding::Lf),
+                    meta: self.new_file_meta(self.documents[ix].path.as_deref()),
                     stamp: None,
                 };
                 (loaded, true)
@@ -1155,7 +1162,7 @@ impl Workbench {
             None,
             Some(n),
             Editor::new(Buffer::new(""), None, EditorOptions::default()),
-            FileMeta::new_utf8(LineEnding::Lf),
+            self.new_file_meta(None),
             window,
             cx,
         );
@@ -1753,15 +1760,30 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let encoding = self.doc(id).map(|d| d.meta.encoding);
+        self.reload_document_as(id, discard, encoding, window, cx);
+    }
+
+    /// [`reload_document`](Self::reload_document) reading the file in `encoding` (a document
+    /// remembers the encoding it has: a reload does not guess again).
+    pub(crate) fn reload_document_as(
+        &mut self,
+        id: DocId,
+        discard: bool,
+        encoding: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(path) = self.doc(id).and_then(|d| d.path.clone()) else {
             return;
         };
         let read = path.clone();
         // What the document had read or written when this reload was planned.
         let planned = self.doc(id).and_then(|d| d.disk);
+        let options = self.read_options(&path, encoding);
         let task = cx
             .background_executor()
-            .spawn(async move { nv_fs::load(&read) });
+            .spawn(async move { options.load(&read) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
@@ -2779,7 +2801,9 @@ impl Workbench {
                 "status.editor.encoding",
                 "Editor Encoding",
                 100.3,
-                doc.meta.encoding.label().to_string(),
+                nv_fs::encoding::info(doc.meta.encoding)
+                    .map_or("UTF-8", |e| e.label_short)
+                    .to_string(),
                 "Select Encoding",
                 "workbench.action.editor.changeEncoding",
             ),

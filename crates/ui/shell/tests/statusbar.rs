@@ -333,7 +333,7 @@ fn clicking_the_branch_runs_checkout(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_entry_whose_command_is_not_registered_is_not_clickable(cx: &mut TestAppContext) {
+fn an_entry_without_a_registered_command_is_not_clickable(cx: &mut TestAppContext) {
     let h = setup(cx);
     let path = h.file("a.txt", "x");
     h.open(cx, &path);
@@ -342,16 +342,17 @@ fn an_entry_whose_command_is_not_registered_is_not_clickable(cx: &mut TestAppCon
             .update(cx, |wb, _, cx| wb.status_entry_is_clickable(id, cx))
             .unwrap()
     };
-    // `workbench.action.editor.changeEncoding` has no implementation yet (7A/7C).
+    // Every entry's command is registered since `workbench.action.editor.changeEncoding`
+    // exists (P7C-T18), so the encoding entry is a control now.
     let command = entry_of(&h, cx, "status.editor.encoding").unwrap().command;
     assert_eq!(command, Some("workbench.action.editor.changeEncoding"));
-    assert!(!clickable(&h, cx, "status.editor.encoding"));
+    assert!(clickable(&h, cx, "status.editor.encoding"));
     assert!(clickable(&h, cx, "status.editor.selection"));
     assert!(clickable(&h, cx, "status.problems"));
     assert!(!clickable(&h, cx, "status.message"), "no command at all");
-    // Clicking the plain entry does nothing, whatever the pointer.
+    // Clicking the encoding entry opens its picker.
     h.click(cx, "status.editor.encoding");
-    assert!(h.window.update(cx, |wb, _, _| wb.quick.is_none()).unwrap());
+    assert!(h.window.update(cx, |wb, _, _| wb.quick.is_some()).unwrap());
 }
 
 #[gpui::test]
