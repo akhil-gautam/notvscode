@@ -32,6 +32,7 @@ pub fn large_file_notification(file_name: &str) -> NotificationSpec {
         id: id.to_string(),
         label: label.to_string(),
         command: Some(command.to_string()),
+        run: None,
     };
     NotificationSpec {
         id: Some(NOTICE_ID.to_string()),

@@ -25,6 +25,7 @@ fn action(id: &str, label: &str) -> Action {
         id: id.to_string(),
         label: label.to_string(),
         command: None,
+        run: None,
     }
 }
 

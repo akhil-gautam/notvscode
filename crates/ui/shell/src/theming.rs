@@ -18,7 +18,6 @@ use nv_settings::SettingsStore;
 use std::path::{Path, PathBuf};
 
 pub const COLOR_THEME: &str = "workbench.colorTheme";
-pub const OPEN_AUTO_DETECT_SETTING: &str = "workbench.action.openAutoDetectColorSchemeSettings";
 pub const AUTO_DETECT: &str = "window.autoDetectColorScheme";
 pub const AUTO_DETECT_HIGH_CONTRAST: &str = "window.autoDetectHighContrast";
 pub const PREFERRED_DARK: &str = "workbench.preferredDarkColorTheme";
@@ -275,7 +274,10 @@ impl Workbench {
                         primary: vec![nv_workspace::notifications::Action {
                             id: "open-settings".into(),
                             label: strings::OPEN_SETTINGS.into(),
-                            command: Some(OPEN_AUTO_DETECT_SETTING.into()),
+                            command: None,
+                            run: Some(nv_workspace::notifications::ActionRun::OpenUserSettings {
+                                query: AUTO_DETECT.into(),
+                            }),
                         }],
                         secondary: Vec::new(),
                     },
@@ -298,19 +300,5 @@ impl Workbench {
             return;
         }
         self.save_theme_setting(COLOR_THEME, &value, window, cx);
-    }
-
-    /// The refusal's "Open Settings" button: the Settings editor on the auto-detect setting.
-    pub(crate) fn open_auto_detect_setting(
-        &mut self,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_settings_editor(
-            nv_settings::editor_model::Scope::User,
-            Some(AUTO_DETECT),
-            window,
-            cx,
-        );
     }
 }

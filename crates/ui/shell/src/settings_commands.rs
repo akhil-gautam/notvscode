@@ -220,6 +220,17 @@ impl Workbench {
     /// `workbench.action.openSettings`: the editor, or `settings.json` when
     /// `workbench.settings.editor` is `json`.
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_query(None, window, cx);
+    }
+
+    /// `openUserSettings({ query })` (and `openSettings`): the Settings editor on `query`, or
+    /// `settings.json` when `workbench.settings.editor` is `json`.
+    pub fn open_settings_query(
+        &mut self,
+        query: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let json = self
             .settings
             .value("workbench.settings.editor")
@@ -228,7 +239,7 @@ impl Workbench {
         if json {
             self.open_user_settings(window, cx);
         } else {
-            self.open_settings_editor(Scope::User, None, window, cx);
+            self.open_settings_editor(Scope::User, query, window, cx);
         }
     }
 

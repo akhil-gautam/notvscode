@@ -798,7 +798,22 @@ fn the_toggle_refusal_has_an_open_settings_button(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(actions, Some(vec!["Open Settings".to_string()]));
-    run(&h, cx, "workbench.action.openAutoDetectColorSchemeSettings");
+    // The button is a closure of the notification, not a command id: nothing is registered
+    // under the old id and the Keyboard Shortcuts editor has no row for it.
+    let id = "workbench.action.openAutoDetectColorSchemeSettings";
+    assert!(cx.update(|cx| cx.global::<nv_shell::Commands>().0.get(id).is_none()));
+    assert!(
+        cx.update(|cx| nv_shell::keybindings_commands::command_catalog(cx))
+            .iter()
+            .all(|(c, _, _)| c != id)
+    );
+    h.window
+        .update(cx, |wb, window, cx| {
+            let n = wb.notifications().items().last().unwrap().id();
+            wb.run_notification_action(n, 0, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
     let state = h
         .window
         .update(cx, |wb, _, cx| wb.settings_editor_state(cx))

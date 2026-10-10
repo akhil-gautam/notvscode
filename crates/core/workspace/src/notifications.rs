@@ -39,6 +39,15 @@ pub struct Action {
     pub id: String,
     pub label: String,
     pub command: Option<String>,
+    /// What the button does when it is not a command (the bundle's action closure).
+    pub run: Option<ActionRun>,
+}
+
+/// A notification button's own action, run by the workbench instead of a command id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActionRun {
+    /// `IPreferencesService.openUserSettings({ query })`.
+    OpenUserSettings { query: String },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -471,17 +471,34 @@ impl Workbench {
         let Some(n) = self.notif.model.get(id) else {
             return;
         };
-        let command = n
-            .actions()
-            .primary
-            .get(index)
-            .and_then(|a| a.command.clone());
+        let action = n.actions().primary.get(index);
+        let (command, run) = (
+            action.and_then(|a| a.command.clone()),
+            action.and_then(|a| a.run.clone()),
+        );
         let keep = n.has_active_progress();
         if let Some(command) = command {
             self.run_command(&command, window, cx);
         }
+        if let Some(run) = run {
+            self.run_notification_closure(run, window, cx);
+        }
         if !keep {
             self.close_notification(id, window, cx);
+        }
+    }
+
+    /// A button that is not a command (the bundle's action closure).
+    fn run_notification_closure(
+        &mut self,
+        run: nv_workspace::notifications::ActionRun,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match run {
+            nv_workspace::notifications::ActionRun::OpenUserSettings { query } => {
+                self.open_settings_query(Some(&query), window, cx);
+            }
         }
     }
 
@@ -492,14 +509,20 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let command = self
+        let action = self
             .notif
             .model
             .get(id)
-            .and_then(|n| n.actions().secondary.get(index))
-            .and_then(|a| a.command.clone());
+            .and_then(|n| n.actions().secondary.get(index));
+        let (command, run) = (
+            action.and_then(|a| a.command.clone()),
+            action.and_then(|a| a.run.clone()),
+        );
         if let Some(command) = command {
             self.run_command(&command, window, cx);
+        }
+        if let Some(run) = run {
+            self.run_notification_closure(run, window, cx);
         }
         self.close_notification(id, window, cx);
     }

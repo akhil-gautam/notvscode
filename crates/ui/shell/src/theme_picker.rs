@@ -346,13 +346,6 @@ pub(crate) fn register_theme_commands(reg: &mut nv_command::Registry<crate::glob
     );
     register(
         reg,
-        theming::OPEN_AUTO_DETECT_SETTING,
-        "Preferences: Open Color Scheme Auto Detect Setting",
-        None,
-        |wb, window, cx| wb.open_auto_detect_setting(window, cx),
-    );
-    register(
-        reg,
         "workbench.action.selectIconTheme",
         "File Icon Theme",
         Some("Preferences"),
