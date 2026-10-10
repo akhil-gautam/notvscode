@@ -1,6 +1,7 @@
 //! The open folder, headless: VS Code's exclude globs and .gitignore rules, the explorer's
 //! file tree, file operations, Quick Open's file index and fuzzy scoring, workspace text
 //! search, and the editor groups with their tabs. No UI dependencies.
+pub mod backup;
 mod exclude;
 mod file_index;
 pub mod filters;

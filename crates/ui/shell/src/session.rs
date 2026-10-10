@@ -325,6 +325,8 @@ impl Workbench {
         if restore_editors && empty {
             self.restore_groups(&ws, window, cx);
         }
+        // Hot exit: the unsaved text comes back, dirty.
+        self.restore_backups(window, cx);
         self.sync_editor_state(window, cx);
         cx.notify();
     }

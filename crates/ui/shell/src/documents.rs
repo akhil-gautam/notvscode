@@ -3,6 +3,7 @@
 //! dirty prompt on window close and quit, the window title and the status bar items. The
 //! group and tab bookkeeping is `nv_workspace::EditorGroups`; this module owns the documents
 //! (one editor view each) and keeps focus on the active group's editor.
+use crate::hot_exit::ShutdownReason;
 use crate::save_actions::SaveOptions;
 use crate::{
     completion::{Completer, Completion, completion},
@@ -139,6 +140,8 @@ pub struct Document {
     saves: Saves,
     /// Bumped by every edit; an `afterDelay` auto save only runs if it is unchanged.
     autosave_epoch: u64,
+    /// Bumped by every edit, save and revert; a backup timer only writes if it is unchanged.
+    pub(crate) backup_epoch: u64,
     /// The indentation settings last applied to the editor.
     indentation: Option<IndentSettings>,
     /// The language the user chose in Change Language Mode: a rename or Save As keeps it
@@ -557,7 +560,7 @@ fn quit_windows(mut windows: Vec<WindowHandle<Workbench>>, cx: &mut App) {
         return;
     };
     let result = handle.update(cx, |wb, window, cx| {
-        wb.confirm_dirty(window, cx, move |wb, window, cx| {
+        wb.confirm_shutdown(ShutdownReason::Quit, window, cx, move |wb, window, cx| {
             // The answer went ahead: the windows as they are now are what comes back.
             wb.save_session_for_quit(window, cx);
             window.remove_window();
@@ -852,6 +855,7 @@ impl Workbench {
             user_edited: false,
             indentation: None,
             language_override: None,
+            backup_epoch: 0,
         };
         doc.name = doc_name(&doc, cx);
         self.documents.push(doc);
@@ -1146,6 +1150,7 @@ impl Workbench {
         self.refresh_name(id, cx);
         self.lsp_open(id, cx);
         self.apply_restored_view_state(id, cx);
+        self.apply_restored_backup(id, cx);
         self.clear_message(&MessageSource::Open(path));
         self.apply_pending_goto(cx);
         self.apply_pending_selection(cx);
@@ -1231,6 +1236,7 @@ impl Workbench {
             && !self.groups.is_open(id)
         {
             self.lsp_closed(id);
+            self.discard_backup_of_closed(id);
             self.documents.retain(|d| d.id != id);
             self.mru.retain(|&d| d != id);
         }
@@ -1925,6 +1931,7 @@ impl Workbench {
         // The editor is a new one: the servers close the old text and open the new, with
         // change tracking on (the one rule for every replacement of a document's text).
         self.lsp_open(id, cx);
+        self.discard_backup(id, cx);
         self.clear_message(&MessageSource::Save(id));
         self.sync_editor_state(window, cx);
     }
@@ -2101,6 +2108,9 @@ impl Workbench {
                     // Save As to a new name: the language follows it (unless the user chose one).
                     if !renamed && was_named.as_ref() != Some(&path) {
                         self.redetect_language(id, cx);
+                    }
+                    if !renamed {
+                        self.discard_backup(id, cx);
                     }
                     self.refresh_name(id, cx);
                     self.lsp_saved(id, cx);
@@ -2483,7 +2493,7 @@ impl Workbench {
             self.record_window_closed(window, cx);
             return true;
         }
-        self.confirm_dirty(window, cx, |wb, window, cx| {
+        self.confirm_shutdown(ShutdownReason::Close, window, cx, |wb, window, cx| {
             wb.close_confirmed = true;
             wb.record_window_closed(window, cx);
             window.remove_window();
@@ -2615,6 +2625,7 @@ impl Workbench {
             _ => {}
         }
         if ev == EditorEvent::Changed {
+            self.schedule_backup(id, window, cx);
             self.note_user_edit(id, cx);
             self.hover_hide(cx);
             self.lsp_changed(id, cx);
@@ -2953,34 +2964,9 @@ fn doc_name(doc: &Document, cx: &App) -> String {
 /// VS Code `doShowSaveConfirm`: the message, the detail (up to 10 names for several files)
 /// and the Save button's label.
 fn save_confirm_text(dirty: &[(DocId, String)]) -> (String, String, &'static str) {
-    const LOST: &str = "Your changes will be lost if you don't save them.";
-    const MAX_NAMES: usize = 10;
-    if let [(_, name)] = dirty {
-        return (
-            format!("Do you want to save the changes you made to {name}?"),
-            LOST.to_string(),
-            "Save",
-        );
-    }
-    let mut lines: Vec<String> = dirty
-        .iter()
-        .take(MAX_NAMES)
-        .map(|(_, n)| n.clone())
-        .collect();
-    match dirty.len().saturating_sub(MAX_NAMES) {
-        0 => {}
-        1 => lines.push("...1 additional file not shown".to_string()),
-        more => lines.push(format!("...{more} additional files not shown")),
-    }
-    lines.push(String::new());
-    (
-        format!(
-            "Do you want to save the changes to the following {} files?",
-            dirty.len()
-        ),
-        format!("{}\n{LOST}", lines.join("\n")),
-        "Save All",
-    )
+    let names: Vec<String> = dirty.iter().map(|(_, n)| n.clone()).collect();
+    let text = crate::hot_exit::save_confirm_text(&names);
+    (text.message, text.detail, text.save_label)
 }
 
 /// A document's identity: the path with symlinks, `..` and letter case resolved (the path

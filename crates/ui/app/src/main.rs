@@ -46,6 +46,21 @@ fn main() {
         }
         let storage = nv_shell::folder::storage(cx).cloned().unwrap_or_default();
         let plans = windows_to_open(&args, &storage, &env);
+        // Hot exit: backups of unsaved files live next to `storage.json`. A pinned window
+        // (the parity capture) writes none; the backups of windows that are not coming back
+        // are removed.
+        if let Some(root) = nv_workspace::Storage::default_path()
+            .and_then(|p| p.parent().map(|d| d.join("Backups")))
+        {
+            nv_shell::hot_exit::install_backups(cx, root, session_enabled(&env));
+            let keep: Vec<String> = plans
+                .iter()
+                .filter_map(|p| p.session.as_ref().map(|s| s.backup_id.clone()))
+                .collect();
+            if session_enabled(&env) {
+                nv_shell::hot_exit::prune_backups(cx, &keep);
+            }
+        }
         // NOTVSCODE_BACKGROUND=1: open behind the user's apps without activating (captures).
         let background = std::env::var_os(nv_window::BACKGROUND_ENV).is_some_and(|v| v == "1");
         for plan in plans {

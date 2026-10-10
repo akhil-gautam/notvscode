@@ -260,6 +260,8 @@ pub struct Workbench {
     pub(crate) rename: Option<crate::rename::RenameSession>,
     /// The save participants running now.
     pub(crate) save_participants: crate::save_actions::SaveParticipants,
+    /// Hot exit: the backup store last seen and restored backups waiting for their text.
+    pub(crate) hot_exit: crate::hot_exit::HotExitState,
     /// The code action list and light bulb.
     pub(crate) code_actions: crate::code_actions::CodeActionState,
     /// The occurrences of the word at the cursor.
@@ -563,6 +565,7 @@ impl Workbench {
             parameter_hints: Default::default(),
             rename: None,
             save_participants: Default::default(),
+            hot_exit: Default::default(),
             code_actions: Default::default(),
             word_highlight: Default::default(),
             semantic_tokens: Default::default(),

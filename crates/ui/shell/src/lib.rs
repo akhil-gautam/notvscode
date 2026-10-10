@@ -25,6 +25,7 @@ pub mod format;
 pub mod globals;
 pub mod grid_view;
 pub mod groups;
+pub mod hot_exit;
 pub mod hover;
 pub mod icon_theme_picker;
 pub mod keybindings_commands;
