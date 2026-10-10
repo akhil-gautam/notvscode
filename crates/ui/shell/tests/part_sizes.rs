@@ -78,6 +78,7 @@ fn a_narrow_window_shrinks_the_side_bars_toward_their_minimums() {
         sidebar: 300.0,
         aux: 300.0,
         panel: 200.0,
+        panel_width: 300.0,
     };
     // Room for the editor's minimum and 500 of side bars: 100 too much, shared by slack.
     s.fit_row(EDITOR_MIN_WIDTH + 500.0, BOTH);
@@ -87,6 +88,7 @@ fn a_narrow_window_shrinks_the_side_bars_toward_their_minimums() {
         sidebar: 270.0,
         aux: 170.0,
         panel: 200.0,
+        panel_width: 300.0,
     };
     s.fit_row(EDITOR_MIN_WIDTH + 340.0, BOTH);
     assert_eq!((s.sidebar, s.aux), (170.0, 170.0));
@@ -94,6 +96,7 @@ fn a_narrow_window_shrinks_the_side_bars_toward_their_minimums() {
         sidebar: 370.0,
         aux: 270.0,
         panel: 200.0,
+        panel_width: 300.0,
     };
     s.fit_row(EDITOR_MIN_WIDTH + 500.0, BOTH);
     assert_eq!(
@@ -115,6 +118,7 @@ fn a_part_that_is_not_shown_is_left_alone_when_the_window_narrows() {
         sidebar: 300.0,
         aux: 300.0,
         panel: 200.0,
+        panel_width: 300.0,
     };
     s.fit_row(
         EDITOR_MIN_WIDTH + 200.0,
@@ -176,10 +180,83 @@ fn sizes_round_trip_through_json_and_a_wrong_type_is_refused() {
         sidebar: 311.0,
         aux: 222.0,
         panel: 150.0,
+        panel_width: 300.0,
     };
     assert_eq!(PartSizes::from_json(&s.to_json()), Some(s));
     assert_eq!(
         PartSizes::from_json(&serde_json::json!({"sidebar": "wide"})),
+        None
+    );
+}
+
+const SIDE_BY_SIDE: Shown = Shown {
+    sidebar: true,
+    aux: true,
+    panel: true,
+};
+
+#[test]
+fn the_vertical_panel_default_is_a_quarter_of_the_window_width() {
+    assert_eq!(PartSizes::defaults((1440.0, 900.0)).panel_width, 360.0);
+    assert_eq!(PartSizes::defaults((800.0, 600.0)).panel_width, 200.0);
+}
+
+#[test]
+fn a_vertical_panel_takes_its_300_pixels_out_of_the_row() {
+    use nv_shell::layout::PanelPosition::{Left, Right};
+    for pos in [Left, Right] {
+        // Roomy: nothing hides, the editor keeps its minimum by shrinking the side bars.
+        let mut s = PartSizes::defaults((1440.0, 900.0));
+        let drawn = s.fit_row_pos(900.0, SIDE_BY_SIDE, pos);
+        assert_eq!(drawn, SIDE_BY_SIDE, "the minimums (864) fit in 900");
+        let editor = 900.0 - s.sidebar - s.aux - s.panel_width - 4.0;
+        assert!(editor >= EDITOR_MIN_WIDTH - 0.01, "{editor}");
+        assert!(s.panel_width >= 300.0);
+        // Too narrow for the minimums: the secondary side bar goes first.
+        let mut s = PartSizes::defaults((1440.0, 900.0));
+        let drawn = s.fit_row_pos(700.0, SIDE_BY_SIDE, pos);
+        assert_eq!((drawn.sidebar, drawn.aux, drawn.panel), (true, false, true));
+        // The hidden secondary side bar gives its gap (4) back to the row.
+        let editor = 704.0 - s.sidebar - s.panel_width - 4.0;
+        assert!(editor >= EDITOR_MIN_WIDTH - 0.01, "{editor}");
+        // Narrower still: the side bar goes too; the panel and the editor never do.
+        let mut s = PartSizes::defaults((1440.0, 900.0));
+        let drawn = s.fit_row_pos(540.0, SIDE_BY_SIDE, pos);
+        assert_eq!(
+            (drawn.sidebar, drawn.aux, drawn.panel),
+            (false, false, true)
+        );
+        assert!(s.panel_width >= 300.0);
+        // A row below even the panel and the editor: the panel keeps its minimum.
+        let mut s = PartSizes::defaults((1440.0, 900.0));
+        let drawn = s.fit_row_pos(300.0, SIDE_BY_SIDE, pos);
+        assert!(drawn.panel);
+        assert_eq!(s.panel_width, 300.0);
+    }
+    // A panel below the editor changes none of this.
+    let mut s = PartSizes::defaults((1440.0, 900.0));
+    let drawn = s.fit_row_pos(300.0, SIDE_BY_SIDE, Bottom);
+    assert_eq!(drawn, SIDE_BY_SIDE);
+}
+
+#[test]
+fn from_json_without_panel_width_takes_the_default() {
+    let s =
+        PartSizes::from_json(&serde_json::json!({"sidebar": 300.0, "aux": 292.0, "panel": 200.0}))
+            .unwrap();
+    assert_eq!(
+        s.panel_width,
+        PartSizes::defaults((1440.0, 900.0)).panel_width
+    );
+    let kept = PartSizes {
+        panel_width: 411.0,
+        ..s
+    };
+    assert_eq!(PartSizes::from_json(&kept.to_json()), Some(kept));
+    assert_eq!(
+        PartSizes::from_json(
+            &serde_json::json!({"sidebar": 1.0, "aux": 1.0, "panel": 1.0, "panel_width": "x"})
+        ),
         None
     );
 }

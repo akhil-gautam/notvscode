@@ -2,6 +2,8 @@
 //! side bar card, editor card (tabs, breadcrumbs, editor), panel card, secondary side bar card
 //! and status bar. Geometry and window-activation colours come from [`crate::layout`].
 use crate::activity_bar::{ACTIVITY_BOTTOM_ITEMS, ACTIVITY_ITEMS, ActivityAction, item_selector};
+use crate::layout::{PanelPosition, SideBarPosition};
+use crate::part_position::{Cell, Slot, card_order, middle_order};
 use crate::part_sizes::Part;
 use crate::search_view::SidebarView;
 use crate::{documents::DocId, file_icons::file_icon};
@@ -430,7 +432,10 @@ impl Workbench {
         let t = cx.theme();
         let radius = px(l::CARD_RADIUS);
         let activity_shown = self.activity_bar_shown();
-        let shown = self.sidebar_visible.then_some(self.sidebar_view);
+        let side = self.sidebar_position;
+        let sidebar_drawn = self.sidebar_drawn();
+        let corners = crate::part_position::activity_bar_corners(side, sidebar_drawn);
+        let shown = sidebar_drawn.then_some(self.sidebar_view);
         let badge = crate::scm::badge_text(self.scm_badge());
         let titles: std::collections::HashMap<Icon, String> = ACTIVITY_ITEMS
             .iter()
@@ -515,8 +520,10 @@ impl Workbench {
             .bg(hsla_of(c.activity_bar_background))
             .border_1()
             .border_color(hsla_of(c.activity_bar_border))
-            .rounded_l(radius)
-            .when(!self.sidebar_visible, |d| d.rounded_r(radius))
+            .when(corners.tl, |d| d.rounded_tl(radius))
+            .when(corners.tr, |d| d.rounded_tr(radius))
+            .when(corners.br, |d| d.rounded_br(radius))
+            .when(corners.bl, |d| d.rounded_bl(radius))
             // The item rows start at the card's top edge and end at its bottom edge, over
             // the 1pt border (measured: first icon centered at y 57 = 35 + 22).
             .child(
@@ -581,23 +588,38 @@ impl Workbench {
             .flex_col()
             .bg(color(t, "surface.background"))
             .border_t_1()
-            .border_r_1()
             .border_b_1()
             .border_color(hsla_of(c.card_border))
-            .rounded_r(radius)
-            // Without the activity bar beside it the card has its own left edge, where the
-            // seam would be (`.floating-panels:not(.noactivitybar) .part.sidebar.left`).
-            .when(!activity_shown, |d| d.border_l_1().rounded_l(radius))
+            // The edge towards the window carries the border and the rounding; the edge
+            // towards the activity bar is the seam, which takes room and shows nothing
+            // (`.floating-panels:not(.noactivitybar) .part.sidebar.left`, mirrored for the
+            // right). Without the activity bar the card has that edge of its own too.
+            .when(side == SideBarPosition::Left, |d| {
+                d.border_r_1()
+                    .rounded_r(radius)
+                    .when(!activity_shown, |d| d.border_l_1().rounded_l(radius))
+            })
+            .when(side == SideBarPosition::Right, |d| {
+                d.border_l_1()
+                    .rounded_l(radius)
+                    .when(!activity_shown, |d| d.border_r_1().rounded_r(radius))
+            })
             .text_size(px(13.))
             .child(
                 div()
                     .debug_selector(|| "sidebar-title".into())
                     .flex_none()
                     .h(px(l::PANE_TITLE_HEIGHT))
-                    .pl(px(
-                        if activity_shown { l::SIDEBAR_SEAM } else { 0. } + l::PANE_TITLE_PADDING
-                    ))
-                    .pr(px(l::PANE_TITLE_ACTIONS_PADDING))
+                    .pl(px(if activity_shown && side == SideBarPosition::Left {
+                        l::SIDEBAR_SEAM
+                    } else {
+                        0.
+                    } + l::PANE_TITLE_PADDING))
+                    .pr(px(if activity_shown && side == SideBarPosition::Right {
+                        l::SIDEBAR_SEAM
+                    } else {
+                        0.
+                    } + l::PANE_TITLE_ACTIONS_PADDING))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -631,14 +653,21 @@ impl Workbench {
                     ),
             )
             .child(body);
+        let activity_bar = activity_shown.then_some(activity_bar);
+        let (outer_first, outer_last) = match side {
+            SideBarPosition::Left => (activity_bar, None),
+            SideBarPosition::Right => (None, activity_bar),
+        };
         div()
             .debug_selector(|| "left-card".into())
             .flex_none()
             .h_full()
             .flex()
             .flex_row()
-            .when(activity_shown, |d| d.child(activity_bar))
-            .when(self.sidebar_visible, |d| d.child(sidebar))
+            // The activity bar is the outer element: first on the left, last on the right.
+            .children(outer_first)
+            .when(sidebar_drawn, |d| d.child(sidebar))
+            .children(outer_last)
     }
 
     /// The tab's close button, VS Code style: × on the active tab and on hover, ● on a dirty
@@ -1168,6 +1197,7 @@ impl Workbench {
             .debug_selector(|| "editor-card".into())
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .flex()
             .bg(color(t, "editor.background"))
             .border_1()
@@ -1403,38 +1433,50 @@ impl Render for Workbench {
         let title_bar = self.render_title_bar(&c, window, cx);
         let left = self.render_left_card(&c, window, cx);
         let editor = self.render_editor_card(&c, window, cx);
-        let sidebar_edge = l::CARD_MARGIN
-            + self.activity_bar_width()
-            + if self.sidebar_visible {
-                self.eff_sizes.sidebar
-            } else {
-                0.
-            };
+        let (side, pos) = (self.sidebar_position, self.panel_position);
+        // The distance of the side bar's inner edge from the window's edge on its side.
+        let sidebar_edge = l::CARD_MARGIN + self.left_card_width();
         // Each strip keeps the centre it had at the default size, in the middle of the gap.
         let (sash_size, _) = self.sash_sizes();
         let grow = SASH_SIZE / 2. - sash_size / 2.;
         let sidebar_sash = self
             .render_part_sash(Part::SideBar, SashAxis::Vertical, window, cx)
-            .left(px(sidebar_edge + grow))
             .top_0()
             .bottom(px(l::CARD_MARGIN))
             .w(px(sash_size));
-        let aux_sash = self.aux_visible.then(|| {
-            self.render_part_sash(Part::AuxBar, SashAxis::Vertical, window, cx)
-                .right(px(l::CARD_MARGIN + self.eff_sizes.aux + grow))
+        let sidebar_sash = match side {
+            SideBarPosition::Left => sidebar_sash.left(px(sidebar_edge + grow)),
+            SideBarPosition::Right => sidebar_sash.right(px(sidebar_edge + grow)),
+        };
+        let aux_sash = self.aux_drawn().then(|| {
+            let strip = self
+                .render_part_sash(Part::AuxBar, SashAxis::Vertical, window, cx)
                 .top_0()
                 .bottom(px(l::CARD_MARGIN))
-                .w(px(sash_size))
+                .w(px(sash_size));
+            let offset = px(l::CARD_MARGIN + self.eff_sizes.aux + grow);
+            match side {
+                SideBarPosition::Left => strip.right(offset),
+                SideBarPosition::Right => strip.left(offset),
+            }
         });
         let panel_sash = (self.panel_visible && !self.panel_maximized).then(|| {
-            self.render_part_sash(Part::Panel, SashAxis::Horizontal, window, cx)
-                .bottom(px(self.eff_sizes.panel + grow))
-                .left_0()
-                .right_0()
-                .h(px(sash_size))
+            let (extent, axis) = if pos.is_vertical() {
+                (self.eff_sizes.panel_width, SashAxis::Vertical)
+            } else {
+                (self.eff_sizes.panel, SashAxis::Horizontal)
+            };
+            let strip = self.render_part_sash(Part::Panel, axis, window, cx);
+            let offset = px(extent + grow);
+            match pos {
+                PanelPosition::Bottom => strip.bottom(offset).left_0().right_0().h(px(sash_size)),
+                PanelPosition::Top => strip.top(offset).left_0().right_0().h(px(sash_size)),
+                PanelPosition::Left => strip.left(offset).top_0().bottom_0().w(px(sash_size)),
+                PanelPosition::Right => strip.right(offset).top_0().bottom_0().w(px(sash_size)),
+            }
         });
-        let panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
-        let aux = self.aux_visible.then(|| self.render_aux_card(&c, cx));
+        let mut panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
+        let mut aux = self.aux_drawn().then(|| self.render_aux_card(&c, cx));
         let status = self
             .status_bar_shown()
             .then(|| self.render_status_bar(&c, cx));
@@ -1442,6 +1484,52 @@ impl Render for Workbench {
         let palette = self.quick.as_ref().map(|q| q.picker.clone());
         let picker = self.render_breadcrumb_picker(window, cx);
         let context_menu = self.context_menu.as_ref().map(|m| m.menu.clone());
+        let mut left = Some(left);
+        let mut editor = Some(editor);
+        let mut middle = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .gap(px(l::CARD_MARGIN));
+        middle = if pos.is_vertical() {
+            middle.flex_row()
+        } else {
+            middle.flex_col()
+        };
+        let editor_shown = !(self.panel_visible && self.panel_maximized);
+        for cell in middle_order(pos) {
+            match cell {
+                Cell::Editor if editor_shown => middle = middle.children(editor.take()),
+                Cell::Editor => {}
+                Cell::Panel => middle = middle.children(panel.take()),
+            }
+        }
+        let middle = middle.children(panel_sash);
+        let mut middle = Some(middle);
+        let mut row = div()
+            .flex_1()
+            .min_h_0()
+            .px(px(l::CARD_MARGIN))
+            .pb(px(l::CARD_MARGIN))
+            .relative()
+            .flex()
+            .flex_row()
+            .gap(px(l::CARD_MARGIN))
+            // The sashes of the parts report their drags here, relative to the row.
+            .on_drag_move(cx.listener(|wb, ev: &DragMoveEvent<SashDrag>, window, cx| {
+                wb.sash_drag(ev, window, cx)
+            }));
+        for slot in card_order(side) {
+            match slot {
+                // The activity bar and the side bar are one card.
+                Slot::Activity | Slot::SideBar => row = row.children(left.take()),
+                Slot::Middle => row = row.children(middle.take()),
+                Slot::Aux => row = row.children(aux.take()),
+            }
+        }
+        let row = row.child(sidebar_sash).children(aux_sash);
         div()
             .id("workbench")
             .track_focus(&self.focus_handle)
@@ -1478,40 +1566,7 @@ impl Render for Workbench {
             )
             .children(banner)
             .child(title_bar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(l::CARD_MARGIN))
-                    .pb(px(l::CARD_MARGIN))
-                    .relative()
-                    .flex()
-                    .flex_row()
-                    .gap(px(l::CARD_MARGIN))
-                    // The sashes of the parts report their drags here, relative to the row.
-                    .on_drag_move(cx.listener(|wb, ev: &DragMoveEvent<SashDrag>, window, cx| {
-                        wb.sash_drag(ev, window, cx)
-                    }))
-                    .child(left)
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(l::CARD_MARGIN))
-                            .when(!(self.panel_visible && self.panel_maximized), |d| {
-                                d.child(editor)
-                            })
-                            .children(panel)
-                            .children(panel_sash),
-                    )
-                    .children(aux)
-                    .child(sidebar_sash)
-                    .children(aux_sash),
-            )
+            .child(row)
             .children(status)
             .children(notifications)
             .children(picker)

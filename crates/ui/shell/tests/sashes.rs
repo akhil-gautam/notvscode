@@ -343,6 +343,7 @@ fn set_part_sizes_sets_the_drawn_sizes_whatever_the_window_does(cx: &mut TestApp
                     sidebar: 250.0,
                     aux: 200.0,
                     panel: 150.0,
+                    panel_width: 300.0,
                 },
                 cx,
             )

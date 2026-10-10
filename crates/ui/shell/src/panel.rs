@@ -480,11 +480,19 @@ impl Workbench {
                 MouseButton::Left,
                 cx.listener(move |_, _, window, cx| window.focus(&focus, cx)),
             )
-            .when(self.panel_maximized, |d| d.flex_1().min_h_0())
+            // Beside the editor the panel has its width and the middle section's height;
+            // above or below it, its height and the section's width. Maximized, it fills
+            // both.
+            .when(self.panel_maximized, |d| d.flex_1().min_h_0().min_w_0())
             .when(!self.panel_maximized, |d| {
-                d.flex_none().h(px(self.eff_sizes.panel))
+                if self.panel_position.is_vertical() {
+                    d.flex_none().w(px(self.eff_sizes.panel_width))
+                } else {
+                    d.flex_none().h(px(self.eff_sizes.panel))
+                }
             })
-            .w_full()
+            .when(self.panel_position.is_vertical(), |d| d.h_full())
+            .when(!self.panel_position.is_vertical(), |d| d.w_full())
             .flex()
             .flex_col()
             .bg(color(t, "panel.background"))

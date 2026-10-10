@@ -80,6 +80,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::focus_parts::register(reg);
     crate::zen::register(reg);
     crate::tab_modes::register(reg);
+    crate::part_position::register(reg);
     reg.register(
         meta(
             "workbench.action.toggleSidebarVisibility",

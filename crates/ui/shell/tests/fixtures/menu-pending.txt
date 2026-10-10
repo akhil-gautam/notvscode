@@ -45,10 +45,6 @@ workbench.action.openPreviousRecentlyUsedEditor
 workbench.action.openPreviousRecentlyUsedEditorInGroup
 workbench.action.openSnippets
 workbench.action.openView
-workbench.action.positionPanelBottom
-workbench.action.positionPanelLeft
-workbench.action.positionPanelRight
-workbench.action.positionPanelTop
 workbench.action.previousEditorInGroup
 workbench.action.quickSwitchWindow
 workbench.action.replaceInFiles
@@ -59,7 +55,6 @@ workbench.action.terminal.runActiveFile
 workbench.action.terminal.runSelectedText
 workbench.action.toggleDevTools
 workbench.action.toggleMultiCursorModifier
-workbench.action.toggleSidebarPosition
 workbench.action.zoomIn
 workbench.action.zoomOut
 workbench.action.zoomReset

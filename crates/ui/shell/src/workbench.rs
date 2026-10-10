@@ -47,6 +47,20 @@ pub struct Workbench {
     pub sizes: crate::part_sizes::PartSizes,
     pub(crate) sized: std::collections::HashSet<crate::part_sizes::Part>,
     pub(crate) eff_sizes: crate::part_sizes::PartSizes,
+    /// The panel's width was set by the user (or restored), so the window's quarter no longer
+    /// replaces it; the height's twin is `sized` holding `Part::Panel`.
+    pub(crate) panel_width_sized: bool,
+    /// Where the panel sits. Runtime state kept with the window.
+    pub(crate) panel_position: crate::layout::PanelPosition,
+    /// The panel was moved, so `workbench.panel.defaultLocation` no longer sets its position.
+    pub(crate) panel_position_stored: bool,
+    /// Which side the primary side bar and the activity bar are on, and the setting's value
+    /// last seen (only a change of the setting moves the bar after a command did).
+    pub(crate) sidebar_position: crate::layout::SideBarPosition,
+    pub(crate) sidebar_seen: crate::layout::SideBarPosition,
+    /// The side bar and the secondary side bar the window is too narrow to draw (a panel at
+    /// the left or right takes their room): shown by the user, not drawn.
+    pub(crate) squeezed: (bool, bool),
     /// The panel's active view.
     pub panel_view: crate::panel::PanelView,
     /// The panel fills the editor area.
@@ -476,6 +490,9 @@ impl Workbench {
         let activity_bar = crate::layout::ActivityBarLocation::parse(
             settings.value("workbench.activityBar.location").as_ref(),
         );
+        let sidebar_position = crate::layout::SideBarPosition::parse(
+            settings.value("workbench.sideBar.location").as_ref(),
+        );
         context.set_bool("isWorkspaceTrustEnabled", trust.is_enabled());
         context.set_bool("isWorkspaceTrusted", trust.is_trusted());
         Self {
@@ -486,6 +503,14 @@ impl Workbench {
             sizes: crate::part_sizes::PartSizes::defaults(crate::layout::REFERENCE_WINDOW),
             sized: Default::default(),
             eff_sizes: crate::part_sizes::PartSizes::defaults(crate::layout::REFERENCE_WINDOW),
+            panel_width_sized: false,
+            panel_position: crate::layout::PanelPosition::parse(
+                settings.value("workbench.panel.defaultLocation").as_ref(),
+            ),
+            panel_position_stored: false,
+            sidebar_position,
+            sidebar_seen: sidebar_position,
+            squeezed: (false, false),
             panel_view: Default::default(),
             panel_maximized: false,
             panel_unpinned: Vec::new(),

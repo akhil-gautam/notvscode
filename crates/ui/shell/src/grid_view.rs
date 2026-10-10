@@ -77,35 +77,36 @@ impl Workbench {
     /// window size and the parts shown. The single source for laying out the grid.
     pub fn editor_extent(&self, window: &Window) -> (f32, f32) {
         let vp = window.viewport_size();
-        let sidebar = if self.sidebar_visible {
-            self.eff_sizes.sidebar
-        } else {
-            0.
-        };
-        let aux = if self.aux_visible {
+        let status = self.status_bar_height();
+        let aux = if self.aux_drawn() {
             self.eff_sizes.aux + CARD_MARGIN
         } else {
             0.
         };
-        let status = self.status_bar_height();
+        // A panel at the top or bottom takes height from the editor, one beside it width.
         let panel = if self.panel_visible {
             self.eff_sizes.panel + CARD_MARGIN
         } else {
             0.
         };
+        let (beside, above) = if self.panel_position.is_vertical() {
+            (self.vertical_panel_width(), 0.)
+        } else {
+            (0., panel)
+        };
         let width = vp.width.as_f32()
             - 2. * CARD_MARGIN
-            - self.activity_bar_width()
-            - sidebar
+            - self.left_card_width()
             - CARD_MARGIN
             - aux
+            - beside
             - 2. * CARD_BORDER;
         let height = vp.height.as_f32()
             - self.banner_height
             - TITLE_BAR_HEIGHT
             - status
             - CARD_MARGIN
-            - panel
+            - above
             - 2. * CARD_BORDER;
         (width.max(0.), height.max(0.))
     }

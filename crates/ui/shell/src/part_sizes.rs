@@ -1,6 +1,6 @@
 //! The sizes of the side bar, the secondary side bar and the panel, and the rules for
 //! changing them (VS Code's `Layout` sizes and splitview `snap`). Pure: no gpui.
-use crate::layout::{AUX_BAR_WIDTH, PanelPosition, SIDEBAR_WIDTH};
+use crate::layout::{AUX_BAR_WIDTH, CARD_MARGIN, PanelPosition, SIDEBAR_WIDTH};
 
 /// `SidebarPart.minimumWidth`.
 pub const SIDEBAR_MIN: f32 = 170.0;
@@ -30,13 +30,15 @@ pub struct Shown {
     pub panel: bool,
 }
 
-/// The side bar's and secondary side bar's width and the panel's height (its width when it
-/// sits left or right).
+/// The side bar's and secondary side bar's width, the panel's height (at the top or bottom)
+/// and its width (at the left or right). Leaving a position keeps its extent for the next
+/// visit (`PANEL_LAST_NON_MAXIMIZED_HEIGHT` and `..._WIDTH`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PartSizes {
     pub sidebar: f32,
     pub aux: f32,
     pub panel: f32,
+    pub panel_width: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,6 +69,8 @@ impl PartSizes {
             sidebar: SIDEBAR_WIDTH.min(quarter),
             aux: AUX_BAR_WIDTH.min(quarter),
             panel: finite_or(window.1, 0.0) / 3.0,
+            // `PANEL_SIZE.defaultValue = width / 4` for a panel at the left or right.
+            panel_width: quarter,
         }
     }
 
@@ -88,6 +92,24 @@ impl PartSizes {
             Part::SideBar => self.sidebar = v,
             Part::AuxBar => self.aux = v,
             Part::Panel => self.panel = v,
+        }
+    }
+
+    /// The size of a part along the axis it resizes: the panel's width when it is beside the
+    /// editor, its height otherwise.
+    pub fn get_at(&self, p: Part, pos: PanelPosition) -> f32 {
+        if p == Part::Panel && pos.is_vertical() {
+            self.panel_width
+        } else {
+            self.get(p)
+        }
+    }
+
+    pub fn set_at(&mut self, p: Part, pos: PanelPosition, v: f32) {
+        if p == Part::Panel && pos.is_vertical() {
+            self.panel_width = v;
+        } else {
+            self.set(p, v);
         }
     }
 
@@ -146,9 +168,61 @@ impl PartSizes {
     /// (`distributeEmptySpace`), so a row too narrow for the minimums overflows, and the
     /// editor is squeezed. Parts that are not shown keep their sizes.
     pub fn fit_row(&mut self, width: f32, shown: Shown) {
+        self.fit_row_pos(width, shown, PanelPosition::Bottom);
+    }
+
+    /// [`PartSizes::fit_row`] with the panel at `pos`. A panel at the left or right shares the
+    /// row (its width, at least [`PANEL_MIN_WIDTH`], and a card gap), so the row must give it
+    /// room too: the parts shrink toward their minimums first, and when even those do not fit
+    /// the secondary side bar, then the side bar, stop being drawn. The panel and the editor
+    /// are never hidden. `width` is the row after the activity bar, the gap before the middle
+    /// section and the secondary side bar's gap when it is shown. The result says which of the
+    /// parts are drawn; the shown flags themselves are the user's.
+    pub fn fit_row_pos(&mut self, width: f32, shown: Shown, pos: PanelPosition) -> Shown {
+        if !(shown.panel && pos.is_vertical()) {
+            self.fit_side_bars(width, shown, 0.0);
+            return shown;
+        }
+        self.panel_width = finite_or(self.panel_width, PANEL_MIN_WIDTH).max(PANEL_MIN_WIDTH);
+        let gap = CARD_MARGIN;
+        let mut drawn = shown;
+        let mut row = finite_or(width, 0.0);
+        loop {
+            let mins = [(drawn.sidebar, SIDEBAR_MIN), (drawn.aux, AUX_BAR_MIN)]
+                .into_iter()
+                .filter(|(on, _)| *on)
+                .map(|(_, min)| min)
+                .sum::<f32>();
+            if mins + PANEL_MIN_WIDTH + gap + EDITOR_MIN_WIDTH <= row {
+                break;
+            }
+            if drawn.aux {
+                drawn.aux = false;
+                row += CARD_MARGIN;
+            } else if drawn.sidebar {
+                drawn.sidebar = false;
+            } else {
+                break;
+            }
+        }
+        self.fit_side_bars(row, drawn, self.panel_width + gap);
+        // The panel itself gives way last, down to its own minimum, when the editor would
+        // otherwise be squeezed.
+        let sides: f32 = [(drawn.sidebar, self.sidebar), (drawn.aux, self.aux)]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, v)| v)
+            .sum();
+        let room = row - sides - gap - EDITOR_MIN_WIDTH;
+        self.panel_width = self.panel_width.min(room.max(PANEL_MIN_WIDTH));
+        drawn
+    }
+
+    /// Shrink the side bars (and the panel's `reserved` width) as [`PartSizes::fit_row`] says.
+    fn fit_side_bars(&mut self, width: f32, shown: Shown, reserved: f32) {
         self.sidebar = finite_or(self.sidebar, SIDEBAR_MIN).max(SIDEBAR_MIN);
         self.aux = finite_or(self.aux, AUX_BAR_MIN).max(AUX_BAR_MIN);
-        let room = finite_or(width, 0.0) - EDITOR_MIN_WIDTH;
+        let room = finite_or(width, 0.0) - EDITOR_MIN_WIDTH - reserved;
         let parts: Vec<Part> = [(shown.sidebar, Part::SideBar), (shown.aux, Part::AuxBar)]
             .into_iter()
             .filter(|(on, _)| *on)
@@ -181,7 +255,12 @@ impl PartSizes {
     }
 
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({ "sidebar": self.sidebar, "aux": self.aux, "panel": self.panel })
+        serde_json::json!({
+            "sidebar": self.sidebar,
+            "aux": self.aux,
+            "panel": self.panel,
+            "panel_width": self.panel_width,
+        })
     }
 
     /// `None` on any missing, non-numeric, negative or non-finite size.
@@ -190,10 +269,18 @@ impl PartSizes {
             let n = v.get(key)?.as_f64()? as f32;
             (n.is_finite() && n >= 0.0).then_some(n)
         };
-        Some(PartSizes {
+        let mut sizes = PartSizes {
             sidebar: size("sidebar")?,
             aux: size("aux")?,
             panel: size("panel")?,
-        })
+            panel_width: 0.0,
+        };
+        // A file from before the panel could sit beside the editor has no width: the default
+        // of a 1440 pt window (a quarter) until the window's own is known.
+        sizes.panel_width = match v.get("panel_width") {
+            None => PartSizes::defaults(crate::layout::REFERENCE_WINDOW).panel_width,
+            Some(_) => size("panel_width")?,
+        };
+        Some(sizes)
     }
 }

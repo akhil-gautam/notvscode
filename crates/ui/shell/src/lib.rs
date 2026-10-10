@@ -50,6 +50,7 @@ pub mod open_editors;
 pub mod palette_commands;
 pub mod panel;
 pub mod parameter_hints;
+pub mod part_position;
 pub mod part_sizes;
 pub mod parts;
 pub mod path_commands;

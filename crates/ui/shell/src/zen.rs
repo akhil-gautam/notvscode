@@ -294,6 +294,7 @@ impl Workbench {
         }
         self.chrome_revision = revision;
         self.chrome = ChromeSettings::read(&self.settings);
+        self.sync_position_settings();
         let seen = ActivityBarLocation::parse(
             self.settings
                 .value("workbench.activityBar.location")

@@ -103,6 +103,74 @@ pub enum PanelPosition {
     Top,
 }
 
+impl PanelPosition {
+    /// `"left"`, `"right"`, `"bottom"` or `"top"`; anything else (or no value) is the bottom,
+    /// the default of `workbench.panel.defaultLocation`.
+    pub fn parse(v: Option<&serde_json::Value>) -> PanelPosition {
+        match v.and_then(|v| v.as_str()) {
+            Some("left") => PanelPosition::Left,
+            Some("right") => PanelPosition::Right,
+            Some("top") => PanelPosition::Top,
+            _ => PanelPosition::Bottom,
+        }
+    }
+
+    /// The lower-case name (`Kx(position)` in the bundle), also the `panelPosition` key's value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PanelPosition::Left => "left",
+            PanelPosition::Right => "right",
+            PanelPosition::Bottom => "bottom",
+            PanelPosition::Top => "top",
+        }
+    }
+
+    /// The panel sits beside the editor (left or right), not above or below it.
+    pub fn is_vertical(self) -> bool {
+        matches!(self, PanelPosition::Left | PanelPosition::Right)
+    }
+
+    /// The bundle's `Position` enum: 0 left, 1 right, 2 bottom, 3 top.
+    pub fn index(self) -> u8 {
+        match self {
+            PanelPosition::Left => 0,
+            PanelPosition::Right => 1,
+            PanelPosition::Bottom => 2,
+            PanelPosition::Top => 3,
+        }
+    }
+}
+
+/// `workbench.sideBar.location` (`left`, the default, or `right`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SideBarPosition {
+    Left,
+    Right,
+}
+
+impl SideBarPosition {
+    pub fn parse(v: Option<&serde_json::Value>) -> SideBarPosition {
+        match v.and_then(|v| v.as_str()) {
+            Some("right") => SideBarPosition::Right,
+            _ => SideBarPosition::Left,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SideBarPosition::Left => "left",
+            SideBarPosition::Right => "right",
+        }
+    }
+
+    pub fn flipped(self) -> SideBarPosition {
+        match self {
+            SideBarPosition::Left => SideBarPosition::Right,
+            SideBarPosition::Right => SideBarPosition::Left,
+        }
+    }
+}
+
 /// `workbench.activityBar.location` (WB enum `default`, `top`, `bottom`, `hidden`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivityBarLocation {

@@ -3,16 +3,13 @@
 //! `increaseViewSize` / `decreaseViewSize` step the focused part.
 use crate::{
     globals::ThemeExt,
-    layout::{CARD_MARGIN, PanelPosition, TITLE_BAR_HEIGHT},
+    layout::{CARD_MARGIN, PanelPosition, SideBarPosition, TITLE_BAR_HEIGHT},
     part_sizes::{DragOutcome, Part, PartSizes, RESIZE_INCREMENT, Shown},
     workbench::Workbench,
 };
 use gpui::{App, Context, DragMoveEvent, ElementId, Window};
 use nv_widgets::sash::SashDrag;
 use std::time::Duration;
-
-/// Where the panel is. Only the bottom is drawn today.
-const PANEL_POSITION: PanelPosition = PanelPosition::Bottom;
 
 /// The element id of the sash of `part`; also its test selector.
 pub(crate) fn sash_id(part: Part) -> &'static str {
@@ -39,6 +36,7 @@ impl Workbench {
     /// clicked, whatever the window does.
     pub fn set_part_sizes(&mut self, sizes: PartSizes, cx: &mut Context<Self>) {
         self.sizes = sizes;
+        self.panel_width_sized = true;
         self.sized = [Part::SideBar, Part::AuxBar, Part::Panel]
             .into_iter()
             .collect();
@@ -87,19 +85,25 @@ impl Workbench {
     /// `(width, height)` (the card area under the title bar, margins included).
     fn available(&self, part: Part, row: (f32, f32)) -> f32 {
         let inner_w = row.0 - 2.0 * CARD_MARGIN;
-        let sidebar = if self.sidebar_visible {
+        let sidebar = if self.sidebar_drawn() {
             self.eff_sizes.sidebar
         } else {
             0.0
         };
-        let aux = if self.aux_visible {
+        let aux = if self.aux_drawn() {
             self.eff_sizes.aux + CARD_MARGIN
         } else {
             0.0
         };
+        let beside = self.vertical_panel_width();
         match part {
-            Part::SideBar => inner_w - self.activity_bar_width() - CARD_MARGIN - aux,
-            Part::AuxBar => inner_w - self.activity_bar_width() - sidebar - 2.0 * CARD_MARGIN,
+            Part::SideBar => inner_w - self.activity_bar_width() - CARD_MARGIN - aux - beside,
+            Part::AuxBar => {
+                inner_w - self.activity_bar_width() - sidebar - 2.0 * CARD_MARGIN - beside
+            }
+            Part::Panel if self.panel_position.is_vertical() => {
+                inner_w - self.activity_bar_width() - sidebar - 2.0 * CARD_MARGIN - aux
+            }
             Part::Panel => row.1 - 2.0 * CARD_MARGIN,
         }
     }
@@ -116,8 +120,9 @@ impl Workbench {
 
     /// Run once per render: parts nobody sized follow the window's defaults, and a window
     /// too narrow for the shown parts shrinks them toward their minimums (none is hidden, as
-    /// in VS Code's split view). What is drawn is `eff_sizes`; the stored sizes keep what the
-    /// user chose.
+    /// in VS Code's split view, except that a panel at the left or right, which shares the row,
+    /// squeezes the secondary side bar, then the side bar, out when even the minimums do not
+    /// fit). What is drawn is `eff_sizes`; the stored sizes keep what the user chose.
     pub(crate) fn sync_part_sizes(&mut self, window: &Window) {
         let vp = window.viewport_size();
         let defaults = PartSizes::defaults((vp.width.as_f32(), vp.height.as_f32()));
@@ -125,6 +130,9 @@ impl Workbench {
             if !self.sized.contains(&part) {
                 self.sizes.set(part, defaults.get(part));
             }
+        }
+        if !self.panel_width_sized {
+            self.sizes.panel_width = defaults.panel_width;
         }
         let mut eff = self.sizes;
         let shown = self.shown_parts();
@@ -134,8 +142,9 @@ impl Workbench {
             - self.activity_bar_width()
             - CARD_MARGIN
             - if shown.aux { CARD_MARGIN } else { 0.0 };
-        eff.fit_row(row, shown);
-        eff.fit_column(h - 2.0 * CARD_MARGIN, shown, PANEL_POSITION);
+        let drawn = eff.fit_row_pos(row, shown, self.panel_position);
+        self.squeezed = (shown.sidebar && !drawn.sidebar, shown.aux && !drawn.aux);
+        eff.fit_column(h - 2.0 * CARD_MARGIN, shown, self.panel_position);
         self.eff_sizes = eff;
     }
 
@@ -154,23 +163,43 @@ impl Workbench {
         let x = (ev.event.position.x - row.origin.x).as_f32();
         let y = (ev.event.position.y - row.origin.y).as_f32();
         let half = CARD_MARGIN / 2.0;
+        let (side, pos) = (self.sidebar_position, self.panel_position);
         // The part's size if its edge were under the pointer (the sash is centred in the gap).
         let (target, visible) = match part {
             Part::SideBar => (
-                x - (CARD_MARGIN + self.activity_bar_width() + half),
+                match side {
+                    SideBarPosition::Left => x - (CARD_MARGIN + self.activity_bar_width() + half),
+                    SideBarPosition::Right => {
+                        w - CARD_MARGIN - self.activity_bar_width() - half - x
+                    }
+                },
                 self.sidebar_visible,
             ),
-            Part::AuxBar => (w - CARD_MARGIN - half - x, self.aux_visible),
-            Part::Panel => (h - CARD_MARGIN - half - y, self.panel_visible),
+            Part::AuxBar => (
+                match side {
+                    SideBarPosition::Left => w - CARD_MARGIN - half - x,
+                    SideBarPosition::Right => x - CARD_MARGIN - half,
+                },
+                self.aux_visible,
+            ),
+            Part::Panel => (
+                match pos {
+                    PanelPosition::Bottom => h - CARD_MARGIN - half - y,
+                    PanelPosition::Top => y - half,
+                    PanelPosition::Left => x - self.middle_left() - half,
+                    PanelPosition::Right => w - self.middle_right_inset() - half - x,
+                },
+                self.panel_visible,
+            ),
         };
         let start = if visible {
-            self.eff_sizes.get(part)
+            self.eff_sizes.get_at(part, pos)
         } else {
             0.0
         };
         let outcome = PartSizes::drag(
             part,
-            PANEL_POSITION,
+            pos,
             self.available(part, (w, h)),
             start,
             target - start,
@@ -186,9 +215,9 @@ impl Workbench {
                 Part::Panel => self.hide_panel(window, cx),
             },
             DragOutcome::Size(v) => {
-                self.sizes.set(part, v);
-                self.sized.insert(part);
-                self.eff_sizes.set(part, v);
+                self.sizes.set_at(part, pos, v);
+                self.mark_sized(part);
+                self.eff_sizes.set_at(part, pos, v);
                 match part {
                     Part::SideBar => self.sidebar_visible = true,
                     Part::AuxBar => self.aux_visible = true,
@@ -200,9 +229,22 @@ impl Workbench {
         }
     }
 
+    /// The user sized `part` (at the panel's current orientation).
+    fn mark_sized(&mut self, part: Part) {
+        if part == Part::Panel && self.panel_position.is_vertical() {
+            self.panel_width_sized = true;
+        } else {
+            self.sized.insert(part);
+        }
+    }
+
     /// A double click on a sash: the part's default size again.
     pub(crate) fn reset_part_size(&mut self, part: Part, cx: &mut Context<Self>) {
-        self.sized.remove(&part);
+        if part == Part::Panel && self.panel_position.is_vertical() {
+            self.panel_width_sized = false;
+        } else {
+            self.sized.remove(&part);
+        }
         self.note_session_dirty(cx);
         cx.notify();
     }
@@ -219,21 +261,19 @@ impl Workbench {
         let Some(part) = self.focused_sized_part(window, cx) else {
             return;
         };
-        let (min, max) = PartSizes::limits(
-            part,
-            PANEL_POSITION,
-            self.available(part, self.row_extent(window)),
-        );
-        let current = self.eff_sizes.get(part);
+        let pos = self.panel_position;
+        let (min, max) =
+            PartSizes::limits(part, pos, self.available(part, self.row_extent(window)));
+        let current = self.eff_sizes.get_at(part, pos);
         let step = if grow {
             RESIZE_INCREMENT
         } else {
             -RESIZE_INCREMENT
         };
         let size = (current + step).clamp(min, max);
-        self.sizes.set(part, size);
-        self.sized.insert(part);
-        self.eff_sizes.set(part, size);
+        self.sizes.set_at(part, pos, size);
+        self.mark_sized(part);
+        self.eff_sizes.set_at(part, pos, size);
         self.note_session_dirty(cx);
         cx.notify();
     }
