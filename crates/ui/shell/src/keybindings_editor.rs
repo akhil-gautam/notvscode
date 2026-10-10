@@ -801,8 +801,11 @@ impl KeybindingsEditor {
     }
 
     /// Whether this editor is taking the keys as a chord being typed.
-    pub(crate) fn capturing(&self) -> bool {
-        self.widget.is_some() || (self.recording && self.kb_focus == KbFocus::Search)
+    pub(crate) fn capturing(&self, window: &Window, cx: &App) -> bool {
+        // An open widget captures only while it has the focus: one left open without it
+        // (focus taken back by a click) must not turn the keys typed elsewhere into a chord.
+        (self.widget.is_some() && self.widget_focus.contains_focused(window, cx))
+            || (self.recording && self.kb_focus == KbFocus::Search)
     }
 
     /// A key while [`Self::capturing`]: the chord is typed into the widget or the search.
@@ -1256,6 +1259,9 @@ impl KeybindingsEditor {
                     ed.select(pos, window, cx);
                     if e.click_count >= 2 {
                         ed.open_widget(WidgetMode::Define, window, cx);
+                        // The table's own focus-on-click runs after this and would take the
+                        // focus back from the widget.
+                        window.prevent_default();
                     }
                 }),
             )
@@ -1699,9 +1705,9 @@ impl Workbench {
     }
 
     /// The define widget or Record Keys takes the keys.
-    pub fn keybindings_capturing(&self, cx: &App) -> bool {
+    pub fn keybindings_capturing(&self, window: &Window, cx: &App) -> bool {
         self.keybindings_editor_active()
-            .is_some_and(|v| v.read(cx).capturing())
+            .is_some_and(|v| v.read(cx).capturing(window, cx))
     }
 
     pub(crate) fn keybindings_capture(

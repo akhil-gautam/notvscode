@@ -942,7 +942,7 @@ fn the_define_widget_cancels_on_blur_and_enter_elsewhere_writes_nothing(cx: &mut
     assert!(read(&h, cx, |e| e.widget()).is_none(), "the widget is gone");
     assert!(
         !h.window
-            .update(cx, |wb, _, cx| wb.keybindings_capturing(cx))
+            .update(cx, |wb, window, cx| wb.keybindings_capturing(window, cx))
             .unwrap()
     );
     cx.simulate_keystrokes(h.any, "l s enter");
@@ -1164,4 +1164,57 @@ fn row_texts_are_built_once_and_again_only_for_a_new_query(cx: &mut TestAppConte
     query(&h, cx, "workbench.action.togglePanel");
     h.bounds(cx, "kb-editor");
     assert!(builds(&h, cx) > first, "a new query rebuilds the spans");
+}
+
+/// Double-clicking a row opens the define widget and leaves it focused (the table's own
+/// focus-on-click must not take the focus back): moving the focus away closes it, and keys
+/// typed afterwards write nothing.
+#[gpui::test]
+fn a_double_clicked_row_leaves_the_define_widget_focused_and_blur_cancels_it(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let path = keybindings(&h, cx, "[\n]");
+    open(&h, cx);
+    query(&h, cx, "workbench.action.togglePanel");
+    let pos = position(&h, cx, "workbench.action.togglePanel", Some("cmd+j"));
+    let selector: &'static str = Box::leak(format!("kb-row-{pos}").into_boxed_str());
+    let bounds = h.bounds(cx, selector).expect("the row is drawn");
+    let at = bounds.center();
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    for click_count in [1, 2] {
+        vcx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        vcx.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count,
+        });
+    }
+    vcx.run_until_parked();
+    assert!(read(&h, cx, |e| e.widget()).is_some(), "the widget is open");
+    assert!(
+        h.window
+            .update(cx, |wb, window, cx| wb.keybindings_capturing(window, cx))
+            .unwrap(),
+        "the widget has the focus"
+    );
+    // The focus moves elsewhere: the widget goes, and typing writes nothing.
+    let ed = view(&h, cx);
+    h.window
+        .update(cx, |_, window, cx| {
+            ed.update(cx, |e, cx| e.focus_search(window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(read(&h, cx, |e| e.widget()).is_none(), "the widget is gone");
+    cx.simulate_keystrokes(h.any, "l s enter");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[\n]");
 }

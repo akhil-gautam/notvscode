@@ -133,7 +133,7 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     let capturing = window
         .root::<Workbench>()
         .flatten()
-        .is_some_and(|root| root.read(cx).keybindings_capturing(cx));
+        .is_some_and(|root| root.read(cx).keybindings_capturing(window, cx));
     if candidates.is_empty() && !capturing {
         return;
     }
