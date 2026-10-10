@@ -149,11 +149,14 @@ fn auto_sizing_splits_only_the_reference_when_the_sizes_differ() {
     assert!(near(grid.drag_sash(&[], 0, 250.), 250.));
     assert_rect(&grid, 1, r(0., 0., 750., 800.));
     assert!(grid.add(g(3), g(2), Right, Auto));
-    assert_rect(&grid, 1, r(0., 0., 750., 800.));
-    assert_rect(&grid, 2, r(750., 0., 125., 800.));
-    assert_rect(&grid, 3, r(875., 0., 125., 800.));
+    // Bundle over plan: `SplitView.addView` ends in `relayout()`, whose `resize` clamps every
+    // view to its minimum (`Mr(size, minimumSize, maximumSize)`) and takes the difference from
+    // the others, so the halves of 125 px become 220 px and the first group gives up 190 px.
+    // The plan's 750 / 125 / 125 left groups too narrow for a tab.
+    assert_rect(&grid, 1, r(0., 0., 560., 800.));
+    assert_rect(&grid, 2, r(560., 0., 220., 800.));
+    assert_rect(&grid, 3, r(780., 0., 220., 800.));
 }
-
 #[test]
 fn auto_sizing_distributes_everything_when_the_sizes_are_equal() {
     let grid = row3();
@@ -664,4 +667,55 @@ fn malformed_layouts_never_panic() {
     };
     let grid = Grid::from_layout(&nan, &mut counter());
     assert_rect(&grid, 1, r(0., 0., 500., 800.));
+}
+
+#[test]
+fn distribute_sizing_across_the_axis_keeps_the_references_size_at_the_parent_level() {
+    // `GridView.addView` replaces the reference by a branch that keeps the reference's size;
+    // the sizing applies only inside the new branch.
+    let mut grid = row2();
+    grid.drag_sash(&[], 0, 250.);
+    assert!(grid.add(g(3), g(2), Down, Distribute));
+    assert_rect(&grid, 1, r(0., 0., 750., 800.));
+    assert_rect(&grid, 2, r(750., 0., 250., 400.));
+    assert_rect(&grid, 3, r(750., 400., 250., 400.));
+    let mut split = row2();
+    split.drag_sash(&[], 0, 250.);
+    assert!(split.add(g(3), g(2), Down, Split));
+    assert_rect(&split, 1, r(0., 0., 750., 800.));
+    let mut auto = row2();
+    auto.drag_sash(&[], 0, 250.);
+    assert!(auto.add(g(3), g(2), Down, Auto));
+    assert_rect(&auto, 1, r(0., 0., 750., 800.));
+}
+
+#[test]
+fn a_group_is_never_left_under_its_minimum_by_a_structural_change() {
+    let mut grid = laid_out(1);
+    for n in 2..=4 {
+        assert!(grid.add(g(n), g(n - 1), Right, Auto));
+    }
+    for (_, rect) in grid.rects() {
+        assert!(rect.w >= MIN_GROUP_WIDTH - 0.5, "{rect:?}");
+    }
+    let mut stacked = laid_out(1);
+    for n in 2..=5 {
+        assert!(stacked.add(g(n), g(n - 1), Down, Auto));
+    }
+    for (_, rect) in stacked.rects() {
+        assert!(rect.h >= MIN_GROUP_HEIGHT - 0.5, "{rect:?}");
+    }
+    assert!(grid.remove(g(2), Auto));
+    for (_, rect) in grid.rects() {
+        assert!(rect.w >= MIN_GROUP_WIDTH - 0.5, "{rect:?}");
+    }
+}
+
+#[test]
+fn a_maximized_group_is_not_expanded() {
+    let mut grid = row3();
+    grid.expand(g(2));
+    assert!(grid.is_expanded(g(2)));
+    assert!(grid.maximize(g(2)));
+    assert!(!grid.is_expanded(g(2)));
 }

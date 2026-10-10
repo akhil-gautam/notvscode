@@ -522,6 +522,9 @@ pub struct Grid {
     height: f32,
     maximized: Option<GroupId>,
     revision: u64,
+    /// A container size was given (`layout`/`with_container`): structural changes then clamp
+    /// every view to its minimum, as `SplitView.addView` -> `relayout` -> `resize` does.
+    sized: bool,
 }
 
 impl Grid {
@@ -533,6 +536,7 @@ impl Grid {
             height: DEFAULT_HEIGHT,
             maximized: None,
             revision: 0,
+            sized: false,
         };
         grid.relayout(false);
         grid
@@ -606,7 +610,8 @@ impl Grid {
             return;
         }
         let (width, height) = (width.max(0.), height.max(0.));
-        if width == self.width && height == self.height {
+        let was_sized = std::mem::replace(&mut self.sized, true);
+        if was_sized && width == self.width && height == self.height {
             return;
         }
         self.width = width;
@@ -619,6 +624,7 @@ impl Grid {
         if width.is_finite() && height.is_finite() {
             self.width = width.max(0.);
             self.height = height.max(0.);
+            self.sized = true;
             self.relayout(false);
         }
         self
@@ -738,11 +744,9 @@ impl Grid {
                 vec![reference_child, new_child]
             };
             list[index].node = Node::Branch(pair);
-            if sizing == Sizing::Distribute {
-                equalise(list);
-            }
+            // The reference keeps its size at this level; sizing applies inside the new branch.
         }
-        self.relayout(false);
+        self.relayout(self.sized);
         true
     }
 
@@ -772,7 +776,7 @@ impl Grid {
         if list.len() == 1 {
             self.flatten(&path);
         }
-        self.relayout(false);
+        self.relayout(self.sized);
         true
     }
 
@@ -1013,8 +1017,14 @@ impl Grid {
         self.relayout(false);
     }
 
+    pub fn is_sized(&self) -> bool {
+        self.sized
+    }
+
     pub fn is_expanded(&self, id: GroupId) -> bool {
-        self.len() > 1 && is_expanded_in(&self.root, self.axis, id).unwrap_or(false)
+        self.len() > 1
+            && self.maximized.is_none()
+            && is_expanded_in(&self.root, self.axis, id).unwrap_or(false)
     }
 
     /// `areViewsDistributed` for the branch at `path`.
@@ -1051,6 +1061,7 @@ impl Grid {
             height: DEFAULT_HEIGHT,
             maximized: None,
             revision: 0,
+            sized: false,
         };
         // A root with a single branch child is that branch.
         while grid.root.len() == 1 && matches!(grid.root[0].node, Node::Branch(_)) {

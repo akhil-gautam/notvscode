@@ -3,7 +3,7 @@
 //! of side-by-side groups (split right, focus by index, move between groups, empty groups
 //! closing themselves) and, with [`Grid`], the 2D arrangement of nested rows and columns.
 //! Documents are opaque ids; the shell owns the documents.
-use crate::grid::{Axis, Direction, Grid, Layout, Rect, Sizing};
+use crate::grid::{Axis, Direction, Grid, Layout, MIN_GROUP_HEIGHT, MIN_GROUP_WIDTH, Rect, Sizing};
 use std::fmt::Debug;
 
 /// Minimum share of the row a group keeps when resized.
@@ -230,6 +230,8 @@ pub struct EditorGroups<D> {
     /// Most recently active group first (VS Code `GroupsOrder.MOST_RECENTLY_ACTIVE`).
     group_mru: Vec<GroupId>,
     next_id: u32,
+    /// `workbench.editor.splitSizing`, applied when a group closes.
+    split_sizing: Sizing,
 }
 
 impl<D: Copy + PartialEq + Debug> Default for EditorGroups<D> {
@@ -248,7 +250,13 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
             active: 0,
             group_mru: vec![GroupId(1)],
             next_id: 2,
+            split_sizing: Sizing::Auto,
         }
+    }
+
+    /// `workbench.editor.splitSizing` (`getSplitSizingStyle`) for groups that close.
+    pub fn set_split_sizing(&mut self, sizing: Sizing) {
+        self.split_sizing = sizing;
     }
 
     pub fn groups(&self) -> &[Group<D>] {
@@ -287,10 +295,31 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
 
     /// Make group `index` the active one, first in the group MRU.
     fn set_active_group(&mut self, index: usize) {
-        self.active = index;
         let id = self.groups[index].id;
+        let changed = self.groups.get(self.active).map(|g| g.id) != Some(id);
+        self.active = index;
+        if changed {
+            self.restore_group(id);
+        }
         self.group_mru.retain(|g| *g != id);
         self.group_mru.insert(0, id);
+    }
+
+    /// `doRestoreGroup`: activating a group leaves maximize (unless it is the maximized one)
+    /// and expands a group that sits at its minimum width or height.
+    fn restore_group(&mut self, id: GroupId) {
+        if self.grid.maximized().is_some_and(|m| m != id) {
+            self.grid.exit_maximize();
+        }
+        if self.groups.len() > 1
+            && self.grid.is_sized()
+            && self.grid.maximized().is_none()
+            && let Some(r) = self.grid.rect(id)
+            && (r.w <= MIN_GROUP_WIDTH + 0.01 || r.h <= MIN_GROUP_HEIGHT + 0.01)
+        {
+            self.grid.expand(id);
+            self.sizes = self.grid.root_shares();
+        }
     }
 
     /// Open `doc` in group `group` (the active group when `None`) and focus that group.
@@ -401,7 +430,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
     /// recently active remaining one (VS Code `doRemoveEmptyGroup`).
     fn remove_group(&mut self, index: usize) {
         let id = self.groups[index].id;
-        self.grid.remove(id, Sizing::Auto);
+        self.grid.remove(id, self.split_sizing);
         self.groups.remove(index);
         self.group_mru.retain(|g| *g != id);
         if self.active == index {
@@ -447,11 +476,12 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         self.group_mru.push(id);
         // Halving a group already at its minimum would leave two groups too narrow to
         // resize: VS Code's grid takes the space from the other groups instead.
-        if self
-            .grid
-            .root_shares()
-            .iter()
-            .any(|s| *s < MIN_GROUP_FRACTION)
+        if !self.grid.is_sized()
+            && self
+                .grid
+                .root_shares()
+                .iter()
+                .any(|s| *s < MIN_GROUP_FRACTION)
         {
             self.grid.reset_sash(&[]);
         }
@@ -500,14 +530,18 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
             .collect();
         let mut arrived = Vec::new();
         for (doc, sticky) in tabs {
-            if self.groups[into].contains(doc) {
-                continue;
+            // `mergeGroup`: a duplicate takes the next merge index unless it is pinned there.
+            if let Some(at) = self.groups[into].index_of(doc) {
+                if self.groups[into].is_sticky(at) {
+                    continue;
+                }
+                self.groups[into].close(doc);
             }
             let end = self.groups[into].tabs.len();
             self.groups[into].open_at(doc, OpenMode::Pinned, Some(end), sticky);
             arrived.push(doc);
         }
-        let show = source_active.filter(|d| arrived.contains(d)).or(kept);
+        let show = if was_active { source_active } else { None }.or(kept);
         if let Some(i) = show.and_then(|d| self.groups[into].index_of(d)) {
             self.groups[into].set_active(i);
         }
@@ -632,7 +666,10 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         }
         match how {
             Arrange::Maximize => {
-                self.grid.maximize(id);
+                // `maximizeView(group), group.focus()`.
+                if self.grid.maximize(id) {
+                    self.set_active_group(group);
+                }
             }
             Arrange::Expand => self.grid.expand(id),
             Arrange::Distribute => self.grid.distribute(),
@@ -718,8 +755,12 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
                 created.push(id);
                 id
             })
-        })
-        .with_container(width, height);
+        });
+        let grid = if self.grid.is_sized() {
+            grid.with_container(width, height)
+        } else {
+            grid
+        };
         self.next_id = next;
         for id in created {
             self.groups.push(Group::new(id));

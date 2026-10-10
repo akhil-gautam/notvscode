@@ -157,31 +157,44 @@ fn merging_moves_the_tabs_to_the_end_of_the_target_and_removes_the_source() {
 }
 
 #[test]
-fn merging_skips_a_tab_the_target_already_has() {
-    let mut g = two_groups(&['a', 'b'], &['b', 'c']);
+fn merging_moves_a_tab_the_target_already_has_to_the_merge_position_unless_it_is_pinned() {
+    // Bundle `mergeGroup`: `r.contains(u) && (r.isSticky(u) || preserveExistingIndex) ||
+    // (m = c, c++)`: a duplicate that is not pinned takes the next merge index.
+    let mut g = two_groups(&['a', 'b', 'c'], &['a', 'd']);
     let arrived = g.merge_group(1, 0);
-    assert_eq!(arrived, vec!['c']);
-    assert_eq!(
-        g.groups()[0]
-            .tabs()
-            .iter()
-            .map(|t| t.doc)
-            .collect::<String>(),
-        "abc"
-    );
+    assert_eq!(arrived, vec!['a', 'd']);
+    assert_eq!(docs(&g, 0), "bcad");
+    // A pinned duplicate stays where it is.
+    let mut g = two_groups(&['a', 'b', 'c'], &['a', 'd']);
+    g.stick(0, 'a');
+    g.merge_group(1, 0);
+    assert_eq!(docs(&g, 0), "abcd");
 }
 
+fn docs(g: &EditorGroups<char>, group: usize) -> String {
+    g.groups()[group].tabs().iter().map(|t| t.doc).collect()
+}
 #[test]
-fn merging_keeps_the_targets_active_tab_unless_the_source_was_active() {
-    // The source's active tab (d) arrives and becomes active.
+fn merging_activates_the_moved_tab_only_when_the_source_group_was_the_active_one() {
+    // Bundle `mergeGroup`: `inactive = !source.isActive(editor) || activeGroup !== source`.
+    // The source's active tab arrives but the target keeps its own: group 0 is active.
     let mut g = two_groups(&['a', 'b'], &['c', 'd']);
     g.activate(0, 0);
     g.merge_group(1, 0);
+    assert_eq!(g.groups()[0].active_doc(), Some('a'));
+    // The source group is the active one: its active tab shows, even if the target had it.
+    let mut g = two_groups(&['a', 'b'], &['c', 'd']);
+    assert_eq!(g.active_index(), 1);
+    g.merge_group(1, 0);
     assert_eq!(g.groups()[0].active_doc(), Some('d'));
-    // The source's active tab is one the target already has: the target keeps its own.
     let mut g = two_groups(&['a', 'b'], &['c', 'a']);
     g.activate(0, 1);
-    assert_eq!(g.groups()[0].active_doc(), Some('b'));
+    g.activate(1, 1);
+    g.merge_group(1, 0);
+    assert_eq!(g.groups()[0].active_doc(), Some('a'));
+    // A source that is not active and whose active tab is one the target has: target keeps.
+    let mut g = two_groups(&['a', 'b'], &['c', 'a']);
+    g.activate(0, 1);
     g.merge_group(1, 0);
     assert_eq!(g.groups()[0].active_doc(), Some('b'));
     // The merge activates the target group when the source group was the active one.
@@ -189,13 +202,11 @@ fn merging_keeps_the_targets_active_tab_unless_the_source_was_active() {
     assert_eq!(g.active_index(), 1);
     g.merge_group(1, 0);
     assert_eq!(g.active_index(), 0);
-    // And leaves it alone when it was not.
     let mut g = two_groups(&['a'], &['b']);
     g.focus_group(0);
     g.merge_group(1, 0);
     assert_eq!(g.active_index(), 0);
 }
-
 #[test]
 fn merge_all_collapses_the_grid_to_one_group_holding_every_tab() {
     let mut g = row_with_tabs(3);
@@ -203,16 +214,16 @@ fn merge_all_collapses_the_grid_to_one_group_holding_every_tab() {
     g.focus_group(0);
     g.merge_all(0);
     assert_eq!(g.len(), 1);
-    assert_eq!(show(&g), ">[a c *b]");
+    // The active group's visible tab stays (`inactive: true` for the others' tabs).
+    assert_eq!(show(&g), ">[*a c b]");
     assert_eq!(g.sizes(), &[1.0]);
     // Merging into a later group appends the others in recency order.
     let mut h = row_with_tabs(3);
     h.focus_group(0);
     h.focus_group(1);
     h.merge_all(1);
-    assert_eq!(show(&h), ">[b a *c]");
+    assert_eq!(show(&h), ">[*b a c]");
 }
-
 #[test]
 fn removing_the_active_group_activates_the_most_recently_active_one() {
     let mut g = row_with_tabs(3);
@@ -409,4 +420,69 @@ fn set_orientation_flips_two_columns_into_two_rows() {
     assert_rect(&g, 1, (0., 400., 1000., 400.));
     g.set_orientation(Axis::Horizontal);
     assert_rect(&g, 1, (500., 0., 500., 800.));
+}
+
+#[test]
+fn activating_a_group_leaves_maximize_first() {
+    // `doSetGroupActive` -> `doRestoreGroup`: `hasMaximizedGroup() && !isGroupMaximized(e) &&
+    // unmaximizeGroup()`.
+    let mut g = row(2);
+    g.arrange(Arrange::Maximize, 0);
+    assert!(g.is_maximized());
+    g.focus_group(1);
+    assert!(!g.is_maximized());
+    assert!(g.rect_of(1).is_some_and(|r| r.w > 0.));
+    // Activating the maximized group itself keeps it maximized.
+    g.arrange(Arrange::Maximize, 1);
+    g.focus_group(1);
+    assert!(g.is_maximized());
+    // Every way of activating counts: clicking a tab, opening in a group, cycling.
+    let mut h = row_with_tabs(2);
+    h.arrange(Arrange::Maximize, 0);
+    assert_eq!(h.active_index(), 0, "maximize focuses the group");
+    h.activate(1, 0);
+    assert!(!h.is_maximized());
+    h.arrange(Arrange::Maximize, 1);
+    h.open('z', Pinned, Some(0));
+    assert!(!h.is_maximized());
+}
+
+#[test]
+fn activating_a_group_at_its_minimum_expands_it() {
+    // `doRestoreGroup`: a group at its minimum width or height is expanded.
+    let mut g = row(3);
+    g.arrange(Arrange::Expand, 0);
+    assert_rect(&g, 1, (560., 0., 220., 800.));
+    g.focus_group(1);
+    assert!(g.is_group_expanded(1));
+    assert_rect(&g, 1, (220., 0., 560., 800.));
+}
+
+#[test]
+fn a_group_at_its_minimum_on_a_wide_editor_does_not_re_equalise_the_row() {
+    let mut g = row(2);
+    g.layout(5000., 800.);
+    g.drag_sash(&[], 0, 2280.);
+    assert_rect(&g, 1, (4780., 0., 220., 800.));
+    let before = g.rect_of(1).unwrap();
+    g.add_group(0, Right, Auto);
+    assert_eq!(g.len(), 3);
+    assert!(
+        near(g.rect_of(2).unwrap().w, before.w),
+        "the 220 px group keeps its size"
+    );
+}
+
+#[test]
+fn closing_a_group_follows_the_configured_split_sizing() {
+    use nv_workspace::Sizing;
+    let mut g = row(3);
+    g.drag_sash(&[], 0, 100.);
+    g.set_split_sizing(Sizing::Distribute);
+    g.close_group(1);
+    let w = g.rect_of(0).unwrap().w;
+    assert!(
+        near(w, g.rect_of(1).unwrap().w),
+        "distribute equalises the rest"
+    );
 }
