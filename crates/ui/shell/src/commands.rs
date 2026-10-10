@@ -76,6 +76,8 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::editor_picker::register_editor_picker_commands(reg);
     crate::statusbar::register_status_commands(reg);
     crate::notifications::register_notification_commands(reg);
+    crate::centered_layout::register(reg);
+    crate::focus_parts::register(reg);
     reg.register(
         meta(
             "workbench.action.toggleSidebarVisibility",

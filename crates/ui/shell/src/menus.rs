@@ -453,7 +453,9 @@ impl crate::Workbench {
             | u16::from(self.nav.selections.can_go_forward()) << 4
             | u16::from(self.recently_closed.can_reopen()) << 5
             | u16::from(self.nav.edits.can_go_last()) << 6
-            | u16::from(self.status.visible) << 7;
+            | u16::from(self.status.visible) << 7
+            | u16::from(self.is_centered()) << 8
+            | u16::from(self.fullscreen) << 9;
         // Every value `menu_context` reads that is not a window fact is a setting: the
         // settings revision covers all of them without reading any.
         let fingerprint = (mask, self.settings.revision());

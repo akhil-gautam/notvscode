@@ -576,6 +576,35 @@ impl Grid {
         false
     }
 
+    /// Whether two groups sit side by side in some row, as `centerMainEditorLayout` reads
+    /// `getLayout()`: with the root laid along x, more than one root child; with the root
+    /// stacked, some child branch with more than one group.
+    pub fn has_side_by_side(&self) -> bool {
+        match self.axis {
+            Axis::Horizontal => self.root.len() > 1,
+            Axis::Vertical => self
+                .root
+                .iter()
+                .any(|c| matches!(&c.node, Node::Branch(b) if b.len() > 1)),
+        }
+    }
+
+    /// The narrowest the groups can be drawn: one group's minimum while one fills the
+    /// area (maximized), else what every column needs.
+    pub fn min_width(&self) -> f32 {
+        if self.maximized.is_some() {
+            return MIN_GROUP_WIDTH;
+        }
+        let mins = self
+            .root
+            .iter()
+            .map(|c| min_along(&c.node, self.axis.other(), Axis::Horizontal));
+        match self.axis {
+            Axis::Horizontal => mins.sum(),
+            Axis::Vertical => mins.fold(0., f32::max),
+        }
+    }
+
     pub fn contains(&self, id: GroupId) -> bool {
         contains(&self.root, id)
     }

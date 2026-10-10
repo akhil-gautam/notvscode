@@ -186,7 +186,7 @@ impl Workbench {
         // `r = hasFocus(editor part) || activeElement === body; activateGroup(a); r &&
         // a.focus()`: the new group is active either way, but only takes the keyboard focus
         // when the editor part had it (or nothing did).
-        let had_focus = self.focused_part(w, cx).is_none();
+        let had_focus = self.focused_sized_part(w, cx).is_none();
         let active = self.groups.active_index();
         let at = self.groups.add_group(active, dir, self.split_sizing());
         self.groups.focus_group(at);

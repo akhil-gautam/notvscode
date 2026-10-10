@@ -71,6 +71,13 @@ pub struct Workbench {
     pub diff_side_by_side: Option<bool>,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
     pub aux_visible: bool,
+    /// Centered Layout as asked for (`MAIN_EDITOR_CENTERED`); [`Workbench::is_centered`] is
+    /// the flag after the auto-resize rule.
+    pub(crate) centered: bool,
+    /// The margins a drag stored.
+    pub(crate) centered_layout: crate::centered_layout::CenteredLayout,
+    /// The window is in full screen (`isFullscreen`), as of the last render or toggle.
+    pub(crate) fullscreen: bool,
     /// Open documents, each shown in one editor group.
     pub documents: Vec<Document>,
     /// Document ids, least recently active first (VS Code's MRU editor order).
@@ -475,6 +482,9 @@ impl Workbench {
             quick_diffs: Default::default(),
             diff_side_by_side: None,
             aux_visible: true,
+            centered: false,
+            centered_layout: Default::default(),
+            fullscreen: false,
             documents: Vec::new(),
             mru: Vec::new(),
             next_doc_id: 1,
@@ -651,6 +661,7 @@ impl Workbench {
         self.write_references_context(&mut view);
         self.write_nav_context(&mut view);
         self.write_part_context(&mut view);
+        self.write_layout_context(&mut view, chat.is_true("inChat"));
         self.write_settings_context(&mut view, cx);
         self.write_notification_context(&mut view);
         self.write_open_editors_context(&mut view);

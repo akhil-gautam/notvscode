@@ -3,6 +3,7 @@ pub mod activity_bar;
 pub mod branch_picker;
 pub mod breadcrumb_picker;
 pub mod breadcrumbs;
+pub mod centered_layout;
 pub mod chat;
 pub mod code_actions;
 pub mod commands;
@@ -20,6 +21,7 @@ pub mod explorer;
 pub mod explorer_clipboard;
 pub mod explorer_ops;
 pub mod file_icons;
+pub mod focus_parts;
 pub mod folder;
 pub mod format;
 pub mod globals;
@@ -113,7 +115,11 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 152] = [
+pub const CONTEXT_KEYS: [&str; 156] = [
+    "isCenteredLayout",
+    "isFullscreen",
+    "sideBarFocus",
+    "auxiliaryBarFocus",
     "openEditorsVisible",
     "openEditorsFocus",
     "workbench.explorer.openEditorsView.active",

@@ -60,9 +60,7 @@ workbench.action.tasks.runTask
 workbench.action.terminal.newInNewWindow
 workbench.action.terminal.runActiveFile
 workbench.action.terminal.runSelectedText
-workbench.action.toggleCenteredLayout
 workbench.action.toggleDevTools
-workbench.action.toggleFullScreen
 workbench.action.toggleMultiCursorModifier
 workbench.action.toggleSidebarPosition
 workbench.action.toggleZenMode

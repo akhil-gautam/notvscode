@@ -719,3 +719,27 @@ fn a_maximized_group_is_not_expanded() {
     assert!(grid.maximize(g(2)));
     assert!(!grid.is_expanded(g(2)));
 }
+
+#[test]
+fn side_by_side_follows_getlayout_of_centermaineditorlayout() {
+    // One group, and groups stacked on top of each other: nothing is side by side.
+    let mut stacked = laid_out(1);
+    assert!(!stacked.has_side_by_side());
+    stacked.set_axis(Axis::Vertical);
+    assert!(stacked.add(g(2), g(1), Down, Auto));
+    assert!(!stacked.has_side_by_side());
+    // Two columns, and a stacked root with one row holding two groups.
+    assert!(row2().has_side_by_side());
+    assert!(stacked.add(g(3), g(2), Right, Auto));
+    assert!(stacked.has_side_by_side());
+}
+
+#[test]
+fn the_minimum_width_is_what_every_column_needs() {
+    assert_eq!(laid_out(1).min_width(), MIN_GROUP_WIDTH);
+    assert_eq!(row3().min_width(), 3. * MIN_GROUP_WIDTH);
+    assert_eq!(t_shape().min_width(), 2. * MIN_GROUP_WIDTH);
+    let mut maximized = row3();
+    assert!(maximized.maximize(g(2)));
+    assert_eq!(maximized.min_width(), MIN_GROUP_WIDTH);
+}

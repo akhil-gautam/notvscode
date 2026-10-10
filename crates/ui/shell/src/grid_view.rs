@@ -2,6 +2,7 @@
 //! (nested rows and columns), a sash sits on every boundary and a maximized group fills the
 //! card. The geometry is read from the grid once per change (`Grid::revision`), not rebuilt
 //! per frame.
+use crate::centered_layout::Side;
 use crate::{
     globals::ThemeExt,
     layout::{ACTIVITY_BAR_WIDTH, CARD_MARGIN, STATUS_BAR_HEIGHT, TITLE_BAR_HEIGHT},
@@ -117,7 +118,8 @@ impl Workbench {
     /// back the geometry, rebuilt only when the grid changed.
     fn grid_geometry(&mut self, window: &Window) -> Rc<GridGeometry> {
         let (w, h) = self.editor_extent(window);
-        self.groups.layout(w, h);
+        let (left, right) = self.centered_margins_for(w);
+        self.groups.layout((w - left - right).max(0.), h);
         let revision = self.groups.grid().revision();
         if let Some((seen, geometry)) = &*self.grid_geometry.borrow()
             && *seen == revision
@@ -160,6 +162,7 @@ impl Workbench {
         let border = color(t, "editorGroup.border");
         let sash_style = self.sash_style(cx);
         let sash_size = self.sash_sizes().0;
+        let (margin_left, margin_right) = self.centered_margins(window);
         let mut container = div()
             .id("editor-grid")
             .relative()
@@ -222,7 +225,86 @@ impl Workbench {
                     .w(px(spec.rect.w))
             });
         }
-        container.into_any_element()
+        if margin_left == 0. && margin_right == 0. && !self.is_centered() {
+            return container.into_any_element();
+        }
+        self.centered_frame(container, margin_left, margin_right, window, cx)
+    }
+
+    /// The grid between its two margins (Centered Layout): the margins are painted with
+    /// `editorPane.background` (nothing when the theme has none) and each carries a sash.
+    fn centered_frame(
+        &self,
+        grid: gpui::Stateful<gpui::Div>,
+        left: f32,
+        right: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fill = cx
+            .theme()
+            .color("editorPane.background")
+            .map(crate::theme_ext::hsla_of);
+        let (sash_size, _) = self.sash_sizes();
+        let style = self.sash_style(cx);
+        let margin_sash = |n: usize, window: &mut Window, cx: &mut Context<Self>| {
+            let workbench = cx.entity().downgrade();
+            sash(
+                ElementId::Name(format!("margin-sash:{n}").into()),
+                SashAxis::Vertical,
+                style,
+                move |_, cx| {
+                    workbench.update(cx, |wb, cx| wb.reset_margins(cx)).ok();
+                },
+                window,
+                cx,
+            )
+            .debug_selector(move || format!("margin-sash-{n}"))
+            .absolute()
+            .top_0()
+            .h_full()
+            .w(px(sash_size))
+        };
+        let margin = |n: usize| {
+            div()
+                .debug_selector(move || format!("margin-{n}"))
+                .absolute()
+                .top_0()
+                .h_full()
+                .when_some(fill, |d, c| d.bg(c))
+        };
+        div()
+            .id("centered-layout")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .on_drag_move(cx.listener(|wb, ev: &DragMoveEvent<SashDrag>, _, cx| {
+                let ElementId::Name(name) = &ev.drag(cx).id else {
+                    return;
+                };
+                let side = match name.as_ref() {
+                    "margin-sash:0" => Side::Left,
+                    "margin-sash:1" => Side::Right,
+                    _ => return,
+                };
+                let pointer = (ev.event.position.x - ev.bounds.origin.x).as_f32();
+                let width = ev.bounds.size.width.as_f32();
+                wb.drag_margin(side, pointer, width, ev.event.modifiers.alt, cx);
+            }))
+            .child(margin(0).left_0().w(px(left)))
+            .child(margin(1).right_0().w(px(right)))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .left(px(left))
+                    .right(px(right))
+                    .child(grid),
+            )
+            .child(margin_sash(0, window, cx).left(px(left - sash_size / 2.)))
+            .child(margin_sash(1, window, cx).right(px(right - sash_size / 2.)))
+            .into_any_element()
     }
 
     /// A drag of a grid sash: the pointer is at `ev`'s position inside the grid `ev.bounds`.

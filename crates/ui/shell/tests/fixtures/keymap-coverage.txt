@@ -1,6 +1,6 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 357 implemented, 646 deferred
+# commands: 360 implemented, 643 deferred
 # when keys: 124 implemented, 311 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
@@ -265,6 +265,8 @@ implemented workbench.action.focusFifthEditorGroup
 implemented workbench.action.focusFirstEditorGroup
 implemented workbench.action.focusFourthEditorGroup
 implemented workbench.action.focusLeftGroup
+implemented workbench.action.focusNextPart
+implemented workbench.action.focusPreviousPart
 implemented workbench.action.focusRightGroup
 implemented workbench.action.focusSecondEditorGroup
 implemented workbench.action.focusSeventhEditorGroup
@@ -347,6 +349,7 @@ implemented workbench.action.terminal.split
 implemented workbench.action.terminal.toggleTerminal
 implemented workbench.action.toggleAuxiliaryBar
 implemented workbench.action.toggleEditorGroupLayout
+implemented workbench.action.toggleFullScreen
 implemented workbench.action.toggleMaximizeEditorGroup
 implemented workbench.action.togglePanel
 implemented workbench.action.toggleSidebarVisibility
@@ -895,8 +898,6 @@ deferred workbench.action.files.openFolderViaWorkspace
 deferred workbench.action.files.openLocalFileFolder
 deferred workbench.action.files.revealActiveFileInWindows
 deferred workbench.action.files.saveLocalFile
-deferred workbench.action.focusNextPart
-deferred workbench.action.focusPreviousPart
 deferred workbench.action.hideComment
 deferred workbench.action.interactivePlayground.arrowDown
 deferred workbench.action.interactivePlayground.arrowUp
@@ -985,7 +986,6 @@ deferred workbench.action.terminal.toggleFindRegex
 deferred workbench.action.terminal.toggleFindWholeWord
 deferred workbench.action.terminal.triggerSuggest
 deferred workbench.action.toggleDevTools
-deferred workbench.action.toggleFullScreen
 deferred workbench.action.toggleZenMode
 deferred workbench.action.zoomIn
 deferred workbench.action.zoomOut

@@ -212,7 +212,7 @@ impl Workbench {
     }
 
     /// The part the keyboard focus is in, if it is one of the three.
-    pub(crate) fn focused_part(&self, window: &Window, cx: &gpui::App) -> Option<Part> {
+    pub(crate) fn focused_sized_part(&self, window: &Window, cx: &gpui::App) -> Option<Part> {
         let handle = window.focused(cx)?;
         self.part_of_focus(&handle, cx)
     }
@@ -220,7 +220,7 @@ impl Workbench {
     /// `workbench.action.increaseViewSize` and `decreaseViewSize`: the focused part grows or
     /// shrinks by [`RESIZE_INCREMENT`], within its limits.
     pub fn resize_focused_part(&mut self, grow: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(part) = self.focused_part(window, cx) else {
+        let Some(part) = self.focused_sized_part(window, cx) else {
             return;
         };
         let (min, max) = PartSizes::limits(
@@ -241,20 +241,6 @@ impl Workbench {
         self.note_session_dirty(cx);
         cx.notify();
     }
-
-    /// `workbench.action.focusSideBar`: the side bar's view takes the focus, showing the
-    /// side bar first if it was hidden.
-    pub fn focus_side_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::search_view::SidebarView;
-        match self.sidebar_view {
-            SidebarView::Search => self.show_search(window, cx),
-            SidebarView::Scm => self.show_scm(window, cx),
-            view @ (SidebarView::RunAndDebug
-            | SidebarView::Extensions
-            | SidebarView::References) => self.show_sidebar_view(view, window, cx),
-            SidebarView::Explorer => self.focus_explorer(window, cx),
-        }
-    }
 }
 
 pub(crate) fn register_sash_commands(reg: &mut nv_command::Registry<crate::globals::AppHandler>) {
@@ -272,12 +258,5 @@ pub(crate) fn register_sash_commands(reg: &mut nv_command::Registry<crate::globa
         "Decrease Current View Size",
         None,
         |wb, window, cx| wb.resize_focused_part(false, window, cx),
-    );
-    register_on_workbench(
-        reg,
-        "workbench.action.focusSideBar",
-        "Focus into Primary Side Bar",
-        Some("View"),
-        |wb, window, cx| wb.focus_side_bar(window, cx),
     );
 }
