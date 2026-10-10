@@ -39,7 +39,7 @@ fn convert_indentation_to_spaces_keeps_alignment_inside_lines() {
     let edits = convert_indentation(&Rope::from_str(text), true, 4);
     assert_eq!(
         apply(text, &edits),
-        "    foo\t= 1\n        bar\n    baz\nqux\t1\n"
+        "    foo\t= 1\n        bar\n     baz\nqux\t1\n"
     );
 }
 
@@ -155,4 +155,24 @@ fn change_tab_display_size_keeps_the_indent_size() {
     assert_eq!((ed.options.tab_size, ed.options.indent_size), (8, Some(4)));
     ed.set_tab_display_size(4);
     assert_eq!((ed.options.tab_size, ed.options.indent_size), (4, None));
+}
+
+/// Bundle `s5o` (the `indentationToSpaces`/`ToTabs` commands): the leading whitespace is
+/// rewritten as text, each tab to `tabSize` spaces, or each run of `tabSize` spaces to a tab,
+/// so mixed indentation is not re-measured by tab stops; whitespace-only lines convert too.
+#[test]
+fn convert_indentation_replaces_text_like_the_bundle_for_mixed_and_blank_lines() {
+    let text = "  \ta\n\t\t\n        \n   \tb\n";
+    let spaces = convert_indentation(&Rope::from_str(text), true, 4);
+    assert_eq!(
+        apply(text, &spaces),
+        "      a\n        \n        \n       b\n"
+    );
+    let tabs = convert_indentation(&Rope::from_str(text), false, 4);
+    assert_eq!(apply(text, &tabs), "  \ta\n\t\t\n\t\t\n   \tb\n");
+    let six = "      x\n";
+    assert_eq!(
+        apply(six, &convert_indentation(&Rope::from_str(six), false, 4)),
+        "\t  x\n"
+    );
 }

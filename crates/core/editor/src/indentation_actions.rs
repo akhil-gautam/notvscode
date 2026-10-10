@@ -40,10 +40,13 @@ fn leading_ws(line: &str) -> &str {
     &line[..end]
 }
 
-/// The edits that make every line's leading whitespace spaces (or tabs and the spaces that
-/// do not fill one), by columns at `tab_size`. Whitespace after text is left alone, so
-/// alignment inside a line survives.
+/// The edits of VS Code's Convert Indentation to Spaces / Tabs (`s5o`): in each line's
+/// leading whitespace (the whole of a whitespace-only line) every tab becomes `tab_size`
+/// spaces, or every run of `tab_size` spaces becomes a tab, left to right. The text is
+/// replaced, not re-measured by tab stops, so mixed indentation converts as VS Code does.
+/// Whitespace after text is left alone, so alignment inside a line survives.
 pub fn convert_indentation(rope: &Rope, to_spaces: bool, tab_size: u32) -> Vec<TextEdit> {
+    let run = " ".repeat(tab_size as usize);
     let mut edits = Vec::new();
     for row in 0..rope.len_lines() {
         let line = rope.line_text(row);
@@ -51,7 +54,13 @@ pub fn convert_indentation(rope: &Rope, to_spaces: bool, tab_size: u32) -> Vec<T
         if ws.is_empty() {
             continue;
         }
-        let new = indent_of(width_of(ws, tab_size), tab_size, to_spaces);
+        let new = if to_spaces {
+            ws.replace('\t', &run)
+        } else if run.is_empty() {
+            ws.to_string()
+        } else {
+            ws.replace(&run, "\t")
+        };
         if new != ws {
             let start = rope.line_range(row).start;
             edits.push(TextEdit {
