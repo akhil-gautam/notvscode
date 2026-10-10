@@ -750,3 +750,58 @@ fn a_workspace_color_theme_applies_when_that_window_is_active(cx: &mut TestAppCo
     cx.run_until_parked();
     assert_eq!(theme_name(cx), "Quiet Light");
 }
+
+/// Bundle `toggleLightDarkThemes`: a high contrast theme toggles to the high contrast
+/// preferences, and nothing is written when the preference names no theme.
+#[gpui::test]
+fn the_toggle_maps_high_contrast_and_skips_unknown_preferences(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let user = user_settings(
+        &h,
+        cx,
+        "{ \"workbench.colorTheme\": \"Dark High Contrast\", \"workbench.preferredHighContrastLightColorTheme\": \"Light High Contrast\", \"workbench.preferredHighContrastColorTheme\": \"Dark High Contrast\" }",
+    );
+    assert_eq!(theme_name(cx), "Default High Contrast");
+    run(&h, cx, "workbench.action.toggleLightDarkThemes");
+    assert_eq!(theme_name(cx), "Default High Contrast Light");
+    run(&h, cx, "workbench.action.toggleLightDarkThemes");
+    assert_eq!(theme_name(cx), "Default High Contrast");
+    // An unknown preferred theme: no write, no change.
+    std::fs::write(
+        &user,
+        "{ \"workbench.colorTheme\": \"Abyss\", \"workbench.preferredLightColorTheme\": \"No Such Theme\" }",
+    )
+    .unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    let before = std::fs::read_to_string(&user).unwrap();
+    run(&h, cx, "workbench.action.toggleLightDarkThemes");
+    assert_eq!(std::fs::read_to_string(&user).unwrap(), before);
+    assert_eq!(theme_name(cx), "Abyss");
+}
+
+#[gpui::test]
+fn the_toggle_refusal_has_an_open_settings_button(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    user_settings(&h, cx, "{ \"window.autoDetectColorScheme\": true }");
+    run(&h, cx, "workbench.action.toggleLightDarkThemes");
+    let actions = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .last()
+                .map(|n| n.actions().primary.iter().map(|a| a.label.clone()).collect::<Vec<_>>())
+        })
+        .unwrap();
+    assert_eq!(actions, Some(vec!["Open Settings".to_string()]));
+    run(&h, cx, "workbench.action.openAutoDetectColorSchemeSettings");
+    let state = h
+        .window
+        .update(cx, |wb, _, cx| wb.settings_editor_state(cx))
+        .unwrap();
+    assert_eq!(
+        state.map(|(_, q)| q).as_deref(),
+        Some("window.autoDetectColorScheme")
+    );
+}

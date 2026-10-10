@@ -18,6 +18,7 @@ use nv_settings::SettingsStore;
 use std::path::{Path, PathBuf};
 
 pub const COLOR_THEME: &str = "workbench.colorTheme";
+pub const OPEN_AUTO_DETECT_SETTING: &str = "workbench.action.openAutoDetectColorSchemeSettings";
 pub const AUTO_DETECT: &str = "window.autoDetectColorScheme";
 pub const AUTO_DETECT_HIGH_CONTRAST: &str = "window.autoDetectHighContrast";
 pub const PREFERRED_DARK: &str = "workbench.preferredDarkColorTheme";
@@ -42,6 +43,8 @@ pub mod strings {
     pub const TOGGLE_TITLE: &str = "Toggle between Light/Dark Themes";
 
     /// `{0}` is the setting id.
+    pub const OPEN_SETTINGS: &str = "Open Settings";
+
     pub fn cannot_toggle(setting: &str) -> String {
         format!(
             "Cannot toggle between light and dark themes when `{setting}` is enabled in settings."
@@ -255,20 +258,57 @@ impl Workbench {
         }
     }
 
-    /// `workbench.action.toggleLightDarkThemes`: the preferred light theme when the current
-    /// one is dark, else the preferred dark theme; refused while auto-detect is on.
+    /// `workbench.action.toggleLightDarkThemes`: the preferred theme for the other mode (light
+    /// to `preferredDarkColorTheme`, dark to `preferredLightColorTheme`, high contrast light
+    /// to `preferredHighContrastColorTheme`, high contrast dark to
+    /// `preferredHighContrastLightColorTheme`), written only when it names an existing theme.
+    /// Refused with an "Open Settings" button while auto-detect is on.
     pub fn toggle_light_dark_themes(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         if bool_setting(&self.settings, AUTO_DETECT) {
-            self.notify_info(strings::cannot_toggle(AUTO_DETECT), cx);
+            self.notify(
+                nv_workspace::notifications::NotificationSpec {
+                    severity: Some(nv_workspace::notifications::Severity::Info),
+                    message: strings::cannot_toggle(AUTO_DETECT),
+                    actions: nv_workspace::notifications::Actions {
+                        primary: vec![nv_workspace::notifications::Action {
+                            id: "open-settings".into(),
+                            label: strings::OPEN_SETTINGS.into(),
+                            command: Some(OPEN_AUTO_DETECT_SETTING.into()),
+                        }],
+                        secondary: Vec::new(),
+                    },
+                    ..Default::default()
+                },
+                cx,
+            );
             cx.notify();
             return;
         }
-        let key = if cx.theme().kind.is_light() {
-            PREFERRED_DARK
-        } else {
-            PREFERRED_LIGHT
+        let key = match cx.theme().kind {
+            nv_theme::ThemeKind::Light => PREFERRED_DARK,
+            nv_theme::ThemeKind::Dark => PREFERRED_LIGHT,
+            nv_theme::ThemeKind::HighContrastLight => PREFERRED_HIGH_CONTRAST,
+            nv_theme::ThemeKind::HighContrastDark => PREFERRED_HIGH_CONTRAST_LIGHT,
         };
         let value = string_setting(&self.settings, key);
+        let dir = settings::user_themes_dir(cx);
+        if value.is_empty() || source_of(&value, dir.as_deref()) == ThemeSource::Missing {
+            return;
+        }
         self.save_theme_setting(COLOR_THEME, &value, window, cx);
+    }
+
+    /// The refusal's "Open Settings" button: the Settings editor on the auto-detect setting.
+    pub(crate) fn open_auto_detect_setting(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings_editor(
+            nv_settings::editor_model::Scope::User,
+            Some(AUTO_DETECT),
+            window,
+            cx,
+        );
     }
 }
