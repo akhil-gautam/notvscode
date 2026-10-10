@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 360 implemented, 643 deferred
-# when keys: 124 implemented, 311 deferred
+# commands: 362 implemented, 641 deferred
+# when keys: 125 implemented, 310 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -251,6 +251,7 @@ implemented workbench.action.closeWindow
 implemented workbench.action.compareEditor.nextChange
 implemented workbench.action.compareEditor.previousChange
 implemented workbench.action.editor.changeLanguageMode
+implemented workbench.action.exitZenMode
 implemented workbench.action.files.newUntitledFile
 implemented workbench.action.files.openFile
 implemented workbench.action.files.openFileFolder
@@ -353,6 +354,7 @@ implemented workbench.action.toggleFullScreen
 implemented workbench.action.toggleMaximizeEditorGroup
 implemented workbench.action.togglePanel
 implemented workbench.action.toggleSidebarVisibility
+implemented workbench.action.toggleZenMode
 implemented workbench.action.unpinEditor
 implemented workbench.actions.view.problems
 implemented workbench.debug.action.toggleRepl
@@ -892,7 +894,6 @@ deferred workbench.action.debug.stop
 deferred workbench.action.editor.nextChange
 deferred workbench.action.editor.previousChange
 deferred workbench.action.editorDictation.start
-deferred workbench.action.exitZenMode
 deferred workbench.action.files.copyPathOfActiveFile
 deferred workbench.action.files.openFolderViaWorkspace
 deferred workbench.action.files.openLocalFileFolder
@@ -986,7 +987,6 @@ deferred workbench.action.terminal.toggleFindRegex
 deferred workbench.action.terminal.toggleFindWholeWord
 deferred workbench.action.terminal.triggerSuggest
 deferred workbench.action.toggleDevTools
-deferred workbench.action.toggleZenMode
 deferred workbench.action.zoomIn
 deferred workbench.action.zoomOut
 deferred workbench.action.zoomReset
@@ -1069,6 +1069,7 @@ when-implemented inSettingsJSONEditor
 when-implemented inSettingsSearch
 when-implemented inSnippetChoice
 when-implemented inSnippetMode
+when-implemented inZenMode
 when-implemented isEditableItem
 when-implemented isInDiffEditor
 when-implemented isMacNative
@@ -1291,7 +1292,6 @@ when-deferred inReferenceSearchEditor
 when-deferred inSearchEditor
 when-deferred inViewsPicker
 when-deferred inWelcome
-when-deferred inZenMode
 when-deferred inlineChatAffordanceVisible
 when-deferred inlineChatFileBelongsToChat
 when-deferred inlineChatFocused

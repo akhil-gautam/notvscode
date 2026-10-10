@@ -1309,7 +1309,7 @@ impl Workbench {
                 )
             })
             .collect();
-        let bottom = if self.status.visible {
+        let bottom = if self.status_bar_shown() {
             l::TOAST_BOTTOM
         } else {
             l::TOAST_BOTTOM_NO_STATUS
@@ -1340,7 +1340,7 @@ impl Workbench {
         let border = color(t, "editorWidget.border");
         let hover = color(t, "toolbar.hoverBackground");
         let disabled = color(t, "disabledForeground");
-        let (width, list_height) = center_size(window_size, self.status.visible, true);
+        let (width, list_height) = center_size(window_size, self.status_bar_shown(), true);
         let count = self.notif.model.items().len();
         let empty = count == 0;
         let title = if empty {
@@ -1469,7 +1469,7 @@ impl Workbench {
         )
         .with_sizing_behavior(ListSizingBehavior::Infer)
         .max_h(px(list_height));
-        let bottom = if self.status.visible {
+        let bottom = if self.status_bar_shown() {
             l::NOTIFICATION_CENTER_BOTTOM
         } else {
             l::NOTIFICATION_CENTER_BOTTOM_NO_STATUS

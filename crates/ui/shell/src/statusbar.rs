@@ -451,7 +451,12 @@ impl Workbench {
     /// `workbench.action.toggleStatusbarVisibility`: VS Code flips `workbench.statusBar.visible`;
     /// here the window flips, and the user's `settings.json` follows when one is loaded.
     pub fn toggle_status_bar(&mut self, cx: &mut Context<Self>) {
-        self.status.visible = !self.status.visible;
+        // Inside Zen Mode the toggle acts on what is shown, and the user's choice follows it.
+        let shown = self.status_bar_shown();
+        self.status.visible = !shown;
+        if let Some(zen) = &mut self.zen {
+            zen.status_bar_hidden = shown;
+        }
         let value = if self.status.visible { "true" } else { "false" };
         // The write re-applies the settings, which finds the setting already agreeing. A write
         // that failed changed nothing, so what was seen stays and a later settings change

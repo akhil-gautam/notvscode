@@ -178,14 +178,9 @@ impl Workbench {
         if !self.centered {
             return false;
         }
-        let auto_resize = self
-            .settings
-            .value("workbench.editor.centeredLayoutAutoResize")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
         is_effective(
             true,
-            auto_resize,
+            self.chrome.centered_auto_resize,
             self.groups.grid().has_side_by_side(),
             self.groups.is_maximized(),
             self.side_by_side_diff_shown(),
@@ -204,10 +199,7 @@ impl Workbench {
     }
 
     fn centered_fixed_width(&self) -> bool {
-        self.settings
-            .value("workbench.editor.centeredLayoutFixedWidth")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+        self.chrome.centered_fixed_width
     }
 
     /// `centerMainEditorLayout(on)`: the flag is stored as asked.

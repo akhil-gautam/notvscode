@@ -34,7 +34,6 @@ workbench.action.editor.previousChange
 workbench.action.editorActionsDefault
 workbench.action.editorActionsTitleBar
 workbench.action.hideEditorActions
-workbench.action.hideEditorTabs
 workbench.action.keybindingsReference
 workbench.action.moveEditorToNewWindow
 workbench.action.newWindow
@@ -53,8 +52,6 @@ workbench.action.positionPanelTop
 workbench.action.previousEditorInGroup
 workbench.action.quickSwitchWindow
 workbench.action.replaceInFiles
-workbench.action.showEditorTab
-workbench.action.showMultipleEditorTabs
 workbench.action.tasks.build
 workbench.action.tasks.runTask
 workbench.action.terminal.newInNewWindow
@@ -63,7 +60,6 @@ workbench.action.terminal.runSelectedText
 workbench.action.toggleDevTools
 workbench.action.toggleMultiCursorModifier
 workbench.action.toggleSidebarPosition
-workbench.action.toggleZenMode
 workbench.action.zoomIn
 workbench.action.zoomOut
 workbench.action.zoomReset

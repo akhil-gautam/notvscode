@@ -429,6 +429,7 @@ impl Workbench {
     ) -> impl IntoElement + use<> {
         let t = cx.theme();
         let radius = px(l::CARD_RADIUS);
+        let activity_shown = self.activity_bar_shown();
         let shown = self.sidebar_visible.then_some(self.sidebar_view);
         let badge = crate::scm::badge_text(self.scm_badge());
         let titles: std::collections::HashMap<Icon, String> = ACTIVITY_ITEMS
@@ -584,13 +585,18 @@ impl Workbench {
             .border_b_1()
             .border_color(hsla_of(c.card_border))
             .rounded_r(radius)
+            // Without the activity bar beside it the card has its own left edge, where the
+            // seam would be (`.floating-panels:not(.noactivitybar) .part.sidebar.left`).
+            .when(!activity_shown, |d| d.border_l_1().rounded_l(radius))
             .text_size(px(13.))
             .child(
                 div()
                     .debug_selector(|| "sidebar-title".into())
                     .flex_none()
                     .h(px(l::PANE_TITLE_HEIGHT))
-                    .pl(px(l::SIDEBAR_SEAM + l::PANE_TITLE_PADDING))
+                    .pl(px(
+                        if activity_shown { l::SIDEBAR_SEAM } else { 0. } + l::PANE_TITLE_PADDING
+                    ))
                     .pr(px(l::PANE_TITLE_ACTIONS_PADDING))
                     .flex()
                     .items_center()
@@ -631,7 +637,7 @@ impl Workbench {
             .h_full()
             .flex()
             .flex_row()
-            .child(activity_bar)
+            .when(activity_shown, |d| d.child(activity_bar))
             .when(self.sidebar_visible, |d| d.child(sidebar))
     }
 
@@ -774,12 +780,16 @@ impl Workbench {
         let drop_border = color(t, "tab.dragAndDropBorder");
         let drop_at = self.tab_drop_line(gi, cx);
         let n_tabs = group.tabs().len();
+        let single =
+            (self.tabs_mode() == crate::tab_modes::ShowTabs::Single).then(|| group.active_index());
         let descriptions = self.tab_descriptions(gi);
         let tabs: Vec<_> = group
             .tabs()
             .iter()
             .zip(descriptions)
             .enumerate()
+            // `single`: only the active editor's tab.
+            .filter(|(ix, _)| single.is_none_or(|active| active == Some(*ix)))
             .filter_map(|(ix, (tab, description))| {
                 let doc = self.doc(tab.doc)?;
                 let id = doc.id;
@@ -1109,7 +1119,11 @@ impl Workbench {
             .flex_col();
         match doc {
             Some(doc) => column
-                .child(self.render_tabs(gi, cx))
+                // `none` draws no tab row (`workbench.editor.showTabs`).
+                .children(
+                    (self.tabs_mode() != crate::tab_modes::ShowTabs::None)
+                        .then(|| self.render_tabs(gi, cx)),
+                )
                 .child(self.render_breadcrumbs(gi, doc, cx))
                 .child(match (&doc.diff, &doc.pane) {
                     (_, Some(pane)) => body.child(pane.view.clone()),
@@ -1371,6 +1385,7 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         self.sync_status_bar_setting();
+        self.sync_chrome_settings();
         self.fullscreen = window.is_fullscreen();
         self.sync_menu_state(cx);
         // One frame passed: the editor views painted from here on are the visible ones.
@@ -1389,7 +1404,7 @@ impl Render for Workbench {
         let left = self.render_left_card(&c, window, cx);
         let editor = self.render_editor_card(&c, window, cx);
         let sidebar_edge = l::CARD_MARGIN
-            + l::ACTIVITY_BAR_WIDTH
+            + self.activity_bar_width()
             + if self.sidebar_visible {
                 self.eff_sizes.sidebar
             } else {
@@ -1420,7 +1435,9 @@ impl Render for Workbench {
         });
         let panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
         let aux = self.aux_visible.then(|| self.render_aux_card(&c, cx));
-        let status = self.status.visible.then(|| self.render_status_bar(&c, cx));
+        let status = self
+            .status_bar_shown()
+            .then(|| self.render_status_bar(&c, cx));
         let notifications = self.render_notification_layer(window, cx);
         let palette = self.quick.as_ref().map(|q| q.picker.clone());
         let picker = self.render_breadcrumb_picker(window, cx);

@@ -418,7 +418,7 @@ impl crate::Workbench {
         ctx.set_bool("sideBarVisible", self.sidebar_visible);
         ctx.set_bool("auxiliaryBarVisible", self.aux_visible);
         ctx.set_bool("panelVisible", self.panel_visible);
-        ctx.set_bool("statusBarVisible", self.status.visible);
+        ctx.set_bool("statusBarVisible", self.status_bar_shown());
         // The panel is always at the bottom, centered (it cannot be moved yet).
         ctx.set("panelPosition", "bottom");
         ctx.set("panelAlignment", "center");
@@ -453,9 +453,10 @@ impl crate::Workbench {
             | u16::from(self.nav.selections.can_go_forward()) << 4
             | u16::from(self.recently_closed.can_reopen()) << 5
             | u16::from(self.nav.edits.can_go_last()) << 6
-            | u16::from(self.status.visible) << 7
+            | u16::from(self.status_bar_shown()) << 7
             | u16::from(self.is_centered()) << 8
-            | u16::from(self.fullscreen) << 9;
+            | u16::from(self.fullscreen) << 9
+            | u16::from(self.zen_mode_active()) << 10;
         // Every value `menu_context` reads that is not a window fact is a setting: the
         // settings revision covers all of them without reading any.
         let fingerprint = (mask, self.settings.revision());

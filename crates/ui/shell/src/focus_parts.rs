@@ -57,7 +57,7 @@ pub fn next_part(
 }
 
 impl Workbench {
-    fn part_visible(&self, part: FocusPart) -> bool {
+    pub(crate) fn part_visible(&self, part: FocusPart) -> bool {
         match part {
             FocusPart::Editor => true,
             FocusPart::SideBar => self.sidebar_visible,
@@ -102,6 +102,7 @@ impl Workbench {
     pub(crate) fn write_layout_context(&self, keys: &mut nv_keymap::ContextKeys, in_chat: bool) {
         keys.set_bool("isCenteredLayout", self.is_centered());
         keys.set_bool("isFullscreen", self.fullscreen);
+        keys.set_bool("inZenMode", self.zen_mode_active());
         let in_side_bar = self.explorer_focused
             || self.open_editors.focused
             || self.search.as_ref().is_some_and(|s| s.focused)

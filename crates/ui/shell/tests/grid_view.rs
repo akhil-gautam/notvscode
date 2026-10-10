@@ -443,28 +443,70 @@ fn editor_extent_matches_the_painted_card_in_every_part_layout(cx: &mut TestAppC
         for sidebar in [true, false] {
             for aux in [true, false] {
                 for panel in [true, false] {
-                    h.window
-                        .update(cx, |wb, window, cx| {
-                            wb.sidebar_visible = sidebar;
-                            wb.aux_visible = aux;
-                            wb.panel_visible = panel;
-                            let _ = window;
-                            cx.notify();
-                        })
-                        .unwrap();
-                    cx.run_until_parked();
-                    let inner = card_inner(&h, cx);
-                    let (ew, eh) = h
-                        .window
-                        .update(cx, |wb, window, _| wb.editor_extent(window))
-                        .unwrap();
-                    let label = format!("{w}x{hgt} sidebar {sidebar} aux {aux} panel {panel}");
-                    near(ew, f(inner.size.width), &format!("width {label}"));
-                    near(eh, f(inner.size.height), &format!("height {label}"));
+                    for activity in [true, false] {
+                        for status in [true, false] {
+                            let settings = format!(
+                                r#"{{"workbench.activityBar.location": "{}", "workbench.statusBar.visible": {status}}}"#,
+                                if activity { "default" } else { "hidden" }
+                            );
+                            h.window
+                                .update(cx, |wb, window, cx| {
+                                    wb.settings.set_user(Some(&settings)).unwrap();
+                                    wb.sidebar_visible = sidebar;
+                                    wb.aux_visible = aux;
+                                    wb.panel_visible = panel;
+                                    wb.apply_settings(window, cx);
+                                })
+                                .unwrap();
+                            cx.run_until_parked();
+                            let label = format!(
+                                "{w}x{hgt} sidebar {sidebar} aux {aux} panel {panel} activity {activity} status {status}"
+                            );
+                            assert_extent_is_the_card(&h, cx, &label);
+                        }
+                    }
                 }
             }
         }
     }
+    // Zen Mode hides every part: the arithmetic follows it, and a bar its setting keeps
+    // shows again.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.settings.set_user(Some("{}")).unwrap();
+            wb.sidebar_visible = true;
+            wb.panel_visible = true;
+            wb.apply_settings(window, cx);
+            wb.toggle_zen_mode(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_extent_is_the_card(&h, cx, "zen");
+    for settings in [
+        r#"{"zenMode.hideStatusBar": false}"#,
+        r#"{"zenMode.hideActivityBar": false}"#,
+        r#"{"zenMode.hideStatusBar": false, "zenMode.hideActivityBar": false}"#,
+    ] {
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.settings.set_user(Some(settings)).unwrap();
+                wb.apply_settings(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_extent_is_the_card(&h, cx, settings);
+    }
+}
+
+#[track_caller]
+fn assert_extent_is_the_card(h: &Harness, cx: &mut TestAppContext, label: &str) {
+    let inner = card_inner(h, cx);
+    let (ew, eh) = h
+        .window
+        .update(cx, |wb, window, _| wb.editor_extent(window))
+        .unwrap();
+    near(ew, f(inner.size.width), &format!("width {label}"));
+    near(eh, f(inner.size.height), &format!("height {label}"));
 }
 
 #[gpui::test]

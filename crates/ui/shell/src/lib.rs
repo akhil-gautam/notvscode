@@ -79,6 +79,7 @@ pub mod suggest;
 pub mod suggest_accept;
 pub mod suggest_details;
 pub mod tab_decorations;
+pub mod tab_modes;
 pub mod terminal_panel;
 pub mod theme_ext;
 pub mod theme_picker;
@@ -92,6 +93,7 @@ pub mod word_highlights;
 pub mod workbench;
 pub mod workspace_edit;
 pub mod workspace_symbols;
+pub mod zen;
 
 pub use folder::load_storage;
 pub use globals::{
@@ -115,7 +117,8 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 156] = [
+pub const CONTEXT_KEYS: [&str; 157] = [
+    "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
     "sideBarFocus",

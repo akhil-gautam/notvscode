@@ -2712,8 +2712,10 @@ impl Workbench {
     }
 
     /// Re-apply the merged settings (and the current theme) to every open editor.
-    pub fn apply_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_applied += 1;
+        self.sync_chrome_settings();
+        self.apply_zen_settings(window, cx);
         self.sync_split_sizing();
         // The languages follow `files.associations` (VS Code re-evaluates its language
         // selection when the associations change), not every settings change.

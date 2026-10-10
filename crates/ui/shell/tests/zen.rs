@@ -1,0 +1,610 @@
+//! Zen Mode and the activity bar's visibility. Behaviour from VS Code 1.141.0's
+//! `Layout.toggleZenMode` and `ZEN_MODE_EXIT_INFO` (`workbench.desktop.main.js`).
+mod support;
+
+use gpui::{TestAppContext, VisualTestContext, px, size};
+use nv_settings::SettingsStore;
+use nv_shell::{
+    layout::{ACTIVITY_BAR_WIDTH, ActivityBarLocation},
+    tab_modes::ShowTabs,
+    zen::ZenSettings,
+};
+use serde_json::json;
+use support::{Harness, setup};
+
+#[test]
+fn zen_settings_default_to_the_bundle_values() {
+    let z = ZenSettings::read(&SettingsStore::new());
+    assert!(z.full_screen && z.center_layout && z.hide_status_bar && z.hide_activity_bar);
+    assert!(z.hide_line_numbers && z.restore && z.silent_notifications);
+    assert_eq!(z.show_tabs, ShowTabs::Multiple);
+}
+
+fn store(text: &str) -> SettingsStore {
+    let mut s = SettingsStore::new();
+    s.set_user(Some(text)).unwrap();
+    s
+}
+
+#[test]
+fn a_wrong_type_falls_back_to_the_default() {
+    let z = ZenSettings::read(&store(
+        r#"{"zenMode.fullScreen": "yes", "zenMode.showTabs": 5, "zenMode.hideStatusBar": false}"#,
+    ));
+    assert!(z.full_screen);
+    assert_eq!(z.show_tabs, ShowTabs::Multiple);
+    assert!(!z.hide_status_bar);
+}
+
+#[test]
+fn the_old_hide_tabs_setting_migrates_to_single() {
+    let z = ZenSettings::read(&store(r#"{"zenMode.hideTabs": true}"#));
+    assert_eq!(z.show_tabs, ShowTabs::Single);
+    let z = ZenSettings::read(&store(
+        r#"{"zenMode.hideTabs": true, "zenMode.showTabs": "none"}"#,
+    ));
+    assert_eq!(z.show_tabs, ShowTabs::None);
+}
+
+#[test]
+fn show_tabs_parses_strings_and_the_old_booleans() {
+    let p = |v: serde_json::Value| ShowTabs::parse(Some(&v));
+    assert_eq!(p(json!("single")), ShowTabs::Single);
+    assert_eq!(p(json!("none")), ShowTabs::None);
+    assert_eq!(p(json!("multiple")), ShowTabs::Multiple);
+    assert_eq!(p(json!(true)), ShowTabs::Multiple);
+    assert_eq!(p(json!(false)), ShowTabs::Single);
+    assert_eq!(p(json!("bogus")), ShowTabs::Multiple);
+    assert_eq!(ShowTabs::parse(None), ShowTabs::Multiple);
+    for mode in [ShowTabs::Multiple, ShowTabs::Single, ShowTabs::None] {
+        assert_eq!(ShowTabs::parse(Some(&json!(mode.as_str()))), mode);
+    }
+}
+
+#[test]
+fn activity_bar_location_parses_the_four_values_and_defaults() {
+    let p = |v: serde_json::Value| ActivityBarLocation::parse(Some(&v));
+    assert_eq!(p(json!("default")), ActivityBarLocation::Default);
+    assert_eq!(p(json!("top")), ActivityBarLocation::Top);
+    assert_eq!(p(json!("bottom")), ActivityBarLocation::Bottom);
+    assert_eq!(p(json!("hidden")), ActivityBarLocation::Hidden);
+    assert_eq!(p(json!("left")), ActivityBarLocation::Default);
+    assert_eq!(p(json!(null)), ActivityBarLocation::Default);
+    assert_eq!(p(json!(3)), ActivityBarLocation::Default);
+    assert_eq!(
+        ActivityBarLocation::parse(None),
+        ActivityBarLocation::Default
+    );
+    for l in [
+        ActivityBarLocation::Default,
+        ActivityBarLocation::Top,
+        ActivityBarLocation::Bottom,
+        ActivityBarLocation::Hidden,
+    ] {
+        assert_eq!(ActivityBarLocation::parse(Some(&json!(l.as_str()))), l);
+    }
+}
+
+// ---- window tests ----
+
+fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn set(h: &Harness, cx: &mut TestAppContext, json: &str) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.settings.set_user(Some(json)).unwrap();
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn open_a(h: &Harness, cx: &mut TestAppContext) {
+    let path = h.file("a.txt", "a");
+    h.open(cx, &path);
+}
+
+fn full(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window
+        .update(cx, |_, window, _| window.is_fullscreen())
+        .unwrap()
+}
+
+fn dnd(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window
+        .update(cx, |wb, _, _| wb.notifications().do_not_disturb())
+        .unwrap()
+}
+
+/// (side bar, panel, secondary side bar) visible.
+fn parts(h: &Harness, cx: &mut TestAppContext) -> (bool, bool, bool) {
+    h.window
+        .update(cx, |wb, _, _| {
+            (wb.sidebar_visible, wb.panel_visible, wb.aux_visible)
+        })
+        .unwrap()
+}
+
+fn centered(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window.update(cx, |wb, _, _| wb.centered_flag()).unwrap()
+}
+
+fn drawn(h: &Harness, cx: &mut TestAppContext, selector: &'static str) -> bool {
+    h.bounds(cx, selector).is_some()
+}
+
+fn status_shown(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window
+        .update(cx, |wb, _, _| wb.status_bar_shown())
+        .unwrap()
+}
+
+fn card_height(h: &Harness, cx: &mut TestAppContext) -> f32 {
+    f32::from(h.bounds(cx, "editor-card").unwrap().size.height)
+}
+
+fn card_width(h: &Harness, cx: &mut TestAppContext) -> f32 {
+    f32::from(h.bounds(cx, "editor-card").unwrap().size.width)
+}
+
+fn show_all_parts(h: &Harness, cx: &mut TestAppContext) {
+    run(h, cx, "workbench.action.togglePanel");
+    assert_eq!(parts(h, cx), (true, true, true));
+}
+
+#[gpui::test]
+fn cmd_k_z_enters_zen_mode_and_hides_every_bar(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    show_all_parts(&h, cx);
+    assert!(drawn(&h, cx, "activity-bar") && drawn(&h, cx, "status-bar"));
+    // (The terminal that opened with the panel has the focus and keeps Cmd+K for itself.)
+    run(&h, cx, "workbench.action.focusActiveEditorGroup");
+    cx.simulate_keystrokes(h.any, "cmd-k z");
+    assert!(h.context_true(cx, "inZenMode"));
+    assert_eq!(parts(&h, cx), (false, false, false));
+    assert!(!drawn(&h, cx, "activity-bar"));
+    assert!(!drawn(&h, cx, "status-bar"));
+    assert!(full(&h, cx));
+    assert!(centered(&h, cx));
+    assert!(dnd(&h, cx));
+}
+
+#[gpui::test]
+fn escape_escape_leaves_zen_mode_and_restores_exactly_what_was_visible(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleAuxiliaryBar");
+    assert_eq!(parts(&h, cx), (true, false, false));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(h.context_true(cx, "inZenMode"));
+    // A single escape does not leave.
+    cx.simulate_keystrokes(h.any, "escape");
+    assert!(h.context_true(cx, "inZenMode"));
+    cx.simulate_keystrokes(h.any, "escape escape");
+    assert!(!h.context_true(cx, "inZenMode"));
+    assert_eq!(parts(&h, cx), (true, false, false));
+    assert!(drawn(&h, cx, "activity-bar") && drawn(&h, cx, "status-bar"));
+    assert!(!full(&h, cx));
+    assert!(!centered(&h, cx));
+    assert!(!dnd(&h, cx));
+}
+
+#[gpui::test]
+fn zen_mode_leaves_a_layout_that_was_already_centered_centered(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleCenteredLayout");
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.centered_layout.left_ratio = 0.25;
+            wb.centered_layout.right_ratio = 0.25;
+        })
+        .unwrap();
+    let before = h.window.update(cx, |wb, _, _| wb.centered_layout).unwrap();
+    run(&h, cx, "workbench.action.toggleZenMode");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(centered(&h, cx), "still centered");
+    let after = h.window.update(cx, |wb, _, _| wb.centered_layout).unwrap();
+    assert_eq!(before, after, "the margins did not change");
+}
+
+#[gpui::test]
+fn zen_mode_does_not_leave_full_screen_when_it_was_not_the_one_that_entered_it(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleFullScreen");
+    assert!(full(&h, cx));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(full(&h, cx), "already full screen: zen does not toggle it");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(full(&h, cx), "and does not leave it");
+}
+
+#[gpui::test]
+fn zen_mode_keeps_do_not_disturb_that_was_already_on(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    h.window
+        .update(cx, |wb, _, cx| wb.set_do_not_disturb(true, cx))
+        .unwrap();
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(dnd(&h, cx));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(dnd(&h, cx), "it was the user's, not zen's");
+    // With silentNotifications off zen leaves the filter alone.
+    h.window
+        .update(cx, |wb, _, cx| wb.set_do_not_disturb(false, cx))
+        .unwrap();
+    set(&h, cx, r#"{"zenMode.silentNotifications": false}"#);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(!dnd(&h, cx));
+    run(&h, cx, "workbench.action.toggleZenMode");
+}
+
+#[gpui::test]
+fn a_status_bar_the_user_hid_stays_hidden_after_zen_mode(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleStatusbarVisibility");
+    assert!(!status_shown(&h, cx));
+    let before = card_height(&h, cx);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(!status_shown(&h, cx));
+    assert!(!drawn(&h, cx, "status-bar"));
+    assert!((card_height(&h, cx) - before).abs() < 0.5);
+}
+
+#[gpui::test]
+fn each_zen_setting_off_keeps_its_part_visible(cx: &mut TestAppContext) {
+    type Check = fn(&Harness, &mut TestAppContext) -> bool;
+    let table: [(&str, Check); 5] = [
+        ("zenMode.hideStatusBar", |h, cx| drawn(h, cx, "status-bar")),
+        ("zenMode.hideActivityBar", |h, cx| {
+            drawn(h, cx, "activity-bar")
+        }),
+        ("zenMode.fullScreen", |h, cx| !full(h, cx)),
+        ("zenMode.centerLayout", |h, cx| !centered(h, cx)),
+        ("zenMode.silentNotifications", |h, cx| !dnd(h, cx)),
+    ];
+    for (key, check) in table {
+        let h = setup(cx);
+        open_a(&h, cx);
+        set(&h, cx, &format!(r#"{{"{key}": false}}"#));
+        run(&h, cx, "workbench.action.toggleZenMode");
+        assert!(h.context_true(cx, "inZenMode"), "{key}");
+        assert!(check(&h, cx), "{key} = false keeps its part");
+        run(&h, cx, "workbench.action.toggleZenMode");
+    }
+}
+
+#[gpui::test]
+fn changing_a_zen_setting_while_in_zen_mode_applies_at_once(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(!drawn(&h, cx, "status-bar"));
+    set(&h, cx, r#"{"zenMode.hideStatusBar": false}"#);
+    assert!(drawn(&h, cx, "status-bar"), "the status bar returns");
+    set(
+        &h,
+        cx,
+        r#"{"zenMode.hideStatusBar": false, "zenMode.centerLayout": false}"#,
+    );
+    assert!(!h.window.update(cx, |wb, _, _| wb.is_centered()).unwrap());
+    set(
+        &h,
+        cx,
+        r#"{"zenMode.hideStatusBar": false, "zenMode.centerLayout": false, "zenMode.hideActivityBar": false}"#,
+    );
+    assert!(drawn(&h, cx, "activity-bar"), "the activity bar returns");
+    set(&h, cx, "{}");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(!h.context_true(cx, "inZenMode"));
+    assert_eq!(parts(&h, cx), (true, false, true));
+    assert!(drawn(&h, cx, "activity-bar") && drawn(&h, cx, "status-bar"));
+}
+
+#[gpui::test]
+fn toggling_the_status_bar_inside_zen_mode_shows_it_and_exit_keeps_the_users_choice(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(!drawn(&h, cx, "status-bar"));
+    run(&h, cx, "workbench.action.toggleStatusbarVisibility");
+    assert!(drawn(&h, cx, "status-bar"));
+    assert!(status_shown(&h, cx));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(drawn(&h, cx, "status-bar"), "the user's choice is shown");
+    // Inside zen again, showing it and hiding it again by the toggle is the user's choice.
+    run(&h, cx, "workbench.action.toggleZenMode");
+    run(&h, cx, "workbench.action.toggleStatusbarVisibility");
+    assert!(status_shown(&h, cx));
+    run(&h, cx, "workbench.action.toggleStatusbarVisibility");
+    assert!(!status_shown(&h, cx));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(!status_shown(&h, cx), "the user hid it last");
+}
+
+#[gpui::test]
+fn zen_mode_hides_line_numbers_through_the_seam(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    let seam = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.zen_hides_line_numbers())
+            .unwrap()
+    };
+    assert!(!seam(cx));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(seam(cx));
+    set(&h, cx, r#"{"zenMode.hideLineNumbers": false}"#);
+    assert!(!seam(cx));
+    set(&h, cx, "{}");
+    assert!(seam(cx));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(!seam(cx));
+}
+
+#[gpui::test]
+fn the_focused_part_is_focused_again_after_zen_mode(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-shift-e");
+    assert!(h.context_true(cx, "sideBarFocus"));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(h.context_true(cx, "sideBarFocus"), "the Explorer again");
+    run(&h, cx, "workbench.action.focusActiveEditorGroup");
+    assert!(h.context_true(cx, "editorTextFocus"));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(h.context_true(cx, "editorTextFocus"), "inside zen too");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(h.context_true(cx, "editorTextFocus"));
+    // A part that is hidden when zen ends (a restored zen re-shows nothing) falls back to
+    // the editor.
+    cx.simulate_keystrokes(h.any, "cmd-shift-e");
+    assert!(h.context_true(cx, "sideBarFocus"));
+    h.window
+        .update(cx, |wb, window, cx| wb.restore_zen_mode(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(!parts(&h, cx).0, "the side bar stayed hidden");
+    assert!(h.context_true(cx, "editorTextFocus"));
+}
+
+#[gpui::test]
+fn restore_zen_mode_enters_without_recording_exit_info(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    h.window
+        .update(cx, |wb, window, cx| wb.restore_zen_mode(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(h.context_true(cx, "inZenMode"));
+    assert_eq!(parts(&h, cx), (false, false, false));
+    assert!(full(&h, cx), "full screen is entered");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(!h.context_true(cx, "inZenMode"));
+    assert_eq!(parts(&h, cx), (false, false, false), "nothing was recorded");
+    assert!(centered(&h, cx), "centered stays on");
+    assert!(full(&h, cx), "full screen is not toggled back off");
+}
+
+#[gpui::test]
+fn toggling_zen_mode_with_a_quick_pick_open_does_not_steal_the_keyboard(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-p");
+    assert!(h.context_true(cx, "inQuickOpen"));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(
+        h.context_true(cx, "inQuickOpen"),
+        "the quick pick keeps the focus"
+    );
+    assert!(h.context_true(cx, "inZenMode"));
+    cx.simulate_keystrokes(h.any, "escape");
+    run(&h, cx, "workbench.action.toggleZenMode");
+}
+
+#[gpui::test]
+fn zen_mode_with_all_bars_already_hidden_round_trips(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleSidebarVisibility");
+    run(&h, cx, "workbench.action.toggleAuxiliaryBar");
+    run(&h, cx, "workbench.action.toggleStatusbarVisibility");
+    run(&h, cx, "workbench.action.toggleActivityBarVisibility");
+    assert_eq!(parts(&h, cx), (false, false, false));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert_eq!(parts(&h, cx), (false, false, false));
+    assert!(!drawn(&h, cx, "status-bar") && !drawn(&h, cx, "activity-bar"));
+    assert!(h.context_true(cx, "editorTextFocus"));
+}
+
+#[gpui::test]
+fn the_appearance_menu_item_zen_mode_is_checked_inside_zen_mode(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    let checked = |cx: &mut TestAppContext| {
+        support::menus::entries(cx)
+            .into_iter()
+            .find(|e| e.id == Some("workbench.action.toggleZenMode"))
+            .map(|e| e.checked)
+    };
+    assert_eq!(checked(cx), Some(false));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert_eq!(checked(cx), Some(true));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert_eq!(checked(cx), Some(false));
+}
+
+#[gpui::test]
+fn zen_mode_keeps_a_maximized_group_and_the_group_sizes(cx: &mut TestAppContext) {
+    // The bundle's toggleZenMode never touches the editor part's maximize or sizes
+    // (`hasMaximizedGroup`, `enforcePartOptions` only); the groups are laid out again in
+    // the new area and keep their proportions.
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.splitEditor");
+    let shape = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                let r = |i| wb.groups.rect_of(i).unwrap_or_default();
+                (r(0).w / (r(0).w + r(1).w), wb.groups.is_maximized())
+            })
+            .unwrap()
+    };
+    let before = shape(&h, cx);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    let after = shape(&h, cx);
+    assert!((before.0 - after.0).abs() < 0.01, "{before:?} {after:?}");
+    run(&h, cx, "workbench.action.toggleMaximizeEditorGroup");
+    assert!(shape(&h, cx).1);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(shape(&h, cx).1, "still maximized inside zen");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(shape(&h, cx).1, "and after it");
+}
+
+// ---- activity bar visibility ----
+
+fn with_user_file(h: &Harness, cx: &mut TestAppContext) {
+    let path = h.dir.join("user").join("settings.json");
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+}
+
+fn location(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .user_value("workbench.activityBar.location")
+                .and_then(|v| v.as_str().map(str::to_string))
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn toggle_activity_bar_visibility_writes_hidden_then_restores_the_remembered_position(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    with_user_file(&h, cx);
+    open_a(&h, cx);
+    let wide = card_width(&h, cx);
+    run(&h, cx, "workbench.action.toggleActivityBarVisibility");
+    assert_eq!(location(&h, cx).as_deref(), Some("hidden"));
+    assert!(!drawn(&h, cx, "activity-bar"));
+    assert!((card_width(&h, cx) - wide - ACTIVITY_BAR_WIDTH).abs() < 0.5);
+    run(&h, cx, "workbench.action.toggleActivityBarVisibility");
+    assert_eq!(location(&h, cx).as_deref(), Some("default"));
+    assert!(drawn(&h, cx, "activity-bar"));
+    assert!((card_width(&h, cx) - wide).abs() < 0.5);
+}
+
+#[gpui::test]
+fn a_hidden_activity_bar_keeps_the_side_bar_and_its_views(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    set(&h, cx, r#"{"workbench.activityBar.location": "hidden"}"#);
+    assert!(!drawn(&h, cx, "activity-bar"));
+    assert!(drawn(&h, cx, "sidebar"));
+    run(&h, cx, "workbench.action.focusActiveEditorGroup");
+    cx.simulate_keystrokes(h.any, "cmd-shift-e");
+    assert!(h.context_true(cx, "sideBarFocus"));
+    assert!(drawn(&h, cx, "sidebar"));
+    cx.simulate_keystrokes(h.any, "cmd-shift-f");
+    assert!(h.context_true(cx, "searchViewletFocus"));
+}
+
+#[gpui::test]
+fn activity_bar_location_top_and_bottom_fall_back_to_the_default_bar_until_task_20(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    for value in ["top", "bottom"] {
+        set(
+            &h,
+            cx,
+            &format!(r#"{{"workbench.activityBar.location": "{value}"}}"#),
+        );
+        assert!(
+            drawn(&h, cx, "activity-bar"),
+            "{value} draws the default bar"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_remembered_position_survives_hiding_twice(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    with_user_file(&h, cx);
+    open_a(&h, cx);
+    for _ in 0..2 {
+        run(&h, cx, "workbench.action.toggleActivityBarVisibility");
+        assert_eq!(location(&h, cx).as_deref(), Some("hidden"));
+        run(&h, cx, "workbench.action.toggleActivityBarVisibility");
+        assert_eq!(location(&h, cx).as_deref(), Some("default"));
+    }
+    // From "top" the command returns to "top".
+    set(&h, cx, r#"{"workbench.activityBar.location": "top"}"#);
+    run(&h, cx, "workbench.action.toggleActivityBarVisibility");
+    assert_eq!(location(&h, cx).as_deref(), Some("hidden"));
+    run(&h, cx, "workbench.action.toggleActivityBarVisibility");
+    assert_eq!(location(&h, cx).as_deref(), Some("top"));
+}
+
+#[gpui::test]
+fn the_activity_bar_toggle_works_in_the_window_without_a_settings_file(cx: &mut TestAppContext) {
+    // No file is loaded, so the write fails; the window still follows the command.
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleActivityBarVisibility");
+    assert!(!drawn(&h, cx, "activity-bar"));
+    set(&h, cx, r#"{"editor.fontSize": 15}"#);
+    assert!(
+        !drawn(&h, cx, "activity-bar"),
+        "an unrelated change keeps it"
+    );
+    run(&h, cx, "workbench.action.toggleActivityBarVisibility");
+    assert!(drawn(&h, cx, "activity-bar"));
+}
+
+#[gpui::test]
+fn the_card_fits_in_a_resized_window_with_zen_hiding_every_bar(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    for (w, hgt) in [(1440., 900.), (900., 600.), (600., 400.)] {
+        VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(w), px(hgt)));
+        cx.run_until_parked();
+        let card = h.bounds(cx, "editor-card").unwrap();
+        let (ew, eh) = h
+            .window
+            .update(cx, |wb, window, _| wb.editor_extent(window))
+            .unwrap();
+        assert!(
+            (ew - (f32::from(card.size.width) - 2.)).abs() < 1.5,
+            "{w}: {ew}"
+        );
+        assert!(
+            (eh - (f32::from(card.size.height) - 2.)).abs() < 1.5,
+            "{hgt}: {eh}"
+        );
+    }
+}

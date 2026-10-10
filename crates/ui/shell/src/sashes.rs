@@ -3,7 +3,7 @@
 //! `increaseViewSize` / `decreaseViewSize` step the focused part.
 use crate::{
     globals::ThemeExt,
-    layout::{ACTIVITY_BAR_WIDTH, CARD_MARGIN, PanelPosition, STATUS_BAR_HEIGHT, TITLE_BAR_HEIGHT},
+    layout::{CARD_MARGIN, PanelPosition, TITLE_BAR_HEIGHT},
     part_sizes::{DragOutcome, Part, PartSizes, RESIZE_INCREMENT, Shown},
     workbench::Workbench,
 };
@@ -98,8 +98,8 @@ impl Workbench {
             0.0
         };
         match part {
-            Part::SideBar => inner_w - ACTIVITY_BAR_WIDTH - CARD_MARGIN - aux,
-            Part::AuxBar => inner_w - ACTIVITY_BAR_WIDTH - sidebar - 2.0 * CARD_MARGIN,
+            Part::SideBar => inner_w - self.activity_bar_width() - CARD_MARGIN - aux,
+            Part::AuxBar => inner_w - self.activity_bar_width() - sidebar - 2.0 * CARD_MARGIN,
             Part::Panel => row.1 - 2.0 * CARD_MARGIN,
         }
     }
@@ -107,11 +107,7 @@ impl Workbench {
     /// The row the cards sit in, as far as the window size says.
     fn row_extent(&self, window: &Window) -> (f32, f32) {
         let vp = window.viewport_size();
-        let status = if self.status.visible {
-            STATUS_BAR_HEIGHT
-        } else {
-            0.
-        };
+        let status = self.status_bar_height();
         (
             vp.width.as_f32(),
             vp.height.as_f32() - TITLE_BAR_HEIGHT - status,
@@ -135,7 +131,7 @@ impl Workbench {
         let (w, h) = self.row_extent(window);
         let row = w
             - 2.0 * CARD_MARGIN
-            - ACTIVITY_BAR_WIDTH
+            - self.activity_bar_width()
             - CARD_MARGIN
             - if shown.aux { CARD_MARGIN } else { 0.0 };
         eff.fit_row(row, shown);
@@ -161,7 +157,7 @@ impl Workbench {
         // The part's size if its edge were under the pointer (the sash is centred in the gap).
         let (target, visible) = match part {
             Part::SideBar => (
-                x - (CARD_MARGIN + ACTIVITY_BAR_WIDTH + half),
+                x - (CARD_MARGIN + self.activity_bar_width() + half),
                 self.sidebar_visible,
             ),
             Part::AuxBar => (w - CARD_MARGIN - half - x, self.aux_visible),

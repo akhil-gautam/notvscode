@@ -103,6 +103,36 @@ pub enum PanelPosition {
     Top,
 }
 
+/// `workbench.activityBar.location` (WB enum `default`, `top`, `bottom`, `hidden`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityBarLocation {
+    Default,
+    Top,
+    Bottom,
+    Hidden,
+}
+
+impl ActivityBarLocation {
+    /// An unknown or wrongly typed value is the default.
+    pub fn parse(v: Option<&serde_json::Value>) -> ActivityBarLocation {
+        match v.and_then(|v| v.as_str()) {
+            Some("top") => ActivityBarLocation::Top,
+            Some("bottom") => ActivityBarLocation::Bottom,
+            Some("hidden") => ActivityBarLocation::Hidden,
+            _ => ActivityBarLocation::Default,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ActivityBarLocation::Default => "default",
+            ActivityBarLocation::Top => "top",
+            ActivityBarLocation::Bottom => "bottom",
+            ActivityBarLocation::Hidden => "hidden",
+        }
+    }
+}
+
 /// `WindowMinimumSize` (`mainImpl.js`): the smallest window, `(WIDTH, HEIGHT)`. With the panel
 /// at the left or right the width is [`WINDOW_MIN_WIDTH_WITH_VERTICAL_PANEL`].
 pub const WINDOW_MIN_SIZE: (f32, f32) = (400.0, 270.0);

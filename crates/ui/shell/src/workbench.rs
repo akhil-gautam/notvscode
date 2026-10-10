@@ -75,9 +75,22 @@ pub struct Workbench {
     /// the flag after the auto-resize rule.
     pub(crate) centered: bool,
     /// The margins a drag stored.
-    pub(crate) centered_layout: crate::centered_layout::CenteredLayout,
+    pub centered_layout: crate::centered_layout::CenteredLayout,
     /// The window is in full screen (`isFullscreen`), as of the last render or toggle.
     pub(crate) fullscreen: bool,
+    /// Zen Mode, while it is on.
+    pub(crate) zen: Option<crate::zen::ZenState>,
+    /// `workbench.activityBar.location` as last applied (or toggled), and the last visible
+    /// one, which Toggle Activity Bar Visibility brings back.
+    pub(crate) activity_bar_location: crate::layout::ActivityBarLocation,
+    pub(crate) remembered_activity_bar: crate::layout::ActivityBarLocation,
+    /// The setting's value the last apply saw: only a change of it moves the location.
+    pub(crate) activity_bar_seen: crate::layout::ActivityBarLocation,
+    /// The location setting changed since Zen Mode last looked.
+    pub(crate) activity_setting_changed: bool,
+    /// The settings the chrome reads each frame, and the settings revision they were read at.
+    pub(crate) chrome: crate::zen::ChromeSettings,
+    pub(crate) chrome_revision: u64,
     /// Open documents, each shown in one editor group.
     pub documents: Vec<Document>,
     /// Document ids, least recently active first (VS Code's MRU editor order).
@@ -460,6 +473,9 @@ impl Workbench {
             lsp.root_trust.set(all, store);
         }
         let agent_panel = crate::chat::new_panel(window, cx, trust_flag.clone());
+        let activity_bar = crate::layout::ActivityBarLocation::parse(
+            settings.value("workbench.activityBar.location").as_ref(),
+        );
         context.set_bool("isWorkspaceTrustEnabled", trust.is_enabled());
         context.set_bool("isWorkspaceTrusted", trust.is_trusted());
         Self {
@@ -485,6 +501,17 @@ impl Workbench {
             centered: false,
             centered_layout: Default::default(),
             fullscreen: false,
+            zen: None,
+            activity_bar_location: activity_bar,
+            remembered_activity_bar: if activity_bar == crate::layout::ActivityBarLocation::Hidden {
+                crate::layout::ActivityBarLocation::Default
+            } else {
+                activity_bar
+            },
+            activity_bar_seen: activity_bar,
+            activity_setting_changed: false,
+            chrome: crate::zen::ChromeSettings::read(&settings),
+            chrome_revision: settings.revision(),
             documents: Vec::new(),
             mru: Vec::new(),
             next_doc_id: 1,

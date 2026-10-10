@@ -5,7 +5,7 @@
 use crate::centered_layout::Side;
 use crate::{
     globals::ThemeExt,
-    layout::{ACTIVITY_BAR_WIDTH, CARD_MARGIN, STATUS_BAR_HEIGHT, TITLE_BAR_HEIGHT},
+    layout::{CARD_MARGIN, TITLE_BAR_HEIGHT},
     theme_ext::color,
     workbench::Workbench,
 };
@@ -87,11 +87,7 @@ impl Workbench {
         } else {
             0.
         };
-        let status = if self.status.visible {
-            STATUS_BAR_HEIGHT
-        } else {
-            0.
-        };
+        let status = self.status_bar_height();
         let panel = if self.panel_visible {
             self.eff_sizes.panel + CARD_MARGIN
         } else {
@@ -99,7 +95,7 @@ impl Workbench {
         };
         let width = vp.width.as_f32()
             - 2. * CARD_MARGIN
-            - ACTIVITY_BAR_WIDTH
+            - self.activity_bar_width()
             - sidebar
             - CARD_MARGIN
             - aux
