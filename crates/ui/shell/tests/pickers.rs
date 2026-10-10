@@ -671,23 +671,37 @@ fn editing_files_associations_re_detects_open_documents_without_a_chosen_languag
     assert_eq!(language(&h, cx), "rust");
 }
 
-/// Filename pattern, then path pattern, then the longest extension, whatever the map order.
+/// Bundle `updateMime`/`bin()`: a user association is a file pattern only, the longest
+/// matching pattern wins (a longer glob beats a shorter literal name), the later key wins a
+/// tie (the settings map is key-ordered), and matching ignores case.
 #[gpui::test]
-fn association_patterns_prefer_a_file_name_then_a_path_then_the_longest_extension(
-    cx: &mut TestAppContext,
-) {
+fn association_patterns_are_matched_by_length_case_insensitively(cx: &mut TestAppContext) {
     let h = setup(cx);
     user_settings(
         &h,
         cx,
-        r#"{ "files.associations": { "bb.txt": "rust", "bb.txt*": "python", "*.d.foo": "rust", "*.foo": "python" } }"#,
+        r#"{ "files.associations": { "bb.txt": "rust", "bb.txt*": "python", "*.d.foo": "rust", "*.foo": "python", "*.AB": "rust", "x.??": "python" } }"#,
     );
     let name = h.file("bb.txt", "x\n");
     h.open(cx, &name);
-    assert_eq!(language(&h, cx), "rust", "the file name beats a glob");
+    assert_eq!(
+        language(&h, cx),
+        "python",
+        "the longer pattern beats the file name"
+    );
     let ext = h.file("x.d.foo", "x\n");
     h.open(cx, &ext);
     assert_eq!(language(&h, cx), "rust", "the longest extension wins");
+    let upper = h.file("Y.ab", "x\n");
+    h.open(cx, &upper);
+    assert_eq!(language(&h, cx), "rust", "matching ignores case");
+    let tie = h.file("x.ab", "x\n");
+    h.open(cx, &tie);
+    assert_eq!(
+        language(&h, cx),
+        "python",
+        "the later key wins an equal length"
+    );
 }
 
 /// Auto Detect with nothing detected leaves the language alone (it does not set Plain Text).

@@ -388,33 +388,25 @@ impl Workbench {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let full = path.to_string_lossy();
-            // A file name pattern beats a path pattern, which beats a glob on the name; the
-            // longest pattern (extension) wins within one.
-            let rank = |pattern: &str| {
-                if pattern.contains('/') {
-                    1
-                } else if pattern.contains(['*', '?']) {
-                    0
-                } else {
-                    2
-                }
-            };
+            // The bundle registers each association as a file pattern only: the longest
+            // matching pattern wins, the later key wins a tie, and matching ignores case.
+            let (name, full) = (name.to_lowercase(), full.to_lowercase());
             let mut found = None;
-            let mut best: Option<(i32, usize)> = None;
+            let mut best = 0;
             for (pattern, value) in &map {
-                let target = if pattern.contains('/') { &*full } else { &name };
-                let key = (rank(pattern), pattern.len());
-                if best.is_some_and(|b| b >= key) || !glob_match(pattern, target) {
+                let pat = pattern.to_lowercase();
+                let target = if pat.contains('/') { &full } else { &name };
+                if pat.len() < best || !glob_match(&pat, target) {
                     continue;
                 }
                 let Some(id) = value.as_str() else { continue };
                 // Plain text is a language too; one that is not here is no association.
                 if id == nv_editor::PLAIN_TEXT.id {
                     found = Some(None);
-                    best = Some(key);
+                    best = pat.len();
                 } else if let Some(lang) = self.languages.by_id(id) {
                     found = Some(Some(lang));
-                    best = Some(key);
+                    best = pat.len();
                 }
             }
             if let Some(language) = found {
