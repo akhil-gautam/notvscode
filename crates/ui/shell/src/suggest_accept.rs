@@ -132,6 +132,11 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(ed) = self.keybindings_when_editing_view(cx)
+            && ed.update(cx, |e, cx| e.when_accept_suggestion(cx))
+        {
+            return;
+        }
         let Some(ix) = self
             .suggest
             .as_ref()

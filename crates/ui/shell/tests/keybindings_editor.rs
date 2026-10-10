@@ -949,3 +949,199 @@ fn the_define_widget_cancels_on_blur_and_enter_elsewhere_writes_nothing(cx: &mut
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "[\n]");
 }
+
+/// Bundle `onContextMenu`: a row without a key has the single "Add Keybinding..." (which
+/// defines it); Reset is enabled by `!isDefault` (a command whose default keys were removed
+/// is not a default row), Remove and the when / same entries need a key.
+#[gpui::test]
+fn the_menu_of_an_unbound_row_has_one_add_item_and_resets_by_is_default(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    keybindings(
+        &h,
+        cx,
+        "[\n    { \"key\": \"cmd+j\", \"command\": \"-workbench.action.togglePanel\" }\n]",
+    );
+    open(&h, cx);
+    query(&h, cx, "workbench.action.togglePanel");
+    let pos = position(&h, cx, "workbench.action.togglePanel", None);
+    let ed = view(&h, cx);
+    h.window
+        .update(cx, |_, window, cx| {
+            ed.update(cx, |e, cx| {
+                e.open_menu(pos, gpui::point(gpui::px(300.), gpui::px(200.)), window, cx)
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let items = read(&h, cx, |e| e.menu_items());
+    let state: Vec<_> = items.iter().map(|(l, on)| (l.as_str(), *on)).collect();
+    assert_eq!(
+        state,
+        [
+            ("Copy", true),
+            ("Copy Command ID", true),
+            ("Copy Command Title", true),
+            ("|", true),
+            ("Add Keybinding...", true),
+            ("|", true),
+            ("Remove Keybinding", false),
+            ("Reset Keybinding", true),
+            ("|", true),
+            ("Change When Expression", false),
+            ("|", true),
+            ("Show Same Keybindings", false),
+        ]
+    );
+}
+
+/// The when cell's suggestions take the keys like the bundle's suggest widget: up and down
+/// move the selection, Tab and Enter insert the selected key (Enter accepts the expression
+/// only while no suggestion shows), Escape hides them before it rejects the edit.
+#[gpui::test]
+fn the_when_suggestions_are_navigated_and_accepted_with_the_keyboard(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = keybindings(
+        &h,
+        cx,
+        "[\n    { \"key\": \"cmd+9\", \"command\": \"workbench.action.togglePanel\" }\n]",
+    );
+    open(&h, cx);
+    query(&h, cx, "workbench.action.togglePanel");
+    let pos = position(&h, cx, "workbench.action.togglePanel", Some("cmd+9"));
+    select(&h, cx, pos);
+    run(&h, cx, "keybindings.editor.defineWhenExpression");
+    let input = read(&h, cx, |e| e.when_editing()).unwrap();
+    h.window
+        .update(cx, |_, _, cx| {
+            input.update(cx, |i, cx| i.set_text("editorHas", cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let offered = read(&h, cx, |e| e.when_completions("editorHas"));
+    assert!(offered.len() >= 2, "{offered:?}");
+    assert!(h.context_true(cx, "suggestWidgetVisible"));
+    assert_eq!(selected_suggestion(&h, cx), Some(0));
+    cx.simulate_keystrokes(h.any, "down");
+    cx.run_until_parked();
+    assert_eq!(selected_suggestion(&h, cx), Some(1));
+    cx.simulate_keystrokes(h.any, "up");
+    cx.simulate_keystrokes(h.any, "tab");
+    cx.run_until_parked();
+    let text = |h: &Harness, cx: &mut TestAppContext| {
+        let input = read(h, cx, |e| e.when_editing()).unwrap();
+        h.window
+            .update(cx, |_, _, cx| input.read(cx).text().to_string())
+            .unwrap()
+    };
+    assert_eq!(text(&h, cx), offered[0], "Tab inserts the selected key");
+    // Enter with a suggestion showing inserts it instead of accepting the expression.
+    h.window
+        .update(cx, |_, _, cx| {
+            input.update(cx, |i, cx| i.set_text("editorHas", cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert!(read(&h, cx, |e| e.when_editing()).is_some());
+    assert_eq!(text(&h, cx), offered[0]);
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("when"));
+    // Escape hides the suggestions first, then rejects.
+    h.window
+        .update(cx, |_, _, cx| {
+            input.update(cx, |i, cx| i.set_text("editorHas", cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert!(read(&h, cx, |e| e.when_editing()).is_some());
+    assert!(!h.context_true(cx, "suggestWidgetVisible"));
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert!(read(&h, cx, |e| e.when_editing()).is_none());
+}
+
+fn selected_suggestion(h: &Harness, cx: &mut TestAppContext) -> Option<usize> {
+    let ed = view(h, cx);
+    h.window
+        .update(cx, |_, _, cx| ed.read(cx).when_selected_suggestion(cx))
+        .unwrap()
+}
+
+/// Bundle `DefineKeybindingWidget.layout`: centred in the editor,
+/// `top = round((height - 110) / 2)`, `left = round((width - 400) / 2)`.
+#[gpui::test]
+fn the_define_widget_is_centred_in_the_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    keybindings(&h, cx, "[\n]");
+    open(&h, cx);
+    query(&h, cx, "workbench.action.togglePanel");
+    let pos = position(&h, cx, "workbench.action.togglePanel", Some("cmd+j"));
+    select(&h, cx, pos);
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    let editor = h.bounds(cx, "kb-editor").expect("the editor");
+    let widget = h.bounds(cx, "kb-widget").expect("the widget");
+    let top = f32::from(widget.origin.y - editor.origin.y);
+    let left = f32::from(widget.origin.x - editor.origin.x);
+    let (eh, ew) = (f32::from(editor.size.height), f32::from(editor.size.width));
+    assert!(
+        (top - ((eh - 110.) / 2.).round()).abs() <= 1.,
+        "top {top} of {eh}"
+    );
+    assert!(
+        (left - ((ew - 400.) / 2.).round()).abs() <= 1.,
+        "left {left} of {ew}"
+    );
+}
+
+/// `.monaco-list-row[data-parity=odd]` gets `keybindingTable.rowsBackground`; a selected row
+/// keeps the selection colour.
+#[gpui::test]
+fn odd_rows_have_the_rows_background(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    keybindings(&h, cx, "[\n]");
+    open(&h, cx);
+    let ed = view(&h, cx);
+    let (even, odd, selected_odd) = h
+        .window
+        .update(cx, |_, _, cx| {
+            let e = ed.read(cx);
+            (
+                e.row_background(0, cx),
+                e.row_background(1, cx),
+                e.row_background(3, cx),
+            )
+        })
+        .unwrap();
+    assert!(even.is_none());
+    assert!(odd.is_some());
+    assert_eq!(odd, selected_odd);
+    select(&h, cx, 1);
+    let after = h
+        .window
+        .update(cx, |_, _, cx| ed.read(cx).row_background(1, cx))
+        .unwrap();
+    assert!(
+        after.is_none(),
+        "a selected row is drawn with the selection colours"
+    );
+}
+
+/// The search actions are Record Keys, Sort by Precedence and Clear Search Results (the last
+/// enabled while the search has text).
+#[gpui::test]
+fn the_search_actions_include_clear_search_results(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    keybindings(&h, cx, "[\n]");
+    open(&h, cx);
+    assert!(h.bounds(cx, "kb-clear-toggle").is_some());
+    let all = read(&h, cx, |e| e.shown_count());
+    query(&h, cx, "workbench.action.togglePanel");
+    assert!(read(&h, cx, |e| e.shown_count()) < all);
+    h.click(cx, "kb-clear-toggle");
+    cx.run_until_parked();
+    assert_eq!(read(&h, cx, |e| e.query().to_string()), "");
+    assert_eq!(read(&h, cx, |e| e.shown_count()), all);
+}

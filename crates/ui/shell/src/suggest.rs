@@ -793,6 +793,11 @@ impl Workbench {
 
     /// `hideSuggestWidget` and every other way the session ends.
     pub fn suggest_cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(ed) = self.keybindings_when_editing_view(cx)
+            && ed.update(cx, |e, cx| e.when_hide_suggestions(cx))
+        {
+            return;
+        }
         self.suggest_task = None;
         if let Some(s) = self.suggest.take() {
             s.view.update(cx, hide_widgets);
@@ -1082,6 +1087,11 @@ impl Workbench {
     /// `selectNextSuggestion`, `selectPrevSuggestion`, `selectNextPageSuggestion` and
     /// `selectPrevPageSuggestion`.
     pub fn suggest_select(&mut self, delta: isize, page: bool, cx: &mut Context<Self>) {
+        if let Some(ed) = self.keybindings_when_editing_view(cx)
+            && ed.update(cx, |e, cx| e.when_select(delta, cx))
+        {
+            return;
+        }
         if let Some(s) = &self.suggest {
             s.widget.update(cx, |w, cx| {
                 w.move_selection(delta, page);

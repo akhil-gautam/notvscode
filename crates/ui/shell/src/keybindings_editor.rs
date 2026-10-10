@@ -105,6 +105,9 @@ pub struct WidgetInfo {
 
 struct WhenEdit {
     input: Entity<TextInput>,
+    /// The selected suggestion, and whether Escape hid them (until the text changes).
+    selected: usize,
+    hidden: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -324,6 +327,67 @@ impl KeybindingsEditor {
             .collect()
     }
 
+    /// The suggestions showing under the `when` input: the context keys the identifier being
+    /// typed starts, at most eight, none once it is complete or Escape hid them.
+    pub fn when_suggestions(&self, cx: &App) -> Vec<String> {
+        let Some(edit) = self.when_edit.as_ref().filter(|e| !e.hidden) else {
+            return Vec::new();
+        };
+        let text = edit.input.read(cx).text().to_string();
+        let mut offered = self.when_completions(&text);
+        if offered.len() == 1 && offered[0] == last_token(&text) {
+            offered.clear();
+        }
+        offered.truncate(8);
+        offered
+    }
+
+    /// The selected suggestion's index while suggestions show.
+    pub fn when_selected_suggestion(&self, cx: &App) -> Option<usize> {
+        let count = self.when_suggestions(cx).len();
+        (count > 0).then(|| {
+            self.when_edit
+                .as_ref()
+                .map_or(0, |e| e.selected.min(count - 1))
+        })
+    }
+
+    /// `selectNextSuggestion` / `selectPrevSuggestion` for the `when` suggestions; false when
+    /// none shows.
+    pub(crate) fn when_select(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let count = self.when_suggestions(cx).len();
+        let Some(current) = self.when_selected_suggestion(cx) else {
+            return false;
+        };
+        if let Some(edit) = self.when_edit.as_mut() {
+            edit.selected = (current as isize + delta).rem_euclid(count as isize) as usize;
+        }
+        cx.notify();
+        true
+    }
+
+    /// `acceptSelectedSuggestion` for the `when` suggestions; false when none shows.
+    pub(crate) fn when_accept_suggestion(&mut self, cx: &mut Context<Self>) -> bool {
+        let offered = self.when_suggestions(cx);
+        let Some(ix) = self.when_selected_suggestion(cx) else {
+            return false;
+        };
+        self.complete_when(&offered[ix], cx);
+        true
+    }
+
+    /// `hideSuggestWidget` for the `when` suggestions; false when none shows.
+    pub(crate) fn when_hide_suggestions(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.when_selected_suggestion(cx).is_none() {
+            return false;
+        }
+        if let Some(edit) = self.when_edit.as_mut() {
+            edit.hidden = true;
+        }
+        cx.notify();
+        true
+    }
+
     pub fn widget(&self) -> Option<WidgetInfo> {
         let w = self.widget.as_ref()?;
         let text = join_chords(&w.chords);
@@ -378,26 +442,33 @@ impl KeybindingsEditor {
             enabled,
             act,
         };
-        vec![
+        [
             item("copy", "Copy", true, MenuAct::Copy),
             item("copy-id", "Copy Command ID", true, MenuAct::CopyId),
             item("copy-title", "Copy Command Title", true, MenuAct::CopyTitle),
             MenuEntry::Separator,
-            item("change", "Change Keybinding...", true, MenuAct::Change),
-            item("add", "Add Keybinding...", true, MenuAct::Add),
+        ]
+        .into_iter()
+        .chain(if has_key {
+            // A bound row changes its keybinding or adds another.
+            vec![
+                item("change", "Change Keybinding...", true, MenuAct::Change),
+                item("add", "Add Keybinding...", true, MenuAct::Add),
+            ]
+        } else {
+            // An unbound row has the one item, which defines its keybinding.
+            vec![item("add", "Add Keybinding...", true, MenuAct::Change)]
+        })
+        .chain([
             MenuEntry::Separator,
             item("remove", "Remove Keybinding", has_key, MenuAct::Remove),
-            item(
-                "reset",
-                "Reset Keybinding",
-                row.user_index.is_some() || !has_key,
-                MenuAct::Reset,
-            ),
+            item("reset", "Reset Keybinding", !row.is_default, MenuAct::Reset),
             MenuEntry::Separator,
             item("when", "Change When Expression", has_key, MenuAct::When),
             MenuEntry::Separator,
             item("same", "Show Same Keybindings", has_key, MenuAct::Same),
-        ]
+        ])
+        .collect()
     }
 
     // --- the query and the rows ---
@@ -795,7 +866,13 @@ impl KeybindingsEditor {
             i.set_text(row.when.clone().unwrap_or_default(), cx)
         });
         let handle = input.focus_handle(cx);
-        let changed = cx.subscribe(&input, |_, _, _: &TextInputEvent, cx| cx.notify());
+        let changed = cx.subscribe(&input, |ed, _, _: &TextInputEvent, cx| {
+            if let Some(edit) = ed.when_edit.as_mut() {
+                edit.selected = 0;
+                edit.hidden = false;
+            }
+            cx.notify();
+        });
         let blurred = cx.on_blur(&handle, window, |ed, window, cx| {
             if ed.kb_focus == KbFocus::When {
                 ed.end_when(window, cx);
@@ -803,6 +880,8 @@ impl KeybindingsEditor {
         });
         self.when_edit = Some(WhenEdit {
             input,
+            selected: 0,
+            hidden: false,
             _subscriptions: vec![changed, blurred],
         });
         window.focus(&handle, cx);
@@ -947,6 +1026,13 @@ impl KeybindingsEditor {
             .into_any_element()
     }
 
+    /// The background of row `pos` when it is not selected: odd rows have
+    /// `keybindingTable.rowsBackground` (`.monaco-list-row[data-parity=odd]`).
+    pub fn row_background(&self, pos: usize, cx: &App) -> Option<gpui::Hsla> {
+        (pos % 2 == 1 && self.selected != Some(pos))
+            .then(|| color(cx.theme(), "keybindingTable.rowsBackground"))
+    }
+
     fn render_row(
         &mut self,
         pos: usize,
@@ -1034,7 +1120,9 @@ impl KeybindingsEditor {
                     .as_ref()
                     .map(|i| i.read(cx).text().to_string())
                     .unwrap_or_default();
-                let completions = self.when_completions(&text);
+                let _ = text;
+                let completions = self.when_suggestions(cx);
+                let selected_suggestion = self.when_selected_suggestion(cx);
                 let weak = cx.weak_entity();
                 div()
                     .debug_selector(|| "kb-when-input".to_string())
@@ -1052,25 +1140,24 @@ impl KeybindingsEditor {
                                 .border_color(menu_border)
                                 .bg(menu_bg)
                                 .occlude()
-                                .children(completions.into_iter().take(8).enumerate().map(
-                                    |(i, c)| {
-                                        let weak = weak.clone();
-                                        let insert = c.clone();
-                                        div()
-                                            .id(("kb-when-completion", i))
-                                            .px(px(6.))
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(hover))
-                                            .child(c)
-                                            .on_click(move |_, _, cx| {
-                                                if let Some(ed) = weak.upgrade() {
-                                                    ed.update(cx, |ed, cx| {
-                                                        ed.complete_when(&insert, cx)
-                                                    });
-                                                }
-                                            })
-                                    },
-                                )),
+                                .children(completions.into_iter().enumerate().map(|(i, c)| {
+                                    let weak = weak.clone();
+                                    let insert = c.clone();
+                                    div()
+                                        .id(("kb-when-completion", i))
+                                        .px(px(6.))
+                                        .cursor_pointer()
+                                        .when(selected_suggestion == Some(i), |d| d.bg(select_bg))
+                                        .hover(|s| s.bg(hover))
+                                        .child(c)
+                                        .on_click(move |_, _, cx| {
+                                            if let Some(ed) = weak.upgrade() {
+                                                ed.update(cx, |ed, cx| {
+                                                    ed.complete_when(&insert, cx)
+                                                });
+                                            }
+                                        })
+                                })),
                         ))
                     })
                     .into_any_element()
@@ -1096,6 +1183,7 @@ impl KeybindingsEditor {
             .overflow_hidden()
             .text_color(if selected { select_fg } else { fg })
             .when(selected, |d| d.bg(select_bg))
+            .when_some(self.row_background(pos, cx), |d, odd| d.bg(odd))
             .when(!selected, |d| d.hover(|s| s.bg(hover)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1163,7 +1251,9 @@ impl KeybindingsEditor {
             div()
                 .track_focus(&self.widget_focus)
                 .absolute()
-                .top(px(40.))
+                // `DefineKeybindingWidget.layout`: centred, `(height - 110) / 2` from the top.
+                .top(relative(0.5))
+                .mt(px(-metrics::WIDGET_HEIGHT / 2.))
                 .left(relative(0.5))
                 .ml(px(-metrics::WIDGET_WIDTH / 2.))
                 .w(px(metrics::WIDGET_WIDTH))
@@ -1307,13 +1397,12 @@ impl Render for KeybindingsEditor {
         let badge_border = color(t, "contrastBorder");
         let toggle_on = color(t, "inputOption.activeBackground");
         let toggle_border = color(t, "inputOption.activeBorder");
-        let odd = color(t, "keybindingTable.rowsBackground");
-        let _ = odd;
 
         let (pt, pr, pb, pl) = metrics::EDITOR_PADDING;
         let (hpt, hpr, hpb, hpl) = metrics::HEADER_PADDING;
         let recording = self.recording;
         let by_precedence = self.sort == Sort::Precedence;
+        let has_query = !self.query.is_empty();
         let toggle = |id: &'static str, glyph: Icon, on: bool| {
             div()
                 .id(id)
@@ -1365,6 +1454,18 @@ impl Render for KeybindingsEditor {
             .child(
                 toggle("kb-sort-toggle", Icon::SortPrecedence, by_precedence)
                     .on_click(cx.listener(|ed, _, _, cx| ed.toggle_sort(cx))),
+            )
+            .child(
+                // Clear Search Results: enabled while the search has text.
+                toggle("kb-clear-toggle", Icon::ClearAll, false)
+                    .when(!has_query, |d| d.opacity(0.4))
+                    .on_click(cx.listener(|ed, _, window, cx| {
+                        if !ed.query.is_empty() {
+                            ed.recorded.clear();
+                            ed.set_query_now("", cx);
+                            ed.focus_search(window, cx);
+                        }
+                    })),
             );
         let header = div()
             .flex_none()
@@ -1378,7 +1479,14 @@ impl Render for KeybindingsEditor {
                     .w_full()
                     .border_1()
                     .border_color(input_border)
-                    .child(div().pr(px(190.)).child(self.search.clone()))
+                    .child(
+                        div()
+                            .pr(px(190.
+                                + metrics::ACTION_ICON.0
+                                + 6.
+                                + metrics::ACTION_MARGIN_RIGHT))
+                            .child(self.search.clone()),
+                    )
                     .child(actions),
             );
 
@@ -1469,6 +1577,15 @@ impl Workbench {
         in_editor.then(|| self.keybindings_editor_view()).flatten()
     }
 
+    /// The Keyboard Shortcuts editor, while its `when` cell is being edited.
+    pub(crate) fn keybindings_when_editing_view(
+        &self,
+        cx: &App,
+    ) -> Option<Entity<KeybindingsEditor>> {
+        self.keybindings_editor_active()
+            .filter(|v| v.read(cx).kb_focus == KbFocus::When)
+    }
+
     /// The table has the focus: it is the list the `list.*` commands act on.
     pub(crate) fn keybindings_table_focused(&self, cx: &App) -> bool {
         self.keybindings_editor_active()
@@ -1496,6 +1613,23 @@ impl Workbench {
             selected && matches!(focus, KbFocus::Table | KbFocus::When),
         );
         keys.set_bool("whenFocus", focus == KbFocus::When);
+        // The `when` suggestions are the bundle's suggest widget: its keys apply while they show.
+        let suggesting = view
+            .as_ref()
+            .map(|v| v.read(cx).when_suggestions(cx).len())
+            .unwrap_or(0);
+        if focus == KbFocus::When && suggesting > 0 {
+            for key in [
+                "suggestWidgetVisible",
+                "suggestWidgetHasFocusedSuggestion",
+                "suggestionMakesTextEdit",
+                "acceptSuggestionOnEnter",
+                "textInputFocus",
+            ] {
+                keys.set_bool(key, true);
+            }
+            keys.set_bool("suggestWidgetMultipleSuggestions", suggesting > 1);
+        }
         keys.set_bool("keybindingsSearchHasValue", has_value);
     }
 
