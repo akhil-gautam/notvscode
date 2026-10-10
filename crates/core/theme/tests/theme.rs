@@ -214,7 +214,7 @@ fn dark_2026_matches_vs_code_1_139() {
     assert_eq!(c("editor.background"), Some(Rgba::rgb(0x12, 0x13, 0x14)));
     assert_eq!(
         c("tab.inactiveBackground"),
-        Some(Rgba::rgb(0x20, 0x21, 0x22))
+        Some(Rgba::rgb(0x19, 0x1a, 0x1b))
     );
     assert_eq!(c("sideBar.background"), Some(Rgba::rgb(0x19, 0x1a, 0x1b)));
     assert_eq!(
@@ -239,13 +239,13 @@ fn dark_modern_matches_vs_code_1_139() {
     let t = Theme::dark_modern();
     assert_eq!(
         t.color("tab.inactiveBackground"),
-        Some(Rgba::rgb(0x2b, 0x2b, 0x2b))
+        Some(Rgba::rgb(0x18, 0x18, 0x18))
     );
     assert_eq!(
         t.color("editorGroupHeader.tabsBackground"),
-        Some(Rgba::rgb(0x2b, 0x2b, 0x2b))
+        Some(Rgba::rgb(0x18, 0x18, 0x18))
     );
-    // Not set by the theme: the registry's default is the tabs background.
+    // Set by the theme itself (1.141.0's tab strip), apart from the tabs background.
     assert_eq!(
         t.color("editorGroupHeader.connectedTabsBackground"),
         Some(Rgba::rgb(0x2b, 0x2b, 0x2b))

@@ -10,6 +10,20 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // Tab decorations (tab_decorations.rs), Open Editors (open_editors.rs, context_menus.rs):
+    // settings, a view id and command ids.
+    "workbench.editor.decorations.colors",
+    "workbench.editor.decorations.badges",
+    "problems.decorations.enabled",
+    "problems.visibility",
+    "git.decorations.enabled",
+    "workbench.action.files.revert",
+    "workbench.files.action.compareWithSaved",
+    "workbench.explorer.openEditorsView",
+    "explorer.openEditors.sortOrder",
+    "explorer.openEditors.visible",
+    "explorer.openEditors.minVisible",
+    "workbench.action.toggleEditorGroupLayout",
     // The status bar's editor entries (documents.rs) and the picker's setting (pickers.rs).
     "status.editor.columnSelectionMode",
     "status.editor.tabFocusMode",

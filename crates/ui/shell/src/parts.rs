@@ -741,7 +741,6 @@ impl Workbench {
         let drop_at = self.tab_drop_line(gi, cx);
         let n_tabs = group.tabs().len();
         let descriptions = self.tab_descriptions(gi);
-        let (show_colors, show_badges) = self.decoration_switches();
         let tabs: Vec<_> = group
             .tabs()
             .iter()
@@ -770,27 +769,15 @@ impl Workbench {
                         )
                 };
                 let name = doc.file_name();
-                let decoration = self.tab_decoration(id, cx);
-                let name_color = decoration
+                let rendered = self.rendered_decoration(id, cx);
+                let name_color = rendered
                     .as_ref()
-                    .filter(|_| show_colors)
                     .and_then(|d| d.color)
                     .map(|key| color(t, key));
-                let strike = show_colors && decoration.as_ref().is_some_and(|d| d.strikethrough);
-                let badge = decoration
-                    .as_ref()
-                    .filter(|_| show_badges)
-                    .and_then(|d| d.badge.clone());
-                let tip = decoration
-                    .as_ref()
-                    .and_then(|d| d.tooltip.as_ref())
-                    .map(|_| {
-                        let title = doc
-                            .path
-                            .as_ref()
-                            .map_or_else(|| name.to_string(), |p| p.display().to_string());
-                        crate::tab_decorations::tab_tooltip(&title, decoration.as_ref())
-                    });
+                // The strike-through always applies; the colour and badge follow their settings.
+                let strike = rendered.as_ref().is_some_and(|d| d.strikethrough);
+                let badge = rendered.as_ref().and_then(|d| d.badge.clone());
+                let tip = self.tab_decoration_title(id, cx);
                 let dragged = DraggedTab {
                     doc: id,
                     group: gi,

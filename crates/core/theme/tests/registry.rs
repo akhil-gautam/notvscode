@@ -56,7 +56,7 @@ fn dark_2026_tab_and_shell_colors() {
     let hex = |k: &str| t.color(k).map(|c| c.to_hex());
     // Set by the include chain (Dark 2026's own colors), child over include.
     assert!(t.defines("tab.inactiveBackground"));
-    assert_eq!(hex("tab.inactiveBackground").as_deref(), Some("#202122"));
+    assert_eq!(hex("tab.inactiveBackground").as_deref(), Some("#191a1b"));
     // Not set by any theme file: registry defaults, following references.
     assert!(!t.defines("modernUI.inactiveShellBackground"));
     assert_eq!(

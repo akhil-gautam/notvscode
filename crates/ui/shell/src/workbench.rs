@@ -139,6 +139,8 @@ pub struct Workbench {
     pub explorer_focus: FocusHandle,
     /// The Open Editors view above the Folders view.
     pub(crate) open_editors: crate::open_editors::OpenEditors,
+    /// Tab decorations by document, recomputed when their inputs change.
+    pub(crate) decorations: std::cell::RefCell<crate::tab_decorations::DecorationCache>,
     /// The tree has keyboard focus (drives `listFocus` and the selection colors).
     pub(crate) explorer_focused: bool,
     /// The pointer is over the Explorer (its title actions show).
@@ -500,6 +502,7 @@ impl Workbench {
             explorer: None,
             explorer_focus,
             open_editors,
+            decorations: Default::default(),
             explorer_focused: false,
             explorer_hovered: false,
             explorer_clipboard: None,

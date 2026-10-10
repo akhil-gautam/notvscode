@@ -54,9 +54,23 @@ pub struct Scm {
     /// answer, kept for the session (VS Code writes `git.enableSmartCommit` /
     /// `git.suggestSmartCommit`).
     pub smart_commit: Option<bool>,
+    /// Bumped whenever the status is replaced, so what is derived from it (the tab
+    /// decorations) is recomputed then and only then.
+    revision: u64,
 }
 
 impl Scm {
+    /// A value that changes whenever the folder or the repository's status does.
+    pub(crate) fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub(crate) fn stamp(&self) -> u64 {
+        self.generation
+            .wrapping_mul(1_000_003)
+            .wrapping_add(self.revision)
+    }
+
     pub fn repository(&self) -> Option<&Repository> {
         match &self.status {
             ScmStatus::Open { repo, .. } => Some(repo),
@@ -156,6 +170,7 @@ impl Workbench {
                 }
             }
         };
+        self.scm.touch();
         self.sync_scm_input(cx);
         self.refresh_quick_diffs(window, cx);
         self.refresh_diffs(window, cx);
@@ -172,6 +187,7 @@ impl Workbench {
         self.scm.refresh_again = false;
         let Some(folder) = self.folder.clone() else {
             self.scm.status = ScmStatus::NoFolder;
+            self.scm.touch();
             return;
         };
         if !self.is_workspace_trusted() {
@@ -179,6 +195,7 @@ impl Workbench {
             return;
         }
         self.scm.status = ScmStatus::Scanning;
+        self.scm.touch();
         self.scm.rediscovering = false;
         let generation = self.scm.generation;
         let task = cx
@@ -206,8 +223,10 @@ impl Workbench {
         self.scm.rediscovering = false;
         if self.folder.is_none() {
             self.scm.status = ScmStatus::NoFolder;
+            self.scm.touch();
         } else {
             self.scm.status = ScmStatus::Restricted;
+            self.scm.touch();
         }
         self.sync_scm_input(cx);
         self.refresh_quick_diffs(window, cx);
@@ -306,6 +325,7 @@ impl Workbench {
                         return;
                     }
                 }
+                wb.scm.touch();
                 if std::mem::take(&mut wb.scm.refresh_again) {
                     wb.refresh_scm(window, cx);
                 }
@@ -357,6 +377,7 @@ impl Workbench {
             repo: repo.clone(),
             state: RepoState::default(),
         };
+        self.scm.touch();
         self.refresh_scm(window, cx);
         cx.notify();
     }

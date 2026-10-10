@@ -634,20 +634,15 @@ impl Workbench {
                     .unwrap_or_default();
                 let selected = gi == self.groups.active_index()
                     && self.groups.active_group().active_doc() == Some(doc);
-                let decoration = self.tab_decoration(doc, cx);
-                let (show_colors, show_badges) = self.decoration_switches();
+                let rendered = self.rendered_decoration(doc, cx);
                 let t = cx.theme();
                 let fg = if selected { k.sel_fg } else { k.fg };
-                let name_color = decoration
+                let name_color = rendered
                     .as_ref()
-                    .filter(|_| show_colors)
                     .and_then(|d| d.color)
                     .map(|key| color(t, key));
-                let strike = decoration.as_ref().is_some_and(|d| d.strikethrough);
-                let badge = decoration
-                    .as_ref()
-                    .filter(|_| show_badges)
-                    .and_then(|d| d.badge.clone());
+                let strike = rendered.as_ref().is_some_and(|d| d.strikethrough);
+                let badge = rendered.as_ref().and_then(|d| d.badge.clone());
                 let path = self
                     .doc(doc)
                     .map(|d| d.icon_path().to_path_buf())
