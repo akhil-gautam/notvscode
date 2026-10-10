@@ -60,6 +60,7 @@ pub mod references_view;
 pub mod rename;
 pub mod reopen;
 pub mod sashes;
+pub mod save_actions;
 pub mod scm;
 pub mod scm_ops;
 pub mod scm_view;

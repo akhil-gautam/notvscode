@@ -3,6 +3,7 @@
 //! dirty prompt on window close and quit, the window title and the status bar items. The
 //! group and tab bookkeeping is `nv_workspace::EditorGroups`; this module owns the documents
 //! (one editor view each) and keeps focus on the active group's editor.
+use crate::save_actions::SaveOptions;
 use crate::{
     completion::{Completer, Completion, completion},
     labels::{tab_descriptions, tildify, untitled_name},
@@ -13,6 +14,7 @@ use gpui::{
     App, AppContext, AsyncWindowContext, Context, Entity, Focusable, PathPromptOptions,
     PromptLevel, Subscription, Task, WeakEntity, Window, WindowHandle,
 };
+use nv_editor::save_actions::SaveReason;
 use nv_editor::{Editor, EditorOptions};
 use nv_editor_view::{EditorEvent, EditorView};
 use nv_fs::{FileMeta, FsError, Loaded};
@@ -1359,7 +1361,14 @@ impl Workbench {
             .map(|d| d.id)
             .collect();
         for id in dirty {
-            self.save_document(id, false, window, cx).detach();
+            self.save_document_with(
+                id,
+                false,
+                SaveOptions::auto(SaveReason::WindowChange),
+                window,
+                cx,
+            )
+            .detach();
         }
     }
 
@@ -1405,18 +1414,17 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
-        self.save_document_for(id, save_as, SaveReason::Explicit, window, cx)
+        self.save_document_with(id, save_as, SaveOptions::explicit(), window, cx)
     }
 
     /// Write document `id` on a background thread; the task yields whether it was written.
     /// With `save_as`, or for an untitled document, the save panel picks the path first.
-    /// Unless `reason` is an auto save after a delay, the formatter runs first when
-    /// `editor.formatOnSave` is on.
-    fn save_document_for(
+    /// Unless `options` skip them, the save participants run first (see `save_actions`).
+    pub(crate) fn save_document_with(
         &mut self,
         id: DocId,
         save_as: bool,
-        reason: SaveReason,
+        options: SaveOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
@@ -1457,13 +1465,16 @@ impl Workbench {
                 },
                 (None, None) => return false,
             };
-            if reason == SaveReason::Explicit {
-                let format =
-                    |wb: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
-                        wb.format_on_save(id, window, cx)
+            if !options.skip_participants {
+                let reason = options.reason;
+                let run =
+                    move |wb: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
+                        // The save's undo stop before the participants' edits (the one after
+                        // them is pushed when they are done).
+                        wb.run_save_participants(id, reason, window, cx)
                     };
-                if let Some(format) = update_workbench(&this, cx, format).await.flatten() {
-                    format.await;
+                if let Some(participants) = update_workbench(&this, cx, run).await.flatten() {
+                    participants.await;
                 }
             }
             let write = |wb: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
@@ -2632,8 +2643,14 @@ impl Workbench {
                         let Some(ix) = wb.index_of(id) else { return };
                         let doc = &wb.documents[ix];
                         if doc.autosave_epoch == epoch && doc.auto_saves() && doc.is_dirty(cx) {
-                            wb.save_document_for(id, false, SaveReason::Auto, window, cx)
-                                .detach();
+                            wb.save_document_with(
+                                id,
+                                false,
+                                SaveOptions::auto(SaveReason::AutoAfterDelay),
+                                window,
+                                cx,
+                            )
+                            .detach();
                         }
                     })
                     .await;
@@ -2643,7 +2660,14 @@ impl Workbench {
             // VS Code `maybeTriggerAutoSave`: focus leaving an editor saves it only for
             // `onFocusChange`; `onWindowChange` waits for the window to lose focus.
             (EditorEvent::Blurred, AutoSave::OnFocusChange) => {
-                self.save_document(id, false, window, cx).detach();
+                self.save_document_with(
+                    id,
+                    false,
+                    SaveOptions::auto(SaveReason::FocusChange),
+                    window,
+                    cx,
+                )
+                .detach();
             }
             _ => {}
         }
@@ -2950,14 +2974,6 @@ pub(crate) fn entry_key(path: &Path) -> PathBuf {
             _ => path.to_path_buf(),
         },
     }
-}
-
-/// Why a document is saved (VS Code `SaveReason`): an auto save after a delay does not
-/// format; the others, focus and window changes included, do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SaveReason {
-    Explicit,
-    Auto,
 }
 
 /// `this.update_in` for work that finishes later (a load, a write, a prompt's answer) and

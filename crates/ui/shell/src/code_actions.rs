@@ -454,7 +454,7 @@ impl Workbench {
         self.code_actions.epoch += 1;
         self.code_actions.invoke_task = None;
         let epoch = self.code_actions.epoch;
-        let Some(request) = self.code_action_request(id, &invoke.filter, true, cx) else {
+        let Some(request) = self.code_action_request(id, &invoke.filter, true, false, cx) else {
             view.update(cx, |v, cx| v.show_message(invoke.none, head, cx));
             return;
         };
@@ -483,11 +483,12 @@ impl Workbench {
 
     /// `getCodeActions` for the selection of document `id`: the kept actions in order, or
     /// `None` when its server has none of the kinds asked for.
-    fn code_action_request(
+    pub(crate) fn code_action_request(
         &self,
         id: DocId,
         filter: &Filter,
         invoked: bool,
+        whole: bool,
         cx: &Context<Self>,
     ) -> Option<impl std::future::Future<Output = Vec<CodeAction>> + use<>> {
         let doc = self.doc(id)?;
@@ -507,7 +508,12 @@ impl Workbench {
         let editor = doc.cursor_view().read(cx).editor();
         let rope = editor.rope().clone();
         let sel = editor.selections().primary();
-        let range = nv_lsp::to_range(&rope, sel.start()..sel.end());
+        // Code actions on save ask about the whole document.
+        let range = if whole {
+            nv_lsp::to_range(&rope, 0..rope.len_bytes())
+        } else {
+            nv_lsp::to_range(&rope, sel.start()..sel.end())
+        };
         // The problems the range touches (`Range.intersectRanges`).
         let diagnostics = self
             .diagnostics()
@@ -901,7 +907,8 @@ impl Workbench {
             self.code_action_hide_bulb(cx);
             return;
         }
-        let Some(request) = self.code_action_request(id, &Filter::default(), false, cx) else {
+        let Some(request) = self.code_action_request(id, &Filter::default(), false, false, cx)
+        else {
             self.code_action_hide_bulb(cx);
             return;
         };

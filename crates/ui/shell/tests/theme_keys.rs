@@ -10,6 +10,13 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // Save participants (save_actions.rs): settings and a code action kind.
+    "files.trimTrailingWhitespace",
+    "editor.codeActionsOnSave",
+    "editor.formatOnSave",
+    "files.insertFinalNewline",
+    "files.trimFinalNewlines",
+    "source.fixAll",
     // Tab decorations (tab_decorations.rs), Open Editors (open_editors.rs, context_menus.rs):
     // settings, a view id and command ids.
     "workbench.editor.decorations.colors",

@@ -499,6 +499,11 @@ impl Workbench {
             nv_workspace::notifications::ActionRun::OpenUserSettings { query } => {
                 self.open_settings_query(Some(&query), window, cx);
             }
+            nv_workspace::notifications::ActionRun::Document { doc, action } => match action {
+                nv_workspace::notifications::DocumentAction::SkipSaveParticipants => {
+                    self.skip_save_participants(doc);
+                }
+            },
         }
     }
 

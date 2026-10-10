@@ -380,6 +380,26 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
             }
         },
     );
+    crate::groups::register_targeted(
+        reg,
+        meta(
+            "workbench.action.files.saveWithoutFormatting",
+            "Save without Formatting",
+            "File",
+        ),
+        |wb, target, window, cx| {
+            if let Some(id) = target.doc {
+                wb.save_document_with(
+                    id,
+                    false,
+                    crate::save_actions::SaveOptions::without_formatting(),
+                    window,
+                    cx,
+                )
+                .detach();
+            }
+        },
+    );
     reg.register(
         meta(
             "workbench.action.files.newUntitledFile",

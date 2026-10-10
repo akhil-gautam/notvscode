@@ -23,6 +23,7 @@ mod lines;
 mod mouse;
 mod movement;
 mod multi;
+pub mod save_actions;
 mod search;
 pub mod semantic;
 pub mod snippet;

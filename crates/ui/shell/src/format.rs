@@ -4,7 +4,7 @@
 //! line). The edits apply as one undo step, made minimal first so the cursor keeps its
 //! place; a reply for text (or, from a command, a cursor) that changed since is dropped.
 use crate::{documents::DocId, documents::update_workbench, workbench::Workbench};
-use futures::future::{BoxFuture, Either};
+use futures::future::BoxFuture;
 use gpui::{Context, PromptLevel, Window};
 use nv_lsp::RequestError;
 use nv_lsp::lsp::{
@@ -12,20 +12,15 @@ use nv_lsp::lsp::{
     TextDocumentIdentifier, TextEdit,
     request::{Formatting, RangeFormatting},
 };
-use std::time::Duration;
 
-/// How long a save waits for the formatter before it writes the text as it is
-/// (`files.participants.timeout`, 60000 ms in VS Code).
-pub const FORMAT_ON_SAVE_TIMEOUT: Duration = Duration::from_secs(60);
-
-type Edits = Result<Vec<TextEdit>, RequestError>;
+pub(crate) type Edits = Result<Vec<TextEdit>, RequestError>;
 
 /// What a formatting reply was asked about: it applies only to that text (and cursor).
 #[derive(Clone, Copy, Debug)]
-struct FormatOrigin {
-    doc: DocId,
-    version: u64,
-    head: Option<usize>,
+pub(crate) struct FormatOrigin {
+    pub(crate) doc: DocId,
+    pub(crate) version: u64,
+    pub(crate) head: Option<usize>,
 }
 
 fn enabled<T>(p: &Option<OneOf<bool, T>>) -> bool {
@@ -39,7 +34,7 @@ fn enabled<T>(p: &Option<OneOf<bool, T>>) -> bool {
 impl Workbench {
     /// The formatting request for document `id`: the whole of it (`ranges` none), or each
     /// of `ranges`. None without a server that formats it.
-    fn format_request(
+    pub(crate) fn format_request(
         &self,
         id: DocId,
         ranges: Option<Vec<lsp::Range>>,
@@ -153,7 +148,7 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let reply = request.await;
             update_workbench(&this, cx, move |wb, _, cx| {
-                wb.apply_format(origin, reply, cx);
+                wb.apply_format(origin, reply, false, cx);
             })
             .await;
         })
@@ -162,7 +157,13 @@ impl Workbench {
     }
 
     /// `FormattingEdit.execute`: the edits, minimal, between undo stops.
-    fn apply_format(&mut self, origin: FormatOrigin, reply: Edits, cx: &mut Context<Self>) {
+    pub(crate) fn apply_format(
+        &mut self,
+        origin: FormatOrigin,
+        reply: Edits,
+        in_save: bool,
+        cx: &mut Context<Self>,
+    ) {
         let edits = match reply {
             Ok(edits) => edits,
             Err(err) => {
@@ -195,6 +196,13 @@ impl Workbench {
                 return;
             }
             v.update_editor(cx, |e| {
+                // A save's participants share one undo group; the save pushes its stops.
+                if in_save {
+                    if let Err(err) = e.apply_edits_joined(&edits) {
+                        tracing::warn!(%err, "formatting edits not applied");
+                    }
+                    return;
+                }
                 e.push_undo_stop();
                 if let Err(err) = e.apply_edits(&edits) {
                     tracing::warn!(%err, "formatting edits not applied");
@@ -202,12 +210,6 @@ impl Workbench {
                 e.push_undo_stop();
             });
         });
-    }
-
-    /// A shorter wait than [`FORMAT_ON_SAVE_TIMEOUT`], for tests.
-    #[doc(hidden)]
-    pub fn set_format_on_save_timeout(&mut self, limit: Duration) {
-        self.format_on_save_timeout = limit;
     }
 
     /// `editor.action.formatDocument.none`: no formatter for the active editor's language.
@@ -232,43 +234,6 @@ impl Workbench {
             let _ = answer.await;
         })
         .detach();
-    }
-
-    /// `FormatOnSaveParticipant`: with `editor.formatOnSave` on for the document's
-    /// language, the save waits (at most [`FORMAT_ON_SAVE_TIMEOUT`]) for the formatter's
-    /// edits and applies them before writing. An auto save after a delay does not format.
-    pub(crate) fn format_on_save(
-        &mut self,
-        id: DocId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Task<()>> {
-        let doc = self.doc(id)?;
-        let language = doc.primary_view().read(cx).editor().language().id;
-        if !self.settings.for_language(language).editor.format_on_save {
-            return None;
-        }
-        let (version, request) = self.format_request(id, None, cx)?;
-        let limit = self.format_on_save_timeout;
-        let origin = FormatOrigin {
-            doc: id,
-            version,
-            head: None,
-        };
-        Some(cx.spawn_in(window, async move |this, cx| {
-            let timer = cx.background_executor().timer(limit);
-            let reply = match futures::future::select(request, Box::pin(timer)).await {
-                Either::Left((reply, _)) => reply,
-                Either::Right(_) => {
-                    tracing::warn!("format on save timed out");
-                    return;
-                }
-            };
-            update_workbench(&this, cx, move |wb, _, cx| {
-                wb.apply_format(origin, reply, cx)
-            })
-            .await;
-        }))
     }
 }
 

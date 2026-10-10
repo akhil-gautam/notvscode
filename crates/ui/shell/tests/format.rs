@@ -163,14 +163,13 @@ fn a_slow_formatter_times_out_and_the_save_writes_the_text_as_it_is(cx: &mut Tes
     h.window
         .update(cx, |wb, _, _| {
             wb.settings
-                .set_user(Some(r#"{ "[rust]": { "editor.formatOnSave": true } }"#))
+                .set_user(Some(
+                    r#"{ "[rust]": { "editor.formatOnSave": true }, "files.participants.timeout": 2000 }"#,
+                ))
                 .unwrap()
         })
         .unwrap();
     let limit = std::time::Duration::from_secs(2);
-    h.window
-        .update(cx, |wb, _, _| wb.set_format_on_save_timeout(limit))
-        .unwrap();
     set_text(&h, cx, "y  \n");
     keys(&h, cx, "cmd-s");
     // The formatter is working; the save waits.

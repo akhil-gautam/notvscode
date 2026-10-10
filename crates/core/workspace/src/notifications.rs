@@ -48,6 +48,15 @@ pub struct Action {
 pub enum ActionRun {
     /// `IPreferencesService.openUserSettings({ query })`.
     OpenUserSettings { query: String },
+    /// A button about one open document (a save that is still running, a failed save).
+    Document { doc: u64, action: DocumentAction },
+}
+
+/// What a document notification's button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentAction {
+    /// The Skip button of "Running Code Actions and Formatters...".
+    SkipSaveParticipants,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

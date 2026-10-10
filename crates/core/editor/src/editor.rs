@@ -615,6 +615,48 @@ impl Editor {
         }
     }
 
+    /// Byte ranges of the string, template and regex tokens in the syntax tree, in order (the
+    /// token types VS Code's Trim Trailing Whitespace leaves alone when
+    /// `files.trimTrailingWhitespaceInRegexAndStrings` is off). Empty without a tree.
+    pub fn string_or_regex_ranges(&mut self) -> Vec<Range<usize>> {
+        let mut syntax = self.syntax.borrow_mut();
+        let Some(tree) = syntax.as_mut().and_then(|s| s.tree()) else {
+            return Vec::new();
+        };
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        let mut cursor = tree.walk();
+        loop {
+            let node = cursor.node();
+            let kind = node.kind();
+            let hit = ["string", "template", "regex", "raw_string"]
+                .iter()
+                .any(|k| kind.contains(k))
+                && !kind.contains("comment");
+            if hit {
+                ranges.push(node.start_byte()..node.end_byte());
+            }
+            if !hit && cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return ranges;
+                }
+            }
+        }
+    }
+
+    /// The row a snippet session ends on (the last row its placeholders reach): the line Trim
+    /// Trailing Whitespace keeps on an auto save. `None` outside snippet mode.
+    pub fn snippet_end_row(&self) -> Option<usize> {
+        let end = self
+            .snippet_placeholders()
+            .iter()
+            .map(|p| p.range.end)
+            .max()?;
+        Some(self.rope().offset_to_point(end).row)
+    }
+
     /// Outline symbols (breadcrumbs, Go to Symbol), recomputed once per buffer version.
     pub fn document_symbols(&mut self) -> &[nv_syntax::Symbol] {
         let version = self.version();

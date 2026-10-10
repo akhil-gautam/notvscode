@@ -34,6 +34,20 @@ pub struct QuickDiffs {
 }
 
 impl QuickDiffs {
+    /// The rows of `text` that differ from the index (the primary quick diff), for
+    /// `editor.formatOnSaveMode: modifications`. `None` where the file has no index text.
+    /// A pure deletion has no row of its own and is left out.
+    pub(crate) fn modified_rows(&self, id: DocId, text: &str) -> Option<Vec<std::ops::Range<u32>>> {
+        let original = self.originals.get(&id)?.index.as_deref()?;
+        Some(
+            diff::diff(original, text, DiffOptions::default())
+                .into_iter()
+                .map(|c| c.modified)
+                .filter(|r| !r.is_empty())
+                .collect(),
+        )
+    }
+
     fn bump(&mut self, id: DocId) -> u64 {
         let epoch = self.epochs.entry(id).or_default();
         *epoch += 1;
