@@ -51,6 +51,15 @@ pub fn sizes_from_setting(setting: Option<f64>) -> (f32, f32) {
     (value.clamp(4.0, 20.0) as f32, value.clamp(1.0, 8.0) as f32)
 }
 
+/// The cursor over a sash: a vertical strip resizes columns (`ew-resize`), a horizontal one
+/// rows (`ns-resize`).
+pub fn resize_cursor(axis: SashAxis) -> gpui::CursorStyle {
+    match axis {
+        SashAxis::Vertical => gpui::CursorStyle::ResizeColumn,
+        SashAxis::Horizontal => gpui::CursorStyle::ResizeRow,
+    }
+}
+
 #[derive(Default)]
 struct SashState {
     hovered: bool,
@@ -94,8 +103,7 @@ pub fn sash(
         .when(axis == SashAxis::Horizontal, |d| {
             d.flex_col().justify_center()
         })
-        .when(axis == SashAxis::Vertical, |d| d.cursor_col_resize())
-        .when(axis == SashAxis::Horizontal, |d| d.cursor_row_resize())
+        .cursor(resize_cursor(axis))
         .on_hover(move |hovered, _, cx| {
             hover_state.update(cx, |s, cx| {
                 s.epoch += 1;

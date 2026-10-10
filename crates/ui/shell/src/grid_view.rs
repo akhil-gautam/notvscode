@@ -8,7 +8,9 @@ use crate::{
     theme_ext::color,
     workbench::Workbench,
 };
-use gpui::{AnyElement, Context, DragMoveEvent, ElementId, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, DragMoveEvent, ElementId, SharedString, Window, div, prelude::*, px,
+};
 use nv_widgets::sash::{SashAxis, SashDrag, sash};
 use nv_workspace::grid::{Axis, Rect, SashSpec};
 use std::rc::Rc;
@@ -19,7 +21,38 @@ const CARD_BORDER: f32 = 1.;
 /// The grid as drawn: each group's index and rectangle, and the sashes.
 pub(crate) struct GridGeometry {
     pub groups: Vec<(usize, Rect)>,
-    pub sashes: Vec<SashSpec>,
+    pub sashes: Vec<SashView>,
+}
+
+/// A sash with what drawing it needs, built once per grid change rather than per frame.
+pub(crate) struct SashView {
+    pub spec: SashSpec,
+    /// Names the sash by what it is (its branch path and index), not by its position in the
+    /// list: a drag finds the same sash even when the list was rebuilt meanwhile.
+    pub id: SharedString,
+    pub path: Rc<[usize]>,
+}
+
+const SASH_ID_PREFIX: &str = "grid-sash:";
+
+/// The element id of the sash after child `index` of the branch at `path`.
+pub fn sash_id(path: &[usize], index: usize) -> String {
+    let path: Vec<String> = path.iter().map(usize::to_string).collect();
+    format!("{SASH_ID_PREFIX}{}:{index}", path.join("."))
+}
+
+/// The `(path, index)` a [`sash_id`] names.
+pub fn parse_sash_id(id: &str) -> Option<(Vec<usize>, usize)> {
+    let rest = id.strip_prefix(SASH_ID_PREFIX)?;
+    let (path, index) = rest.split_once(':')?;
+    let path = if path.is_empty() {
+        Vec::new()
+    } else {
+        path.split('.')
+            .map(|p| p.parse().ok())
+            .collect::<Option<Vec<usize>>>()?
+    };
+    Some((path, index.parse().ok()?))
 }
 
 /// `editorGroup.border` is drawn on the left edge of every group that has a neighbour there
@@ -99,7 +132,17 @@ impl Workbench {
                 .into_iter()
                 .filter_map(|(id, rect)| Some((self.groups.index_of_group(id)?, rect)))
                 .collect(),
-            sashes: self.groups.grid().sashes(),
+            sashes: self
+                .groups
+                .grid()
+                .sashes()
+                .into_iter()
+                .map(|spec| SashView {
+                    id: sash_id(&spec.path, spec.index).into(),
+                    path: spec.path.as_slice().into(),
+                    spec,
+                })
+                .collect(),
         });
         *self.grid_geometry.borrow_mut() = Some((revision, geometry.clone()));
         geometry
@@ -135,20 +178,17 @@ impl Workbench {
                     .w(px(rect.w))
                     .h(px(rect.h))
                     .child(self.render_group(gi, cx))
-                    .when(left, |d| {
-                        d.child(border_line(true, border, format!("group-{gi}-border-left")))
-                    })
-                    .when(top, |d| {
-                        d.child(border_line(false, border, format!("group-{gi}-border-top")))
-                    }),
+                    .when(left, |d| d.child(border_line(true, border, gi)))
+                    .when(top, |d| d.child(border_line(false, border, gi))),
             );
         }
-        for (n, spec) in geometry.sashes.iter().enumerate() {
+        for (n, view) in geometry.sashes.iter().enumerate() {
+            let spec = &view.spec;
             let workbench = cx.entity().downgrade();
-            let path = spec.path.clone();
+            let path = view.path.clone();
             let side_by_side = spec.axis == Axis::Horizontal;
             let strip = sash(
-                ("sash", n),
+                ElementId::Name(view.id.clone()),
                 if side_by_side {
                     SashAxis::Vertical
                 } else {
@@ -186,22 +226,25 @@ impl Workbench {
     }
 
     /// A drag of a grid sash: the pointer is at `ev`'s position inside the grid `ev.bounds`.
+    /// The sash is the one the drag's id names (its branch path and index), looked up in the
+    /// grid as it is now.
     fn drag_grid_sash(&mut self, ev: &DragMoveEvent<SashDrag>, cx: &mut Context<Self>) {
         let drag = ev.drag(cx);
-        let ElementId::NamedInteger(name, n) = &drag.id else {
+        let ElementId::Name(name) = &drag.id else {
             return;
         };
-        if name != "sash" {
+        let Some((path, index)) = parse_sash_id(name) else {
             return;
-        }
+        };
         let axis = drag.axis;
         // The drag outlives the layout it started in: a sash that is gone, or now on another
         // axis, is ignored.
         let Some(spec) = self
-            .grid_geometry
-            .borrow()
-            .as_ref()
-            .and_then(|(_, g)| g.sashes.get(*n as usize).cloned())
+            .groups
+            .grid()
+            .sashes()
+            .into_iter()
+            .find(|s| s.path == path && s.index == index)
         else {
             return;
         };
@@ -210,42 +253,26 @@ impl Workbench {
         } else {
             SashAxis::Horizontal
         };
-        if axis != expected
-            || self
-                .groups
-                .grid()
-                .sashes()
-                .iter()
-                .all(|s| s.path != spec.path || s.index != spec.index)
-        {
+        if axis != expected {
             return;
         }
         let pointer = match spec.axis {
             Axis::Horizontal => (ev.event.position.x - ev.bounds.origin.x).as_f32(),
             Axis::Vertical => (ev.event.position.y - ev.bounds.origin.y).as_f32(),
         };
-        let delta = sash_target_delta(&self.current_sash(&spec), pointer);
+        let delta = sash_target_delta(&spec, pointer);
         if self.groups.drag_sash(&spec.path, spec.index, delta) != 0. {
             cx.notify();
         }
     }
-
-    /// The sash `spec` stands for in the grid as it is now (its line may have moved since
-    /// the frame that drew it).
-    fn current_sash(&self, spec: &SashSpec) -> SashSpec {
-        self.groups
-            .grid()
-            .sashes()
-            .into_iter()
-            .find(|s| s.path == spec.path && s.index == spec.index)
-            .unwrap_or_else(|| spec.clone())
-    }
 }
-
 /// A 1 px `editorGroup.border` line on the left or top edge of a group.
-fn border_line(vertical: bool, color: gpui::Hsla, selector: String) -> impl IntoElement {
+fn border_line(vertical: bool, color: gpui::Hsla, group: usize) -> impl IntoElement {
     div()
-        .debug_selector(move || selector)
+        .debug_selector(move || {
+            let side = if vertical { "left" } else { "top" };
+            format!("group-{group}-border-{side}")
+        })
         .absolute()
         .when(vertical, |d| d.left_0().top_0().bottom_0().w(px(1.)))
         .when(!vertical, |d| d.top_0().left_0().right_0().h(px(1.)))

@@ -459,19 +459,133 @@ fn the_sash_shows_its_hover_paint_after_the_hover_delay(cx: &mut TestAppContext)
     let mut vcx = VisualTestContext::from_window(h.any, cx);
     vcx.simulate_mouse_move(at, None, Modifiers::none());
     vcx.run_until_parked();
-    assert!(
-        h.bounds(cx, "sash-hover-sash-0").is_none(),
-        "not before the delay"
-    );
+    let selector = "sash-hover-grid-sash::0";
+    assert!(h.bounds(cx, selector).is_none(), "not before the delay");
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(400));
     cx.run_until_parked();
-    let paint = h
-        .bounds(cx, "sash-hover-sash-0")
-        .expect("shown after the delay");
+    let paint = h.bounds(cx, selector).expect("shown after the delay");
     near(f(paint.size.width), 4., "paint width");
+    // `sash.hoverBorder` is what is painted over the strip (the 100 ms fade-in runs on the
+    // real clock, so only its colour, not its final opacity, is pinned).
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    let paint = h.bounds(cx, selector).expect("still shown");
+    let want = h
+        .window
+        .update(cx, |_, _, cx| {
+            nv_shell::theme_ext::color(nv_shell::ThemeExt::theme(&**cx), "sash.hoverBorder")
+        })
+        .unwrap();
+    let painted = h
+        .window
+        .update(cx, |_, window, _| {
+            let s = window.scale_factor();
+            let near =
+                |a: gpui::ScaledPixels, b: gpui::Pixels| (a.as_f32() / s - b.as_f32()).abs() < 0.5;
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| {
+                    near(q.bounds.origin.x, paint.origin.x)
+                        && near(q.bounds.size.width, paint.size.width)
+                        && near(q.bounds.size.height, paint.size.height)
+                })
+                .filter_map(|q| q.background.as_solid())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert!(
+        painted.iter().any(|c| {
+            (c.h - want.h).abs() < 0.01
+                && (c.s - want.s).abs() < 0.01
+                && (c.l - want.l).abs() < 0.01
+                && c.a > 0.
+                && c.a <= want.a + 0.001
+        }),
+        "sash.hoverBorder {want:?} not among {painted:?}"
+    );
 }
 
+#[test]
+fn a_sash_shows_the_resize_cursor_of_its_axis() {
+    // gpui's test platform keeps the active cursor private, so the strip's cursor is pinned
+    // through the function that picks it.
+    use nv_widgets::sash::{SashAxis, resize_cursor};
+    assert_eq!(
+        resize_cursor(SashAxis::Vertical),
+        gpui::CursorStyle::ResizeColumn
+    );
+    assert_eq!(
+        resize_cursor(SashAxis::Horizontal),
+        gpui::CursorStyle::ResizeRow
+    );
+}
+
+#[test]
+fn a_sash_id_names_its_branch_path_and_index() {
+    use nv_shell::grid_view::{parse_sash_id, sash_id};
+    for (path, index) in [(vec![], 0), (vec![1], 2), (vec![0, 3, 1], 0)] {
+        assert_eq!(parse_sash_id(&sash_id(&path, index)), Some((path, index)));
+    }
+    assert_eq!(parse_sash_id("sash-sidebar"), None);
+}
+
+#[gpui::test]
+fn a_drag_follows_the_sash_it_started_on_when_the_sash_list_changes_mid_drag(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt"]);
+    layout(&h, cx, TWO_BY_TWO);
+    // sash-2 is the right column's: its (path, index) is ([1], 0).
+    let from = h.bounds(cx, "sash-2").unwrap().center();
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(
+        gpui::point(from.x, from.y + px(10.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    // The left column gains a group: the list now has the left column's two sashes before
+    // the right column's, which is no longer number 2.
+    h.window
+        .update(&mut vcx, |wb, _, cx| {
+            wb.groups.add_group(
+                1,
+                nv_workspace::grid::Direction::Down,
+                nv_workspace::Sizing::Auto,
+            );
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    let before = rects(&h, &mut vcx);
+    assert_eq!(before.len(), 5);
+    vcx.simulate_mouse_move(
+        gpui::point(from.x, from.y + px(60.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_up(
+        gpui::point(from.x, from.y + px(60.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    let after = rects(&h, &mut vcx);
+    for i in 0..3 {
+        assert_eq!(after[i], before[i], "left column group {i} untouched");
+    }
+    assert!(
+        (after[3].h - before[3].h).abs() > 20.,
+        "the right column's sash moved: {:?} -> {:?}",
+        before[3],
+        after[3]
+    );
+}
 #[gpui::test]
 fn tabs_drag_between_groups_in_the_grid_still_works(cx: &mut TestAppContext) {
     let h = setup(cx);
