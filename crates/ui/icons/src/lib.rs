@@ -66,6 +66,7 @@ icons! {
     SaveAll = "save-all", 0xEB49;
     EditorLayout = "editor-layout", 0xEAE3;
     SplitHorizontal = "split-horizontal", 0xEB56;
+    SplitVertical = "split-vertical", 0xEB57;
     Ellipsis = "ellipsis", 0xEA7C;
     ChevronRight = "chevron-right", 0xEAB6;
     ChevronDown = "chevron-down", 0xEAB4;

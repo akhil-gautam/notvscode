@@ -49,6 +49,18 @@ pub const EDITOR_SPLIT_MOVE_SUBMENU: MenuId = MenuId("EditorSplitMoveSubmenu");
 pub const SEARCH_CONTEXT: MenuId = MenuId("SearchContext");
 /// The panel's tab bar.
 pub const PANEL_TITLE_CONTEXT: MenuId = MenuId("PanelTitleContext");
+/// The editor group title's "..." (`MenuId.EditorTitle` minus its `navigation` group).
+pub const EDITOR_TITLE: MenuId = MenuId("EditorTitle");
+/// The side bar title's "..." (`MenuId.ViewContainerTitle`).
+pub const VIEW_CONTAINER_TITLE: MenuId = MenuId("ViewContainerTitle");
+/// The "Views" submenu of the container's "..." (one row per view of the container).
+pub const VIEWS_SUBMENU: MenuId = MenuId("Views");
+/// Right click on a view container's title (`MenuId.ViewContainerTitleContext`).
+pub const VIEW_CONTAINER_TITLE_CONTEXT: MenuId = MenuId("ViewContainerTitleContext");
+/// Right click on a view's header (`MenuId.ViewTitleContext`).
+pub const VIEW_TITLE_CONTEXT: MenuId = MenuId("ViewTitleContext");
+/// The panel title's "..." (`MenuId.PanelTitle` minus its `navigation` group).
+pub const PANEL_TITLE: MenuId = MenuId("PanelTitle");
 /// A single-line text input (VS Code's `TextInputActionsProvider`).
 pub const TEXT_INPUT_CONTEXT: MenuId = MenuId("TextInputContext");
 
@@ -910,11 +922,142 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "config.editor.minimap.side == left",
         "",
     ),
+    // MenuId.EditorTitle: the "..." of an editor group. VS Code's rows, each
+    // `when: !editorPartModal` (true in a normal window). The `navigation` group (the split and
+    // maximize icons) is drawn inline, not here. "Lock Group" has no command here.
+    cmd(
+        EDITOR_TITLE,
+        "workbench.action.showEditorsInGroup",
+        "Show Opened Editors",
+        "3_open",
+        10.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE,
+        "workbench.action.closeEditorsInGroup",
+        "Close All",
+        "5_close",
+        10.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE,
+        "workbench.action.closeUnmodifiedEditors",
+        "Close Saved",
+        "5_close",
+        20.,
+        "",
+        "",
+    ),
+    toggle(
+        EDITOR_TITLE,
+        "workbench.action.toggleKeepEditors",
+        "Enable Preview Editors",
+        "7_settings",
+        10.,
+        "config.workbench.editor.enablePreview",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE,
+        "workbench.action.toggleMaximizeEditorGroup",
+        "Maximize Group",
+        "8_group_operations",
+        5.,
+        "!editorPartMaximizedEditorGroup && editorPartMultipleEditorGroups",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE,
+        "workbench.action.toggleMaximizeEditorGroup",
+        "Unmaximize Group",
+        "8_group_operations",
+        5.,
+        "editorPartMaximizedEditorGroup",
+        "",
+    ),
+    cmd(
+        EDITOR_TITLE,
+        "workbench.action.configureEditor",
+        "Configure Editors",
+        "9_configure",
+        10.,
+        "",
+        "",
+    ),
+    // MenuId.ViewContainerTitle: the side bar's "..." holds the "Views" submenu, one row per
+    // view of the container (`registerViewsVisibilityActionsForContainer`): checked while the
+    // view shows, enabled while it may be hidden and is not the last one visible.
+    sub(VIEW_CONTAINER_TITLE, VIEWS_SUBMENU, "Views", "", 1.),
+    toggle(
+        VIEWS_SUBMENU,
+        "workbench.explorer.openEditorsView.toggleVisibility",
+        "Open Editors",
+        "",
+        0.,
+        "workbench.explorer.openEditorsView.visible",
+        "workbench.explorer.openEditorsView.enabled",
+    ),
+    toggle(
+        VIEWS_SUBMENU,
+        "workbench.explorer.fileView.toggleVisibility",
+        "Folders",
+        "",
+        1.,
+        "workbench.explorer.fileView.visible",
+        "workbench.explorer.fileView.enabled",
+    ),
+    // MenuId.ViewContainerTitleContext: the same rows, flat, on a right click of the title.
+    toggle(
+        VIEW_CONTAINER_TITLE_CONTEXT,
+        "workbench.explorer.openEditorsView.toggleVisibility",
+        "Open Editors",
+        "1_toggleVisibility",
+        0.,
+        "workbench.explorer.openEditorsView.visible",
+        "workbench.explorer.openEditorsView.enabled",
+    ),
+    toggle(
+        VIEW_CONTAINER_TITLE_CONTEXT,
+        "workbench.explorer.fileView.toggleVisibility",
+        "Folders",
+        "1_toggleVisibility",
+        1.,
+        "workbench.explorer.fileView.visible",
+        "workbench.explorer.fileView.enabled",
+    ),
+    // MenuId.ViewTitleContext: "Hide '<view>'" while the view is visible (`{0}` is filled
+    // from the request), disabled under the same condition as the toggle.
+    cmd(
+        VIEW_TITLE_CONTEXT,
+        "workbench.explorer.openEditorsView.removeView",
+        "Hide '{0}'",
+        "1_hide",
+        1.,
+        "workbench.explorer.openEditorsView.visible",
+        "workbench.explorer.openEditorsView.enabled",
+    ),
+    cmd(
+        VIEW_TITLE_CONTEXT,
+        "workbench.explorer.fileView.removeView",
+        "Hide '{0}'",
+        "1_hide",
+        1.,
+        "workbench.explorer.fileView.visible",
+        "workbench.explorer.fileView.enabled",
+    ),
 ];
 
 /// The context keys the rows' `when` and `precondition` clauses read besides the ones the
 /// workbench sets for keybindings ([`crate::CONTEXT_KEYS`]); each menu's source sets them.
 pub const MENU_CONTEXT_KEYS: &[&str] = &[
+    "workbench.explorer.openEditorsView.visible",
+    "workbench.explorer.openEditorsView.enabled",
+    "workbench.explorer.fileView.visible",
+    "workbench.explorer.fileView.enabled",
     "groupFocusedInOpenEditors",
     "dirtyEditorFocusedInOpenEditors",
     "readonlyEditorFocusedInOpenEditors",
@@ -1038,6 +1181,20 @@ pub fn build_menu(
     entries
 }
 
+/// Whether `menu` has a row at all, whatever the context: a registered command, or a submenu
+/// that has one. Cheap (no context, no allocation), for deciding per frame whether a "..."
+/// button is drawn; opening it builds the rows for real with [`build_menu`], and a menu whose
+/// rows all fail their `when` then shows nothing.
+pub fn has_rows(items: &[MenuItem], menu: MenuId, commands: &Registry<AppHandler>) -> bool {
+    items.iter().any(|i| {
+        i.menu == menu
+            && match i.kind {
+                Kind::Command(id) => commands.contains(id),
+                Kind::Submenu(sub) => has_rows(items, sub, commands),
+            }
+    })
+}
+
 /// `{0}` in the labels of `entries` becomes `arg`.
 fn fill_label_arg(entries: &mut [Entry], arg: &str) {
     for entry in entries {
@@ -1073,6 +1230,10 @@ pub(crate) enum MenuTarget {
     Input(gpui::WeakEntity<TextInput>),
     /// Nothing in particular: the menu stays until it is dismissed (the Manage menu).
     Global,
+    /// The window's own chrome (the "..." of the side bar): alive as long as the window is.
+    Chrome,
+    /// An editor group, by index: the menu closes when the group is gone.
+    Group(usize),
 }
 
 /// What opens a context menu.
@@ -1256,7 +1417,8 @@ impl Workbench {
                 .is_some_and(|s| s.results_generation() == *generation),
             MenuTarget::Panel => self.panel_visible,
             MenuTarget::Input(input) => input.upgrade().is_some(),
-            MenuTarget::Global => true,
+            MenuTarget::Global | MenuTarget::Chrome => true,
+            MenuTarget::Group(group) => *group < self.groups.len(),
         }
     }
 

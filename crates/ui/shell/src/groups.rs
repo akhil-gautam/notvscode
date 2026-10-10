@@ -90,6 +90,11 @@ impl Workbench {
                     group,
                     doc: Some(doc),
                 }),
+            // A group named without an editor (the "..." of an editor group): its active one.
+            (Some(group), None) => self.groups.groups().get(group).map(|g| Target {
+                group,
+                doc: g.active_doc(),
+            }),
             _ => Some(Target {
                 group: self.groups.active_index(),
                 doc: self.groups.active_doc(),

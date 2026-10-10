@@ -61,6 +61,8 @@ pub struct Workbench {
     /// The side bar and the secondary side bar the window is too narrow to draw (a panel at
     /// the left or right takes their room): shown by the user, not drawn.
     pub(crate) squeezed: (bool, bool),
+    /// Where the "..." buttons were last drawn (the menus open under them).
+    pub(crate) chrome_bounds: crate::overflow_menus::ChromeBounds,
     /// The panel's active view.
     pub panel_view: crate::panel::PanelView,
     /// The panel fills the editor area.
@@ -511,6 +513,7 @@ impl Workbench {
             sidebar_position,
             sidebar_seen: sidebar_position,
             squeezed: (false, false),
+            chrome_bounds: Default::default(),
             panel_view: Default::default(),
             panel_maximized: false,
             panel_unpinned: Vec::new(),

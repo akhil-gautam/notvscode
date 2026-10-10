@@ -550,6 +550,18 @@ impl Workbench {
         };
         let header = div()
             .debug_selector(|| "explorer-folder-header".into())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|wb, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    wb.show_view_header_menu(
+                        "workbench.explorer.fileView",
+                        crate::context_menus::pointer_anchor(ev.position),
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .flex_none()
             .h(px(l::PANE_HEADER_HEIGHT))
             .pr(px(l::LIST_ROW_INSET))
@@ -664,7 +676,8 @@ impl Workbench {
                     wb.show_explorer_context_menu(None, ev.position, window, cx)
                 }),
             )
-            .child(header.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()))
+            // The header has its own menu (Hide), which keeps the press from the folder's.
+            .child(header)
             .child(list)
             .children(message)
             .into_any_element()

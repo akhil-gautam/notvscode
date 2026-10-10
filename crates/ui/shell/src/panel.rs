@@ -431,7 +431,25 @@ impl Workbench {
             .when(self.panel_view == PanelView::Terminal, |d| {
                 d.children(self.render_terminal_actions(cx))
             })
-            .child(panel_action("panel-more", Icon::Ellipsis, None, cx))
+            .when(!self.panel_overflow_is_empty(cx), |d| {
+                d.child(
+                    panel_action("panel-more", Icon::Ellipsis, None, cx)
+                        .relative()
+                        .child(self.track_bounds("panel-more", 0))
+                        .tooltip(|_, cx| {
+                            cx.new(|_| {
+                                crate::code_actions::ReasonTip(
+                                    crate::overflow_menus::MORE_ACTIONS.into(),
+                                )
+                            })
+                            .into()
+                        })
+                        .on_click(cx.listener(|wb, ev: &gpui::ClickEvent, window, cx| {
+                            let anchor = wb.button_anchor("panel-more", 0, ev.position());
+                            wb.show_panel_overflow(anchor, window, cx)
+                        })),
+                )
+            })
             .child(panel_action(
                 "panel-maximize",
                 if self.panel_maximized {

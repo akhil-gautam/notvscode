@@ -461,6 +461,18 @@ impl Workbench {
         let header = div()
             .id("open-editors-header")
             .debug_selector(|| "open-editors-header".into())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|wb, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    wb.show_view_header_menu(
+                        VIEW_ID,
+                        crate::context_menus::pointer_anchor(ev.position),
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .flex_none()
             .h(px(l::PANE_HEADER_HEIGHT))
             .pr(px(l::LIST_ROW_INSET))

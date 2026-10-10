@@ -570,6 +570,7 @@ impl Workbench {
                 }),
             ));
         let title = self.sidebar_title().to_string();
+        let views_overflow_empty = self.views_overflow_is_empty(cx);
         let body = match self.sidebar_view {
             SidebarView::Explorer => self.render_explorer(c, cx).into_any_element(),
             SidebarView::Search => self.render_search(window, cx).into_any_element(),
@@ -608,6 +609,12 @@ impl Workbench {
             .child(
                 div()
                     .debug_selector(|| "sidebar-title".into())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|wb, ev: &MouseDownEvent, window, cx| {
+                            wb.show_views_context_menu(ev.position, window, cx);
+                        }),
+                    )
                     .flex_none()
                     .h(px(l::PANE_TITLE_HEIGHT))
                     .pl(px(if activity_shown && side == SideBarPosition::Left {
@@ -644,12 +651,33 @@ impl Workbench {
                             .when(self.sidebar_view == SidebarView::References, |d| {
                                 d.children(self.render_references_actions(cx))
                             })
-                            .child(toolbar_button(
-                                "explorer-more",
-                                Icon::Ellipsis,
-                                color(t, "icon.foreground"),
-                                color(t, "toolbar.hoverBackground"),
-                            )),
+                            .when(!views_overflow_empty, |d| {
+                                d.child(
+                                    toolbar_button(
+                                        "explorer-more",
+                                        Icon::Ellipsis,
+                                        color(t, "icon.foreground"),
+                                        color(t, "toolbar.hoverBackground"),
+                                    )
+                                    .relative()
+                                    .child(self.track_bounds("explorer-more", 0))
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| {
+                                            crate::code_actions::ReasonTip(
+                                                crate::overflow_menus::MORE_ACTIONS.into(),
+                                            )
+                                        })
+                                        .into()
+                                    })
+                                    .on_click(cx.listener(
+                                        |wb, ev: &ClickEvent, window, cx| {
+                                            let anchor =
+                                                wb.button_anchor("explorer-more", 0, ev.position());
+                                            wb.show_views_overflow(anchor, window, cx)
+                                        },
+                                    )),
+                                )
+                            }),
                     ),
             )
             .child(body);
@@ -1091,25 +1119,56 @@ impl Workbench {
                             } else {
                                 "editor-split-n"
                             },
-                            Icon::SplitHorizontal,
+                            // `split-horizontal` splits to the right, `split-vertical` down
+                            // (`openSideBySideDirection`); Alt runs the other command.
+                            if self.side_by_side() == nv_workspace::grid::Direction::Down {
+                                Icon::SplitVertical
+                            } else {
+                                Icon::SplitHorizontal
+                            },
                             icon_fg,
                             hover,
                         )
-                        .on_click(cx.listener(move |wb, _, window, cx| {
-                            wb.groups.focus_group(gi);
-                            wb.run_command("workbench.action.splitEditor", window, cx)
-                        })),
+                        .on_click(cx.listener(
+                            move |wb, ev: &ClickEvent, window, cx| {
+                                wb.groups.focus_group(gi);
+                                let command = if ev.modifiers().alt {
+                                    "workbench.action.splitEditorOrthogonal"
+                                } else {
+                                    "workbench.action.splitEditor"
+                                };
+                                wb.run_command(command, window, cx)
+                            },
+                        )),
                     )
-                    .child(toolbar_button(
-                        if gi == 0 {
-                            "editor-more"
-                        } else {
-                            "editor-more-n"
-                        },
-                        Icon::Ellipsis,
-                        icon_fg,
-                        hover,
-                    )),
+                    .child(
+                        toolbar_button(
+                            if gi == 0 {
+                                "editor-more"
+                            } else {
+                                "editor-more-n"
+                            },
+                            Icon::Ellipsis,
+                            icon_fg,
+                            hover,
+                        )
+                        .relative()
+                        .child(self.track_bounds("editor-more", gi))
+                        .tooltip(|_, cx| {
+                            cx.new(|_| {
+                                crate::code_actions::ReasonTip(
+                                    crate::overflow_menus::MORE_ACTIONS.into(),
+                                )
+                            })
+                            .into()
+                        })
+                        .on_click(cx.listener(
+                            move |wb, ev: &ClickEvent, window, cx| {
+                                let anchor = wb.button_anchor("editor-more", gi, ev.position());
+                                wb.show_editor_overflow(gi, anchor, window, cx)
+                            },
+                        )),
+                    ),
             )
     }
 
