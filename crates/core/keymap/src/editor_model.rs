@@ -367,6 +367,21 @@ impl Matcher {
     }
 }
 
+/// The `@source:system` / `@source:user` filter the Show System / Show User Keybindings
+/// commands put in the search box, and the rest of the query after it.
+pub fn split_source_filter(query: &str) -> (Show, &str) {
+    let q = query.trim_start();
+    for (prefix, show) in [
+        ("@source:system", Show::DefaultOnly),
+        ("@source:user", Show::UserOnly),
+    ] {
+        if let Some(rest) = q.strip_prefix(prefix) {
+            return (show, rest.trim_start());
+        }
+    }
+    (Show::All, query)
+}
+
 /// Where the words of `query` occur in `text` (case-insensitive), for the bold match highlight;
 /// sorted, without overlaps.
 pub fn highlight_spans(text: &str, query: &str) -> Vec<Range<usize>> {

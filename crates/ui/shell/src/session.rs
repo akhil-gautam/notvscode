@@ -119,6 +119,7 @@ fn pane_name(kind: &PaneKind) -> &'static str {
     match kind {
         PaneKind::WorkspaceTrust => "workspaceTrust",
         PaneKind::Settings => "settings",
+        PaneKind::Keybindings => "keybindings",
     }
 }
 
@@ -332,7 +333,9 @@ impl Workbench {
         // A group none of whose tabs can come back is not made.
         let comes_back = |t: &TabSession| match t {
             TabSession::File { path, .. } => std::fs::metadata(path).is_ok_and(|m| m.is_file()),
-            TabSession::Pane { pane } => pane == "workspaceTrust" || pane == "settings",
+            TabSession::Pane { pane } => {
+                pane == "workspaceTrust" || pane == "settings" || pane == "keybindings"
+            }
             TabSession::Untitled { .. } => false,
         };
         let kept: Vec<usize> = (0..ws.groups.len())
@@ -385,6 +388,9 @@ impl Workbench {
                     }
                     TabSession::Pane { pane } if pane == "settings" => {
                         Some(self.open_pane(PaneKind::Settings, window, cx))
+                    }
+                    TabSession::Pane { pane } if pane == "keybindings" => {
+                        Some(self.open_pane(PaneKind::Keybindings, window, cx))
                     }
                     // Untitled editors keep nothing yet, and an unknown pane is not ours.
                     TabSession::Untitled { .. } | TabSession::Pane { .. } => None,

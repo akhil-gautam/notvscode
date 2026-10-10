@@ -130,7 +130,11 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
         Some(layout) => to_chords(&ev.keystroke, &layout.0),
         None => to_chords(&ev.keystroke, &KeyboardLayout::us()),
     };
-    if candidates.is_empty() {
+    let capturing = window
+        .root::<Workbench>()
+        .flatten()
+        .is_some_and(|root| root.read(cx).keybindings_capturing(cx));
+    if candidates.is_empty() && !capturing {
         return;
     }
     // Follow the user's focus: commands act on the workbench of the window that got the key,
@@ -140,6 +144,15 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
             // A modal dialog owns every key: nothing reaches the workbench behind it.
             if root.read(cx).dialog_open() {
                 root.update(cx, |wb, cx| wb.dialog_keystroke(&ev.keystroke, cx));
+                cx.stop_propagation();
+                return;
+            }
+            // The Keyboard Shortcuts editor's define widget and its Record Keys mode take every
+            // key as the chord being typed.
+            if capturing {
+                root.update(cx, |wb, cx| {
+                    wb.keybindings_capture(&ev.keystroke, &candidates, window, cx)
+                });
                 cx.stop_propagation();
                 return;
             }

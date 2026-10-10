@@ -379,3 +379,15 @@ fn the_written_file_loads_back_into_the_same_effective_keymap() {
     let old = nv_keymap::parse_key_sequence("cmd+b").unwrap().remove(0);
     assert_eq!(km.resolve(&[], &old, &ctx), nv_keymap::Resolution::NoMatch);
 }
+
+#[test]
+fn the_source_filter_is_split_from_the_query() {
+    use nv_keymap::editor_model::{Show, split_source_filter};
+    assert_eq!(split_source_filter("@source:user"), (Show::UserOnly, ""));
+    assert_eq!(
+        split_source_filter("@source:system toggle"),
+        (Show::DefaultOnly, "toggle")
+    );
+    assert_eq!(split_source_filter("toggle"), (Show::All, "toggle"));
+    assert_eq!(split_source_filter("\"cmd+j\""), (Show::All, "\"cmd+j\""));
+}

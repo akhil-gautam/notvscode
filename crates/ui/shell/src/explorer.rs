@@ -339,13 +339,13 @@ impl Workbench {
     }
 
     /// The explorer's `when` keys for the current focus and selection.
-    pub(crate) fn write_explorer_context(&self, ctx: &mut ContextKeys) {
+    pub(crate) fn write_explorer_context(&self, ctx: &mut ContextKeys, cx: &gpui::App) {
         let focused = self.explorer_focused;
         let tree = self.explorer.as_ref().map(|e| &e.tree);
         let selected = tree.and_then(|t| Some((t, t.selected()?)));
         // The tree's own keys hold only while it is the focused list (VS Code binds them in the
         // tree element's scoped context).
-        let tree_focused = self.focused_list() == Some(crate::lists::FocusedList::Explorer);
+        let tree_focused = self.focused_list(cx) == Some(crate::lists::FocusedList::Explorer);
         let is_dir = selected.is_some_and(|(t, p)| t.kind(p) == Some(EntryKind::Dir));
         let expanded = selected.is_some_and(|(t, p)| is_dir && t.is_expanded(p));
         let has_parent = selected.is_some_and(|(t, p)| p.parent() != Some(t.root()));

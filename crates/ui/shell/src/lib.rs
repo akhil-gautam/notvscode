@@ -25,6 +25,7 @@ pub mod globals;
 pub mod groups;
 pub mod hover;
 pub mod keybindings_commands;
+pub mod keybindings_editor;
 pub mod keyboard;
 pub mod keys;
 pub mod labels;
@@ -100,7 +101,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 142] = [
+pub const CONTEXT_KEYS: [&str; 147] = [
     "notificationCenterVisible",
     "notificationToastsVisible",
     "notificationFocus",
@@ -237,6 +238,11 @@ pub const CONTEXT_KEYS: [&str; 142] = [
     "hasWordHighlights",
     "isWorkspaceTrustEnabled",
     "isWorkspaceTrusted",
+    "inKeybindings",
+    "inKeybindingsSearch",
+    "keybindingFocus",
+    "whenFocus",
+    "keybindingsSearchHasValue",
     "inSettingsEditor",
     "inSettingsSearch",
     "inSettingsJSONEditor",

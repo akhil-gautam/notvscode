@@ -603,7 +603,7 @@ impl Workbench {
         self.agent_panel.read(cx).write_context(&mut chat, cx);
         let mut view = ContextKeys::new();
         crate::groups::write_group_context(self, &mut view);
-        self.write_explorer_context(&mut view);
+        self.write_explorer_context(&mut view, cx);
         self.write_search_context(&mut view);
         self.write_panel_context(&mut view);
         self.write_terminal_context(&mut view, cx);
@@ -614,7 +614,8 @@ impl Workbench {
         self.write_part_context(&mut view);
         self.write_settings_context(&mut view, cx);
         self.write_notification_context(&mut view);
-        self.write_list_context(&mut view);
+        self.write_list_context(&mut view, cx);
+        self.write_keybindings_context(&mut view, cx);
         if let Some((doc, focused)) = self.documents.iter().find_map(|d| {
             d.views()
                 .map(|(_, v)| v)

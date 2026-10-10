@@ -46,6 +46,8 @@ icons! {
     Agent = "agent", 0xEC67;
     Account = "account", 0xEB99;
     SettingsGear = "settings-gear", 0xEB51;
+    RecordKeys = "record-keys", 0xEA65; // the same glyph as `keyboard` (60005)
+    SortPrecedence = "sort-precedence", 0xEB55;
     Close = "close", 0xEA76;
     CircleFilled = "circle-filled", 0xEA71;
     CircleSmallFilled = "circle-small-filled", 0xEB8A;

@@ -362,18 +362,10 @@ impl Workbench {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(entry_json(row)));
     }
 
-    /// A `keybindings.editor.*` command: acts on the Keyboard Shortcuts editor.
-    pub(crate) fn keybindings_action(
-        &mut self,
-        _action: KeybindingsAction,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-    }
-
     /// `workbench.action.openGlobalKeybindings`.
     pub fn open_keybindings_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_keybindings_file(window, cx);
+        self.open_pane(crate::documents::PaneKind::Keybindings, window, cx);
+        cx.notify();
     }
 }
 

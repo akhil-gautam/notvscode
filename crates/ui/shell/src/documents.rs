@@ -47,6 +47,7 @@ pub(crate) struct AgentWriteRefused {
 pub enum PaneKind {
     WorkspaceTrust,
     Settings,
+    Keybindings,
 }
 
 impl PaneKind {
@@ -55,6 +56,7 @@ impl PaneKind {
         match self {
             PaneKind::WorkspaceTrust => crate::trust::strings::EDITOR_INPUT_NAME,
             PaneKind::Settings => crate::settings_commands::strings::EDITOR_TITLE,
+            PaneKind::Keybindings => crate::keybindings_commands::strings::EDITOR_TITLE,
         }
     }
 }

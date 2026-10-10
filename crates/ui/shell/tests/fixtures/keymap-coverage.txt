@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
 # commands: 341 implemented, 662 deferred
-# when keys: 116 implemented, 319 deferred
+# when keys: 121 implemented, 314 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -1059,6 +1059,8 @@ when-implemented hasWordHighlights
 when-implemented inChat
 when-implemented inChatInput
 when-implemented inEditorsPicker
+when-implemented inKeybindings
+when-implemented inKeybindingsSearch
 when-implemented inQuickOpen
 when-implemented inSettingsEditor
 when-implemented inSettingsJSONEditor
@@ -1068,6 +1070,8 @@ when-implemented inSnippetMode
 when-implemented isEditableItem
 when-implemented isInDiffEditor
 when-implemented isMacNative
+when-implemented keybindingFocus
+when-implemented keybindingsSearchHasValue
 when-implemented listFocus
 when-implemented listHasSelectionOrFocus
 when-implemented markersNavigationVisible
@@ -1116,6 +1120,7 @@ when-implemented treeElementHasParent
 when-implemented viewContainer.workbench.view.debug.enabled
 when-implemented viewContainer.workbench.view.explorer.enabled
 when-implemented viewContainer.workbench.view.extensions.enabled
+when-implemented whenFocus
 when-implemented workbench.panel.markers.view.active
 when-implemented workbench.panel.output.active
 when-implemented workbench.panel.repl.view.active
@@ -1279,8 +1284,6 @@ when-deferred inDebugRepl
 when-deferred inDiffEditor
 when-deferred inFilesPicker
 when-deferred inInlineEditsPreviewEditor
-when-deferred inKeybindings
-when-deferred inKeybindingsSearch
 when-deferred inQuickInput
 when-deferred inRecentFilesPicker
 when-deferred inReferenceSearchEditor
@@ -1321,8 +1324,6 @@ when-deferred isSessionsWindow
 when-deferred isWeb
 when-deferred isWindows
 when-deferred issueReporterOpen
-when-deferred keybindingFocus
-when-deferred keybindingsSearchHasValue
 when-deferred listScrollAtBoundary
 when-deferred listSupportsFind
 when-deferred listSupportsMultiselect
@@ -1435,7 +1436,6 @@ when-deferred watchExpressionsFocused
 when-deferred webviewFindWidgetEnabled
 when-deferred webviewFindWidgetFocused
 when-deferred webviewFindWidgetVisible
-when-deferred whenFocus
 when-deferred withinEditSessionDiff
 when-deferred workbench.explorer.openEditorsView.active
 when-deferred workbench.panel.chat.view.copilot.active

@@ -10,7 +10,7 @@
 use crate::commands::register_on_workbench as register;
 use crate::globals::AppHandler;
 use crate::workbench::Workbench;
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 use nv_command::Registry;
 use nv_keymap::ContextKeys;
 
@@ -23,6 +23,8 @@ pub enum FocusedList {
     NotificationCenter,
     /// A toast: each is a one-row notifications list of its own.
     NotificationToast,
+    /// The Keyboard Shortcuts editor's table.
+    Keybindings,
 }
 
 /// A move of the focus within a list (the `list.focus*` commands).
@@ -51,8 +53,10 @@ pub(crate) enum ListCommand {
 impl Workbench {
     /// The list that owns the keyboard, if any (VS Code's `lastFocusedList` while `listFocus`
     /// holds).
-    pub fn focused_list(&self) -> Option<FocusedList> {
-        if self.notif.focused.is_some() {
+    pub fn focused_list(&self, cx: &App) -> Option<FocusedList> {
+        if self.keybindings_table_focused(cx) {
+            Some(FocusedList::Keybindings)
+        } else if self.notif.focused.is_some() {
             Some(if self.notif.center_visible {
                 FocusedList::NotificationCenter
             } else {
@@ -66,8 +70,8 @@ impl Workbench {
     }
 
     /// The keys every list binds in its own scope: they hold only in the focused list.
-    pub(crate) fn write_list_context(&self, keys: &mut ContextKeys) {
-        let list = self.focused_list();
+    pub(crate) fn write_list_context(&self, keys: &mut ContextKeys, cx: &App) {
+        let list = self.focused_list(cx);
         keys.set_bool("listFocus", list.is_some());
         let has_selection_or_focus = match list {
             Some(FocusedList::Explorer) => self
@@ -75,7 +79,11 @@ impl Workbench {
                 .as_ref()
                 .is_some_and(|e| e.tree.selected().is_some()),
             // A notification row has the focus.
-            Some(FocusedList::NotificationCenter | FocusedList::NotificationToast) => true,
+            Some(
+                FocusedList::NotificationCenter
+                | FocusedList::NotificationToast
+                | FocusedList::Keybindings,
+            ) => true,
             None => false,
         };
         keys.set_bool("listHasSelectionOrFocus", has_selection_or_focus);
@@ -88,7 +96,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.focused_list() {
+        match self.focused_list(cx) {
             Some(FocusedList::Explorer) => self.explorer_list_command(command, window, cx),
             // A plain list: the moves only. `expand`, `collapse` and `collapseAll` are for
             // trees (the bundle's handlers check `instanceof` the tree classes); `select` and
@@ -102,6 +110,9 @@ impl Workbench {
             }
             // A toast's list has a single row: every move stays on it.
             Some(FocusedList::NotificationToast) | None => {}
+            // The table moves its selection; Enter (`list.select`) opens the row, which is
+            // what the table's `onDidOpen` does with it.
+            Some(FocusedList::Keybindings) => self.keybindings_list_command(command, window, cx),
         }
     }
 }

@@ -302,6 +302,15 @@ impl Workbench {
                 let focus = editor.focus_handle(cx);
                 (editor.into(), focus)
             }
+            PaneKind::Keybindings => {
+                let wb = cx.entity().downgrade();
+                let model = std::rc::Rc::new(self.keybindings_model(cx));
+                let editor = cx.new(|cx| {
+                    crate::keybindings_editor::KeybindingsEditor::new(wb, model, window, cx)
+                });
+                let focus = editor.focus_handle(cx);
+                (editor.into(), focus)
+            }
         };
         if let Some(doc) = self.doc_mut(id) {
             doc.pane = Some(PaneDoc { kind, view, focus });

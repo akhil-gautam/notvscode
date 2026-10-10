@@ -38,6 +38,7 @@ pub fn pane_icon(kind: &crate::documents::PaneKind, _label_size: f32, fg: Hsla) 
     let glyph = match kind {
         crate::documents::PaneKind::WorkspaceTrust => nv_icons::Icon::Shield,
         crate::documents::PaneKind::Settings => nv_icons::Icon::SettingsGear,
+        crate::documents::PaneKind::Keybindings => nv_icons::Icon::RecordKeys,
     };
     div()
         .flex_none()
