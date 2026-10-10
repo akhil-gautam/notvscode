@@ -6,6 +6,7 @@ mod file_index;
 pub mod filters;
 pub mod fuzzy;
 mod gitignore;
+pub mod grid;
 mod groups;
 mod names;
 pub mod nav_history;
@@ -26,7 +27,11 @@ pub use file_index::{
     QuickOpenQuery, QuickOpenResults, parse_quick_open_query, sync_stat_count,
 };
 pub use gitignore::GitIgnore;
-pub use groups::{EditorGroups, Group, GroupId, MIN_GROUP_FRACTION, OpenMode, Tab};
+pub use grid::{
+    Axis, Direction, Grid, Layout, LayoutGroup, MIN_GROUP_HEIGHT, MIN_GROUP_WIDTH, Rect, SashSpec,
+    Sizing, leaf_count,
+};
+pub use groups::{Arrange, EditorGroups, Group, GroupId, MIN_GROUP_FRACTION, OpenMode, Tab};
 pub use names::{compare_file_names, compare_file_names_default, compare_paths, tildify};
 pub use nav_history::{NavStack, NavStacks, Pane, Reason, Sel};
 pub use ops::{

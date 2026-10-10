@@ -1,14 +1,21 @@
 //! Editor groups and their tabs, headless: VS Code's `EditorGroupModel` (preview tabs, open
 //! position, most-recently-used activation on close) and the editor grid reduced to one row
 //! of side-by-side groups (split right, focus by index, move between groups, empty groups
-//! closing themselves). Documents are opaque ids; the shell owns the documents.
+//! closing themselves) and, with [`Grid`], the 2D arrangement of nested rows and columns.
+//! Documents are opaque ids; the shell owns the documents.
+use crate::grid::{Axis, Direction, Grid, Layout, Rect, Sizing};
 use std::fmt::Debug;
 
 /// Minimum share of the row a group keeps when resized.
 pub const MIN_GROUP_FRACTION: f32 = 0.05;
-/// Groups whose sizes differ by at most this share of the row count as equal (VS Code
-/// `areViewsDistributed` allows 2px; this is 2px of a 1000px row).
-const DISTRIBUTED_EPSILON: f32 = 0.002;
+
+/// `arrangeGroups`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrange {
+    Maximize = 0,
+    Expand = 1,
+    Distribute = 2,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GroupId(pub u32);
@@ -213,8 +220,11 @@ impl<D: Copy + PartialEq + Debug> Group<D> {
 
 #[derive(Clone, Debug)]
 pub struct EditorGroups<D> {
+    /// In the grid's appearance order.
     groups: Vec<Group<D>>,
-    /// Share of the row each group takes (sums to 1).
+    grid: Grid,
+    /// The root children's shares of the container (sums to 1); for a flat row, each group's
+    /// share of the row. A mirror of the grid, refreshed after every change to it.
     sizes: Vec<f32>,
     active: usize,
     /// Most recently active group first (VS Code `GroupsOrder.MOST_RECENTLY_ACTIVE`).
@@ -233,6 +243,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
     pub fn new() -> Self {
         Self {
             groups: vec![Group::new(GroupId(1))],
+            grid: Grid::new(GroupId(1)),
             sizes: vec![1.0],
             active: 0,
             group_mru: vec![GroupId(1)],
@@ -373,65 +384,350 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         docs
     }
 
-    /// VS Code `areViewsDistributed`: every group has the same size.
-    fn are_distributed(&self) -> bool {
-        let (min, max) = self
-            .sizes
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), s| (lo.min(*s), hi.max(*s)));
-        max - min <= DISTRIBUTED_EPSILON
+    /// Put `groups` in the grid's order, keep `active` on the same group and refresh the
+    /// shares.
+    fn resync(&mut self) {
+        let active = self.groups[self.active].id;
+        let order = self.grid.order();
+        let position = |id: GroupId| order.iter().position(|g| *g == id).unwrap_or(usize::MAX);
+        self.groups.sort_by_key(|g| position(g.id));
+        self.active = self.index_of_group(active).unwrap_or(0);
+        self.sizes = self.grid.root_shares();
     }
 
-    /// `workbench.editor.splitSizing: "auto"`: equal groups are distributed evenly again;
-    /// otherwise the removed group's share goes to its left neighbour (the right one for
-    /// the first group). Removing the active group activates the most recently active
-    /// remaining one (VS Code `doRemoveEmptyGroup`).
+    /// `workbench.editor.splitSizing: "auto"` for a group closing: equal groups are
+    /// distributed evenly again; otherwise the removed group's size goes to its previous
+    /// sibling (the next one for the first). Removing the active group activates the most
+    /// recently active remaining one (VS Code `doRemoveEmptyGroup`).
     fn remove_group(&mut self, index: usize) {
-        let distributed = self.are_distributed();
-        let id = self.groups.remove(index).id;
+        let id = self.groups[index].id;
+        self.grid.remove(id, Sizing::Auto);
+        self.groups.remove(index);
         self.group_mru.retain(|g| *g != id);
-        let size = self.sizes.remove(index);
-        if distributed {
-            self.even_sizes();
-        } else {
-            let neighbour = index.saturating_sub(1).min(self.sizes.len() - 1);
-            self.sizes[neighbour] += size;
-        }
         if self.active == index {
             let next = self
                 .group_mru
                 .first()
                 .and_then(|id| self.index_of_group(*id))
                 .unwrap_or(index.min(self.groups.len() - 1));
-            self.set_active_group(next);
-        } else if self.active > index {
-            self.active -= 1;
+            self.active = next;
+            self.resync();
+            self.set_active_group(self.active);
+        } else {
+            if self.active > index {
+                self.active -= 1;
+            }
+            self.resync();
         }
     }
 
-    /// `workbench.editor.splitSizing: "auto"`: equal groups are distributed evenly again;
-    /// otherwise the new group takes half of the group it splits from (the one on its left,
-    /// or the first group when inserted at 0).
+    /// A new empty group at row position `at` (left of the group there, or right of the last
+    /// one): the grid's Auto sizing gives it half of the group it splits, or evens the row
+    /// when it was even.
     fn insert_group(&mut self, at: usize) -> usize {
+        let at = at.min(self.groups.len());
+        let (reference, dir) = if at == 0 {
+            (0, Direction::Left)
+        } else {
+            (at - 1, Direction::Right)
+        };
+        self.add_group(reference, dir, Sizing::Auto)
+    }
+
+    /// A new empty group beside `reference`, not activated. A group added next to an expanded
+    /// one is expanded too (`addGroup`).
+    pub fn add_group(&mut self, reference: usize, dir: Direction, sizing: Sizing) -> usize {
+        let reference = reference.min(self.groups.len() - 1);
+        let reference_id = self.groups[reference].id;
+        let was_expanded = self.grid.is_expanded(reference_id);
         let id = GroupId(self.next_id);
         self.next_id += 1;
-        let at = at.min(self.groups.len());
-        let distributed = self.are_distributed();
-        let from = at.saturating_sub(1).min(self.sizes.len() - 1);
-        let half = self.sizes[from] / 2.0;
-        self.sizes[from] = half;
-        self.sizes.insert(at, half);
-        self.groups.insert(at, Group::new(id));
-        if self.active >= at && self.groups.len() > 1 {
-            self.active += 1;
-        }
+        self.grid.add(id, reference_id, dir, sizing);
+        self.groups.push(Group::new(id));
         self.group_mru.push(id);
         // Halving a group already at its minimum would leave two groups too narrow to
         // resize: VS Code's grid takes the space from the other groups instead.
-        if distributed || half < MIN_GROUP_FRACTION {
-            self.even_sizes();
+        if self
+            .grid
+            .root_shares()
+            .iter()
+            .any(|s| *s < MIN_GROUP_FRACTION)
+        {
+            self.grid.reset_sash(&[]);
+        }
+        if was_expanded {
+            self.grid.expand(id);
+        }
+        self.resync();
+        self.index_of_group(id).unwrap_or(0)
+    }
+
+    /// Split `reference` in `dir`: a new group, focused, showing `copy` pinned (the source
+    /// keeps its tab); empty without one.
+    pub fn split(
+        &mut self,
+        reference: usize,
+        dir: Direction,
+        sizing: Sizing,
+        copy: Option<D>,
+    ) -> usize {
+        let at = self.add_group(reference, dir, sizing);
+        self.set_active_group(at);
+        if let Some(doc) = copy {
+            self.groups[at].open(doc, OpenMode::Pinned);
         }
         at
+    }
+
+    /// `mergeGroup`: the tabs of `from` go to the end of `into` (a tab `into` already has
+    /// stays where it is) and `from` closes. `into` keeps its active tab unless `from`'s
+    /// active tab arrives (`inactive: true` for every other moved tab). Returns the docs that
+    /// arrived.
+    pub fn merge_group(&mut self, from: usize, into: usize) -> Vec<D> {
+        if from == into || from >= self.groups.len() || into >= self.groups.len() {
+            return Vec::new();
+        }
+        let was_active = self.active == from;
+        let source_active = self.groups[from].active_doc();
+        let kept = self.groups[into].active_doc();
+        let tabs: Vec<(D, bool)> = (0..self.groups[from].tabs.len())
+            .map(|i| {
+                (
+                    self.groups[from].tabs[i].doc,
+                    self.groups[from].is_sticky(i),
+                )
+            })
+            .collect();
+        let mut arrived = Vec::new();
+        for (doc, sticky) in tabs {
+            if self.groups[into].contains(doc) {
+                continue;
+            }
+            let end = self.groups[into].tabs.len();
+            self.groups[into].open_at(doc, OpenMode::Pinned, Some(end), sticky);
+            arrived.push(doc);
+        }
+        let show = source_active.filter(|d| arrived.contains(d)).or(kept);
+        if let Some(i) = show.and_then(|d| self.groups[into].index_of(d)) {
+            self.groups[into].set_active(i);
+        }
+        let into_id = self.groups[into].id;
+        let source = &mut self.groups[from];
+        source.tabs.clear();
+        source.sticky = 0;
+        source.active = None;
+        source.mru.clear();
+        self.remove_group(from);
+        if was_active && let Some(i) = self.index_of_group(into_id) {
+            self.set_active_group(i);
+        }
+        arrived
+    }
+
+    /// `mergeAllGroups`: every other group's tabs are appended to `into` in most recently
+    /// active order and the grid collapses to that one group.
+    pub fn merge_all(&mut self, into: usize) {
+        if into >= self.groups.len() {
+            return;
+        }
+        let into_id = self.groups[into].id;
+        let others: Vec<GroupId> = self
+            .group_mru
+            .iter()
+            .copied()
+            .filter(|g| *g != into_id)
+            .collect();
+        for id in others {
+            let (Some(from), Some(to)) = (self.index_of_group(id), self.index_of_group(into_id))
+            else {
+                continue;
+            };
+            self.merge_group(from, to);
+        }
+        if let Some(i) = self.index_of_group(into_id) {
+            self.set_active_group(i);
+        }
+    }
+
+    /// `moveGroup`: the group, with its tabs, moves next to `reference`. Returns its new index.
+    pub fn move_group(
+        &mut self,
+        group: usize,
+        reference: usize,
+        dir: Direction,
+        sizing: Sizing,
+    ) -> usize {
+        let (Some(g), Some(r)) = (self.groups.get(group), self.groups.get(reference)) else {
+            return group;
+        };
+        let (id, reference_id) = (g.id, r.id);
+        self.grid.move_view(id, reference_id, dir, sizing);
+        self.resync();
+        self.index_of_group(id).unwrap_or(group)
+    }
+
+    /// `copyGroup`: a new group beside `reference` with the same tabs, not activated.
+    pub fn copy_group(
+        &mut self,
+        group: usize,
+        reference: usize,
+        dir: Direction,
+        sizing: Sizing,
+    ) -> usize {
+        let Some(source) = self.groups.get(group) else {
+            return group;
+        };
+        let docs: Vec<(D, bool)> = (0..source.tabs.len())
+            .map(|i| (source.tabs[i].doc, source.is_sticky(i)))
+            .collect();
+        let active = source.active_doc();
+        let at = self.add_group(reference, dir, sizing);
+        for (doc, sticky) in docs {
+            let end = self.groups[at].tabs.len();
+            self.groups[at].open_at(doc, OpenMode::Pinned, Some(end), sticky);
+        }
+        if let Some(i) = active.and_then(|d| self.groups[at].index_of(d)) {
+            self.groups[at].set_active(i);
+        }
+        at
+    }
+
+    /// `findGroup` by direction: the neighbours touching that edge, the most recently active
+    /// first.
+    pub fn find_group(&self, from: usize, dir: Direction, wrap: bool) -> Option<usize> {
+        let id = self.groups.get(from)?.id;
+        self.grid
+            .neighbors(id, dir, wrap)
+            .into_iter()
+            .min_by_key(|g| {
+                self.group_mru
+                    .iter()
+                    .position(|m| m == g)
+                    .unwrap_or(usize::MAX)
+            })
+            .and_then(|g| self.index_of_group(g))
+    }
+
+    pub fn grid(&self) -> &Grid {
+        &self.grid
+    }
+
+    /// Place the groups in a container (a new size raises groups under their minimum).
+    pub fn layout(&mut self, width: f32, height: f32) {
+        self.grid.layout(width, height);
+        self.sizes = self.grid.root_shares();
+    }
+
+    pub fn rect_of(&self, group: usize) -> Option<Rect> {
+        self.grid.rect(self.groups.get(group)?.id)
+    }
+
+    /// `arrangeGroups`: needs two groups.
+    pub fn arrange(&mut self, how: Arrange, group: usize) {
+        let Some(id) = self.groups.get(group).map(|g| g.id) else {
+            return;
+        };
+        if self.groups.len() < 2 {
+            return;
+        }
+        match how {
+            Arrange::Maximize => {
+                self.grid.maximize(id);
+            }
+            Arrange::Expand => self.grid.expand(id),
+            Arrange::Distribute => self.grid.distribute(),
+        }
+        self.sizes = self.grid.root_shares();
+    }
+
+    pub fn toggle_maximize(&mut self, group: usize) {
+        if self.grid.maximized().is_some() {
+            self.grid.exit_maximize();
+        } else {
+            self.arrange(Arrange::Maximize, group);
+        }
+    }
+
+    pub fn toggle_expand(&mut self, group: usize) {
+        if self.is_group_expanded(group) {
+            self.arrange(Arrange::Distribute, group);
+        } else {
+            self.arrange(Arrange::Expand, group);
+        }
+    }
+
+    pub fn is_maximized(&self) -> bool {
+        self.grid.maximized().is_some()
+    }
+
+    pub fn is_group_maximized(&self, group: usize) -> bool {
+        self.groups
+            .get(group)
+            .is_some_and(|g| self.grid.maximized() == Some(g.id))
+    }
+
+    pub fn is_group_expanded(&self, group: usize) -> bool {
+        self.groups
+            .get(group)
+            .is_some_and(|g| self.grid.is_expanded(g.id))
+    }
+
+    /// `setGroupOrientation`.
+    pub fn set_orientation(&mut self, axis: Axis) {
+        self.grid.set_axis(axis);
+        self.sizes = self.grid.root_shares();
+    }
+
+    /// Drag a sash by `delta` px (`Grid::drag_sash`); returns the delta applied.
+    pub fn drag_sash(&mut self, path: &[usize], index: usize, delta: f32) -> f32 {
+        let applied = self.grid.drag_sash(path, index, delta);
+        self.sizes = self.grid.root_shares();
+        applied
+    }
+
+    /// Double-click a sash (`Grid::reset_sash`).
+    pub fn reset_sash(&mut self, path: &[usize]) {
+        self.grid.reset_sash(path);
+        self.sizes = self.grid.root_shares();
+    }
+
+    pub fn get_layout(&self) -> Layout {
+        self.grid.to_layout()
+    }
+
+    /// `applyLayout`: with fewer entries than groups, every group beyond the count merges into
+    /// group `count - 1` (in appearance order); then the grid is rebuilt, reusing the groups
+    /// in appearance order and creating empty ones for the rest. Returns the (merged, kept)
+    /// group pairs.
+    pub fn apply_layout(&mut self, layout: &Layout) -> Vec<(GroupId, GroupId)> {
+        let count = crate::grid::leaf_count(layout).max(1);
+        let mut merged = Vec::new();
+        while self.groups.len() > count {
+            let (from, into) = (count, count - 1);
+            merged.push((self.groups[from].id, self.groups[into].id));
+            self.merge_group(from, into);
+        }
+        let existing: Vec<GroupId> = self.groups.iter().map(|g| g.id).collect();
+        let mut created = Vec::new();
+        let mut next = self.next_id;
+        let (width, height) = self.grid.container_size();
+        let grid = Grid::from_layout(layout, &mut |ordinal| {
+            existing.get(ordinal).copied().unwrap_or_else(|| {
+                let id = GroupId(next);
+                next += 1;
+                created.push(id);
+                id
+            })
+        })
+        .with_container(width, height);
+        self.next_id = next;
+        for id in created {
+            self.groups.push(Group::new(id));
+            self.group_mru.push(id);
+        }
+        self.grid = grid;
+        self.resync();
+        merged
     }
 
     /// `workbench.action.splitEditor` (Cmd+\): a new group right of the active one showing
@@ -664,6 +960,7 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         let left = (self.sizes[index] + delta).clamp(lo, hi);
         self.sizes[index] = left;
         self.sizes[index + 1] = total - left;
+        self.grid.set_root_shares(&self.sizes);
     }
 
     /// Restore the groups' shares of the row (a saved layout): scaled to sum to 1, each at
@@ -703,13 +1000,14 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
                 };
             }
         }
+        self.grid.set_root_shares(&sizes);
         self.sizes = sizes;
     }
 
     /// Double-click a sash: every group gets the same share.
     pub fn even_sizes(&mut self) {
-        let n = self.sizes.len() as f32;
-        self.sizes.iter_mut().for_each(|s| *s = 1.0 / n);
+        self.grid.reset_sash(&[]);
+        self.sizes = self.grid.root_shares();
     }
 }
 
