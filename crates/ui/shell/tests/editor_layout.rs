@@ -552,6 +552,8 @@ fn join_all_groups_collapses_to_the_active_group_in_recency_order(cx: &mut TestA
     }
     run(&h, cx, "workbench.action.joinAllGroups");
     assert_eq!(tabs_of(&h, cx), vec![vec!["b.txt", "c.txt", "a.txt"]]);
+    // The active group's visible editor stays visible (`mergeAllGroups`' `inactive: true`).
+    assert_eq!(show(&h, cx), ">[*b.txt c.txt a.txt]");
     assert_eq!(grid_shape(&h, cx), "H(.)");
 }
 
