@@ -507,3 +507,58 @@ fn the_appearance_and_terminal_menus_follow_the_bundle_s_groups(cx: &mut TestApp
         ]
     );
 }
+
+#[gpui::test]
+fn view_editor_layout_follows_the_bundle_s_layout_menu(cx: &mut TestAppContext) {
+    setup(cx);
+    let menus = bar(cx);
+    let view = menus.iter().find(|m| m.name == "View").unwrap();
+    let mut lines = Vec::new();
+    outline(view, 0, &mut lines);
+    let at = lines
+        .iter()
+        .position(|l| l == "> Editor Layout")
+        .expect("View > Editor Layout");
+    let appearance = lines.iter().position(|l| l == "> Appearance").unwrap();
+    assert!(
+        appearance < at,
+        "Editor Layout follows Appearance (group 2_appearance, order 2)"
+    );
+    let inner: Vec<&str> = lines[at + 1..]
+        .iter()
+        .take_while(|l| l.starts_with("  "))
+        .map(|l| l.trim_start())
+        .collect();
+    assert_eq!(
+        inner,
+        [
+            "Split Up → workbench.action.splitEditorUp",
+            "Split Down → workbench.action.splitEditorDown",
+            "Split Left → workbench.action.splitEditorLeft",
+            "Split Right → workbench.action.splitEditorRight",
+            "---",
+            "Move Editor into New Window → workbench.action.moveEditorToNewWindow",
+            "Copy Editor into New Window → workbench.action.copyEditorToNewWindow",
+            "---",
+            "Single → workbench.action.editorLayoutSingle",
+            "Two Columns → workbench.action.editorLayoutTwoColumns",
+            "Three Columns → workbench.action.editorLayoutThreeColumns",
+            "Two Rows → workbench.action.editorLayoutTwoRows",
+            "Three Rows → workbench.action.editorLayoutThreeRows",
+            "Grid (2x2) → workbench.action.editorLayoutTwoByTwoGrid",
+            "Two Rows Right → workbench.action.editorLayoutTwoRowsRight",
+            "Two Columns Bottom → workbench.action.editorLayoutTwoColumnsBottom",
+            "---",
+            "Flip Layout → workbench.action.toggleEditorGroupLayout",
+        ]
+    );
+    // The layouts and the splits are real commands; Flip Layout is enabled.
+    for name in ["Flip Layout", "Single", "Grid (2x2)", "Split Right"] {
+        assert!(
+            !find(cx, "View > Editor Layout", name).disabled,
+            "{name} is enabled"
+        );
+    }
+    // The new-window rows have no command yet.
+    assert!(find(cx, "View > Editor Layout", "Move Editor into New Window").disabled);
+}

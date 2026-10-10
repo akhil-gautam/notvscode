@@ -438,11 +438,64 @@ const APPEARANCE: &[Item] = &[
     c("Reset Zoom", "workbench.action.zoomReset"),
 ];
 
+/// `MenubarLayoutMenu` (View > Editor Layout): groups `1_split` (Split Up, Down, Left, Right),
+/// `2_split_in_group` (Split in Group, Join in Group: each only while its `when` holds),
+/// `3_new_window`, `4_layouts` (orders 1, 3 to 9: Single, Two Columns, Three Columns, Two
+/// Rows, Three Rows, Grid (2x2), Two Rows Right, Two Columns Bottom) and `5_flip`.
+const EDITOR_LAYOUT: &[Item] = &[
+    c("Split Up", "workbench.action.splitEditorUp"),
+    c("Split Down", "workbench.action.splitEditorDown"),
+    c("Split Left", "workbench.action.splitEditorLeft"),
+    c("Split Right", "workbench.action.splitEditorRight"),
+    SEP,
+    Item::Command {
+        title: "Split in Group",
+        id: "workbench.action.splitEditorInGroup",
+        toggled: None,
+        enabled_when: None,
+        shown_when: Some("activeEditorCanSplitInGroup"),
+    },
+    Item::Command {
+        title: "Join in Group",
+        id: "workbench.action.joinEditorInGroup",
+        toggled: None,
+        enabled_when: None,
+        shown_when: Some("sideBySideEditorActive"),
+    },
+    SEP,
+    c(
+        "Move Editor into New Window",
+        "workbench.action.moveEditorToNewWindow",
+    ),
+    c(
+        "Copy Editor into New Window",
+        "workbench.action.copyEditorToNewWindow",
+    ),
+    SEP,
+    c("Single", "workbench.action.editorLayoutSingle"),
+    c("Two Columns", "workbench.action.editorLayoutTwoColumns"),
+    c("Three Columns", "workbench.action.editorLayoutThreeColumns"),
+    c("Two Rows", "workbench.action.editorLayoutTwoRows"),
+    c("Three Rows", "workbench.action.editorLayoutThreeRows"),
+    c("Grid (2x2)", "workbench.action.editorLayoutTwoByTwoGrid"),
+    c(
+        "Two Rows Right",
+        "workbench.action.editorLayoutTwoRowsRight",
+    ),
+    c(
+        "Two Columns Bottom",
+        "workbench.action.editorLayoutTwoColumnsBottom",
+    ),
+    SEP,
+    c("Flip Layout", "workbench.action.toggleEditorGroupLayout"),
+];
+
 const VIEW: &[Item] = &[
     c("Command Palette...", "workbench.action.showCommands"),
     c("Open View...", "workbench.action.openView"),
     SEP,
     sub("Appearance", APPEARANCE),
+    sub("Editor Layout", EDITOR_LAYOUT),
     SEP,
     c("Explorer", "workbench.view.explorer"),
     c("Search", "workbench.view.search"),

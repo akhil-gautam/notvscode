@@ -19,6 +19,7 @@ workbench.action.alignPanelCenter
 workbench.action.alignPanelJustify
 workbench.action.alignPanelLeft
 workbench.action.alignPanelRight
+workbench.action.copyEditorToNewWindow
 workbench.action.debug.configure
 workbench.action.debug.continue
 workbench.action.debug.restart
@@ -36,6 +37,7 @@ workbench.action.files.revert
 workbench.action.hideEditorActions
 workbench.action.hideEditorTabs
 workbench.action.keybindingsReference
+workbench.action.moveEditorToNewWindow
 workbench.action.newWindow
 workbench.action.nextEditorInGroup
 workbench.action.openIssueReporter

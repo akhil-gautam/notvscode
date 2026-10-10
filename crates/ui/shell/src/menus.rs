@@ -65,8 +65,30 @@ impl MenuState {
     }
 }
 
+/// A group whose items are all hidden leaves no separator behind: the separators that would
+/// lead, trail or sit side by side are dropped (VS Code draws a separator between groups
+/// that have items).
+fn collapse_separators(items: Vec<MenuItem>) -> Vec<MenuItem> {
+    let mut out: Vec<MenuItem> = Vec::with_capacity(items.len());
+    for item in items {
+        let separator = matches!(item, MenuItem::Separator);
+        if separator
+            && out
+                .last()
+                .is_none_or(|last| matches!(last, MenuItem::Separator))
+        {
+            continue;
+        }
+        out.push(item);
+    }
+    while matches!(out.last(), Some(MenuItem::Separator)) {
+        out.pop();
+    }
+    out
+}
+
 fn items(entries: &'static [Item], state: &MenuState) -> Vec<MenuItem> {
-    entries
+    let built = entries
         .iter()
         .filter(|e| match e {
             Item::Command {
@@ -95,7 +117,8 @@ fn items(entries: &'static [Item], state: &MenuState) -> Vec<MenuItem> {
                 MenuItem::submenu(Menu::new(*title).items(items(sub, state)))
             }
         })
-        .collect()
+        .collect();
+    collapse_separators(built)
 }
 
 /// A gpui key context no element sets: bindings in it label menu items without ever being
