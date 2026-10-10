@@ -2734,7 +2734,7 @@ impl Workbench {
             command: Some(command),
             kind: Kind::Standard,
         };
-        let modes = self.editor_modes;
+        let modes = cx.try_global::<crate::pickers::EditorModes>().copied().unwrap_or_default();
         let prominent = |id, name, priority, text: &str, tooltip: &str, command| StatusEntry {
             id,
             name,

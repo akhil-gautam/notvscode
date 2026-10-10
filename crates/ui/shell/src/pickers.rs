@@ -56,21 +56,16 @@ pub mod strings {
     }
 }
 
-/// The editor modes with a status entry that shows only while the mode is on.
+/// The editor modes with a status entry that shows only while the mode is on. The app-wide
+/// state the mode toggles will set (a later plan registers them); nothing sets it yet, and
+/// tests set it as a global.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EditorModes {
     pub column_selection: bool,
     pub tab_focus: bool,
     pub overtype: bool,
 }
-
-impl Workbench {
-    /// Turn modes on for the status bar. For tests: nothing in the app sets them yet.
-    #[doc(hidden)]
-    pub fn set_editor_modes_for_test(&mut self, modes: EditorModes) {
-        self.editor_modes = modes;
-    }
-}
+impl gpui::Global for EditorModes {}
 
 pub const FILES_ASSOCIATIONS: &str = "files.associations";
 const TRIM_TRAILING_WHITESPACE: &str = "editor.action.trimTrailingWhitespace";

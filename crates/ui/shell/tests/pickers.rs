@@ -524,15 +524,13 @@ fn status_entries_have_the_bundles_ids_priorities_labels_and_tooltips(cx: &mut T
         ]
     );
     // The mode entries are prominent and only there while their mode is on.
-    h.window
-        .update(cx, |wb, _, _| {
-            wb.set_editor_modes_for_test(EditorModes {
-                column_selection: true,
-                tab_focus: true,
-                overtype: true,
-            })
+    cx.update(|cx| {
+        cx.set_global(EditorModes {
+            column_selection: true,
+            tab_focus: true,
+            overtype: true,
         })
-        .unwrap();
+    });
     let entries = h
         .window
         .update(cx, |wb, _, cx| wb.editor_status_entries(cx))
