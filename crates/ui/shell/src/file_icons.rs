@@ -17,6 +17,9 @@ pub enum IconThemeChoice {
     None,
     /// The bundled Seti theme, `vs-seti`.
     Seti,
+    /// `vs-minimal`: one plain document icon for every file (drawn with the codicon font; the
+    /// bundle's own images are SVG files).
+    Minimal,
 }
 
 impl IconThemeChoice {
@@ -25,12 +28,15 @@ impl IconThemeChoice {
         match self {
             IconThemeChoice::None => None,
             IconThemeChoice::Seti => Some(SETI_ID),
+            IconThemeChoice::Minimal => Some(MINIMAL_ID),
         }
     }
 }
 
 /// `vs-seti`, VS Code's default file icon theme.
 pub const SETI_ID: &str = "vs-seti";
+/// `vs-minimal`, from the `theme-defaults` extension.
+pub const MINIMAL_ID: &str = "vs-minimal";
 
 struct IconThemeGlobal(IconThemeChoice);
 impl Global for IconThemeGlobal {}
@@ -45,6 +51,7 @@ pub fn active_icon_theme(cx: &App) -> IconThemeChoice {
 pub fn icon_theme_of(setting: Option<&str>) -> IconThemeChoice {
     match setting {
         None => IconThemeChoice::None,
+        Some(MINIMAL_ID) => IconThemeChoice::Minimal,
         Some(_) => IconThemeChoice::Seti,
     }
 }
@@ -70,6 +77,7 @@ pub fn icon_for(path: &Path, cx: &App) -> Option<(char, Option<nv_theme::Rgba>)>
             let icon = IconTheme::seti().icon_for_path(path, cx.theme().kind.is_light())?;
             Some((icon.character, icon.color))
         }
+        IconThemeChoice::Minimal => Some((nv_icons::Icon::File.glyph(), None)),
     }
 }
 
@@ -95,6 +103,13 @@ pub fn file_icon(path: &Path, label_size: f32, label_fg: Hsla, cx: &App) -> Div 
         .flex()
         .items_center()
         .justify_center();
+    if active_icon_theme(cx) == IconThemeChoice::Minimal {
+        return slot.child(nv_icons::icon(
+            nv_icons::Icon::File,
+            px(FILE_ICON_WIDTH),
+            label_fg,
+        ));
+    }
     let Some(icon) = IconTheme::seti().icon_for_path(path, light) else {
         return slot;
     };

@@ -1,5 +1,5 @@
 //! Preferences: File Icon Theme (`workbench.action.selectIconTheme`): "None", then the file
-//! icon themes this build has (Seti). Moving through the list previews each; Enter keeps the
+//! icon themes this build has (Minimal, Seti). Moving through the list previews each; Enter keeps the
 //! theme and writes `workbench.iconTheme` (`null` for None); Escape puts the old one back.
 use crate::{
     file_icons::{self, IconThemeChoice},
@@ -20,6 +20,7 @@ pub mod strings {
     pub const SEPARATOR: &str = "file icon themes";
     pub const NONE: &str = "None";
     pub const NONE_DESCRIPTION: &str = "Disable File Icons";
+    pub const MINIMAL: &str = "Minimal (Visual Studio Code)";
     pub const SETI: &str = "Seti (Visual Studio Code)";
 }
 
@@ -47,6 +48,7 @@ pub(crate) fn icon_theme_items(
             strings::NONE,
             Some(strings::NONE_DESCRIPTION),
         ),
+        (IconThemeChoice::Minimal, strings::MINIMAL, None),
         (IconThemeChoice::Seti, strings::SETI, None),
     ] {
         let Some((_, highlights)) = fuzzy::score_label(label, &prepared.piece) else {

@@ -122,6 +122,14 @@ pub fn file_glyph(path: &std::path::Path, label_size: f32, cx: &App) -> Option<G
     if crate::file_icons::active_icon_theme(cx) == crate::file_icons::IconThemeChoice::None {
         return None;
     }
+    if crate::file_icons::active_icon_theme(cx) == crate::file_icons::IconThemeChoice::Minimal {
+        return Some(Glyph {
+            font_family: nv_icons::FONT_FAMILY.into(),
+            character: nv_icons::Icon::File.glyph(),
+            size: label_size,
+            color: None,
+        });
+    }
     let light = cx.theme().kind.is_light();
     let icon = IconTheme::seti().icon_for_path(path, light)?;
     Some(Glyph {

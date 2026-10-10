@@ -61,6 +61,7 @@ fn the_picker_lists_none_then_seti_under_the_bundle_separator(cx: &mut TestAppCo
                 Some("file icon themes".to_string()),
                 Some("Disable File Icons".to_string())
             ),
+            ("Minimal (Visual Studio Code)".to_string(), None, None),
             ("Seti (Visual Studio Code)".to_string(), None, None),
         ]
     );
@@ -93,6 +94,7 @@ fn moving_previews_after_a_delay_and_escape_reverts(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(h.any, "up");
     cx.simulate_keystrokes(h.any, "down");
     cx.simulate_keystrokes(h.any, "up");
+    cx.simulate_keystrokes(h.any, "up");
     cx.executor().advance_clock(PREVIEW_DELAY);
     cx.run_until_parked();
     assert_eq!(active(cx), IconThemeChoice::None, "None previews");
@@ -124,4 +126,32 @@ fn choosing_none_writes_null_and_choosing_seti_writes_its_id(cx: &mut TestAppCon
         text.contains("\"workbench.iconTheme\": \"vs-seti\""),
         "{text}"
     );
+}
+
+/// Bundle rows: None, Minimal, Seti. Minimal (`vs-minimal`) is chosen by its id, written back
+/// as that id, and gives every file the one plain document icon instead of Seti's.
+#[gpui::test]
+fn minimal_is_a_choice_that_round_trips_its_id_and_draws_one_plain_file_icon(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let user = user_settings(&h, cx, "{\n}");
+    open_picker(&h, cx);
+    cx.simulate_input(h.any, "minimal");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(active(cx), IconThemeChoice::Minimal);
+    let text = std::fs::read_to_string(&user).unwrap();
+    assert!(
+        text.contains("\"workbench.iconTheme\": \"vs-minimal\""),
+        "{text}"
+    );
+    let (rs, md) = (std::path::Path::new("a.rs"), std::path::Path::new("b.md"));
+    let (a, b) = cx.update(|cx| {
+        (
+            nv_shell::file_icons::icon_for(rs, cx),
+            nv_shell::file_icons::icon_for(md, cx),
+        )
+    });
+    assert!(a.is_some() && a == b, "{a:?} {b:?}");
 }
