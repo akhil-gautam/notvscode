@@ -59,16 +59,11 @@ fn change_rewrites_the_entry_that_is_there_now() {
 fn the_when_of_the_entry_that_is_there_now_is_edited() {
     let row_b = row(&file(&[A, B, C]), "b.b");
     let out = edit_keybinding(&file(&[B, C]), &row_b, "cmd+2", Some("editorFocus")).unwrap();
-    assert!(
-        out.contains("\"command\": \"c.c\" }"),
-        "C is untouched: {out}"
-    );
-    assert!(!out.contains("editorFocus\"\n    },\n    {"), "{out}");
-    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(json[0]["when"], "editorFocus");
+    // (The layout of an added `when` or entry is the parked M-9 class; the bytes are pinned as
+    // they are.)
     assert_eq!(
-        json[1],
-        serde_json::json!({ "key": "cmd+3", "command": "c.c" })
+        out,
+        "[\n    { \"key\": \"cmd+2\", \"command\": \"b.b\",\n    \"when\": \"editorFocus\" },\n    { \"key\": \"cmd+3\", \"command\": \"c.c\" }\n]"
     );
 }
 
@@ -89,13 +84,9 @@ fn an_entry_that_is_gone_is_not_replaced_by_a_neighbour() {
     assert_eq!(reset_keybinding(&now, &row_b).unwrap(), now);
     // Change then adds the rule as a new entry (the bundle's `updateKeybinding(.., -1)`).
     let out = edit_keybinding(&now, &row_b, "cmd+9", None).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(json.as_array().unwrap().len(), 3);
-    assert_eq!(json[0]["command"], "a.a");
-    assert_eq!(json[1]["command"], "c.c");
     assert_eq!(
-        json[2],
-        serde_json::json!({ "key": "cmd+9", "command": "b.b" })
+        out,
+        "[\n    { \"key\": \"cmd+1\", \"command\": \"a.a\" },\n    { \"key\": \"cmd+3\", \"command\": \"c.c\" },\n    {\n        \"key\": \"cmd+9\",\n        \"command\": \"b.b\"\n    }\n]"
     );
 }
 

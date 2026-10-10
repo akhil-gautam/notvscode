@@ -1194,11 +1194,6 @@ impl KeybindingsEditor {
             .w(relative(metrics::COLUMN_WEIGHTS[2]))
             .child(if editing_when {
                 let input = self.when_edit.as_ref().map(|w| w.input.clone());
-                let text = input
-                    .as_ref()
-                    .map(|i| i.read(cx).text().to_string())
-                    .unwrap_or_default();
-                let _ = text;
                 let completions = self.when_suggestions(cx);
                 let selected_suggestion = self.when_selected_suggestion(cx);
                 let weak = cx.weak_entity();
