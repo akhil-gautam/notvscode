@@ -339,7 +339,7 @@ class Bundle:
     # Only these local strings are read for now. The same shape also hides other palette entries
     # (Show Multiple Editor Tabs, Open Keyboard Shortcuts (JSON), Remote, ...): they belong to
     # whoever owns those commands and are left out here on purpose.
-    LOCAL_STRINGS = {"Notifications"}
+    LOCAL_STRINGS = {"Notifications", "Preferences"}
 
     def local_string(self, name, pos):
         """The value of a short local `name` when its nearest definition before `pos`, within
@@ -1036,6 +1036,17 @@ class Bundle:
             add(cid, cat, title, "menu", when is not None or pre is not None, hidden, at)
 
 
+# Registrations whose `id` is a local of the registering function (`i="workbench.action..."`), which
+# the reader does not follow. Each was read by hand from the bundle: the offsets are of 1.141.0's
+# workbench.desktop.main.js.
+HAND_READ = [
+    # `registerKeybindingsActions`, offset 8378679: `id:i, title:O(21380,"Open Keyboard Shortcuts"),
+    # category:t` (t = "Preferences"), `menu:[{id:N.CommandPalette}, ...]`, no `when`.
+    {"id": "workbench.action.openGlobalKeybindings", "category": "Preferences",
+     "title": "Open Keyboard Shortcuts", "source": "menu", "state": "always"},
+]
+
+
 def main():
     argv = [a for a in sys.argv[1:] if a not in ("--check", "-v")]
     check = "--check" in sys.argv
@@ -1044,6 +1055,8 @@ def main():
     out = Path(argv[1]) if len(argv) > 1 else OUT
     b = Bundle(bundle)
     items = b.gather()
+    for row in HAND_READ:
+        items.setdefault(row["id"], dict(row))
     if verbose:
         for w in b.warnings:
             print("warning:", w, file=sys.stderr)

@@ -2,7 +2,10 @@
 //! trailing commas before `]` / `}`. Byte-oriented; string escapes respected.
 mod edit;
 
-pub use edit::{remove_top_level_property, set_top_level_property};
+pub use edit::{
+    append_array_element, remove_array_element, remove_top_level_property,
+    set_array_element_property, set_top_level_property,
+};
 
 /// Whether `src` has a `/*` outside strings and line comments that is never closed. VS Code's
 /// scanner gives that token error 1 (UnexpectedEndOfComment), which `hasParseErrors` reports,

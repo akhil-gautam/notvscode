@@ -1,5 +1,7 @@
 //! VS Code-compatible keymap: key chords, `when` clauses, context keys, resolution.
 pub mod context;
+pub mod edit;
+pub mod editor_model;
 pub mod key;
 mod keymap;
 pub mod layout;

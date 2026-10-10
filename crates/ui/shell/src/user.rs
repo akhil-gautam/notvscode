@@ -1,8 +1,5 @@
 //! The user's own configuration files, VS Code style.
-use crate::{
-    globals::{Commands, KeymapGlobal},
-    workbench::Workbench,
-};
+use crate::globals::{Commands, KeymapGlobal};
 use gpui::{App, Global};
 use nv_keymap::LoadReport;
 use std::path::{Path, PathBuf};
@@ -16,6 +13,19 @@ pub fn user_keybindings_path() -> Option<PathBuf> {
             .join("Library/Application Support/notvscode")
             .join("keybindings.json"),
     )
+}
+
+/// The user's `keybindings.json` the keymap was last loaded from (the Keyboard Shortcuts
+/// editor writes to it).
+pub struct UserKeybindingsFile(pub PathBuf);
+impl Global for UserKeybindingsFile {}
+
+/// The user's `keybindings.json`: the file [`load_user_keybindings`] last read, else the default
+/// location.
+pub fn user_keybindings_file(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<UserKeybindingsFile>()
+        .map(|f| f.0.clone())
+        .or_else(user_keybindings_path)
 }
 
 /// The status bar message about the last `keybindings.json` load, shown by every window
@@ -39,9 +49,16 @@ pub fn skipped_message(report: &LoadReport) -> Option<String> {
 /// or cannot be read (logged); bad entries inside it are skipped, counted in the report and
 /// reported in the status bar ([`skipped_message`]).
 pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
+    cx.set_global(UserKeybindingsFile(path.to_path_buf()));
+    // Loading again replaces the user layer: a file that changed (or is gone) gives back the
+    // default bindings it had removed.
+    cx.global_mut::<KeymapGlobal>().keymap.clear_user_layer();
     let json = match std::fs::read_to_string(path) {
         Ok(json) => json,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            publish_message(cx, None);
+            return None;
+        }
         Err(err) => {
             tracing::warn!(path = %path.display(), %err, "cannot read user keybindings");
             return None;
@@ -60,21 +77,23 @@ pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
             .keymap
             .load_layer(nv_keymap::Layer::User, json, &|id| registered.contains(&id));
     tracing::info!(path = %path.display(), ?report, "user keybindings loaded");
-    crate::menus::refresh(cx);
+    // After the current update: the refresh reads the windows, and a reload can come from inside
+    // one.
+    cx.defer(crate::menus::refresh);
     let message = skipped_message(&report);
     if let Some(m) = &message {
         tracing::warn!(path = %path.display(), "{m}");
     }
-    cx.set_global(UserKeybindingsMessage(message.clone()));
-    // Windows already open show it too; new ones read the global.
-    for window in cx.windows() {
-        if let Some(wb) = window.downcast::<Workbench>() {
-            let message = message.clone();
-            let _ = wb.update(cx, |wb, _, cx| {
-                wb.keybindings_message = message;
-                cx.notify();
-            });
-        }
-    }
+    publish_message(cx, message);
     Some(report)
+}
+
+/// Every window shows `message`; new ones read the global. After the current update: a reload
+/// can come from inside a window's own (the Keyboard Shortcuts editor writes the file).
+fn publish_message(cx: &mut App, message: Option<String>) {
+    cx.set_global(UserKeybindingsMessage(message.clone()));
+    crate::settings::for_each_workbench(cx, move |wb, _, cx| {
+        wb.keybindings_message = message.clone();
+        cx.notify();
+    });
 }

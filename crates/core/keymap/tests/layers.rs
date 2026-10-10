@@ -258,3 +258,27 @@ fn later_layers_shadow_earlier_ones() {
     assert!(ContextKeys::layered(&[&app, &window_b]).is_true("inQuickOpen"));
     assert_eq!(ctx.iter().count(), 3);
 }
+
+#[test]
+fn clearing_the_user_layer_brings_back_the_defaults_it_removed() {
+    let mut km = Keymap::new();
+    km.load_layer(
+        Layer::Default,
+        r#"[ { "key": "cmd+b", "command": "a.b" } ]"#,
+        &|_| true,
+    );
+    let user = r#"[ { "key": "cmd+b", "command": "-a.b" }, { "key": "cmd+j", "command": "c.d" } ]"#;
+    let report = km.load_layer(Layer::User, user, &|_| true);
+    assert_eq!((report.removed, km.len()), (1, 1));
+    km.clear_user_layer();
+    assert_eq!(km.len(), 1);
+    assert_eq!(km.bindings_for("a.b"), ["cmd+b"]);
+    assert!(km.bindings_for("c.d").is_empty());
+    // Loading again does not stack on the first load.
+    km.load_layer(Layer::User, user, &|_| true);
+    km.clear_user_layer();
+    km.load_layer(Layer::User, user, &|_| true);
+    assert_eq!(km.len(), 1);
+    assert_eq!(km.bindings_for("c.d"), ["cmd+j"]);
+    assert!(km.bindings_for("a.b").is_empty());
+}

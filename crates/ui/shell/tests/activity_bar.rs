@@ -124,7 +124,7 @@ fn the_gear_opens_the_manage_menu_with_the_bundles_labels(cx: &mut TestAppContex
             "Command Palette...",
             "|",
             "Settings",
-            "Keyboard Shortcuts~",
+            "Keyboard Shortcuts",
             "Snippets~",
             "Themes >",
         ]

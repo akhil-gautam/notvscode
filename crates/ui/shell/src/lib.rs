@@ -24,6 +24,7 @@ pub mod format;
 pub mod globals;
 pub mod groups;
 pub mod hover;
+pub mod keybindings_commands;
 pub mod keyboard;
 pub mod keys;
 pub mod labels;
@@ -85,7 +86,7 @@ pub use globals::{
     AppHandler, Commands, ContextKeysGlobal, KeymapGlobal, ThemeExt, ThemeGlobal, dispatch_command,
 };
 pub use settings::{load_user_settings, reload_user_settings};
-pub use user::{load_user_keybindings, user_keybindings_path};
+pub use user::{load_user_keybindings, user_keybindings_file, user_keybindings_path};
 pub use workbench::Workbench;
 
 use gpui::App;

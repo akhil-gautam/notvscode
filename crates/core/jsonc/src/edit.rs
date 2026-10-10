@@ -125,6 +125,124 @@ pub fn remove_top_level_property(text: &str, key: &str) -> Option<String> {
     Some(format!("{}{}", &text[..from], &text[to..]))
 }
 
+/// The top-level array: its `[` and `]` offsets and its elements' spans. `None` when `text`
+/// is not a JSONC array; `Some(None)` when it has no array yet (blank or comments only).
+#[allow(clippy::type_complexity)]
+fn scan_array(text: &str) -> Option<Option<(usize, usize, Vec<(usize, usize)>)>> {
+    let b = text.as_bytes();
+    let mut i = skip_trivia(b, bom_len(text));
+    if i == b.len() {
+        return Some(None);
+    }
+    if b[i] != b'[' {
+        return None;
+    }
+    let open = i;
+    i += 1;
+    let mut elements = Vec::new();
+    loop {
+        i = skip_trivia(b, i);
+        match b.get(i)? {
+            b']' => break,
+            b',' => {
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let end = skip_value(b, i)?;
+        elements.push((i, end));
+        i = end;
+    }
+    Some(Some((open, i, elements)))
+}
+
+/// `text` with `json` (one JSON value; its later lines are indented like the element) appended
+/// as the last element of the top-level array, comments and the rest of the text kept. Blank
+/// text, or text of comments only, gains a new array. `None` when `text` is not a JSONC array.
+pub fn append_array_element(text: &str, json: &str) -> Option<String> {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let Some((open, close, elements)) = scan_array(text)? else {
+        let bom = bom_len(text);
+        let rest = &text[bom..];
+        let rest = if rest.trim().is_empty() { "" } else { rest };
+        let gap = if rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace()) {
+            ""
+        } else {
+            " "
+        };
+        return Some(format!(
+            "{}[{eol}{}{eol}]{gap}{rest}",
+            &text[..bom],
+            indent_lines(json, "    ", eol)
+        ));
+    };
+    let indent = match elements.first() {
+        Some(&(start, _)) => line_indent(text, start).to_string(),
+        None => indent_unit(text).to_string(),
+    };
+    let element = indent_lines(json, &indent, eol);
+    Some(match elements.last() {
+        Some(&(_, end)) => format!("{},{eol}{element}{}", &text[..end], &text[end..]),
+        None => {
+            let inner = &text[open + 1..close];
+            let inner = if inner.trim().is_empty() { "" } else { inner };
+            format!(
+                "{}{eol}{element}{inner}{eol}{}",
+                &text[..open + 1],
+                &text[close..]
+            )
+        }
+    })
+}
+
+/// `text` without element `index` of the top-level array (and the comma that separated it).
+/// `None` when `text` is not an array or has no such element.
+pub fn remove_array_element(text: &str, index: usize) -> Option<String> {
+    let (open, _, elements) = scan_array(text)??;
+    let &(start, end) = elements.get(index)?;
+    let (from, to) = match (index.checked_sub(1), elements.get(index + 1)) {
+        (Some(prev), _) => (elements[prev].1, end),
+        (None, Some(next)) => (start, next.0),
+        (None, None) => (open + 1, end),
+    };
+    Some(format!("{}{}", &text[..from], &text[to..]))
+}
+
+/// Element `index` of the top-level array with its property `key` set to `value` (JSON), or
+/// removed when `None`. `None` when `text` is not an array, has no such element, or the element
+/// is not an object.
+pub fn set_array_element_property(
+    text: &str,
+    index: usize,
+    key: &str,
+    value: Option<&str>,
+) -> Option<String> {
+    let (_, _, elements) = scan_array(text)??;
+    let &(start, end) = elements.get(index)?;
+    let element = &text[start..end];
+    let changed = match value {
+        Some(v) => set_top_level_property(element, key, v)?,
+        None => remove_top_level_property(element, key)?,
+    };
+    Some(format!("{}{changed}{}", &text[..start], &text[end..]))
+}
+
+/// The leading whitespace of the line holding offset `at`.
+fn line_indent(text: &str, at: usize) -> &str {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let line = &text[start..at];
+    &line[..line.len() - line.trim_start().len()]
+}
+
+/// `json` with `indent` in front of every line.
+fn indent_lines(json: &str, indent: &str, eol: &str) -> String {
+    json.lines()
+        .map(|l| format!("{indent}{l}"))
+        .collect::<Vec<_>>()
+        .join(eol)
+}
+
 /// A leading byte order mark (kept, and not part of the document).
 fn bom_len(text: &str) -> usize {
     if text.starts_with('\u{feff}') { 3 } else { 0 }

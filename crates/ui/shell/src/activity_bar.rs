@@ -107,7 +107,7 @@ pub const MANAGE_MENU: &[ManageEntry] = &[
     ManageEntry::Command(
         "workbench.action.openGlobalKeybindings",
         "Keyboard Shortcuts",
-        true,
+        false,
     ),
     ManageEntry::Command("workbench.action.openSnippets", "Snippets", true),
     ManageEntry::Submenu(

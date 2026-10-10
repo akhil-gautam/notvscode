@@ -14,8 +14,13 @@ pub struct Binding {
     pub keys: Vec<KeyChord>,
     pub command: String,
     pub when: Option<WhenExpr>,
+    /// The `when` clause as the file wrote it (trimmed), for display.
+    pub when_text: Option<String>,
     pub args: Args,
     pub layer: Layer,
+    /// A default binding a user `-command` entry took away; kept so that clearing the user layer
+    /// brings it back, and skipped everywhere else.
+    pub(crate) removed: bool,
 }
 
 /// Whether every branch of the `when` clause `when` needs `terminalFocus`: some `&&` term of
@@ -57,17 +62,17 @@ struct RawBinding {
 /// A `-command` entry: removes default bindings of `command` whose keys start with `keys`
 /// (any keys when `None`) and whose `when` entirely includes `when` (any when `None`).
 #[derive(Debug)]
-struct Removal {
-    command: String,
-    keys: Option<Vec<KeyChord>>,
-    when: Option<WhenExpr>,
+pub(crate) struct Removal {
+    pub(crate) command: String,
+    pub(crate) keys: Option<Vec<KeyChord>>,
+    pub(crate) when: Option<WhenExpr>,
 }
 
 impl Removal {
     /// VS Code `_isTargetedForRemoval` with `whenIsEntirelyIncluded(binding.when, when)`: a
     /// removal's when is matched by any binding whose when implies it; a binding without a
     /// when is never matched by a removal with one.
-    fn targets(&self, b: &Binding) -> bool {
+    pub(crate) fn targets(&self, b: &Binding) -> bool {
         b.command == self.command
             && self.keys.as_ref().is_none_or(|k| b.keys.starts_with(k))
             && self.when.as_ref().is_none_or(|w| {
@@ -94,11 +99,26 @@ impl Keymap {
         include_str!("../../../../assets/keymaps/macos.default.json")
     }
 
+    /// Every binding, lowest precedence first.
+    pub fn bindings(&self) -> impl DoubleEndedIterator<Item = &Binding> {
+        self.bindings.iter().filter(|b| !b.removed)
+    }
+
     pub fn len(&self) -> usize {
-        self.bindings.len()
+        self.bindings().count()
     }
     pub fn is_empty(&self) -> bool {
-        self.bindings.is_empty()
+        self.len() == 0
+    }
+
+    /// Drops the user layer: its bindings and its removals, so the default bindings they took
+    /// away are back. For loading `keybindings.json` again.
+    pub fn clear_user_layer(&mut self) {
+        self.bindings.retain(|b| b.layer != Layer::User);
+        self.removals.clear();
+        for b in &mut self.bindings {
+            b.removed = false;
+        }
     }
 
     pub fn load_layer(
@@ -185,12 +205,20 @@ impl Keymap {
             } else {
                 report.loaded += 1;
             }
+            let when_text = raw
+                .when
+                .as_deref()
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+                .map(str::to_string);
             self.bindings.push(Binding {
                 keys,
                 command,
                 when,
+                when_text,
                 args: raw.args.map(Args).unwrap_or_else(Args::none),
                 layer,
+                removed: false,
             });
         }
         report.removed = self.apply_removals();
@@ -205,13 +233,17 @@ impl Keymap {
         report
     }
 
-    /// Drops every default binding a removal targets; returns how many went.
+    /// Takes away every default binding a removal targets; returns how many went now.
     fn apply_removals(&mut self) -> usize {
-        let before = self.bindings.len();
         let removals = &self.removals;
-        self.bindings
-            .retain(|b| b.layer != Layer::Default || !removals.iter().any(|r| r.targets(b)));
-        before - self.bindings.len()
+        let mut gone = 0;
+        for b in &mut self.bindings {
+            if b.layer == Layer::Default && !b.removed && removals.iter().any(|r| r.targets(b)) {
+                b.removed = true;
+                gone += 1;
+            }
+        }
+        gone
     }
 
     /// Highest-precedence binding whose key sequence starts with `pending + chord`
@@ -246,7 +278,7 @@ impl Keymap {
         keep: &dyn Fn(&str) -> bool,
     ) -> (Resolution, Option<KeyChord>) {
         let want_len = pending.len() + 1;
-        for b in self.bindings.iter().rev() {
+        for b in self.bindings.iter().rev().filter(|b| !b.removed) {
             if b.keys.len() < want_len || b.keys[..pending.len()] != *pending {
                 continue;
             }
@@ -279,7 +311,7 @@ impl Keymap {
         self.bindings
             .iter()
             .rev()
-            .filter(|b| b.command == command)
+            .filter(|b| !b.removed && b.command == command)
             .map(display)
             .collect()
     }
@@ -288,7 +320,11 @@ impl Keymap {
     /// highest precedence down, the first whose `when` holds in `ctx`; else the highest
     /// precedence one.
     pub fn primary_binding_for(&self, command: &str, ctx: &ContextKeys) -> Option<String> {
-        let mut bindings = self.bindings.iter().rev().filter(|b| b.command == command);
+        let mut bindings = self
+            .bindings
+            .iter()
+            .rev()
+            .filter(|b| !b.removed && b.command == command);
         let first = bindings.clone().next()?;
         let primary = bindings
             .find(|b| b.when.as_ref().is_none_or(|w| w.eval(ctx)))

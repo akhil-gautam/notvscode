@@ -1,6 +1,6 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 328 implemented, 675 deferred
+# commands: 341 implemented, 662 deferred
 # when keys: 116 implemented, 319 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
@@ -137,6 +137,18 @@ implemented hideCodeActionWidget
 implemented hideSuggestWidget
 implemented jumpToNextSnippetPlaceholder
 implemented jumpToPrevSnippetPlaceholder
+implemented keybindings.editor.acceptWhenExpression
+implemented keybindings.editor.addKeybinding
+implemented keybindings.editor.clearSearchResults
+implemented keybindings.editor.copyKeybindingEntry
+implemented keybindings.editor.defineKeybinding
+implemented keybindings.editor.defineWhenExpression
+implemented keybindings.editor.focusKeybindings
+implemented keybindings.editor.recordSearchKeys
+implemented keybindings.editor.rejectWhenExpression
+implemented keybindings.editor.removeKeybinding
+implemented keybindings.editor.searchKeybindings
+implemented keybindings.editor.toggleSortByPrecedence
 implemented leaveEditorMessage
 implemented leaveSnippet
 implemented list.clear
@@ -276,6 +288,7 @@ implemented workbench.action.openEditorAtIndex6
 implemented workbench.action.openEditorAtIndex7
 implemented workbench.action.openEditorAtIndex8
 implemented workbench.action.openEditorAtIndex9
+implemented workbench.action.openGlobalKeybindings
 implemented workbench.action.openRecent
 implemented workbench.action.openSettings
 implemented workbench.action.output.toggleOutput
@@ -542,18 +555,6 @@ deferred interactive.history.next
 deferred interactive.history.previous
 deferred interactive.scrollToBottom
 deferred interactive.scrollToTop
-deferred keybindings.editor.acceptWhenExpression
-deferred keybindings.editor.addKeybinding
-deferred keybindings.editor.clearSearchResults
-deferred keybindings.editor.copyKeybindingEntry
-deferred keybindings.editor.defineKeybinding
-deferred keybindings.editor.defineWhenExpression
-deferred keybindings.editor.focusKeybindings
-deferred keybindings.editor.recordSearchKeys
-deferred keybindings.editor.rejectWhenExpression
-deferred keybindings.editor.removeKeybinding
-deferred keybindings.editor.searchKeybindings
-deferred keybindings.editor.toggleSortByPrecedence
 deferred lastCompressedFolder
 deferred lineBreakInsert
 deferred list.closeFind
@@ -905,7 +906,6 @@ deferred workbench.action.newWindow
 deferred workbench.action.nextEditorInGroup
 deferred workbench.action.openAgentsWindow
 deferred workbench.action.openChat
-deferred workbench.action.openGlobalKeybindings
 deferred workbench.action.previousEditorInGroup
 deferred workbench.action.quickInputBack
 deferred workbench.action.quickOpenNavigateNextInFilePicker

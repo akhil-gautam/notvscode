@@ -40,7 +40,6 @@ workbench.action.hideEditorTabs
 workbench.action.keybindingsReference
 workbench.action.newWindow
 workbench.action.nextEditorInGroup
-workbench.action.openGlobalKeybindings
 workbench.action.openIssueReporter
 workbench.action.openNextRecentlyUsedEditor
 workbench.action.openNextRecentlyUsedEditorInGroup

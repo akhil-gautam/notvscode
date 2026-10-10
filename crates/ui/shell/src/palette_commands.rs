@@ -98,7 +98,7 @@ pub const NOT_VS_CODES_COMMAND: [&str; 1] = ["~remote.forwardedPorts"];
 /// Commands whose palette entry has a `precondition` (VS Code lists an entry only while it
 /// holds): the symbol navigation actions, until the language server provides them, and the
 /// Workspace Trust commands while trust is on, and the workspace settings while a folder is open.
-pub const REQUIRES_CONTEXT: [(&str, &str); 12] = [
+pub const REQUIRES_CONTEXT: [(&str, &str); 13] = [
     (
         "editor.action.revealDefinition",
         "editorHasDefinitionProvider",
@@ -136,6 +136,8 @@ pub const REQUIRES_CONTEXT: [(&str, &str); 12] = [
     // `when: notificationCenterVisible` / `when: notificationToastsVisible` of the palette entries.
     ("notifications.hideList", "notificationCenterVisible"),
     ("notifications.focusToasts", "notificationToastsVisible"),
+    // `menu: [{ id: CommandPalette, when: inKeybindings }]`: only in the Keyboard Shortcuts editor.
+    ("keybindings.editor.clearSearchHistory", "inKeybindings"),
 ];
 
 /// Whether VS Code can list `id` in the Command Palette.
