@@ -336,7 +336,7 @@ impl Render for WelcomePage {
                                     let path = open.clone();
                                     this.act(cx, window, move |wb, window, cx| {
                                         if new_window {
-                                            let anchor = Some(window.bounds());
+                                            let anchor = Some(window.window_bounds());
                                             wb.open_folder_in_new_window(path, anchor, window, cx);
                                         } else {
                                             wb.open_paths_with_origin(

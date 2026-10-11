@@ -437,7 +437,10 @@ fn the_setting_decides_files_outside_the_trusted_set(cx: &mut TestAppContext) {
                 .downcast::<nv_shell::Workbench>()
                 .unwrap();
             let (docs, folder) = new
-                .update(cx, |wb, _, _| (wb.documents.len(), wb.folder.clone()))
+                .update(cx, |wb, _, _| {
+                    let files = wb.documents.iter().filter(|d| d.pane.is_none()).count();
+                    (files, wb.folder.clone())
+                })
                 .unwrap();
             assert_eq!((docs, folder), (0, None));
             assert_eq!(h.status_message(cx), None);

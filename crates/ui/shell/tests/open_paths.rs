@@ -5,7 +5,10 @@ mod support;
 use gpui::{TestAppContext, WindowHandle};
 use nv_shell::{
     Workbench,
-    open_paths::{OpenOrigin, OpenPlan, OpenTarget, Tri, open_urls, paths_from_urls, plan_open},
+    open_paths::{
+        OpenOrigin, OpenPlan, OpenTarget, Tri, open_urls, paths_from_urls, plan_open,
+        should_open_new_window,
+    },
 };
 use std::path::PathBuf;
 use support::Harness;
@@ -23,7 +26,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
 
 #[test]
 fn plan_open_table() {
-    use OpenOrigin::{DockOrFinder, FileMenu, OsDropOnEditor, OsDropOutsideEditor};
+    use OpenOrigin::{CommandLine, DockOrFinder, FileMenu, OsDropOnEditor, OsDropOutsideEditor};
     use OpenTarget::{NewWindow as New, ThisWindow as This};
     let (_dir, folder, file) = fixture();
     let files = |t| (vec![file.clone()], t);
@@ -39,17 +42,11 @@ fn plan_open_table() {
         (Tri::Default, FileMenu, true, This),
         (Tri::Default, FileMenu, false, This),
         (Tri::Default, DockOrFinder, true, New),
-        (Tri::Default, DockOrFinder, false, This),
+        // Outside macOS every context but the menus and dialogs opens files in a new window.
+        (Tri::Default, DockOrFinder, false, New),
     ];
     for (setting, origin, mac, want) in cases {
-        let plan = plan_open(
-            std::slice::from_ref(&file),
-            origin,
-            setting,
-            Tri::Off,
-            true,
-            mac,
-        );
+        let plan = plan_open(std::slice::from_ref(&file), origin, setting, Tri::Off, mac);
         assert_eq!(
             plan,
             OpenPlan {
@@ -62,49 +59,75 @@ fn plan_open_table() {
     // A drop opens files where it was dropped, whatever the setting.
     for origin in [OsDropOnEditor, OsDropOutsideEditor] {
         for setting in [Tri::Off, Tri::On, Tri::Default] {
-            let plan = plan_open(
-                std::slice::from_ref(&file),
-                origin,
-                setting,
-                Tri::On,
-                true,
-                true,
-            );
+            let plan = plan_open(std::slice::from_ref(&file), origin, setting, Tri::On, true);
             assert_eq!(plan.files, files(This), "{origin:?} {setting:?}");
         }
     }
 
-    // Folders: (setting, origin, has_folder, target)
+    // Folders (`shouldOpenNewWindow`): the setting decides when it is `on` or `off`; with
+    // `default` only the Dock, Finder and the command line ask for a new window (`preferNewWindow`),
+    // and whether this window has a folder plays no part.
+    // (setting, origin, target)
     let cases = [
-        (Tri::Off, FileMenu, true, This),
-        (Tri::Off, DockOrFinder, true, This),
-        (Tri::Off, OsDropOutsideEditor, true, This),
-        (Tri::On, FileMenu, false, New),
-        (Tri::On, OsDropOnEditor, false, New),
-        (Tri::Default, FileMenu, true, This),
-        (Tri::Default, FileMenu, false, This),
-        (Tri::Default, DockOrFinder, true, New),
-        (Tri::Default, DockOrFinder, false, This),
-        (Tri::Default, OsDropOutsideEditor, true, New),
-        (Tri::Default, OsDropOnEditor, true, New),
-        (Tri::Default, OsDropOutsideEditor, false, This),
+        (Tri::Off, FileMenu, This),
+        (Tri::Off, DockOrFinder, This),
+        (Tri::Off, CommandLine, This),
+        (Tri::Off, OsDropOutsideEditor, This),
+        (Tri::On, FileMenu, New),
+        (Tri::On, OsDropOnEditor, New),
+        (Tri::Default, FileMenu, This),
+        (Tri::Default, OsDropOutsideEditor, This),
+        (Tri::Default, OsDropOnEditor, This),
+        (Tri::Default, DockOrFinder, New),
+        (Tri::Default, CommandLine, New),
     ];
-    for (setting, origin, has_folder, want) in cases {
+    for (setting, origin, want) in cases {
         let plan = plan_open(
             std::slice::from_ref(&folder),
             origin,
             Tri::Off,
             setting,
-            has_folder,
             true,
         );
         assert_eq!(
             plan.folders,
             vec![(folder.clone(), want)],
-            "folders {setting:?} {origin:?} has_folder={has_folder}"
+            "folders {setting:?} {origin:?}"
         );
         assert!(plan.files.0.is_empty());
     }
+}
+
+#[test]
+fn files_follow_should_open_new_window_per_platform() {
+    use OpenOrigin::{CommandLine, DockOrFinder, FileMenu};
+    // `default`: macOS opens files in a new window only for the Dock (context 1); elsewhere
+    // for everything but the menus and dialogs (contexts 2 and 3).
+    assert_eq!(
+        should_open_new_window(DockOrFinder, Tri::Default, Tri::Default, true).1,
+        true
+    );
+    assert_eq!(
+        should_open_new_window(CommandLine, Tri::Default, Tri::Default, true).1,
+        false
+    );
+    assert_eq!(
+        should_open_new_window(CommandLine, Tri::Default, Tri::Default, false).1,
+        true
+    );
+    assert_eq!(
+        should_open_new_window(FileMenu, Tri::Default, Tri::Default, false).1,
+        false
+    );
+    // `on` and `off` decide.
+    assert_eq!(
+        should_open_new_window(FileMenu, Tri::On, Tri::Default, true).1,
+        true
+    );
+    assert_eq!(
+        should_open_new_window(DockOrFinder, Tri::Off, Tri::Default, true).1,
+        false
+    );
 }
 
 #[test]
@@ -119,7 +142,6 @@ fn several_folders_open_the_first_by_the_rule_and_each_other_in_a_new_window() {
         OpenOrigin::FileMenu,
         Tri::Off,
         Tri::Off,
-        true,
         true,
     );
     assert_eq!(
@@ -142,7 +164,6 @@ fn a_drop_with_a_folder_opens_only_the_folders() {
         OpenOrigin::OsDropOutsideEditor,
         Tri::Off,
         Tri::Off,
-        false,
         true,
     );
     assert_eq!(plan.folders, vec![(folder, OpenTarget::ThisWindow)]);
@@ -267,7 +288,11 @@ fn dropped_files_with_untrusted_files_new_window_open_an_empty_window_and_not_th
     let new = others(&h, cx);
     assert_eq!(new.len(), 1, "an empty window opened");
     let (docs, folder) = new[0]
-        .update(cx, |wb, _, _| (wb.documents.len(), wb.folder.clone()))
+        .update(cx, |wb, _, _| {
+            // The startup editor's Welcome tab is a pane, not a file.
+            let files = wb.documents.iter().filter(|d| d.pane.is_none()).count();
+            (files, wb.folder.clone())
+        })
         .unwrap();
     assert_eq!((docs, folder), (0, None), "and it has not opened the file");
 }
@@ -338,7 +363,7 @@ fn several_dropped_folders_open_the_first_by_the_rule_and_the_rest_in_new_window
 }
 
 #[gpui::test]
-fn a_dropped_path_that_no_longer_exists_is_skipped_with_a_status_message_and_the_rest_open(
+fn a_dropped_path_that_no_longer_exists_gets_the_bundles_dialog_and_the_rest_open(
     cx: &mut TestAppContext,
 ) {
     let h = support::setup(cx);
@@ -346,8 +371,20 @@ fn a_dropped_path_that_no_longer_exists_is_skipped_with_a_status_message_and_the
     let gone = h.dir.join("gone.txt");
     drop_on(&h, cx, vec![gone, a.clone()], Some(0));
     assert_eq!(h.tabs(cx), 1, "the file that exists opened");
-    let message = h.status_message(cx).expect("a message");
-    assert!(message.contains("gone.txt"), "{message}");
+    // `doOpen`'s message box (nls 4443, 4442).
+    let (message, detail) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            (wb.dialog_message_for_test(cx), wb.dialog_details(cx))
+        })
+        .unwrap();
+    assert_eq!(message.as_deref(), Some("Path does not exist"));
+    let detail = detail.unwrap().join("");
+    assert!(
+        detail.starts_with("The path '")
+            && detail.ends_with("gone.txt' does not exist on this computer."),
+        "{detail}"
+    );
     assert_eq!(recent_files(cx), [a]);
 }
 
@@ -373,4 +410,16 @@ fn open_urls_from_the_dock_use_the_dock_origin(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(names, ["a.txt"]);
+}
+
+#[test]
+fn a_percent_sign_before_a_multibyte_character_does_not_panic() {
+    assert_eq!(
+        paths_from_urls(&["file:///a%\u{e9}b%zz%4".to_string()]),
+        [PathBuf::from("/a%\u{e9}b%zz%4")]
+    );
+    assert_eq!(
+        paths_from_urls(&["file:///a%20b%C3%A9".to_string()]),
+        [PathBuf::from("/a b\u{e9}")]
+    );
 }

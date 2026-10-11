@@ -327,7 +327,7 @@ fn register_file_commands(reg: &mut Registry<AppHandler>) {
         },
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |_, window, cx| {
-                crate::window::open_new_window(cx, Some(window.bounds()));
+                crate::window::open_new_window(cx, Some(window.window_bounds()));
             })
         }),
     )

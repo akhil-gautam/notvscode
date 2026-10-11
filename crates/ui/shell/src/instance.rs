@@ -3,7 +3,6 @@
 //! and `shouldOpenNewWindow`, MAIN 920772).
 use crate::Workbench;
 use gpui::{AnyWindowHandle, App, Global, WindowHandle};
-use nv_settings::OnOffDefault;
 use nv_workspace::{
     instance::{Instance, Reply, Request},
     session::{Launch, RestoreSetting, WindowPlan, plan_restore},
@@ -62,14 +61,19 @@ pub fn open_request(request: &Request, open_window: &dyn Fn(&mut App, WindowPlan
     cx.activate(true);
     let settings = crate::settings::app_settings(cx);
     let window = &settings.window;
+    // The one routing rule (`shouldOpenNewWindow`), shared with the Dock, drops and the menus.
+    let (folder_new, file_new) = crate::open_paths::should_open_new_window(
+        crate::open_paths::OpenOrigin::CommandLine,
+        window.open_files_in_new_window,
+        window.open_folders_in_new_window,
+        cfg!(target_os = "macos"),
+    );
     if let Some(folder) = launch.folders.first() {
         if let Some(target) = window_with_folder(folder, cx) {
             open_in(target, launch.files, cx);
             return;
         }
-        if window.open_folders_in_new_window == OnOffDefault::Off
-            && let Some(target) = last_active(cx)
-        {
+        if !folder_new && let Some(target) = last_active(cx) {
             let mut paths = vec![folder.clone()];
             paths.extend(launch.files);
             open_in(target, paths, cx);
@@ -104,7 +108,7 @@ pub fn open_request(request: &Request, open_window: &dyn Fn(&mut App, WindowPlan
         open_window(cx, WindowPlan::default());
         return;
     }
-    if window.open_files_in_new_window != OnOffDefault::On
+    if !file_new
         && let Some(target) = window_holding(&launch.files[0], cx).or_else(|| last_active(cx))
     {
         open_in(target, launch.files, cx);
@@ -143,7 +147,7 @@ fn window_with_folder(folder: &Path, cx: &App) -> Option<WindowHandle<Workbench>
 }
 
 /// The window whose folder holds `file` (the bundle's `findWindowOnFile`).
-fn window_holding(file: &Path, cx: &App) -> Option<WindowHandle<Workbench>> {
+pub(crate) fn window_holding(file: &Path, cx: &App) -> Option<WindowHandle<Workbench>> {
     let real = file
         .parent()
         .and_then(|p| p.canonicalize().ok())
@@ -160,7 +164,7 @@ fn window_holding(file: &Path, cx: &App) -> Option<WindowHandle<Workbench>> {
 
 /// The window in front (the bundle's `getLastActiveWindow`): the platform's order when it
 /// gives one, else the focused window, else the newest; only a window that is still open.
-fn last_active(cx: &App) -> Option<WindowHandle<Workbench>> {
+pub(crate) fn last_active(cx: &App) -> Option<WindowHandle<Workbench>> {
     let open: Vec<AnyWindowHandle> = cx.windows();
     let workbench = |w: AnyWindowHandle| {
         open.contains(&w)

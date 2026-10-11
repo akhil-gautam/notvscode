@@ -410,6 +410,9 @@ pub const STATUS_ICON: f32 = 16.;
 /// VS Code `DEFAULT_EMPTY_WINDOW_SIZE`, a new window without a workspace (main.js:
 /// `ER={width:1200,height:800}`; 1440x900 is the size with a folder, plan 3).
 pub const DEFAULT_WINDOW: (f32, f32) = (1200., 800.);
+/// The size of a new window that opens a folder or workspace (`lT` in the main process;
+/// `aT`, [`DEFAULT_WINDOW`], is the empty window's).
+pub const FOLDER_WINDOW: (f32, f32) = (1440., 900.);
 
 /// VS Code's reference window size (the parity screenshots): 1440x900 pt.
 pub const REFERENCE_WINDOW: (f32, f32) = (1440., 900.);

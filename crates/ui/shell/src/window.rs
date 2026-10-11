@@ -1,11 +1,12 @@
 //! Where the first window opens.
 use crate::Workbench;
+use gpui::Global;
 use gpui::{
     App, AppContext, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowHandle,
     WindowOptions, point, px, size,
 };
 pub use nv_settings::NewWindowDimensions;
-use nv_workspace::session::{Rect, SavedBounds, WindowMode, restore_bounds};
+use nv_workspace::session::{Rect, SavedBounds, WindowMode, WindowPlan, restore_bounds};
 
 /// Environment variable with explicit initial bounds, `x,y,w,h` in points from the display's
 /// top-left (the parity capture pins the window with it).
@@ -30,6 +31,18 @@ pub fn initial_bounds(
     work_area: Option<Bounds<Pixels>>,
     spec: Option<&str>,
 ) -> Result<Bounds<Pixels>, String> {
+    initial_bounds_sized(display, work_area, spec, crate::layout::DEFAULT_WINDOW)
+}
+
+/// [`initial_bounds`] for a window of `(width, height)`: the empty window's
+/// [`crate::layout::DEFAULT_WINDOW`], or [`crate::layout::FOLDER_WINDOW`] for one that opens a
+/// folder (`doGetNewWindowState`: `zi(void 0, hasWorkspace)`).
+pub fn initial_bounds_sized(
+    display: Option<Bounds<Pixels>>,
+    work_area: Option<Bounds<Pixels>>,
+    spec: Option<&str>,
+    (w, h): (f32, f32),
+) -> Result<Bounds<Pixels>, String> {
     if let Some(spec) = spec {
         let v: Vec<f32> = spec
             .split(',')
@@ -44,15 +57,32 @@ pub fn initial_bounds(
         }
         return Ok(Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
     }
-    let (mut w, mut h) = crate::layout::DEFAULT_WINDOW;
-    let (mut x, mut y) = display.map_or((0., 0.), |d| {
-        let (dx, dy) = (f32::from(d.origin.x), f32::from(d.origin.y));
-        let (dw, dh) = (f32::from(d.size.width), f32::from(d.size.height));
-        (
-            (dx + dw / 2. - w / 2.).round(),
-            (dy + dh / 2. - h / 2.).round(),
-        )
-    });
+    let (x, y) = display.map_or((0., 0.), |d| centre_on(d, w, h));
+    Ok(fit_into(x, y, w, h, work_area))
+}
+
+/// The top-left of a `w` by `h` window centred on `display` (`Math.round` as in
+/// `doGetNewWindowState`).
+fn centre_on(display: Bounds<Pixels>, w: f32, h: f32) -> (f32, f32) {
+    let (dx, dy) = (f32::from(display.origin.x), f32::from(display.origin.y));
+    let (dw, dh) = (
+        f32::from(display.size.width),
+        f32::from(display.size.height),
+    );
+    (
+        (dx + dw / 2. - w / 2.).round(),
+        (dy + dh / 2. - h / 2.).round(),
+    )
+}
+
+/// `validateWindowState` for a window of one display: moved and shrunk into the work area.
+fn fit_into(
+    mut x: f32,
+    mut y: f32,
+    mut w: f32,
+    mut h: f32,
+    work_area: Option<Bounds<Pixels>>,
+) -> Bounds<Pixels> {
     if let Some(a) = work_area {
         let (ax, ay) = (f32::from(a.origin.x), f32::from(a.origin.y));
         let (aw, ah) = (f32::from(a.size.width), f32::from(a.size.height));
@@ -74,7 +104,7 @@ pub fn initial_bounds(
         }
         inside(&mut x, &mut y);
     }
-    Ok(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+    Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
 }
 
 fn rect_of(b: &Bounds<Pixels>) -> Rect {
@@ -106,59 +136,93 @@ pub fn restored_bounds(
     }
 }
 
-/// How far `window.newWindowDimensions: offset` moves the new window right and down. The
-/// main process computes it and it is not in the renderer bundle (unverified constant).
+/// How far `ensureNoOverlap` moves a window right and down for each open window that shares
+/// its x or its y (main process `ensureNoOverlap`).
 pub const NEW_WINDOW_OFFSET: f32 = 30.;
 
+/// `ensureNoOverlap`: the origin moves by [`NEW_WINDOW_OFFSET`] on both axes until no open
+/// window has the same x or the same y.
+pub fn ensure_no_overlap(mut x: f32, mut y: f32, others: &[Bounds<Pixels>]) -> (f32, f32) {
+    // Every step moves past at most `others.len()` shared coordinates: the loop ends, and the
+    // cap keeps even NaN-sized input from spinning.
+    for _ in 0..=others.len().saturating_mul(2) + 1 {
+        if !others
+            .iter()
+            .any(|r| f32::from(r.origin.x) == x || f32::from(r.origin.y) == y)
+        {
+            break;
+        }
+        x += NEW_WINDOW_OFFSET;
+        y += NEW_WINDOW_OFFSET;
+    }
+    (x, y)
+}
+
 /// The bounds of a new window opened while another is (`window.newWindowDimensions`, nls
-/// 24796, which only applies "when at least one window is already opened"). `active` is the
-/// last active window; `work_area` the display's visible frame; `size` the default size.
-/// - `default`: `size` centred on the work area.
-/// - `inherit`: the active window's bounds.
-/// - `offset`: the active window's bounds moved [`NEW_WINDOW_OFFSET`] right and down, kept
-///   inside the work area (the size shrinks first when it cannot fit).
-/// - `maximized`, `fullscreen`: that mode, restoring to the centred default size.
-///
-/// Without an active window every mode but the last two is `default`.
+/// 24796), as the main process's `doGetNewWindowState` computes them. `active` is the last
+/// active window (its mode and bounds), `display` the display the window opens on,
+/// `work_area` that display's visible frame when it is the only one, `size` the default size
+/// and `others` the bounds of every open window.
+/// - the base is `size` centred on `display`;
+/// - `maximized` and `fullscreen` take that mode over the base bounds;
+/// - `inherit` and `offset` copy the active window (its bounds and mode, but a fullscreen one
+///   gives only the mode);
+/// - every mode but `maximized`, `fullscreen` and `inherit` (and `offset` from a fullscreen
+///   window) is then moved until it overlaps no open window ([`ensure_no_overlap`]);
+/// - a windowed result is fitted into `work_area`.
 pub fn window_bounds_for(
     mode: NewWindowDimensions,
-    active: Option<Bounds<Pixels>>,
-    work_area: Bounds<Pixels>,
+    active: Option<WindowBounds>,
+    display: Bounds<Pixels>,
+    work_area: Option<Bounds<Pixels>>,
     size: Size<Pixels>,
+    others: &[Bounds<Pixels>],
 ) -> WindowBounds {
-    let (ax, ay) = (f32::from(work_area.origin.x), f32::from(work_area.origin.y));
-    let (aw, ah) = (
-        f32::from(work_area.size.width),
-        f32::from(work_area.size.height),
-    );
-    let centred = {
-        let w = f32::from(size.width).min(aw);
-        let h = f32::from(size.height).min(ah);
-        let x = (ax + aw / 2. - w / 2.).round();
-        let y = (ay + ah / 2. - h / 2.).round();
-        Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h)))
-    };
-    match (mode, active) {
-        (NewWindowDimensions::Maximized, _) => WindowBounds::Maximized(centred),
-        (NewWindowDimensions::Fullscreen, _) => WindowBounds::Fullscreen(centred),
-        (NewWindowDimensions::Inherit, Some(active)) => WindowBounds::Windowed(active),
-        (NewWindowDimensions::Offset, Some(active)) => {
-            let w = f32::from(active.size.width).min(aw);
-            let h = f32::from(active.size.height).min(ah);
-            let x = (f32::from(active.origin.x) + NEW_WINDOW_OFFSET)
-                .min(ax + aw - w)
-                .max(ax);
-            let y = (f32::from(active.origin.y) + NEW_WINDOW_OFFSET)
-                .min(ay + ah - h)
-                .max(ay);
-            WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h))))
+    let (w, h) = (f32::from(size.width), f32::from(size.height));
+    let (cx_, cy_) = centre_on(display, w, h);
+    let centred = Bounds::new(point(px(cx_), px(cy_)), size);
+    let mut state = WindowBounds::Windowed(centred);
+    let mut overlap = true;
+    match mode {
+        NewWindowDimensions::Maximized => {
+            state = WindowBounds::Maximized(centred);
+            overlap = false;
         }
-        (
-            NewWindowDimensions::Default
-            | NewWindowDimensions::Inherit
-            | NewWindowDimensions::Offset,
-            _,
-        ) => WindowBounds::Windowed(centred),
+        NewWindowDimensions::Fullscreen => {
+            state = WindowBounds::Fullscreen(centred);
+            overlap = false;
+        }
+        NewWindowDimensions::Inherit | NewWindowDimensions::Offset => {
+            if let Some(active) = active {
+                if matches!(active, WindowBounds::Fullscreen(_)) {
+                    state = WindowBounds::Fullscreen(centred);
+                } else {
+                    state = active;
+                }
+                overlap = !matches!(state, WindowBounds::Fullscreen(_))
+                    && mode == NewWindowDimensions::Offset;
+            }
+        }
+        NewWindowDimensions::Default => {}
+    }
+    if overlap && !others.is_empty() {
+        let b = state.get_bounds();
+        let (x, y) = ensure_no_overlap(f32::from(b.origin.x), f32::from(b.origin.y), others);
+        let moved = Bounds::new(point(px(x), px(y)), b.size);
+        state = match state {
+            WindowBounds::Maximized(_) => WindowBounds::Maximized(moved),
+            _ => WindowBounds::Windowed(moved),
+        };
+    }
+    match state {
+        WindowBounds::Windowed(b) => WindowBounds::Windowed(fit_into(
+            f32::from(b.origin.x),
+            f32::from(b.origin.y),
+            f32::from(b.size.width),
+            f32::from(b.size.height),
+            work_area,
+        )),
+        other => other,
     }
 }
 
@@ -181,59 +245,175 @@ pub fn window_options(bounds: WindowBounds, focus: bool) -> WindowOptions {
     }
 }
 
-/// The bounds a new window opens with: `window.newWindowDimensions` applies when a window is
-/// already open (`anchor` is the one it is opened from, else the active one); the first window of
-/// the process takes the default bounds.
-pub fn new_window_bounds(cx: &mut App, anchor: Option<Bounds<Pixels>>) -> WindowBounds {
+/// What every window of the process opens with: set once by the app, read by every way a
+/// window opens (launch, a later launch, New Window, a Dock or drop open).
+#[derive(Clone, Debug, Default)]
+pub struct WindowEnv {
+    /// `NOTVSCODE_WINDOW_BOUNDS`: pins the first window (the parity capture).
+    pub bounds_spec: Option<String>,
+    /// Open behind the user's apps without activating (captures).
+    pub background: bool,
+}
+
+impl Global for WindowEnv {}
+
+/// The display bounds, and the primary display's index among them.
+fn displays(cx: &App) -> (Vec<Bounds<Pixels>>, usize) {
+    let all = cx.displays();
+    let primary = cx.primary_display().map(|d| d.id());
+    let index = all
+        .iter()
+        .position(|d| Some(d.id()) == primary)
+        .unwrap_or(0);
+    (all.iter().map(|d| d.bounds()).collect(), index)
+}
+
+/// The bounds of every open window but the caller's (which is `anchor`).
+fn open_window_bounds(cx: &mut App, anchor: Option<WindowBounds>) -> Vec<Bounds<Pixels>> {
+    let mut out: Vec<Bounds<Pixels>> = anchor.iter().map(WindowBounds::get_bounds).collect();
+    for w in cx.windows() {
+        // A window that is being updated right now (the caller) is `anchor`.
+        if let Ok(b) = w.update(cx, |_, window, _| window.bounds()) {
+            out.push(b);
+        }
+    }
+    out
+}
+
+/// The bounds of a window with no saved state: the first of the process takes the default
+/// ([`WindowEnv::bounds_spec`] pins it); a later one follows `window.newWindowDimensions`
+/// ([`window_bounds_for`]) on the display of the window it opens from. `anchor` is that
+/// window's state, else the last active one's. `folder` windows are [`FOLDER_WINDOW`] sized.
+pub fn new_window_bounds(cx: &mut App, anchor: Option<WindowBounds>, folder: bool) -> WindowBounds {
+    let size_pair = if folder {
+        crate::layout::FOLDER_WINDOW
+    } else {
+        crate::layout::DEFAULT_WINDOW
+    };
+    let all = displays(cx).0;
     let primary = cx.primary_display();
-    let display = primary.as_ref().map(|d| d.bounds());
-    let work_area = primary.as_ref().map(|d| d.visible_bounds());
+    // The display the window opens on: the only one; else the active window's (macOS uses the
+    // one nearest the cursor, which gpui does not give), else the primary.
+    let on = |d: &Bounds<Pixels>, b: &Bounds<Pixels>| d.contains(&b.center());
+    let others = open_window_bounds(cx, anchor);
     let another = cx
         .windows()
         .into_iter()
         .any(|w| w.downcast::<Workbench>().is_some());
-    match (another, work_area) {
-        (true, Some(area)) => {
-            let mode = crate::settings::app_settings(cx)
-                .window
-                .new_window_dimensions;
-            let active = anchor.or_else(|| {
-                cx.active_window()
-                    .and_then(|w| w.update(cx, |_, window, _| window.bounds()).ok())
-            });
-            window_bounds_for(mode, active, area, min_default_size())
-        }
-        _ => WindowBounds::Windowed(
-            initial_bounds(
-                display,
-                work_area.filter(|_| cx.displays().len() == 1),
-                None,
-            )
-            .expect("default bounds"),
-        ),
+    let active = anchor.or_else(|| {
+        cx.active_window()
+            .and_then(|w| w.update(cx, |_, window, _| window.window_bounds()).ok())
+    });
+    let display = if all.len() == 1 {
+        all.first().copied()
+    } else {
+        active
+            .and_then(|a| all.iter().find(|d| on(d, &a.get_bounds())).copied())
+            .or_else(|| primary.as_ref().map(|d| d.bounds()))
+    };
+    let work_area = primary
+        .as_ref()
+        .filter(|_| all.len() == 1)
+        .map(|d| d.visible_bounds());
+    let spec = cx
+        .try_global::<WindowEnv>()
+        .and_then(|e| e.bounds_spec.clone());
+    if !another {
+        let spec_bounds = initial_bounds_sized(display, work_area, spec.as_deref(), size_pair)
+            .or_else(|err| {
+                tracing::error!(%err, "ignoring window bounds");
+                initial_bounds_sized(display, work_area, None, size_pair)
+            })
+            .expect("default bounds");
+        return WindowBounds::Windowed(spec_bounds);
     }
+    let mode = crate::settings::app_settings(cx)
+        .window
+        .new_window_dimensions;
+    let display =
+        display.unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.))));
+    window_bounds_for(
+        mode,
+        active,
+        display,
+        work_area,
+        size(px(size_pair.0), px(size_pair.1)),
+        &others,
+    )
+}
+
+/// Opens one window of `plan`, the one way every window opens (launch, a later launch, New
+/// Window, a Dock, drop or Open Recent in a new window). The workbench is made empty;
+/// `restore_session` then opens the folder (deciding trust first) and the tabs, so nothing
+/// starts before it. `notvscode a b` opens every path like `code a b`: files open in tabs and
+/// a missing one opens as a new file that the first save creates; files named without a folder
+/// decide the trust of the empty window. When no file was named, `workbench.startupEditor`
+/// applies (the bundle's `StartupPageRunner` runs in every window). `anchor` is the state of
+/// the window this one opens from.
+pub fn open_workbench_window(
+    cx: &mut App,
+    plan: WindowPlan,
+    anchor: Option<WindowBounds>,
+) -> Option<WindowHandle<Workbench>> {
+    let settings = crate::settings::app_settings(cx);
+    let background = cx.try_global::<WindowEnv>().is_some_and(|e| e.background);
+    let saved = plan
+        .session
+        .as_ref()
+        .and_then(|s| s.bounds.map(|b| (b, s.mode)));
+    let bounds = match saved {
+        Some((bounds, mode)) => {
+            let (all, primary) = displays(cx);
+            restored_bounds(
+                bounds,
+                mode,
+                settings.window.restore_fullscreen,
+                &all,
+                primary,
+            )
+        }
+        None => {
+            let folder = plan.open_folder.is_some()
+                || plan.session.as_ref().is_some_and(|s| s.folder.is_some());
+            new_window_bounds(cx, anchor, folder)
+        }
+    };
+    let window = match cx.open_window(window_options(bounds, !background), |window, cx| {
+        cx.new(|cx| Workbench::new(window, cx))
+    }) {
+        Ok(handle) => handle,
+        Err(err) => {
+            tracing::error!(%err, "cannot open a window");
+            return None;
+        }
+    };
+    let _ = window.update(cx, |wb, window, cx| {
+        match plan.session {
+            Some(session) => wb.restore_session(session, plan.restore_editors, window, cx),
+            None => {
+                if let Some(folder) = plan.open_folder.clone() {
+                    wb.open_paths_or_folder(vec![folder], true, window, cx);
+                }
+            }
+        }
+        if !plan.open_files.is_empty() {
+            if plan.open_folder.is_none() {
+                wb.set_startup_files(plan.open_files.clone(), window, cx);
+            }
+            wb.open_paths_or_folder(plan.open_files, true, window, cx);
+        } else {
+            wb.apply_startup_editor(window, cx);
+        }
+    });
+    Some(window)
 }
 
 /// `workbench.action.newWindow`: an empty window (no restore, its own backup id, trusted by
-/// `security.workspace.trust.emptyWindow`). `anchor` is the bounds of the window it is opened
+/// `security.workspace.trust.emptyWindow`). `anchor` is the state of the window it is opened
 /// from; the first window of the process ignores `window.newWindowDimensions`.
 pub fn open_new_window(
     cx: &mut App,
-    anchor: Option<Bounds<Pixels>>,
+    anchor: Option<WindowBounds>,
 ) -> Option<WindowHandle<Workbench>> {
-    let bounds = new_window_bounds(cx, anchor);
-    match cx.open_window(window_options(bounds, true), |window, cx| {
-        cx.new(|cx| Workbench::new(window, cx))
-    }) {
-        Ok(handle) => Some(handle),
-        Err(err) => {
-            tracing::error!(%err, "cannot open a window");
-            None
-        }
-    }
-}
-
-fn min_default_size() -> Size<Pixels> {
-    let (w, h) = crate::layout::DEFAULT_WINDOW;
-    size(px(w), px(h))
+    open_workbench_window(cx, WindowPlan::default(), anchor)
 }

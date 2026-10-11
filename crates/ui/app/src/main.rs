@@ -1,10 +1,7 @@
-use gpui::{App, AppContext, Bounds, Pixels, WindowBounds};
+use gpui::App;
 use notvscode_launch::{Env, session_enabled, windows_to_open, with_empty_window_backups};
-use nv_shell::{Workbench, window as nv_window};
-use nv_workspace::{
-    instance::{Claim, Instance, Request},
-    session::WindowPlan,
-};
+use nv_shell::window as nv_window;
+use nv_workspace::instance::{Claim, Instance, Request};
 use std::{ffi::OsString, rc::Rc};
 
 fn main() {
@@ -78,21 +75,17 @@ fn main() {
         }
         // NOTVSCODE_BACKGROUND=1: open behind the user's apps without activating (captures).
         let background = std::env::var_os(nv_window::BACKGROUND_ENV).is_some_and(|v| v == "1");
+        cx.set_global(nv_window::WindowEnv {
+            bounds_spec: env.bounds.clone(),
+            background,
+        });
         for plan in plans {
-            open_window(
-                cx,
-                plan,
-                &env,
-                settings.window.restore_fullscreen,
-                background,
-            );
+            nv_window::open_workbench_window(cx, plan, None);
         }
         // Later launches hand their paths to this process, which opens them like its own.
         if let Some(instance) = instance {
             let open: nv_shell::instance::OpenWindow = Rc::new(|cx, plan| {
-                let settings = nv_shell::settings::app_settings(cx);
-                let env = Env::from_process(&settings);
-                open_window(cx, plan, &env, settings.window.restore_fullscreen, false);
+                nv_window::open_workbench_window(cx, plan, None);
             });
             nv_shell::instance::serve(instance, open, cx);
         }
@@ -140,82 +133,6 @@ fn claim_instance(args: &[OsString]) -> Option<Instance> {
             std::process::exit(1)
         }
     }
-}
-
-/// The display bounds, and the primary display's index among them.
-fn displays(cx: &App) -> (Vec<Bounds<Pixels>>, usize) {
-    let all = cx.displays();
-    let primary = cx.primary_display().map(|d| d.id());
-    let index = all
-        .iter()
-        .position(|d| Some(d.id()) == primary)
-        .unwrap_or(0);
-    (all.iter().map(|d| d.bounds()).collect(), index)
-}
-
-/// One window of the plan. The workbench is made empty; `restore_session` then opens the
-/// folder (deciding trust first) and the tabs, so nothing starts before it.
-fn open_window(
-    cx: &mut App,
-    plan: WindowPlan,
-    env: &Env,
-    restore_fullscreen: bool,
-    background: bool,
-) {
-    let saved = plan
-        .session
-        .as_ref()
-        .and_then(|s| s.bounds.map(|b| (b, s.mode)));
-    let bounds = match saved {
-        Some((bounds, mode)) => {
-            let (all, primary) = displays(cx);
-            nv_window::restored_bounds(bounds, mode, restore_fullscreen, &all, primary)
-        }
-        None => WindowBounds::Windowed(default_bounds(cx, env)),
-    };
-    let window = cx
-        .open_window(
-            nv_window::window_options(bounds, !background),
-            |window, cx| cx.new(|cx| Workbench::new(window, cx)),
-        )
-        .expect("open window");
-    window
-        .update(cx, |wb, window, cx| {
-            match plan.session {
-                Some(session) => wb.restore_session(session, plan.restore_editors, window, cx),
-                None => {
-                    if let Some(folder) = plan.open_folder.clone() {
-                        wb.open_paths_or_folder(vec![folder], true, window, cx);
-                    }
-                }
-            }
-            // `notvscode a b` opens every path like `code a b`: files open in tabs, and a
-            // missing one opens as a new file that the first save creates. Files named
-            // without a folder decide the trust of the empty window.
-            if !plan.open_files.is_empty() {
-                if plan.open_folder.is_none() {
-                    wb.set_startup_files(plan.open_files.clone(), window, cx);
-                }
-                wb.open_paths_or_folder(plan.open_files, true, window, cx);
-            } else {
-                wb.apply_startup_editor(window, cx);
-            }
-        })
-        .expect("window is open");
-}
-
-/// VS Code's new-window size, centred on the primary display and, when it is the only one,
-/// fitted into its visible frame; NOTVSCODE_WINDOW_BOUNDS (the parity capture) pins it instead.
-fn default_bounds(cx: &App, env: &Env) -> Bounds<Pixels> {
-    let primary = cx.primary_display();
-    let display = primary.as_ref().map(|d| d.bounds());
-    let work_area = primary
-        .filter(|_| cx.displays().len() == 1)
-        .map(|d| d.visible_bounds());
-    nv_window::initial_bounds(display, work_area, env.bounds.as_deref()).unwrap_or_else(|err| {
-        tracing::error!(%err, "ignoring window bounds");
-        nv_window::initial_bounds(display, work_area, None).expect("default bounds")
-    })
 }
 
 /// Install the empty askpass scripts beside the user's settings; without them git falls back

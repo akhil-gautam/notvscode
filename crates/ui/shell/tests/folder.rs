@@ -82,7 +82,9 @@ fn cmd_o_opens_a_folder_or_files(cx: &mut TestAppContext) {
         Some(vec![ws.clone()])
     });
     cx.run_until_parked();
-    assert_eq!(h.title(cx), "ws");
+    // The window opens the folder and, with `workbench.startupEditor: welcomePage` (the
+    // default), its Welcome tab, as a window reload does in VS Code.
+    assert_eq!(h.title(cx), "Welcome — ws");
 }
 
 #[gpui::test]
