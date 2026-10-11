@@ -74,6 +74,12 @@ impl Workbench {
             "config.workbench.editor.enablePreview",
             self.settings.settings().workbench.enable_preview,
         );
+        // The window's own side bar position (not the file's): the move row names the side the
+        // bar goes to, also when the setting could not be written.
+        keys.set(
+            "config.workbench.sideBar.location",
+            self.sidebar_position().as_str(),
+        );
         keys.set_bool("editorPartMultipleEditorGroups", self.groups.len() > 1);
         keys.set_bool("editorPartMaximizedEditorGroup", self.groups.is_maximized());
         let visible_views = self.visible_explorer_views();
@@ -216,13 +222,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The menu is about this view alone: `view == X` is what its Hide row asks.
         let mut keys = self.overflow_keys();
-        // The menu is about this view alone: the others do not count as visible for its rows.
-        for (id, _, _) in EXPLORER_VIEW_IDS {
-            if id != view_id {
-                keys.set_bool(format!("{id}.visible"), false);
-            }
-        }
+        keys.set("view", view_id);
         self.show_context_menu(
             MenuRequest {
                 menu: VIEW_TITLE_CONTEXT,

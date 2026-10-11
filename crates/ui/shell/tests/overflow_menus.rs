@@ -158,10 +158,11 @@ fn the_views_submenu_lists_open_editors_then_folders_with_their_states() {
 }
 
 #[test]
-fn the_view_header_menu_says_hide_with_the_view_name() {
-    // The header menu is about one view: the keys say only that one is visible.
-    let rows = |visible: [bool; 2], enabled: [bool; 2]| {
+fn the_view_header_menu_says_hide_with_the_view_name_then_lists_every_view() {
+    // The menu is about one view (`view == X`); the toggles list every view.
+    let rows = |view: &str, visible: [bool; 2], enabled: [bool; 2]| {
         let mut k = ContextKeys::new();
+        k.set("view", view);
         for (i, id) in [
             "workbench.explorer.openEditorsView",
             "workbench.explorer.fileView",
@@ -181,7 +182,7 @@ fn the_view_header_menu_says_hide_with_the_view_name() {
         );
         for e in &mut entries {
             if let Entry::Item(i) = e {
-                let name = if i.id.contains("openEditors") {
+                let name = if view.contains("openEditors") {
                     "Open Editors"
                 } else {
                     "Folders"
@@ -191,11 +192,25 @@ fn the_view_header_menu_says_hide_with_the_view_name() {
         }
         labels(&entries)
     };
-    assert_eq!(rows([true, false], [true, false]), ["Hide 'Open Editors'"]);
-    assert_eq!(rows([false, true], [true, false]), ["Hide 'Folders'~"]);
-    assert!(
-        rows([false, false], [true, false]).is_empty(),
-        "a hidden view has no rows"
+    let oe = "workbench.explorer.openEditorsView";
+    let fv = "workbench.explorer.fileView";
+    assert_eq!(
+        rows(oe, [true, true], [true, false]),
+        ["Hide 'Open Editors'", "|", "✓ Open Editors", "✓ Folders~"]
+    );
+    assert_eq!(
+        rows(fv, [true, true], [true, false]),
+        ["Hide 'Folders'~", "|", "✓ Open Editors", "✓ Folders~"]
+    );
+    // A hidden Open Editors may be shown from the Folders header; it has no Hide row.
+    assert_eq!(
+        rows(fv, [false, true], [true, false]),
+        ["Hide 'Folders'~", "|", "Open Editors", "✓ Folders~"]
+    );
+    // The other view's visibility does not leak into this view's Hide row.
+    assert_eq!(
+        rows(fv, [true, true], [true, true]),
+        ["Hide 'Folders'", "|", "✓ Open Editors", "✓ Folders"]
     );
 }
 
@@ -608,7 +623,12 @@ fn right_clicking_the_open_editors_header_offers_hide(cx: &mut TestAppContext) {
         vcx.run_until_parked();
     };
     right_click(&h, cx, "open-editors-header");
-    assert_eq!(menu_labels(&h, cx), ["Hide 'Open Editors'"]);
+    // `registerViewsVisibilityActionsForContainer`: the Hide row (`1_hide`), then every view's
+    // toggle in `2_toggleVisibility`, checked while the view shows and disabled as the Hide row.
+    assert_eq!(
+        menu_labels(&h, cx),
+        ["Hide 'Open Editors'", "|", "✓ Open Editors", "✓ Folders~"]
+    );
     choose(&h, cx, "Hide 'Open Editors'");
     assert!(
         !h.window
@@ -617,7 +637,54 @@ fn right_clicking_the_open_editors_header_offers_hide(cx: &mut TestAppContext) {
     );
     // The Folders header's row is disabled.
     right_click(&h, cx, "explorer-folder-header");
-    assert_eq!(menu_labels(&h, cx), ["Hide 'Folders'~"]);
+    assert_eq!(
+        menu_labels(&h, cx),
+        ["Hide 'Folders'~", "|", "Open Editors", "✓ Folders~"]
+    );
+}
+
+#[gpui::test]
+fn right_clicking_the_explorer_title_lists_the_views_and_moves_the_side_bar(
+    cx: &mut TestAppContext,
+) {
+    // `ViewContainerTitleContext`: `1_toggleVisibility` rows, then `3_workbench_layout_move`
+    // "Move Primary Side Bar Right/Left" (`toggleSidebarPosition`, nls 7843/7842).
+    let h = setup(cx);
+    let at = |h: &Harness, cx: &mut TestAppContext| h.bounds(cx, "sidebar-title").unwrap().center();
+    let right_click = |h: &Harness, cx: &mut TestAppContext| {
+        let at = at(h, cx);
+        let vcx = &mut VisualTestContext::from_window(h.any, cx);
+        vcx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
+        vcx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::none());
+        vcx.run_until_parked();
+    };
+    right_click(&h, cx);
+    assert_eq!(
+        menu_labels(&h, cx),
+        [
+            "Open Editors",
+            "✓ Folders~",
+            "|",
+            "Move Primary Side Bar Right"
+        ]
+    );
+    choose(&h, cx, "Move Primary Side Bar Right");
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.sidebar_position())
+            .unwrap(),
+        nv_shell::layout::SideBarPosition::Right
+    );
+    right_click(&h, cx);
+    assert_eq!(
+        menu_labels(&h, cx),
+        [
+            "Open Editors",
+            "✓ Folders~",
+            "|",
+            "Move Primary Side Bar Left"
+        ]
+    );
 }
 
 #[gpui::test]

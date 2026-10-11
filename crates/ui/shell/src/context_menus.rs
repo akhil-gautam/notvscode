@@ -1029,15 +1029,37 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "workbench.explorer.fileView.visible",
         "workbench.explorer.fileView.enabled",
     ),
-    // MenuId.ViewTitleContext: "Hide '<view>'" while the view is visible (`{0}` is filled
-    // from the request), disabled under the same condition as the toggle.
+    // "Move Primary Side Bar Right/Left" (`3_workbench_layout_move`, order 1): the container
+    // is the side bar's (`viewContainerLocation == sidebar`); both rows run
+    // `toggleSidebarPosition` and the title names the side the bar goes to.
+    cmd(
+        VIEW_CONTAINER_TITLE_CONTEXT,
+        "workbench.action.toggleSidebarPosition",
+        "Move Primary Side Bar Right",
+        "3_workbench_layout_move",
+        1.,
+        "config.workbench.sideBar.location != right",
+        "",
+    ),
+    cmd(
+        VIEW_CONTAINER_TITLE_CONTEXT,
+        "workbench.action.toggleSidebarPosition",
+        "Move Primary Side Bar Left",
+        "3_workbench_layout_move",
+        1.,
+        "config.workbench.sideBar.location == right",
+        "",
+    ),
+    // MenuId.ViewTitleContext: "Hide '<view>'" (`1_hide`, `view == X && X.visible`; `{0}` is
+    // filled from the request), disabled under the same condition as the toggle, then every
+    // view's toggle (`2_toggleVisibility`, `view` is one of the visible views).
     cmd(
         VIEW_TITLE_CONTEXT,
         "workbench.explorer.openEditorsView.removeView",
         "Hide '{0}'",
         "1_hide",
         1.,
-        "workbench.explorer.openEditorsView.visible",
+        "view == workbench.explorer.openEditorsView && workbench.explorer.openEditorsView.visible",
         "workbench.explorer.openEditorsView.enabled",
     ),
     cmd(
@@ -1046,14 +1068,40 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "Hide '{0}'",
         "1_hide",
         1.,
-        "workbench.explorer.fileView.visible",
+        "view == workbench.explorer.fileView && workbench.explorer.fileView.visible",
         "workbench.explorer.fileView.enabled",
     ),
+    MenuItem {
+        when: "view == workbench.explorer.openEditorsView || view == workbench.explorer.fileView",
+        ..toggle(
+            VIEW_TITLE_CONTEXT,
+            "workbench.explorer.openEditorsView.toggleVisibility",
+            "Open Editors",
+            "2_toggleVisibility",
+            0.,
+            "workbench.explorer.openEditorsView.visible",
+            "workbench.explorer.openEditorsView.enabled",
+        )
+    },
+    MenuItem {
+        when: "view == workbench.explorer.openEditorsView || view == workbench.explorer.fileView",
+        ..toggle(
+            VIEW_TITLE_CONTEXT,
+            "workbench.explorer.fileView.toggleVisibility",
+            "Folders",
+            "2_toggleVisibility",
+            1.,
+            "workbench.explorer.fileView.visible",
+            "workbench.explorer.fileView.enabled",
+        )
+    },
 ];
 
 /// The context keys the rows' `when` and `precondition` clauses read besides the ones the
 /// workbench sets for keybindings ([`crate::CONTEXT_KEYS`]); each menu's source sets them.
 pub const MENU_CONTEXT_KEYS: &[&str] = &[
+    "view",
+    "config.workbench.sideBar.location",
     "workbench.explorer.openEditorsView.visible",
     "workbench.explorer.openEditorsView.enabled",
     "workbench.explorer.fileView.visible",
