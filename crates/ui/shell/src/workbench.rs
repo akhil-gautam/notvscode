@@ -52,8 +52,6 @@ pub struct Workbench {
     pub(crate) panel_width_sized: bool,
     /// Where the panel sits. Runtime state kept with the window.
     pub(crate) panel_position: crate::layout::PanelPosition,
-    /// The panel was moved, so `workbench.panel.defaultLocation` no longer sets its position.
-    pub(crate) panel_position_stored: bool,
     /// Which side the primary side bar and the activity bar are on, and the setting's value
     /// last seen (only a change of the setting moves the bar after a command did).
     pub(crate) sidebar_position: crate::layout::SideBarPosition,
@@ -510,7 +508,6 @@ impl Workbench {
             panel_position: crate::layout::PanelPosition::parse(
                 settings.value("workbench.panel.defaultLocation").as_ref(),
             ),
-            panel_position_stored: false,
             sidebar_position,
             sidebar_seen: sidebar_position,
             chrome_bounds: Default::default(),

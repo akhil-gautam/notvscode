@@ -356,26 +356,31 @@ fn maximizing_a_side_panel_gives_it_the_whole_middle_section(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn the_default_location_setting_applies_only_when_nothing_is_stored(cx: &mut TestAppContext) {
+fn the_default_location_setting_applies_only_when_the_state_is_loaded(cx: &mut TestAppContext) {
+    // Bundle: `PANEL_POSITION`'s default is read once, at state load
+    // (`new Yw("panel.position", ..., defaultValue: parsePanelPosition(getValue(
+    // "workbench.panel.defaultLocation")))`), so editing the setting does not move the panel
+    // of an open window.
     let h = setup(cx);
     reference_window(&h, cx);
     assert_eq!(position(&h, cx), PanelPosition::Bottom);
     with_settings(&h, cx, r#"{ "workbench.panel.defaultLocation": "right" }"#);
-    assert_eq!(position(&h, cx), PanelPosition::Right);
-    run(&h, cx, "workbench.action.positionPanelBottom");
-    with_settings(&h, cx, r#"{ "workbench.panel.defaultLocation": "left" }"#);
     assert_eq!(
         position(&h, cx),
         PanelPosition::Bottom,
-        "a stored position wins"
+        "an open window does not follow the setting"
     );
     // A window opened after the setting starts there.
     let second = cx.add_window(nv_shell::Workbench::new);
     cx.run_until_parked();
     assert_eq!(
         second.update(cx, |wb, _, _| wb.panel_position()).unwrap(),
-        PanelPosition::Left
+        PanelPosition::Right
     );
+    // A position the user chose stays whatever the setting says later.
+    run(&h, cx, "workbench.action.positionPanelLeft");
+    with_settings(&h, cx, r#"{ "workbench.panel.defaultLocation": "top" }"#);
+    assert_eq!(position(&h, cx), PanelPosition::Left);
 }
 
 #[gpui::test]

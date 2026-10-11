@@ -95,7 +95,6 @@ pub fn activity_bar_corners(side: SideBarPosition, sidebar_visible: bool) -> Cor
 }
 
 const SIDE_BAR_LOCATION: &str = "workbench.sideBar.location";
-const PANEL_DEFAULT_LOCATION: &str = "workbench.panel.defaultLocation";
 
 impl Workbench {
     pub fn panel_position(&self) -> PanelPosition {
@@ -116,7 +115,6 @@ impl Workbench {
             self.show_panel(window, cx);
         }
         self.panel_position = pos;
-        self.panel_position_stored = true;
         self.note_session_dirty(cx);
         cx.notify();
     }
@@ -135,17 +133,14 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Follow `workbench.sideBar.location` when it changed, and `workbench.panel.defaultLocation`
-    /// while nothing moved the panel (it only applies where no position is stored).
+    /// Follow `workbench.sideBar.location` when it changed. `workbench.panel.defaultLocation` is
+    /// not followed: the bundle reads it once, as the default of the stored panel position when
+    /// the state loads (here, when the window is made).
     pub(crate) fn sync_position_settings(&mut self) {
         let seen = SideBarPosition::parse(self.settings.value(SIDE_BAR_LOCATION).as_ref());
         if seen != self.sidebar_seen {
             self.sidebar_seen = seen;
             self.sidebar_position = seen;
-        }
-        if !self.panel_position_stored {
-            self.panel_position =
-                PanelPosition::parse(self.settings.value(PANEL_DEFAULT_LOCATION).as_ref());
         }
     }
 
