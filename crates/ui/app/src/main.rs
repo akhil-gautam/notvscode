@@ -3,17 +3,25 @@ use gpui::{
 };
 use notvscode_launch::{Env, session_enabled, windows_to_open, with_empty_window_backups};
 use nv_shell::{Workbench, window as nv_window};
-use nv_workspace::session::WindowPlan;
+use nv_workspace::{
+    instance::{Claim, Instance, Request},
+    session::WindowPlan,
+};
+use std::{ffi::OsString, rc::Rc};
 
 fn main() {
-    // The login shell's environment (language servers' `PATH`) is read while the app starts.
-    nv_lsp::shell_env::start_capture();
     // RUST_LOG when set, else info (keymap load reports, skipped keybindings).
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Before anything reads or writes the user data (the backups' housekeeping, the empty
+    // windows' backups, the session): a launch while notvscode runs hands its paths over and
+    // exits here.
+    let instance = claim_instance(&args);
+    // The login shell's environment (language servers' `PATH`) is read while the app starts.
+    nv_lsp::shell_env::start_capture();
     // `--disable-workspace-trust` turns Workspace Trust off for the session; it is not a path.
-    let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let trust_disabled = args.iter().any(|a| a == "--disable-workspace-trust");
     args.retain(|a| a != "--disable-workspace-trust");
     gpui_platform::application().run(move |cx: &mut App| {
@@ -72,6 +80,15 @@ fn main() {
                 background,
             );
         }
+        // Later launches hand their paths to this process, which opens them like its own.
+        if let Some(instance) = instance {
+            let open: nv_shell::instance::OpenWindow = Rc::new(|cx, plan| {
+                let settings = nv_shell::settings::app_settings(cx);
+                let env = Env::from_process(&settings);
+                open_window(cx, plan, &env, settings.window.restore_fullscreen, false);
+            });
+            nv_shell::instance::serve(instance, open, cx);
+        }
         // Quit keeps every window's session (the quit command did already, before it asked
         // about unsaved changes; this is for the other ways out).
         cx.on_app_quit(|cx| {
@@ -83,6 +100,33 @@ fn main() {
             cx.activate(true);
         }
     });
+}
+
+/// One notvscode per user data folder (VS Code's `claimInstance`, MAIN 1297103): the first
+/// launch holds the lock and listens; a later one hands it its working folder and arguments
+/// and exits 0 once they are open, or exits 1 when the running one does not answer. Either way
+/// it never runs beside it. A pinned window (the parity capture) writes no session and no
+/// backups and runs on its own; so does a process with no user data folder.
+fn claim_instance(args: &[OsString]) -> Option<Instance> {
+    if std::env::var_os(nv_window::BOUNDS_ENV).is_some() {
+        return None;
+    }
+    let user_data = nv_workspace::Storage::default_path()?
+        .parent()?
+        .to_path_buf();
+    let request = Request {
+        cwd: std::env::current_dir().unwrap_or_default(),
+        args: args.to_vec(),
+    };
+    match nv_workspace::instance::claim(&user_data, env!("CARGO_PKG_VERSION"), &request) {
+        Ok(Claim::Primary(instance)) => Some(instance),
+        Ok(Claim::Forwarded) => std::process::exit(0),
+        Err(err) => {
+            tracing::error!(%err, "not started");
+            eprintln!("{err}");
+            std::process::exit(1)
+        }
+    }
 }
 
 /// The display bounds, and the primary display's index among them.

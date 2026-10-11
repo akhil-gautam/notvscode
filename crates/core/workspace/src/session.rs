@@ -530,6 +530,28 @@ pub struct Launch {
     pub files: Vec<PathBuf>,
 }
 
+impl Launch {
+    /// The paths of a command line run in `cwd`: a directory is a folder (by its real path),
+    /// anything else a file (a missing one is a new file, which the first save creates).
+    pub fn classify(
+        args: &[std::ffi::OsString],
+        cwd: &Path,
+        is_dir: &dyn Fn(&Path) -> bool,
+    ) -> Launch {
+        let mut launch = Launch::default();
+        for arg in args {
+            let path = cwd.join(arg);
+            let path = std::path::absolute(&path).unwrap_or(path);
+            if is_dir(&path) {
+                launch.folders.push(path.canonicalize().unwrap_or(path));
+            } else {
+                launch.files.push(path);
+            }
+        }
+        launch
+    }
+}
+
 /// One window to open.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindowPlan {

@@ -30,6 +30,7 @@ pub mod groups;
 pub mod hot_exit;
 pub mod hover;
 pub mod icon_theme_picker;
+pub mod instance;
 pub mod keybindings_commands;
 pub mod keybindings_editor;
 pub mod keyboard;

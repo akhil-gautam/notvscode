@@ -4,10 +4,7 @@ use nv_workspace::{
     Storage,
     session::{Launch, RestoreSetting, SessionState, WindowPlan, plan_restore},
 };
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+use std::{ffi::OsString, path::Path};
 
 /// What the launch reads from its surroundings.
 pub struct Env {
@@ -44,22 +41,8 @@ pub fn session_enabled(env: &Env) -> bool {
 /// A directory on the command line is a folder, anything else a file (a missing one is a new
 /// file, which the first save creates).
 fn classify(args: &[OsString], env: &Env) -> Launch {
-    let mut launch = Launch::default();
-    for arg in args {
-        let path = PathBuf::from(arg);
-        if (env.is_dir)(&path) {
-            launch
-                .folders
-                .push(path.canonicalize().unwrap_or_else(|_| absolute(path)));
-        } else {
-            launch.files.push(absolute(path));
-        }
-    }
-    launch
-}
-
-fn absolute(path: PathBuf) -> PathBuf {
-    std::path::absolute(&path).unwrap_or(path)
+    let cwd = std::env::current_dir().unwrap_or_default();
+    Launch::classify(args, &cwd, &env.is_dir)
 }
 
 /// The windows to open: one plan each, and one window per folder.

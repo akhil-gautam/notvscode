@@ -9,6 +9,7 @@ pub mod fuzzy;
 mod gitignore;
 pub mod grid;
 mod groups;
+pub mod instance;
 mod names;
 pub mod nav_history;
 pub mod notifications;
