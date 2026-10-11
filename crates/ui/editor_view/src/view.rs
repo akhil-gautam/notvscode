@@ -342,6 +342,8 @@ pub struct EditorView {
     /// The overview ruler's marks of the last frame, with what they were made for.
     /// The last frame's render-whitespace marks.
     pub(crate) whitespace_cache: Rc<crate::whitespace::WhitespaceCache>,
+    /// The last frame's planned row text and runs.
+    pub(crate) row_text_cache: Rc<crate::plan::RowTextCache>,
     pub(crate) overview_cache: Option<(
         crate::overview::OverviewKey,
         Vec<crate::overview::OverviewMark>,
@@ -421,6 +423,7 @@ impl EditorView {
             sticky: Default::default(),
             sticky_epoch: 0,
             whitespace_cache: Rc::default(),
+            row_text_cache: Rc::default(),
             overview_cache: None,
             highlight: Default::default(),
             document_highlights_active: false,
@@ -572,6 +575,7 @@ impl EditorView {
         // The marks hold the old style's colours.
         self.overview_cache = None;
         self.whitespace_cache.clear();
+        self.row_text_cache.clear();
         if self.editor.folding_options() != self.folding_options() {
             self.sync_folding_options();
         }
@@ -660,6 +664,7 @@ impl EditorView {
         self.editor = editor;
         self.overview_cache = None;
         self.whitespace_cache.clear();
+        self.row_text_cache.clear();
         self.fold_press = None;
         self.sync_folding_options();
         self.sync_display_options();
@@ -719,6 +724,7 @@ impl EditorView {
         self.editor = editor;
         self.overview_cache = None;
         self.whitespace_cache.clear();
+        self.row_text_cache.clear();
         self.cache.clear();
         self.forget_rows();
         self.highlight = Default::default();
@@ -877,6 +883,12 @@ impl EditorView {
     /// frames reuse the last frame's.
     pub fn minimap_builds(&self) -> usize {
         self.minimap_builds
+    }
+
+    /// How many planned rows had their text and style runs derived: frames that reuse the
+    /// rows reuse these too.
+    pub fn row_text_builds(&self) -> usize {
+        self.row_text_cache.builds()
     }
 
     /// How many times the render-whitespace marks were built: frames with the same rows,

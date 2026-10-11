@@ -508,7 +508,11 @@ fn the_minimap_slider_shows_on_hover_and_drags_the_scroll(cx: &mut TestAppContex
     let style = view.read_with(cx, |v, _| v.style().minimap.clone().unwrap());
     cx.simulate_mouse_move(text, None, Modifiers::default());
     assert_eq!(slider(cx), None, "mouseover only");
+    // Over the minimap but off the slider: its plain colour (`.minimap-slider:hover` is the
+    // hover one); over the slider itself: the hover colour.
     cx.simulate_mouse_move(point(x, px(500.)), None, Modifiers::default());
+    assert_eq!(slider(cx), Some(style.slider));
+    cx.simulate_mouse_move(point(x, px(60.)), None, Modifiers::default());
     assert_eq!(slider(cx), Some(style.slider_hover));
     // Grab the slider 60px down and drag it 480px: half of its travel.
     cx.simulate_mouse_down(point(x, px(60.)), MouseButton::Left, Modifiers::default());

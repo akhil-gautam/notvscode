@@ -273,7 +273,7 @@ fn control_characters_get_the_mtkcontrol_colours() {
     let runs = &plan.rows[0].runs;
     let mut at = 0;
     let mut control = Vec::new();
-    for r in runs {
+    for r in runs.iter() {
         if r.control {
             control.push(at..at + r.len);
         }

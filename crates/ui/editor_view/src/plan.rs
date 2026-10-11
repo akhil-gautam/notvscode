@@ -621,6 +621,10 @@ pub struct ViewState {
     pub whitespace: crate::whitespace::WhitespaceOptions,
     /// The last frame's whitespace marks; `None` builds them every time.
     pub whitespace_cache: Option<std::rc::Rc<crate::whitespace::WhitespaceCache>>,
+    /// The planned rows' text and runs of the last frame, and the number of the row build they
+    /// belong to; `None` derives them every time.
+    pub row_text_cache: Option<std::rc::Rc<RowTextCache>>,
+    pub rows_epoch: u64,
     /// The bracket pairs to box (`Editor::bracket_highlights`).
     pub bracket_match: Rc<[BracketHighlight]>,
     /// The other occurrences of the selected text (`Editor::selection_highlights`), sorted.
@@ -1148,6 +1152,63 @@ fn whitespace_rows(
     })
 }
 
+/// The text and style runs of the planned rows, kept from the last frame while the rows are
+/// the same (`ViewState::rows_epoch`): a blink or a hover frame derives none of them.
+#[derive(Debug, Default)]
+pub struct RowTextCache {
+    epoch: std::cell::Cell<Option<u64>>,
+    /// By display row, ascending.
+    rows: std::cell::RefCell<Vec<(u32, std::rc::Rc<str>, std::rc::Rc<[Run]>)>>,
+    builds: std::cell::Cell<usize>,
+}
+
+impl RowTextCache {
+    /// How many rows had their text and runs derived.
+    pub fn builds(&self) -> usize {
+        self.builds.get()
+    }
+
+    /// Forget every row.
+    pub fn clear(&self) {
+        self.epoch.set(None);
+        self.rows.borrow_mut().clear();
+    }
+}
+
+/// A cache is equal to itself only (a `ViewState` holds a shared one).
+impl PartialEq for RowTextCache {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+/// `line`'s text and runs: from `state.row_text_cache` when its epoch is `state.rows_epoch`,
+/// else made with `runs` (and kept).
+fn row_text(
+    state: &ViewState,
+    line: &DisplayLine,
+    runs: impl FnOnce() -> Vec<Run>,
+) -> (std::rc::Rc<str>, std::rc::Rc<[Run]>) {
+    let Some(cache) = state.row_text_cache.as_ref() else {
+        return (line.text.as_str().into(), runs().into());
+    };
+    if cache.epoch.get() != Some(state.rows_epoch) {
+        cache.rows.borrow_mut().clear();
+        cache.epoch.set(Some(state.rows_epoch));
+    }
+    let mut rows = cache.rows.borrow_mut();
+    match rows.binary_search_by_key(&line.row, |r| r.0) {
+        Ok(at) => (rows[at].1.clone(), rows[at].2.clone()),
+        Err(at) => {
+            cache.builds.set(cache.builds.get() + 1);
+            let made: (std::rc::Rc<str>, std::rc::Rc<[Run]>) =
+                (line.text.as_str().into(), runs().into());
+            rows.insert(at, (line.row, made.0.clone(), made.1.clone()));
+            made
+        }
+    }
+}
+
 /// How an inlay hint paints (`_fillInColors`, `_getLayoutInfo`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InlayPaint {
@@ -1174,8 +1235,8 @@ pub struct PlannedRow {
     pub number: Option<u32>,
     /// The primary cursor is on this row (active line number colour).
     pub active: bool,
-    pub text: String,
-    pub runs: Vec<Run>,
+    pub text: std::rc::Rc<str>,
+    pub runs: std::rc::Rc<[Run]>,
     /// Another row of the same buffer line follows.
     pub continues: bool,
     /// Where the wrap indicator is drawn (the element's x), on rows that continue.
@@ -1933,15 +1994,9 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                     RenderFinalNewline::On => {}
                 }
             }
-            PlannedRow {
-                row: l.row,
-                y: y_of(l.row),
-                number: label.map(|n| match n {
-                    NumberLabel::Plain(n) | NumberLabel::CurrentRelative(n) => n,
-                }),
-                active: l.wrap_index == 0 && l.buffer_row == Some(primary_line),
-                text: l.text.clone(),
-                runs: runs_with(
+            // The row's text and style runs: the last frame's when the rows are the same.
+            let (text, runs) = row_text(state, l, || {
+                runs_with(
                     l,
                     marked_in_line(l, state.marked.as_ref()),
                     &line_inline(
@@ -1956,7 +2011,17 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                             &[]
                         },
                     ),
-                ),
+                )
+            });
+            PlannedRow {
+                row: l.row,
+                y: y_of(l.row),
+                number: label.map(|n| match n {
+                    NumberLabel::Plain(n) | NumberLabel::CurrentRelative(n) => n,
+                }),
+                active: l.wrap_index == 0 && l.buffer_row == Some(primary_line),
+                text,
+                runs,
                 continues: l.continues,
                 indicator_x: wrap_column
                     .filter(|_| state.wrap_indicator && l.continues)

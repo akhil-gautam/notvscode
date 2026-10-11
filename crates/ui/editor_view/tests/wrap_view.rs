@@ -162,7 +162,7 @@ fn a_continuation_row_text_starts_with_the_wrap_indent() {
     let mut ed = wrapped(INDENTED, 10, WrapIndent::Same);
     cursor_at(&mut ed, 10, Affinity::After);
     let p = plan(&mut ed, &state());
-    assert_eq!(p.rows[1].text, "    ghij ");
+    assert_eq!(&*p.rows[1].text, "    ghij ");
     let cursor = of_kind(&p, RectKind::Cursor);
     assert_eq!(cursor.len(), 1);
     assert_eq!((cursor[0].0, cursor[0].1), (70.0 + 4.0 * 8.0 - 1.0, 20.0));

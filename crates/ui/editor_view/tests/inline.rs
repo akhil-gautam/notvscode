@@ -84,7 +84,7 @@ fn an_inlay_hint_is_in_the_row_text_and_its_run_is_flagged() {
         vec![hint(2, InjectSide::Before, "a: ", parameter(false))],
     );
     let plan = plan(&mut ed, &focused());
-    assert_eq!(plan.rows[0].text, "f(a: 1, 2)");
+    assert_eq!(&*plan.rows[0].text, "f(a: 1, 2)");
     let flagged: Vec<_> = plan.rows[0]
         .runs
         .iter()
@@ -254,7 +254,7 @@ fn the_fold_placeholder_uses_the_fold_placeholder_colour() {
         )],
     );
     let plan = plan(&mut ed, &focused());
-    assert_eq!(plan.rows[0].text, "ab\u{22ef}");
+    assert_eq!(&*plan.rows[0].text, "ab\u{22ef}");
     assert_eq!(
         plan.rows[0].runs.last().and_then(|r| r.inject),
         Some(InjectStyle::FoldPlaceholder)
@@ -325,7 +325,7 @@ fn set_inline_decorations_replaces_only_that_owners_items(cx: &mut TestAppContex
     let text = view.read_with(cx, |v, _| {
         v.last_plan().expect("painted").rows[0].text.clone()
     });
-    assert_eq!(text, "f(a: 1, 2)");
+    assert_eq!(&*text, "f(a: 1, 2)");
 }
 
 #[gpui::test]

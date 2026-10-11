@@ -598,7 +598,7 @@ fn folding_rebuilds_the_rows_without_a_text_change(cx: &mut TestAppContext) {
     let text = view.read_with(cx, |v, _| {
         v.last_plan().expect("painted").rows[2].text.clone()
     });
-    assert_eq!(text, "    e");
+    assert_eq!(&*text, "    e");
     // A blink frame builds none.
     repaint(cx);
     assert_eq!(builds(&view, cx), base + 1);

@@ -552,7 +552,7 @@ fn hint_lines(
     let mut out = Vec::new();
     for (row, shaped) in plan.rows.iter().zip(lines) {
         let mut at = 0;
-        for run in &row.runs {
+        for run in row.runs.iter() {
             let start = at;
             at += run.len;
             let Some(inject @ nv_display::InjectStyle::Inlay { kind, .. }) = run.inject else {
@@ -877,6 +877,8 @@ impl Element for EditorElement {
                 },
                 sticky: view.sticky,
                 whitespace_cache: Some(view.whitespace_cache.clone()),
+                row_text_cache: Some(view.row_text_cache.clone()),
+                rows_epoch: view.row_builds as u64,
                 whitespace: crate::whitespace::WhitespaceOptions {
                     mode: style.render_whitespace,
                     space_width: space_width.as_f32(),
