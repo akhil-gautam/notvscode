@@ -3,6 +3,7 @@
 use crate::support;
 
 use gpui::{TestAppContext, VisualTestContext};
+use nv_keymap::ContextKeys;
 use nv_output::ChannelId;
 use nv_scm::ScmError;
 use nv_shell::Commands;
@@ -260,6 +261,24 @@ fn the_remote_commands_are_registered_with_their_titles(cx: &mut TestAppContext)
             "{id}: {rows:?}"
         );
     }
+}
+
+#[test]
+fn show_git_output_needs_only_the_git_setting_in_the_palette() {
+    use nv_shell::git_remote::palette_lists;
+    let mut ctx = ContextKeys::new();
+    ctx.set_bool("config.git.enabled", true);
+    ctx.set_bool("git.missing", false);
+    ctx.set("gitOpenRepositoryCount", "0");
+    assert!(
+        palette_lists("git.showOutput", &ctx),
+        "listed with no repository open"
+    );
+    assert!(!palette_lists("git.fetch", &ctx));
+    ctx.set("gitOpenRepositoryCount", "1");
+    assert!(palette_lists("git.fetch", &ctx));
+    ctx.set_bool("config.git.enabled", false);
+    assert!(!palette_lists("git.showOutput", &ctx));
 }
 
 // ---- fetch ----

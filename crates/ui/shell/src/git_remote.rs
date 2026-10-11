@@ -298,6 +298,8 @@ pub fn shell_command(args: &[String]) -> String {
 /// `config.git.enabled && !git.missing && gitOpenRepositoryCount != 0`: when the Command
 /// Palette lists the git commands.
 pub const PALETTE_WHEN: &str = "config.git.enabled && !git.missing && gitOpenRepositoryCount != 0";
+/// `git.showOutput` needs the git setting only (it explains why no repository opened).
+pub const PALETTE_WHEN_ENABLED: &str = "config.git.enabled";
 /// The four force variants also need `git.allowForcePush`.
 pub const PALETTE_WHEN_FORCE: &str = "config.git.enabled && !git.missing && gitOpenRepositoryCount != 0 && config.git.allowForcePush";
 
@@ -332,7 +334,9 @@ pub fn palette_lists(id: &str, ctx: &nv_keymap::ContextKeys) -> bool {
         COMMANDS
             .iter()
             .filter_map(|(id, _, force)| {
-                let when = if *force {
+                let when = if *id == "git.showOutput" {
+                    PALETTE_WHEN_ENABLED
+                } else if *force {
                     PALETTE_WHEN_FORCE
                 } else {
                     PALETTE_WHEN

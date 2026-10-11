@@ -173,6 +173,13 @@ fn vs_code_lists_these_by_hand(cx: &mut TestAppContext) {
     }
 }
 
+/// A command of the git extension, whose palette conditions `git_remote::palette_lists` holds.
+fn is_git_extension(id: &str) -> bool {
+    nv_shell::git_remote::COMMANDS
+        .iter()
+        .any(|(c, _, _)| *c == id)
+}
+
 /// Everything the palette lists is something VS Code lists, under VS Code's label.
 #[gpui::test]
 fn the_palette_lists_only_what_vs_code_lists(cx: &mut TestAppContext) {
@@ -182,6 +189,8 @@ fn the_palette_lists_only_what_vs_code_lists(cx: &mut TestAppContext) {
     let wrong: Vec<String> = rows
         .iter()
         .filter_map(|(id, label)| match fixture.get(id.as_str()) {
+            // The git extension's palette rows are not the workbench's (`palette_lists`).
+            None if is_git_extension(id) => None,
             None => Some(format!("{id} ({label:?}) is not in VS Code's palette")),
             Some(r) if r.hidden => Some(format!("{id} is hidden in VS Code's palette")),
             Some(r) if &r.label != label => {
@@ -253,7 +262,9 @@ fn commands_vs_code_never_lists_are_registered_but_not_listed(cx: &mut TestAppCo
     // The whole rule: nothing registered without a fixture row is listed.
     let leaked: Vec<&String> = registered
         .keys()
-        .filter(|id| !fixture.contains_key(id.as_str()) && listed.contains(*id))
+        .filter(|id| {
+            !fixture.contains_key(id.as_str()) && listed.contains(*id) && !is_git_extension(id)
+        })
         .collect();
     assert!(leaked.is_empty(), "{leaked:#?}");
 }
