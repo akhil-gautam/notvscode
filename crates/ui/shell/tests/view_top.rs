@@ -41,7 +41,7 @@ fn wrap_and_scroll(h: &Harness, cx: &mut TestAppContext, line: usize) {
                     ed.set_viewport_rows(20);
                     ed.set_wrap(Some(SPEC));
                     let row = ed.display_point(ed.rope().line_to_byte(line)).row;
-                    ed.set_scroll_row(ed.layout_row(row) as f32);
+                    ed.set_scroll_row(ed.layout_row(row));
                 });
             });
         })

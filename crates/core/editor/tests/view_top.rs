@@ -37,7 +37,7 @@ fn top_line(ed: &Editor) -> usize {
 
 fn scroll_to_line(ed: &mut Editor, line: usize) {
     let row = ed.display_point(ed.rope().line_to_byte(line)).row;
-    ed.set_scroll_row(ed.layout_row(row) as f32);
+    ed.set_scroll_row(ed.layout_row(row));
 }
 
 #[test]
