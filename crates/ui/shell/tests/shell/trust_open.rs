@@ -494,6 +494,37 @@ fn choosing_open_in_new_window_opens_the_files_in_a_new_window(cx: &mut TestAppC
     );
 }
 
+/// The new window was opened for the files: they are its startup files, which decide its
+/// trust (VS Code's `_canonicalStartupFiles`, read with the new window's own empty memento),
+/// so it never sends them on to yet another window, even when an empty window's trust was
+/// stored as trusted.
+#[gpui::test]
+fn the_new_window_opens_the_files_it_was_opened_for_and_sends_them_nowhere_else(
+    cx: &mut TestAppContext,
+) {
+    let (h, env) = window(
+        cx,
+        r#"{ "security.workspace.trust.untrustedFiles": "newWindow" }"#,
+    );
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, |s| {
+            s.workspace_trust.is_empty_workspace_trusted = Some(true)
+        })
+    });
+    git::open_folder(&h, cx, &h.dir);
+    let windows_before = cx.update(|cx| cx.windows().len());
+    open_paths(&h, cx, vec![untrusted_file(&env)]);
+    assert_eq!(cx.update(|cx| cx.windows().len()), windows_before + 1);
+    assert_eq!(
+        files_of_new_window(cx),
+        (
+            vec!["loose.txt".to_string()],
+            Some("loose.txt".to_string()),
+            None
+        )
+    );
+}
+
 #[gpui::test]
 fn choosing_open_remembers_the_acceptance_and_the_checkbox_writes_the_setting(
     cx: &mut TestAppContext,

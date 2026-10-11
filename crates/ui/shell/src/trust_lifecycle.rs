@@ -121,6 +121,9 @@ impl Workbench {
 
     /// The paths are opened with what the user decided about untrusted files.
     fn open_files_action(&self, paths: &[PathBuf], cx: &App) -> UntrustedFilesAction {
+        if self.are_startup_files(paths) {
+            return UntrustedFilesAction::Open;
+        }
         let store = folder::storage(cx).map(|s| &s.workspace_trust);
         let all_trusted = paths.iter().all(|p| {
             canonical_or_self(p)
@@ -133,6 +136,21 @@ impl Workbench {
             self.settings.settings().security.untrusted_files,
             store.is_some_and(|s| s.accepts_out_of_workspace_files),
         )
+    }
+
+    /// Whether `paths` are files this window without a folder was opened with. They decide
+    /// its trust (VS Code's `_canonicalStartupFiles`, read with a new window's own empty
+    /// memento), so they open in it: sending them on would open window after window for
+    /// them whenever an empty window's trust is stored as trusted.
+    fn are_startup_files(&self, paths: &[PathBuf]) -> bool {
+        let absolute = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone());
+        self.folder.is_none()
+            && !paths.is_empty()
+            && paths.iter().all(|p| {
+                self.startup_files
+                    .iter()
+                    .any(|s| absolute(s) == absolute(p))
+            })
     }
 
     /// `requestOpenFilesTrust`: may these files open in this window? Settled by the rules at
