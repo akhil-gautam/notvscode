@@ -184,6 +184,8 @@ pub struct Workbench {
     pub(crate) reveal_without_scroll: bool,
     /// A `file:line:column` picked in Quick Open, applied once the file is active.
     pub(crate) pending_goto: Option<crate::quick_open::PendingGoto>,
+    /// `selectForCompare`: the file "Compare with Selected" compares with.
+    pub(crate) compare_selected: Option<std::path::PathBuf>,
     /// The Explorer's folder tree (with a folder open).
     pub explorer: Option<crate::explorer::Explorer>,
     pub explorer_focus: FocusHandle,
@@ -594,6 +596,7 @@ impl Workbench {
             file_index: None,
             reveal_without_scroll: false,
             pending_goto: None,
+            compare_selected: None,
             explorer: None,
             explorer_focus,
             open_editors,
@@ -762,8 +765,13 @@ impl Workbench {
             );
         }
         self.write_diff_context(&mut view, cx);
+        view.set_bool(
+            "resourceSelectedForCompare",
+            self.compare_selected.is_some(),
+        );
         // The active editor's resource, for the commands that act on "the active file".
         if let Some(d) = self.active_document() {
+            view.set("activeEditor", "workbench.editors.files.textFileEditor");
             view.set(
                 "resourceScheme",
                 if d.path.is_some() { "file" } else { "untitled" },

@@ -95,6 +95,8 @@ pub struct Access {
     restore: Option<(DocId, Selections, f32)>,
     /// A line or symbol was revealed in the editor (cancel restores it).
     previewed: bool,
+    /// Compare Active File With...: the file the picked one is compared with.
+    pub(crate) compare_with: Option<PathBuf>,
 }
 
 /// `Cmd+P` with `:line[:column]` opens the file there once it is active.
@@ -136,6 +138,7 @@ impl Workbench {
             rows: Vec::new(),
             restore,
             previewed: false,
+            compare_with: None,
         };
         self.show_quick(FILES_PLACEHOLDER, QuickKind::Access(access), window, cx);
         // `workbench.commandPalette.preserveInput`: the commands picker reopens with what it
@@ -462,6 +465,13 @@ impl Workbench {
         }
     }
 
+    pub(crate) fn quick_access_mut(&mut self) -> Option<&mut Access> {
+        match self.quick.as_mut().map(|q| &mut q.kind) {
+            Some(QuickKind::Access(a)) => Some(a),
+            _ => None,
+        }
+    }
+
     /// The commands picker's text, kept for `workbench.commandPalette.preserveInput`.
     fn remember_accepted_input(&mut self, prefix: &str, cx: &mut Context<Self>) {
         let Some(q) = &self.quick else { return };
@@ -551,7 +561,15 @@ impl Workbench {
                 column,
                 end,
             } => {
+                let compare = match self.quick.as_mut().map(|q| &mut q.kind) {
+                    Some(QuickKind::Access(a)) => a.compare_with.take(),
+                    _ => None,
+                };
                 self.close_quick(window, cx);
+                if let Some(left) = compare {
+                    self.compare_with_picked(left, path, window, cx);
+                    return;
+                }
                 self.pending_goto = line.map(|line| PendingGoto {
                     path: path.clone(),
                     line,

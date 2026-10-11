@@ -199,7 +199,13 @@ fn every_implemented_command_vs_code_lists_is_listed(cx: &mut TestAppContext) {
     let fixture = fixture();
     let registered = registered(cx);
     let listed: BTreeSet<String> = palette(cx, true).into_iter().map(|(id, _)| id).collect();
-    let ctx = support::setup(cx).context(cx);
+    // What the palette evaluates: the window keys and the settings the clauses read.
+    let ctx = {
+        let h = support::setup(cx);
+        h.window
+            .update(cx, |wb, _, cx| wb.menu_context(cx))
+            .unwrap()
+    };
     let missing: Vec<&String> = registered
         .keys()
         .filter(|id| fixture.get(id.as_str()).is_some_and(|r| !r.hidden))
@@ -271,7 +277,13 @@ fn editor_actions_need_an_open_editor(cx: &mut TestAppContext) {
     );
     let without: BTreeSet<String> = palette(cx, false).into_iter().map(|(id, _)| id).collect();
     let with: BTreeSet<String> = palette(cx, true).into_iter().map(|(id, _)| id).collect();
-    let ctx = support::setup(cx).context(cx);
+    // What the palette evaluates: the window keys and the settings the clauses read.
+    let ctx = {
+        let h = support::setup(cx);
+        h.window
+            .update(cx, |wb, _, cx| wb.menu_context(cx))
+            .unwrap()
+    };
     for id in &editor_actions {
         // Listed only while its `when` holds (tests/palette_when.rs).
         if !nv_shell::palette_commands::when_holds(id, &ctx) {

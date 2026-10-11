@@ -453,7 +453,7 @@ impl crate::Workbench {
     /// The context the menu items' `toggled`, `enabled_when` and `shown_when` expressions
     /// see: the window's context keys and the settings they name as `config.<key>`
     /// ([`MENU_SETTINGS`], with the value VS Code defaults them to when no layer sets one).
-    pub(crate) fn menu_context(&self, cx: &App) -> ContextKeys {
+    pub fn menu_context(&self, cx: &App) -> ContextKeys {
         let mut ctx = self.context(cx);
         for (key, default) in MENU_SETTINGS {
             let name = format!("config.{key}");

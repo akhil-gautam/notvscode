@@ -7,6 +7,7 @@ pub mod centered_layout;
 pub mod chat;
 pub mod code_actions;
 pub mod commands;
+pub mod compare;
 mod completion;
 pub mod context_menus;
 pub mod definition;
@@ -121,7 +122,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 166] = [
+pub const CONTEXT_KEYS: [&str; 168] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -206,6 +207,8 @@ pub const CONTEXT_KEYS: [&str; 166] = [
     "workbench.view.search.active",
     "inSearchEditor",
     "resourceScheme",
+    "resourceSelectedForCompare",
+    "activeEditor",
     "fileMatchFocus",
     "matchFocus",
     "fileMatchOrMatchFocus",

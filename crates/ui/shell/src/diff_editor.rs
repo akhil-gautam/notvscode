@@ -31,12 +31,19 @@ pub const DIFF_OVERVIEW_WIDTH: f32 = 30.0;
 pub const SPLIT_RATIO: f32 = 0.5;
 
 /// A side of a change: a git version, or the file in the working tree (its open editor's
-/// text if any).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// text if any), or (the compare commands) the file as it is on disk, another file, or a
+/// text.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Side {
     Head,
     Index,
     WorkingTree,
+    /// `change.file` as it is on disk, whatever its open editor holds.
+    Disk,
+    /// Another file, read from disk.
+    File(PathBuf),
+    /// A text with no file behind it (the clipboard, a new untitled document).
+    Text(String),
 }
 
 /// What a diff tab compares: `file`'s `original` and `modified` sides (HEAD read at
@@ -56,6 +63,14 @@ impl Change {
     /// Two sides compared (a text compare editor), not one version shown.
     pub fn compares(&self) -> bool {
         self.original.is_some()
+    }
+
+    /// A side is a git version: the diff needs the repository.
+    pub fn needs_git(&self) -> bool {
+        [Some(&self.modified), self.original.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|s| matches!(s, Side::Head | Side::Index))
     }
 }
 
@@ -224,14 +239,20 @@ impl Render for DiffEditor {
 }
 
 /// A side's text: undecodable bytes are replaced, a missing version is empty.
-fn read_side(repo: &Repository, side: Side, change: &Change, working: Option<&str>) -> String {
+fn read_side(
+    repo: Option<&Repository>,
+    side: &Side,
+    change: &Change,
+    working: Option<&str>,
+) -> String {
     let lossy = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
-    let show = |rev, path: &Path| match repo.show(rev, path) {
-        Ok(bytes) => bytes.map(lossy).unwrap_or_default(),
-        Err(err) => {
+    let show = |rev, path: &Path| match repo.map(|r| r.show(rev, path)) {
+        Some(Ok(bytes)) => bytes.map(lossy).unwrap_or_default(),
+        Some(Err(err)) => {
             tracing::warn!(%err, "cannot read a diff side");
             String::new()
         }
+        None => String::new(),
     };
     match side {
         Side::Head => show(Rev::Head, &change.head_path),
@@ -240,14 +261,22 @@ fn read_side(repo: &Repository, side: Side, change: &Change, working: Option<&st
             .map(str::to_string)
             .or_else(|| std::fs::read(&change.file).ok().map(lossy))
             .unwrap_or_default(),
+        Side::Disk => std::fs::read(&change.file).map(lossy).unwrap_or_default(),
+        Side::File(path) => std::fs::read(path).map(lossy).unwrap_or_default(),
+        Side::Text(text) => text.clone(),
     }
 }
 
 /// Both sides read and laid out (`diffEditor.ignoreTrimWhitespace`); a single version is
 /// its text as it is.
-fn lay_out(repo: &Repository, change: &Change, working: Option<&str>, ignore_trim: bool) -> Laid {
-    let modified = read_side(repo, change.modified, change, working);
-    let Some(original) = change.original else {
+fn lay_out(
+    repo: Option<&Repository>,
+    change: &Change,
+    working: Option<&str>,
+    ignore_trim: bool,
+) -> Laid {
+    let modified = read_side(repo, &change.modified, change, working);
+    let Some(original) = &change.original else {
         let pane = DiffPane {
             text: modified.replace("\r\n", "\n"),
             ..DiffPane::default()
@@ -496,15 +525,16 @@ impl Workbench {
             self.show_document(id, mode, window, cx);
             return;
         }
-        let Some(repo) = self.scm.repository().cloned() else {
+        let repo = self.scm.repository().cloned();
+        if repo.is_none() && change.needs_git() {
             return;
-        };
+        }
         let working = self.open_text(&change.file, cx);
         let ignore_trim = self.settings.settings().diff_editor.ignore_trim_whitespace;
         let read = change.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { lay_out(&repo, &read, working.as_deref(), ignore_trim) });
+            .spawn(async move { lay_out(repo.as_ref(), &read, working.as_deref(), ignore_trim) });
         cx.spawn_in(window, async move |this, cx| {
             let laid = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
@@ -519,14 +549,14 @@ impl Workbench {
         .detach();
     }
 
-    fn diff_doc(&self, change: &Change) -> Option<crate::documents::DocId> {
+    pub(crate) fn diff_doc(&self, change: &Change) -> Option<crate::documents::DocId> {
         self.documents
             .iter()
             .find(|d| d.diff.as_ref().is_some_and(|x| x.change == *change))
             .map(|d| d.id)
     }
 
-    fn insert_diff(
+    pub(crate) fn insert_diff(
         &mut self,
         change: Change,
         laid: Laid,
@@ -580,11 +610,12 @@ impl Workbench {
     /// With the status: each diff tab's sides are read and laid out again, keeping each
     /// pane's cursor, selection and scroll.
     pub(crate) fn refresh_diffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.scm.repository().cloned() else {
-            return;
-        };
+        let repo = self.scm.repository().cloned();
         let ignore_trim = self.settings.settings().diff_editor.ignore_trim_whitespace;
         for (change, editor) in self.diff_editors() {
+            if repo.is_none() && change.needs_git() {
+                continue;
+            }
             let working = self.open_text(&change.file, cx);
             let repo = repo.clone();
             let read = change.clone();
@@ -592,9 +623,9 @@ impl Workbench {
                 d.generation += 1;
                 d.generation
             });
-            let task = cx
-                .background_executor()
-                .spawn(async move { lay_out(&repo, &read, working.as_deref(), ignore_trim) });
+            let task = cx.background_executor().spawn(async move {
+                lay_out(repo.as_ref(), &read, working.as_deref(), ignore_trim)
+            });
             cx.spawn_in(window, async move |this, cx| {
                 let laid = task.await;
                 update_workbench(&this, cx, |wb, _, cx| {

@@ -424,6 +424,13 @@ impl Workbench {
 
     /// Open the selected file: pinned with focus in the editor, or as a preview keeping
     /// focus in the tree. A selected folder toggles instead.
+    /// The Explorer's selected file or folder.
+    pub(crate) fn explorer_selected(&self) -> Option<std::path::PathBuf> {
+        self.explorer
+            .as_ref()
+            .and_then(|e| e.tree.selected().map(|p| p.to_path_buf()))
+    }
+
     fn open_selected(
         &mut self,
         pinned: bool,

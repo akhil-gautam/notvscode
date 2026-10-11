@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
-# commands: 366 implemented, 637 deferred
-# when keys: 128 implemented, 307 deferred
+# commands: 368 implemented, 635 deferred
+# when keys: 129 implemented, 306 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -362,6 +362,8 @@ implemented workbench.action.zoomOut
 implemented workbench.action.zoomReset
 implemented workbench.actions.view.problems
 implemented workbench.debug.action.toggleRepl
+implemented workbench.files.action.compareWithClipboard
+implemented workbench.files.action.compareWithSaved
 implemented workbench.files.action.focusOpenEditorsView
 implemented workbench.view.debug
 implemented workbench.view.explorer
@@ -997,8 +999,6 @@ deferred workbench.chat.action.focusLastFocused
 deferred workbench.debug.panel.action.clearReplAction
 deferred workbench.debug.viewlet.action.copyValue
 deferred workbench.edit.chat.cancel
-deferred workbench.files.action.compareWithClipboard
-deferred workbench.files.action.compareWithSaved
 deferred workbench.panel.chat
 deferred workbench.statusBar.clearFocus
 deferred workbench.statusBar.focusFirst
@@ -1006,6 +1006,7 @@ deferred workbench.statusBar.focusLast
 deferred workbench.statusBar.focusNext
 deferred workbench.statusBar.focusPrevious
 when-implemented acceptSuggestionOnEnter
+when-implemented activeEditor
 when-implemented activeEditorGroupEmpty
 when-implemented activeEditorIsPinned
 when-implemented canNavigateBack
@@ -1148,7 +1149,6 @@ when-deferred accessibleViewSupportsNavigation
 when-deferred accessibleViewVerbosityEnabled
 when-deferred activeCursorHasCommentingRange
 when-deferred activeCustomEditorId
-when-deferred activeEditor
 when-deferred activeEditorCanSplitInGroup
 when-deferred activeEditorHasCommentingRange
 when-deferred activeViewlet
