@@ -115,6 +115,8 @@ const NOT_COLOR_KEYS: &[&str] = &[
     // Settings the menu bar's checks read (`menus.rs`).
     "files.autoSave",
     "editor.wordWrap",
+    // The Render Whitespace submenu's mode (menus.rs).
+    "editor.renderWhitespace",
     "breadcrumbs.enabled",
     "vscode.openFolder",
     // Manage menu rows whose commands are still to come.
