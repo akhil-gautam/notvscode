@@ -491,13 +491,14 @@ fn closing_a_group_follows_the_configured_split_sizing() {
 #[test]
 fn closing_the_active_group_expands_the_next_one_when_it_is_at_its_minimum() {
     let mut g = row(3);
-    g.focus_group(2);
-    g.arrange(Arrange::Expand, 0);
-    assert!(near(g.rect_of(2).unwrap().w, 220.));
+    g.focus_group(1);
     g.focus_group(0);
-    // 0 is the active group, 2 the most recently active other one, at its minimum.
+    g.drag_sash(&[], 0, 300.);
+    assert_rect(&g, 1, (560., 0., 220., 800.));
+    // Group 0 is active, group 1 the most recent other one and at its minimum; the closed
+    // group's space goes to the last group, so group 1 stays at 220 unless it is restored.
     g.close_group(0);
     assert_eq!(g.len(), 2);
-    assert_eq!(g.active_index(), 1);
-    assert!(g.rect_of(1).unwrap().w > 220.5, "{:?}", g.rect_of(1));
+    assert_eq!(g.active_index(), 0);
+    assert!(g.rect_of(0).unwrap().w > 220.5, "{:?}", g.rect_of(0));
 }
