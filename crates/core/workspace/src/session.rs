@@ -49,8 +49,12 @@ pub struct WindowSession {
     pub bounds: Option<SavedBounds>,
     pub mode: WindowMode,
     pub layout: LayoutSession,
-    /// Left to right, with `share` summing to 1.
+    /// Left to right (appearance order), with `share` summing to 1. Sessions written before
+    /// `grid` existed restore their groups as columns from these shares.
     pub groups: Vec<GroupSession>,
+    /// The editor grid's tree (`EditorGroups::get_layout`, the bundle's `getLayout`): written
+    /// only when every group is in `groups`, read only when its leaves match them.
+    pub grid: Option<crate::grid::Layout>,
     pub active_group: usize,
     /// Stable per window; names its backup folder (hot exit).
     pub backup_id: String,
@@ -84,6 +88,15 @@ pub struct LayoutSession {
     pub panel_view: String,
     pub panel_height: Option<f32>,
     pub panel_maximized: bool,
+    /// The secondary side bar's width, and the width of a panel at the left or right: kept only
+    /// once the user sized them (`SIDEBAR_SIZE`, `PANEL_SIZE`, `PANEL_LAST_NON_MAXIMIZED_*`).
+    pub aux_width: Option<f32>,
+    pub panel_width: Option<f32>,
+    /// `PANEL_POSITION` (`left`, `right`, `bottom`, `top`) and the side bar's side.
+    pub panel_position: Option<String>,
+    pub sidebar_position: Option<String>,
+    /// `MAIN_EDITOR_CENTERED`.
+    pub centered: Option<bool>,
     pub aux_visible: bool,
     /// Zen Mode's exit information while the window is in Zen Mode (`ZEN_MODE_EXIT_INFO`):
     /// a window reopened in Zen Mode still knows what leaving it must bring back.
@@ -298,6 +311,10 @@ impl WindowSession {
                 .get("layout")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default(),
+            grid: object
+                .get("grid")
+                .and_then(|v| serde_json::from_value::<crate::grid::Layout>(v.clone()).ok())
+                .filter(|g| crate::grid::leaf_count(g) == groups.len() && layout_is_sane(g)),
             groups,
             active_group,
             backup_id: object
@@ -341,9 +358,29 @@ impl WindowSession {
             });
         }
         normalise_shares(&mut groups);
+        // A grid that described groups that are gone no longer matches the rest.
+        if self
+            .grid
+            .as_ref()
+            .is_some_and(|g| crate::grid::leaf_count(g) != groups.len())
+        {
+            self.grid = None;
+        }
         self.groups = groups;
         self.active_group = new_active_group.unwrap_or(0);
     }
+}
+
+/// A saved grid with only finite, non-negative sizes and a bounded depth.
+fn layout_is_sane(layout: &crate::grid::Layout) -> bool {
+    fn sane(entries: &[crate::grid::LayoutGroup], depth: usize) -> bool {
+        depth < 8
+            && entries.iter().all(|e| {
+                e.size.is_none_or(|s| s.is_finite() && s >= 0.)
+                    && e.groups.as_deref().is_none_or(|g| sane(g, depth + 1))
+            })
+    }
+    sane(&layout.groups, 0)
 }
 
 /// At most [`MAX_WINDOW_TABS`] tabs over all groups, the earlier groups first; a group the cap

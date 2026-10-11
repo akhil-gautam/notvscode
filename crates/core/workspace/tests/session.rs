@@ -74,7 +74,9 @@ fn full_state() -> SessionState {
             panel_maximized: false,
             aux_visible: true,
             zen: None,
+            ..LayoutSession::default()
         },
+        grid: None,
         groups: vec![
             group(
                 vec![
@@ -644,4 +646,89 @@ fn a_window_total_of_tabs_is_capped_on_read() {
     assert!(w.active_group < w.groups.len());
     let sum: f32 = w.groups.iter().map(|g| g.share).sum();
     assert!((sum - 1.).abs() < 1e-4);
+}
+
+fn load_window(value: serde_json::Value) -> WindowSession {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("storage.json");
+    let state = json!({"version": SESSION_VERSION, "windows": [value]});
+    std::fs::write(&path, json!({"session": state}).to_string()).unwrap();
+    Storage::load(&path).session.windows.remove(0)
+}
+
+fn nested_layout() -> nv_workspace::grid::Layout {
+    serde_json::from_value(json!({
+        "orientation": 0,
+        "groups": [
+            {"size": 600.0},
+            {"size": 400.0, "groups": [{"size": 500.0}, {"size": 300.0}]}
+        ]
+    }))
+    .unwrap()
+}
+
+/// `getLayout` of a `[A | B/C]` grid and the part sizes and positions come back as saved.
+#[test]
+fn the_grid_tree_and_the_part_layout_round_trip() {
+    let mut w = window(Some("/proj"), "0123456789abcdef");
+    w.groups = vec![
+        group(vec![file("/keep/a.rs")], Some(0), 0.5),
+        group(vec![file("/keep/b.rs")], Some(0), 0.25),
+        group(vec![file("/keep/c.rs")], Some(0), 0.25),
+    ];
+    w.grid = Some(nested_layout());
+    w.layout = LayoutSession {
+        sidebar_view: "explorer".into(),
+        sidebar_width: Some(280.0),
+        aux_width: Some(310.0),
+        panel_height: Some(200.0),
+        panel_width: Some(420.0),
+        panel_position: Some("right".into()),
+        sidebar_position: Some("right".into()),
+        centered: Some(true),
+        panel_maximized: true,
+        ..LayoutSession::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("storage.json");
+    let mut storage = Storage::default();
+    storage.session.version = SESSION_VERSION;
+    storage.session.windows = vec![w.clone()];
+    storage.save(&path).unwrap();
+    assert_eq!(Storage::load(&path).session.windows[0], w);
+}
+
+/// A session file from before the grid and part sizes were saved loads with them absent.
+#[test]
+fn an_older_session_file_loads_without_the_new_fields() {
+    let w = load_window(json!({
+        "backupId": "0123456789abcdef",
+        "layout": {"sidebarVisible": true, "sidebarView": "explorer", "sidebarWidth": null},
+        "groups": [
+            {"tabs": [{"kind": "file", "path": "/keep/a.rs"}], "share": 0.7},
+            {"tabs": [{"kind": "file", "path": "/keep/b.rs"}], "share": 0.3}
+        ]
+    }));
+    assert_eq!(w.grid, None);
+    assert_eq!(w.layout.panel_position, None);
+    assert_eq!(w.layout.centered, None);
+    assert_eq!((w.layout.aux_width, w.layout.panel_width), (None, None));
+    assert_eq!(w.groups.len(), 2);
+    assert!((w.groups[0].share - 0.7).abs() < 1e-6);
+}
+
+/// A saved grid whose leaves are not the saved groups (or with a damaged size) is dropped.
+#[test]
+fn a_grid_that_does_not_match_the_groups_is_ignored() {
+    let one_group = json!([{"tabs": [{"kind": "file", "path": "/keep/a.rs"}], "share": 1.0}]);
+    let w = load_window(json!({
+        "backupId": "0123456789abcdef", "groups": one_group.clone(),
+        "grid": {"orientation": 0, "groups": [{}, {}]}
+    }));
+    assert_eq!(w.grid, None);
+    let w = load_window(json!({
+        "backupId": "0123456789abcdef", "groups": one_group,
+        "grid": {"orientation": 0, "groups": [{"size": -5.0}]}
+    }));
+    assert_eq!(w.grid, None);
 }
