@@ -602,9 +602,6 @@ impl Workbench {
                     wb.remove_from_group(gid, id, cx);
                 }
             }
-            for id in ids {
-                wb.forget_document(id);
-            }
             wb.focus_active_editor(window, cx);
         });
     }

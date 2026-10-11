@@ -370,6 +370,39 @@ fn close_all_editors_without_pinned_tabs_closes_every_group(cx: &mut TestAppCont
     assert_eq!(h.tabs(cx), 0);
 }
 
+/// A document pinned in one group and open unpinned in another: Close All closes only the
+/// unpinned copy (`bsi.doCloseAll` calls `group.closeAllEditors({excludeSticky: true})` per
+/// group) and Reopen Closed Editor brings that copy back.
+#[gpui::test]
+fn close_all_editors_keeps_a_tab_pinned_in_one_group_when_it_is_open_unpinned_in_another(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a.txt");
+    h.open(cx, &a);
+    run(&h, cx, "workbench.action.pinEditor");
+    run(&h, cx, "workbench.action.splitEditorRight");
+    assert_eq!(group_tabs(&h, cx, 0), ["^a.txt"]);
+    assert_eq!(group_tabs(&h, cx, 1), ["a.txt"]);
+    run(&h, cx, "workbench.action.closeAllEditors");
+    assert_eq!(group_tabs(&h, cx, 0), ["^a.txt"], "the pinned tab stays");
+    assert!(
+        h.context_true(cx, "canReopenClosedEditor"),
+        "the closed unpinned copy was recorded"
+    );
+    cx.simulate_keystrokes(h.any, "cmd-shift-t");
+    cx.run_until_parked();
+    assert!(
+        !h.context_true(cx, "canReopenClosedEditor"),
+        "the one closed editor was reopened"
+    );
+    assert_eq!(
+        group_tabs(&h, cx, 0),
+        ["^a.txt"],
+        "group 2 is gone, so the copy lands where a.txt already is"
+    );
+}
+
 /// Dropping a tab on the pinned region pins it; dropping a pinned tab outside unpins it
 /// (`EditorGroupModel.moveEditor`).
 #[gpui::test]
