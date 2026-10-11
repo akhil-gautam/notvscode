@@ -681,6 +681,7 @@ impl Element for EditorElement {
                 render_characters: m.render_characters,
                 max_column: m.max_column,
                 scale: m.scale,
+                show_slider_always: m.show_slider_always,
                 pixel_ratio: window.scale_factor(),
             });
             if let Some(opts) = &minimap_opts {

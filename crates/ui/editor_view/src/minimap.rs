@@ -15,6 +15,8 @@ pub struct MinimapOptions {
     pub render_characters: bool,
     pub max_column: u32,
     pub scale: u32,
+    /// `showSlider: always`.
+    pub show_slider_always: bool,
     /// The window's scale factor.
     pub pixel_ratio: f32,
 }
@@ -27,6 +29,7 @@ impl Default for MinimapOptions {
             render_characters: true,
             max_column: 120,
             scale: 1,
+            show_slider_always: false,
             pixel_ratio: 1.0,
         }
     }
@@ -69,6 +72,7 @@ struct StableKey {
     typical_char_width: f32,
     pixel_ratio: f32,
     scale: u32,
+    show_slider_always: bool,
     render_characters: bool,
     max_column: u32,
     size: MinimapSize,
@@ -202,6 +206,7 @@ pub fn compute_geometry(
         typical_char_width: input.typical_char_width,
         pixel_ratio: opts.pixel_ratio,
         scale: opts.scale,
+        show_slider_always: opts.show_slider_always,
         render_characters: opts.render_characters,
         max_column: opts.max_column,
         size: opts.size,

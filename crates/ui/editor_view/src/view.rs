@@ -935,7 +935,10 @@ impl EditorView {
     /// under it (`scrollLeft + viewportWidth < scrollWidth`).
     pub fn minimap_shadow_visible(&self) -> bool {
         let Some(l) = &self.layout else { return false };
-        l.plan.minimap.is_some() && !l.metrics.minimap_left && self.scroll_x < self.max_scroll_x()
+        l.plan.minimap.is_some()
+            && self.minimap_visible()
+            && !l.metrics.minimap_left
+            && self.scroll_x < self.max_scroll_x()
     }
 
     /// The slider is being dragged.

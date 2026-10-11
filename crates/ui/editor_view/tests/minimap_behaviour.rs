@@ -246,6 +246,24 @@ fn the_shadow_shows_while_the_text_can_scroll_under_the_minimap(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_hidden_autohide_minimap_has_no_shadow(cx: &mut TestAppContext) {
+    // The shadow is a child of the minimap's node, which gets `opacity: 0` with it.
+    let (view, cx) = open(
+        cx,
+        &format!("|{}\nshort\n", "x".repeat(600)),
+        style(MinimapAutohide::Mouseover),
+    );
+    move_to(cx, away());
+    frame(cx);
+    assert!(!visible(&view, cx));
+    assert!(!view.read_with(cx, |v, _| v.minimap_shadow_visible()));
+    let at = minimap_point(&view, cx);
+    move_to(cx, at);
+    frame(cx);
+    assert!(view.read_with(cx, |v, _| v.minimap_shadow_visible()));
+}
+
+#[gpui::test]
 fn a_short_document_has_no_shadow(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, "|short\n", style(MinimapAutohide::None));
     assert!(!view.read_with(cx, |v, _| v.minimap_shadow_visible()));

@@ -242,6 +242,29 @@ fn a_document_longer_than_the_minimap_is_sampled() {
 }
 
 #[test]
+fn a_change_of_show_slider_resets_the_stable_fit() {
+    // The bundle's `stableMinimapLayoutInput` comparison includes `showSlider`.
+    let wrapping = GeometryInput {
+        is_viewport_wrapping: true,
+        view_line_count: 300,
+        ..input()
+    };
+    let opts = sized(MinimapSize::Fit);
+    let stable = compute_geometry(&opts, &wrapping, StableFit::default()).stable;
+    let short = GeometryInput {
+        view_line_count: 10,
+        remaining_width: 700.0,
+        ..wrapping
+    };
+    assert!(compute_geometry(&opts, &short, stable).height_is_editor_height);
+    let always = MinimapOptions {
+        show_slider_always: true,
+        ..opts
+    };
+    assert!(!compute_geometry(&always, &short, stable).height_is_editor_height);
+}
+
+#[test]
 fn fit_stays_stretched_while_wrapping_changes_the_line_count() {
     let wrapping = GeometryInput {
         is_viewport_wrapping: true,
