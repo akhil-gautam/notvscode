@@ -253,3 +253,60 @@ fn the_startup_welcome_is_a_preview_tab_and_help_welcome_is_pinned(cx: &mut Test
     cx.run_until_parked();
     assert!(!preview(&h, cx));
 }
+
+#[gpui::test]
+fn active_editor_and_resource_scheme_follow_the_kind_of_the_active_tab(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let holds = |h: &support::Harness, cx: &mut TestAppContext, when: &str| {
+        let ctx = h.context(cx);
+        nv_keymap::WhenExpr::parse(when).unwrap().eval(&ctx)
+    };
+    let p = h.file("a.rs", "x\n");
+    h.open(cx, &p);
+    assert!(holds(
+        &h,
+        cx,
+        "activeEditor == 'workbench.editors.files.textFileEditor' && resourceScheme == 'file'"
+    ));
+    // A pane is not a text file: Compare with Saved and Revert are not enabled on Welcome.
+    h.window
+        .update(cx, |wb, window, cx| wb.show_welcome(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(holds(
+        &h,
+        cx,
+        "activeEditor == 'gettingStartedPage' && !resourceScheme"
+    ));
+    assert!(!holds(
+        &h,
+        cx,
+        "activeEditor == 'workbench.editors.files.textFileEditor'"
+    ));
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.files.action.compareWithSaved", window, cx)
+        })
+        .unwrap();
+    // A diff tab has its own editor id.
+    h.window
+        .update(cx, |wb, window, cx| {
+            let at = wb
+                .groups
+                .active_group()
+                .tabs()
+                .iter()
+                .position(|t| wb.doc(t.doc).is_some_and(|d| d.pane.is_none()))
+                .unwrap();
+            let g = wb.groups.active_index();
+            wb.activate(g, at, window, cx);
+            wb.run_command("workbench.files.action.compareWithSaved", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(holds(
+        &h,
+        cx,
+        "activeEditor == 'workbench.editors.textDiffEditor'"
+    ));
+}
