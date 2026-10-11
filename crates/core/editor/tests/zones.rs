@@ -118,7 +118,11 @@ fn setting_the_wrap_it_already_has_does_no_layout_work() {
     ed.set_wrap(Some(spec));
     let (built, rewraps) = (ed.zone_layouts_built(), ed.rewraps_run());
     assert!(!ed.set_wrap(Some(spec)));
-    assert_eq!(ed.rewraps_run(), rewraps, "not even the top row was looked up");
+    assert_eq!(
+        ed.rewraps_run(),
+        rewraps,
+        "not even the top row was looked up"
+    );
     assert_eq!(
         ed.zone_layouts_built(),
         built,

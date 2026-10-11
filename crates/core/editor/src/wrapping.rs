@@ -20,6 +20,12 @@ impl Editor {
             return false;
         }
         let changed = self.rewrap_keeping_top(|map, rope| map.set_wrap(rope, spec));
+        if changed
+            && spec.is_some()
+            && let Some(top) = self.pending_top.take()
+        {
+            self.set_view_top(top);
+        }
         // A reveal made while the text was still unwrapped: redo it on the wrapped rows.
         if changed
             && spec.is_some()

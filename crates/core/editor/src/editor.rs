@@ -157,6 +157,9 @@ pub struct Editor {
     /// A reveal made before the first layout wrapped the text: redone when the wrap arrives
     /// (the offset, and whether it centres even if it is on screen). Any scroll cancels it.
     pub(crate) pending_reveal: Option<(usize, bool)>,
+    /// A top set before the first layout wrapped the text: placed exactly when the wrap
+    /// arrives (a row start that is not the line's start does not exist before it).
+    pub(crate) pending_top: Option<crate::ViewTop>,
     viewport_rows: u32,
     /// The viewport's height in rows, fractional (`viewport_rows` is its floor).
     pub(crate) viewport_extent: f32,
@@ -299,6 +302,7 @@ impl Editor {
             language: info,
             scroll_row: 0.0,
             pending_reveal: None,
+            pending_top: None,
             viewport_rows: 40,
             viewport_extent: 40.0,
             cursor_history: Vec::new(),
@@ -712,6 +716,7 @@ impl Editor {
     /// bottom of the viewport.
     pub fn set_scroll_row(&mut self, row: f32) {
         self.pending_reveal = None;
+        self.pending_top = None;
         self.scroll_row_internal(row);
     }
 

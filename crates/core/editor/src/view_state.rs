@@ -45,6 +45,7 @@ impl Editor {
         let row = self.display_map.to_display(&rope, offset).row;
         self.scroll_row_internal(self.layout_row(row) + top.fraction);
         self.pending_reveal = None;
+        self.pending_top = self.wrap_pending().then_some(top);
     }
 
     /// The display state a replacement editor needs before [`Editor::set_view_top`].

@@ -134,3 +134,39 @@ fn a_user_scroll_cancels_a_reveal_waiting_for_the_wrap() {
     ed.set_wrap(Some(SPEC));
     assert_eq!(top_line(&ed), 3, "the line that was at row 3 stays on top");
 }
+
+#[test]
+fn a_top_on_a_continuation_row_set_before_the_wrap_is_exact_once_it_arrives() {
+    let text = prose();
+    let mut old = wrapped(&text);
+    scroll_to_line(&mut old, 30);
+    old.set_scroll_row(old.scroll_row() + 2.25);
+    let top = old.view_top();
+    assert!(
+        top.offset > old.rope().line_to_byte(30),
+        "mid-line row start"
+    );
+    // A restored session: the editor has not been laid out, so it does not wrap yet.
+    let mut new = editor_with(&format!("|{text}"), None, EditorOptions::default());
+    new.set_word_wrap_setting(true);
+    new.set_viewport_rows(20);
+    new.set_view_top(top);
+    new.set_wrap(Some(SPEC));
+    assert_eq!(new.view_top(), top);
+    assert_eq!(new.scroll_row(), old.scroll_row());
+}
+
+#[test]
+fn a_user_scroll_cancels_a_top_waiting_for_the_wrap() {
+    let text = prose();
+    let mut old = wrapped(&text);
+    scroll_to_line(&mut old, 30);
+    let top = old.view_top();
+    let mut new = editor_with(&format!("|{text}"), None, EditorOptions::default());
+    new.set_word_wrap_setting(true);
+    new.set_viewport_rows(20);
+    new.set_view_top(top);
+    new.set_scroll_row(3.0);
+    new.set_wrap(Some(SPEC));
+    assert_eq!(top_line(&new), 3);
+}
