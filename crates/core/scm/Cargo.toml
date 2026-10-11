@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 nv_git.workspace = true
+nv_process.workspace = true
 regex.workspace = true
 similar.workspace = true
 thiserror.workspace = true

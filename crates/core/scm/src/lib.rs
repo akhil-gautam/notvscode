@@ -10,13 +10,18 @@ pub mod layout;
 mod log;
 mod ops;
 mod remote;
+mod remote_ops;
 mod settings;
 pub mod status;
 
 pub use error_code::{ForceMode, GitErrorCode, Operation, classify};
 pub use git::{Repository, ScmError};
-pub use log::{CommandLog, CommandLogLine, set_command_log, set_commands_to_log};
+pub use log::{CommandLog, CommandLogLine, set_command_log, set_commands_to_log, with_scoped_log};
 pub use ops::{CommitDetails, Ref, RefKind, Rev, Track, from_now, sanitize_branch_name};
 pub use remote::{BranchInfo, Remote, Upstream, git_version, parse_git_version};
+pub use remote_ops::{
+    FetchOptions, Progress, PullOptions, PushOptions, REMOTE_TIMEOUT, SyncOptions, SyncOutcome,
+    fetch_args, pull_args, push_args,
+};
 pub use settings::{ActionButtons, Autofetch, GitSettings, OpenAfterClone, SettingSource};
 pub use status::{GroupKind, Head, RepoState, Resource, Status};

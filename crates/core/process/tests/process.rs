@@ -220,3 +220,18 @@ fn a_daemon_that_keeps_the_output_open_does_not_hold_the_call() {
         started.elapsed()
     );
 }
+
+/// A command that times out is asked to stop first (SIGTERM, then a grace, then SIGKILL), so
+/// git can remove `index.lock` (a commit hook that runs too long).
+#[test]
+fn a_timed_out_command_is_asked_to_stop_and_removes_its_lock_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("index.lock");
+    let script = format!(
+        "trap 'rm -f {lock}; exit 143' TERM; touch {lock}; sleep 30 & wait",
+        lock = lock.display()
+    );
+    let err = nv_process::output(sh(&script), Duration::from_millis(500)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    assert!(!lock.exists(), "the lock file was left behind");
+}

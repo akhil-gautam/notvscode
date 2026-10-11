@@ -197,7 +197,7 @@ pub fn output_streaming_capped(
 }
 
 /// Ask the command's group to stop (SIGTERM), give it [`TERM_GRACE`], then kill what is left.
-fn stop(child: &mut GroupChild) {
+pub(crate) fn stop(child: &mut GroupChild) {
     child.terminate_group();
     let deadline = Instant::now() + TERM_GRACE;
     while Instant::now() < deadline {

@@ -106,7 +106,7 @@ pub(crate) fn git_with_timeout<S: AsRef<OsStr>>(
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Vec<u8>, ScmError> {
-    git_logged(cwd, args, input, timeout)
+    git_logged(cwd, args, &[], input, timeout)
 }
 
 /// [`git_with_timeout`] for the call of [`Repository::run`] and the free functions alike: the
@@ -114,11 +114,12 @@ pub(crate) fn git_with_timeout<S: AsRef<OsStr>>(
 fn git_logged<S: AsRef<OsStr>>(
     cwd: &Path,
     args: &[S],
+    env: &[(&str, &OsStr)],
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Vec<u8>, ScmError> {
     let started = Instant::now();
-    let out = match nv_git::output(Some(cwd), args, &[], input, timeout) {
+    let out = match nv_git::output(Some(cwd), args, env, input, timeout) {
         Ok(out) => out,
         // A missing working folder is also `NotFound`; only a missing program is `GitMissing`.
         Err(e) if e.kind() == ErrorKind::NotFound && cwd.is_dir() => {
@@ -139,6 +140,7 @@ fn git_logged<S: AsRef<OsStr>>(
         sink.report(
             &arg_strings(args),
             started.elapsed(),
+            false,
             &out.stdout,
             &out.stderr,
         );
@@ -226,7 +228,15 @@ impl Repository {
         input: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<Vec<u8>, ScmError> {
-        git_logged(&self.root, args, input, timeout)
+        git_logged(&self.root, args, &[], input, timeout)
+    }
+
+    /// `git stash push -u` / `pop --index` for `maybeAutoStash`. Git's own cleanup of the
+    /// untracked files it stashed uses a pathspec, which `GIT_LITERAL_PATHSPECS` (set for
+    /// every call) breaks: the files stay, and the pop then fails on them.
+    pub(crate) fn git_stash(&self, args: &[&str]) -> Result<Vec<u8>, ScmError> {
+        let env = [("GIT_LITERAL_PATHSPECS", OsStr::new("0"))];
+        git_logged(&self.root, args, &env, None, GIT_TIMEOUT)
     }
 
     pub(crate) fn git<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Vec<u8>, ScmError> {

@@ -1,4 +1,5 @@
-//! The process-wide Git log: this binary owns the sink.
+//! The process-wide Git log: this binary owns the sink. It holds ONE test: a second one here
+//! would race on the sink (and on `git.commandsToLog`).
 mod support;
 
 use nv_scm::{CommandLogLine, Repository, set_command_log, set_commands_to_log};
@@ -13,8 +14,9 @@ fn every_git_call_of_the_process_is_logged_including_discover_and_init() {
 
     let seen: Arc<Mutex<Vec<CommandLogLine>>> = Arc::default();
     let sink = seen.clone();
-    set_command_log(Some(Arc::new(move |line| sink.lock().unwrap().push(line))));
+    // The settings can arrive before the Output channel exists: the list waits for the sink.
     set_commands_to_log(vec!["rev-parse".into()]);
+    set_command_log(Some(Arc::new(move |line| sink.lock().unwrap().push(line))));
 
     // `discover` runs before any repository exists: it is logged all the same.
     let r = Repository::discover(&repo.root).unwrap().unwrap();

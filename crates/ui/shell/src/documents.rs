@@ -2837,6 +2837,7 @@ impl Workbench {
     /// Re-apply the merged settings (and the current theme) to every open editor.
     pub fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_applied += 1;
+        self.apply_git_settings();
         self.sync_chrome_settings();
         self.apply_zen_settings(window, cx);
         self.apply_window_zoom_setting(window, cx);

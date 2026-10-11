@@ -66,6 +66,25 @@ impl TestRepo {
         TestRepo { _dir: dir, root }
     }
 
+    /// A clone of `url` with the same identity and a merge as the way to reconcile.
+    pub fn clone_of(url: &Path) -> TestRepo {
+        isolate();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        git(&root, &["clone", "-q", url.to_str().unwrap(), "c"]);
+        let root = root.join("c");
+        for args in [
+            &["config", "user.name", "Other"][..],
+            &["config", "user.email", "other@example.com"],
+            &["config", "commit.gpgsign", "false"],
+            &["config", "core.hooksPath", "/dev/null"],
+            &["config", "pull.rebase", "false"],
+        ] {
+            git(&root, args);
+        }
+        TestRepo { _dir: dir, root }
+    }
+
     pub fn write(&self, rel: &str, text: &str) -> PathBuf {
         let path = self.root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -89,4 +108,19 @@ extern "C" fn remove_home() {
     if let Some(home) = HOME.get() {
         let _ = std::fs::remove_dir_all(home.path());
     }
+}
+
+/// A bare repository to use as `origin`, and a repository with one commit on `main` pushed to
+/// it. Returns (bare, repo).
+pub fn origin_and_repo() -> (tempfile::TempDir, TestRepo) {
+    isolate();
+    let bare = tempfile::tempdir().unwrap();
+    git(bare.path(), &["init", "-q", "--bare", "-b", "main"]);
+    let repo = TestRepo::new();
+    repo.git(&["config", "pull.rebase", "false"]);
+    repo.write("a.txt", "one\n");
+    repo.commit_all("first");
+    repo.git(&["remote", "add", "origin", bare.path().to_str().unwrap()]);
+    repo.git(&["push", "-q", "-u", "origin", "main"]);
+    (bare, repo)
 }

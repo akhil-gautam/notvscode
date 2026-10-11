@@ -25,6 +25,7 @@ pub mod file_icons;
 pub mod focus_parts;
 pub mod folder;
 pub mod format;
+mod git_settings;
 pub mod globals;
 pub mod grid_view;
 pub mod groups;

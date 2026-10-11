@@ -4,7 +4,10 @@
 //! is up to three entries: `> git <args> [<ms>ms]` (plus ` (cancelled)`; a cancelled command
 //! logs nothing else), its stdout when one of the arguments is in `git.commandsToLog`, and its
 //! stderr when there is any. Each entry loses its trailing blank lines.
-use std::sync::{Arc, RwLock};
+use std::{
+    cell::RefCell,
+    sync::{Arc, RwLock},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandLogLine {
@@ -79,59 +82,95 @@ fn trim_blank_lines(text: &str) -> String {
 
 pub(crate) struct Sink {
     log: CommandLog,
+    /// A scope's own `git.commandsToLog`; the process-wide sink reads the global list.
+    commands_to_log: Option<Vec<String>>,
+}
+
+#[derive(Clone)]
+struct Scoped {
+    log: CommandLog,
     commands_to_log: Vec<String>,
 }
 
-static SINK: RwLock<Option<Arc<Sink>>> = RwLock::new(None);
+static SINK: RwLock<Option<CommandLog>> = RwLock::new(None);
+/// `git.commandsToLog`, kept apart from the sink so that a settings pass that runs before the
+/// Output channel exists is not lost.
+static COMMANDS_TO_LOG: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+thread_local! {
+    /// A log for the git calls of this thread only, which wins over the process-wide one.
+    static SCOPED: RefCell<Option<Scoped>> = const { RefCell::new(None) };
+}
 
 /// Report every git command of the process to `log` (the Git output channel), or stop with
 /// `None`. Replaces the previous sink; `git.commandsToLog` is kept.
 pub fn set_command_log(log: Option<CommandLog>) {
-    let mut guard = SINK.write().unwrap_or_else(|e| e.into_inner());
-    let commands_to_log = guard
-        .as_ref()
-        .map(|s| s.commands_to_log.clone())
-        .unwrap_or_default();
-    *guard = log.map(|log| {
-        Arc::new(Sink {
-            log,
-            commands_to_log,
-        })
-    });
+    *SINK.write().unwrap_or_else(|e| e.into_inner()) = log;
 }
 
-/// `git.commandsToLog`: the commands whose stdout goes to the log. Takes effect with the sink.
+/// `git.commandsToLog`: the commands whose stdout goes to the log. Takes effect at once, with
+/// or without a sink.
 pub fn set_commands_to_log(commands: Vec<String>) {
-    let mut guard = SINK.write().unwrap_or_else(|e| e.into_inner());
-    if let Some(sink) = guard.as_ref() {
-        *guard = Some(Arc::new(Sink {
-            log: sink.log.clone(),
-            commands_to_log: commands,
-        }));
-    }
+    *COMMANDS_TO_LOG.write().unwrap_or_else(|e| e.into_inner()) = commands;
 }
 
-/// The sink, when one is set: callers do no log work without it.
-pub(crate) fn sink() -> Option<Arc<Sink>> {
-    SINK.read().unwrap_or_else(|e| e.into_inner()).clone()
+/// Run `f` with the git commands it runs on this thread reported to `log` instead of the
+/// process-wide sink, with the window's own `git.commandsToLog`: one window's operation logs
+/// to that window's channel, whatever other windows (or concurrent tests) do.
+pub fn with_scoped_log<T>(
+    log: CommandLog,
+    commands_to_log: Vec<String>,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<Scoped>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED.with(|s| *s.borrow_mut() = self.0.take());
+        }
+    }
+    let scoped = Scoped {
+        log,
+        commands_to_log,
+    };
+    let _restore = Restore(SCOPED.with(|s| s.borrow_mut().replace(scoped)));
+    f()
+}
+
+/// The sink for a call on this thread, when there is one: callers do no log work without it.
+pub(crate) fn sink() -> Option<Sink> {
+    if let Some(scoped) = SCOPED.with(|s| s.borrow().clone()) {
+        return Some(Sink {
+            log: scoped.log,
+            commands_to_log: Some(scoped.commands_to_log),
+        });
+    }
+    let log = SINK.read().unwrap_or_else(|e| e.into_inner()).clone()?;
+    Some(Sink {
+        log,
+        commands_to_log: None,
+    })
 }
 
 impl Sink {
+    /// `cancelled`: the command was stopped by its caller; it logs its line and nothing else.
     pub(crate) fn report(
         &self,
         args: &[String],
         elapsed: std::time::Duration,
+        cancelled: bool,
         stdout: &[u8],
         stderr: &[u8],
     ) {
         let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        let global = COMMANDS_TO_LOG.read().unwrap_or_else(|e| e.into_inner());
+        let commands = self.commands_to_log.as_deref().unwrap_or(&global);
         (self.log)(CommandLogLine::new(
             args,
             millis,
-            false,
+            cancelled,
             &String::from_utf8_lossy(stdout),
             &String::from_utf8_lossy(stderr),
-            &self.commands_to_log,
+            commands,
         ));
     }
 }

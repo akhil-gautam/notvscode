@@ -60,6 +60,10 @@ pub struct GitSettings {
     pub replace_tags_when_pull: bool,
     pub show_action_button: ActionButtons,
     pub commands_to_log: Vec<String>,
+    /// `git.useIntegratedAskPass`: the empty askpass for every git process.
+    pub use_integrated_ask_pass: bool,
+    /// `git.useEditorAsCommitInput`: the empty editor for every git process.
+    pub use_editor_as_commit_input: bool,
 }
 
 impl GitSettings {
@@ -104,6 +108,8 @@ impl GitSettings {
                 sync: button("sync"),
             },
             commands_to_log: src.strings("git.commandsToLog").unwrap_or_default(),
+            use_integrated_ask_pass: flag("useIntegratedAskPass", true),
+            use_editor_as_commit_input: flag("useEditorAsCommitInput", true),
         }
     }
 }
@@ -169,6 +175,8 @@ mod tests {
                     sync: true
                 },
                 commands_to_log: vec![],
+                use_integrated_ask_pass: true,
+                use_editor_as_commit_input: true,
             }
         );
     }
@@ -183,6 +191,7 @@ mod tests {
         m.nums.insert("git.pullTags", 3);
         m.bools.insert("git.confirmSync", false);
         m.bools.insert("git.rebaseWhenSync", true);
+        m.bools.insert("git.useIntegratedAskPass", false);
         m.lists.insert("git.commandsToLog", vec!["push".into()]);
         m.objects.insert(
             "git.showActionButton",
@@ -196,6 +205,7 @@ mod tests {
         assert!(s.pull_tags);
         assert!(!s.confirm_sync);
         assert!(s.rebase_when_sync);
+        assert!(!s.use_integrated_ask_pass && s.use_editor_as_commit_input);
         assert_eq!(s.commands_to_log, ["push"]);
         assert!(s.show_action_button.commit && !s.show_action_button.publish);
 

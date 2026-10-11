@@ -17,6 +17,7 @@ nv_command.workspace = true
 nv_editor.workspace = true
 nv_editor_view.workspace = true
 nv_fs.workspace = true
+nv_git.workspace = true
 nv_icons.workspace = true
 nv_jsonc.workspace = true
 nv_keymap.workspace = true

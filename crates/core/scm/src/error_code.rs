@@ -44,11 +44,14 @@ pub enum GitErrorCode {
 }
 
 /// How a push forces (`Repository.push`: `sn.Force`, `ForceWithLease`, `ForceWithLeaseIfIncludes`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ForceMode {
+    #[default]
     None,
     Force,
-    Lease { if_includes: bool },
+    Lease {
+        if_includes: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,7 +104,7 @@ patterns! {
 
     PULL_CONFLICT = r"(?m)^CONFLICT \([^)]+\): \b";
     WHO_ARE_YOU = r"Please tell me who you are\.";
-    PULL_DIRTY = r"(?i)Pull(?:ing)? is not possible because you have unmerged files|Cannot pull with rebase: You have unstaged changes|Your local changes to the following files would be overwritten|Please, commit your changes before you can merge";
+    PULL_DIRTY = r"(?i)Pull(?:ing)? is not possible because you have unmerged files|Cannot pull with rebase[:,] You have unstaged changes|Your local changes to the following files would be overwritten|Please, commit your changes before you can merge";
     CANT_LOCK = r"(?i)cannot lock ref|unable to update local ref";
     MULTI_REBASE = r"(?i)cannot rebase onto multiple branches";
     TAG_CLOBBER = r"(?m)! \[rejected\].*\(would clobber existing tag\)";

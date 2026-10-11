@@ -11,7 +11,10 @@ use std::{
     fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// Bumped when a script changes.
@@ -80,6 +83,17 @@ fn write_script(dir: &Path, name: &str, content: &str) -> io::Result<()> {
 }
 
 static INSTALLED: OnceLock<Askpass> = OnceLock::new();
+/// `git.useIntegratedAskPass` and `git.useEditorAsCommitInput`: both default to on.
+static ASKPASS_ON: AtomicBool = AtomicBool::new(true);
+static EDITOR_ON: AtomicBool = AtomicBool::new(true);
+
+/// Apply each half of [`env`] only while its setting is on (the extension's `getEnv`s return
+/// nothing when it is off, so the user's own askpass or editor stays). Process-wide, like
+/// [`set`]; the settings code calls it whenever the settings change.
+pub fn set_enabled(askpass: bool, editor: bool) {
+    ASKPASS_ON.store(askpass, Ordering::Relaxed);
+    EDITOR_ON.store(editor, Ordering::Relaxed);
+}
 
 /// Set the process-wide installed scripts. Idempotent: the first call wins.
 pub fn set(askpass: Askpass) {
@@ -91,6 +105,22 @@ pub fn set(askpass: Askpass) {
 /// `GIT_EDITOR=true` (`true` prints nothing and exits 0, which git reads as an empty answer
 /// or an accepted message).
 pub fn env() -> Vec<(&'static str, OsString)> {
+    let mut vars = installed_env();
+    let (askpass, editor) = (
+        ASKPASS_ON.load(Ordering::Relaxed),
+        EDITOR_ON.load(Ordering::Relaxed),
+    );
+    vars.retain(|(key, _)| {
+        if *key == "GIT_EDITOR" {
+            editor
+        } else {
+            askpass
+        }
+    });
+    vars
+}
+
+fn installed_env() -> Vec<(&'static str, OsString)> {
     match INSTALLED.get() {
         Some(a) => a.env(),
         None => vec![
