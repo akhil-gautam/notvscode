@@ -148,20 +148,14 @@ fn folding_off_shows_every_row_and_clears_the_placeholder() {
     let mut ed = tree();
     fold(&mut ed, 0, 6);
     assert_eq!(ed.display_row_count(), 5);
-    assert!(
-        ed.injections()
-            .any(|(o, _)| o == InjectOwner::FOLDING)
-    );
+    assert!(ed.injections().any(|(o, _)| o == InjectOwner::FOLDING));
     ed.set_folding_options(FoldingOptions {
         enabled: false,
         ..FoldingOptions::default()
     });
     assert!(!ed.folding_enabled());
     assert_eq!(ed.display_row_count(), 11);
-    assert!(
-        ed.injections()
-            .all(|(o, _)| o != InjectOwner::FOLDING)
-    );
+    assert!(ed.injections().all(|(o, _)| o != InjectOwner::FOLDING));
     assert!(ed.folding().regions().is_empty());
 }
 
@@ -250,10 +244,7 @@ fn a_collapsed_header_shows_the_placeholder_injection() {
     assert!(line.text.ends_with('\u{22ef}'), "{:?}", line.text);
     assert_eq!(line.injected.len(), 1);
     fold(&mut ed, 1, 3);
-    assert!(
-        ed.injections()
-            .all(|(o, _)| o != InjectOwner::FOLDING)
-    );
+    assert!(ed.injections().all(|(o, _)| o != InjectOwner::FOLDING));
 }
 
 #[test]

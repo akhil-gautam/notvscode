@@ -164,7 +164,9 @@ fn a_session_restore_puts_the_buffer_line_at_the_top_whatever_the_wrap(cx: &mut 
     })
     .unwrap();
     let top = w2
-        .update(cx, |wb, _, cx| top_line(wb.active_view().unwrap().read(cx).editor()))
+        .update(cx, |wb, _, cx| {
+            top_line(wb.active_view().unwrap().read(cx).editor())
+        })
         .unwrap();
     assert_eq!(top, 30);
 }

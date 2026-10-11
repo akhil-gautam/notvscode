@@ -89,7 +89,11 @@ fn the_row_at_a_layout_position_builds_no_zone_layout() {
     // Rows 0..=100 are above the zones, 101.. are 5 further down, 151.. 9.
     assert_eq!(ed.row_at_layout(50.5), 50);
     assert_eq!(ed.row_at_layout(100.9), 100);
-    assert_eq!(ed.row_at_layout(105.9), 100, "inside the zones: the row above");
+    assert_eq!(
+        ed.row_at_layout(105.9),
+        100,
+        "inside the zones: the row above"
+    );
     assert_eq!(ed.row_at_layout(106.0), 101);
     assert_eq!(ed.row_at_layout(155.9), 150);
     assert_eq!(ed.row_at_layout(159.9), 150, "inside the third zone");
@@ -114,5 +118,9 @@ fn setting_the_wrap_it_already_has_does_no_layout_work() {
     ed.set_wrap(Some(spec));
     let built = ed.zone_layouts_built();
     assert!(!ed.set_wrap(Some(spec)));
-    assert_eq!(ed.zone_layouts_built(), built, "an unchanged spec re-wraps nothing");
+    assert_eq!(
+        ed.zone_layouts_built(),
+        built,
+        "an unchanged spec re-wraps nothing"
+    );
 }

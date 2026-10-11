@@ -334,7 +334,10 @@ fn hidden_documents_are_evicted_in_paint_order_whatever_window_they_were_painted
     on_a.poll();
     on_b.poll();
     assert!(on_a.is_evicted(), "painted first, so evicted first");
-    assert!(!on_b.is_evicted(), "painted later, in the window with fewer frames");
+    assert!(
+        !on_b.is_evicted(),
+        "painted later, in the window with fewer frames"
+    );
 }
 
 #[test]

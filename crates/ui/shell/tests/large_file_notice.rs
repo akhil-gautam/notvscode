@@ -149,7 +149,8 @@ fn dont_show_again_is_remembered_in_the_storage_for_the_next_launch(cx: &mut Tes
     // A later launch reads it back from the file.
     let mut waited = 0;
     while !std::fs::read_to_string(&path).is_ok_and(|t| t.contains(NOTICE_ID)) {
-        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(20));
         waited += 1;

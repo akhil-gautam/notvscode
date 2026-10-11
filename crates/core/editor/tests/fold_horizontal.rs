@@ -31,7 +31,10 @@ fn right_from_the_end_of_a_fold_header_lands_on_the_next_visible_row() {
     exec(&mut ed, "cursorRight");
     let head = ed.selections().primary().head;
     assert_eq!(head, row_start(&ed, 3));
-    assert!(!ed.display_map().is_hidden(ed.rope().byte_to_line(head) as u32));
+    assert!(
+        !ed.display_map()
+            .is_hidden(ed.rope().byte_to_line(head) as u32)
+    );
 }
 
 #[test]

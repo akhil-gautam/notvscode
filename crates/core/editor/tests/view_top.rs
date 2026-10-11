@@ -115,7 +115,11 @@ fn a_reveal_before_the_first_layout_is_redone_when_the_wrap_arrives() {
         row >= top && row < top + 20.0,
         "the hit is on screen: row {row}, top {top}"
     );
-    assert_eq!(row - top, 9.0, "and centred, as a reveal in a laid-out view");
+    assert_eq!(
+        row - top,
+        9.0,
+        "and centred, as a reveal in a laid-out view"
+    );
 }
 
 #[test]
