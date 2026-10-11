@@ -5,10 +5,11 @@ use crate::support;
 use gpui::{TestAppContext, VisualTestContext};
 use nv_keymap::ContextKeys;
 use nv_output::ChannelId;
-use nv_scm::ScmError;
+use nv_scm::{ScmError, sanitize_remote_name};
 use nv_shell::Commands;
 use nv_shell::git_remote::{
-    ErrorButton, Level, RemoteKind, error_presentation, remote_name_message, shell_command,
+    ErrorButton, Level, RemoteKind, command_output_text, error_presentation, remote_name_message,
+    shell_command,
 };
 use std::path::{Path, PathBuf};
 use support::{
@@ -211,6 +212,26 @@ fn a_command_line_is_shell_quoted() {
     assert_eq!(shell_command(&args), "git push origin 'a b' 'it'\\''s'");
     let plain: Vec<String> = ["fetch", "--all"].map(String::from).to_vec();
     assert_eq!(shell_command(&plain), "git fetch --all");
+}
+
+#[test]
+fn the_command_output_document_joins_the_arguments_with_spaces() {
+    let args: Vec<String> = ["push", "origin", "a b", "it's"].map(String::from).to_vec();
+    assert_eq!(
+        command_output_text(&args, "fatal: nope\n"),
+        "> git push origin a b it's\nfatal: nope\n"
+    );
+}
+
+#[test]
+fn a_remote_name_is_sanitized_exactly_like_the_bundle() {
+    // `JR`: trim, then each invalid part becomes "-"; a leading dash stays.
+    assert_eq!(sanitize_remote_name("-x"), "-x");
+    assert_eq!(sanitize_remote_name("  my remote "), "my-remote");
+    assert_eq!(sanitize_remote_name("a..b"), "a-b");
+    assert_eq!(sanitize_remote_name(".hidden"), "-hidden");
+    assert_eq!(sanitize_remote_name("x.lock"), "x-");
+    assert_eq!(sanitize_remote_name("   "), "");
 }
 
 #[test]
@@ -522,6 +543,41 @@ fn force_push_confirms_and_can_stop_asking(cx: &mut TestAppContext) {
 }
 
 // ---- publish and sync ----
+
+#[gpui::test]
+fn sync_on_a_detached_head_asks_for_a_branch(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let _bare = with_origin(&h, cx, root.path());
+    git(&h.dir, &["checkout", "-q", "--detach"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.sync");
+    until(&h, cx, "the warning", |h, cx| {
+        notifications(h, cx)
+            .iter()
+            .any(|m| m == "Please check out a branch to push to a remote.")
+    });
+}
+
+#[gpui::test]
+fn pushing_tags_notifies_when_the_success_notification_is_on(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let settings = dir.path().join("settings.json");
+    std::fs::write(&settings, r#"{"git.showPushSuccessNotification": true}"#).unwrap();
+    let s = settings.clone();
+    let h = setup_with(cx, move |cx| nv_shell::load_user_settings(cx, s));
+    let root = scratch();
+    let _bare = with_origin(&h, cx, root.path());
+    // Detached, so the branch part after the tags warns instead of pushing and notifying.
+    git(&h.dir, &["checkout", "-q", "--detach"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.pushTags");
+    until(&h, cx, "the tags pushed", |h, cx| {
+        notifications(h, cx)
+            .iter()
+            .any(|m| m == "Successfully pushed.")
+    });
+}
 
 #[gpui::test]
 fn push_of_a_branch_without_an_upstream_offers_to_publish(cx: &mut TestAppContext) {

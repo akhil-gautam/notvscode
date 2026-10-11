@@ -24,7 +24,7 @@ use nv_output::{ChannelId, LogLevel};
 use nv_process::CancelToken;
 use nv_scm::{
     BranchInfo, CommandLog, CommandLogLine, FetchOptions, ForceMode, GitErrorCode, Progress,
-    PullOptions, PushOptions, Remote, Repository, ScmError, SyncOptions, sanitize_branch_name,
+    PullOptions, PushOptions, Remote, Repository, ScmError, SyncOptions, sanitize_remote_name,
     with_scoped_log,
 };
 use nv_workspace::notifications::{
@@ -291,6 +291,11 @@ pub fn shell_command(args: &[String]) -> String {
         }
     }
     out
+}
+
+/// What "Show Command Output" shows (`> git ${args.join(" ")}\n${stderr}`).
+pub fn command_output_text(args: &[String], stderr: &str) -> String {
+    format!("> git {}\n{stderr}", args.join(" "))
 }
 
 // ---- the commands ----
@@ -715,13 +720,16 @@ impl Workbench {
             ErrorButton::ShowChanges => self.show_scm(window, cx),
             ErrorButton::LearnMore => cx.open_url(strings::LEARN_MORE_URL),
             ErrorButton::ShowCommandOutput => {
-                let command = args.map(|a| shell_command(&a)).unwrap_or_default();
+                let text = match args {
+                    Some(a) => command_output_text(&a, &stderr),
+                    None => format!("> \n{stderr}"),
+                };
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis());
                 self.open_virtual_document(
                     &format!("git-error-{now}"),
-                    format!("> {command}\n{stderr}"),
+                    text,
                     nv_editor::PLAIN_TEXT.id,
                     window,
                     cx,
@@ -1348,11 +1356,17 @@ impl Workbench {
                     force: mode,
                     ..PushOptions::default()
                 };
+                let notify = self.git_settings().show_push_success_notification;
                 self.run_remote(
                     RemoteKind::Push,
                     "Pushing",
                     move |repo, p| repo.push(&options, p),
-                    move |wb, (), window, cx| wb.push_branch(kind, mode, view, window, cx),
+                    move |wb, (), window, cx| {
+                        if notify {
+                            wb.notify_info(strings::PUSHED, cx);
+                        }
+                        wb.push_branch(kind, mode, view, window, cx)
+                    },
                     window,
                     cx,
                 );
@@ -1554,11 +1568,8 @@ impl Workbench {
     /// `git.sync` and `git.syncRebase` (`_sync`).
     pub fn git_sync(&mut self, rebase: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.with_repo_view(window, cx, move |wb, view, window, cx| {
-            if view.branch.name.is_none() {
-                return;
-            }
             let Some(up) = view.branch.upstream.clone() else {
-                // No upstream: the push flow, which offers to publish.
+                // No upstream (or none checked out): the push flow, which offers to publish.
                 return wb.push_flow(PushType::Push, false, view, window, cx);
             };
             let read_only = view
@@ -1748,7 +1759,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let sanitized = sanitize_branch_name(name, "-");
+        let sanitized = sanitize_remote_name(name);
         if sanitized.is_empty() || existing.iter().any(|e| e == name) {
             return;
         }
@@ -1822,7 +1833,7 @@ impl Workbench {
 pub fn remote_name_message(text: &str, existing: &[String]) -> String {
     if text.is_empty() {
         strings::NAME_PROMPT.into()
-    } else if sanitize_branch_name(text, "-").is_empty() {
+    } else if sanitize_remote_name(text).is_empty() {
         strings::NAME_INVALID.into()
     } else if existing.iter().any(|e| e == text) {
         strings::remote_exists(text)

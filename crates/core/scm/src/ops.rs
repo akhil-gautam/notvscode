@@ -150,6 +150,18 @@ pub fn sanitize_branch_name(name: &str, whitespace: &str) -> String {
         .into_owned()
 }
 
+/// A remote name from what was typed, exactly the bundle's `JR`: trimmed, each invalid part
+/// replaced with `-`; a leading `-` stays (git then refuses it). Nothing typed is no name.
+pub fn sanitize_remote_name(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        return String::new();
+    }
+    INVALID_BRANCH_CHARS
+        .replace_all(name, regex::NoExpand("-"))
+        .into_owned()
+}
+
 impl Repository {
     /// `path` relative to the root; `None` outside the repository. Another spelling of a path
     /// in it (`/var/…` for `/private/var/…`) is compared through its folder's real path, since
