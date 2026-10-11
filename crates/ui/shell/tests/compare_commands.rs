@@ -165,20 +165,139 @@ fn compare_with_clipboard_works_for_an_untitled_document(cx: &mut TestAppContext
     assert!(modified.contains("typed"));
 }
 
+/// Every diff tab's panes (original, modified), after the typing delay has passed.
+fn diff_panes(h: &Harness, cx: &mut TestAppContext) -> Vec<(String, String)> {
+    cx.executor()
+        .advance_clock(nv_shell::diff_editor::DIFF_FOLLOW_DELAY * 2);
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.documents
+                .iter()
+                .filter_map(|d| d.diff.as_ref())
+                .map(|d| {
+                    let d = d.editor.read(cx);
+                    (
+                        d.original.read(cx).editor().text(),
+                        d.modified.read(cx).editor().text(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
 #[gpui::test]
-fn compare_new_untitled_text_files_opens_two_untitled_documents_side_by_side(
+fn compare_new_untitled_text_files_opens_a_diff_of_two_live_untitled_documents(
     cx: &mut TestAppContext,
 ) {
     let h = support::setup(cx);
     run(&h, cx, "workbench.files.action.compareNewUntitledTextFiles");
-    let names: Vec<Option<u32>> = h
+    let untitled: Vec<Option<u32>> = h
         .window
         .update(cx, |wb, _, _| {
-            wb.documents.iter().map(|d| d.untitled).collect()
+            wb.documents
+                .iter()
+                .filter(|d| d.diff.is_none())
+                .map(|d| d.untitled)
+                .collect()
         })
         .unwrap();
-    assert_eq!(names, [Some(1), Some(2)]);
+    assert_eq!(untitled, [Some(1), Some(2)]);
     assert_eq!(groups(&h, cx), 2);
+    assert_eq!(diffs(&h, cx), 1, "a diff tab of the two");
+    let (label, _) = active(&h, cx);
+    assert_eq!(label, "Untitled-1 \u{2194} Untitled-2");
+    // Type into the second document (the right group): the diff follows.
+    h.window
+        .update(cx, |wb, window, cx| {
+            let (g, at) = (0..wb.groups.groups().len())
+                .find_map(|g| {
+                    wb.groups.groups()[g]
+                        .tabs()
+                        .iter()
+                        .position(|t| wb.doc(t.doc).is_some_and(|d| d.untitled == Some(2)))
+                        .map(|at| (g, at))
+                })
+                .expect("Untitled-2 is in a group");
+            wb.groups.focus_group(g);
+            wb.activate(g, at, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "hello");
+    let texts: Vec<String> = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.documents
+                .iter()
+                .filter(|d| d.diff.is_none())
+                .map(|d| d.primary_view().read(cx).editor().text())
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(texts, ["", "hello"], "the keys reached the second document");
+    let panes = diff_panes(&h, cx);
+    assert!(panes[0].1.contains("hello"), "{panes:?}");
+    assert!(
+        !panes[0].0.contains("hello"),
+        "the left side is untouched: {panes:?}"
+    );
+}
+
+#[gpui::test]
+fn a_compare_with_saved_tab_follows_the_editor_as_it_is_typed_in(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let p = h.file("a.rs", "one\ntwo\n");
+    h.open(cx, &p);
+    run(&h, cx, "workbench.files.action.compareWithSaved");
+    assert_eq!(diff_panes(&h, cx)[0].1, "one\ntwo\n");
+    // Back to the file's tab and type: the right pane changes, the left (disk) does not.
+    h.window
+        .update(cx, |wb, window, cx| {
+            let g = wb.groups.active_index();
+            let at = wb
+                .groups
+                .active_group()
+                .tabs()
+                .iter()
+                .position(|t| wb.doc(t.doc).is_some_and(|d| d.diff.is_none()))
+                .unwrap();
+            wb.activate(g, at, window, cx);
+        })
+        .unwrap();
+    cx.simulate_input(h.any, "X");
+    let panes = diff_panes(&h, cx);
+    assert!(panes[0].1.contains("Xone"), "{panes:?}");
+    assert_eq!(panes[0].0, "one\ntwo\n");
+}
+
+#[gpui::test]
+fn compare_selected_takes_two_resources_and_does_nothing_for_any_other_count(
+    cx: &mut TestAppContext,
+) {
+    let h = support::setup(cx);
+    let a = h.file("a.rs", "first\n");
+    let b = h.file("b.rs", "second\n");
+    let dispatch = |cx: &mut TestAppContext, resources: Vec<&std::path::Path>| {
+        h.window
+            .update(cx, |_, window, cx| {
+                nv_shell::globals::dispatch_command(
+                    "compareSelected",
+                    &nv_command::Args(serde_json::json!({ "resources": resources })),
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    dispatch(cx, vec![&a]);
+    assert_eq!(diffs(&h, cx), 0);
+    dispatch(cx, vec![&a, &b]);
+    assert_eq!(diffs(&h, cx), 1);
+    let (label, _) = active(&h, cx);
+    assert_eq!(label, "a.rs \u{2194} b.rs");
 }
 
 #[gpui::test]

@@ -2661,6 +2661,7 @@ impl Workbench {
     ) {
         if ev == EditorEvent::Changed {
             self.catch_up_views(id, from, cx);
+            self.diffs_follow_edit(id, window, cx);
             self.nav_editor_changed(id, from, cx);
         }
         if let EditorEvent::ContextMenu(position) = ev {

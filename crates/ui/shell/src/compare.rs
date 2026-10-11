@@ -1,7 +1,9 @@
 //! `workbench.files.action.compare*` (VS Code's `fileActions`): compare the active file with
 //! the version on disk, with the clipboard, with another file, or two new untitled files. Each
-//! opens a diff tab ([`crate::diff_editor`]) with no repository needed; its panes are
-//! snapshots, like the Source Control diff's.
+//! opens a diff tab ([`crate::diff_editor`]) with no repository needed. The panes are
+//! read-only, so the sides follow the open documents as they are edited
+//! ([`Side::WorkingTree`], [`Side::File`], [`Side::Doc`]); only the clipboard is a snapshot,
+//! as in VS Code.
 use crate::{
     diff_editor::{Change, Side},
     globals::AppHandler,
@@ -74,10 +76,7 @@ impl Workbench {
         let name = doc.file_name();
         let (file, modified) = match &doc.path {
             Some(path) => (path.clone(), Side::WorkingTree),
-            None => (
-                PathBuf::from(&name),
-                Side::Text(doc.primary_view().read(cx).editor().text()),
-            ),
+            None => (PathBuf::from(&name), Side::Doc(doc.id)),
         };
         let clipboard = cx
             .read_from_clipboard()
@@ -96,15 +95,38 @@ impl Workbench {
         );
     }
 
-    /// `compareNewUntitledTextFiles`: two new untitled documents side by side.
+    /// `compareNewUntitledTextFiles`: two new untitled documents, one in each of two groups
+    /// side by side, and a diff tab of them in the first group. The diff panes are read-only (VS
+    /// Code edits inside its diff editor), so the documents are edited in their own tabs and
+    /// the diff follows them live.
     pub fn compare_new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first_group = self.groups.active_index();
         self.new_untitled(window, cx);
+        let Some(left) = self.active_document().map(|d| (d.id, d.file_name())) else {
+            return;
+        };
         self.new_group(
             crate::editor_layout::side_by_side_direction(None),
             window,
             cx,
         );
         self.new_untitled(window, cx);
+        let Some(right) = self.active_document().map(|d| (d.id, d.file_name())) else {
+            return;
+        };
+        self.groups.focus_group(first_group);
+        let title = format!("{} \u{2194} {}", left.1, right.1);
+        self.open_compare(
+            Change {
+                head_path: PathBuf::from(&left.1),
+                file: PathBuf::from(&left.1),
+                original: Some(Side::Doc(left.0)),
+                modified: Side::Doc(right.0),
+                title,
+            },
+            window,
+            cx,
+        );
     }
 
     /// `compareFileWith`: Go to File; the picked file goes right, the active file left.
@@ -219,6 +241,26 @@ pub fn register_compare_commands(reg: &mut Registry<AppHandler>) {
         )
         .expect("unique");
     }
+    // `compareSelected`: the two resources the caller names (the Explorer or Open Editors
+    // selection; both hold one row here, so a menu or keybinding passes `resources`). Anything
+    // but exactly two does nothing, as in the bundle.
+    reg.register(
+        CommandMeta {
+            id: CommandId("compareSelected"),
+            title: "Compare Selected",
+            category: None,
+        },
+        std::rc::Rc::new(|args, _w, cx| {
+            let resources: Vec<PathBuf> = args.get("resources").unwrap_or_default();
+            if let [left, right] = &resources[..] {
+                let (left, right) = (left.clone(), right.clone());
+                Workbench::update_active(cx, move |wb, window, cx| {
+                    wb.compare_two(left.clone(), right.clone(), window, cx)
+                });
+            }
+        }),
+    )
+    .expect("unique");
     // The Explorer's rows: they act on the selected file.
     register(
         reg,

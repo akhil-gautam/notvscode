@@ -186,6 +186,8 @@ pub struct Workbench {
     pub(crate) pending_goto: Option<crate::quick_open::PendingGoto>,
     /// `selectForCompare`: the file "Compare with Selected" compares with.
     pub(crate) compare_selected: Option<std::path::PathBuf>,
+    /// A diff refresh after an edit is scheduled.
+    pub(crate) diff_refresh_pending: bool,
     /// The watermark's rows, until the keymap or the folder changes.
     pub(crate) watermark_cache: std::cell::RefCell<Option<crate::watermark::WatermarkCache>>,
     /// The Explorer's folder tree (with a folder open).
@@ -599,6 +601,7 @@ impl Workbench {
             reveal_without_scroll: false,
             pending_goto: None,
             compare_selected: None,
+            diff_refresh_pending: false,
             watermark_cache: std::cell::RefCell::new(None),
             explorer: None,
             explorer_focus,

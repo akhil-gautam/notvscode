@@ -29,6 +29,8 @@ use std::path::{Path, PathBuf};
 pub const DIFF_OVERVIEW_WIDTH: f32 = 30.0;
 /// `diffEditor.splitViewDefaultRatio`: the original's share of the width.
 pub const SPLIT_RATIO: f32 = 0.5;
+/// How long typing pauses before a compare tab follows the edit.
+pub const DIFF_FOLLOW_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// A side of a change: a git version, or the file in the working tree (its open editor's
 /// text if any), or (the compare commands) the file as it is on disk, another file, or a
@@ -42,8 +44,11 @@ pub enum Side {
     Disk,
     /// Another file, read from disk.
     File(PathBuf),
-    /// A text with no file behind it (the clipboard, a new untitled document).
+    /// A text with no file behind it: the clipboard, as it was when the compare opened.
     Text(String),
+    /// An open document's text as it is now, whatever the tab holds: an untitled editor, or a
+    /// file's. The pane follows the document as it is edited.
+    Doc(crate::documents::DocId),
 }
 
 /// What a diff tab compares: `file`'s `original` and `modified` sides (HEAD read at
@@ -238,13 +243,19 @@ impl Render for DiffEditor {
     }
 }
 
+/// The texts of the open editors a change reads, taken on the UI thread before the sides are
+/// read elsewhere: the editor of `change.file` (the working tree side), those of other files
+/// named by a [`Side::File`], and those of [`Side::Doc`] documents.
+#[derive(Clone, Debug, Default)]
+pub struct Live {
+    pub working: Option<String>,
+    pub files: Vec<(PathBuf, String)>,
+    pub docs: Vec<(crate::documents::DocId, String)>,
+}
+
 /// A side's text: undecodable bytes are replaced, a missing version is empty.
-fn read_side(
-    repo: Option<&Repository>,
-    side: &Side,
-    change: &Change,
-    working: Option<&str>,
-) -> String {
+fn read_side(repo: Option<&Repository>, side: &Side, change: &Change, live: &Live) -> String {
+    let working = live.working.as_deref();
     let lossy = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
     let show = |rev, path: &Path| match repo.map(|r| r.show(rev, path)) {
         Some(Ok(bytes)) => bytes.map(lossy).unwrap_or_default(),
@@ -262,20 +273,27 @@ fn read_side(
             .or_else(|| std::fs::read(&change.file).ok().map(lossy))
             .unwrap_or_default(),
         Side::Disk => std::fs::read(&change.file).map(lossy).unwrap_or_default(),
-        Side::File(path) => std::fs::read(path).map(lossy).unwrap_or_default(),
+        Side::File(path) => live
+            .files
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, t)| t.clone())
+            .or_else(|| std::fs::read(path).ok().map(lossy))
+            .unwrap_or_default(),
         Side::Text(text) => text.clone(),
+        Side::Doc(id) => live
+            .docs
+            .iter()
+            .find(|(d, _)| d == id)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_default(),
     }
 }
 
 /// Both sides read and laid out (`diffEditor.ignoreTrimWhitespace`); a single version is
 /// its text as it is.
-fn lay_out(
-    repo: Option<&Repository>,
-    change: &Change,
-    working: Option<&str>,
-    ignore_trim: bool,
-) -> Laid {
-    let modified = read_side(repo, &change.modified, change, working);
+fn lay_out(repo: Option<&Repository>, change: &Change, live: &Live, ignore_trim: bool) -> Laid {
+    let modified = read_side(repo, &change.modified, change, live);
     let Some(original) = &change.original else {
         let pane = DiffPane {
             text: modified.replace("\r\n", "\n"),
@@ -287,7 +305,7 @@ fn lay_out(
             ..Laid::default()
         };
     };
-    let original = read_side(repo, original, change, working);
+    let original = read_side(repo, original, change, live);
     let options = DiffOptions {
         ignore_trim_whitespace: ignore_trim,
         inner: true,
@@ -485,6 +503,80 @@ impl Workbench {
         .detach();
     }
 
+    /// The open editors' texts `change` reads (see [`Live`]).
+    fn live_texts(&self, change: &Change, cx: &Context<Self>) -> Live {
+        let mut live = Live {
+            working: self.open_text(&change.file, cx),
+            ..Live::default()
+        };
+        for side in [Some(&change.modified), change.original.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match side {
+                Side::File(path) => {
+                    if let Some(text) = self.open_text(path, cx) {
+                        live.files.push((path.clone(), text));
+                    }
+                }
+                Side::Doc(id) => {
+                    if let Some(d) = self.doc(*id) {
+                        live.docs
+                            .push((*id, d.primary_view().read(cx).editor().text()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        live
+    }
+
+    /// Whether `change` shows what document `id` holds (so an edit of it changes the diff).
+    fn change_follows(&self, change: &Change, id: crate::documents::DocId) -> bool {
+        let Some(doc) = self.doc(id) else {
+            return false;
+        };
+        let path = doc.path.as_deref();
+        [Some(&change.modified), change.original.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|side| match side {
+                Side::Doc(d) => *d == id,
+                Side::WorkingTree => path.is_some_and(|p| p == change.file),
+                Side::File(f) => path.is_some_and(|p| p == f),
+                _ => false,
+            })
+    }
+
+    /// An edit of document `id`: the diff tabs that show it are laid out again once the typing
+    /// pauses, so a compare follows the live text.
+    pub(crate) fn diffs_follow_edit(
+        &mut self,
+        id: crate::documents::DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.diff_refresh_pending
+            || !self
+                .documents
+                .iter()
+                .filter_map(|d| d.diff.as_ref())
+                .any(|d| self.change_follows(&d.change, id))
+        {
+            return;
+        }
+        self.diff_refresh_pending = true;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(DIFF_FOLLOW_DELAY).await;
+            update_workbench(&this, cx, |wb, window, cx| {
+                wb.diff_refresh_pending = false;
+                wb.refresh_diffs(window, cx);
+            })
+            .await;
+        })
+        .detach();
+    }
+
     /// The text of `file`'s open editor, if it has one.
     fn open_text(&self, file: &Path, cx: &Context<Self>) -> Option<String> {
         self.documents
@@ -529,12 +621,12 @@ impl Workbench {
         if repo.is_none() && change.needs_git() {
             return;
         }
-        let working = self.open_text(&change.file, cx);
+        let live = self.live_texts(&change, cx);
         let ignore_trim = self.settings.settings().diff_editor.ignore_trim_whitespace;
         let read = change.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { lay_out(repo.as_ref(), &read, working.as_deref(), ignore_trim) });
+            .spawn(async move { lay_out(repo.as_ref(), &read, &live, ignore_trim) });
         cx.spawn_in(window, async move |this, cx| {
             let laid = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
@@ -616,16 +708,16 @@ impl Workbench {
             if repo.is_none() && change.needs_git() {
                 continue;
             }
-            let working = self.open_text(&change.file, cx);
+            let live = self.live_texts(&change, cx);
             let repo = repo.clone();
             let read = change.clone();
             let generation = editor.update(cx, |d, _| {
                 d.generation += 1;
                 d.generation
             });
-            let task = cx.background_executor().spawn(async move {
-                lay_out(repo.as_ref(), &read, working.as_deref(), ignore_trim)
-            });
+            let task = cx
+                .background_executor()
+                .spawn(async move { lay_out(repo.as_ref(), &read, &live, ignore_trim) });
             cx.spawn_in(window, async move |this, cx| {
                 let laid = task.await;
                 update_workbench(&this, cx, |wb, _, cx| {
