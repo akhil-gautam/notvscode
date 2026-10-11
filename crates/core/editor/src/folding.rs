@@ -924,14 +924,14 @@ impl Editor {
         let mut r = ranges;
         r.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
         self.provider_ranges = Some((version, r));
-        self.sticky_models.clear();
+        self.invalidate_sticky_models();
         self.refresh_folding();
     }
 
     /// Back to the indentation provider.
     pub fn clear_provider_fold_ranges(&mut self) {
         self.provider_ranges = None;
-        self.sticky_models.clear();
+        self.invalidate_sticky_models();
     }
 
     /// Toggle regions: hides or shows their rows, and moves selections out of hidden rows.

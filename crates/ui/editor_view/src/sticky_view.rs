@@ -206,7 +206,8 @@ impl EditorView {
         let Some(shaped) = self
             .layout
             .as_ref()
-            .and_then(|l| l.sticky_lines.get(line.index))
+            .and_then(|l| l.sticky_shaped.as_ref())
+            .and_then(|s| s.lines.get(line.index))
         else {
             return 0;
         };

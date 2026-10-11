@@ -126,7 +126,12 @@ pub fn candidates(
     let (first, last) = (i64::from(visible.start) + 1, i64::from(visible.end));
     let mut out = Vec::new();
     walk(roots, (first, last), line_count, 0.0, -1, &mut out);
-    out.retain(|c| !hidden.iter().any(|h| c.start >= h.start && c.last <= h.end));
+    // The hidden ranges are sorted and apart: the last one starting at or before the
+    // candidate is the only one that can hold it.
+    out.retain(|c| {
+        let at = hidden.partition_point(|h| h.start <= c.start);
+        !(at > 0 && c.last <= hidden[at - 1].end)
+    });
     out
 }
 
@@ -141,11 +146,13 @@ fn walk(
     if children.is_empty() {
         return;
     }
-    let starts: Vec<i64> = children.iter().map(|c| i64::from(c.start) + 1).collect();
     // `updateIndex(binarySearch(..))`: the child at the line, else the last one before it.
     let index = |line: i64| {
-        let at = starts.partition_point(|&s| s < line);
-        if starts.get(at) == Some(&line) {
+        let at = children.partition_point(|c| i64::from(c.start) + 1 < line);
+        if children
+            .get(at)
+            .is_some_and(|c| i64::from(c.start) + 1 == line)
+        {
             at
         } else {
             at.saturating_sub(1)
@@ -259,6 +266,18 @@ impl Editor {
             self.fold_options.maximum_regions as usize,
         );
         nodes_from_ranges(&ranges)
+    }
+
+    /// Drop the scope trees: the next ask builds them again.
+    pub(crate) fn invalidate_sticky_models(&mut self) {
+        self.sticky_models.clear();
+        self.sticky_epoch += 1;
+    }
+
+    /// Changes whenever the scope trees were dropped, besides the text's version: with the
+    /// scroll position and viewport, what the stuck lines depend on.
+    pub fn sticky_epoch(&self) -> u64 {
+        self.sticky_epoch
     }
 
     /// How many times [`Editor::sticky_model`] built a tree.

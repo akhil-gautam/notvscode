@@ -216,13 +216,13 @@ fn paint_sticky(
                 row(s.numbers_width, s.width - s.numbers_width),
                 text_bg,
             ));
-            if let Some(number) = &paints.numbers[line.index] {
+            if let Some(number) = &paints.shaped.numbers[line.index] {
                 let at = point(origin.x + px(s.number_right) - number.width(), top);
                 if let Err(err) = number.paint(at, lh, TextAlign::Left, None, window, cx) {
                     tracing::warn!(%err, "failed to paint a sticky line number");
                 }
             }
-            if let Some((icon, x)) = &paints.icons[line.index] {
+            if let Some((icon, x)) = &paints.shaped.icons[line.index] {
                 let at = point(origin.x + px(*x), top);
                 if let Err(err) = icon.paint(at, lh, TextAlign::Left, None, window, cx) {
                     tracing::warn!(%err, "failed to paint a sticky fold icon");
@@ -236,7 +236,7 @@ fn paint_sticky(
             window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
                 let at = point(origin.x + px(s.text_left), top);
                 if let Err(err) =
-                    paints.lines[line.index].paint(at, lh, TextAlign::Left, None, window, cx)
+                    paints.shaped.lines[line.index].paint(at, lh, TextAlign::Left, None, window, cx)
                 {
                     tracing::warn!(%err, "failed to paint a sticky line");
                 }
@@ -245,12 +245,10 @@ fn paint_sticky(
     });
 }
 
-/// The sticky widget's shaped lines, numbers and fold icons (one per plan line).
+/// The sticky widget's shaped lines, numbers and fold icons (one per plan line), kept with
+/// the widget, and the lines the pointer or the focus tint.
 struct StickyPaint {
-    lines: Vec<ShapedLine>,
-    numbers: Vec<Option<ShapedLine>>,
-    /// The chevron and its x (from the editor's left), shaped at the icon's size.
-    icons: Vec<Option<(ShapedLine, f32)>>,
+    shaped: Rc<crate::sticky::StickyShaped>,
     /// The line the pointer is over, and the focused one: they get the hover tint.
     tinted: Vec<usize>,
 }
@@ -260,44 +258,51 @@ fn sticky_paint(
     style: &EditorStyle,
     palette: &[SemanticPaint],
     s: &crate::sticky::StickyPlan,
-    view: &EditorView,
+    cache: &mut crate::sticky::StickyCache,
+    tinted: Vec<usize>,
 ) -> StickyPaint {
-    let mut lines = Vec::with_capacity(s.lines.len());
-    let mut numbers = Vec::with_capacity(s.lines.len());
-    let mut icons = Vec::with_capacity(s.lines.len());
-    for line in &s.lines {
-        let runs = text_runs(style, palette, &line.runs);
-        lines.push(shape(window, style, line.text.clone(), &runs));
-        numbers.push(line.number.as_ref().map(|n| {
-            let run = plain_run(style, n.len(), style.line_number);
-            shape(window, style, n.clone(), &[run])
-        }));
-        icons.push(line.fold.filter(|f| f.visible).map(|mark| {
-            let icon = if mark.collapsed {
-                nv_icons::Icon::ChevronRight
-            } else {
-                nv_icons::Icon::ChevronDown
-            };
-            let text: SharedString = icon.glyph().to_string().into();
-            let run = TextRun {
-                font: font(nv_icons::FONT_FAMILY),
-                ..plain_run(style, text.len(), style.fold_control)
-            };
-            let shaped = window
-                .text_system()
-                .shape_line(text, px(s.fold_size), &[run], None);
-            let x = s.fold_x_center - shaped.width().as_f32() / 2.0;
-            (shaped, x)
-        }));
-    }
-    let hovered = view.pointer.and_then(|p| view.sticky_line_at(p));
-    let tinted = hovered.into_iter().chain(view.sticky.focused).collect();
-    StickyPaint {
-        lines,
-        numbers,
-        icons,
-        tinted,
-    }
+    let shaped = match &cache.shaped {
+        Some(shaped) => shaped.clone(),
+        None => {
+            let mut lines = Vec::with_capacity(s.lines.len());
+            let mut numbers = Vec::with_capacity(s.lines.len());
+            let mut icons = Vec::with_capacity(s.lines.len());
+            for line in &s.lines {
+                let runs = text_runs(style, palette, &line.runs);
+                lines.push(shape(window, style, line.text.clone(), &runs));
+                numbers.push(line.number.as_ref().map(|n| {
+                    let run = plain_run(style, n.len(), style.line_number);
+                    shape(window, style, n.clone(), &[run])
+                }));
+                icons.push(line.fold.filter(|f| f.visible).map(|mark| {
+                    let icon = if mark.collapsed {
+                        nv_icons::Icon::ChevronRight
+                    } else {
+                        nv_icons::Icon::ChevronDown
+                    };
+                    let text: SharedString = icon.glyph().to_string().into();
+                    let run = TextRun {
+                        font: font(nv_icons::FONT_FAMILY),
+                        ..plain_run(style, text.len(), style.fold_control)
+                    };
+                    let shaped =
+                        window
+                            .text_system()
+                            .shape_line(text, px(s.fold_size), &[run], None);
+                    let x = s.fold_x_center - shaped.width().as_f32() / 2.0;
+                    (shaped, x)
+                }));
+            }
+            let shaped = Rc::new(crate::sticky::StickyShaped {
+                lines,
+                numbers,
+                icons,
+            });
+            cache.shaped = Some(shaped.clone());
+            shaped
+        }
+    };
+    StickyPaint { shaped, tinted }
 }
 
 struct Shaped<'a>(&'a [(DisplayLine, ShapedLine)]);
@@ -902,7 +907,14 @@ impl Element for EditorElement {
                 &Shaped(&shaped),
                 &state,
             );
-            crate::sticky::attach_sticky(&mut plan, &mut view.editor, &style, &metrics, &state);
+            crate::sticky::attach_sticky_cached(
+                &mut plan,
+                &mut view.editor,
+                &style,
+                &metrics,
+                &state,
+                &mut view.sticky_cache,
+            );
             crate::overview::attach_overview(
                 &mut plan,
                 &view.editor,
@@ -916,11 +928,23 @@ impl Element for EditorElement {
                 (Some(s), Some(i)) => Some(i.min(s.lines.len() - 1)),
                 _ => None,
             };
-            let sticky = plan
-                .sticky
-                .as_ref()
-                .map(|s| sticky_paint(window, &style, &view.semantic_palette, s, view));
-            let sticky_lines = sticky.as_ref().map(|p| p.lines.clone()).unwrap_or_default();
+            let tinted: Vec<usize> = view
+                .pointer
+                .and_then(|p| view.sticky_line_at(p))
+                .into_iter()
+                .chain(view.sticky.focused)
+                .collect();
+            let sticky = plan.sticky.as_ref().map(|s| {
+                sticky_paint(
+                    window,
+                    &style,
+                    &view.semantic_palette,
+                    s,
+                    &mut view.sticky_cache,
+                    tinted,
+                )
+            });
+            let sticky_shaped = sticky.as_ref().map(|p| p.shaped.clone());
             view.minimap_stable = plan
                 .minimap
                 .map(|mm| mm.geometry.stable)
@@ -1021,7 +1045,7 @@ impl Element for EditorElement {
                 brackets,
                 rows_key: Some(key),
                 plan: plan.clone(),
-                sticky_lines,
+                sticky_shaped,
                 minimap: (minimap_key, minimap.clone()),
             });
             if first {

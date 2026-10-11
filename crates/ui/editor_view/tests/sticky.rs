@@ -56,7 +56,7 @@ fn plan(ed: &mut Editor, style: &EditorStyle, state: &ViewState) -> RenderPlan {
 
 fn sticky_at(ed: &mut Editor, scroll: f32, style: &EditorStyle, state: &ViewState) -> StickyPlan {
     ed.set_scroll_row(scroll);
-    plan(ed, style, state).sticky.expect("a widget")
+    std::rc::Rc::unwrap_or_clone(plan(ed, style, state).sticky.expect("a widget"))
 }
 
 #[test]
@@ -773,4 +773,29 @@ fn a_sticky_line_keeps_its_bracket_pair_colours() {
     }
     // `(`, `)` and `{` at 7, 8 and 10.
     assert_eq!(coloured, [7, 8, 10]);
+}
+
+#[gpui::test]
+fn identical_frames_build_the_widget_once_and_a_scroll_builds_it_again(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, STICKY);
+    scroll_to(&view, cx, 3.0);
+    let builds = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| v.sticky_builds())
+    };
+    let first = builds(&view, cx);
+    assert!(first >= 1);
+    repaint(cx);
+    repaint(cx);
+    assert_eq!(builds(&view, cx), first, "a repaint reuses the widget");
+    scroll_to(&view, cx, 4.0);
+    assert_eq!(builds(&view, cx), first + 1);
+    // An edit above the scopes does it again.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(0)));
+            type_into(ed, "x");
+        })
+    });
+    repaint(cx);
+    assert!(builds(&view, cx) > first + 1);
 }

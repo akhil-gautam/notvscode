@@ -155,7 +155,7 @@ pub(crate) struct LayoutSnapshot {
     pub rows_key: Option<RowsKey>,
     pub plan: std::rc::Rc<crate::plan::RenderPlan>,
     /// The sticky widget's lines, shaped, for clicks.
-    pub sticky_lines: Vec<ShapedLine>,
+    pub(crate) sticky_shaped: Option<Rc<crate::sticky::StickyShaped>>,
     pub minimap: (Option<MinimapKey>, MinimapFrame),
 }
 
@@ -342,6 +342,8 @@ pub struct EditorView {
     /// The overview ruler's marks of the last frame, with what they were made for.
     /// The last frame's render-whitespace marks.
     pub(crate) whitespace_cache: Rc<crate::whitespace::WhitespaceCache>,
+    /// The last frame's sticky scroll widget and its shaped lines.
+    pub(crate) sticky_cache: crate::sticky::StickyCache,
     /// The last frame's planned row text and runs.
     pub(crate) row_text_cache: Rc<crate::plan::RowTextCache>,
     pub(crate) overview_cache: Option<(
@@ -423,6 +425,7 @@ impl EditorView {
             sticky: Default::default(),
             sticky_epoch: 0,
             whitespace_cache: Rc::default(),
+            sticky_cache: Default::default(),
             row_text_cache: Rc::default(),
             overview_cache: None,
             highlight: Default::default(),
@@ -576,6 +579,7 @@ impl EditorView {
         self.overview_cache = None;
         self.whitespace_cache.clear();
         self.row_text_cache.clear();
+        self.sticky_cache.clear();
         if self.editor.folding_options() != self.folding_options() {
             self.sync_folding_options();
         }
@@ -609,6 +613,7 @@ impl EditorView {
         if palette != self.semantic_palette {
             // A shaped row keyed by a style number would keep the number's old paint.
             self.semantic_palette = palette;
+            self.sticky_cache.clear();
             self.cache.clear();
         }
         self.editor.set_semantic_tokens(tokens);
@@ -628,6 +633,7 @@ impl EditorView {
     pub fn set_decoration_state(&mut self, state: DecorationState, cx: &mut Context<Self>) {
         self.semantic_palette = state.palette;
         self.decorations = state.decorations;
+        self.sticky_cache.clear();
         self.cache.clear();
         cx.notify();
     }
@@ -665,6 +671,7 @@ impl EditorView {
         self.overview_cache = None;
         self.whitespace_cache.clear();
         self.row_text_cache.clear();
+        self.sticky_cache.clear();
         self.fold_press = None;
         self.sync_folding_options();
         self.sync_display_options();
@@ -725,6 +732,7 @@ impl EditorView {
         self.overview_cache = None;
         self.whitespace_cache.clear();
         self.row_text_cache.clear();
+        self.sticky_cache.clear();
         self.cache.clear();
         self.forget_rows();
         self.highlight = Default::default();
@@ -883,6 +891,12 @@ impl EditorView {
     /// frames reuse the last frame's.
     pub fn minimap_builds(&self) -> usize {
         self.minimap_builds
+    }
+
+    /// How many times the sticky scroll widget was built: frames that scroll to the same
+    /// place over the same text reuse it, and its shaped lines.
+    pub fn sticky_builds(&self) -> usize {
+        self.sticky_cache.builds()
     }
 
     /// How many planned rows had their text and style runs derived: frames that reuse the

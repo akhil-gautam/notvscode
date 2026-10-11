@@ -223,6 +223,8 @@ pub struct Editor {
         std::sync::Arc<Vec<crate::sticky::StickyNode>>,
     )>,
     pub(crate) sticky_builds: u64,
+    /// Bumped whenever the scope trees are dropped (a new syntax tree, a fold change).
+    pub(crate) sticky_epoch: u64,
     /// Rows a newline inserted after a visible row put inside a collapsed region: they show
     /// until the next refresh or fold operation sets the hidden rows from the model.
     pub(crate) fold_exposed: Vec<std::ops::Range<u32>>,
@@ -337,6 +339,7 @@ impl Editor {
             known_rows,
             sticky_models: Vec::new(),
             sticky_builds: 0,
+            sticky_epoch: 0,
             fold_exposed: Vec::new(),
             folding_refreshes: 0,
             word_wrap_override: None,
@@ -539,7 +542,7 @@ impl Editor {
         self.syntax_seen = self.syntax.generation();
         self.symbols = None;
         self.brackets.reset();
-        self.sticky_models.clear();
+        self.invalidate_sticky_models();
         self.highlight_cache = Default::default();
     }
 

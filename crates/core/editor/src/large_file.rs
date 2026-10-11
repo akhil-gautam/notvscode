@@ -54,7 +54,7 @@ impl Editor {
             self.display_map.set_wrap(&rope, None);
             self.folding = Default::default();
             self.fold_exposed.clear();
-            self.sticky_models.clear();
+            self.invalidate_sticky_models();
             self.push_hidden();
             self.highlight_cache = Default::default();
             self.set_scroll_row(self.scroll_row());

@@ -84,7 +84,139 @@ pub fn attach_sticky(
     m: &Metrics,
     state: &ViewState,
 ) {
-    plan.sticky = build_sticky(editor, style, m, state);
+    plan.sticky = build_sticky(editor, style, m, state).map(std::rc::Rc::new);
+    push_rects(plan, style);
+}
+
+/// What the widget's lines depend on: scrolling, an edit, a fold, a new scope tree, the
+/// pointer or shift over it, the sizes and the settings it reads. A frame with the same key
+/// reuses the last widget.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StickyKey {
+    editor: [u64; 5],
+    /// The scroll row and the viewport rows, as bits, and the cursor's line.
+    position: [u32; 3],
+    /// `stale`, `show_end_for` and `hover_numbers`.
+    pointer: (bool, Option<usize>, bool),
+    /// The row height, width, digit width, font size and the scroll the text follows.
+    sizes: [u32; 5],
+    settings: (
+        nv_settings::StickyModel,
+        u32,
+        bool,
+        LineNumbers,
+        ShowFoldingControls,
+    ),
+    flags: [bool; 6],
+}
+
+impl StickyKey {
+    fn new(editor: &Editor, style: &EditorStyle, m: &Metrics, state: &ViewState) -> Self {
+        let s = &style.display.sticky_scroll;
+        let head = editor.selections().primary().head;
+        Self {
+            editor: [
+                editor.version(),
+                editor.sticky_epoch(),
+                editor.display_generation(),
+                editor.semantic_generation(),
+                editor.diagnostics_generation(),
+            ],
+            position: [
+                editor.scroll_row().to_bits(),
+                editor.viewport_extent().to_bits(),
+                editor.rope().byte_to_line(head) as u32,
+            ],
+            pointer: (
+                state.sticky.stale,
+                state.sticky.show_end_for,
+                state.sticky.hover_numbers,
+            ),
+            sizes: [
+                m.line_height.to_bits(),
+                m.width.to_bits(),
+                m.digit_width.to_bits(),
+                state.font_size.to_bits(),
+                if s.scroll_with_editor {
+                    state.scroll_x
+                } else {
+                    0.0
+                }
+                .to_bits(),
+            ],
+            settings: (
+                s.default_model,
+                s.max_line_count,
+                s.scroll_with_editor,
+                style.display.line_numbers,
+                style.display.show_folding_controls,
+            ),
+            flags: [
+                s.enabled,
+                m.folding,
+                m.glyph_margin,
+                m.line_numbers,
+                style.brackets.enabled,
+                style.brackets.independent_color_pool,
+            ],
+        }
+    }
+}
+
+/// The shaped parts of the widget's lines: each line, its number and its fold icon with the
+/// icon's x.
+pub(crate) struct StickyShaped {
+    pub lines: Vec<gpui::ShapedLine>,
+    pub numbers: Vec<Option<gpui::ShapedLine>>,
+    pub icons: Vec<Option<(gpui::ShapedLine, f32)>>,
+}
+
+/// The last widget, its shaped lines and how many were built.
+#[derive(Default)]
+pub struct StickyCache {
+    key: Option<StickyKey>,
+    plan: Option<std::rc::Rc<StickyPlan>>,
+    pub(crate) shaped: Option<std::rc::Rc<StickyShaped>>,
+    builds: usize,
+}
+
+impl StickyCache {
+    /// How many times the widget was built.
+    pub fn builds(&self) -> usize {
+        self.builds
+    }
+
+    /// Forget the widget (a new style or text source shapes it differently).
+    pub fn clear(&mut self) {
+        self.key = None;
+        self.plan = None;
+        self.shaped = None;
+    }
+}
+
+/// [`attach_sticky`], reusing the last frame's widget when nothing it depends on changed.
+pub(crate) fn attach_sticky_cached(
+    plan: &mut RenderPlan,
+    editor: &mut Editor,
+    style: &EditorStyle,
+    m: &Metrics,
+    state: &ViewState,
+    cache: &mut StickyCache,
+) {
+    let key = StickyKey::new(editor, style, m, state);
+    if cache.key.as_ref() != Some(&key) {
+        cache.builds += 1;
+        cache.plan = build_sticky(editor, style, m, state).map(std::rc::Rc::new);
+        cache.shaped = None;
+        // Building may have changed what the key reads (a scope tree built, the stuck lines
+        // moving the scroll): the key is the state after it.
+        cache.key = Some(StickyKey::new(editor, style, m, state));
+    }
+    plan.sticky = cache.plan.clone();
+    push_rects(plan, style);
+}
+
+fn push_rects(plan: &mut RenderPlan, style: &EditorStyle) {
     let Some(s) = &plan.sticky else {
         return;
     };

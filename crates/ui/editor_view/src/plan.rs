@@ -1274,7 +1274,7 @@ pub struct RenderPlan {
     pub scroll_x: f32,
     /// The sticky scroll widget over the top of the rows; `None` when it is off or nothing
     /// sticks. Set by the caller from [`crate::sticky::build_sticky`] (it needs the style).
-    pub sticky: Option<crate::sticky::StickyPlan>,
+    pub sticky: Option<std::rc::Rc<crate::sticky::StickyPlan>>,
     /// The overview ruler in the vertical scrollbar's column. Set by the caller from
     /// [`crate::overview::attach_overview`] (it needs the style).
     pub overview: Option<crate::overview::OverviewPlan>,
