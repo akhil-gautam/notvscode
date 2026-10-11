@@ -643,3 +643,18 @@ fn the_cache_key_has_the_pixel_ratio() {
     hidpi.guides.scale = 2.0;
     assert_ne!(overview_key(&ed, &base, &M), overview_key(&ed, &hidpi, &M));
 }
+
+#[test]
+fn the_ruler_has_the_editor_background_only_beside_a_right_hand_minimap() {
+    // `l && u === "right" ? editorBackground : null`, unless the theme sets its own.
+    let ed = rows();
+    let mut style = style();
+    style.overview.background = None;
+    style.overview.editor_background = 0x1f1f1fff;
+    style.minimap.as_mut().expect("a minimap").side = nv_settings::MinimapSide::Right;
+    assert_eq!(overview(&ed, &style, &state()).background, Some(0x1f1f1fff));
+    style.minimap.as_mut().unwrap().side = nv_settings::MinimapSide::Left;
+    assert_eq!(overview(&ed, &style, &state()).background, None);
+    style.overview.background = Some(0x01020304);
+    assert_eq!(overview(&ed, &style, &state()).background, Some(0x01020304));
+}

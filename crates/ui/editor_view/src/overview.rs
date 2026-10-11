@@ -438,9 +438,11 @@ pub fn build_overview_with(
         cursors,
         border,
         background: style.overview.background.or_else(|| {
+            // The bundle needs the minimap on and on the right (`l && u === "right"`).
             style
                 .minimap
-                .is_some()
+                .as_ref()
+                .is_some_and(|m| m.side == nv_settings::MinimapSide::Right)
                 .then_some(style.overview.editor_background)
         }),
     })
