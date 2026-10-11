@@ -1115,12 +1115,8 @@ impl Workbench {
                                 "editor-split-n"
                             },
                             // `split-horizontal` splits to the right, `split-vertical` down
-                            // (`openSideBySideDirection`); Alt runs the other command.
-                            if self.side_by_side() == nv_workspace::grid::Direction::Down {
-                                Icon::SplitVertical
-                            } else {
-                                Icon::SplitHorizontal
-                            },
+                            // (`openSideBySideDirection`); Alt shows and runs the other one.
+                            self.split_button_icon(),
                             icon_fg,
                             hover,
                         )

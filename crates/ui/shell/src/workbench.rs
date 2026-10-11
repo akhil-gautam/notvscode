@@ -56,6 +56,8 @@ pub struct Workbench {
     /// last seen (only a change of the setting moves the bar after a command did).
     pub(crate) sidebar_position: crate::layout::SideBarPosition,
     pub(crate) sidebar_seen: crate::layout::SideBarPosition,
+    /// Alt is down (the editor title's split button shows its alternate action).
+    pub(crate) alt_held: bool,
     /// Whether the side bar's and the panel's "..." have no rows, by registry size
     /// (`usize::MAX` before the first scan).
     pub(crate) overflow_cache: std::cell::Cell<(usize, bool, bool)>,
@@ -383,6 +385,8 @@ impl Workbench {
                 // VS Code's Git extension reads the status again when the window gets focus.
                 wb.refresh_scm(window, cx);
             }
+            // A key released while another window had the focus is never seen here.
+            wb.alt_held = false;
             window.refresh();
             cx.notify();
         })
@@ -513,6 +517,7 @@ impl Workbench {
             ),
             sidebar_position,
             sidebar_seen: sidebar_position,
+            alt_held: false,
             overflow_cache: std::cell::Cell::new((usize::MAX, false, false)),
             chrome_bounds: Default::default(),
             panel_view: Default::default(),

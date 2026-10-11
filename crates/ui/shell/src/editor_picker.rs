@@ -403,6 +403,11 @@ impl Workbench {
         ev: &gpui::ModifiersChangedEvent,
         cx: &mut Context<Self>,
     ) {
+        // The split button shows its alternate action while Alt is held.
+        if self.alt_held != ev.modifiers.alt {
+            self.alt_held = ev.modifiers.alt;
+            cx.notify();
+        }
         if let Some(q) = &self.quick {
             q.picker
                 .update(cx, |p, cx| p.modifiers_changed(&ev.modifiers, cx));

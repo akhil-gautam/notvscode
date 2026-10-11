@@ -80,6 +80,24 @@ pub fn side_by_side_direction(setting: Option<&str>) -> Direction {
     }
 }
 
+/// The editor title's split button: its icon and the command a click runs. Alt swaps both for
+/// the alternate action's (`MenuEntryActionViewItem` with an `alt` action).
+pub fn split_button(direction: Direction, alt: bool) -> (nv_icons::Icon, &'static str) {
+    let icon = if (direction == Direction::Down) != alt {
+        nv_icons::Icon::SplitVertical
+    } else {
+        nv_icons::Icon::SplitHorizontal
+    };
+    (
+        icon,
+        if alt {
+            "workbench.action.splitEditorOrthogonal"
+        } else {
+            "workbench.action.splitEditor"
+        },
+    )
+}
+
 /// What Split Editor Orthogonal uses: the other one.
 pub fn orthogonal_direction(setting: Option<&str>) -> Direction {
     match side_by_side_direction(setting) {
@@ -136,6 +154,11 @@ impl Workbench {
     pub(crate) fn sync_split_sizing(&mut self) {
         let sizing = self.split_sizing();
         self.groups.set_split_sizing(sizing);
+    }
+
+    /// The split button's icon now.
+    pub fn split_button_icon(&self) -> nv_icons::Icon {
+        split_button(self.side_by_side(), self.alt_held).0
     }
 
     /// The direction Split Editor goes.

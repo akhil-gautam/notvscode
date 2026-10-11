@@ -838,3 +838,62 @@ fn the_overflow_buttons_scan_the_menu_table_once_not_every_frame(cx: &mut TestAp
         "twenty more frames scanned the table again"
     );
 }
+
+#[test]
+fn the_split_button_shows_the_alternate_command_icon_while_alt_is_held() {
+    use nv_icons::Icon;
+    use nv_workspace::grid::Direction::{Down, Right};
+    let split = nv_shell::editor_layout::split_button;
+    // `MenuEntryActionViewItem` with an `alt` action: the icon and the command swap with Alt.
+    assert_eq!(
+        split(Right, false),
+        (Icon::SplitHorizontal, "workbench.action.splitEditor")
+    );
+    assert_eq!(
+        split(Right, true),
+        (
+            Icon::SplitVertical,
+            "workbench.action.splitEditorOrthogonal"
+        )
+    );
+    assert_eq!(
+        split(Down, false),
+        (Icon::SplitVertical, "workbench.action.splitEditor")
+    );
+    assert_eq!(
+        split(Down, true),
+        (
+            Icon::SplitHorizontal,
+            "workbench.action.splitEditorOrthogonal"
+        )
+    );
+}
+
+#[gpui::test]
+fn holding_alt_swaps_the_split_buttons_icon_and_releasing_swaps_it_back(cx: &mut TestAppContext) {
+    use nv_icons::Icon;
+    let h = setup(cx);
+    open_files(&h, cx, &["a.txt"]);
+    let icon = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.split_button_icon())
+            .unwrap()
+    };
+    assert_eq!(icon(&h, cx), Icon::SplitHorizontal);
+    {
+        let mut vcx = VisualTestContext::from_window(h.any, cx);
+        vcx.simulate_modifiers_change(Modifiers::alt());
+    }
+    cx.run_until_parked();
+    assert_eq!(
+        icon(&h, cx),
+        Icon::SplitVertical,
+        "Alt held: the other split's icon"
+    );
+    {
+        let mut vcx = VisualTestContext::from_window(h.any, cx);
+        vcx.simulate_modifiers_change(Modifiers::none());
+    }
+    cx.run_until_parked();
+    assert_eq!(icon(&h, cx), Icon::SplitHorizontal, "released");
+}
