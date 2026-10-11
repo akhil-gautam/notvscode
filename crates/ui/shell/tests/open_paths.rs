@@ -103,31 +103,13 @@ fn files_follow_should_open_new_window_per_platform() {
     use OpenOrigin::{CommandLine, DockOrFinder, FileMenu};
     // `default`: macOS opens files in a new window only for the Dock (context 1); elsewhere
     // for everything but the menus and dialogs (contexts 2 and 3).
-    assert_eq!(
-        should_open_new_window(DockOrFinder, Tri::Default, Tri::Default, true).1,
-        true
-    );
-    assert_eq!(
-        should_open_new_window(CommandLine, Tri::Default, Tri::Default, true).1,
-        false
-    );
-    assert_eq!(
-        should_open_new_window(CommandLine, Tri::Default, Tri::Default, false).1,
-        true
-    );
-    assert_eq!(
-        should_open_new_window(FileMenu, Tri::Default, Tri::Default, false).1,
-        false
-    );
+    assert!(should_open_new_window(DockOrFinder, Tri::Default, Tri::Default, true).1);
+    assert!(!should_open_new_window(CommandLine, Tri::Default, Tri::Default, true).1);
+    assert!(should_open_new_window(CommandLine, Tri::Default, Tri::Default, false).1);
+    assert!(!should_open_new_window(FileMenu, Tri::Default, Tri::Default, false).1);
     // `on` and `off` decide.
-    assert_eq!(
-        should_open_new_window(FileMenu, Tri::On, Tri::Default, true).1,
-        true
-    );
-    assert_eq!(
-        should_open_new_window(DockOrFinder, Tri::Off, Tri::Default, true).1,
-        false
-    );
+    assert!(should_open_new_window(FileMenu, Tri::On, Tri::Default, true).1);
+    assert!(!should_open_new_window(DockOrFinder, Tri::Off, Tri::Default, true).1);
 }
 
 #[test]
