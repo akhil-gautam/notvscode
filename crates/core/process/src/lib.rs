@@ -7,7 +7,7 @@
 //! interactive login shell started from a terminal-launched app cannot stop itself fighting
 //! for that terminal.
 mod stream;
-pub use stream::{CancelToken, StreamEnd, Streamed, output_streaming};
+pub use stream::{CancelToken, StreamEnd, Streamed, output_streaming, output_streaming_capped};
 
 use std::{
     io::{self, Read},
@@ -87,7 +87,7 @@ impl GroupChild {
     /// `wait`, which sweeps then.
     pub fn kill(&mut self) {
         if !self.finished {
-            signal_group(self.child.id());
+            signal_group(self.child.id(), libc::SIGKILL);
         }
         let _ = self.child.kill();
         let deadline = Instant::now() + REAP_WAIT;
@@ -96,6 +96,14 @@ impl GroupChild {
                 Ok(Some(_)) | Err(_) => break,
                 Ok(None) => thread::sleep(Duration::from_millis(1)),
             }
+        }
+    }
+
+    /// SIGTERM the whole group: a request to stop that lets git remove its lock files. The
+    /// caller waits and falls back to [`kill_and_wait`](Self::kill_and_wait).
+    pub fn terminate_group(&self) {
+        if !self.finished {
+            signal_group(self.child.id(), libc::SIGTERM);
         }
     }
 
@@ -112,7 +120,7 @@ impl GroupChild {
         }
         // Each pass signals the members there are; one forked meanwhile gets the next.
         for _ in 0..SWEEPS {
-            if !signal_group(self.child.id()) {
+            if !signal_group(self.child.id(), libc::SIGKILL) {
                 return;
             }
             thread::sleep(Duration::from_millis(1));
@@ -128,8 +136,8 @@ const SWEEPS: usize = 20;
 /// How long [`GroupChild::kill`] waits for the killed child to exit.
 pub const REAP_WAIT: Duration = Duration::from_millis(100);
 
-/// SIGKILL process group `pgid`. False when it has no members left (or cannot be signalled).
-fn signal_group(pgid: u32) -> bool {
+/// Send `signal` to process group `pgid`. False when it has no members left (or cannot be signalled).
+fn signal_group(pgid: u32, signal: libc::c_int) -> bool {
     #[cfg(unix)]
     if let Ok(pgid) = libc::pid_t::try_from(pgid) {
         // SAFETY: killpg only sends a signal. The group id is a child's pid, never 0, -1 or
@@ -137,7 +145,7 @@ fn signal_group(pgid: u32) -> bool {
         // stays reserved; once the leader is reaped and the group empty, the id could in
         // principle be reused by a new group leader in the moment before this call, which is
         // the only (negligible) risk.
-        return unsafe { libc::killpg(pgid, libc::SIGKILL) } == 0;
+        return unsafe { libc::killpg(pgid, signal) } == 0;
     }
     false
 }
@@ -220,7 +228,10 @@ pub fn output_with_input(
             .take_stderr()
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
     );
-    let deadline = Instant::now() + timeout;
+    let now = Instant::now();
+    let deadline = now
+        .checked_add(timeout)
+        .unwrap_or_else(|| now + Duration::from_secs(100 * 365 * 24 * 3600));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,

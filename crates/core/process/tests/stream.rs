@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nv_process::{CancelToken, StreamEnd, output_streaming};
+use nv_process::{CancelToken, StreamEnd, output_streaming, output_streaming_capped};
 
 fn sh(script: &str) -> Command {
     let mut c = Command::new("/bin/sh");
@@ -32,10 +32,21 @@ fn pid_in(file: &Path) -> i32 {
     }
 }
 
+/// Whether `pid` is gone, allowing the moment it takes to be reaped (a zombie still answers
+/// signal 0).
 fn gone(pid: i32) -> bool {
-    // SAFETY: signal 0 only checks for existence.
-    let rc = unsafe { libc::kill(pid, 0) };
-    rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        // SAFETY: signal 0 only checks for existence.
+        let rc = unsafe { libc::kill(pid, 0) };
+        if rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -202,4 +213,124 @@ fn a_missing_program_is_an_io_error() {
     )
     .unwrap_err();
     assert_eq!(e.kind(), ErrorKind::NotFound);
+}
+
+/// Cancelling asks the process to stop (SIGTERM, as VS Code's `ChildProcess.kill()`), so git can
+/// remove its lock files; a SIGKILL would leave `index.lock` behind.
+#[test]
+fn cancel_lets_the_command_clean_up_its_lock_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("index.lock");
+    let pidfile = dir.path().join("pid");
+    let script = format!(
+        "trap 'rm -f {lock}; exit 143' TERM; touch {lock}; sleep 30 & echo $! > {pid}; wait",
+        lock = lock.display(),
+        pid = pidfile.display()
+    );
+    let token = CancelToken::new();
+    let t = token.clone();
+    let lock_seen = lock.clone();
+    thread::spawn(move || {
+        // Cancel once the script has taken its lock.
+        while !lock_seen.exists() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(100));
+        t.cancel();
+    });
+    let r = output_streaming(sh(&script), None, LONG, &token, &mut |_| {}).unwrap();
+    assert!(matches!(r.end, StreamEnd::Cancelled), "{:?}", r.end);
+    assert!(!lock.exists(), "the lock file was left behind");
+    assert!(gone(pid_in(&pidfile)));
+}
+
+#[test]
+fn a_command_that_ignores_the_request_is_killed_after_the_grace() {
+    let token = CancelToken::new();
+    let t = token.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(150));
+        t.cancel();
+    });
+    let start = Instant::now();
+    let r = output_streaming(
+        sh("trap '' TERM; while :; do sleep 1; done"),
+        None,
+        LONG,
+        &token,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(matches!(r.end, StreamEnd::Cancelled));
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn a_huge_timeout_does_not_panic() {
+    let r = output_streaming(
+        sh("echo hi"),
+        None,
+        Duration::MAX,
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(matches!(r.end, StreamEnd::Exited(_)));
+}
+
+#[test]
+fn a_long_unterminated_piece_is_never_cut_inside_a_character() {
+    // 2 bytes per character, so a cut at any fixed size can land inside one.
+    let mut pieces = Vec::new();
+    output_streaming(
+        sh("printf a >&2; i=0; while [ $i -lt 40000 ]; do printf '\\303\\251' >&2; i=$((i+1)); done"),
+        None,
+        LONG,
+        &CancelToken::new(),
+        &mut |p| pieces.push(p.to_string()),
+    )
+    .unwrap();
+    let all: String = pieces.concat();
+    assert!(
+        pieces.len() > 1,
+        "the piece was long enough to be flushed early"
+    );
+    assert!(!all.contains('\u{fffd}'));
+    assert_eq!(all.chars().count(), 40001);
+}
+
+#[test]
+fn captures_are_bounded_and_keep_what_classification_needs() {
+    let mut seen = 0usize;
+    let r = output_streaming_capped(
+        sh("i=0; while [ $i -lt 3000 ]; do echo \"out line $i\"; echo \"err line $i\" >&2; i=$((i+1)); done; echo 'fatal: the end' >&2"),
+        None,
+        LONG,
+        &CancelToken::new(),
+        2000,
+        &mut |p| seen += p.len(),
+    )
+    .unwrap();
+    assert!(r.truncated);
+    assert!(r.stdout.len() <= 2000 && r.stderr.len() <= 2000 + 64);
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(err.starts_with("err line 0"), "{err}");
+    assert!(err.trim_end().ends_with("fatal: the end"), "{err}");
+    assert!(String::from_utf8_lossy(&r.stdout).starts_with("out line 0"));
+    // The callback still saw all of stderr.
+    assert!(seen > 30_000);
+    // Under the bound nothing is cut.
+    let r = output_streaming(
+        sh("echo a; echo b >&2"),
+        None,
+        LONG,
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(!r.truncated);
 }
