@@ -319,29 +319,37 @@ impl BackupStore {
     /// there and the older goes: a relaunch after a crash brings back the newer text, and no
     /// copy is left in a folder no window reads. (VS Code's `moveBackupFolder`, MAIN 492400,
     /// moves the window's folder over the workspace's and keeps the old one as an empty
-    /// window's backup; here the folder holds one backup per key.)
-    pub fn move_key(&self, from: &str, to: &str, key: &BackupKey) -> Move {
+    /// window's backup; here the folder holds one backup per key.) An untitled backup never
+    /// lands on a number that `taken` refuses (an open untitled document's, whose own backup
+    /// would be written over it).
+    pub fn move_key(
+        &self,
+        from: &str,
+        to: &str,
+        key: &BackupKey,
+        taken: &dyn Fn(u32) -> bool,
+    ) -> Move {
         let (src, dst) = (self.path(from, key), self.path(to, key));
         let written = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
         let Some(src_written) = written(&src) else {
             return Move::Stayed;
         };
-        if let Some(dst_written) = written(&dst) {
-            match key {
-                // A number names a document, not a version of one: the other folder's
-                // "Untitled-N" is another text, and this one takes a number it does not use.
-                BackupKey::Untitled(n) => {
-                    return match self.renumber_untitled(from, *n, to, &|_| false) {
-                        Some(m) => Move::Moved(BackupKey::Untitled(m)),
-                        None => Move::Stayed,
-                    };
-                }
-                BackupKey::File(_) if dst_written > src_written => {
-                    self.discard(from, key);
-                    return Move::Superseded;
-                }
-                BackupKey::File(_) => {}
+        let dst_written = written(&dst);
+        match key {
+            // A number names a document, not a version of one: the other folder's
+            // "Untitled-N", or an open document's, is another text, and this one takes a
+            // number neither uses.
+            BackupKey::Untitled(n) if dst_written.is_some() || taken(*n) => {
+                return match self.renumber_untitled(from, *n, to, taken) {
+                    Some(m) => Move::Moved(BackupKey::Untitled(m)),
+                    None => Move::Stayed,
+                };
             }
+            BackupKey::File(_) if dst_written.is_some_and(|d| d > src_written) => {
+                self.discard(from, key);
+                return Move::Superseded;
+            }
+            _ => {}
         }
         if fs::create_dir_all(self.dir(to)).is_err() {
             return Move::Stayed;

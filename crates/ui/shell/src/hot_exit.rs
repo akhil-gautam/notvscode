@@ -269,7 +269,7 @@ pub(crate) struct HotExitState {
     /// folder window removes. A folder's backup folder can be shared with another window of
     /// the same folder, so it is never removed as a whole.
     owned: HashSet<Located>,
-    /// The backup folders already restored in this window.
+    /// The backup folders restored in this window since it last came to them.
     restored_dirs: HashSet<String>,
 }
 
@@ -570,7 +570,8 @@ impl Workbench {
                 }
                 None => {
                     let was_unrestored = self.hot_exit.unrestored.remove(&from);
-                    match store.move_key(old, &new, &key) {
+                    let open: Vec<u32> = self.documents.iter().filter_map(|d| d.untitled).collect();
+                    match store.move_key(old, &new, &key, &|m| open.contains(&m)) {
                         Move::Moved(moved) => {
                             let to = (new.clone(), moved);
                             if was_unrestored {
@@ -591,6 +592,13 @@ impl Workbench {
                 }
             }
         }
+    }
+
+    /// The window left the backup folder `dir` (it switched to another folder or closed
+    /// its folder): coming back to it restores its backups again, as the window reload of a
+    /// folder switch does in VS Code (`restoreBackups` runs for the new workspace).
+    pub(crate) fn left_backup_dir(&mut self, dir: &str) {
+        self.hot_exit.restored_dirs.remove(dir);
     }
 
     /// The window is closing or the app quitting (`handleModifiedBeforeShutdown`): the

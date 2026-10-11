@@ -235,11 +235,14 @@ fn written_ago(root: &Path, window: &str, secs: u64) {
 fn a_backup_moves_between_folders() {
     let (_d, s) = store();
     s.write("old", &key(), &meta(1), "text").unwrap();
-    assert_eq!(s.move_key("old", "new", &key()), Move::Moved(key()));
+    assert_eq!(
+        s.move_key("old", "new", &key(), &|_| false),
+        Move::Moved(key())
+    );
     assert_eq!(s.read("new", &key()).unwrap().1, "text");
     assert_eq!(s.read("old", &key()), None);
     assert_eq!(
-        s.move_key("old", "new", &key()),
+        s.move_key("old", "new", &key(), &|_| false),
         Move::Stayed,
         "nothing left"
     );
@@ -256,7 +259,10 @@ fn a_moved_backup_newer_than_the_other_folders_replaces_it() {
     s.write("new", &key(), &meta(1), "older").unwrap();
     written_ago(&root, "new", 60);
     s.write("old", &key(), &meta(2), "newer").unwrap();
-    assert_eq!(s.move_key("old", "new", &key()), Move::Moved(key()));
+    assert_eq!(
+        s.move_key("old", "new", &key(), &|_| false),
+        Move::Moved(key())
+    );
     assert_eq!(s.read("new", &key()).unwrap().1, "newer");
     assert_eq!(s.read("old", &key()), None);
     assert!(!root.join("old").exists(), "the emptied folder goes");
@@ -269,7 +275,10 @@ fn a_moved_backup_older_than_the_other_folders_gives_way_to_it() {
     s.write("old", &key(), &meta(1), "older").unwrap();
     written_ago(&root, "old", 60);
     s.write("new", &key(), &meta(2), "newer").unwrap();
-    assert_eq!(s.move_key("old", "new", &key()), Move::Superseded);
+    assert_eq!(
+        s.move_key("old", "new", &key(), &|_| false),
+        Move::Superseded
+    );
     assert_eq!(s.read("new", &key()).unwrap().1, "newer");
     assert_eq!(s.read("old", &key()), None, "no older copy is left behind");
     assert!(!root.join("old").exists(), "the emptied folder goes");
@@ -286,7 +295,7 @@ fn an_untitled_backup_never_replaces_another_documents_of_the_same_number() {
     // The numbers are documents, not versions of one: both texts stay, the moved one under
     // a number the folder does not use.
     assert_eq!(
-        s.move_key("old", "new", &one),
+        s.move_key("old", "new", &one, &|_| false),
         Move::Moved(BackupKey::Untitled(3))
     );
     assert_eq!(s.read("new", &one).unwrap().1, "theirs");
@@ -403,4 +412,26 @@ fn a_backup_folder_whose_folder_no_backup_names_stays() {
         .unwrap();
     assert!(s.rehome_gone_folders().is_empty());
     assert_eq!(s.list(&folder_dir(&gone)).len(), 2);
+}
+
+// P7C-FWA-7 (R4-2): a moved untitled backup never takes the number of an open untitled
+// document (whose own backup would be written over it), even when the other folder holds no
+// backup of that number.
+
+#[test]
+fn a_moved_untitled_backup_avoids_the_numbers_of_open_documents() {
+    let (_d, s) = store();
+    let one = BackupKey::Untitled(1);
+    s.write("old", &one, &meta(1), "mine").unwrap();
+    s.write("new", &BackupKey::Untitled(2), &meta(1), "theirs")
+        .unwrap();
+    let open = [1, 3];
+    assert_eq!(
+        s.move_key("old", "new", &one, &|n| open.contains(&n)),
+        Move::Moved(BackupKey::Untitled(4))
+    );
+    let (m, text) = s.read("new", &BackupKey::Untitled(4)).unwrap();
+    assert_eq!((m.resource.as_str(), text.as_str()), ("untitled:4", "mine"));
+    assert_eq!(s.read("new", &one), None);
+    assert!(s.list("old").is_empty());
 }

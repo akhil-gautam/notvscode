@@ -345,6 +345,9 @@ impl Workbench {
         self.folder = Some(folder.clone());
         // The window's backups are the folder's now: those of the open editors follow.
         self.backup_dir_changed(&backup_dir, window, cx);
+        if switching {
+            self.left_backup_dir(&backup_dir);
+        }
         // Review Focus 2: Workspace Trust is decided from the store before anything the
         // folder controls starts or is read: its settings, its language servers, Git and
         // terminals. A different folder first closes every gate and forgets the old folder's
@@ -407,7 +410,9 @@ impl Workbench {
 
     /// Back to an empty window once the folder's editors are closed.
     fn forget_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let backup_dir = self.backup_id();
         self.folder = None;
+        self.left_backup_dir(&backup_dir);
         // The folder's gates close and its settings go first; an empty window then follows
         // `security.workspace.trust.emptyWindow`.
         self.fence_folder_switch(window, cx);

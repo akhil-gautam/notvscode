@@ -1913,3 +1913,37 @@ fn the_unsaved_text_of_a_folder_that_is_gone_opens_in_an_empty_window_at_the_nex
         Some(("unsaved disk\n".to_string(), true))
     );
 }
+
+// P7C-FWA-7 (M3): a window that leaves a folder and comes back to it restores the folder's
+// backups again (in VS Code a folder switch reloads the window, and `restoreBackups` runs).
+
+#[gpui::test]
+fn coming_back_to_a_folder_brings_back_what_could_not_be_restored_the_first_time(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let (a, b) = (h.dir.join("proj_a"), h.dir.join("proj_b"));
+    std::fs::create_dir_all(&b).unwrap();
+    // A backup of a path that is a folder at the first restore: nothing to open it as.
+    let notes = a.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    write_backup(
+        &root,
+        &nv_workspace::backup::folder_dir(&a),
+        BackupKey::File(notes.clone()),
+        "utf8",
+        "unsaved\n",
+    );
+    open_folder_in(h.window, cx, &a);
+    assert_eq!(dirty_text(h.window, cx, "notes"), None);
+    open_folder_in(h.window, cx, &b);
+    // Now it is a file again, and the window comes back to A.
+    std::fs::remove_dir(&notes).unwrap();
+    std::fs::write(&notes, "disk\n").unwrap();
+    open_folder_in(h.window, cx, &a);
+    assert_eq!(
+        dirty_text(h.window, cx, "notes"),
+        Some(("unsaved\n".to_string(), true)),
+        "A's backups were not restored again"
+    );
+}
