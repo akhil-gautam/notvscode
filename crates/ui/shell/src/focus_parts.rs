@@ -153,8 +153,24 @@ impl Workbench {
     /// `workbench.action.toggleFullScreen`.
     pub fn toggle_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.toggle_fullscreen();
-        self.fullscreen = window.is_fullscreen();
+        self.note_full_screen(window, cx);
         cx.notify();
+    }
+
+    /// The window's full-screen state, taken when it may have changed (a resize, or the
+    /// command): leaving full screen while Zen Mode is what entered it leaves Zen Mode
+    /// (bundle `onFullscreenChanged`: `transitionedToFullScreen && isZenModeActive() &&
+    /// toggleZenMode()`). Nothing polls it per frame.
+    pub(crate) fn note_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = window.is_fullscreen();
+        if now == self.fullscreen {
+            return;
+        }
+        self.fullscreen = now;
+        cx.notify();
+        if !now && self.zen.as_ref().is_some_and(|zen| zen.exit.to_full_screen) {
+            self.leave_zen_mode(window, cx);
+        }
     }
 }
 

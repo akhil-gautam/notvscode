@@ -390,8 +390,12 @@ impl Workbench {
         })
         .detach();
         // A moved or resized window is a changed session.
-        cx.observe_window_bounds(window, |wb: &mut Self, _, cx| wb.note_session_dirty(cx))
-            .detach();
+        // (Entering or leaving full screen resizes the window: that is where it is noticed.)
+        cx.observe_window_bounds(window, |wb: &mut Self, window, cx| {
+            wb.note_full_screen(window, cx);
+            wb.note_session_dirty(cx);
+        })
+        .detach();
         window
             .observe_window_visibility(|visibility, window, _| {
                 if visibility == WindowVisibility::Visible {

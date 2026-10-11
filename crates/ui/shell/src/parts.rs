@@ -1475,7 +1475,6 @@ impl Render for Workbench {
         self.renders += 1;
         self.sync_status_bar_setting();
         self.sync_chrome_settings();
-        self.fullscreen = window.is_fullscreen();
         self.sync_menu_state(cx);
         // One frame passed: the editor views painted from here on are the visible ones.
         nv_editor_view::frame_clock::advance_frame(window, cx);

@@ -235,7 +235,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn leave_zen_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn leave_zen_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(zen) = self.zen.take() else { return };
         let exit = zen.exit;
         if exit.was_panel {

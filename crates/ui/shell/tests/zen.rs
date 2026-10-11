@@ -228,6 +228,57 @@ fn zen_mode_does_not_leave_full_screen_when_it_was_not_the_one_that_entered_it(
     assert!(full(&h, cx), "and does not leave it");
 }
 
+/// The window's own fullscreen change (the green button, the OS): the platform toggles and
+/// reports a resize, as macOS does.
+fn leave_full_screen_from_the_os(h: &Harness, cx: &mut TestAppContext) {
+    h.window
+        .update(cx, |_, window, _| window.toggle_fullscreen())
+        .unwrap();
+    VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(1200.), px(800.)));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn leaving_full_screen_while_zen_entered_it_leaves_zen_mode(cx: &mut TestAppContext) {
+    // Bundle `onFullscreenChanged`: `transitionedToFullScreen && isZenModeActive() &&
+    // toggleZenMode()`.
+    let h = setup(cx);
+    open_a(&h, cx);
+    let before = parts(&h, cx);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(full(&h, cx) && h.context_true(cx, "inZenMode"));
+    run(&h, cx, "workbench.action.toggleFullScreen");
+    assert!(!full(&h, cx));
+    assert!(!h.context_true(cx, "inZenMode"), "Zen Mode is left");
+    assert_eq!(parts(&h, cx), before, "and the parts are back");
+    assert!(!centered(&h, cx), "and the layout is not centered");
+}
+
+#[gpui::test]
+fn the_os_leaving_full_screen_also_leaves_zen_mode(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    let before = parts(&h, cx);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(full(&h, cx));
+    leave_full_screen_from_the_os(&h, cx);
+    assert!(!full(&h, cx));
+    assert!(!h.context_true(cx, "inZenMode"));
+    assert_eq!(parts(&h, cx), before);
+    assert!(!h.context_true(cx, "isFullscreen"));
+}
+
+#[gpui::test]
+fn leaving_full_screen_keeps_zen_mode_that_did_not_enter_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleFullScreen");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    leave_full_screen_from_the_os(&h, cx);
+    assert!(!full(&h, cx));
+    assert!(h.context_true(cx, "inZenMode"), "full screen was not Zen's");
+}
+
 #[gpui::test]
 fn zen_mode_keeps_do_not_disturb_that_was_already_on(cx: &mut TestAppContext) {
     let h = setup(cx);
