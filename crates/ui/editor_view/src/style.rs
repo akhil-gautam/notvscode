@@ -400,6 +400,8 @@ pub struct MinimapStyle {
     pub selection: Hsla,
     /// `minimap.findMatchHighlight`.
     pub find: Hsla,
+    /// `minimap.background`; unset, the editor's background fills the minimap.
+    pub background: Option<Hsla>,
 }
 
 /// `Minimap._hideDelayedScheduler`: how long an `autohide: scroll` minimap stays after the
@@ -449,7 +451,13 @@ impl MinimapStyle {
             slider_active: color("minimapSlider.activeBackground"),
             selection: color("minimap.selectionHighlight"),
             find: color("minimap.findMatchHighlight"),
+            background: theme.color("minimap.background").map(hsla),
         }
+    }
+
+    /// What the minimap is filled with before its text (`_getMinimapBackground`).
+    pub fn fill(&self, editor_background: Hsla) -> Hsla {
+        self.background.unwrap_or(editor_background)
     }
 }
 

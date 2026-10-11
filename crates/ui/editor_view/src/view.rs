@@ -321,6 +321,8 @@ pub struct EditorView {
     pub(crate) inline_hover: Option<u64>,
     /// The pointer is over the gutter: expanded folding controls show.
     pub(crate) fold_hover: bool,
+    /// The fold control under the pointer, whose cell has a tooltip.
+    pub(crate) fold_tooltip: Option<crate::fold::FoldTooltip>,
     /// The press a release may complete into a fold toggle.
     pub(crate) fold_press: Option<crate::fold::FoldPress>,
     /// Bumped by every change the 200ms schedulers wait out; a timer that finds its number
@@ -409,6 +411,7 @@ impl EditorView {
             inline_items: Default::default(),
             inline_hover: None,
             fold_hover: false,
+            fold_tooltip: None,
             fold_press: None,
             fold_reveal_epoch: 0,
             fold_refresh_epoch: 0,
@@ -1450,6 +1453,7 @@ impl EditorView {
             self.scrollbars.mouse_leave(now);
             self.pointer = None;
             self.fold_pointer_moved(None);
+            self.update_fold_tooltip(None);
             self.sticky_pointer_moved(None, false);
             self.minimap_hover = false;
             self.inline_mouse_leave(cx);
@@ -1477,6 +1481,9 @@ impl EditorView {
         self.report_mouse_hover(hover, cx);
         self.inline_mouse_move(ev.position, ev.pressed_button.is_some(), cx);
         if self.fold_pointer_moved(Some(ev.position)) {
+            cx.notify();
+        }
+        if self.update_fold_tooltip(Some(ev.position)) {
             cx.notify();
         }
         if self.message.is_some() {
@@ -1985,6 +1992,10 @@ impl EditorView {
     /// inside a zone of another scrolls alone.
     fn on_scroll(&mut self, ev: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        // The rows move under the pointer: its tooltip target waits for the next move.
+        if self.update_fold_tooltip(None) {
+            cx.notify();
+        }
         let lh = self.font_at(self.zoom_applied).1;
         if self.style.display.mouse_wheel_zoom && self.wheel_zoom(ev, lh, cx) {
             return;
@@ -2164,6 +2175,7 @@ impl Render for EditorView {
                     .child(EditorElement::new(cx.entity())),
             )
             .children(zones)
+            .children(self.render_fold_tooltip())
             .children(message)
             .children(content_widgets)
             .children(find_widget)

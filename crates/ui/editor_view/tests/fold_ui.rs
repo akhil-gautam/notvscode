@@ -629,3 +629,39 @@ fn the_tooltip_says_expand_for_collapsed_and_collapse_for_expanded(cx: &mut Test
         Some("Click to expand the range.")
     );
 }
+
+fn tip_bounds(cx: &mut VisualTestContext) -> Option<gpui::Bounds<Pixels>> {
+    repaint(cx);
+    cx.debug_bounds("fold-tooltip")
+}
+
+#[gpui::test]
+fn the_pointer_over_a_fold_control_puts_the_tooltip_on_that_row_of_the_lane(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = open(cx, TREE);
+    repaint(cx);
+    assert_eq!(tip_bounds(cx), None);
+    // Row 1 starts a region.
+    cx.simulate_mouse_move(lane(1, 6.0), None, Modifiers::default());
+    let b = tip_bounds(cx).expect("a tooltip target over row 1");
+    assert_eq!(b.origin.y, px(ROW));
+    assert_eq!(b.size.height, px(ROW));
+    assert!(b.contains(&lane(1, 6.0)));
+    // Row 2 starts none; text is no lane.
+    cx.simulate_mouse_move(lane(2, 6.0), None, Modifiers::default());
+    assert_eq!(tip_bounds(cx), None);
+    cx.simulate_mouse_move(lane(1, 6.0), None, Modifiers::default());
+    assert!(tip_bounds(cx).is_some());
+    cx.simulate_mouse_move(text_at(1, 20.0), None, Modifiers::default());
+    assert_eq!(tip_bounds(cx), None);
+    // The target takes no press: a click on the control still folds.
+    cx.simulate_mouse_move(lane(1, 6.0), None, Modifiers::default());
+    repaint(cx);
+    press(cx, lane(1, 6.0), Modifiers::default(), MouseButton::Left);
+    cx.simulate_mouse_up(lane(1, 6.0), MouseButton::Left, Modifiers::default());
+    assert!(
+        view.read_with(cx, |v, _| v.editor().folding().regions()[1].collapsed),
+        "the press went through"
+    );
+}

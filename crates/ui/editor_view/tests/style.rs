@@ -66,3 +66,20 @@ fn quick_diff_and_diff_editor_colours_come_from_the_theme() {
         Some(hex(0xf470674d))
     );
 }
+
+#[test]
+fn the_minimap_fill_is_its_theme_colour_else_the_editor_background() {
+    // `_getMinimapBackground`: `minimap.background`, else the editor's background.
+    let editor = EditorStyle::from_theme(&Theme::dark_2026());
+    let mm = editor.minimap.clone().expect("a minimap");
+    assert_eq!(mm.background, None);
+    assert_eq!(mm.fill(editor.background), editor.background);
+    let tinted = nv_editor_view::MinimapStyle {
+        background: Some(gpui::hsla(0.5, 0.5, 0.5, 1.0)),
+        ..mm
+    };
+    assert_eq!(
+        tinted.fill(editor.background),
+        gpui::hsla(0.5, 0.5, 0.5, 1.0)
+    );
+}

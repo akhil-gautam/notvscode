@@ -341,3 +341,39 @@ fn a_fold_without_an_edit_refreshes_the_minimap_rows(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| v.editor().version()), version);
     assert_ne!(runs(cx), open, "the folded rows are gone from the minimap");
 }
+
+#[gpui::test]
+fn the_pointer_over_a_left_minimap_is_not_over_the_gutter(cx: &mut TestAppContext) {
+    // The minimap's columns are left of the gutter with `side: left`; the controls expand
+    // (`mouseover`) only over the gutter itself.
+    let mut style = style(MinimapAutohide::None);
+    style.minimap.as_mut().unwrap().side = MinimapSide::Left;
+    style.display.show_folding_controls = nv_settings::ShowFoldingControls::Mouseover;
+    let body = "fn a() {\n    b();\n}\n".repeat(40);
+    let (view, cx) = open(cx, &format!("|{body}"), style);
+    let marks = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {
+        frame(cx);
+        view.read_with(cx, |v, _| {
+            v.last_plan()
+                .expect("painted")
+                .fold_marks
+                .iter()
+                .filter(|m| m.visible)
+                .count()
+        })
+    };
+    let over_minimap = minimap_point(&view, cx);
+    move_to(cx, over_minimap);
+    assert_eq!(marks(&view, cx), 0, "only the expanded ones show over it");
+    // Just right of the minimap is the gutter.
+    let gutter = view.read_with(cx, |v, _| {
+        let mm = v.last_plan().and_then(|p| p.minimap).expect("minimap");
+        let b = v.last_bounds().expect("bounds");
+        point(
+            b.origin.x + px(mm.x + mm.width + 10.0),
+            b.origin.y + px(5.0),
+        )
+    });
+    move_to(cx, gutter);
+    assert!(marks(&view, cx) > 0, "over the gutter they all show");
+}

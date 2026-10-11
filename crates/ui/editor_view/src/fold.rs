@@ -3,7 +3,11 @@
 //! pointer over the gutter, and the two 200ms schedulers (reveal the cursor, refresh the
 //! provider).
 use crate::{EditorView, plan};
-use gpui::{Context, Modifiers, MouseButton, Pixels, Point, SharedString};
+use gpui::{
+    AnyElement, AppContext, Context, InteractiveElement, IntoElement, Modifiers, MouseButton,
+    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px,
+};
 use nv_editor::folding::{FoldingModel, FoldingOptions};
 use nv_settings::ShowFoldingControls;
 use nv_widgets::busy;
@@ -19,6 +23,37 @@ const LANE_DEAD_ZONE: f32 = 4.0;
 pub(crate) struct FoldPress {
     row: u32,
     icon: bool,
+}
+
+/// Where the pointer rests over a fold control, in view coordinates: the lane's cell of that
+/// row, which shows the control's tooltip (the bundle's `title` on the control's cell).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FoldTooltip {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    text: SharedString,
+}
+
+/// The tooltip's view.
+struct FoldTip {
+    text: SharedString,
+    style: crate::style::MessageStyle,
+}
+
+impl Render for FoldTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .text_size(px(12.))
+            .border_1()
+            .border_color(self.style.foreground.opacity(0.3))
+            .bg(self.style.background)
+            .text_color(self.style.foreground)
+            .child(self.text.clone())
+    }
 }
 
 /// What a window position is, for folding.
@@ -193,15 +228,66 @@ impl EditorView {
         })
     }
 
+    /// The tooltip target under the pointer (`None` when it is not on a control).
+    pub(crate) fn update_fold_tooltip(&mut self, position: Option<Point<Pixels>>) -> bool {
+        let target = position.and_then(|p| {
+            let text = self.fold_tooltip_at(p)?;
+            let l = self.layout.as_ref()?;
+            let gutter = l.metrics.gutter(plan::line_count(&self.editor));
+            let y = (p.y - l.bounds.origin.y).as_f32();
+            let row = self
+                .editor
+                .row_at_layout(self.editor.scroll_row() + y / l.metrics.line_height);
+            Some(FoldTooltip {
+                left: gutter.decorations_left,
+                top: (self.editor.layout_row(row) - self.editor.scroll_row())
+                    * l.metrics.line_height,
+                width: gutter.decorations_width,
+                height: l.metrics.line_height,
+                text,
+            })
+        });
+        let changed = self.fold_tooltip != target;
+        self.fold_tooltip = target;
+        changed
+    }
+
+    /// An empty box over the hovered control's cell that carries its tooltip. It takes no
+    /// presses: the editor's own handlers see them as they do under the other overlays.
+    pub(crate) fn render_fold_tooltip(&self) -> Option<AnyElement> {
+        let t = self.fold_tooltip.as_ref()?;
+        let (text, style) = (t.text.clone(), self.style.message.clone());
+        Some(
+            div()
+                .id("fold-tooltip")
+                .debug_selector(|| "fold-tooltip".into())
+                .absolute()
+                .left(px(t.left))
+                .top(px(t.top))
+                .w(px(t.width))
+                .h(px(t.height))
+                .tooltip(move |_, cx| {
+                    cx.new(|_| FoldTip {
+                        text: text.clone(),
+                        style: style.clone(),
+                    })
+                    .into()
+                })
+                .into_any_element(),
+        )
+    }
+
     /// The pointer over the gutter shows the expanded controls (`mouseover`).
     pub(crate) fn fold_pointer_moved(&mut self, position: Option<Point<Pixels>>) -> bool {
         let over = position.is_some_and(|p| {
             self.layout.as_ref().is_some_and(|l| {
                 let x = (p.x - l.bounds.origin.x).as_f32();
                 let y = (p.y - l.bounds.origin.y).as_f32();
+                // A left-hand minimap's columns are before the gutter, but not part of it.
                 (0.0..l.text_x).contains(&x) && (0.0..l.metrics.height).contains(&y)
             })
-        }) && self.style.display.show_folding_controls == ShowFoldingControls::Mouseover;
+        }) && position.is_some_and(|p| self.minimap_at(p).is_none())
+            && self.style.display.show_folding_controls == ShowFoldingControls::Mouseover;
         std::mem::replace(&mut self.fold_hover, over) != over
     }
 

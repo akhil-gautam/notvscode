@@ -1391,6 +1391,20 @@ impl Element for EditorElement {
             // `.minimap{z-index:5}` is above `.sticky-widget{z-index:4}`.
             if let Some(mm) = &plan.minimap {
                 if prepaint.minimap_visible {
+                    // The canvas is opaque: the gutter, the margin and the bands behind a
+                    // left-hand minimap do not show through its translucent characters.
+                    if let Some(ms) = &style.minimap {
+                        let r = plan::Rect::new(
+                            RectKind::Selection,
+                            mm.x,
+                            0.0,
+                            mm.width,
+                            bounds.size.height.as_f32(),
+                        );
+                        let mut q = quad(&r);
+                        q.background = ms.fill(style.background).into();
+                        window.paint_quad(q);
+                    }
                     let runs = (mm.start_row..)
                         .zip(prepaint.minimap.iter())
                         .flat_map(|(row, runs)| runs.iter().map(move |r| mm.place(row, r)));
