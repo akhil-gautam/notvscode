@@ -77,3 +77,42 @@ fn a_zone_at_the_end_of_the_text_and_on_an_empty_text() {
     assert_eq!(ed.layout_rows(), 3.0);
     assert_eq!(ed.row_at_layout(2.5), 0);
 }
+
+#[test]
+fn the_row_at_a_layout_position_builds_no_zone_layout() {
+    let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let mut ed = editor(&format!("|{text}"));
+    ed.add_zone(ed.rope().line_to_byte(100), 3.0);
+    ed.add_zone(ed.rope().line_to_byte(100), 2.0);
+    ed.add_zone(ed.rope().line_to_byte(150), 4.0);
+    let built = ed.zone_layouts_built();
+    // Rows 0..=100 are above the zones, 101.. are 5 further down, 151.. 9.
+    assert_eq!(ed.row_at_layout(50.5), 50);
+    assert_eq!(ed.row_at_layout(100.9), 100);
+    assert_eq!(ed.row_at_layout(105.9), 100, "inside the zones: the row above");
+    assert_eq!(ed.row_at_layout(106.0), 101);
+    assert_eq!(ed.row_at_layout(155.9), 150);
+    assert_eq!(ed.row_at_layout(159.9), 150, "inside the third zone");
+    assert_eq!(ed.row_at_layout(160.0), 151);
+    assert_eq!(ed.row_at_layout(9999.0), 200);
+    assert_eq!(ed.row_at_layout(-1.0), 0);
+    assert_eq!(ed.zone_layouts_built(), built, "no Vec was built");
+}
+
+#[test]
+fn setting_the_wrap_it_already_has_does_no_layout_work() {
+    use nv_display::{WordBreak, WrapIndent, WrapSpec};
+    let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
+    let mut ed = editor(&format!("|{text}"));
+    ed.add_zone(ed.rope().line_to_byte(10), 3.0);
+    let spec = WrapSpec {
+        column: 40,
+        indent: WrapIndent::None,
+        word_break: WordBreak::Normal,
+        tab_size: 4,
+    };
+    ed.set_wrap(Some(spec));
+    let built = ed.zone_layouts_built();
+    assert!(!ed.set_wrap(Some(spec)));
+    assert_eq!(ed.zone_layouts_built(), built, "an unchanged spec re-wraps nothing");
+}

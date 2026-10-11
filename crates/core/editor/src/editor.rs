@@ -199,6 +199,8 @@ pub struct Editor {
     pub(crate) injection_owners: Vec<crate::InjectOwner>,
     /// The fold placeholder's text, one allocation for every collapsed region.
     pub(crate) fold_placeholder: std::sync::Arc<str>,
+    /// How many times [`Editor::zones`] built the zone layout (tests count it).
+    pub(crate) zone_layouts: std::cell::Cell<u64>,
     /// How many times the fold placeholders were rebuilt from the regions (tests count it).
     pub(crate) placeholder_builds: u64,
     pub(crate) injection_generation: u64,
@@ -320,6 +322,7 @@ impl Editor {
             injection_owners: Vec::new(),
             fold_placeholder: crate::folding::PLACEHOLDER.into(),
             placeholder_builds: 0,
+            zone_layouts: std::cell::Cell::new(0),
             injection_generation: 0,
             folding: Default::default(),
             fold_options: Default::default(),

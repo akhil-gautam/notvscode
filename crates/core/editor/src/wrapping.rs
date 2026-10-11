@@ -14,6 +14,11 @@ impl Editor {
             self.wrap_request = spec;
             return false;
         }
+        let tab_size = self.display_map.tab_size();
+        if self.display_map.wrap() == spec.map(|s| WrapSpec { tab_size, ..s }) {
+            // Every frame asks: the same spec costs nothing (not even finding the top row).
+            return false;
+        }
         let changed = self.rewrap_keeping_top(|map, rope| map.set_wrap(rope, spec));
         // A reveal made while the text was still unwrapped: redo it on the wrapped rows.
         if changed

@@ -77,6 +77,7 @@ impl Editor {
 
     /// The zones, top to bottom (zones after one row in the order they were added).
     pub fn zones(&self) -> Vec<ZoneLayout> {
+        self.zone_layouts.set(self.zone_layouts.get() + 1);
         let mut out: Vec<(u32, &Zone)> = self
             .zones
             .iter()
@@ -97,6 +98,12 @@ impl Editor {
                 }
             })
             .collect()
+    }
+
+    /// How many times the zone layout was built (a `Vec` each): finding the row at a layout
+    /// position does not build it.
+    pub fn zone_layouts_built(&self) -> u64 {
+        self.zone_layouts.get()
     }
 
     /// Zone rows above display row `row`.
@@ -128,21 +135,28 @@ impl Editor {
         if self.zones.is_empty() {
             return (y.max(0.0).floor() as u32).min(last);
         }
-        let mut row_top = 0.0;
-        let zones = self.zones();
-        let mut zi = 0;
-        for row in 0..=last {
-            let mut next = row_top + 1.0;
-            while zi < zones.len() && zones[zi].after_row == row {
-                next += zones[zi].rows;
-                zi += 1;
+        // The layout row where display row `row` and the zones below it end is increasing in
+        // `row`: the answer is the first row it passes `y`. Bisecting on it costs
+        // O(log rows × zones) and builds nothing, wherever the scroll is.
+        let end_of = |row: u32| {
+            let zone_rows: f32 = self
+                .zones
+                .iter()
+                .filter(|z| self.display_point(z.anchor).row <= row)
+                .map(|z| z.rows)
+                .sum();
+            row as f32 + 1.0 + zone_rows
+        };
+        let (mut lo, mut hi) = (0, last);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if y < end_of(mid) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
             }
-            if y < next {
-                return row;
-            }
-            row_top = next;
         }
-        last
+        lo
     }
 
     /// Layout position `y` as a (fractional) display row, for views that draw display rows
