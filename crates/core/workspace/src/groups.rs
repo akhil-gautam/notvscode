@@ -425,8 +425,8 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
     }
 
     /// `workbench.editor.splitSizing: "auto"` for a group closing: equal groups are
-    /// distributed evenly again; otherwise the removed group's size goes to its previous
-    /// sibling (the next one for the first). Removing the active group activates the most
+    /// distributed evenly again; otherwise ("split") the removed group's size goes to the
+    /// last group of its branch. Removing the active group activates the most
     /// recently active remaining one (VS Code `doRemoveEmptyGroup`).
     fn remove_group(&mut self, index: usize) {
         let id = self.groups[index].id;
@@ -441,6 +441,10 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
                 .unwrap_or(index.min(self.groups.len() - 1));
             self.active = next;
             self.resync();
+            // `doRestoreGroup` for the group that became active (the active index is already
+            // it, so `set_active_group` sees no change).
+            let id = self.groups[next].id;
+            self.restore_group(id);
             self.set_active_group(self.active);
         } else {
             if self.active > index {

@@ -322,8 +322,8 @@ fn equal_groups_stay_equal_when_splitting_and_closing() {
     assert_sizes(&g, &[1. / 3., 1. / 3., 1. / 3.]);
     g.close_group(1);
     assert_sizes(&g, &[0.5, 0.5]);
-    // Uneven groups: split halves the active group, close gives the share to the left
-    // neighbour (the right one for the first group).
+    // Uneven groups: split halves the active group, close gives the share to the last
+    // group of the branch (`Grid.removeView` without a sizing).
     g.resize(0, 0.1);
     assert_sizes(&g, &[0.6, 0.4]);
     g.focus_group(0);
@@ -335,7 +335,7 @@ fn equal_groups_stay_equal_when_splitting_and_closing() {
     g.resize(0, 0.1);
     assert_sizes(&g, &[0.4, 0.25, 0.35]);
     g.close_group(0);
-    assert_sizes(&g, &[0.65, 0.35]);
+    assert_sizes(&g, &[0.25, 0.75]);
 }
 
 /// VS Code `doRemoveEmptyGroup`: closing the active group focuses the most recently active

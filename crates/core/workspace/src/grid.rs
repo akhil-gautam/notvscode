@@ -554,7 +554,9 @@ impl Grid {
     pub fn set_axis(&mut self, axis: Axis) {
         if axis != self.axis {
             self.axis = axis;
-            self.relayout(false);
+            // The flipped proportions may leave a group under its minimum: raise it and keep
+            // the clamped shares.
+            self.relayout(true);
         }
     }
 
@@ -654,13 +656,13 @@ impl Grid {
         self.relayout_with(true, false);
     }
 
-    /// This grid in a container of that size, without moving anything.
+    /// This grid in a container of that size; sizes under a group's minimum are raised to it.
     pub fn with_container(mut self, width: f32, height: f32) -> Grid {
         if width.is_finite() && height.is_finite() {
             self.width = width.max(0.);
             self.height = height.max(0.);
             self.sized = true;
-            self.relayout(false);
+            self.relayout(true);
         }
         self
     }
@@ -805,7 +807,9 @@ impl Grid {
         let removed = list.remove(index);
         if sizing == Sizing::Distribute || (sizing == Sizing::Auto && was_distributed) {
             equalise(list);
-        } else if let Some(heir) = list.get_mut(index.saturating_sub(1)) {
+        } else if let Some(heir) = list.last_mut() {
+            // `Grid.removeView` passes no sizing for "split" (bundle ~6243569): the space goes to
+            // the branch's last view.
             heir.share += removed.share;
         }
         if list.len() == 1 {

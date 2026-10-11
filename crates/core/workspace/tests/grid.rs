@@ -220,19 +220,20 @@ fn uneven() -> Grid {
 }
 
 #[test]
-fn removing_a_group_of_unequal_columns_gives_its_size_to_the_previous_one() {
+fn removing_a_group_of_unequal_columns_gives_its_size_to_the_last_one() {
     let mut grid = uneven();
     assert!(grid.remove(g(2), Auto));
-    assert_rect(&grid, 1, r(0., 0., 400., 800.));
-    assert_rect(&grid, 3, r(400., 0., 600., 800.));
+    // g1 keeps its 100 px share, drawn at the 220 px minimum.
+    assert_rect(&grid, 1, r(0., 0., 220., 800.));
+    assert_rect(&grid, 3, r(220., 0., 780., 800.));
 }
 
 #[test]
-fn removing_the_first_group_gives_its_size_to_the_next_one() {
+fn removing_the_first_group_gives_its_size_to_the_last_one() {
     let mut grid = uneven();
     assert!(grid.remove(g(1), Auto));
-    assert_rect(&grid, 2, r(0., 0., 400., 800.));
-    assert_rect(&grid, 3, r(400., 0., 600., 800.));
+    assert_rect(&grid, 2, r(0., 0., 300., 800.));
+    assert_rect(&grid, 3, r(300., 0., 700., 800.));
 }
 
 #[test]
@@ -788,4 +789,57 @@ fn resize_view_stops_at_the_neighbours_minimum() {
         2,
         r(1000. - MIN_GROUP_WIDTH, 0., MIN_GROUP_WIDTH, 800.),
     );
+}
+
+/// `splitSizing: "split"`: `Grid.removeView` passes no sizing, so the branch's last view takes the
+/// space (bundle ~6243569): 300 / 300 / 400 closing the middle leaves 300 / 700.
+#[test]
+fn closing_a_view_with_split_sizing_gives_the_space_to_the_last_view() {
+    let mut grid = row3();
+    grid.drag_sash(&[], 0, -33.33);
+    grid.drag_sash(&[], 1, -66.67);
+    assert_rect(&grid, 1, r(0., 0., 300., 800.));
+    assert_rect(&grid, 2, r(300., 0., 300., 800.));
+    assert_rect(&grid, 3, r(600., 0., 400., 800.));
+    assert!(grid.remove(g(2), Split));
+    assert_rect(&grid, 1, r(0., 0., 300., 800.));
+    assert_rect(&grid, 3, r(300., 0., 700., 800.));
+}
+
+/// Flip Layout (`setGroupOrientation`) draws every group at least at its minimum.
+#[test]
+fn flipping_the_layout_clamps_the_groups_to_their_minimums() {
+    let mut grid = laid_out(1);
+    assert!(grid.add(g(2), g(1), Down, Auto));
+    grid.drag_sash(&[], 0, 250.);
+    assert_rect(&grid, 1, r(0., 0., 1000., 650.));
+    grid.set_axis(Axis::Horizontal);
+    let narrow = grid.rect(g(2)).unwrap();
+    assert!(narrow.w >= MIN_GROUP_WIDTH - 0.01, "{narrow:?}");
+    assert!(near(grid.rect(g(1)).unwrap().w + narrow.w, 1000.));
+}
+
+/// `applyLayout` with explicit sizes clamps them too.
+#[test]
+fn a_layout_with_sizes_below_the_minimum_is_drawn_at_the_minimum() {
+    let layout = Layout {
+        orientation: 0,
+        groups: vec![
+            LayoutGroup {
+                size: Some(980.),
+                groups: None,
+            },
+            LayoutGroup {
+                size: Some(20.),
+                groups: None,
+            },
+        ],
+    };
+    let mut next = 0;
+    let grid = Grid::from_layout(&layout, &mut |_| {
+        next += 1;
+        g(next)
+    })
+    .with_container(1000., 800.);
+    assert!(grid.rect(g(2)).unwrap().w >= MIN_GROUP_WIDTH - 0.01);
 }

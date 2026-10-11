@@ -486,3 +486,18 @@ fn closing_a_group_follows_the_configured_split_sizing() {
         "distribute equalises the rest"
     );
 }
+
+/// `doRestoreGroup` runs for the group that becomes active when the active one closes.
+#[test]
+fn closing_the_active_group_expands_the_next_one_when_it_is_at_its_minimum() {
+    let mut g = row(3);
+    g.focus_group(2);
+    g.arrange(Arrange::Expand, 0);
+    assert!(near(g.rect_of(2).unwrap().w, 220.));
+    g.focus_group(0);
+    // 0 is the active group, 2 the most recently active other one, at its minimum.
+    g.close_group(0);
+    assert_eq!(g.len(), 2);
+    assert_eq!(g.active_index(), 1);
+    assert!(g.rect_of(1).unwrap().w > 220.5, "{:?}", g.rect_of(1));
+}
