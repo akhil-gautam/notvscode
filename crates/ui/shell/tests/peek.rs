@@ -605,3 +605,35 @@ fn escape_outside_the_peeks_editor_leaves_the_peek_open(cx: &mut TestAppContext)
     assert!(!is_open(&h, cx));
     assert_eq!(marked(&h, cx), "fn foo\nfoo\nx |foo\n");
 }
+
+fn zone_count(h: &Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.documents
+                .iter()
+                .flat_map(|d| d.views().map(|(_, v)| v.clone()).collect::<Vec<_>>())
+                .map(|v| v.read(cx).editor().zones().len())
+                .sum::<usize>()
+        })
+        .unwrap()
+}
+
+/// The peek is a zone of the editor that opened it: closing it after the focus went to
+/// another split removes the zone there.
+#[gpui::test]
+fn closing_the_peek_removes_its_zone_from_the_split_it_is_in(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn foo() {}\nfoo();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 13);
+    keys(&h, cx, "alt-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    assert_eq!(zone_count(&h, cx), 1);
+    keys(&h, cx, "cmd-\\");
+    h.window
+        .update(cx, |wb, window, cx| wb.close_peek(false, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(zone_count(&h, cx), 0);
+}

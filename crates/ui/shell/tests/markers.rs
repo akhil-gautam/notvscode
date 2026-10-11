@@ -249,3 +249,26 @@ fn closing_the_navigator_removes_the_zone_from_the_split_it_is_in(cx: &mut TestA
         .unwrap();
     assert_eq!(zones, 0, "no editor keeps the closed navigator's zone");
 }
+
+/// F8 in one split and then in another moves the navigator: the first split keeps no zone.
+#[gpui::test]
+fn the_navigator_moving_to_another_split_leaves_no_zone_behind(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "warning x error\ninfo\n");
+    h.open(cx, &p);
+    until(cx, "diagnostics", |cx| counts(&h, cx).total() == 3);
+    keys(&h, cx, "alt-f8");
+    keys(&h, cx, "cmd-\\");
+    keys(&h, cx, "alt-f8");
+    let zones = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.documents
+                .iter()
+                .flat_map(|d| d.views().map(|(_, v)| v.clone()).collect::<Vec<_>>())
+                .map(|v| v.read(cx).editor().zones().len())
+                .sum::<usize>()
+        })
+        .unwrap();
+    assert_eq!(zones, 1, "one navigator, one zone");
+}

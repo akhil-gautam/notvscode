@@ -489,14 +489,15 @@ impl Workbench {
             range.start
         };
         session.position = nv_lsp::to_position(&rope, at);
-        let old_zone = session.zone.take();
+        // The old zone is in the editor the session had, which may be another split's.
+        let old_zone = session.zone.take().zip(session.view.take());
         let widget = session.widget.clone();
         widget.update(cx, |w, cx| w.show(content.clone(), cx));
         let arrow = color(cx.theme(), severity_colors(marker.severity).0);
+        if let Some((z, old_view)) = old_zone {
+            old_view.update(cx, |v, cx| v.remove_zone_widget(z, cx));
+        }
         let zone = view.update(cx, |v, cx| {
-            if let Some(z) = old_zone {
-                v.remove_zone_widget(z, cx);
-            }
             let rows = content.height_in_lines() as f32;
             // `_getMaximumHeightInLines`: at most 80% of the editor, at least 12 lines.
             let max = v
