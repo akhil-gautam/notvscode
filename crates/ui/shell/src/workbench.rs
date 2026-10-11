@@ -534,7 +534,8 @@ impl Workbench {
             aux_visible: true,
             centered: false,
             centered_layout: Default::default(),
-            fullscreen: false,
+            // The window may already be full screen (a restored one, or a second workbench).
+            fullscreen: window.is_fullscreen(),
             zen: None,
             activity_bar_location: activity_bar,
             remembered_activity_bar: if activity_bar == crate::layout::ActivityBarLocation::Hidden {

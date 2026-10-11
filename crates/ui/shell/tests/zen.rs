@@ -436,6 +436,24 @@ fn zen_mode_turns_the_line_numbers_of_every_editor_off(cx: &mut TestAppContext) 
     assert!(numbers(cx).iter().all(|n| *n == LineNumbers::On));
 }
 
+/// A workbench made in a window that is already full screen starts with `isFullscreen` set.
+#[gpui::test]
+fn a_workbench_created_in_a_full_screen_window_knows_it(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    let h = setup(cx);
+    h.window
+        .update(cx, |_, window, _| window.toggle_fullscreen())
+        .unwrap();
+    let fresh = h
+        .window
+        .update(cx, |_, window, cx| {
+            let wb = cx.new(|cx| nv_shell::Workbench::new(window, cx));
+            wb.read(cx).context(cx).is_true("isFullscreen")
+        })
+        .unwrap();
+    assert!(fresh);
+}
+
 #[gpui::test]
 fn the_focused_part_is_focused_again_after_zen_mode(cx: &mut TestAppContext) {
     let h = setup(cx);
