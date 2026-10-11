@@ -54,6 +54,8 @@ pub struct Scm {
     /// answer, kept for the session (VS Code writes `git.enableSmartCommit` /
     /// `git.suggestSmartCommit`).
     pub smart_commit: Option<bool>,
+    /// A non-modal question about a git operation, waiting for one of its buttons.
+    pub(crate) question: Option<crate::git_remote::Question>,
     /// The network operation in flight (one at a time).
     pub(crate) remote_op: Option<crate::git_remote::RemoteOp>,
     /// The checked-out branch and its upstream, and the remotes, from the last refresh (the

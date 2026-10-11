@@ -145,6 +145,16 @@ pub struct RemoteOp {
     _ticker: Option<Task<()>>,
 }
 
+/// A warning notification with buttons that a git operation waits on (the extension's
+/// `showWarningMessage(msg, ...buttons)` without `modal`): the button's index goes to `then`.
+pub(crate) struct Question {
+    notification: Option<NotificationId>,
+    then: Box<dyn FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>)>,
+}
+
+/// The commands the question's buttons run, by button index.
+const ANSWER_COMMANDS: [&str; 3] = ["nv.git.answer.0", "nv.git.answer.1", "nv.git.answer.2"];
+
 /// What the app remembers across windows (VS Code's extension `globalState`).
 #[derive(Default)]
 struct GitGlobalState {
@@ -1037,42 +1047,88 @@ impl Workbench {
                 }
             },
             move |wb, rebased, window, cx| {
-                let go: After =
-                    Box::new(move |wb, window, cx| wb.pull_now(rebase, remote, branch, window, cx));
-                if rebased {
-                    wb.ask_rebased(branch_name, go, window, cx);
-                } else {
-                    go(wb, window, cx);
+                if !rebased {
+                    return wb.pull_now(rebase, remote, branch, window, cx);
                 }
+                wb.ask_rebased(
+                    branch_name,
+                    move |wb, ix, window, cx| match ix {
+                        0 => {
+                            wb.write_git_setting(IGNORE_REBASE_WARNING, true, cx);
+                            wb.pull_now(rebase, remote, branch, window, cx)
+                        }
+                        1 => wb.pull_now(rebase, remote, branch, window, cx),
+                        _ => {}
+                    },
+                    cx,
+                );
             },
             window,
             cx,
         );
     }
 
-    /// The question of `checkIfMaybeRebased`: "Always Pull", "Pull" or "Don't Pull".
+    /// The question of `checkIfMaybeRebased` (a non-modal warning): "Always Pull", "Pull" or
+    /// "Don't Pull"; `then` gets the button's index.
     fn ask_rebased(
         &mut self,
         branch: Option<String>,
-        go: After,
-        window: &mut Window,
+        then: impl FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.ask(
-            PromptLevel::Warning,
+        self.ask_warning(
             &strings::rebased(branch.as_deref()),
             &[strings::ALWAYS_PULL, strings::PULL, strings::DONT_PULL],
-            window,
+            then,
             cx,
-            move |wb, ix, window, cx| match ix {
-                0 => {
-                    wb.write_git_setting(IGNORE_REBASE_WARNING, true, cx);
-                    go(wb, window, cx)
-                }
-                1 => go(wb, window, cx),
-                _ => {}
-            },
         );
+    }
+
+    /// A warning notification with `buttons` (at most three); the answer goes to `then`. A
+    /// question still open is dropped.
+    fn ask_warning(
+        &mut self,
+        message: &str,
+        buttons: &[&str],
+        then: impl FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(old) = self.scm.question.take()
+            && let Some(id) = old.notification
+        {
+            self.notif.model.close(id);
+        }
+        let spec = NotificationSpec {
+            severity: Some(Severity::Warning),
+            message: message.into(),
+            sticky: true,
+            actions: Actions {
+                primary: buttons
+                    .iter()
+                    .zip(ANSWER_COMMANDS)
+                    .map(|(label, command)| Action {
+                        id: command.into(),
+                        label: (*label).into(),
+                        command: Some(command.into()),
+                        run: None,
+                    })
+                    .collect(),
+                secondary: Vec::new(),
+            },
+            ..NotificationSpec::default()
+        };
+        let id = self.notify(spec, cx);
+        self.scm.question = Some(Question {
+            notification: id,
+            then: Box::new(then),
+        });
+    }
+
+    /// A button of the open question was pressed.
+    fn answer_question(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(q) = self.scm.question.take() {
+            (q.then)(self, index, window, cx);
+        }
     }
 
     fn pull_now(
@@ -1572,13 +1628,8 @@ impl Workbench {
                 if !rebased {
                     return wb.sync_now(rebase, false, remote.clone(), window, cx);
                 }
-                let message = strings::rebased(branch_name.as_deref());
-                wb.ask(
-                    PromptLevel::Warning,
-                    &message,
-                    &[strings::ALWAYS_PULL, strings::PULL, strings::DONT_PULL],
-                    window,
-                    cx,
+                wb.ask_rebased(
+                    branch_name,
                     move |wb, ix, window, cx| match ix {
                         0 => {
                             wb.write_git_setting(IGNORE_REBASE_WARNING, true, cx);
@@ -1588,6 +1639,7 @@ impl Workbench {
                         // "Don't Pull": the push still runs.
                         _ => wb.sync_now(rebase, true, remote.clone(), window, cx),
                     },
+                    cx,
                 );
             },
             window,
@@ -1819,6 +1871,15 @@ pub fn register_git_remote_commands(reg: &mut Registry<AppHandler>) {
             .map(|(_, t, _)| *t)
             .expect("a listed command");
         register(reg, id, title, Some("Git"), run);
+    }
+    for (ix, command) in ANSWER_COMMANDS.into_iter().enumerate() {
+        register(
+            reg,
+            command,
+            "Answer Git Question",
+            None,
+            move |wb, window, cx| wb.answer_question(ix, window, cx),
+        );
     }
     register(
         reg,

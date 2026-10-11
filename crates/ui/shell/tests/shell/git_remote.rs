@@ -548,24 +548,117 @@ fn sync_confirms_once_and_pulls_then_pushes(cx: &mut TestAppContext) {
     assert!(h.dir.join("b.txt").exists());
 }
 
-#[gpui::test]
-fn a_rebased_branch_asks_before_a_pull(cx: &mut TestAppContext) {
-    let h = setup(cx);
-    let root = scratch();
-    let bare = with_origin(&h, cx, root.path());
-    advance(root.path(), &bare, "b.txt");
+/// Press the button `label` of the notification whose message contains `needle`.
+fn press(h: &Harness, cx: &mut TestAppContext, needle: &str, label: &str) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            let (id, ix) = wb
+                .notifications()
+                .items()
+                .iter()
+                .find(|n| n.raw_message().contains(needle))
+                .and_then(|n| {
+                    let ix = n.actions().primary.iter().position(|a| a.label == label)?;
+                    Some((n.id(), ix))
+                })
+                .unwrap_or_else(|| panic!("no notification {needle:?} with a {label:?} button"));
+            wb.run_notification_action(id, ix, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// A repository whose last commit was amended after the remote moved: the branch "might have
+/// been rebased".
+fn rebased_repo(h: &Harness, cx: &mut TestAppContext, root: &Path) {
+    let bare = with_origin(h, cx, root);
+    h.file("c.txt", "c\n");
+    commit_all(&h.dir, "second");
+    git(&h.dir, &["push", "-q", "origin", "main"]);
+    advance(root, &bare, "b.txt");
     git(&h.dir, &["config", "pull.rebase", "false"]);
     git(&h.dir, &["commit", "-q", "--amend", "-m", "amended"]);
-    open_folder(&h, cx, &h.dir);
-    run(&h, cx, "git.pull");
-    until(&h, cx, "the question", |_, cx| {
-        cx.pending_prompt().is_some()
+    open_folder(h, cx, &h.dir);
+}
+
+fn ask_open(h: &Harness, cx: &mut TestAppContext) {
+    until(h, cx, "the question", |h, cx| {
+        notifications(h, cx)
+            .iter()
+            .any(|m| m.contains("might have been rebased"))
     });
-    let msg = cx.pending_prompt().unwrap().0;
-    assert!(msg.contains("might have been rebased"), "{msg}");
-    cx.simulate_prompt_answer("Don't Pull");
-    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_rebased_branch_asks_in_a_warning_notification_and_dont_pull_pulls_nothing(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let root = scratch();
+    rebased_repo(&h, cx, root.path());
+    run(&h, cx, "git.pull");
+    ask_open(&h, cx);
+    assert!(cx.pending_prompt().is_none(), "not a modal prompt");
+    let shown: Vec<(String, Vec<String>)> = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .map(|n| {
+                    (
+                        n.raw_message().to_string(),
+                        n.actions()
+                            .primary
+                            .iter()
+                            .map(|a| a.label.clone())
+                            .collect(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(
+        shown,
+        vec![(
+            "It looks like the current branch \"main\" might have been rebased. Are you sure you still want to pull into it?".to_string(),
+            vec!["Always Pull".to_string(), "Pull".to_string(), "Don't Pull".to_string()]
+        )]
+    );
+    press(&h, cx, "might have been rebased", "Don't Pull");
     assert!(!h.dir.join("b.txt").exists(), "declined: nothing pulled");
+    assert!(notifications(&h, cx).is_empty(), "the question closed");
+}
+
+#[gpui::test]
+fn pull_after_the_rebased_question_pulls(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    rebased_repo(&h, cx, root.path());
+    run(&h, cx, "git.pull");
+    ask_open(&h, cx);
+    press(&h, cx, "might have been rebased", "Pull");
+    until(&h, cx, "pulled", |h, _| h.dir.join("b.txt").exists());
+}
+
+#[gpui::test]
+fn always_pull_pulls_and_stops_asking(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let settings = dir.path().join("settings.json");
+    std::fs::write(&settings, "{}").unwrap();
+    let s = settings.clone();
+    let h = setup_with(cx, move |cx| nv_shell::load_user_settings(cx, s));
+    let root = scratch();
+    rebased_repo(&h, cx, root.path());
+    run(&h, cx, "git.pull");
+    ask_open(&h, cx);
+    press(&h, cx, "might have been rebased", "Always Pull");
+    until(&h, cx, "pulled", |h, _| h.dir.join("b.txt").exists());
+    let written = std::fs::read_to_string(&settings).unwrap();
+    assert!(
+        written.contains("\"git.ignoreRebaseWarning\": true"),
+        "{written}"
+    );
 }
 
 // ---- errors ----
