@@ -1183,6 +1183,7 @@ pub const MENU_ITEMS: &[MenuItem] = &[
 /// workbench sets for keybindings ([`crate::CONTEXT_KEYS`]); each menu's source sets them.
 pub const MENU_CONTEXT_KEYS: &[&str] = &[
     "view",
+    "config.breadcrumbs.enabled",
     "config.workbench.sideBar.location",
     "workbench.explorer.openEditorsView.visible",
     "workbench.explorer.openEditorsView.enabled",

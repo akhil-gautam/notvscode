@@ -10,6 +10,8 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // The sticky scroll menu's Breadcrumbs row (context_menus.rs): a command still to come.
+    "breadcrumbs.toggle",
     // Save participants (save_actions.rs): settings and a code action kind.
     "files.trimTrailingWhitespace",
     "editor.codeActionsOnSave",
