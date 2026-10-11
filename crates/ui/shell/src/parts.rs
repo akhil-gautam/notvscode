@@ -435,6 +435,7 @@ impl Workbench {
         let side = self.sidebar_position;
         let sidebar_drawn = self.sidebar_drawn();
         let corners = crate::part_position::activity_bar_corners(side, sidebar_drawn);
+        let edges = crate::part_position::sidebar_edges(side, activity_shown);
         let shown = sidebar_drawn.then_some(self.sidebar_view);
         let badge = crate::scm::badge_text(self.scm_badge());
         let titles: std::collections::HashMap<Icon, String> = ACTIVITY_ITEMS
@@ -595,16 +596,10 @@ impl Workbench {
             // towards the activity bar is the seam, which takes room and shows nothing
             // (`.floating-panels:not(.noactivitybar) .part.sidebar.left`, mirrored for the
             // right). Without the activity bar the card has that edge of its own too.
-            .when(side == SideBarPosition::Left, |d| {
-                d.border_r_1()
-                    .rounded_r(radius)
-                    .when(!activity_shown, |d| d.border_l_1().rounded_l(radius))
-            })
-            .when(side == SideBarPosition::Right, |d| {
-                d.border_l_1()
-                    .rounded_l(radius)
-                    .when(!activity_shown, |d| d.border_r_1().rounded_r(radius))
-            })
+            .when(edges.border_left, |d| d.border_l_1())
+            .when(edges.border_right, |d| d.border_r_1())
+            .when(edges.round_left, |d| d.rounded_l(radius))
+            .when(edges.round_right, |d| d.rounded_r(radius))
             .text_size(px(13.))
             .child(
                 div()

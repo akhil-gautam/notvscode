@@ -498,6 +498,18 @@ fn configure_editors_opens_the_settings_on_workbench_editor(cx: &mut TestAppCont
         })
         .unwrap();
     assert_eq!(pane, Some(nv_shell::documents::PaneKind::Settings));
+    // `openSettings({ jsonEditor: false, query: "workbench.editor" })`: user scope, filtered.
+    let state = h
+        .window
+        .update(cx, |wb, _, cx| wb.settings_editor_state(cx))
+        .unwrap();
+    assert_eq!(
+        state,
+        Some((
+            nv_settings::editor_model::Scope::User,
+            "workbench.editor".into()
+        ))
+    );
 }
 
 #[gpui::test]

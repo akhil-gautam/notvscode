@@ -94,6 +94,31 @@ pub fn activity_bar_corners(side: SideBarPosition, sidebar_visible: bool) -> Cor
     }
 }
 
+/// The vertical edges of the side bar's card: which carry a border and which are rounded. The
+/// edge towards the window carries both; the one towards the activity bar is the seam (it
+/// takes room and shows nothing), unless there is no activity bar, when the card has that
+/// edge of its own too (`.floating-panels:not(.noactivitybar) .part.sidebar.left`, mirrored).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidebarEdges {
+    pub border_left: bool,
+    pub border_right: bool,
+    pub round_left: bool,
+    pub round_right: bool,
+}
+
+pub fn sidebar_edges(side: SideBarPosition, activity_shown: bool) -> SidebarEdges {
+    let (outer_is_right, inner) = match side {
+        SideBarPosition::Left => (true, !activity_shown),
+        SideBarPosition::Right => (false, !activity_shown),
+    };
+    SidebarEdges {
+        border_left: if outer_is_right { inner } else { true },
+        border_right: if outer_is_right { true } else { inner },
+        round_left: if outer_is_right { inner } else { true },
+        round_right: if outer_is_right { true } else { inner },
+    }
+}
+
 const SIDE_BAR_LOCATION: &str = "workbench.sideBar.location";
 
 impl Workbench {

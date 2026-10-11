@@ -9,7 +9,8 @@ use gpui::{
 use nv_shell::{
     layout::{self, PanelPosition, SideBarPosition},
     part_position::{
-        Cell, Corners, Slot, activity_bar_corners, card_order, middle_order, sidebar_menu_label,
+        Cell, Corners, Slot, activity_bar_corners, card_order, middle_order, sidebar_edges,
+        sidebar_menu_label,
     },
 };
 use serde_json::json;
@@ -106,6 +107,21 @@ fn the_activity_bar_rounds_its_outer_corners_and_its_inner_ones_only_without_a_s
         activity_bar_corners(SideBarPosition::Right, false),
         c(true, true, true, true)
     );
+}
+
+#[test]
+fn the_side_bar_card_carries_the_border_and_rounding_on_the_window_side_only() {
+    use SideBarPosition::{Left, Right};
+    let e = |side, activity| {
+        let e = sidebar_edges(side, activity);
+        (e.border_left, e.border_right, e.round_left, e.round_right)
+    };
+    // With an activity bar: the window's edge, the other is the seam.
+    assert_eq!(e(Left, true), (false, true, false, true));
+    assert_eq!(e(Right, true), (true, false, true, false));
+    // Without one the card has both edges of its own.
+    assert_eq!(e(Left, false), (true, true, true, true));
+    assert_eq!(e(Right, false), (true, true, true, true));
 }
 
 // ---- the window ----
@@ -770,4 +786,43 @@ fn the_menus_follow_the_window_when_the_setting_could_not_be_written(cx: &mut Te
     run(&h, cx, "workbench.action.toggleSidebarPosition");
     cx.run_until_parked();
     assert!(has(cx, "Move Primary Side Bar Right") && !has(cx, "Move Primary Side Bar Left"));
+}
+
+#[gpui::test]
+fn with_the_side_bar_on_the_right_the_activity_bar_is_the_outermost_and_the_seam_mirrors(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    reference_window(&h, cx);
+    let m = layout::CARD_MARGIN;
+    let width = layout::REFERENCE_WINDOW.0;
+    let (sx, _, sw, _) = rect(&h, cx, "sidebar");
+    let (ax, _, aw, _) = rect(&h, cx, "activity-bar");
+    let (lx, _, _, _) = rect(&h, cx, "sidebar-title-label");
+    assert!(close(ax, m), "left: the activity bar is the outer card");
+    assert!(close(sx, ax + aw), "and the side bar is inside it");
+    let left_inset = lx - sx;
+    run(&h, cx, "workbench.action.moveSideBarRight");
+    let (sx, _, sw2, _) = rect(&h, cx, "sidebar");
+    let (ax, _, aw, _) = rect(&h, cx, "activity-bar");
+    let (lx, _, _, _) = rect(&h, cx, "sidebar-title-label");
+    assert!(close(sw, sw2));
+    assert!(
+        close(ax + aw, width - m),
+        "right: the activity bar is outermost"
+    );
+    assert!(close(sx + sw2, ax), "and the side bar is inside it");
+    // The seam (`SIDEBAR_SEAM`) takes room on the activity bar's side and the border on the
+    // other: mirrored, the title is inset the same either way (a seam kept on the left would
+    // make it one pixel more on the right).
+    let right_inset = lx - sx;
+    assert!(
+        close(left_inset, right_inset) && (left_inset - right_inset).abs() < 0.01,
+        "left {left_inset} right {right_inset}"
+    );
+    let (ex, _, ew, _) = rect(&h, cx, "editor-card");
+    assert!(
+        ex + ew < sx,
+        "the editor is left of the side bar and does not overlap it"
+    );
 }
