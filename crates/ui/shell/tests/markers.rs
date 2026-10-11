@@ -221,3 +221,31 @@ fn deleting_the_problems_line_keeps_the_navigator_working(cx: &mut TestAppContex
     keys(&h, cx, "alt-f8");
     assert_eq!(title(&h, cx), "a.rs 1 of 1 problem | found warning");
 }
+
+/// The session stores the editor its zone is in: closing the navigator after the focus went
+/// to another split removes the zone from that editor, not from the active split's.
+#[gpui::test]
+fn closing_the_navigator_removes_the_zone_from_the_split_it_is_in(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "warning x error\ninfo\n");
+    h.open(cx, &p);
+    until(cx, "diagnostics", |cx| counts(&h, cx).total() == 3);
+    keys(&h, cx, "alt-f8");
+    assert!(h.bounds(cx, "marker-widget").is_some());
+    keys(&h, cx, "cmd-\\");
+    h.window
+        .update(cx, |wb, _, cx| wb.close_marker_widget(cx))
+        .unwrap();
+    cx.run_until_parked();
+    let zones = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.documents
+                .iter()
+                .flat_map(|d| d.views().map(|(_, v)| v.clone()).collect::<Vec<_>>())
+                .map(|v| v.read(cx).editor().zones().len())
+                .sum::<usize>()
+        })
+        .unwrap();
+    assert_eq!(zones, 0, "no editor keeps the closed navigator's zone");
+}

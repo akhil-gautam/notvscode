@@ -952,13 +952,12 @@ impl Workbench {
         let Some(session) = self.peek.take() else {
             return;
         };
-        if let Some(doc) = self.doc(session.doc) {
-            let view = doc.cursor_view().clone();
-            view.update(cx, |v, cx| v.remove_zone_widget(session.zone, cx));
-            if focus_editor {
-                let handle = view.read(cx).focus_handle(cx);
-                window.focus(&handle, cx);
-            }
+        // The zone is in the editor the session stored, not in whichever split has the focus.
+        let view = session.view;
+        view.update(cx, |v, cx| v.remove_zone_widget(session.zone, cx));
+        if focus_editor {
+            let handle = view.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
         }
         cx.notify();
     }

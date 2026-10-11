@@ -528,9 +528,9 @@ impl Workbench {
             return;
         };
         let Some(zone) = session.zone else { return };
-        if let Some(doc) = self.doc(session.doc) {
-            doc.cursor_view()
-                .update(cx, |v, cx| v.remove_zone_widget(zone, cx));
+        // The zone is in the editor the session stored, not in whichever split has the focus.
+        if let Some(view) = session.view {
+            view.update(cx, |v, cx| v.remove_zone_widget(zone, cx));
         }
         cx.notify();
     }
@@ -549,7 +549,10 @@ impl Workbench {
             .documents
             .iter()
             .find(|d| d.id == session.doc)
-            .and_then(|d| Some((d.path.clone()?, d.cursor_view().clone())))
+            .and_then(|d| {
+                let view = session.view.clone().unwrap_or(d.cursor_view().clone());
+                Some((d.path.clone()?, view))
+            })
         else {
             return;
         };
