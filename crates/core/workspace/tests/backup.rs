@@ -164,10 +164,11 @@ fn discarding_a_window_keeps_the_backups_that_were_not_brought_back() {
 }
 
 #[test]
-fn two_writers_of_one_key_never_share_a_temp_file() {
+fn two_writers_of_one_key_never_share_a_temp_file_and_the_newer_one_wins() {
     let (d, s) = store();
     // The inner write starts and ends while the outer one is half way: with one temp name
-    // per key it would truncate the outer's file and rename it away.
+    // per key it would truncate the outer's file and rename it away. The outer is the older
+    // write, so when it finishes it does not land over the newer one.
     let inner = s.clone();
     s.write_with("w", &key(), &meta(1), 5, |w| {
         w.write_all(b"ab")?;
@@ -176,13 +177,60 @@ fn two_writers_of_one_key_never_share_a_temp_file() {
     })
     .expect("the outer write is not disturbed");
     let (m, text) = s.read("w", &key()).unwrap();
-    assert_eq!((m.version_id, text.as_str()), (1, "abcde"));
+    assert_eq!((m.version_id, text.as_str()), (2, "inner"));
     let strays: Vec<_> = std::fs::read_dir(d.path().join("Backups/w"))
         .unwrap()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "tmp"))
         .collect();
     assert!(strays.is_empty(), "{strays:?}");
+}
+
+// R1-5: an older write never lands after a newer one, nor after the backup was discarded.
+
+#[test]
+fn a_write_that_started_before_a_discard_never_lands_after_it() {
+    let (_d, s) = store();
+    s.write("w", &key(), &meta(1), "old").unwrap();
+    let other = s.clone();
+    s.write_with("w", &key(), &meta(2), 3, |w| {
+        // The document was saved while this write was in flight: its backup is discarded.
+        other.discard("w", &key());
+        w.write_all(b"new")
+    })
+    .unwrap();
+    assert_eq!(s.read("w", &key()), None, "the late write left a ghost");
+    // A write that starts after the discard lands.
+    s.write("w", &key(), &meta(3), "again").unwrap();
+    assert_eq!(s.read("w", &key()).unwrap().1, "again");
+}
+
+#[test]
+fn a_write_that_started_before_the_folders_removal_never_lands_after_it() {
+    let (_d, s) = store();
+    s.write("w", &key(), &meta(1), "old").unwrap();
+    let other = s.clone();
+    s.write_with("w", &key(), &meta(2), 3, |w| {
+        other.discard_window_except("w", &[]);
+        w.write_all(b"new")
+    })
+    .unwrap();
+    assert!(s.list("w").is_empty(), "the late write left a ghost");
+}
+
+#[test]
+fn a_backup_moves_between_folders_unless_the_other_has_one() {
+    let (_d, s) = store();
+    let other = BackupKey::Untitled(2);
+    s.write("old", &key(), &meta(1), "text").unwrap();
+    s.write("old", &other, &meta(1), "mine").unwrap();
+    s.write("new", &other, &meta(1), "theirs").unwrap();
+    assert!(s.move_key("old", "new", &key()));
+    assert!(!s.move_key("old", "new", &other), "never over another's");
+    assert_eq!(s.read("new", &key()).unwrap().1, "text");
+    assert_eq!(s.read("new", &other).unwrap().1, "theirs");
+    assert_eq!(s.read("old", &other).unwrap().1, "mine");
+    assert_eq!(s.read("old", &key()), None);
 }
 
 #[test]

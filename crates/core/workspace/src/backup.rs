@@ -8,11 +8,55 @@
 //! disk wins. Names are hashes of the key: nothing a key contains can leave the root.
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+/// Orders the writes, discards and removals of backups, per file and per folder (the bundle's
+/// `ioOperationQueues` and the cancellation token it checks before writing). Every write takes
+/// a ticket when it starts; a discard or a removal records the newest ticket at that moment. A
+/// write whose ticket is older than what was recorded for its file (or its folder) does not
+/// rename into place: an older write never lands after a newer one, nor after the backup was
+/// discarded.
+#[derive(Default)]
+struct Fences {
+    next: u64,
+    files: HashMap<PathBuf, u64>,
+    dirs: HashMap<PathBuf, u64>,
+}
+
+fn fences() -> &'static Mutex<Fences> {
+    static FENCES: OnceLock<Mutex<Fences>> = OnceLock::new();
+    FENCES.get_or_init(Mutex::default)
+}
+
+fn ticket() -> u64 {
+    let mut f = fences().lock().unwrap_or_else(|e| e.into_inner());
+    f.next += 1;
+    f.next
+}
+
+/// Records that everything before now is moot for `path` (a file).
+fn fence_file(path: &Path) {
+    let mut f = fences().lock().unwrap_or_else(|e| e.into_inner());
+    f.next += 1;
+    let now = f.next;
+    f.files.insert(path.to_path_buf(), now);
+}
+
+/// Records that everything before now is moot for every file in `dir`.
+fn fence_dir(dir: &Path) {
+    let mut f = fences().lock().unwrap_or_else(|e| e.into_inner());
+    f.next += 1;
+    let now = f.next;
+    f.dirs.insert(dir.to_path_buf(), now);
+}
 
 /// What a backup is of: a file by its path, or an untitled document by its number.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -133,6 +177,7 @@ impl BackupStore {
         let dir = self.dir(window);
         fs::create_dir_all(&dir)?;
         let target = self.path(window, key);
+        let started = ticket();
         // Unique per write (process and a counter): two writers of one key never share a
         // temp file, so neither can truncate or rename the other's.
         static WRITES: AtomicU64 = AtomicU64::new(0);
@@ -167,9 +212,29 @@ impl BackupStore {
             Ok(())
         })();
         match result {
-            Ok(()) => fs::rename(&tmp, &target).inspect_err(|_| {
-                let _ = fs::remove_file(&tmp);
-            }),
+            Ok(()) => {
+                // The check and the rename are one step under the lock: a discard or a newer
+                // write cannot come between them.
+                let mut f = fences().lock().unwrap_or_else(|e| e.into_inner());
+                let newest = f
+                    .files
+                    .get(&target)
+                    .into_iter()
+                    .chain(f.dirs.get(&dir))
+                    .copied()
+                    .max()
+                    .unwrap_or(0);
+                if started < newest {
+                    // Moot: a newer write or a discard came first.
+                    let _ = fs::remove_file(&tmp);
+                    return Ok(());
+                }
+                // Any write that began before this one is moot from here on.
+                f.files.insert(target.clone(), started);
+                fs::rename(&tmp, &target).inspect_err(|_| {
+                    let _ = fs::remove_file(&tmp);
+                })
+            }
             Err(err) => {
                 let _ = fs::remove_file(&tmp);
                 Err(err)
@@ -185,8 +250,28 @@ impl BackupStore {
 
     /// Takes the backup of `key` away, and the window's folder when it was the last.
     pub fn discard(&self, window: &str, key: &BackupKey) {
-        let _ = fs::remove_file(self.path(window, key));
+        let path = self.path(window, key);
+        // Under the lock, so a write that is renaming now lands before the removal and one that
+        // started earlier never lands after it.
+        let mut f = fences().lock().unwrap_or_else(|e| e.into_inner());
+        f.next += 1;
+        let now = f.next;
+        f.files.insert(path.clone(), now);
+        let _ = fs::remove_file(&path);
         let _ = fs::remove_dir(self.dir(window));
+    }
+
+    /// Moves the backup of `key` from one window's folder to another's, unless the other
+    /// already holds one for it. Whether it moved.
+    pub fn move_key(&self, from: &str, to: &str, key: &BackupKey) -> bool {
+        let (src, dst) = (self.path(from, key), self.path(to, key));
+        if !src.exists() || dst.exists() || fs::create_dir_all(self.dir(to)).is_err() {
+            return false;
+        }
+        fence_file(&src);
+        let moved = fs::rename(&src, &dst).is_ok();
+        let _ = fs::remove_dir(self.dir(from));
+        moved
     }
 
     /// The keys of the window's whole backups. A file that is not whole is removed (it is
@@ -217,12 +302,13 @@ impl BackupStore {
     /// brought back: the bundle's `noVeto({except: unrestoredBackups})`).
     pub fn discard_window_except(&self, window: &str, keep: &[BackupKey]) {
         if keep.is_empty() {
+            fence_dir(&self.dir(window));
             let _ = fs::remove_dir_all(self.dir(window));
             return;
         }
         for key in self.list(window) {
             if !keep.contains(&key) {
-                let _ = fs::remove_file(self.path(window, &key));
+                self.discard(window, &key);
             }
         }
         let _ = fs::remove_dir(self.dir(window));

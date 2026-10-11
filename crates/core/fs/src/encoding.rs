@@ -233,7 +233,10 @@ fn codec(id: &str) -> Option<Codec> {
         // outside GB 2312 (documented deviation).
         "gbk" | "gb2312" => rs(e::GBK),
         "gb18030" => rs(e::GB18030),
-        // encoding_rs's Big5 includes HKSCS.
+        // Known limitation (HKSCS): encoding_rs's Big5 decodes the HKSCS characters, but its
+        // encoder (the WHATWG one) emits plain Big5 only, never the HKSCS-only code points. A
+        // text that holds one fails to encode, so the save is refused (nothing is written);
+        // iconv-lite's `big5hkscs` would write it. Opening such a file is not affected.
         "cp950" | "big5hkscs" => rs(e::BIG5),
         "shiftjis" => rs(e::SHIFT_JIS),
         "eucjp" => rs(e::EUC_JP),
