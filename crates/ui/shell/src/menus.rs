@@ -439,6 +439,12 @@ impl crate::Workbench {
                 },
             }
         }
+        // The window's own side bar side wins over the file's: a command moves the window
+        // even when the setting could not be written, and the menu names what the window does.
+        ctx.set(
+            "config.workbench.sideBar.location",
+            self.sidebar_position.as_str(),
+        );
         ctx
     }
 
@@ -456,7 +462,9 @@ impl crate::Workbench {
             | u16::from(self.is_centered()) << 8
             | u16::from(self.fullscreen) << 9
             | u16::from(self.zen_mode_active()) << 10
-            | u16::from(self.panel_position.index()) << 11;
+            | u16::from(self.panel_position.index()) << 11
+            | u16::from(self.sidebar_position == crate::layout::SideBarPosition::Right) << 13
+            | u16::from(self.activity_bar_shown()) << 14;
         // Every value `menu_context` reads that is not a window fact is a setting: the
         // settings revision covers all of them without reading any.
         let fingerprint = (mask, self.settings.revision());

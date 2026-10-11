@@ -741,3 +741,33 @@ fn the_context_key_panel_position_follows(cx: &mut TestAppContext) {
         assert_eq!(panel_key(&h, cx), Some(want.to_string()), "{id}");
     }
 }
+
+#[gpui::test]
+fn the_menus_follow_the_window_when_the_setting_could_not_be_written(cx: &mut TestAppContext) {
+    // No settings file is loaded, so the write fails and only the window moves: the menu bar
+    // is refreshed by the frame (no manual refresh) and reads the window's position.
+    let h = setup(cx);
+    reference_window(&h, cx);
+    let has = |cx: &mut TestAppContext, name: &str| {
+        support::menus::entries(cx)
+            .iter()
+            .any(|e| e.path == "View > Appearance" && e.name == name)
+    };
+    cx.update(nv_shell::menus::refresh_dynamic);
+    assert!(has(cx, "Move Primary Side Bar Right"));
+    run(&h, cx, "workbench.action.moveSideBarRight");
+    cx.run_until_parked();
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.sidebar_position())
+            .unwrap(),
+        SideBarPosition::Right
+    );
+    assert!(
+        has(cx, "Move Primary Side Bar Left") && !has(cx, "Move Primary Side Bar Right"),
+        "the Appearance item names the window's side"
+    );
+    run(&h, cx, "workbench.action.toggleSidebarPosition");
+    cx.run_until_parked();
+    assert!(has(cx, "Move Primary Side Bar Right") && !has(cx, "Move Primary Side Bar Left"));
+}
