@@ -187,7 +187,10 @@ pub struct Workbench {
     /// `selectForCompare`: the file "Compare with Selected" compares with.
     pub(crate) compare_selected: Option<std::path::PathBuf>,
     /// A diff refresh after an edit is scheduled.
-    pub(crate) diff_refresh_pending: bool,
+    /// Bumped by each edit a diff tab follows: only the last one's timer refreshes.
+    pub(crate) diff_follow_generation: u64,
+    /// The documents edited since the diff tabs last followed.
+    pub(crate) diff_edited: Vec<DocId>,
     /// The watermark's rows, until the keymap or the folder changes.
     pub(crate) watermark_cache: std::cell::RefCell<Option<crate::watermark::WatermarkCache>>,
     /// The Explorer's folder tree (with a folder open).
@@ -601,7 +604,8 @@ impl Workbench {
             reveal_without_scroll: false,
             pending_goto: None,
             compare_selected: None,
-            diff_refresh_pending: false,
+            diff_follow_generation: 0,
+            diff_edited: Vec::new(),
             watermark_cache: std::cell::RefCell::new(None),
             explorer: None,
             explorer_focus,

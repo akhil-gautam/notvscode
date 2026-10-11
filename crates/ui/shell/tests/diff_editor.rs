@@ -672,3 +672,91 @@ fn alt_f5_goes_from_change_to_change(cx: &mut TestAppContext) {
         .unwrap();
     assert!(top > 0.0 && top < 40.0, "{top}");
 }
+
+/// A diff tab's refresh count and git base, by the file it shows.
+fn refreshed(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    name: &str,
+) -> (u64, Option<std::sync::Arc<String>>) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let d = wb
+                .documents
+                .iter()
+                .filter_map(|d| d.diff.as_ref())
+                .find(|d| d.change.file.ends_with(name))
+                .expect("its diff tab")
+                .editor
+                .read(cx);
+            (d.generation(), d.laid.base.clone())
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_buffer_edit_refreshes_only_its_own_diffs_after_the_typing_stops_and_reads_no_blob(
+    cx: &mut TestAppContext,
+) {
+    use nv_shell::diff_editor::DIFF_FOLLOW_DELAY;
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "a\n");
+    h.file("b.txt", "b\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "a2\n");
+    h.file("b.txt", "b2\n");
+    open_folder(&h, cx, &h.dir);
+    for name in ["a.txt", "b.txt"] {
+        h.open(cx, &h.dir.join(name));
+        run(&h, cx, "git.openChange");
+        // A preview tab would give way to the next diff.
+        run(&h, cx, "workbench.action.keepEditor");
+    }
+    let before_a = refreshed(&h, cx, "a.txt");
+    let before_b = refreshed(&h, cx, "b.txt");
+    assert!(before_a.1.is_some(), "the HEAD text is held");
+    // Back to a.txt's own tab and type twice, 100 ms apart.
+    h.window
+        .update(cx, |wb, window, cx| {
+            let g = wb.groups.active_index();
+            let at = wb
+                .groups
+                .active_group()
+                .tabs()
+                .iter()
+                .position(|t| {
+                    wb.doc(t.doc)
+                        .is_some_and(|d| d.path.as_deref() == Some(&h.dir.join("a.txt")))
+                })
+                .unwrap();
+            wb.activate(g, at, window, cx);
+        })
+        .unwrap();
+    cx.simulate_input(h.any, "X");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "Y");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(
+        refreshed(&h, cx, "a.txt").0,
+        before_a.0,
+        "typing is still going: no refresh yet"
+    );
+    cx.executor().advance_clock(DIFF_FOLLOW_DELAY);
+    cx.run_until_parked();
+    let after_a = refreshed(&h, cx, "a.txt");
+    assert_eq!(after_a.0, before_a.0 + 1, "one refresh once it stopped");
+    assert_eq!(
+        refreshed(&h, cx, "b.txt").0,
+        before_b.0,
+        "b.txt's diff left alone"
+    );
+    assert!(
+        std::sync::Arc::ptr_eq(after_a.1.as_ref().unwrap(), before_a.1.as_ref().unwrap()),
+        "the HEAD blob was not read again"
+    );
+}
