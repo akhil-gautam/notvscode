@@ -495,6 +495,25 @@ fn a_hidden_side_bar_with_the_position_right_still_lays_out(cx: &mut TestAppCont
     assert!(h.bounds(cx, "sash-sidebar").is_some());
 }
 
+/// Show or hide the activity bar and the side bar (the activity bar through its command, which
+/// writes the setting).
+fn set_chrome(h: &Harness, cx: &mut TestAppContext, activity: bool, sidebar: bool) {
+    if h.window
+        .update(cx, |wb, _, _| wb.activity_bar_shown())
+        .unwrap()
+        != activity
+    {
+        run(h, cx, "workbench.action.toggleActivityBarVisibility");
+    }
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.sidebar_visible = sidebar;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn every_combination_of_positions_keeps_editor_extent_equal_to_the_painted_card(
     cx: &mut TestAppContext,
@@ -510,36 +529,101 @@ fn every_combination_of_positions_keeps_editor_extent_equal_to_the_painted_card(
             "workbench.action.moveSideBarRight",
         ] {
             run(&h, cx, side);
-            for pos in [
-                "workbench.action.positionPanelBottom",
-                "workbench.action.positionPanelTop",
-                "workbench.action.positionPanelLeft",
-                "workbench.action.positionPanelRight",
-            ] {
-                run(&h, cx, pos);
-                for aux in [true, false] {
-                    for panel in [true, false] {
-                        h.window
-                            .update(cx, |wb, window, cx| {
-                                wb.set_aux_visible(aux, window, cx);
-                                if panel != wb.panel_visible {
-                                    wb.toggle_panel(window, cx);
-                                }
-                            })
-                            .unwrap();
-                        cx.run_until_parked();
-                        let (_, _, cw, ch) = rect(&h, cx, "editor-card");
-                        let (w, hgt) = h
-                            .window
-                            .update(cx, |wb, window, _| wb.editor_extent(window))
-                            .unwrap();
-                        let what = format!("{window:?} {side} {pos} aux={aux} panel={panel}");
-                        assert!(close(w, cw - 2.0), "{what}: width {w} vs card {cw}");
-                        assert!(close(hgt, ch - 2.0), "{what}: height {hgt} vs card {ch}");
-                        if panel && pos.ends_with("Left") || panel && pos.ends_with("Right") {
-                            assert!(cw >= 219.0, "{what}: the editor is {cw} wide");
+            for (activity, sidebar) in [(true, true), (false, true), (true, false), (false, false)]
+            {
+                set_chrome(&h, cx, activity, sidebar);
+                for pos in [
+                    "workbench.action.positionPanelBottom",
+                    "workbench.action.positionPanelTop",
+                    "workbench.action.positionPanelLeft",
+                    "workbench.action.positionPanelRight",
+                ] {
+                    run(&h, cx, pos);
+                    for aux in [true, false] {
+                        for panel in [true, false] {
+                            h.window
+                                .update(cx, |wb, window, cx| {
+                                    wb.set_aux_visible(aux, window, cx);
+                                    if panel != wb.panel_visible {
+                                        wb.toggle_panel(window, cx);
+                                    }
+                                })
+                                .unwrap();
+                            cx.run_until_parked();
+                            let (_, _, cw, ch) = rect(&h, cx, "editor-card");
+                            let (w, hgt) = h
+                                .window
+                                .update(cx, |wb, window, _| wb.editor_extent(window))
+                                .unwrap();
+                            let what = format!(
+                                "{window:?} {side} {pos} aux={aux} panel={panel} \
+                                 activity={activity} sidebar={sidebar}"
+                            );
+                            assert!(close(w, cw - 2.0), "{what}: width {w} vs card {cw}");
+                            assert!(close(hgt, ch - 2.0), "{what}: height {hgt} vs card {ch}");
+                            if panel && pos.ends_with("Left") || panel && pos.ends_with("Right") {
+                                assert!(cw >= 219.0, "{what}: the editor is {cw} wide");
+                            }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn with_no_activity_bar_and_no_side_bar_the_outer_cards_are_four_px_from_both_edges(
+    cx: &mut TestAppContext,
+) {
+    // An empty left card is not laid out, so it takes no gap: the first and the last card of
+    // the row sit `CARD_MARGIN` from the window's edges, on either side bar position.
+    let h = setup(cx);
+    let path = h.file("a.txt", "a");
+    h.open(cx, &path);
+    with_settings(&h, cx, "{}");
+    reference_window(&h, cx);
+    let m = layout::CARD_MARGIN;
+    let width = layout::REFERENCE_WINDOW.0;
+    set_chrome(&h, cx, false, false);
+    h.window
+        .update(cx, |wb, window, cx| wb.set_aux_visible(false, window, cx))
+        .unwrap();
+    for side in [
+        "workbench.action.moveSideBarLeft",
+        "workbench.action.moveSideBarRight",
+    ] {
+        run(&h, cx, side);
+        for pos in ["Bottom", "Top", "Left", "Right"] {
+            let command = match pos {
+                "Bottom" => "workbench.action.positionPanelBottom",
+                "Top" => "workbench.action.positionPanelTop",
+                "Left" => "workbench.action.positionPanelLeft",
+                _ => "workbench.action.positionPanelRight",
+            };
+            run(&h, cx, command);
+            let (ex, _, ew, _) = rect(&h, cx, "editor-card");
+            let what = format!("{side} panel {pos}");
+            match pos {
+                "Left" => {
+                    let (px_, _, pw, _) = rect(&h, cx, "panel-card");
+                    assert!(close(px_, m), "{what}: panel x {px_}");
+                    assert!(
+                        close(width - (ex + ew), m),
+                        "{what}: editor right {}",
+                        ex + ew
+                    );
+                    assert!(close(ex, px_ + pw + m), "{what}: gap");
+                }
+                "Right" => {
+                    let (px_, _, pw, _) = rect(&h, cx, "panel-card");
+                    assert!(close(ex, m), "{what}: editor x {ex}");
+                    assert!(close(width - (px_ + pw), m), "{what}: panel right");
+                    assert!(close(px_, ex + ew + m), "{what}: gap");
+                }
+                _ => {
+                    assert!(close(ex, m), "{what}: editor x {ex}");
+                    assert!(close(width - (ex + ew), m), "{what}: editor right inset");
                 }
             }
         }

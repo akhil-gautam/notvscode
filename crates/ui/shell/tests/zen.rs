@@ -712,3 +712,22 @@ fn the_card_fits_in_a_resized_window_with_zen_hiding_every_bar(cx: &mut TestAppC
         );
     }
 }
+
+#[gpui::test]
+fn in_zen_mode_the_editor_card_is_four_px_from_both_window_edges(cx: &mut TestAppContext) {
+    // Zen hides the activity bar, the side bar, the aux bar and the panel: the empty left card
+    // is not laid out, so it leaves no gap and the card is centred.
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    for w in [1440., 900.] {
+        VisualTestContext::from_window(h.any, cx).simulate_resize(size(px(w), px(800.)));
+        cx.run_until_parked();
+        let card = h.bounds(cx, "editor-card").unwrap();
+        let x = f32::from(card.origin.x);
+        let right = w - x - f32::from(card.size.width);
+        assert!((x - 4.).abs() < 0.5, "{w}: left {x}");
+        assert!((right - 4.).abs() < 0.5, "{w}: right {right}");
+        assert!(!drawn(&h, cx, "left-card"), "no empty card is laid out");
+    }
+}

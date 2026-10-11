@@ -96,8 +96,7 @@ impl Workbench {
         };
         let width = vp.width.as_f32()
             - 2. * CARD_MARGIN
-            - self.left_card_width()
-            - CARD_MARGIN
+            - self.left_card_slot()
             - aux
             - beside
             - 2. * CARD_BORDER;

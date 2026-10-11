@@ -247,6 +247,17 @@ impl Workbench {
             }
     }
 
+    /// The left card and the gap after it; nothing at all while the card is empty (no activity
+    /// bar and no side bar drawn): an empty card is not laid out, so it leaves no gap.
+    pub(crate) fn left_card_slot(&self) -> f32 {
+        let width = self.left_card_width();
+        if width > 0.0 {
+            width + crate::layout::CARD_MARGIN
+        } else {
+            0.0
+        }
+    }
+
     /// What a panel beside the editor takes out of the middle section, gap included.
     pub(crate) fn vertical_panel_width(&self) -> f32 {
         if self.panel_visible && self.panel_position.is_vertical() {
@@ -269,7 +280,7 @@ impl Workbench {
     pub(crate) fn middle_left(&self) -> f32 {
         let m = crate::layout::CARD_MARGIN;
         m + match self.sidebar_position {
-            SideBarPosition::Left => self.left_card_width() + m,
+            SideBarPosition::Left => self.left_card_slot(),
             SideBarPosition::Right => self.aux_with_gap(),
         }
     }
@@ -279,7 +290,7 @@ impl Workbench {
         let m = crate::layout::CARD_MARGIN;
         m + match self.sidebar_position {
             SideBarPosition::Left => self.aux_with_gap(),
-            SideBarPosition::Right => self.left_card_width() + m,
+            SideBarPosition::Right => self.left_card_slot(),
         }
     }
 }

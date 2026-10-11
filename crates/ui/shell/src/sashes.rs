@@ -137,11 +137,13 @@ impl Workbench {
         let mut eff = self.sizes;
         let shown = self.shown_parts();
         let (w, h) = self.row_extent(window);
-        let row = w
-            - 2.0 * CARD_MARGIN
-            - self.activity_bar_width()
-            - CARD_MARGIN
-            - if shown.aux { CARD_MARGIN } else { 0.0 };
+        // The left card (and its gap) is there when the activity bar or the side bar is.
+        let left_card = if shown.sidebar || self.activity_bar_width() > 0.0 {
+            self.activity_bar_width() + CARD_MARGIN
+        } else {
+            0.0
+        };
+        let row = w - 2.0 * CARD_MARGIN - left_card - if shown.aux { CARD_MARGIN } else { 0.0 };
         let drawn = eff.fit_row_pos(row, shown, self.panel_position);
         self.squeezed = (shown.sidebar && !drawn.sidebar, shown.aux && !drawn.aux);
         eff.fit_column(h - 2.0 * CARD_MARGIN, shown, self.panel_position);

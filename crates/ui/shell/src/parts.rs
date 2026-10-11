@@ -1489,7 +1489,9 @@ impl Render for Workbench {
             0.
         };
         let title_bar = self.render_title_bar(&c, window, cx);
-        let left = self.render_left_card(&c, window, cx);
+        // An empty left card (no activity bar, no side bar) is not laid out: it would still
+        // take a flex gap.
+        let left = (self.left_card_width() > 0.0).then(|| self.render_left_card(&c, window, cx));
         let editor = self.render_editor_card(&c, window, cx);
         let (side, pos) = (self.sidebar_position, self.panel_position);
         // The distance of the side bar's inner edge from the window's edge on its side.
@@ -1542,7 +1544,7 @@ impl Render for Workbench {
         let palette = self.quick.as_ref().map(|q| q.picker.clone());
         let picker = self.render_breadcrumb_picker(window, cx);
         let context_menu = self.context_menu.as_ref().map(|m| m.menu.clone());
-        let mut left = Some(left);
+        let mut left = left;
         let mut editor = Some(editor);
         let mut middle = div()
             .relative()
