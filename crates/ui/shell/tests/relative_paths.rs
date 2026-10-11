@@ -1,6 +1,7 @@
 //! `notvscode ws/main.rs`: a relative command-line path resolves against the process's
 //! working directory, as VS Code resolves its arguments against `cwd`. Its own test binary,
 //! because it changes the working directory of the whole process.
+#[path = "shell/support/mod.rs"]
 mod support;
 
 use gpui::TestAppContext;

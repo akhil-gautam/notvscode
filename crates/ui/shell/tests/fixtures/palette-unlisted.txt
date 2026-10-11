@@ -1,6 +1,6 @@
 # Registered commands that palette_commands.tsv does not list (product commands, and
 # commands VS Code keeps out of its palette). Re-bless with
-#     NV_BLESS=1 cargo test -p nv_shell --test palette_when
+#     NV_BLESS=1 cargo test -p nv_shell --test shell palette_when
 _editor.contrib.largeFileOptimizationsWarner.forceEnable
 _editor.contrib.largeFileOptimizationsWarner.neverShowAgain
 acceptAlternativeSelectedSuggestion

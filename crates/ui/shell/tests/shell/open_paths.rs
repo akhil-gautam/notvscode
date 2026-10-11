@@ -1,0 +1,543 @@
+//! Paths from the Open dialogs, the OS (a drop on the window) and the Dock or Finder: which
+//! window each opens in, and what a drop does (`ResourcesDropHandler.handleDrop`).
+use crate::support;
+
+use gpui::{TestAppContext, WindowHandle};
+use nv_shell::{
+    Workbench,
+    open_paths::{
+        OpenOrigin, OpenPlan, OpenTarget, Tri, open_urls, paths_from_urls, plan_open,
+        should_open_new_window,
+    },
+};
+use std::path::PathBuf;
+use support::Harness;
+
+/// A folder and a file in a temp dir: `plan_open` asks the file system which is which.
+fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let folder = root.join("proj");
+    std::fs::create_dir(&folder).unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(&file, "a\n").unwrap();
+    (dir, folder, file)
+}
+
+#[test]
+fn plan_open_table() {
+    use OpenOrigin::{CommandLine, DockOrFinder, FileMenu, OsDropOnEditor, OsDropOutsideEditor};
+    use OpenTarget::{NewWindow as New, ThisWindow as This};
+    let (_dir, folder, file) = fixture();
+    let files = |t| (vec![file.clone()], t);
+
+    // Files: `off` is always this window, `on` always a new one, `default` only for the Dock
+    // (or Finder) on macOS.
+    // (setting, origin, mac, target)
+    let cases = [
+        (Tri::Off, FileMenu, true, This),
+        (Tri::Off, DockOrFinder, true, This),
+        (Tri::On, FileMenu, true, New),
+        (Tri::On, DockOrFinder, false, New),
+        (Tri::Default, FileMenu, true, This),
+        (Tri::Default, FileMenu, false, This),
+        (Tri::Default, DockOrFinder, true, New),
+        // Outside macOS every context but the menus and dialogs opens files in a new window.
+        (Tri::Default, DockOrFinder, false, New),
+    ];
+    for (setting, origin, mac, want) in cases {
+        let plan = plan_open(std::slice::from_ref(&file), origin, setting, Tri::Off, mac);
+        assert_eq!(
+            plan,
+            OpenPlan {
+                folders: vec![],
+                files: files(want)
+            },
+            "files {setting:?} {origin:?} mac={mac}"
+        );
+    }
+    // A drop opens files where it was dropped, whatever the setting.
+    for origin in [OsDropOnEditor, OsDropOutsideEditor] {
+        for setting in [Tri::Off, Tri::On, Tri::Default] {
+            let plan = plan_open(std::slice::from_ref(&file), origin, setting, Tri::On, true);
+            assert_eq!(plan.files, files(This), "{origin:?} {setting:?}");
+        }
+    }
+
+    // Folders (`shouldOpenNewWindow`): the setting decides when it is `on` or `off`; with
+    // `default` only the Dock, Finder and the command line ask for a new window (`preferNewWindow`),
+    // and whether this window has a folder plays no part.
+    // (setting, origin, target)
+    let cases = [
+        (Tri::Off, FileMenu, This),
+        (Tri::Off, DockOrFinder, This),
+        (Tri::Off, CommandLine, This),
+        (Tri::Off, OsDropOutsideEditor, This),
+        (Tri::On, FileMenu, New),
+        (Tri::On, OsDropOnEditor, New),
+        (Tri::Default, FileMenu, This),
+        (Tri::Default, OsDropOutsideEditor, This),
+        (Tri::Default, OsDropOnEditor, This),
+        (Tri::Default, DockOrFinder, New),
+        (Tri::Default, CommandLine, New),
+    ];
+    for (setting, origin, want) in cases {
+        let plan = plan_open(
+            std::slice::from_ref(&folder),
+            origin,
+            Tri::Off,
+            setting,
+            true,
+        );
+        assert_eq!(
+            plan.folders,
+            vec![(folder.clone(), want)],
+            "folders {setting:?} {origin:?}"
+        );
+        assert!(plan.files.0.is_empty());
+    }
+}
+
+#[test]
+fn files_follow_should_open_new_window_per_platform() {
+    use OpenOrigin::{CommandLine, DockOrFinder, FileMenu};
+    // `default`: macOS opens files in a new window only for the Dock (context 1); elsewhere
+    // for everything but the menus and dialogs (contexts 2 and 3).
+    assert!(should_open_new_window(DockOrFinder, Tri::Default, Tri::Default, true).1);
+    assert!(!should_open_new_window(CommandLine, Tri::Default, Tri::Default, true).1);
+    assert!(should_open_new_window(CommandLine, Tri::Default, Tri::Default, false).1);
+    assert!(!should_open_new_window(FileMenu, Tri::Default, Tri::Default, false).1);
+    // `on` and `off` decide.
+    assert!(should_open_new_window(FileMenu, Tri::On, Tri::Default, true).1);
+    assert!(!should_open_new_window(DockOrFinder, Tri::Off, Tri::Default, true).1);
+}
+
+#[test]
+fn several_folders_open_the_first_by_the_rule_and_each_other_in_a_new_window() {
+    let (dir, one, _) = fixture();
+    let two = dir.path().canonicalize().unwrap().join("two");
+    let three = dir.path().canonicalize().unwrap().join("three");
+    std::fs::create_dir(&two).unwrap();
+    std::fs::create_dir(&three).unwrap();
+    let plan = plan_open(
+        &[one.clone(), two.clone(), three.clone()],
+        OpenOrigin::FileMenu,
+        Tri::Off,
+        Tri::Off,
+        true,
+    );
+    assert_eq!(
+        plan.folders,
+        vec![
+            (one, OpenTarget::ThisWindow),
+            (two, OpenTarget::NewWindow),
+            (three, OpenTarget::NewWindow),
+        ]
+    );
+}
+
+#[test]
+fn a_drop_with_a_folder_opens_only_the_folders() {
+    // `handleDrop` returns once `handleWorkspaceDrop` took the drop: files dropped with a
+    // folder are not opened.
+    let (_dir, folder, file) = fixture();
+    let plan = plan_open(
+        &[file, folder.clone()],
+        OpenOrigin::OsDropOutsideEditor,
+        Tri::Off,
+        Tri::Off,
+        true,
+    );
+    assert_eq!(plan.folders, vec![(folder, OpenTarget::ThisWindow)]);
+    assert!(plan.files.0.is_empty());
+}
+
+#[test]
+fn urls_from_the_os_are_file_paths() {
+    let urls = [
+        "file:///Users/me/a%20b.txt".to_string(),
+        "file://localhost/tmp/x".to_string(),
+        "https://example.com/y".to_string(),
+    ];
+    assert_eq!(
+        paths_from_urls(&urls),
+        [PathBuf::from("/Users/me/a b.txt"), PathBuf::from("/tmp/x")]
+    );
+}
+
+fn workbenches(cx: &mut TestAppContext) -> Vec<WindowHandle<Workbench>> {
+    cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .filter_map(|w| w.downcast::<Workbench>())
+            .collect()
+    })
+}
+
+fn others(h: &Harness, cx: &mut TestAppContext) -> Vec<WindowHandle<Workbench>> {
+    workbenches(cx)
+        .into_iter()
+        .filter(|w| *w != h.window)
+        .collect()
+}
+
+fn drop_on(h: &Harness, cx: &mut TestAppContext, paths: Vec<PathBuf>, group: Option<usize>) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.drop_external_paths(paths, group, window, cx)
+        })
+        .unwrap();
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn recent_files(cx: &mut TestAppContext) -> Vec<PathBuf> {
+    cx.update(|cx| {
+        nv_shell::folder::storage(cx)
+            .map(|s| s.recent_files.clone())
+            .unwrap_or_default()
+    })
+}
+
+fn user_settings(cx: &mut TestAppContext, json: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, json).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+    dir
+}
+
+#[gpui::test]
+fn a_dropped_file_opens_pinned_in_the_group_under_the_pointer_and_joins_recents(
+    cx: &mut TestAppContext,
+) {
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "a\n");
+    let b = h.file("b.txt", "b\n");
+    h.open(cx, &a);
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "cmd-1");
+    cx.run_until_parked();
+    // The drop lands on group 1 while group 0 is active.
+    drop_on(&h, cx, vec![b.clone()], Some(1));
+    let (names, active, preview) = h
+        .window
+        .update(cx, |wb, _, _| {
+            let g = &wb.groups.groups()[1];
+            let names: Vec<String> = g
+                .tabs()
+                .iter()
+                .map(|t| wb.doc(t.doc).unwrap().file_name())
+                .collect();
+            (names, wb.groups.active_index(), g.preview_index())
+        })
+        .unwrap();
+    assert_eq!(names, ["a.txt", "b.txt"], "b.txt joined group 1");
+    assert_eq!(active, 1, "the group under the pointer took the focus");
+    assert_eq!(preview, None, "dropped files are pinned");
+    let group0 = h
+        .window
+        .update(cx, |wb, _, _| wb.groups.groups()[0].tabs().len())
+        .unwrap();
+    assert_eq!(group0, 1, "the other group is unchanged");
+    assert_eq!(recent_files(cx), [b]);
+}
+
+#[gpui::test]
+fn dropped_files_with_untrusted_files_new_window_open_an_empty_window_and_not_the_files(
+    cx: &mut TestAppContext,
+) {
+    let outside = tempfile::tempdir().unwrap();
+    let loose = outside.path().canonicalize().unwrap().join("loose.txt");
+    std::fs::write(&loose, "x\n").unwrap();
+    let h = support::setup(cx);
+    let _s = user_settings(
+        cx,
+        r#"{ "security.workspace.trust.untrustedFiles": "newWindow" }"#,
+    );
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_folder(h.dir.clone(), window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    drop_on(&h, cx, vec![loose], Some(0));
+    assert_eq!(h.tabs(cx), 0, "the file did not open here");
+    let new = others(&h, cx);
+    assert_eq!(new.len(), 1, "an empty window opened");
+    let (docs, folder) = new[0]
+        .update(cx, |wb, _, _| {
+            // The startup editor's Welcome tab is a pane, not a file.
+            let files = wb.documents.iter().filter(|d| d.pane.is_none()).count();
+            (files, wb.folder.clone())
+        })
+        .unwrap();
+    assert_eq!((docs, folder), (0, None), "and it has not opened the file");
+}
+
+#[gpui::test]
+fn a_dropped_folder_opens_in_a_new_window_when_the_setting_says_and_asks_trust_there(
+    cx: &mut TestAppContext,
+) {
+    let outside = tempfile::tempdir().unwrap();
+    let folder = outside.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&folder).unwrap();
+    let h = support::setup(cx);
+    let _s = user_settings(
+        cx,
+        r#"{ "window.openFoldersInNewWindow": "on",
+             "security.workspace.trust.startupPrompt": "always" }"#,
+    );
+    drop_on(&h, cx, vec![folder.clone()], None);
+    let new = others(&h, cx);
+    assert_eq!(new.len(), 1);
+    // The startup dialog waits for the first focus.
+    new[0]
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    let (open, dialog, trusted) = new[0]
+        .update(cx, |wb, _, _| {
+            (
+                wb.folder.clone(),
+                wb.dialog_open(),
+                wb.is_workspace_trusted(),
+            )
+        })
+        .unwrap();
+    assert_eq!(open, Some(folder));
+    // `handleWorkspaceDrop` hands the folder to `openWindow`; the trust question is the new
+    // window's startup dialog, and the folder is untrusted until it is answered.
+    assert!(dialog, "the folder's window asks for trust");
+    assert!(!trusted);
+    assert!(h.window.update(cx, |wb, _, _| wb.folder.is_none()).unwrap());
+}
+
+#[gpui::test]
+fn several_dropped_folders_open_the_first_by_the_rule_and_the_rest_in_new_windows(
+    cx: &mut TestAppContext,
+) {
+    let outside = tempfile::tempdir().unwrap();
+    let root = outside.path().canonicalize().unwrap();
+    let names = ["one", "two", "three"];
+    let folders: Vec<PathBuf> = names.iter().map(|n| root.join(n)).collect();
+    for f in &folders {
+        std::fs::create_dir(f).unwrap();
+    }
+    let h = support::setup(cx);
+    // `off`: the first replaces this window's (empty) workspace.
+    let _s = user_settings(cx, r#"{ "window.openFoldersInNewWindow": "off" }"#);
+    drop_on(&h, cx, folders.clone(), None);
+    let here = h.window.update(cx, |wb, _, _| wb.folder.clone()).unwrap();
+    assert_eq!(here, Some(folders[0].clone()));
+    let mut rest: Vec<PathBuf> = others(&h, cx)
+        .iter()
+        .map(|w| w.update(cx, |wb, _, _| wb.folder.clone().unwrap()).unwrap())
+        .collect();
+    rest.sort();
+    let mut want = folders[1..].to_vec();
+    want.sort();
+    assert_eq!(rest, want, "each other folder has its own window");
+}
+
+#[gpui::test]
+fn a_dropped_path_that_no_longer_exists_gets_the_bundles_dialog_and_the_rest_open(
+    cx: &mut TestAppContext,
+) {
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "a\n");
+    let gone = h.dir.join("gone.txt");
+    drop_on(&h, cx, vec![gone, a.clone()], Some(0));
+    assert_eq!(h.tabs(cx), 1, "the file that exists opened");
+    // `doOpen`'s message box (nls 4443, 4442).
+    let (message, detail) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            (wb.dialog_message_for_test(cx), wb.dialog_details(cx))
+        })
+        .unwrap();
+    assert_eq!(message.as_deref(), Some("Path does not exist"));
+    let detail = detail.unwrap().join("");
+    assert!(
+        detail.starts_with("The path '")
+            && detail.ends_with("gone.txt' does not exist on this computer."),
+        "{detail}"
+    );
+    assert_eq!(recent_files(cx), [a]);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn open_urls_from_the_dock_use_the_dock_origin(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "a\n");
+    let url = format!("file://{}", a.display());
+    // `default` on macOS: files opened through the Dock open in a new window.
+    let _s = user_settings(cx, r#"{ "window.openFilesInNewWindow": "default" }"#);
+    cx.update(|cx| open_urls(cx, vec![url.clone()]));
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(h.tabs(cx), 0, "not in the window that was open");
+    let new = others(&h, cx);
+    assert_eq!(new.len(), 1);
+    let names: Vec<String> = new[0]
+        .update(cx, |wb, _, _| {
+            wb.documents.iter().map(|d| d.file_name()).collect()
+        })
+        .unwrap();
+    assert_eq!(names, ["a.txt"]);
+}
+
+#[test]
+fn a_percent_sign_before_a_multibyte_character_does_not_panic() {
+    assert_eq!(
+        paths_from_urls(&["file:///a%\u{e9}b%zz%4".to_string()]),
+        [PathBuf::from("/a%\u{e9}b%zz%4")]
+    );
+    assert_eq!(
+        paths_from_urls(&["file:///a%20b%C3%A9".to_string()]),
+        [PathBuf::from("/a b\u{e9}")]
+    );
+}
+
+/// Drops `paths` from the OS with the pointer at `at`.
+fn os_drop_at(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    at: gpui::Point<gpui::Pixels>,
+    paths: &[PathBuf],
+) {
+    use gpui::{ExternalPaths, FileDropEvent};
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_event(FileDropEvent::Entered {
+        position: at,
+        paths: ExternalPaths(paths.iter().cloned().collect()),
+    });
+    vcx.simulate_event(FileDropEvent::Submit { position: at });
+    for _ in 0..20 {
+        vcx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn each_drop_site_has_its_own_allow_workspace_open(cx: &mut TestAppContext) {
+    let outside = tempfile::tempdir().unwrap();
+    let folder = outside.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&folder).unwrap();
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "a\n");
+    let b = h.file("b.txt", "b\n");
+    let _s = user_settings(cx, r#"{ "window.openFoldersInNewWindow": "on" }"#);
+    h.open(cx, &a);
+    let strip = h.bounds(cx, "tab-strip").expect("a tab strip").center();
+    // The tab bar opens files but not a workspace (`allowWorkspaceOpen: false`).
+    os_drop_at(&h, cx, strip, &[folder.clone(), b.clone()]);
+    assert_eq!(h.tabs(cx), 2, "the file opened");
+    assert!(
+        others(&h, cx).is_empty(),
+        "the folder did not open a window"
+    );
+    assert!(h.window.update(cx, |wb, _, _| wb.folder.is_none()).unwrap());
+    // The window has no catch-all: the status bar takes no drop.
+    let status = h.bounds(cx, "status-bar").expect("a status bar").center();
+    os_drop_at(&h, cx, status, std::slice::from_ref(&folder));
+    assert!(
+        others(&h, cx).is_empty(),
+        "a drop on the status bar does nothing"
+    );
+    // The editor area opens the workspace.
+    let editor = h.bounds(cx, "editor-text").expect("an editor").center();
+    os_drop_at(&h, cx, editor, std::slice::from_ref(&folder));
+    assert_eq!(others(&h, cx).len(), 1, "an editor group takes the folder");
+}
+
+/// How many Welcome tabs the window has (a pane, not a file).
+fn welcome_tabs(w: WindowHandle<Workbench>, cx: &mut TestAppContext) -> usize {
+    w.update(cx, |wb, _, _| {
+        wb.documents.iter().filter(|d| d.pane.is_some()).count()
+    })
+    .unwrap()
+}
+
+#[gpui::test]
+fn the_startup_editor_runs_only_when_a_same_window_folder_open_switched_the_window(
+    cx: &mut TestAppContext,
+) {
+    let outside = tempfile::tempdir().unwrap();
+    let root = outside.path().canonicalize().unwrap();
+    let folder = root.join("repo");
+    std::fs::create_dir(&folder).unwrap();
+    let other = root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(&file, "a\n").unwrap();
+    let h = support::setup(cx);
+
+    // The folder is open in another window: that one comes forward, and this window, still
+    // empty, gets no Welcome tab.
+    cx.update(|cx| {
+        nv_shell::window::open_workbench_window(
+            cx,
+            nv_workspace::session::WindowPlan {
+                open_folder: Some(folder.clone()),
+                ..Default::default()
+            },
+            None,
+        )
+    })
+    .expect("the other window opens");
+    cx.run_until_parked();
+    drop_on(&h, cx, vec![folder.clone()], Some(0));
+    assert_eq!(welcome_tabs(h.window, cx), 0, "folder open elsewhere");
+    assert_eq!(
+        h.window.read_with(cx, |wb, _| wb.folder.clone()).unwrap(),
+        None
+    );
+
+    // A path that is not a folder is a file here, not a switch.
+    drop_on(&h, cx, vec![file], Some(0));
+    assert_eq!(welcome_tabs(h.window, cx), 0, "a file");
+
+    // A folder that really replaces this window's workspace runs it (the positive case)...
+    drop_on(&h, cx, vec![other.clone()], Some(0));
+    assert_eq!(welcome_tabs(h.window, cx), 1, "a switch");
+    // ... and the same folder again, already this window's, does not run it a second time
+    // once the tab is closed.
+    h.window
+        .update(cx, |wb, window, cx| {
+            let ids: Vec<_> = wb.documents.iter().map(|d| d.id).collect();
+            wb.close_docs(0, ids, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    drop_on(&h, cx, vec![other], Some(0));
+    assert_eq!(welcome_tabs(h.window, cx), 0, "its own folder");
+}
+
+#[gpui::test]
+fn open_recent_on_a_path_that_is_gone_shows_the_same_dialog(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let gone = h.dir.join("gone.txt");
+    cx.update(|cx| nv_shell::folder::update_storage(cx, |s| s.add_recent_file(gone.clone())));
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.openRecent", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    let message = h
+        .window
+        .update(cx, |wb, _, cx| wb.dialog_message_for_test(cx))
+        .unwrap();
+    assert_eq!(message.as_deref(), Some("Path does not exist"));
+    assert!(recent_files(cx).is_empty(), "the entry is dropped");
+}

@@ -2,6 +2,7 @@
 name = "nv_editor_view"
 version = "0.1.0"
 edition.workspace = true
+autotests = false
 license.workspace = true
 publish.workspace = true
 
@@ -25,3 +26,7 @@ gpui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "editor_view"
+path = "tests/editor_view/main.rs"

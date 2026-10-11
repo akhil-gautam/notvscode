@@ -2,6 +2,7 @@
 name = "nv_shell"
 version = "0.1.0"
 edition.workspace = true
+autotests = false
 license.workspace = true
 publish.workspace = true
 
@@ -54,5 +55,14 @@ workspace = true
 
 # The Text Input Sources API is main-thread only; libtest runs tests on worker threads.
 [[test]]
+name = "shell"
+path = "tests/shell/main.rs"
+
+[[test]]
+name = "relative_paths"
+path = "tests/relative_paths.rs"
+
+[[test]]
 name = "keyboard_ffi"
+path = "tests/keyboard_ffi.rs"
 harness = false

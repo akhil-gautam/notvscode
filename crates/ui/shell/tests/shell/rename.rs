@@ -1,0 +1,211 @@
+//! Rename Symbol over the fake server: F2 opens the box on the word the server names, the
+//! name selected; Enter renames every occurrence in one undo step; Escape cancels; the
+//! server's refusals show at the cursor.
+use crate::support;
+
+use gpui::TestAppContext;
+use support::Harness;
+use support::fake::{marked, ready, setup, until};
+
+fn keys(h: &Harness, cx: &mut TestAppContext, keys: &str) {
+    cx.simulate_keystrokes(h.any, keys);
+    cx.run_until_parked();
+}
+
+fn cursor_at(h: &Harness, cx: &mut TestAppContext, range: std::ops::Range<usize>) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::new(
+                        range.start,
+                        range.end,
+                    )))
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// The box's text and selection, while it shows.
+fn input(h: &Harness, cx: &mut TestAppContext) -> Option<(String, std::ops::Range<usize>)> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.rename_widget().map(|w| {
+                let i = w.read(cx).input().read(cx);
+                (i.text().to_string(), i.selected_range())
+            })
+        })
+        .unwrap()
+}
+
+fn message(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view()
+                .unwrap()
+                .read(cx)
+                .message()
+                .map(str::to_string)
+        })
+        .unwrap()
+}
+
+fn open_box(h: &Harness, cx: &mut TestAppContext) {
+    keys(h, cx, "f2");
+    until(cx, "the rename box", |cx| input(h, cx).is_some());
+}
+
+#[gpui::test]
+fn f2_then_enter_renames_every_occurrence_in_one_undo_step(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 16..16);
+    open_box(&h, cx);
+    assert_eq!(input(&h, cx), Some(("apple".into(), 0..5)));
+    cx.simulate_input(h.any, "pear");
+    cx.run_until_parked();
+    keys(&h, cx, "enter");
+    assert_eq!(input(&h, cx), None);
+    until(cx, "the rename", |cx| {
+        h.text(cx) == "fn pear() {}\npear();\n"
+    });
+    // The editor has focus again, and the whole rename undoes at once.
+    keys(&h, cx, "cmd-z");
+    assert_eq!(h.text(cx), "fn apple() {}\napple();\n");
+}
+
+#[gpui::test]
+fn a_selection_inside_the_word_stays_selected_and_escape_cancels(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 4..7);
+    open_box(&h, cx);
+    assert_eq!(input(&h, cx), Some(("apple".into(), 1..4)));
+    keys(&h, cx, "escape");
+    assert_eq!(input(&h, cx), None);
+    // Typing goes to the editor again.
+    cx.simulate_input(h.any, "X");
+    cx.run_until_parked();
+    assert_eq!(marked(&h, cx), "fn aX|e() {}\n");
+}
+
+#[gpui::test]
+fn an_unchanged_name_renames_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 4..4);
+    open_box(&h, cx);
+    keys(&h, cx, "enter");
+    assert_eq!(input(&h, cx), None);
+    assert_eq!(h.text(cx), "fn apple() {}\n");
+    assert_eq!(message(&h, cx), None);
+}
+
+#[gpui::test]
+fn the_servers_refusals_show_at_the_cursor(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    // No word: prepareRename answers null.
+    cursor_at(&h, cx, 11..11);
+    keys(&h, cx, "f2");
+    until(cx, "the message", |cx| message(&h, cx).is_some());
+    assert_eq!(message(&h, cx).unwrap(), "The element can't be renamed.");
+    assert_eq!(input(&h, cx), None);
+    // A name the server rejects.
+    cursor_at(&h, cx, 4..4);
+    open_box(&h, cx);
+    cx.simulate_input(h.any, "bad");
+    cx.run_until_parked();
+    keys(&h, cx, "enter");
+    until(cx, "the message", |cx| {
+        message(&h, cx).as_deref() == Some("The name 'bad' is not allowed.")
+    });
+    assert_eq!(h.text(cx), "fn apple() {}\n");
+}
+
+/// The box closes before the request goes out, so the user can keep typing or move while
+/// it is answered; the reply is for the text and cursor it was asked about, so it is
+/// dropped (rename.ts's `EditorStateCancellationTokenSource` for Value | Position).
+fn rename_with_slow_server(
+    cx: &mut TestAppContext,
+    interfere: impl FnOnce(&Harness, &mut TestAppContext),
+) -> String {
+    let h = setup(cx, &["--delay", "textDocument/rename", "300"]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 16..16);
+    open_box(&h, cx);
+    cx.simulate_input(h.any, "pear");
+    cx.run_until_parked();
+    keys(&h, cx, "enter");
+    interfere(&h, cx);
+    // Past the server's delay.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(900);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    h.text(cx)
+}
+
+#[gpui::test]
+fn typing_during_the_request_drops_the_reply(cx: &mut TestAppContext) {
+    let text = rename_with_slow_server(cx, |h, cx| cx.simulate_input(h.any, "X"));
+    assert_eq!(text, "fn apple() {}\napXple();\n");
+}
+
+#[gpui::test]
+fn moving_the_cursor_during_the_request_drops_the_reply(cx: &mut TestAppContext) {
+    let text = rename_with_slow_server(cx, |h, cx| cursor_at(h, cx, 2..2));
+    assert_eq!(text, "fn apple() {}\napple();\n");
+}
+
+#[gpui::test]
+fn moving_the_cursor_inside_the_word_keeps_the_rename(cx: &mut TestAppContext) {
+    // The token's position rule is "the cursor is still in the word range".
+    let text = rename_with_slow_server(cx, |h, cx| cursor_at(h, cx, 18..18));
+    assert_eq!(text, "fn pear() {}\npear();\n");
+}
+
+#[gpui::test]
+fn an_undisturbed_slow_rename_still_applies(cx: &mut TestAppContext) {
+    let text = rename_with_slow_server(cx, |_, _| {});
+    assert_eq!(text, "fn pear() {}\npear();\n");
+}
+
+/// A document that closes while its rename box is open takes the box with it (no key can
+/// close the document without first blurring the box, so the document is forgotten as an
+/// explorer delete or a workspace edit forgets it).
+#[gpui::test]
+fn closing_the_document_ends_its_rename(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 16..16);
+    open_box(&h, cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            let id = wb.active_document().unwrap().id;
+            wb.forget_document(id);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.rename_widget().is_none())
+            .unwrap()
+    );
+}
