@@ -480,7 +480,7 @@ const APPEARANCE: &[Item] = &[
         "editor.action.toggleStickyScroll",
         "config.editor.stickyScroll.enabled",
     ),
-    c("Render Whitespace", "editor.action.toggleRenderWhitespace"),
+    sub("Render Whitespace", RENDER_WHITESPACE),
     t(
         "Render Control Characters",
         "editor.action.toggleRenderControlCharacter",
@@ -491,6 +491,37 @@ const APPEARANCE: &[Item] = &[
     c("Zoom In", "workbench.action.zoomIn"),
     c("Zoom Out", "workbench.action.zoomOut"),
     c("Reset Zoom", "workbench.action.zoomReset"),
+];
+
+/// `EditorRenderWhitespaceSubmenu`, the Render Whitespace item of Appearance (group 4_editor,
+/// order 4): group `1_config`, the five `editor.action.renderWhitespace.*` commands by their
+/// short titles, the one in effect checked (`config.editor.renderWhitespace`).
+const RENDER_WHITESPACE: &[Item] = &[
+    t(
+        "None",
+        "editor.action.renderWhitespace.none",
+        "config.editor.renderWhitespace == none",
+    ),
+    t(
+        "Boundary",
+        "editor.action.renderWhitespace.boundary",
+        "config.editor.renderWhitespace == boundary",
+    ),
+    t(
+        "Selection",
+        "editor.action.renderWhitespace.selection",
+        "config.editor.renderWhitespace == selection",
+    ),
+    t(
+        "Trailing",
+        "editor.action.renderWhitespace.trailing",
+        "config.editor.renderWhitespace == trailing",
+    ),
+    t(
+        "All",
+        "editor.action.renderWhitespace.all",
+        "config.editor.renderWhitespace == all",
+    ),
 ];
 
 /// `MenubarLayoutMenu` (View > Editor Layout): groups `1_split` (Split Up, Down, Left, Right),

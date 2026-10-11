@@ -451,6 +451,24 @@ fn tab_bar_and_panel_position_items_show_their_state(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_render_whitespace_submenu_checks_the_mode_in_effect(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    next_frame(&h, cx);
+    let modes = ["None", "Boundary", "Selection", "Trailing", "All"];
+    let checked = |cx: &mut TestAppContext| -> Vec<bool> {
+        modes
+            .iter()
+            .map(|n| find(cx, "View > Appearance > Render Whitespace", n).checked)
+            .collect()
+    };
+    // `editor.renderWhitespace` defaults to selection.
+    assert_eq!(checked(cx), [false, false, true, false, false]);
+    write_user_settings(&h, cx, r#"{ "editor.renderWhitespace": "boundary" }"#);
+    next_frame(&h, cx);
+    assert_eq!(checked(cx), [false, true, false, false, false]);
+}
+
+#[gpui::test]
 fn the_appearance_and_terminal_menus_follow_the_bundle_s_groups(cx: &mut TestAppContext) {
     setup(cx);
     let menus = bar(cx);
@@ -472,13 +490,19 @@ fn the_appearance_and_terminal_menus_follow_the_bundle_s_groups(cx: &mut TestApp
     let zoom = tail.iter().position(|l| l.starts_with("Zoom In")).unwrap();
     assert_eq!(tail[zoom - 1], "---", "5_zoom is its own group");
     assert_eq!(
-        tail[zoom - 7..zoom],
+        tail[zoom - 12..zoom],
         [
             "---",
             "Minimap → editor.action.toggleMinimap",
             "Breadcrumbs → breadcrumbs.toggle",
             "Sticky Scroll → editor.action.toggleStickyScroll",
-            "Render Whitespace → editor.action.toggleRenderWhitespace",
+            // `EditorRenderWhitespaceSubmenu`: group 1_config, orders 1 to 5.
+            "> Render Whitespace",
+            "None → editor.action.renderWhitespace.none",
+            "Boundary → editor.action.renderWhitespace.boundary",
+            "Selection → editor.action.renderWhitespace.selection",
+            "Trailing → editor.action.renderWhitespace.trailing",
+            "All → editor.action.renderWhitespace.all",
             "Render Control Characters → editor.action.toggleRenderControlCharacter",
             "---",
         ]

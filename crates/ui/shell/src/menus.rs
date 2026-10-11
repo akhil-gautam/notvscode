@@ -416,6 +416,7 @@ pub(crate) const MENU_SETTINGS: &[(&str, SettingDefault)] = &[
     ("editor.stickyScroll.enabled", SettingDefault::Bool(true)),
     ("editor.minimap.enabled", SettingDefault::Bool(true)),
     ("editor.renderControlCharacters", SettingDefault::Bool(true)),
+    ("editor.renderWhitespace", SettingDefault::Str("selection")),
     ("breadcrumbs.enabled", SettingDefault::Bool(true)),
     ("workbench.sideBar.location", SettingDefault::Str("left")),
     ("workbench.editor.showTabs", SettingDefault::Str("multiple")),
