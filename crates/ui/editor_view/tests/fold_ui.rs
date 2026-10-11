@@ -199,7 +199,7 @@ fn the_minimap_gets_a_fold_tint_on_the_header_row() {
     s.minimap = Some(nv_editor_view::minimap::MinimapOptions::default());
     let with = plan(&mut ed, &s);
     assert_eq!(
-        with.minimap_marks,
+        &*with.minimap_marks,
         [MinimapMark {
             row: 1,
             kind: MinimapMarkKind::Fold,

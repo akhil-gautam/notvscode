@@ -882,6 +882,8 @@ impl Element for EditorElement {
                 },
                 sticky: view.sticky,
                 whitespace_cache: Some(view.whitespace_cache.clone()),
+                minimap_hidden: !view.minimap_visible(),
+                minimap_cache: Some(view.minimap_cache.clone()),
                 row_text_cache: Some(view.row_text_cache.clone()),
                 rows_epoch: view.row_builds as u64,
                 whitespace: crate::whitespace::WhitespaceOptions {
@@ -1444,7 +1446,7 @@ impl Element for EditorElement {
                     }
                     // The selections, then the tints, over the chars.
                     if let Some(ms) = &style.minimap {
-                        for d in &plan.minimap_decos {
+                        for d in plan.minimap_decos.iter() {
                             let r = plan::Rect::new(RectKind::Selection, d.x, d.y, d.w, d.h);
                             let mut q = quad(&r);
                             q.background = ms.color(d.kind, style).into();

@@ -492,7 +492,7 @@ fn a_multi_row_selection_gets_a_line_highlight_that_stops_above_its_last_row() {
     let plan = plan_of(&mut ed, &mm_state());
     let mm = plan.minimap.expect("on");
     assert_eq!(
-        plan.minimap_decos,
+        &*plan.minimap_decos,
         [
             deco(SelectionLine, mm.x + 8.0, 0.0, mm.width - 8.0, 2.0),
             deco(Selection, mm.x + 9.0, 0.0, 2.0, 2.0),
@@ -507,7 +507,7 @@ fn a_single_row_selection_has_no_line_highlight() {
     let plan = plan_of(&mut ed, &mm_state());
     let mm = plan.minimap.expect("on");
     assert_eq!(
-        plan.minimap_decos,
+        &*plan.minimap_decos,
         [deco(MinimapDecoKind::Selection, mm.x + 9.0, 0.0, 2.0, 2.0)]
     );
 }
@@ -557,7 +557,7 @@ fn marks_become_inline_character_ranges() {
     let plan = plan_of(&mut ed, &state);
     let mm = plan.minimap.expect("on");
     assert_eq!(
-        plan.minimap_decos,
+        &*plan.minimap_decos,
         [deco(
             MinimapDecoKind::Mark(MinimapMarkKind::Fold),
             mm.x + 8.0,
@@ -575,7 +575,7 @@ fn marks_become_inline_character_ranges() {
     let plan = plan_of(&mut ed, &scaled);
     let mm = plan.minimap.expect("on");
     assert_eq!(
-        plan.minimap_decos,
+        &*plan.minimap_decos,
         [deco(
             MinimapDecoKind::Mark(MinimapMarkKind::Fold),
             mm.x + mm.geometry.gutter,
@@ -595,7 +595,7 @@ fn find_matches_and_word_highlights_are_marks() {
     let plan = plan_of(&mut ed, &state);
     let mm = plan.minimap.expect("on");
     assert_eq!(
-        plan.minimap_decos,
+        &*plan.minimap_decos,
         [
             deco(
                 Mark(MinimapMarkKind::FindMatch),
@@ -614,7 +614,7 @@ fn find_matches_and_word_highlights_are_marks() {
     ];
     let plan = plan_of(&mut ed, &state);
     assert_eq!(
-        plan.minimap_decos,
+        &*plan.minimap_decos,
         [
             deco(
                 Mark(MinimapMarkKind::WordHighlight),

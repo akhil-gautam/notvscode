@@ -593,6 +593,10 @@ pub struct ViewState {
     pub minimap: Option<MinimapOptions>,
     /// What the last frame's `fit` layout left for the next (see [`StableFit`]).
     pub minimap_stable: StableFit,
+    /// The minimap is not painted (`autohide`): its tints are not built.
+    pub minimap_hidden: bool,
+    /// The last frame's minimap tints and decorations; `None` builds them every time.
+    pub minimap_cache: Option<Rc<MinimapCache>>,
     pub decorations: Rc<Decorations>,
     /// The cmd+hover link, buffer bytes.
     pub link: Option<Range<usize>>,
@@ -1209,6 +1213,183 @@ fn row_text(
     }
 }
 
+/// The minimap's tints (a collapsed header's `foldBackground`, the other occurrences of the
+/// selected text, the find matches and the word at the cursor) and what it paints over its
+/// characters.
+fn minimap_overlays(
+    editor: &Editor,
+    mm: &MinimapLayout,
+    m: &Metrics,
+    total: u32,
+    sels: &[nv_text::SelRange],
+    regions: &[nv_editor::folding::FoldRegion],
+    state: &ViewState,
+) -> (Vec<MinimapMark>, Vec<MinimapDeco>) {
+    let mut minimap_marks = Vec::new();
+    let drawn = mm.rows(m, total);
+    // The minimap tints every collapsed header it draws, not only those in view.
+    if state.fold_highlight && editor.folding_enabled() {
+        let map = editor.display_map();
+        let rope = editor.rope();
+        for r in regions.iter().filter(|r| r.collapsed) {
+            if map.is_hidden(r.start) {
+                continue;
+            }
+            let row = map.first_row_of(&rope, r.start);
+            if drawn.contains(&row) {
+                let text = rope.line_text(r.start as usize);
+                minimap_marks.push(MinimapMark {
+                    row,
+                    kind: MinimapMarkKind::Fold,
+                    start_col: 0,
+                    end_col: visual_width(&text, editor.options.tab_size),
+                });
+            }
+        }
+    }
+    // The other occurrences of the selected text tint the minimap rows they are on, unless a
+    // document highlight provider owns that mark; the find matches and the occurrences of the
+    // word at the cursor tint them too.
+    let bytes = if mm.geometry.sampling {
+        0..editor.rope().len_bytes()
+    } else {
+        editor
+            .display_map()
+            .render_range(&editor.rope(), drawn.clone())
+    };
+    let mut range_marks = |ranges: &[Range<usize>], kind| {
+        minimap_range_marks(editor, mm, &drawn, &bytes, ranges, kind, &mut minimap_marks)
+    };
+    if !state.document_highlights_active {
+        range_marks(
+            &state.selection_highlights,
+            MinimapMarkKind::SelectionHighlight,
+        );
+    }
+    range_marks(&state.find_matches, MinimapMarkKind::FindMatch);
+    let words: Vec<Range<usize>> = state
+        .word_highlights
+        .iter()
+        .map(|(r, _)| r.clone())
+        .collect();
+    range_marks(&words, MinimapMarkKind::WordHighlight);
+    let decos = minimap_decorations(editor, mm, m, total, sels, &minimap_marks);
+    (minimap_marks, decos)
+}
+
+/// What [`minimap_overlays`] reads: a frame with the same key reuses the last frame's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinimapKey {
+    editor: [u64; 2],
+    layout: MinimapLayout,
+    /// The metrics' height and row height as bits, the row count and the tab size.
+    sizes: [u32; 4],
+    flags: [bool; 3],
+    /// The highlight sources' places and lengths: they are replaced, not edited.
+    sources: [(usize, usize); 2],
+    /// The word highlights and the selections, hashed.
+    hashes: [u64; 2],
+}
+
+impl MinimapKey {
+    fn new(
+        editor: &Editor,
+        mm: &MinimapLayout,
+        m: &Metrics,
+        total: u32,
+        sels: &[nv_text::SelRange],
+        state: &ViewState,
+    ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let hash = |f: &mut dyn FnMut(&mut std::collections::hash_map::DefaultHasher)| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            f(&mut h);
+            h.finish()
+        };
+        Self {
+            editor: [editor.version(), editor.display_generation()],
+            layout: *mm,
+            sizes: [
+                m.height.to_bits(),
+                m.line_height.to_bits(),
+                total,
+                editor.options.tab_size,
+            ],
+            flags: [
+                state.fold_highlight,
+                editor.folding_enabled(),
+                state.document_highlights_active,
+            ],
+            sources: [
+                (
+                    state.selection_highlights.as_ptr() as usize,
+                    state.selection_highlights.len(),
+                ),
+                (
+                    state.find_matches.as_ptr() as usize,
+                    state.find_matches.len(),
+                ),
+            ],
+            hashes: [
+                hash(&mut |h| {
+                    for (r, w) in state.word_highlights.iter() {
+                        (r.start, r.end, *w as u8).hash(h);
+                    }
+                }),
+                hash(&mut |h| {
+                    for r in sels {
+                        (r.anchor, r.head).hash(h);
+                    }
+                }),
+            ],
+        }
+    }
+}
+
+/// The last minimap overlays and how many times they were built.
+#[derive(Debug, Default)]
+pub struct MinimapCache {
+    #[allow(clippy::type_complexity)]
+    last: std::cell::RefCell<Option<(MinimapKey, Rc<[MinimapMark]>, Rc<[MinimapDeco]>)>>,
+    builds: std::cell::Cell<usize>,
+}
+
+/// A cache is equal to itself only (a `ViewState` holds a shared one).
+impl PartialEq for MinimapCache {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl MinimapCache {
+    fn get(
+        &self,
+        key: MinimapKey,
+        build: impl FnOnce() -> (Vec<MinimapMark>, Vec<MinimapDeco>),
+    ) -> (Rc<[MinimapMark]>, Rc<[MinimapDeco]>) {
+        if let Some((k, marks, decos)) = &*self.last.borrow() {
+            if *k == key {
+                return (marks.clone(), decos.clone());
+            }
+        }
+        self.builds.set(self.builds.get() + 1);
+        let (marks, decos) = build();
+        let (marks, decos): (Rc<[MinimapMark]>, Rc<[MinimapDeco]>) = (marks.into(), decos.into());
+        *self.last.borrow_mut() = Some((key, marks.clone(), decos.clone()));
+        (marks, decos)
+    }
+
+    /// How many times the overlays were built.
+    pub fn builds(&self) -> usize {
+        self.builds.get()
+    }
+
+    /// Forget them (a new style or editor).
+    pub fn clear(&self) {
+        *self.last.borrow_mut() = None;
+    }
+}
+
 /// How an inlay hint paints (`_fillInColors`, `_getLayoutInfo`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InlayPaint {
@@ -1253,10 +1434,10 @@ pub struct RenderPlan {
     /// The folding controls of the rows in view, top to bottom.
     pub fold_marks: Vec<FoldMark>,
     /// Tints the minimap takes from the rows it draws (a folded header's `foldBackground`).
-    pub minimap_marks: Vec<MinimapMark>,
+    pub minimap_marks: Rc<[MinimapMark]>,
     /// What the minimap paints over its chars, in paint order: the selections' row bands and
     /// characters, then the marks (empty without a minimap).
-    pub minimap_decos: Vec<MinimapDeco>,
+    pub minimap_decos: Rc<[MinimapDeco]>,
     pub rows: Vec<PlannedRow>,
     /// Paint order: diff line backgrounds, current-line highlights, selection joins
     /// (selection and cutout pieces, in order), selections, find scope, changed characters,
@@ -2656,61 +2837,25 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             })
         })
         .collect();
-    // The minimap tints every collapsed header it draws, not only those in view.
-    let mut minimap_marks = Vec::new();
-    if let (Some(mm), true, true) = (minimap, state.fold_highlight, editor.folding_enabled()) {
-        let drawn = mm.rows(m, total);
-        let map = editor.display_map();
-        let rope = editor.rope();
-        for r in regions.iter().filter(|r| r.collapsed) {
-            if map.is_hidden(r.start) {
-                continue;
+    // What the minimap tints and paints over its characters: not built while it is hidden
+    // (`autohide`), and kept while its inputs are the same.
+    let (minimap_marks, minimap_decos): (Rc<[MinimapMark]>, Rc<[MinimapDeco]>) =
+        match (&minimap, state.minimap_hidden) {
+            (Some(mm), false) => {
+                let build = || minimap_overlays(editor, mm, m, total, sels, regions, state);
+                match &state.minimap_cache {
+                    Some(cache) => {
+                        let key = MinimapKey::new(editor, mm, m, total, sels, state);
+                        cache.get(key, build)
+                    }
+                    None => {
+                        let (marks, decos) = build();
+                        (marks.into(), decos.into())
+                    }
+                }
             }
-            let row = map.first_row_of(&rope, r.start);
-            if drawn.contains(&row) {
-                let text = rope.line_text(r.start as usize);
-                minimap_marks.push(MinimapMark {
-                    row,
-                    kind: MinimapMarkKind::Fold,
-                    start_col: 0,
-                    end_col: visual_width(&text, editor.options.tab_size),
-                });
-            }
-        }
-    }
-    // The other occurrences of the selected text tint the minimap rows they are on, unless a
-    // document highlight provider owns that mark; the find matches and the occurrences of the
-    // word at the cursor tint them too.
-    if let Some(mm) = &minimap {
-        let drawn = mm.rows(m, total);
-        let bytes = if mm.geometry.sampling {
-            0..editor.rope().len_bytes()
-        } else {
-            editor
-                .display_map()
-                .render_range(&editor.rope(), drawn.clone())
+            _ => (Rc::from([]), Rc::from([])),
         };
-        let mut range_marks = |ranges: &[Range<usize>], kind| {
-            minimap_range_marks(editor, mm, &drawn, &bytes, ranges, kind, &mut minimap_marks)
-        };
-        if !state.document_highlights_active {
-            range_marks(
-                &state.selection_highlights,
-                MinimapMarkKind::SelectionHighlight,
-            );
-        }
-        range_marks(&state.find_matches, MinimapMarkKind::FindMatch);
-        let words: Vec<Range<usize>> = state
-            .word_highlights
-            .iter()
-            .map(|(r, _)| r.clone())
-            .collect();
-        range_marks(&words, MinimapMarkKind::WordHighlight);
-    }
-    let minimap_decos = match &minimap {
-        Some(mm) => minimap_decorations(editor, mm, m, total, sels, &minimap_marks),
-        None => Vec::new(),
-    };
     let zones = editor
         .zones()
         .into_iter()

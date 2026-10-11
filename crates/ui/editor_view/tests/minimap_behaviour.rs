@@ -395,3 +395,43 @@ fn the_pointer_over_a_left_minimap_is_not_over_the_gutter(cx: &mut TestAppContex
     move_to(cx, gutter);
     assert!(marks(&view, cx) > 0, "over the gutter they all show");
 }
+
+fn overlay_builds(view: &Entity<EditorView>, cx: &mut VisualTestContext) -> usize {
+    view.read_with(cx, |v, _| v.minimap_overlay_builds())
+}
+
+#[gpui::test]
+fn a_hidden_minimap_builds_no_tints_and_a_shown_one_builds_them_once_per_change(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = open(cx, &lines(300), style(MinimapAutohide::Mouseover));
+    move_to(cx, away());
+    for _ in 0..3 {
+        frame(cx);
+    }
+    assert!(!visible(&view, cx));
+    assert_eq!(
+        overlay_builds(&view, cx),
+        0,
+        "nothing is built while hidden"
+    );
+    // The pointer over it shows it: built once, however many frames follow.
+    let at = minimap_point(&view, cx);
+    move_to(cx, at);
+    frame(cx);
+    let first = overlay_builds(&view, cx);
+    assert_eq!(first, 1);
+    frame(cx);
+    frame(cx);
+    assert_eq!(overlay_builds(&view, cx), first);
+    // A selection changes what it paints over the characters.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.set_selections(nv_text::Selections::single(nv_text::SelRange::new(0, 4)))
+        })
+    });
+    frame(cx);
+    assert_eq!(overlay_builds(&view, cx), first + 1);
+    frame(cx);
+    assert_eq!(overlay_builds(&view, cx), first + 1);
+}

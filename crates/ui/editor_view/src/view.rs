@@ -342,6 +342,8 @@ pub struct EditorView {
     /// The overview ruler's marks of the last frame, with what they were made for.
     /// The last frame's render-whitespace marks.
     pub(crate) whitespace_cache: Rc<crate::whitespace::WhitespaceCache>,
+    /// The last frame's minimap tints and decorations.
+    pub(crate) minimap_cache: Rc<crate::plan::MinimapCache>,
     /// The last frame's sticky scroll widget and its shaped lines.
     pub(crate) sticky_cache: crate::sticky::StickyCache,
     /// The last frame's planned row text and runs.
@@ -426,6 +428,7 @@ impl EditorView {
             sticky_epoch: 0,
             whitespace_cache: Rc::default(),
             sticky_cache: Default::default(),
+            minimap_cache: Rc::default(),
             row_text_cache: Rc::default(),
             overview_cache: None,
             highlight: Default::default(),
@@ -580,6 +583,7 @@ impl EditorView {
         self.whitespace_cache.clear();
         self.row_text_cache.clear();
         self.sticky_cache.clear();
+        self.minimap_cache.clear();
         if self.editor.folding_options() != self.folding_options() {
             self.sync_folding_options();
         }
@@ -614,6 +618,7 @@ impl EditorView {
             // A shaped row keyed by a style number would keep the number's old paint.
             self.semantic_palette = palette;
             self.sticky_cache.clear();
+            self.minimap_cache.clear();
             self.cache.clear();
         }
         self.editor.set_semantic_tokens(tokens);
@@ -634,6 +639,7 @@ impl EditorView {
         self.semantic_palette = state.palette;
         self.decorations = state.decorations;
         self.sticky_cache.clear();
+        self.minimap_cache.clear();
         self.cache.clear();
         cx.notify();
     }
@@ -672,6 +678,7 @@ impl EditorView {
         self.whitespace_cache.clear();
         self.row_text_cache.clear();
         self.sticky_cache.clear();
+        self.minimap_cache.clear();
         self.fold_press = None;
         self.sync_folding_options();
         self.sync_display_options();
@@ -733,6 +740,7 @@ impl EditorView {
         self.whitespace_cache.clear();
         self.row_text_cache.clear();
         self.sticky_cache.clear();
+        self.minimap_cache.clear();
         self.cache.clear();
         self.forget_rows();
         self.highlight = Default::default();
@@ -891,6 +899,12 @@ impl EditorView {
     /// frames reuse the last frame's.
     pub fn minimap_builds(&self) -> usize {
         self.minimap_builds
+    }
+
+    /// How many times the minimap's tints and decorations were built: not while it is hidden,
+    /// and not for frames that change nothing they read.
+    pub fn minimap_overlay_builds(&self) -> usize {
+        self.minimap_cache.builds()
     }
 
     /// How many times the sticky scroll widget was built: frames that scroll to the same

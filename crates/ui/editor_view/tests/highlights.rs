@@ -218,7 +218,7 @@ fn the_selection_highlight_is_a_rect_a_minimap_mark_and_an_overview_mark() {
     assert_eq!((x, y, h), (66.0, 0.0, 18.0));
     assert!((w - 21.6).abs() < 1e-3, "{w}");
     assert_eq!(
-        p.minimap_marks,
+        &*p.minimap_marks,
         [MinimapMark {
             row: 0,
             kind: MinimapMarkKind::SelectionHighlight,
