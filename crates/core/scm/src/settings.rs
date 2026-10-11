@@ -64,6 +64,8 @@ pub struct GitSettings {
     pub use_integrated_ask_pass: bool,
     /// `git.useEditorAsCommitInput`: the empty editor for every git process.
     pub use_editor_as_commit_input: bool,
+    /// `git.supportCancellation`: sync shows a notification with a Cancel button.
+    pub support_cancellation: bool,
 }
 
 impl GitSettings {
@@ -110,6 +112,7 @@ impl GitSettings {
             commands_to_log: src.strings("git.commandsToLog").unwrap_or_default(),
             use_integrated_ask_pass: flag("useIntegratedAskPass", true),
             use_editor_as_commit_input: flag("useEditorAsCommitInput", true),
+            support_cancellation: flag("supportCancellation", false),
         }
     }
 }
@@ -177,6 +180,7 @@ mod tests {
                 commands_to_log: vec![],
                 use_integrated_ask_pass: true,
                 use_editor_as_commit_input: true,
+                support_cancellation: false,
             }
         );
     }

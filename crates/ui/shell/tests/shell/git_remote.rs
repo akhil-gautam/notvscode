@@ -714,3 +714,151 @@ fn git_init_logs_its_command(cx: &mut TestAppContext) {
         log_has(h, cx, "> git init")
     });
 }
+
+// ---- progress shows where VS Code shows it (AM-7D-C2-1) ----
+
+fn slow_origin(h: &Harness, cx: &mut TestAppContext, root: &Path) {
+    with_origin(h, cx, root);
+    git(
+        &h.dir,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            "sleep 30; git upload-pack",
+        ],
+    );
+}
+
+/// Cancel the running operation from another thread and let it end.
+fn cancel_and_finish(h: &Harness, cx: &mut TestAppContext) {
+    let token = h
+        .window
+        .update(cx, |wb, _, _| wb.remote_cancel_token())
+        .unwrap()
+        .expect("running");
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        token.cancel();
+    });
+    cx.run_until_parked();
+    canceller.join().unwrap();
+}
+
+#[gpui::test]
+fn a_slow_fetch_shows_no_progress_notification(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    slow_origin(&h, cx, root.path());
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_remote(
+                RemoteKind::Fetch,
+                "Fetching",
+                |repo, p| repo.fetch(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+            wb.remote_progress_tick(None, cx);
+            wb.remote_progress_tick(Some("Receiving objects".into()), cx);
+        })
+        .unwrap();
+    assert_eq!(notifications(&h, cx), Vec::<String>::new());
+    cancel_and_finish(&h, cx);
+}
+
+#[gpui::test]
+fn sync_with_support_cancellation_shows_the_cancellable_notification(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let settings = dir.path().join("settings.json");
+    std::fs::write(&settings, r#"{"git.supportCancellation": true}"#).unwrap();
+    let s = settings.clone();
+    let h = setup_with(cx, move |cx| nv_shell::load_user_settings(cx, s));
+    let root = scratch();
+    slow_origin(&h, cx, root.path());
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_remote(
+                RemoteKind::Sync,
+                "Syncing",
+                |repo, p| repo.fetch(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+            wb.remote_progress_tick(None, cx);
+        })
+        .unwrap();
+    let shown: Vec<(String, Vec<String>)> = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .map(|n| {
+                    (
+                        n.raw_message().to_string(),
+                        n.actions()
+                            .primary
+                            .iter()
+                            .map(|a| a.label.clone())
+                            .collect(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(
+        shown,
+        vec![(
+            "Syncing. Cancelling may cause serious damages to the repository".to_string(),
+            vec!["Cancel".to_string()]
+        )]
+    );
+    // A fetch with the setting on still shows none: only sync does.
+    cancel_and_finish(&h, cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_remote(
+                RemoteKind::Fetch,
+                "Fetching",
+                |repo, p| repo.fetch(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+            wb.remote_progress_tick(None, cx);
+        })
+        .unwrap();
+    assert_eq!(notifications(&h, cx), Vec::<String>::new());
+    cancel_and_finish(&h, cx);
+}
+
+#[gpui::test]
+fn the_progress_tick_changes_nothing_when_the_message_is_unchanged(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    slow_origin(&h, cx, root.path());
+    let ticks = h
+        .window
+        .update(cx, |wb, window, cx| {
+            wb.run_remote(
+                RemoteKind::Fetch,
+                "Fetching",
+                |repo, p| repo.fetch(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+            [
+                wb.remote_progress_tick(None, cx),
+                wb.remote_progress_tick(Some("Receiving objects".into()), cx),
+                wb.remote_progress_tick(Some("Receiving objects".into()), cx),
+                wb.remote_progress_tick(None, cx),
+                wb.remote_progress_tick(Some("Resolving deltas".into()), cx),
+            ]
+        })
+        .unwrap();
+    assert_eq!(ticks, [false, true, false, false, true]);
+    cancel_and_finish(&h, cx);
+}

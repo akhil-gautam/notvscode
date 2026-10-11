@@ -64,6 +64,8 @@ pub mod strings {
     pub const OK_DONT_SHOW: &str = "OK, Don't Show Again";
     pub const CANCEL: &str = "Cancel";
     pub const PUSHED: &str = "Successfully pushed.";
+    pub const SYNC_CANCELLABLE: &str =
+        "Syncing. Cancelling may cause serious damages to the repository";
     pub const ALREADY_RUNNING: &str = "A git operation is already running.";
     pub const ALWAYS_PULL: &str = "Always Pull";
     pub const PULL: &str = "Pull";
@@ -137,6 +139,8 @@ pub struct RemoteOp {
     /// The latest progress line git printed.
     pub last_line: String,
     notification: Option<NotificationId>,
+    /// The first tick has decided whether a notification shows.
+    notice_decided: bool,
     _ticker: Option<Task<()>>,
 }
 
@@ -488,9 +492,11 @@ impl Workbench {
             executor.timer(PROGRESS_DELAY).await;
             loop {
                 let line = latest.lock().unwrap_or_else(|e| e.into_inner()).take();
-                if update_workbench(&this, cx, |wb, _, cx| wb.remote_progress_tick(line, cx))
-                    .await
-                    .is_none()
+                if update_workbench(&this, cx, |wb, _, cx| {
+                    wb.remote_progress_tick(line, cx);
+                })
+                .await
+                .is_none()
                 {
                     return;
                 }
@@ -503,6 +509,7 @@ impl Workbench {
             cancel,
             last_line: String::new(),
             notification: None,
+            notice_decided: false,
             _ticker: Some(ticker),
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -544,47 +551,55 @@ impl Workbench {
         );
     }
 
-    /// Take up the newest progress line: the notification shows the title and it.
-    fn remote_progress_tick(&mut self, line: Option<String>, cx: &mut Context<Self>) {
+    /// Take up the newest progress line. VS Code shows an operation's progress in the Source
+    /// Control view and on the spinning sync item, and raises a notification only for a sync
+    /// with `git.supportCancellation` on ("Syncing. Cancelling may cause serious damages to
+    /// the repository", with Cancel; `_sync`, bundle offset ~540914). Returns whether anything
+    /// changed, so the window is redrawn only then.
+    pub fn remote_progress_tick(&mut self, line: Option<String>, cx: &mut Context<Self>) -> bool {
+        let wants_notification = self
+            .scm
+            .remote_op
+            .as_ref()
+            .is_some_and(|op| op.kind == RemoteKind::Sync && !op.notice_decided)
+            && self.git_settings().support_cancellation;
         let Some(op) = self.scm.remote_op.as_mut() else {
-            return;
+            return false;
         };
-        if let Some(line) = line {
+        let mut changed = false;
+        if let Some(line) = line
+            && op.last_line != line
+        {
             op.last_line = line;
+            changed = true;
         }
-        let text = if op.last_line.is_empty() {
-            op.title.clone()
-        } else {
-            format!("{}: {}", op.title, op.last_line)
-        };
-        match op.notification {
-            Some(id) => {
-                self.notif.model.update_message(id, &text);
-                self.notif.dirty = true;
+        op.notice_decided = true;
+        if wants_notification {
+            let spec = NotificationSpec {
+                severity: Some(Severity::Info),
+                message: strings::SYNC_CANCELLABLE.into(),
+                progress: Some(NotifyProgress::Infinite),
+                actions: Actions {
+                    primary: vec![Action {
+                        id: "cancel".into(),
+                        label: strings::CANCEL.into(),
+                        command: Some(CANCEL_COMMAND.into()),
+                        run: None,
+                    }],
+                    secondary: Vec::new(),
+                },
+                ..NotificationSpec::default()
+            };
+            let id = self.notify(spec, cx);
+            if let Some(op) = self.scm.remote_op.as_mut() {
+                op.notification = id;
             }
-            None => {
-                let spec = NotificationSpec {
-                    severity: Some(Severity::Info),
-                    message: text,
-                    progress: Some(NotifyProgress::Infinite),
-                    actions: Actions {
-                        primary: vec![Action {
-                            id: "cancel".into(),
-                            label: strings::CANCEL.into(),
-                            command: Some(CANCEL_COMMAND.into()),
-                            run: None,
-                        }],
-                        secondary: Vec::new(),
-                    },
-                    ..NotificationSpec::default()
-                };
-                let id = self.notify(spec, cx);
-                if let Some(op) = self.scm.remote_op.as_mut() {
-                    op.notification = id;
-                }
-            }
+            changed = true;
         }
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
+        changed
     }
 
     fn end_remote_op(&mut self) {
