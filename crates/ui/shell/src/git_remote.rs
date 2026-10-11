@@ -46,12 +46,13 @@ pub mod strings {
     pub const NO_REMOTES: &str = "Your repository has no remotes.";
     pub const ADD_REMOTE: &str = "Add Remote";
     pub const SELECT_FETCH_REMOTE: &str = "Select a remote to fetch";
-    pub const FETCH_ALL_REMOTES: &str = "Fetch from all remotes";
+    pub const FETCH_ALL_REMOTES: &str = "$(cloud-download) Fetch all remotes";
     pub const PICK_PULL_REMOTE: &str = "Pick a remote to pull the branch from";
     pub const PICK_PULL_BRANCH: &str = "Pick a branch to pull from";
     pub const PICK_REMOTE_REMOVE: &str = "Pick a remote to remove";
-    pub const ADD_NEW_REMOTE: &str = "Add new remote...";
-    pub const URL_PLACEHOLDER: &str = "Add remote from URL";
+    pub const ADD_NEW_REMOTE: &str = "$(plus) Add a new remote...";
+    pub const URL_PLACEHOLDER: &str = "Provide repository URL";
+    pub const URL_ITEM: &str = "Add remote from URL";
     pub const NAME_PLACEHOLDER: &str = "Remote name";
     pub const NAME_PROMPT: &str = "Please provide a remote name";
     pub const NAME_INVALID: &str = "Remote name format invalid";
@@ -880,7 +881,7 @@ impl Workbench {
                         .iter()
                         .map(|r| {
                             PickItem::new(
-                                r.name.clone(),
+                                format!("$(cloud) {}", r.name),
                                 PickAction::Remote(RemoteChoice::Fetch(r.name.clone())),
                             )
                             .described(r.fetch_url.clone())
@@ -977,7 +978,7 @@ impl Workbench {
                             let branch = r.name.strip_prefix(&prefix)?.to_string();
                             Some(
                                 PickItem::new(
-                                    branch.clone(),
+                                    format!("$(cloud) {remote}/{branch}"),
                                     PickAction::Remote(RemoteChoice::PullBranch {
                                         remote: remote.clone(),
                                         branch,
@@ -1745,7 +1746,7 @@ impl Workbench {
                 .iter()
                 .map(|r| {
                     PickItem::new(
-                        r.name.clone(),
+                        format!("$(cloud) {}", r.name),
                         PickAction::Remote(RemoteChoice::RemoveRemote(r.name.clone())),
                     )
                     .described(r.fetch_url.clone())

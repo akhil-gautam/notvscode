@@ -40,14 +40,21 @@ fn until(
     panic!("timed out: {what}");
 }
 
-fn picker(h: &Harness, cx: &mut TestAppContext) -> (String, Vec<(String, Option<String>)>) {
+/// The open picker's placeholder and rows: (label, separator, description).
+fn picker(h: &Harness, cx: &mut TestAppContext) -> (String, Vec<(String, Option<String>, String)>) {
     h.window
         .update(cx, |wb, _, cx| {
             let p = wb.quick.as_ref().expect("a picker is open").picker.read(cx);
             let rows = p
                 .items()
                 .iter()
-                .map(|i| (i.label.clone(), i.separator.clone()))
+                .map(|i| {
+                    (
+                        i.label.clone(),
+                        i.separator.clone(),
+                        i.description.clone().unwrap_or_default(),
+                    )
+                })
                 .collect();
             (p.placeholder(cx).to_string(), rows)
         })
@@ -299,8 +306,25 @@ fn fetch_with_two_remotes_picks_one(cx: &mut TestAppContext) {
     let (placeholder, rows) = picker(&h, cx);
     assert_eq!(placeholder, "Select a remote to fetch");
     let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(labels, ["origin", "mirror", "Fetch from all remotes"]);
+    assert_eq!(
+        labels,
+        [
+            "$(cloud) origin",
+            "$(cloud) mirror",
+            "$(cloud-download) Fetch all remotes"
+        ]
+    );
     assert!(rows[2].1.is_some(), "a separator before the all row");
+    let (origin, mirror) = (
+        root.path().join("origin.git"),
+        root.path().join("mirror.git"),
+    );
+    assert_eq!(
+        rows[0].2,
+        origin.to_str().unwrap(),
+        "the fetch URL as description"
+    );
+    assert_eq!(rows[1].2, mirror.to_str().unwrap());
 }
 
 #[gpui::test]
@@ -348,7 +372,59 @@ fn pull_without_remotes_warns_and_push_offers_add_remote(cx: &mut TestAppContext
                 .map(|q| q.picker.read(cx).placeholder(cx).to_string())
         })
         .unwrap();
-    assert_eq!(placeholder.as_deref(), Some("Add remote from URL"));
+    assert_eq!(placeholder.as_deref(), Some("Provide repository URL"));
+}
+
+#[gpui::test]
+fn the_url_box_offers_add_remote_from_url_for_what_is_typed(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    run(&h, cx, "git.addRemote");
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_input("https://example.com/r.git");
+    vcx.run_until_parked();
+    let (placeholder, rows) = picker(&h, cx);
+    assert_eq!(placeholder, "Provide repository URL");
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.0.as_str(), r.2.as_str()))
+            .collect::<Vec<_>>(),
+        [("Add remote from URL", "https://example.com/r.git")]
+    );
+}
+
+#[gpui::test]
+fn pull_from_lists_remote_branches_as_cloud_items(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    run(&h, cx, "git.pullFrom");
+    until(&h, cx, "the branch picker", |h, cx| {
+        h.window.update(cx, |wb, _, _| wb.quick.is_some()).unwrap()
+    });
+    let (placeholder, rows) = picker(&h, cx);
+    assert_eq!(placeholder, "Pick a branch to pull from");
+    assert_eq!(rows[0].0, "$(cloud) origin/main");
+    assert!(rows[0].2.starts_with("Remote branch at "), "{}", rows[0].2);
+}
+
+#[gpui::test]
+fn push_to_ends_its_remote_list_with_add_a_new_remote(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    git(&h.dir, &["checkout", "-q", "-b", "topic"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.pushTo");
+    until(&h, cx, "the remote list", |h, cx| {
+        h.window.update(cx, |wb, _, _| wb.quick.is_some()).unwrap()
+    });
+    let (_, rows) = picker(&h, cx);
+    assert_eq!(
+        rows.last().map(|r| r.0.as_str()),
+        Some("$(plus) Add a new remote...")
+    );
 }
 
 // ---- pull and push ----
@@ -654,7 +730,7 @@ fn remove_remote_picks_and_removes(cx: &mut TestAppContext) {
     run(&h, cx, "git.removeRemote");
     let (placeholder, rows) = picker(&h, cx);
     assert_eq!(placeholder, "Pick a remote to remove");
-    assert_eq!(rows[0].0, "origin");
+    assert_eq!(rows[0].0, "$(cloud) origin");
     let mut vcx = VisualTestContext::from_window(h.any, cx);
     vcx.simulate_keystrokes("enter");
     vcx.run_until_parked();

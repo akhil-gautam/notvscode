@@ -227,7 +227,7 @@ fn the_action_button_publishes_or_syncs_and_is_disabled_while_syncing() {
         ),
         (
             "$(cloud-upload) Publish Branch",
-            "Publish Branch",
+            "Publish Branch \"main\"",
             "git.publish",
             true
         )

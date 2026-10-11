@@ -366,12 +366,26 @@ impl Workbench {
                 InputPurpose::RemoteName { existing, .. } => {
                     Some(crate::git_remote::remote_name_message(&query, existing))
                 }
-                InputPurpose::CommitMessage { .. }
-                | InputPurpose::TrustedPath { .. }
-                | InputPurpose::RemoteUrl { .. } => None,
+                InputPurpose::CommitMessage { .. } | InputPurpose::TrustedPath { .. } => None,
+                InputPurpose::RemoteUrl { .. } => None,
             };
+            // The URL step is git-base's `pickRemoteSource`: once something is typed, one row,
+            // "Add remote from URL" with the text as its description.
+            let url_row = matches!(purpose, InputPurpose::RemoteUrl { .. }) && !query.is_empty();
             picker.update(cx, |p, cx| {
-                p.set_items(Vec::new(), None, cx);
+                if url_row {
+                    p.set_items(
+                        vec![nv_palette::QuickPickItem {
+                            label: crate::git_remote::strings::URL_ITEM.into(),
+                            description: Some(query.clone()),
+                            ..Default::default()
+                        }],
+                        Some(0),
+                        cx,
+                    );
+                } else {
+                    p.set_items(Vec::new(), None, cx);
+                }
                 if let Some(message) = message {
                     p.set_message(Some(message), cx);
                 }

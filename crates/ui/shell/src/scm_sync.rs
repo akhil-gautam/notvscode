@@ -189,7 +189,7 @@ pub fn action_button(i: &ButtonInputs) -> Option<ActionButton> {
             tooltip: if i.syncing {
                 format!("Publishing Branch \"{name}\"...")
             } else {
-                "Publish Branch".into()
+                format!("Publish Branch \"{name}\"")
             },
             command: "git.publish",
             enabled,
