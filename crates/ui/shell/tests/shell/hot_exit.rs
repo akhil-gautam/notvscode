@@ -1840,3 +1840,40 @@ fn an_os_quit_backs_up_every_dirty_document_of_every_window_at_once(cx: &mut Tes
 fn an_os_quit_with_hot_exit_off_still_keeps_the_unsaved_text(cx: &mut TestAppContext) {
     an_os_quit_backs_up_now(cx, true);
 }
+
+// P7C-FWA-5 (M2): a window opened from the saved session never takes the backup id of a live
+// window (the session's `last_active` can still name a window that has switched folders).
+
+#[gpui::test]
+fn a_window_opened_from_the_session_never_shares_a_live_windows_backup_id(cx: &mut TestAppContext) {
+    let (h, _root) = with_backups(cx);
+    let window_id = |w: WindowHandle<Workbench>, cx: &mut TestAppContext| {
+        w.update(cx, |wb, window, cx| {
+            capture_window(wb, window, cx).backup_id
+        })
+        .unwrap()
+    };
+    let live = window_id(h.window, cx);
+    let folder = h.dir.join("proj_a");
+    std::fs::create_dir_all(&folder).unwrap();
+    let plan = nv_workspace::session::WindowPlan {
+        session: Some(nv_workspace::session::WindowSession {
+            folder: Some(folder),
+            backup_id: live.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let opened = cx
+        .update(|cx| nv_shell::window::open_workbench_window(cx, plan, None))
+        .expect("a window");
+    settle(cx);
+    let id = window_id(opened, cx);
+    assert_ne!(id, live, "two live windows share one backup id");
+    assert!(!id.is_empty());
+    assert_eq!(
+        window_id(h.window, cx),
+        live,
+        "the live window keeps its own"
+    );
+}

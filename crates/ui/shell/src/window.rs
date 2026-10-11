@@ -352,9 +352,17 @@ pub fn new_window_bounds(cx: &mut App, anchor: Option<WindowBounds>, folder: boo
 /// the window this one opens from.
 pub fn open_workbench_window(
     cx: &mut App,
-    plan: WindowPlan,
+    mut plan: WindowPlan,
     anchor: Option<WindowBounds>,
 ) -> Option<WindowHandle<Workbench>> {
+    // A saved window whose backup id a live window holds (the session's `last_active` still
+    // names a window that has switched folders since) gets a fresh one: two windows never
+    // share a backup folder, where one's clean shutdown would delete the other's text.
+    if let Some(session) = plan.session.as_mut()
+        && backup_id_in_use(&session.backup_id, cx)
+    {
+        session.backup_id = nv_workspace::session::new_backup_id();
+    }
     let settings = crate::settings::app_settings(cx);
     let background = cx.try_global::<WindowEnv>().is_some_and(|e| e.background);
     let saved = plan
@@ -406,6 +414,17 @@ pub fn open_workbench_window(
         }
     });
     Some(window)
+}
+
+/// Whether a live window has the backup id `id`. A window being updated now (the caller)
+/// cannot be read, but it never opens a window from the saved session.
+fn backup_id_in_use(id: &str, cx: &App) -> bool {
+    !id.is_empty()
+        && cx
+            .windows()
+            .into_iter()
+            .filter_map(|w| w.downcast::<Workbench>())
+            .any(|w| w.read(cx).is_ok_and(|wb| wb.session.backup_id == id))
 }
 
 /// `workbench.action.newWindow`: an empty window (no restore, its own backup id, trusted by
