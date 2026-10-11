@@ -297,13 +297,12 @@ impl Workbench {
             QuickPickEvent::Accepted(row) => self.accept_quick_row(row, window, cx),
             QuickPickEvent::Submitted(text) => self.submit_input(text, window, cx),
             QuickPickEvent::ItemButton(row) => {
-                if matches!(
-                    self.quick.as_ref().map(|q| &q.kind),
-                    Some(QuickKind::Access(_))
-                ) {
-                    self.remove_recent_command(row, cx);
-                } else {
+                // The command history's rows remove the command; an editor row (in `edt `
+                // and the editor pickers) closes the editor.
+                if self.picked_editor(row).is_some() {
                     self.close_picked_editor(row, window, cx);
+                } else {
+                    self.remove_recent_command(row, cx);
                 }
             }
             QuickPickEvent::TitleButton => self.configure_auto_detect(window, cx),

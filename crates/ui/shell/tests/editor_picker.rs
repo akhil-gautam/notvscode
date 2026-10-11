@@ -283,6 +283,21 @@ fn the_close_button_closes_the_editor_and_keeps_the_picker_open(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn the_close_button_of_an_edt_row_in_the_command_palette_closes_the_editor(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    open_all(&h, cx, &["a.txt", "b.txt", "c.txt"]);
+    keys(&h, cx, "cmd-p");
+    keys(&h, cx, "e d t space");
+    assert_eq!(labels(&h, cx), ["a.txt", "b.txt", "c.txt"]);
+    h.click(cx, "palette-row-1-button");
+    assert!(picker_open(&h, cx), "the picker stays");
+    assert_eq!(labels(&h, cx), ["a.txt", "c.txt"]);
+    assert_eq!(h.tabs(cx), 2);
+}
+
+#[gpui::test]
 fn an_empty_filter_result_shows_no_matching_editors(cx: &mut TestAppContext) {
     let h = setup(cx);
     open_all(&h, cx, &["a.txt"]);
