@@ -56,6 +56,9 @@ pub struct Workbench {
     /// last seen (only a change of the setting moves the bar after a command did).
     pub(crate) sidebar_position: crate::layout::SideBarPosition,
     pub(crate) sidebar_seen: crate::layout::SideBarPosition,
+    /// Whether the side bar's and the panel's "..." have no rows, by registry size
+    /// (`usize::MAX` before the first scan).
+    pub(crate) overflow_cache: std::cell::Cell<(usize, bool, bool)>,
     /// Where the "..." buttons were last drawn (the menus open under them).
     pub(crate) chrome_bounds: crate::overflow_menus::ChromeBounds,
     /// The panel's active view.
@@ -510,6 +513,7 @@ impl Workbench {
             ),
             sidebar_position,
             sidebar_seen: sidebar_position,
+            overflow_cache: std::cell::Cell::new((usize::MAX, false, false)),
             chrome_bounds: Default::default(),
             panel_view: Default::default(),
             panel_maximized: false,

@@ -801,3 +801,28 @@ fn the_editor_menu_names_its_group_by_id_so_a_closing_lower_group_cannot_retarge
             .is_none()
     );
 }
+
+#[gpui::test]
+fn the_overflow_buttons_scan_the_menu_table_once_not_every_frame(cx: &mut TestAppContext) {
+    // `has_rows` walks the whole menu table; the answer only changes when a command is
+    // registered, so it is kept per registry size.
+    let h = setup(cx);
+    open_files(&h, cx, &["a.txt"]);
+    h.bounds(cx, "explorer-more");
+    let before = nv_shell::overflow_menus::overflow_scan_count();
+    for _ in 0..20 {
+        h.window
+            .update(cx, |_, window, cx| {
+                cx.notify();
+                window.refresh();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        h.bounds(cx, "explorer-more");
+    }
+    assert_eq!(
+        nv_shell::overflow_menus::overflow_scan_count(),
+        before,
+        "twenty more frames scanned the table again"
+    );
+}

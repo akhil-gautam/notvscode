@@ -35,6 +35,10 @@ pub(crate) struct SashView {
 }
 
 const SASH_ID_PREFIX: &str = "grid-sash:";
+/// The margin sashes' ids and test selectors, spelled once so a frame builds no string.
+const MARGIN_SASH_IDS: [&str; 2] = ["margin-sash:0", "margin-sash:1"];
+const MARGIN_SASH_SELECTORS: [&str; 2] = ["margin-sash-0", "margin-sash-1"];
+const MARGIN_SELECTORS: [&str; 2] = ["margin-0", "margin-1"];
 
 /// The element id of the sash after child `index` of the branch at `path`.
 pub fn sash_id(path: &[usize], index: usize) -> String {
@@ -246,7 +250,7 @@ impl Workbench {
         let margin_sash = |n: usize, window: &mut Window, cx: &mut Context<Self>| {
             let workbench = cx.entity().downgrade();
             sash(
-                ElementId::Name(format!("margin-sash:{n}").into()),
+                ElementId::Name(MARGIN_SASH_IDS[n].into()),
                 SashAxis::Vertical,
                 style,
                 move |_, cx| {
@@ -255,7 +259,7 @@ impl Workbench {
                 window,
                 cx,
             )
-            .debug_selector(move || format!("margin-sash-{n}"))
+            .debug_selector(move || MARGIN_SASH_SELECTORS[n].into())
             .absolute()
             .top_0()
             .h_full()
@@ -263,7 +267,7 @@ impl Workbench {
         };
         let margin = |n: usize| {
             div()
-                .debug_selector(move || format!("margin-{n}"))
+                .debug_selector(move || MARGIN_SELECTORS[n].into())
                 .absolute()
                 .top_0()
                 .h_full()
@@ -279,8 +283,8 @@ impl Workbench {
                     return;
                 };
                 let side = match name.as_ref() {
-                    "margin-sash:0" => Side::Left,
-                    "margin-sash:1" => Side::Right,
+                    id if id == MARGIN_SASH_IDS[0] => Side::Left,
+                    id if id == MARGIN_SASH_IDS[1] => Side::Right,
                     _ => return,
                 };
                 let pointer = (ev.event.position.x - ev.bounds.origin.x).as_f32();

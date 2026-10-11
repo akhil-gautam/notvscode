@@ -40,6 +40,17 @@ pub fn view_toggle_enabled(can_toggle: bool, view_visible: bool, visible_views: 
 /// its button.
 pub type ChromeBounds = Rc<RefCell<HashMap<(&'static str, usize), Bounds<Pixels>>>>;
 
+// How many times the menu table was scanned for a "..." button's rows, for tests (per thread:
+// a test's window lives on its test thread).
+thread_local! {
+    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[doc(hidden)]
+pub fn overflow_scan_count() -> usize {
+    SCANS.with(std::cell::Cell::get)
+}
+
 /// The tooltip of every "..." (`toolbar/moreActions`).
 pub const MORE_ACTIONS: &str = "More Actions...";
 
@@ -98,7 +109,22 @@ impl Workbench {
     /// Whether `menu` has no rows. Asked every frame to decide whether the button is drawn,
     /// so it reads no context and builds nothing; the rows are built when the menu opens.
     fn overflow_is_empty(&self, menu: crate::context_menus::MenuId, cx: &gpui::App) -> bool {
+        SCANS.with(|n| n.set(n.get() + 1));
         !has_rows(MENU_ITEMS, menu, &cx.global::<Commands>().0)
+    }
+
+    /// Whether the side bar's and the panel's "..." have no rows, from the table scanned once
+    /// per registry size (a command registered later is the only thing that changes it).
+    fn overflow_empty_flags(&self, cx: &gpui::App) -> (bool, bool) {
+        let size = cx.global::<Commands>().0.len();
+        let (seen, views, panel) = self.overflow_cache.get();
+        if seen == size {
+            return (views, panel);
+        }
+        let views = self.overflow_is_empty(VIEW_CONTAINER_TITLE, cx);
+        let panel = self.overflow_is_empty(PANEL_TITLE, cx);
+        self.overflow_cache.set((size, views, panel));
+        (views, panel)
     }
 
     /// The editor group's "..." always has rows.
@@ -108,13 +134,12 @@ impl Workbench {
 
     /// The side bar's "..." is drawn for the Explorer, whose container has views to toggle.
     pub fn views_overflow_is_empty(&self, cx: &gpui::App) -> bool {
-        self.sidebar_view != SidebarView::Explorer
-            || self.overflow_is_empty(VIEW_CONTAINER_TITLE, cx)
+        self.sidebar_view != SidebarView::Explorer || self.overflow_empty_flags(cx).0
     }
 
     /// The panel's "..." holds what the active view registers for `PanelTitle`; none does yet.
     pub fn panel_overflow_is_empty(&self, cx: &gpui::App) -> bool {
-        self.overflow_is_empty(PANEL_TITLE, cx)
+        self.overflow_empty_flags(cx).1
     }
 
     /// The window rectangle of the "..." button `key` of group `index`, as last drawn.

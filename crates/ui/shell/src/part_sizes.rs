@@ -199,26 +199,28 @@ impl PartSizes {
     }
 
     /// Shrink the side bars (and the panel's `reserved` width) as [`PartSizes::fit_row`] says.
+    /// (No allocation: the shown bars are visited in place.)
     fn fit_side_bars(&mut self, width: f32, shown: Shown, reserved: f32) {
         self.sidebar = finite_or(self.sidebar, SIDEBAR_MIN).max(SIDEBAR_MIN);
         self.aux = finite_or(self.aux, AUX_BAR_MIN).max(AUX_BAR_MIN);
         let room = finite_or(width, 0.0) - EDITOR_MIN_WIDTH - reserved;
-        let parts: Vec<Part> = [(shown.sidebar, Part::SideBar), (shown.aux, Part::AuxBar)]
-            .into_iter()
-            .filter(|(on, _)| *on)
-            .map(|(_, p)| p)
-            .collect();
-        let total: f32 = parts.iter().map(|p| self.get(*p)).sum();
-        let slack: f32 = parts
-            .iter()
-            .map(|p| (self.get(*p) - Self::minimums(*p, PanelPosition::Bottom).0).max(0.0))
-            .sum();
+        let bars = [(shown.sidebar, Part::SideBar), (shown.aux, Part::AuxBar)];
+        let mut total = 0.0;
+        let mut slack = 0.0;
+        for (on, part) in bars {
+            if on {
+                total += self.get(part);
+                slack += (self.get(part) - Self::minimums(part, PanelPosition::Bottom).0).max(0.0);
+            }
+        }
         let need = (total - room).min(slack);
         if need > 0.0 {
-            for p in parts {
-                let min = Self::minimums(p, PanelPosition::Bottom).0;
-                let give = (self.get(p) - min).max(0.0);
-                self.set(p, self.get(p) - need * give / slack);
+            for (on, part) in bars {
+                if on {
+                    let min = Self::minimums(part, PanelPosition::Bottom).0;
+                    let give = (self.get(part) - min).max(0.0);
+                    self.set(part, self.get(part) - need * give / slack);
+                }
             }
         }
     }
