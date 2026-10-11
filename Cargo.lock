@@ -3954,6 +3954,7 @@ dependencies = [
 name = "nv_git"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "nv_process",
  "nv_shell_env",
  "tempfile",
@@ -4089,6 +4090,7 @@ dependencies = [
 name = "nv_scm"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "nv_git",
  "regex",
  "similar",

@@ -15,7 +15,7 @@ pub mod status;
 
 pub use error_code::{ForceMode, GitErrorCode, Operation, classify};
 pub use git::{Repository, ScmError};
-pub use log::{CommandLog, CommandLogLine};
+pub use log::{CommandLog, CommandLogLine, set_command_log, set_commands_to_log};
 pub use ops::{CommitDetails, Ref, RefKind, Rev, Track, from_now, sanitize_branch_name};
 pub use remote::{BranchInfo, Remote, Upstream, git_version, parse_git_version};
 pub use settings::{ActionButtons, Autofetch, GitSettings, OpenAfterClone, SettingSource};

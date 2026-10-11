@@ -8,10 +8,9 @@ pub trait SettingSource {
     fn u64(&self, key: &str) -> Option<u64>;
     fn string(&self, key: &str) -> Option<String>;
     fn strings(&self, key: &str) -> Option<Vec<String>>;
-    /// An object of booleans (`git.showActionButton`). A source without objects says `None`.
-    fn bool_map(&self, _key: &str) -> Option<BTreeMap<String, bool>> {
-        None
-    }
+    /// An object of booleans (`git.showActionButton`). Required, so that an adapter cannot
+    /// silently drop the object and show every button.
+    fn bool_map(&self, key: &str) -> Option<BTreeMap<String, bool>>;
 }
 
 /// `git.autofetch`: `false`, `true` or `"all"`.

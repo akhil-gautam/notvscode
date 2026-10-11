@@ -24,6 +24,7 @@ pub fn isolate() {
             std::env::set_var("HOME", home.path());
             std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
             std::env::set_var("GIT_CONFIG_GLOBAL", &global);
+            libc::atexit(remove_home);
         }
     });
 }
@@ -80,5 +81,12 @@ impl TestRepo {
     pub fn commit_all(&self, message: &str) {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-q", "-m", message]);
+    }
+}
+
+/// The temp HOME goes with the process (a static is never dropped).
+extern "C" fn remove_home() {
+    if let Some(home) = HOME.get() {
+        let _ = std::fs::remove_dir_all(home.path());
     }
 }

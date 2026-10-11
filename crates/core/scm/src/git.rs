@@ -3,7 +3,7 @@
 //! `GIT_PAGER`, literal pathspecs), and a failure keeps git's output for the "Git: …"
 //! message VS Code shows.
 use crate::{
-    log::{CommandLog, CommandLogLine},
+    log,
     status::{self, Head, RepoState},
 };
 use std::{
@@ -106,16 +106,16 @@ pub(crate) fn git_with_timeout<S: AsRef<OsStr>>(
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Vec<u8>, ScmError> {
-    git_logged(cwd, args, input, timeout, None)
+    git_logged(cwd, args, input, timeout)
 }
 
-/// [`git_with_timeout`], reporting the finished command to `log`.
+/// [`git_with_timeout`] for the call of [`Repository::run`] and the free functions alike: the
+/// one place git is run, and so the one place the process-wide log (`log::set`) hears of it.
 fn git_logged<S: AsRef<OsStr>>(
     cwd: &Path,
     args: &[S],
     input: Option<&[u8]>,
     timeout: Duration,
-    log: Option<&LogSink>,
 ) -> Result<Vec<u8>, ScmError> {
     let started = Instant::now();
     let out = match nv_git::output(Some(cwd), args, &[], input, timeout) {
@@ -134,12 +134,13 @@ fn git_logged<S: AsRef<OsStr>>(
         }
         Err(e) => return Err(e.into()),
     };
-    if let Some(log) = log {
-        log.report(
+    // No sink, no work: nothing is converted or copied for a log nobody reads.
+    if let Some(sink) = log::sink() {
+        sink.report(
             &arg_strings(args),
             started.elapsed(),
-            &String::from_utf8_lossy(&out.stdout),
-            &String::from_utf8_lossy(&out.stderr),
+            &out.stdout,
+            &out.stderr,
         );
     }
     if out.status.success() {
@@ -161,50 +162,11 @@ fn line(out: &[u8]) -> String {
         .to_string()
 }
 
-/// Where a repository's git calls are reported (the Git output channel), and which commands'
-/// stdout goes with them (`git.commandsToLog`). Two repositories are equal whatever their log.
-#[derive(Clone, Default)]
-pub(crate) struct LogSink {
-    log: Option<CommandLog>,
-    commands_to_log: Vec<String>,
-}
-
-impl LogSink {
-    fn report(&self, args: &[String], elapsed: Duration, stdout: &str, stderr: &str) {
-        if let Some(log) = &self.log {
-            let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-            log(CommandLogLine::new(
-                args,
-                millis,
-                false,
-                stdout,
-                stderr,
-                &self.commands_to_log,
-            ));
-        }
-    }
-}
-
-impl std::fmt::Debug for LogSink {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("LogSink")
-    }
-}
-
-impl PartialEq for LogSink {
-    fn eq(&self, _: &LogSink) -> bool {
-        true
-    }
-}
-
-impl Eq for LogSink {}
-
 /// A git working tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repository {
     root: PathBuf,
     git_dir: PathBuf,
-    log: LogSink,
 }
 
 impl Repository {
@@ -224,7 +186,6 @@ impl Repository {
                     (Some(root), Some(git_dir)) if !root.is_empty() => Ok(Some(Repository {
                         root: PathBuf::from(root),
                         git_dir: PathBuf::from(git_dir),
-                        log: LogSink::default(),
                     })),
                     _ => Ok(None),
                 }
@@ -258,26 +219,14 @@ impl Repository {
         folder != self.root
     }
 
-    /// This repository, with every git call it makes reported to `log`.
-    pub fn with_log(mut self, log: CommandLog) -> Repository {
-        self.log.log = Some(log);
-        self
-    }
-
-    /// The commands (`git.commandsToLog`) whose stdout the log lines carry.
-    pub fn with_logged_commands(mut self, commands: Vec<String>) -> Repository {
-        self.log.commands_to_log = commands;
-        self
-    }
-
-    /// The one place a repository's git is run, so the log sees every call.
+    /// The one place a repository's git is run.
     pub(crate) fn run<S: AsRef<OsStr>>(
         &self,
         args: &[S],
         input: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<Vec<u8>, ScmError> {
-        git_logged(&self.root, args, input, timeout, Some(&self.log))
+        git_logged(&self.root, args, input, timeout)
     }
 
     pub(crate) fn git<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Vec<u8>, ScmError> {
@@ -327,8 +276,34 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    /// A temp HOME, no system config and an empty global config for the git of these tests.
+    fn isolate() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let home = tempfile::tempdir().unwrap().keep();
+            std::fs::write(home.join("gitconfig"), "").unwrap();
+            HOME.set(home.clone()).unwrap();
+            // SAFETY: runs once, before the first git of any test of this binary.
+            unsafe {
+                std::env::set_var("HOME", &home);
+                std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+                std::env::set_var("GIT_CONFIG_GLOBAL", home.join("gitconfig"));
+                libc::atexit(remove_home);
+            }
+        });
+    }
+
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+    extern "C" fn remove_home() {
+        if let Some(home) = HOME.get() {
+            let _ = std::fs::remove_dir_all(home);
+        }
+    }
+
     #[test]
     fn git_never_prompts_for_credentials() {
+        isolate();
         // (Literal pathspecs are pinned by `glob_characters_in_file_names_are_literal`; git
         // does not pass GIT_LITERAL_PATHSPECS on to aliases.)
         let dir = tempfile::tempdir().unwrap();
@@ -343,6 +318,7 @@ mod tests {
 
     #[test]
     fn a_hung_git_is_killed_with_what_it_started() {
+        isolate();
         let dir = tempfile::tempdir().unwrap();
         let started = Instant::now();
         let err = git_with_timeout(

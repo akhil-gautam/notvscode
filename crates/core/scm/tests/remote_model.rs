@@ -1,7 +1,6 @@
 mod support;
 
-use nv_scm::{CommandLogLine, Repository, parse_git_version};
-use std::sync::{Arc, Mutex};
+use nv_scm::{Repository, parse_git_version};
 use support::{TestRepo, git, isolate};
 
 fn open(repo: &TestRepo) -> Repository {
@@ -99,7 +98,7 @@ fn a_branch_ahead_two_behind_one_is_reported() {
     let info = open(&repo).branch_info().unwrap();
     let up = info.upstream.expect("an upstream");
     assert_eq!((up.remote.as_str(), up.name.as_str()), ("origin", "main"));
-    assert_eq!((up.ahead, up.behind, up.gone), (Some(2), Some(1), false));
+    assert_eq!((up.ahead, up.behind), (2, 1));
     assert_eq!(info.commit, repo.git(&["rev-parse", "HEAD"]).trim());
 }
 
@@ -107,26 +106,24 @@ fn a_branch_ahead_two_behind_one_is_reported() {
 fn an_upstream_with_nothing_to_report_is_zero_zero() {
     let (_bare, repo) = remote_and_clone();
     let up = open(&repo).branch_info().unwrap().upstream.unwrap();
-    assert_eq!((up.ahead, up.behind, up.gone), (Some(0), Some(0), false));
+    assert_eq!((up.ahead, up.behind), (0, 0));
 }
 
+/// VS Code's `getBranch`: an upstream that is `[gone]` is no upstream, so Publish (not Sync)
+/// is offered and every caller tests one thing.
 #[test]
-fn a_gone_upstream_is_flagged() {
+fn a_gone_upstream_is_no_upstream() {
     let (bare, repo) = remote_and_clone();
     repo.git(&["checkout", "-q", "-b", "topic"]);
     repo.write("t.txt", "t\n");
     repo.commit_all("topic");
     repo.git(&["push", "-q", "-u", "origin", "topic"]);
+    assert!(open(&repo).branch_info().unwrap().upstream.is_some());
     git(bare.path(), &["branch", "-q", "-D", "topic"]);
     repo.git(&["fetch", "-q", "--prune", "origin"]);
     let info = open(&repo).branch_info().unwrap();
     assert_eq!(info.name.as_deref(), Some("topic"));
-    let up = info
-        .upstream
-        .expect("the configured upstream is still named");
-    assert!(up.gone);
-    assert_eq!((up.remote.as_str(), up.name.as_str()), ("origin", "topic"));
-    assert_eq!((up.ahead, up.behind), (None, None));
+    assert_eq!(info.upstream, None);
 }
 
 #[test]
@@ -160,26 +157,41 @@ fn git_version_parses_apple_and_plain_output() {
     assert!(major >= 2);
 }
 
+/// The remotes come from the config file, so a URL with spaces is whole.
 #[test]
-fn a_command_log_sees_every_git_call_of_a_repository() {
+fn a_remote_url_with_spaces_is_read_whole() {
     let repo = TestRepo::new();
-    repo.write("a.txt", "one\n");
-    repo.commit_all("first");
-    let seen: Arc<Mutex<Vec<CommandLogLine>>> = Arc::default();
-    let sink = seen.clone();
-    let r = open(&repo)
-        .with_log(Arc::new(move |line| sink.lock().unwrap().push(line)))
-        .with_logged_commands(vec!["rev-parse".into()]);
-    r.branch_info().unwrap();
-    let lines = seen.lock().unwrap().clone();
-    assert_eq!(lines[0].args[0], "symbolic-ref");
-    assert!(lines.iter().any(|l| l.args[0] == "for-each-ref"));
-    assert!(lines.iter().all(|l| l.text().starts_with("> git ")));
-    // A failed call is logged too, with its stderr.
-    r.remove_remote("nope").unwrap_err();
-    let last = seen.lock().unwrap().last().cloned().unwrap();
-    assert_eq!(last.args[0], "remote");
-    assert!(!last.stderr.is_empty());
-    // A repository with a log still equals one without.
-    assert_eq!(r, open(&repo));
+    repo.git(&["remote", "add", "origin", "/Users/me/My Repos/a.git"]);
+    let remotes = open(&repo).remotes().unwrap();
+    assert_eq!(
+        remotes[0].fetch_url.as_deref(),
+        Some("/Users/me/My Repos/a.git")
+    );
+    assert_eq!(
+        remotes[0].push_url.as_deref(),
+        Some("/Users/me/My Repos/a.git")
+    );
+}
+
+#[test]
+fn a_linked_worktree_sees_the_remotes_of_the_main_repository() {
+    let (_bare, repo) = remote_and_clone();
+    let wt = tempfile::tempdir().unwrap();
+    let path = wt.path().join("wt");
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "side",
+        path.to_str().unwrap(),
+    ]);
+    let linked = Repository::discover(&path).unwrap().unwrap();
+    let names: Vec<String> = linked
+        .remotes()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(names, ["origin"]);
 }

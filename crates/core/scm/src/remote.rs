@@ -19,12 +19,10 @@ pub struct Upstream {
     pub remote: String,
     /// The branch on the remote, without `refs/heads/`.
     pub name: String,
-    /// Commits the branch has that the upstream lacks; `None` when the upstream is gone.
-    pub ahead: Option<u32>,
-    pub behind: Option<u32>,
-    /// `[gone]`: the remote branch no longer exists. VS Code treats such a branch as having
-    /// no upstream; the flag lets a caller do the same (Publish instead of Sync).
-    pub gone: bool,
+    /// Commits the branch has that the upstream lacks, and the other way: 0 when git says
+    /// nothing. An upstream whose remote branch is gone is no upstream at all (`getBranch`).
+    pub ahead: u32,
+    pub behind: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,14 +58,20 @@ pub fn parse_git_version(text: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-/// `git remote --verbose`: one line per URL, `name<TAB>url (fetch|push)`.
+/// `git remote --verbose`: one line per URL, `name<TAB>url (fetch|push)`. The URL may hold
+/// spaces: the name ends at the tab, the kind starts at the last ` (`.
 fn parse_remotes(out: &str) -> Vec<Remote> {
     let mut remotes: Vec<Remote> = Vec::new();
     for line in out.lines().filter(|l| !l.trim().is_empty()) {
-        let mut words = line.split_whitespace();
-        let (Some(name), Some(url), Some(kind)) = (words.next(), words.next(), words.next()) else {
+        let Some((name, rest)) = line.split_once(['\t', ' ']) else {
             continue;
         };
+        let rest = rest.trim();
+        let Some(at) = rest.rfind(" (") else { continue };
+        let (url, kind) = (rest[..at].trim(), &rest[at + 1..]);
+        if url.is_empty() {
+            continue;
+        }
         let at = match remotes.iter().position(|r| r.name == name) {
             Some(at) => at,
             None => {
@@ -112,7 +116,7 @@ fn parse_branch(out: &str) -> Option<(String, BranchInfo)> {
     let track = fields.next().unwrap_or("");
     let remote_name = fields.next().unwrap_or("");
     let remote_ref = fields.next().unwrap_or("");
-    let upstream = (!short.is_empty()).then(|| {
+    let upstream = (!short.is_empty() && track != "[gone]").then(|| {
         let slash = short.find('/');
         let name = match remote_ref.strip_prefix("refs/heads/") {
             Some(name) if !remote_ref.is_empty() => name.to_string(),
@@ -123,8 +127,7 @@ fn parse_branch(out: &str) -> Option<(String, BranchInfo)> {
         } else {
             remote_name.to_string()
         };
-        let gone = track == "[gone]";
-        let counts = TRACK.captures(track).filter(|_| !gone);
+        let counts = TRACK.captures(track);
         let count = |i| {
             counts
                 .as_ref()
@@ -135,9 +138,8 @@ fn parse_branch(out: &str) -> Option<(String, BranchInfo)> {
         Upstream {
             remote,
             name,
-            ahead: (!gone).then(|| count(1)),
-            behind: (!gone).then(|| count(2)),
-            gone,
+            ahead: count(1),
+            behind: count(2),
         }
     });
     Some((
@@ -150,9 +152,89 @@ fn parse_branch(out: &str) -> Option<(String, BranchInfo)> {
     ))
 }
 
+/// The remotes in a git config file, in the order of their sections (`getRemotesFS`, `Ik`):
+/// `[remote "name"]` with `url`, and `pushurl` which falls back to `url`. Includes are not
+/// followed, as in VS Code.
+fn parse_config_remotes(text: &str) -> Vec<Remote> {
+    let mut remotes: Vec<Remote> = Vec::new();
+    let mut current: Option<usize> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(header) = line.strip_prefix('[') {
+            current = None;
+            let Some(header) = header.split(']').next() else {
+                continue;
+            };
+            let (section, sub) = match header.split_once(char::is_whitespace) {
+                Some((section, sub)) => (section, sub.trim()),
+                None => (header, ""),
+            };
+            let name = sub.strip_prefix('"').and_then(|n| n.strip_suffix('"'));
+            if let (true, Some(name)) = (section.eq_ignore_ascii_case("remote"), name) {
+                let at = remotes
+                    .iter()
+                    .position(|r| r.name == name)
+                    .unwrap_or_else(|| {
+                        remotes.push(Remote {
+                            name: name.to_string(),
+                            fetch_url: None,
+                            push_url: None,
+                            is_read_only: false,
+                        });
+                        remotes.len() - 1
+                    });
+                current = Some(at);
+            }
+        } else if let (Some(at), Some((key, value))) = (current, line.split_once('=')) {
+            let value = config_value(value);
+            match key.trim().to_ascii_lowercase().as_str() {
+                "url" => remotes[at].fetch_url = Some(value),
+                "pushurl" => remotes[at].push_url = Some(value),
+                _ => {}
+            }
+        }
+    }
+    for remote in &mut remotes {
+        if remote.push_url.is_none() {
+            remote.push_url = remote.fetch_url.clone();
+        }
+        remote.is_read_only = remote.push_url.as_deref().is_none_or(|u| u == "no_push");
+    }
+    remotes
+}
+
+/// A config value: trimmed, a trailing `#`/`;` comment cut outside quotes, quotes removed.
+fn config_value(raw: &str) -> String {
+    let mut out = String::new();
+    let mut quoted = false;
+    for c in raw.trim().chars() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' | ';' if !quoted => break,
+            _ => out.push(c),
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// The version of the git on `PATH`, asked once.
+fn cached_git_version() -> Option<(u32, u32, u32)> {
+    static VERSION: std::sync::OnceLock<Option<(u32, u32, u32)>> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(git_version)
+}
+
 impl Repository {
-    /// `git remote --verbose`.
+    /// The remotes: read from the repository's `config` as VS Code does (no process), and
+    /// from `git remote --verbose` when that file cannot be read.
     pub fn remotes(&self) -> Result<Vec<Remote>, ScmError> {
+        // A linked worktree keeps its config in the common directory.
+        let common = std::fs::read_to_string(self.git_dir().join("commondir"))
+            .ok()
+            .map(|c| self.git_dir().join(c.trim()))
+            .unwrap_or_else(|| self.git_dir().to_path_buf());
+        if let Ok(text) = std::fs::read_to_string(common.join("config")) {
+            return Ok(parse_config_remotes(&text));
+        }
         let out = self.git(&["remote", "--verbose"])?;
         Ok(parse_remotes(&String::from_utf8_lossy(&out)))
     }
@@ -174,7 +256,14 @@ impl Repository {
         };
         let heads = format!("refs/heads/{name}");
         let remotes = format!("refs/remotes/{name}");
-        let out = self.git(&["for-each-ref", FORMAT, &heads, &remotes])?;
+        // The same case-insensitive ref match VS Code asks for on macOS (git 2.12 and later).
+        let ignore_case = cfg!(target_os = "macos") && cached_git_version() >= Some((2, 12, 0));
+        let mut args = vec!["for-each-ref", FORMAT];
+        if ignore_case {
+            args.push("--ignore-case");
+        }
+        args.extend([heads.as_str(), remotes.as_str()]);
+        let out = self.git(&args)?;
         // An unborn branch has no ref yet.
         Ok(parse_branch(&String::from_utf8_lossy(&out))
             .map(|(_, info)| info)
@@ -201,6 +290,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn config_remotes_read_urls_and_the_push_fallback() {
+        let text = "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = /Users/me/My Repos/a.git # note\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[remote \"ro\"]\n\turl = https://x/b.git\n\tpushurl = no_push\n[remote \"bare\"]\n\tfetch = x\n[branch \"main\"]\n\tremote = origin\n";
+        let remotes = parse_config_remotes(text);
+        assert_eq!(remotes.len(), 3);
+        assert_eq!(
+            remotes[0].fetch_url.as_deref(),
+            Some("/Users/me/My Repos/a.git")
+        );
+        assert_eq!(remotes[0].push_url, remotes[0].fetch_url);
+        assert!(!remotes[0].is_read_only);
+        assert!(remotes[1].is_read_only);
+        assert!(remotes[2].is_read_only && remotes[2].fetch_url.is_none());
+    }
+
+    #[test]
+    fn verbose_lines_with_spaces_in_the_url_parse() {
+        let out =
+            "origin\t/Users/me/My Repos/a.git (fetch)\norigin\t/Users/me/My Repos/a.git (push)\n";
+        let remotes = parse_remotes(out);
+        assert_eq!(remotes.len(), 1);
+        assert_eq!(
+            remotes[0].fetch_url.as_deref(),
+            Some("/Users/me/My Repos/a.git")
+        );
+        assert_eq!(
+            remotes[0].push_url.as_deref(),
+            Some("/Users/me/My Repos/a.git")
+        );
+    }
+
+    #[test]
     fn remote_lines_fold_into_remotes() {
         let out = "origin\thttps://x/a.git (fetch)\norigin\thttps://x/a.git (push)\nro\thttps://x/b.git (fetch)\nro\tno_push (push)\nfetchonly\thttps://x/c.git (fetch)\n";
         let remotes = parse_remotes(out);
@@ -217,24 +337,13 @@ mod tests {
             format!("refs/heads/main\0origin/main\0abc\0{track}\0origin\0refs/heads/main\n")
         };
         let up = |track: &str| parse_branch(&line(track)).unwrap().1.upstream.unwrap();
-        assert_eq!(
-            (
-                up("[ahead 2, behind 1]").ahead,
-                up("[ahead 2, behind 1]").behind
-            ),
-            (Some(2), Some(1))
-        );
-        assert_eq!(
-            (up("[ahead 3]").ahead, up("[ahead 3]").behind),
-            (Some(3), Some(0))
-        );
-        assert_eq!(
-            (up("[behind 4]").ahead, up("[behind 4]").behind),
-            (Some(0), Some(4))
-        );
-        assert_eq!((up("").ahead, up("").behind), (Some(0), Some(0)));
-        let gone = up("[gone]");
-        assert!(gone.gone && gone.ahead.is_none() && gone.behind.is_none());
+        let counts = |track: &str| (up(track).ahead, up(track).behind);
+        assert_eq!(counts("[ahead 2, behind 1]"), (2, 1));
+        assert_eq!(counts("[ahead 3]"), (3, 0));
+        assert_eq!(counts("[behind 4]"), (0, 4));
+        assert_eq!(counts(""), (0, 0));
+        // A gone upstream is no upstream.
+        assert_eq!(parse_branch(&line("[gone]")).unwrap().1.upstream, None);
     }
 
     #[test]

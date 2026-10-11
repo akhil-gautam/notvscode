@@ -215,7 +215,7 @@ fn operation(args: &[String]) -> Operation {
         "stash" => Operation::Stash,
         "push" => {
             let has = |flag: &str| args.iter().any(|a| a == flag);
-            let force = if has("--force-with-lease") {
+            let force = if args.iter().any(|a| a.starts_with("--force-with-lease")) {
                 ForceMode::Lease {
                     if_includes: has("--force-if-includes"),
                 }
@@ -231,15 +231,20 @@ fn operation(args: &[String]) -> Operation {
 }
 
 impl ScmError {
-    /// The code of a failed git command, as the extension's catch blocks assign them.
+    /// The code of a failed git command, as the extension's catch blocks assign them. The
+    /// operation is read from the arguments; a caller that knows better (git before 2.30
+    /// leaves `--force-if-includes` out of a lease push) says so with [`code_for`](Self::code_for).
     pub fn code(&self) -> Option<GitErrorCode> {
         match self {
-            ScmError::Git {
-                args,
-                stdout,
-                stderr,
-                ..
-            } => classify(operation(args), stdout, stderr),
+            ScmError::Git { args, .. } => self.code_for(operation(args)),
+            _ => None,
+        }
+    }
+
+    /// The code of a failed git command run as `op`.
+    pub fn code_for(&self, op: Operation) -> Option<GitErrorCode> {
+        match self {
+            ScmError::Git { stdout, stderr, .. } => classify(op, stdout, stderr),
             _ => None,
         }
     }
@@ -507,6 +512,18 @@ mod tests {
             Some(PushRejected)
         );
         assert_eq!(err(&["push"], "", stale).code(), Some(PushRejected));
+        // `pushRefWithLease` passes the lease with a value.
+        assert_eq!(
+            err(&["push", "--force-with-lease=refs/heads/m:abc"], "", stale).code(),
+            Some(ForcePushWithLeaseRejected)
+        );
+        // The caller's own view of the operation wins.
+        assert_eq!(
+            err(&["push", "--force-with-lease"], "", stale).code_for(Operation::Push {
+                force: ForceMode::None
+            }),
+            Some(PushRejected)
+        );
         assert_eq!(
             err(
                 &["-c", "x=y", "pull", "-r"],
