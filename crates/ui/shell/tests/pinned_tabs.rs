@@ -652,3 +652,22 @@ fn middle_click_closes_a_tab_but_not_a_pinned_one(cx: &mut TestAppContext) {
         "pinned: the mouse cannot close it"
     );
 }
+
+/// `bsi.run` case 1 reverts what it asked about: "Don't Save" for a document that a pinned tab
+/// in another group keeps open leaves that tab with the saved text.
+#[gpui::test]
+fn close_all_editors_dont_save_reverts_a_document_a_pinned_tab_keeps(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "a.txt");
+    h.open(cx, &a);
+    run(&h, cx, "workbench.action.pinEditor");
+    run(&h, cx, "workbench.action.splitEditorRight");
+    cx.simulate_input(h.any, "x");
+    assert!(h.edited(cx));
+    run(&h, cx, "workbench.action.closeAllEditors");
+    assert!(cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert_eq!(group_tabs(&h, cx, 0), ["^a.txt"]);
+    assert!(!h.edited(cx), "the pinned tab shows the saved text");
+}

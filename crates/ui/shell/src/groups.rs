@@ -602,6 +602,13 @@ impl Workbench {
                     wb.remove_from_group(gid, id, cx);
                 }
             }
+            // `bsi.run` "Don't Save" reverts the editors it asked about: one that a pinned tab
+            // still shows goes back to its saved text.
+            for id in ids {
+                if wb.doc(id).is_some_and(|d| d.is_dirty(cx)) {
+                    wb.revert_document(id, window, cx);
+                }
+            }
             wb.focus_active_editor(window, cx);
         });
     }
