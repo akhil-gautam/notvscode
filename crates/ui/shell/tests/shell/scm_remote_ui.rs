@@ -456,7 +456,25 @@ fn until(
 }
 
 fn sync_item_of(h: &Harness, cx: &mut TestAppContext) -> Option<SyncItem> {
-    h.window.update(cx, |wb, _, _| wb.scm_sync_item()).unwrap()
+    h.window
+        .update(cx, |wb, _, _| wb.scm_sync_item().map(|i| (*i).clone()))
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_frame_that_changes_nothing_shares_the_sync_item(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path(), false);
+    until(&h, cx, "publish", |h, cx| {
+        sync_item_of(h, cx).is_some_and(|i| i.command == Some("git.publish"))
+    });
+    let (a, b) = h
+        .window
+        .update(cx, |wb, _, _| (wb.scm_sync_item(), wb.scm_sync_item()))
+        .unwrap();
+    let (a, b) = (a.expect("an item"), b.expect("an item"));
+    assert!(std::rc::Rc::ptr_eq(&a, &b));
 }
 
 fn refresh(h: &Harness, cx: &mut TestAppContext) {

@@ -124,6 +124,10 @@ struct FilterCache {
     channel: Option<ChannelId>,
     text: String,
     levels: Option<LevelMask>,
+    /// `text` parsed, with `levels`; parsed again only when `text` changes.
+    filter: Option<Filter>,
+    /// How often `text` was parsed (a frame that changes nothing adds none).
+    parses: u32,
     /// How many lines of the channel were looked at, and what it had dropped by then.
     scanned: usize,
     dropped: u64,
@@ -136,15 +140,22 @@ impl FilterCache {
     /// Bring the cache up to date with `channel` under `filter` (parsed from `text`). Lines the
     /// channel dropped from its front are dropped here too; new lines are looked at once; the
     /// last line is looked at again (an append without a newline continues it).
-    fn sync(&mut self, id: &ChannelId, channel: &Channel, text: &str, filter: &Filter) {
-        let same = self.channel.as_ref() == Some(id)
-            && self.text == text
-            && self.levels == Some(filter.levels);
+    fn sync(&mut self, id: &ChannelId, channel: &Channel, text: &str, levels: LevelMask) {
+        let same =
+            self.channel.as_ref() == Some(id) && self.text == text && self.levels == Some(levels);
         if !same {
+            if self.text != text || self.filter.is_none() {
+                let mut filter = parse(text);
+                filter.levels = levels;
+                self.filter = Some(filter);
+                self.parses += 1;
+            } else if let Some(filter) = &mut self.filter {
+                filter.levels = levels;
+            }
             self.channel = Some(id.clone());
             self.text.clear();
             self.text.push_str(text);
-            self.levels = Some(filter.levels);
+            self.levels = Some(levels);
             self.scanned = 0;
             self.dropped = channel.dropped_lines();
             self.indexes.clear();
@@ -176,6 +187,7 @@ impl FilterCache {
                 self.indexes.pop();
             }
         }
+        let Some(filter) = &self.filter else { return };
         for ix in self.scanned..len {
             if let Some(line) = channel.get(ix)
                 && filter.matches(&line.text, line.level)
@@ -335,11 +347,14 @@ impl Workbench {
         let Some(channel) = hub.get(&id) else {
             return (0, 0);
         };
-        let mut filter = parse(&self.output.filter);
-        filter.levels = self.output.levels;
         let mut cache = self.output.cache.borrow_mut();
-        cache.sync(&id, channel, &self.output.filter, &filter);
+        cache.sync(&id, channel, &self.output.filter, self.output.levels);
         (cache.indexes.len(), channel.generation())
+    }
+
+    /// How often the filter text was parsed.
+    pub fn output_filter_parses(&self) -> u32 {
+        self.output.cache.borrow().parses
     }
 
     /// How many lines pass the filter in the active channel.
@@ -441,7 +456,7 @@ impl Workbench {
         let id = shown_id(self.output.active.as_ref(), &hub);
         let is_log = id
             .as_ref()
-            .and_then(|id| hub.registered().into_iter().find(|i| &i.id == id))
+            .and_then(|id| hub.info(id))
             .is_some_and(|i| i.kind == ChannelKind::Log);
         ctx.set_bool("activeLogOutput.isLog", is_log);
         ctx.set("activeOutputChannel", id.map(|i| i.0).unwrap_or_default());
@@ -553,8 +568,8 @@ impl Workbench {
         let (label, is_log) = {
             let hub = self.output_hub.lock().unwrap();
             shown_id(self.output.active.as_ref(), &hub)
-                .and_then(|a| hub.registered().into_iter().find(|i| i.id == a))
-                .map(|i| (i.label, i.kind == ChannelKind::Log))
+                .and_then(|a| hub.info(&a))
+                .map(|i| (i.label.clone(), i.kind == ChannelKind::Log))
                 .unwrap_or_default()
         };
         let dropdown_fg = color(t, "dropdown.foreground");
@@ -659,11 +674,7 @@ impl Workbench {
                 return;
             };
             let Some(channel) = hub.get(&id) else { return };
-            let name = hub
-                .registered()
-                .into_iter()
-                .find(|i| i.id == id)
-                .map_or(id.0, |i| i.label);
+            let name = hub.info(&id).map_or(id.0.clone(), |i| i.label.clone());
             let mut text = String::with_capacity(channel.byte_len());
             for line in channel.lines() {
                 text.push_str(&line.text);

@@ -6,6 +6,7 @@
 //! nothing.
 use crate::{git_remote::RemoteKind, workbench::Workbench};
 use nv_scm::{BranchInfo, Remote};
+use std::rc::Rc;
 
 /// A local operation the sync item and the button wait for (git's `Checkout` and `Commit`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,7 +228,7 @@ pub fn action_button(i: &ButtonInputs) -> Option<ActionButton> {
 #[derive(Default)]
 pub(crate) struct SyncCache {
     key: Option<(u64, u64, u8)>,
-    item: Option<SyncItem>,
+    item: Option<Rc<SyncItem>>,
     button: Option<ActionButton>,
     commit_shown: bool,
     /// How often the item and the button were computed (a test reads it).
@@ -275,7 +276,8 @@ impl Workbench {
             checkout,
             commit,
             syncing,
-        });
+        })
+        .map(Rc::new);
         let state = self.scm.state();
         cache.button = action_button(&ButtonInputs {
             branch,
@@ -292,7 +294,7 @@ impl Workbench {
     }
 
     /// The status bar's sync item.
-    pub fn scm_sync_item(&self) -> Option<SyncItem> {
+    pub fn scm_sync_item(&self) -> Option<Rc<SyncItem>> {
         self.refresh_sync_cache();
         self.scm.sync.borrow().item.clone()
     }

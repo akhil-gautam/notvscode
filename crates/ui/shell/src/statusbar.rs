@@ -318,8 +318,8 @@ impl Workbench {
                 align: Align::Left,
                 // Right after the checkout item (`Zm.commands`: checkout, then sync).
                 priority: 9999.,
-                text: item.text,
-                tooltip: Some(item.tooltip),
+                text: item.text.clone(),
+                tooltip: Some(item.tooltip.clone()),
                 command: item.command,
                 kind: Kind::Standard,
             });

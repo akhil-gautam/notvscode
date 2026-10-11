@@ -327,6 +327,36 @@ fn a_channel_that_gets_a_million_lines_renders_without_building_them_all(cx: &mu
 }
 
 #[gpui::test]
+fn the_filter_text_is_parsed_when_it_changes_not_every_frame(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.output.filter = "alpha".into();
+            for _ in 0..5 {
+                wb.output_shown_count();
+            }
+        })
+        .unwrap();
+    let parses = h
+        .window
+        .update(cx, |wb, _, _| wb.output_filter_parses())
+        .unwrap();
+    assert_eq!(parses, 1, "five frames, one text");
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.output.filter = "beta".into();
+            wb.output_shown_count();
+            wb.output_shown_count();
+        })
+        .unwrap();
+    let parses = h
+        .window
+        .update(cx, |wb, _, _| wb.output_filter_parses())
+        .unwrap();
+    assert_eq!(parses, 2);
+}
+
+#[gpui::test]
 fn the_command_ids_are_registered_with_the_right_titles(cx: &mut TestAppContext) {
     let _h = setup(cx);
     let want = [
