@@ -451,6 +451,12 @@ impl Workbench {
                 )
                 .map(|_| ());
         }
+        // The user file is the only target: a value that is the default leaves the file
+        // (`deriveConfigurationTargets` with one user target and `value == defaultValue`
+        // sets `undefined`, bundle 18976255).
+        if self.settings.default_value(key).as_ref() == Some(&value) {
+            return settings::remove_user_setting(cx, key);
+        }
         settings::write_user_setting(cx, key, &value.to_string())
     }
 

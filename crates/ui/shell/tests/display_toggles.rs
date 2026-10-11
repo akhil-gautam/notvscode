@@ -54,12 +54,11 @@ fn the_seven_commands_are_registered_and_write_the_user_settings(cx: &mut TestAp
         text.contains(r#""editor.renderControlCharacters": false"#),
         "{text}"
     );
+    // Back to the default: the key leaves the user's file (`updateValue` with the default
+    // value, the user file the only target).
     dispatch(&h, cx, "editor.action.toggleRenderControlCharacter");
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        text.contains(r#""editor.renderControlCharacters": true"#),
-        "{text}"
-    );
+    assert!(!text.contains("renderControlCharacters"), "{text}");
     for id in nv_settings::display_toggles::IDS {
         assert!(!nv_shell::editor_commands::is_editor_command(id), "{id}");
         assert!(
@@ -150,4 +149,22 @@ fn toggle_sticky_scroll_writes_where_it_is_defined(cx: &mut TestAppContext) {
         text.contains(r#""editor.stickyScroll.enabled": true"#),
         "{text}"
     );
+}
+
+#[gpui::test]
+fn toggling_the_minimap_off_and_on_leaves_no_explicit_key(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = user_settings(cx, &h, "{ // mine\n  \"files.autoSave\": \"off\"\n}\n");
+    dispatch(&h, cx, "editor.action.toggleMinimap");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#""editor.minimap.enabled": false"#), "{text}");
+    dispatch(&h, cx, "editor.action.toggleMinimap");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("editor.minimap.enabled"), "{text}");
+    assert!(text.contains("// mine") && text.contains("files.autoSave"), "{text}");
+    // Render Whitespace > Selection is the default too.
+    dispatch(&h, cx, "editor.action.renderWhitespace.all");
+    dispatch(&h, cx, "editor.action.renderWhitespace.selection");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("renderWhitespace"), "{text}");
 }

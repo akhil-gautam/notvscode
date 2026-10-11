@@ -66,12 +66,10 @@ fn the_toggle_writes_the_opposite_of_the_setting(cx: &mut TestAppContext) {
         text.contains(r#""editor.stickyScroll.enabled": false"#),
         "{text}"
     );
+    // Back on is the default: the key leaves the user's file.
     dispatch(&h, cx, "editor.action.toggleStickyScroll");
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        text.contains(r#""editor.stickyScroll.enabled": true"#),
-        "{text}"
-    );
+    assert!(!text.contains("stickyScroll.enabled"), "{text}");
 }
 
 #[gpui::test]
