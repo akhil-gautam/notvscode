@@ -72,3 +72,22 @@ fn deleting_left_from_the_row_after_a_fold_still_joins_the_buffer_lines() {
     exec(&mut ed, "deleteLeft");
     assert_eq!(ed.rope().to_string(), "a\n    b\n    cd");
 }
+
+#[test]
+fn right_at_the_end_of_the_last_visible_line_before_a_fold_to_the_end_does_not_enter_it() {
+    let mut ed = editor_with("|a\n    b\n    c", None, EditorOptions::default());
+    ed.refresh_folding();
+    let i = ed
+        .folding()
+        .regions()
+        .iter()
+        .position(|r| (r.start, r.end) == (0, 2))
+        .unwrap();
+    ed.fold_toggle(&[i]);
+    ed.set_selections(Selections::single(SelRange::cursor(1)));
+    exec(&mut ed, "cursorRight");
+    assert_eq!(ed.selections().primary().head, 1);
+    exec(&mut ed, "cursorRightSelect");
+    let r = ed.selections().primary();
+    assert_eq!((r.anchor, r.head), (1, 1));
+}

@@ -44,6 +44,7 @@ impl Editor {
         &mut self,
         change: impl FnOnce(&mut nv_display::DisplayMap, &nv_text::Rope) -> bool,
     ) -> bool {
+        self.rewraps.set(self.rewraps.get() + 1);
         let rope = self.rope();
         let top_row = self.row_at_layout(self.scroll_row());
         let fraction = self.scroll_row() - self.layout_row(top_row);
@@ -54,6 +55,12 @@ impl Editor {
         let row = self.display_map.to_display(&rope, top).row;
         self.scroll_row_internal(self.layout_row(row) + fraction.max(0.0));
         true
+    }
+
+    /// How many display changes went through `rewrap_keeping_top`: an unchanged wrap spec
+    /// goes through none.
+    pub fn rewraps_run(&self) -> u64 {
+        self.rewraps.get()
     }
 
     pub fn wrap_spec(&self) -> Option<WrapSpec> {

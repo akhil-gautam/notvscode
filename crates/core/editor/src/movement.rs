@@ -127,6 +127,9 @@ fn next_visible_grapheme(ed: &Editor, offset: usize) -> usize {
     }
     if next < ed.row_count() {
         ed.line_start(next)
+    } else if row + 1 < ed.row_count() {
+        // Every row after this one is folded away: the move has nowhere to go.
+        offset
     } else {
         ed.rope().len_bytes().max(offset)
     }
