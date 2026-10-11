@@ -602,6 +602,17 @@ impl ToastQueue {
         self.entries.is_empty()
     }
 
+    /// How many toasts show.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The `n`th toast counting from the newest (the order of [`ToastQueue::visible`]), for
+    /// the render path, which must not allocate a list per frame.
+    pub fn nth_newest(&self, n: usize) -> Option<NotificationId> {
+        self.entries.iter().rev().nth(n).map(|e| e.id)
+    }
+
     pub fn contains(&self, id: NotificationId) -> bool {
         self.entries.iter().any(|e| e.id == id)
     }

@@ -1172,15 +1172,16 @@ impl Workbench {
     /// One notification's row, with the focus, hover and menu handling around the widget.
     fn render_notification_row(
         &mut self,
-        n: &Notification,
+        id: NotificationId,
         width: f32,
-        selector: String,
+        (selector, index): (&'static str, usize),
         colors: ToastColors,
         radii: gpui::Corners<gpui::Pixels>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = n.id();
+    ) -> Option<AnyElement> {
         let handle = self.notif.handle(id, cx);
+        // Borrowed from the model: the row owns only what the widget keeps.
+        let props = props_of(self.notif.model.get(id)?, width);
         let wb = cx.entity();
         let handlers = ToastHandlers {
             on_toggle: {
@@ -1229,33 +1230,35 @@ impl Workbench {
             let title = title.to_string();
             cx.new(|_| crate::code_actions::ReasonTip(title)).into()
         });
-        let row = ToastRow::new(props_of(n, width), handlers, colors)
+        let row = ToastRow::new(props, handlers, colors)
             .key(id.0)
             .tooltips(tooltip)
             .corner_radii(radii);
-        div()
-            .id(("notification", id.0))
-            .debug_selector(move || selector.clone())
-            .track_focus(&handle)
-            .on_hover(cx.listener(move |wb, hovered: &bool, _, cx| {
-                let changed = if *hovered {
-                    wb.notif.hover.insert(id)
-                } else {
-                    wb.notif.hover.remove(&id)
-                };
-                if changed {
-                    cx.notify();
-                }
-            }))
-            .on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |wb, _, window, cx| {
-                    cx.stop_propagation();
-                    wb.show_row_menu(id, window, cx);
-                }),
-            )
-            .child(row)
-            .into_any_element()
+        Some(
+            div()
+                .id(("notification", id.0))
+                .debug_selector(move || format!("{selector}-{index}"))
+                .track_focus(&handle)
+                .on_hover(cx.listener(move |wb, hovered: &bool, _, cx| {
+                    let changed = if *hovered {
+                        wb.notif.hover.insert(id)
+                    } else {
+                        wb.notif.hover.remove(&id)
+                    };
+                    if changed {
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |wb, _, window, cx| {
+                        cx.stop_propagation();
+                        wb.show_row_menu(id, window, cx);
+                    }),
+                )
+                .child(row)
+                .into_any_element(),
+        )
     }
 
     /// The center, or else the toasts (newest on top, in the bottom-right corner).
@@ -1270,45 +1273,46 @@ impl Workbench {
         if self.notif.center_visible {
             return Some(self.render_notification_center(size, colors, cx));
         }
-        let ids = self.notif.toasts.visible();
-        if ids.is_empty() {
+        let count = self.notif.toasts.len();
+        if count == 0 {
             return None;
         }
         let width = toast_width(size.0) - 2. * l::TOAST_MARGIN;
-        let last = ids.len().saturating_sub(1);
+        let last = count - 1;
         let rounded_shadow = |d: gpui::Div| {
             d.rounded(px(l::NOTIFICATION_TOAST_RADIUS))
                 .shadow(shadow_lg())
                 .overflow_hidden()
         };
-        let rows: Vec<AnyElement> = ids
-            .iter()
-            .enumerate()
-            .filter_map(|(i, id)| {
-                let n = self.notif.model.get(*id)?.clone();
-                let row = self.render_notification_row(
-                    &n,
-                    width.max(0.),
-                    format!("notification-toast-{i}"),
-                    colors,
-                    // `.notification-toast .monaco-list-row{border-radius:large}`.
-                    gpui::Corners::all(px(l::NOTIFICATION_TOAST_RADIUS)),
-                    cx,
-                );
-                // `margin: 4px`, with no bottom margin on all but the last (modern layout),
-                // radius `cornerRadius.large` and `shadow-lg`.
-                Some(
-                    rounded_shadow(
-                        div()
-                            .mx(px(l::TOAST_MARGIN))
-                            .mt(px(l::TOAST_MARGIN))
-                            .when(i == last, |d| d.mb(px(l::TOAST_MARGIN))),
-                    )
-                    .child(row)
-                    .into_any_element(),
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(count);
+        for i in 0..count {
+            let Some(id) = self.notif.toasts.nth_newest(i) else {
+                continue;
+            };
+            let Some(row) = self.render_notification_row(
+                id,
+                width.max(0.),
+                ("notification-toast", i),
+                colors,
+                // `.notification-toast .monaco-list-row{border-radius:large}`.
+                gpui::Corners::all(px(l::NOTIFICATION_TOAST_RADIUS)),
+                cx,
+            ) else {
+                continue;
+            };
+            // `margin: 4px`, with no bottom margin on all but the last (modern layout),
+            // radius `cornerRadius.large` and `shadow-lg`.
+            rows.push(
+                rounded_shadow(
+                    div()
+                        .mx(px(l::TOAST_MARGIN))
+                        .mt(px(l::TOAST_MARGIN))
+                        .when(i == last, |d| d.mb(px(l::TOAST_MARGIN))),
                 )
-            })
-            .collect();
+                .child(row)
+                .into_any_element(),
+            );
+        }
         let bottom = if self.status_bar_shown() {
             l::TOAST_BOTTOM
         } else {
@@ -1446,19 +1450,21 @@ impl Workbench {
         let rows = list(
             state,
             cx.processor(move |wb, ix, _window, cx| {
-                let Some(n) = wb.notif.model.items().get(ix).cloned() else {
+                let Some(id) = wb.notif.model.items().get(ix).map(Notification::id) else {
                     return div().into_any_element();
                 };
                 wb.notif.rows_built += 1;
                 let total = wb.notif.model.items().len();
-                let row = wb.render_notification_row(
-                    &n,
+                let Some(row) = wb.render_notification_row(
+                    id,
                     row_width,
-                    format!("notification-row-{ix}"),
+                    ("notification-row", ix),
                     row_colors,
                     center_row_corner_radii(ix, total),
                     cx,
-                );
+                ) else {
+                    return div().into_any_element();
+                };
                 div()
                     .when(center_row_separator(ix, total), |d| {
                         d.border_b_1().border_color(separator)
