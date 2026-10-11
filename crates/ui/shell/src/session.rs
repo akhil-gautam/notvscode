@@ -14,10 +14,7 @@ use crate::{
     workbench::Workbench,
     zen::{ZenExit, ZenSettings},
 };
-use crate::{
-    layout::{PanelPosition, SideBarPosition},
-    part_sizes::Part,
-};
+use crate::{layout::PanelPosition, part_sizes::Part};
 use gpui::{App, Context, Entity, Global, Window};
 use nv_editor_view::EditorView;
 use nv_text::{Point, SelRange, Selections};
@@ -90,7 +87,7 @@ fn default_layout() -> LayoutSession {
         aux_width: None,
         panel_width: None,
         panel_position: Some("bottom".into()),
-        sidebar_position: Some("left".into()),
+        sidebar_position: None,
         centered: Some(false),
         aux_visible: true,
         zen: None,
@@ -233,6 +230,7 @@ pub fn capture_window(wb: &Workbench, window: &Window, cx: &App) -> WindowSessio
     };
     let sizes = wb.groups.sizes();
     let mut groups: Vec<GroupSession> = Vec::new();
+    let mut skipped = Vec::new();
     let mut active_group = 0;
     for (gi, group) in wb.groups.groups().iter().enumerate() {
         let mut tabs = Vec::new();
@@ -270,6 +268,7 @@ pub fn capture_window(wb: &Workbench, window: &Window, cx: &App) -> WindowSessio
             tabs.push(saved);
         }
         if tabs.is_empty() {
+            skipped.push(group.id);
             continue;
         }
         if gi == wb.groups.active_index() {
@@ -285,8 +284,9 @@ pub fn capture_window(wb: &Workbench, window: &Window, cx: &App) -> WindowSessio
     if total > f32::EPSILON {
         groups.iter_mut().for_each(|g| g.share /= total);
     }
-    // The tree is kept only while every group is in `groups`: its leaves are those groups.
-    let grid = (groups.len() == wb.groups.len()).then(|| wb.groups.get_layout());
+    // The tree of the groups that are saved: a group with nothing to save is collapsed out of
+    // it, so its leaves are exactly `groups`.
+    let grid = (!groups.is_empty()).then(|| wb.groups.layout_without(&skipped));
     WindowSession {
         folder: wb.folder.clone(),
         bounds: Some(bounds),
@@ -314,7 +314,8 @@ impl Workbench {
             panel_height: sized(Part::Panel),
             panel_width: self.panel_width_sized.then_some(self.sizes.panel_width),
             panel_position: Some(self.panel_position.as_str().into()),
-            sidebar_position: Some(self.sidebar_position.as_str().into()),
+            // `workbench.sideBar.location` decides the side (bundle ~18860008), never the session.
+            sidebar_position: None,
             centered: Some(self.centered_flag()),
             panel_maximized: self.panel_maximized,
             aux_visible: self.aux_visible,
@@ -360,10 +361,6 @@ impl Workbench {
         if let Some(pos) = &layout.panel_position {
             self.panel_position =
                 PanelPosition::parse(Some(&serde_json::Value::from(pos.as_str())));
-        }
-        if let Some(side) = &layout.sidebar_position {
-            self.sidebar_position =
-                SideBarPosition::parse(Some(&serde_json::Value::from(side.as_str())));
         }
         if let Some(centered) = layout.centered {
             self.centered = centered;

@@ -746,6 +746,16 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         self.grid.to_layout()
     }
 
+    /// [`get_layout`](Self::get_layout) as if the groups in `skip` were closed (auto sizing):
+    /// the tree a session keeps for the groups it saves. The live groups are not touched.
+    pub fn layout_without(&self, skip: &[GroupId]) -> Layout {
+        let mut grid = self.grid.clone();
+        for &id in skip {
+            grid.remove(id, crate::grid::Sizing::Auto);
+        }
+        grid.to_layout()
+    }
+
     /// `applyLayout`: with fewer entries than groups, every group beyond the count merges into
     /// group `count - 1` (in appearance order); then the grid is rebuilt, reusing the groups
     /// in appearance order and creating empty ones for the rest. Returns the (merged, kept)

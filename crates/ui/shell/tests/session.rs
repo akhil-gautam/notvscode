@@ -971,6 +971,26 @@ fn a_two_dimensional_grid_survives_a_relaunch(cx: &mut TestAppContext) {
     );
 }
 
+/// A group with no saveable tab does not cost the window its grid: the tree is saved for the
+/// groups that are saved.
+#[gpui::test]
+fn an_empty_group_does_not_drop_the_saved_grid(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "a\n");
+    h.open(cx, &a);
+    run(&h, cx, "workbench.action.splitEditorRight");
+    run(&h, cx, "workbench.action.splitEditorDown");
+    // The new group keeps only an untitled editor, which a session does not save.
+    run(&h, cx, "workbench.action.files.newUntitledFile");
+    run(&h, cx, "workbench.action.closeOtherEditors");
+    let live = h.window.update(cx, |wb, _, _| wb.groups.len()).unwrap();
+    assert_eq!(live, 3);
+    let session = capture(h.window, cx);
+    assert_eq!(session.groups.len(), 2);
+    let grid = session.grid.expect("the grid is kept");
+    assert_eq!(nv_workspace::grid::leaf_count(&grid), 2);
+}
+
 /// Split Down alone is two rows after a restart (it used to come back as two columns).
 #[gpui::test]
 fn split_down_comes_back_as_rows(cx: &mut TestAppContext) {
@@ -1019,7 +1039,8 @@ fn part_sizes_positions_and_centering_survive_a_relaunch(cx: &mut TestAppContext
         (Some(333.0), Some(311.0), Some(222.0))
     );
     assert_eq!(l.panel_position.as_deref(), Some("right"));
-    assert_eq!(l.sidebar_position.as_deref(), Some("right"));
+    // The side bar side is `workbench.sideBar.location`'s, never the session's.
+    assert_eq!(l.sidebar_position, None);
     assert_eq!(l.centered, Some(true));
 
     let w2 = new_window(cx);
@@ -1040,8 +1061,35 @@ fn part_sizes_positions_and_centering_survive_a_relaunch(cx: &mut TestAppContext
         (333.0, 311.0, 222.0)
     );
     assert_eq!(panel, PanelPosition::Right);
-    assert_eq!(side, SideBarPosition::Right);
+    assert_eq!(
+        side,
+        SideBarPosition::Left,
+        "the setting's side, not a saved one"
+    );
     assert!(centered);
+}
+
+/// A session written with a side bar position does not override `workbench.sideBar.location`.
+#[gpui::test]
+fn a_saved_side_bar_position_does_not_override_the_setting(cx: &mut TestAppContext) {
+    use nv_shell::layout::SideBarPosition;
+    let h = support::setup(cx);
+    let ws = WindowSession {
+        layout: LayoutSession {
+            sidebar_visible: true,
+            sidebar_view: "explorer".into(),
+            sidebar_position: Some("right".into()),
+            ..LayoutSession::default()
+        },
+        ..WindowSession::default()
+    };
+    restore(h.window, cx, ws, true);
+    cx.run_until_parked();
+    let side = h
+        .window
+        .update(cx, |wb, _, _| wb.sidebar_position())
+        .unwrap();
+    assert_eq!(side, SideBarPosition::Left);
 }
 
 /// A session written before the sizes and positions were kept restores with none of them.

@@ -505,3 +505,19 @@ fn closing_the_active_group_expands_the_next_one_when_it_is_at_its_minimum() {
     assert_eq!(g.active_index(), 0);
     assert!(g.rect_of(0).unwrap().w > 220.5, "{:?}", g.rect_of(0));
 }
+
+/// A saved layout without the groups that have nothing to save keeps the rest of the tree:
+/// one leaf per remaining group, the others collapsed.
+#[test]
+fn a_layout_without_some_groups_keeps_the_rest_of_the_tree() {
+    use nv_workspace::grid::leaf_count;
+    let mut g = row(3);
+    g.add_group(2, Down, Auto);
+    g.layout(1000., 800.);
+    assert_eq!(leaf_count(&g.get_layout()), 4);
+    let skip = [g.groups()[1].id, g.groups()[3].id];
+    let layout = g.layout_without(&skip);
+    assert_eq!(leaf_count(&layout), 2);
+    assert_eq!(g.len(), 4, "the live groups are untouched");
+    assert_eq!(leaf_count(&g.get_layout()), 4);
+}

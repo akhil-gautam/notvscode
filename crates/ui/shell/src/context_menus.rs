@@ -148,7 +148,6 @@ const fn sub(
     }
 }
 
-/// The registry: VS Code's rows for the commands this app implements.
 /// `String.prototype.localeCompare` for menu titles: case-insensitive first, the case breaking
 /// a tie (lower case first, as ICU does).
 fn locale_compare(a: &str, b: &str) -> Ordering {
@@ -156,6 +155,7 @@ fn locale_compare(a: &str, b: &str) -> Ordering {
     fold(a).cmp(&fold(b)).then_with(|| b.cmp(a))
 }
 
+/// The registry: VS Code's rows for the commands this app implements.
 pub const MENU_ITEMS: &[MenuItem] = &[
     // MenuId.EditorContext
     cmd(

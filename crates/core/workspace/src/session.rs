@@ -52,8 +52,9 @@ pub struct WindowSession {
     /// Left to right (appearance order), with `share` summing to 1. Sessions written before
     /// `grid` existed restore their groups as columns from these shares.
     pub groups: Vec<GroupSession>,
-    /// The editor grid's tree (`EditorGroups::get_layout`, the bundle's `getLayout`): written
-    /// only when every group is in `groups`, read only when its leaves match them.
+    /// The editor grid's tree (`EditorGroups::get_layout`, the bundle's `getLayout`) of the
+    /// groups in `groups` (a group with nothing to save is collapsed out of it); read only when
+    /// its leaves match them.
     pub grid: Option<crate::grid::Layout>,
     pub active_group: usize,
     /// Stable per window; names its backup folder (hot exit).
@@ -92,8 +93,9 @@ pub struct LayoutSession {
     /// once the user sized them (`SIDEBAR_SIZE`, `PANEL_SIZE`, `PANEL_LAST_NON_MAXIMIZED_*`).
     pub aux_width: Option<f32>,
     pub panel_width: Option<f32>,
-    /// `PANEL_POSITION` (`left`, `right`, `bottom`, `top`) and the side bar's side.
+    /// `PANEL_POSITION` (`left`, `right`, `bottom`, `top`).
     pub panel_position: Option<String>,
+    /// Read from old files and ignored: `workbench.sideBar.location` decides the side.
     pub sidebar_position: Option<String>,
     /// `MAIN_EDITOR_CENTERED`.
     pub centered: Option<bool>,
