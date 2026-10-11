@@ -1061,6 +1061,13 @@ impl Workbench {
             .when(gi == 0, |d| d.rounded_tl(radius))
             .when(gi + 1 == n, |d| d.rounded_tr(radius))
             .text_size(px(l::TAB_FONT))
+            // Files dropped on the tab bar open in the group; a folder does not open a workspace
+            // (`allowWorkspaceOpen: false`).
+            .on_drop(
+                cx.listener(move |wb, paths: &gpui::ExternalPaths, window, cx| {
+                    wb.drop_external_paths_with(paths.paths().to_vec(), Some(gi), false, window, cx)
+                }),
+            )
             .child(
                 div()
                     .id(("tabs", group.id.0 as usize))
@@ -1179,7 +1186,7 @@ impl Workbench {
             // Files dropped from the OS open pinned in the group under the pointer.
             .on_drop(
                 cx.listener(move |wb, paths: &gpui::ExternalPaths, window, cx| {
-                    wb.drop_external_paths(paths.paths().to_vec(), Some(gi), window, cx)
+                    wb.drop_external_paths_with(paths.paths().to_vec(), Some(gi), true, window, cx)
                 }),
             )
             .on_mouse_down(
@@ -1579,10 +1586,9 @@ impl Render for Workbench {
             .on_modifiers_changed(cx.listener(|wb, ev: &gpui::ModifiersChangedEvent, _, cx| {
                 wb.on_modifiers_changed(ev, cx)
             }))
-            // Files and folders dropped on the window outside the editor groups.
-            .on_drop(cx.listener(|wb, paths: &gpui::ExternalPaths, window, cx| {
-                wb.drop_external_paths(paths.paths().to_vec(), None, window, cx)
-            }))
+            // No window-level drop handler: each site of the bundle's drop handler (`W1`) has its
+            // own `allowWorkspaceOpen` (tab bar false, editor group true, the explorer without
+            // a folder true).
             // The mouse's back and forward buttons (`workbench.editor.mouseBackForwardToNavigate`)
             // act on the press and swallow it, as the bundle's mousedown handler does.
             .on_mouse_down(

@@ -328,6 +328,22 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.drop_external_paths_with(paths, group, true, window, cx)
+    }
+
+    /// [`Workbench::drop_external_paths`] for a drop site with its own `allowWorkspaceOpen`:
+    /// without it a dropped folder is ignored (the tab bar's handler).
+    pub fn drop_external_paths_with(
+        &mut self,
+        mut paths: Vec<PathBuf>,
+        group: Option<usize>,
+        allow_workspace_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !allow_workspace_open {
+            paths.retain(|p| !p.is_dir());
+        }
         window.activate_window();
         if let Some(gi) = group
             && gi != self.groups.active_index()

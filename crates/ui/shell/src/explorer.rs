@@ -947,6 +947,11 @@ impl Workbench {
             .flex_1()
             .flex()
             .flex_col()
+            // The "No Folder Opened" view takes dropped folders as a workspace
+            // (`allowWorkspaceOpen: true`).
+            .on_drop(cx.listener(|wb, paths: &gpui::ExternalPaths, window, cx| {
+                wb.drop_external_paths_with(paths.paths().to_vec(), None, true, window, cx)
+            }))
             .child(
                 div()
                     .debug_selector(|| "explorer-folder-header".into())

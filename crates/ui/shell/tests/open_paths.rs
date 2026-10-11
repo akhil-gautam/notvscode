@@ -405,3 +405,55 @@ fn a_percent_sign_before_a_multibyte_character_does_not_panic() {
         [PathBuf::from("/a b\u{e9}")]
     );
 }
+
+/// Drops `paths` from the OS with the pointer at `at`.
+fn os_drop_at(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    at: gpui::Point<gpui::Pixels>,
+    paths: &[PathBuf],
+) {
+    use gpui::{ExternalPaths, FileDropEvent};
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_event(FileDropEvent::Entered {
+        position: at,
+        paths: ExternalPaths(paths.iter().cloned().collect()),
+    });
+    vcx.simulate_event(FileDropEvent::Submit { position: at });
+    for _ in 0..20 {
+        vcx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn each_drop_site_has_its_own_allow_workspace_open(cx: &mut TestAppContext) {
+    let outside = tempfile::tempdir().unwrap();
+    let folder = outside.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&folder).unwrap();
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "a\n");
+    let b = h.file("b.txt", "b\n");
+    let _s = user_settings(cx, r#"{ "window.openFoldersInNewWindow": "on" }"#);
+    h.open(cx, &a);
+    let strip = h.bounds(cx, "tab-strip").expect("a tab strip").center();
+    // The tab bar opens files but not a workspace (`allowWorkspaceOpen: false`).
+    os_drop_at(&h, cx, strip, &[folder.clone(), b.clone()]);
+    assert_eq!(h.tabs(cx), 2, "the file opened");
+    assert!(
+        others(&h, cx).is_empty(),
+        "the folder did not open a window"
+    );
+    assert!(h.window.update(cx, |wb, _, _| wb.folder.is_none()).unwrap());
+    // The window has no catch-all: the status bar takes no drop.
+    let status = h.bounds(cx, "status-bar").expect("a status bar").center();
+    os_drop_at(&h, cx, status, &[folder.clone()]);
+    assert!(
+        others(&h, cx).is_empty(),
+        "a drop on the status bar does nothing"
+    );
+    // The editor area opens the workspace.
+    let editor = h.bounds(cx, "editor-text").expect("an editor").center();
+    os_drop_at(&h, cx, editor, &[folder.clone()]);
+    assert_eq!(others(&h, cx).len(), 1, "an editor group takes the folder");
+}
