@@ -814,6 +814,7 @@ fn session_keys_exist_only_while_focus_is_in_the_chat(cx: &mut TestAppContext) {
         "chatHasToolConfirmation",
         "chatInputHasText",
         "chatInputHasSendableContent",
+        "hasUndecidedChatEditingResource",
     ] {
         assert!(!ctx.is_true(key), "{key} must not be set outside the chat");
     }

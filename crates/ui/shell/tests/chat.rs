@@ -397,8 +397,8 @@ fn cmd_enter_after_hiding_the_chat_does_not_keep_the_agents_edits(cx: &mut TestA
     assert!(h.context_true(cx, "inChatInput"));
     cx.simulate_keystrokes(h.any, "alt-cmd-b");
     assert!(
-        !h.context_true(cx, "hasUndecidedChatEditingResource")
-            || !h.context_true(cx, "inChatInput")
+        !h.context_true(cx, "hasUndecidedChatEditingResource"),
+        "a chat-scoped key: gone with the chat's focus"
     );
     assert_ne!(
         h.resolves(cx, "cmd-enter").as_deref(),

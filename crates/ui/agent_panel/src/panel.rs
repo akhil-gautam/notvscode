@@ -1140,14 +1140,14 @@ impl AgentPanel {
         // VS Code's `ChatContextKeys` live on the chat widget's own context-key scope, so the
         // session, input and tool-confirmation keys exist only while focus is inside the chat
         // view; written window-wide, Cmd+Escape in an editor would cancel a running turn.
+        if !in_chat {
+            return;
+        }
         ctx.set_bool(
             "hasUndecidedChatEditingResource",
             self.session()
                 .is_some_and(|s| s.review().pending().next().is_some()),
         );
-        if !in_chat {
-            return;
-        }
         let input = self.input.read(cx);
         let has_text = !input.text().is_empty();
         let session = self.session();
