@@ -2792,26 +2792,47 @@ impl Workbench {
         }
     }
 
-    /// Re-apply the merged settings (and the current theme) to every open editor.
-    /// `window.zoomLevel` (a number; absent is 0) is the window zoom, live.
-    fn apply_window_zoom_setting(&mut self, cx: &mut Context<Self>) {
-        use nv_editor_view::zoom::WindowZoom;
-        let level = self
-            .settings
+    /// `window.zoomLevel` (a number; anything else is 0): the level a window starts at and
+    /// `workbench.action.zoomReset` returns to.
+    pub(crate) fn configured_window_zoom(&self) -> f64 {
+        self.settings
             .value("window.zoomLevel")
             .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let mut zoom = *cx.default_global::<WindowZoom>();
-        if zoom.set(level) {
-            cx.set_global(zoom);
+            .unwrap_or(0.0)
+    }
+
+    /// `onDidChangeConfiguredWindowZoomLevel`: a window without a level of its own starts at the
+    /// configured one, and a changed `window.zoomLevel` is applied to the window; an unchanged
+    /// value (any other setting changing) leaves a zoomed window alone.
+    fn apply_window_zoom_setting(&mut self, window: &Window, cx: &mut Context<Self>) {
+        use gpui::BorrowAppContext as _;
+        use nv_editor_view::zoom::WindowZoom;
+        let configured = self.configured_window_zoom();
+        let id = window.window_handle().window_id();
+        let changed = self.zoom_configured_seen != Some(configured);
+        let first = self.zoom_configured_seen.is_none();
+        self.zoom_configured_seen = Some(configured);
+        let per_window =
+            self.settings.value("window.zoomPerWindow") != Some(serde_json::Value::Bool(false));
+        cx.default_global::<WindowZoom>();
+        if cx.global::<WindowZoom>().configured() != configured
+            || cx.global::<WindowZoom>().per_window() != per_window
+        {
+            cx.update_global::<WindowZoom, _>(|z, _| z.set_config(per_window, configured));
+        }
+        let has = cx.try_global::<WindowZoom>().is_some_and(|z| z.has(id));
+        if (first && !has) || (!first && changed) {
+            cx.default_global::<WindowZoom>();
+            cx.update_global::<WindowZoom, _>(|z, _| z.set(id, configured));
         }
     }
 
+    /// Re-apply the merged settings (and the current theme) to every open editor.
     pub fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_applied += 1;
         self.sync_chrome_settings();
         self.apply_zen_settings(window, cx);
-        self.apply_window_zoom_setting(cx);
+        self.apply_window_zoom_setting(window, cx);
         self.sync_split_sizing();
         // The languages follow `files.associations` (VS Code re-evaluates its language
         // selection when the associations change), not every settings change.

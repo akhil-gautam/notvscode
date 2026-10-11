@@ -143,16 +143,21 @@ fn register_zoom_commands(reg: &mut Registry<AppHandler>) {
     }
 }
 
-/// `workbench.action.zoomIn/Out/Reset`: step the window zoom (`WindowZoom`, 1.2^level), and
-/// write it to `window.zoomLevel` when there is a settings file. The editor text follows; the
-/// chrome's pixel sizes do not (gpui has no window-wide scale).
+/// `workbench.action.zoomIn/Out/Reset` (bundle `NWt.setZoomLevel`): by default
+/// (`window.zoomPerWindow` not false) the rounded step applies to this window only and is never
+/// written to the settings, and reset goes back to the configured `window.zoomLevel`. With
+/// `window.zoomPerWindow` false the level is written to `window.zoomLevel` (reset writes 0) and
+/// applies to every window. A level outside -8..8 is ignored. The editor text follows the zoom;
+/// the chrome's pixel sizes do not (gpui has no window-wide scale).
 fn register_window_zoom_commands(reg: &mut Registry<AppHandler>) {
+    use gpui::BorrowAppContext as _;
     use nv_editor_view::zoom::WindowZoom;
-    type Step = fn(f64) -> f64;
+    /// `Some(n)`: step by `n` from the window's level; `None`: reset.
+    type Step = Option<f64>;
     let commands: [(&'static str, &'static str, Step); 3] = [
-        ("workbench.action.zoomIn", "Zoom In", |l| l + 1.0),
-        ("workbench.action.zoomOut", "Zoom Out", |l| l - 1.0),
-        ("workbench.action.zoomReset", "Reset Zoom", |_| 0.0),
+        ("workbench.action.zoomIn", "Zoom In", Some(1.0)),
+        ("workbench.action.zoomOut", "Zoom Out", Some(-1.0)),
+        ("workbench.action.zoomReset", "Reset Zoom", None),
     ];
     for (id, title, step) in commands {
         reg.register(
@@ -161,16 +166,35 @@ fn register_window_zoom_commands(reg: &mut Registry<AppHandler>) {
                 title,
                 category: Some("View"),
             },
-            Rc::new(move |_, _window, cx| {
-                let mut zoom = *cx.default_global::<WindowZoom>();
-                if zoom.set(step(zoom.level())) {
-                    cx.set_global(zoom);
-                    // Without a settings file the level lives in the global only.
+            Rc::new(move |_, window, cx| {
+                let window_id = window.window_handle().window_id();
+                let (per_window, configured) = {
+                    let z = cx.default_global::<WindowZoom>();
+                    (z.per_window(), z.configured())
+                };
+                let level = cx.default_global::<WindowZoom>().level(window_id);
+                let to = match step {
+                    Some(by) => (level + by).round(),
+                    None if per_window => configured,
+                    None => 0.0,
+                };
+                if !(-8.0..=8.0).contains(&to) {
+                    return;
+                }
+                if per_window {
+                    cx.update_global::<WindowZoom, _>(|z, _| z.set(window_id, to));
+                } else {
+                    // Written to the settings, which every window re-applies; without a
+                    // settings file the windows are set here.
                     let _ = crate::settings::write_user_setting(
                         cx,
                         "window.zoomLevel",
-                        &zoom.level().to_string(),
+                        &to.to_string(),
                     );
+                    cx.update_global::<WindowZoom, _>(|z, _| {
+                        z.set(window_id, to);
+                        z.set_all(to)
+                    });
                 }
             }),
         )

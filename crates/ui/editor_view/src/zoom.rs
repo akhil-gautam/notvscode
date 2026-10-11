@@ -1,6 +1,9 @@
 //! Editor font zoom: VS Code's `EditorZoom` (`wR`) and the zoom half of `FontInfo._create`,
 //! plus the `editor.mouseWheelZoom` gesture of `_setupMouseWheelZoomListener`.
 
+use gpui::WindowId;
+use std::collections::HashMap;
+
 /// `EditorZoom.setZoomLevel` clamps to this range.
 pub const MIN_ZOOM: f64 = -5.0;
 pub const MAX_ZOOM: f64 = 20.0;
@@ -30,33 +33,80 @@ impl EditorZoom {
 
 impl gpui::Global for EditorZoom {}
 
-/// `NWt.setZoomLevel` clamps to this range.
+/// `NWt.setZoomLevel` ignores a level outside this range.
 pub const MIN_WINDOW_ZOOM: f64 = -8.0;
 pub const MAX_WINDOW_ZOOM: f64 = 8.0;
 
-/// The window zoom (`window.zoomLevel`), a gpui global apart from the editor font zoom. The
-/// scale is `1.2^level` (`ZoomFactor`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct WindowZoom(pub f64);
+/// The window zoom (`window.zoomLevel`) of each window, a gpui global apart from the editor
+/// font zoom. A window without an entry is at level 0. The scale is `1.2^level` (`ZoomFactor`).
+#[derive(Clone, Debug)]
+pub struct WindowZoom {
+    levels: HashMap<WindowId, f64>,
+    /// `window.zoomPerWindow`: a step applies to one window (the default) or to all.
+    per_window: bool,
+    /// `window.zoomLevel`: where a window starts and reset returns to.
+    configured: f64,
+}
+
+impl Default for WindowZoom {
+    fn default() -> Self {
+        Self {
+            levels: HashMap::new(),
+            per_window: true,
+            configured: 0.0,
+        }
+    }
+}
 
 impl WindowZoom {
-    pub fn level(&self) -> f64 {
-        self.0
+    pub fn per_window(&self) -> bool {
+        self.per_window
     }
 
-    pub fn factor(&self) -> f32 {
-        1.2f64.powf(self.0) as f32
+    pub fn configured(&self) -> f64 {
+        self.configured
     }
 
-    /// Clamps to the range; true when the level changed.
-    pub fn set(&mut self, level: f64) -> bool {
-        let level = if level.is_nan() {
-            self.0
-        } else {
-            level.clamp(MIN_WINDOW_ZOOM, MAX_WINDOW_ZOOM)
-        };
-        let changed = level != self.0;
-        self.0 = level;
+    /// The settings the commands read; true when they changed.
+    pub fn set_config(&mut self, per_window: bool, configured: f64) -> bool {
+        let changed = self.per_window != per_window || self.configured != configured;
+        self.per_window = per_window;
+        self.configured = configured;
+        changed
+    }
+
+    pub fn level(&self, window: WindowId) -> f64 {
+        self.levels.get(&window).copied().unwrap_or(0.0)
+    }
+
+    pub fn factor(&self, window: WindowId) -> f32 {
+        1.2f64.powf(self.level(window)) as f32
+    }
+
+    /// Whether `window` has a level of its own yet.
+    pub fn has(&self, window: WindowId) -> bool {
+        self.levels.contains_key(&window)
+    }
+
+    /// Sets one window's level; true when it changed. A level outside the range (or not a
+    /// number) is ignored, as the bundle ignores it.
+    pub fn set(&mut self, window: WindowId, level: f64) -> bool {
+        if !(MIN_WINDOW_ZOOM..=MAX_WINDOW_ZOOM).contains(&level) {
+            return false;
+        }
+        self.levels.insert(window, level) != Some(level)
+    }
+
+    /// Sets every window that has a level; true when one changed.
+    pub fn set_all(&mut self, level: f64) -> bool {
+        if !(MIN_WINDOW_ZOOM..=MAX_WINDOW_ZOOM).contains(&level) {
+            return false;
+        }
+        let mut changed = false;
+        for l in self.levels.values_mut() {
+            changed |= *l != level;
+            *l = level;
+        }
         changed
     }
 }

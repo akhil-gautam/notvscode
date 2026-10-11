@@ -78,6 +78,7 @@ fn full_state() -> SessionState {
             ..LayoutSession::default()
         },
         grid: None,
+        zoom_level: Some(2.0),
         groups: vec![
             group(
                 vec![

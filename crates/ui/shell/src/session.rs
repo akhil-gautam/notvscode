@@ -295,6 +295,11 @@ pub fn capture_window(wb: &Workbench, window: &Window, cx: &App) -> WindowSessio
         grid,
         groups,
         active_group,
+        // Only a level that differs from the configured one is this window's own.
+        zoom_level: cx
+            .try_global::<nv_editor_view::zoom::WindowZoom>()
+            .map(|z| z.level(window.window_handle().window_id()))
+            .filter(|l| *l != wb.configured_window_zoom()),
         backup_id: wb.session.backup_id.clone(),
     }
 }
@@ -386,6 +391,12 @@ impl Workbench {
             self.open_folder_now(folder, window, cx);
         }
         self.apply_layout_state(&ws.layout);
+        if let Some(level) = ws.zoom_level {
+            use gpui::BorrowAppContext as _;
+            let id = window.window_handle().window_id();
+            cx.default_global::<nv_editor_view::zoom::WindowZoom>();
+            cx.update_global::<nv_editor_view::zoom::WindowZoom, _>(|z, _| z.set(id, level));
+        }
         if let Some(saved) = &ws.layout.zen {
             if ZenSettings::read(&self.settings).restore {
                 self.restore_zen_mode(Some(ZenExit::from_session(saved)), window, cx);

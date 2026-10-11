@@ -57,6 +57,8 @@ pub struct WindowSession {
     /// its leaves match them.
     pub grid: Option<crate::grid::Layout>,
     pub active_group: usize,
+    /// This window's zoom level (`window.zoomPerWindow`): absent, the configured one.
+    pub zoom_level: Option<f64>,
     /// Stable per window; names its backup folder (hot exit).
     pub backup_id: String,
 }
@@ -326,6 +328,10 @@ impl WindowSession {
                 .filter(|g| crate::grid::leaf_count(g) == groups.len() && layout_is_sane(g)),
             groups,
             active_group,
+            zoom_level: object
+                .get("zoomLevel")
+                .and_then(Value::as_f64)
+                .filter(|l| (-8.0..=8.0).contains(l)),
             backup_id: object
                 .get("backupId")
                 .and_then(Value::as_str)

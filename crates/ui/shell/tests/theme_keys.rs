@@ -63,6 +63,7 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "files.associations",
     // The window zoom setting (documents.rs, editor_commands.rs).
     "window.zoomLevel",
+    "window.zoomPerWindow",
     // Theme-choice settings (theming.rs, icon_theme_picker.rs).
     "workbench.iconTheme",
     "window.autoDetectColorScheme",

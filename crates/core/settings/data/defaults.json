@@ -157,6 +157,8 @@
 "window.openWithoutArgumentsInNewWindow":"off",
 "window.restoreFullscreen":false,
 "window.restoreWindows":"all",
+"window.zoomLevel":0,
+"window.zoomPerWindow":true,
 "workbench.colorTheme":"Dark 2026",
 "workbench.editor.closeOnFileDelete":false,
 "workbench.editor.decorations.badges":true,

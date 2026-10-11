@@ -251,6 +251,8 @@ pub struct EditorView {
     pub(crate) zoom_applied: f64,
     /// The window zoom factor (`WindowZoom`) the rows were last shaped at.
     pub(crate) window_scale: f32,
+    /// The window this view is drawn in: whose zoom it follows.
+    window_id: gpui::WindowId,
     wheel_zoom: WheelZoom,
     zoom_clock: std::time::Instant,
     pub(crate) focused: bool,
@@ -425,7 +427,8 @@ impl EditorView {
             zoom_applied: zoom_level,
             window_scale: cx
                 .try_global::<crate::zoom::WindowZoom>()
-                .map_or(1.0, crate::zoom::WindowZoom::factor),
+                .map_or(1.0, |z| z.factor(window.window_handle().window_id())),
+            window_id: window.window_handle().window_id(),
             wheel_zoom: WheelZoom::default(),
             zoom_clock: std::time::Instant::now(),
             focused: false,
@@ -499,10 +502,7 @@ impl EditorView {
     /// The font size and line height in use: the style's, zoomed.
     pub fn effective_font(&self, cx: &App) -> (Pixels, Pixels) {
         let level = cx.try_global::<EditorZoom>().map_or(0.0, EditorZoom::level);
-        let scale = cx
-            .try_global::<crate::zoom::WindowZoom>()
-            .map_or(1.0, crate::zoom::WindowZoom::factor);
-        self.font_scaled(level, scale)
+        self.font_scaled(level, self.window_factor(cx))
     }
 
     /// The style with the zoomed font size and line height: what popups sized to the editor's
@@ -518,6 +518,12 @@ impl EditorView {
         self.font_scaled(level, self.window_scale)
     }
 
+    /// The zoom factor (1.2^level) of this view's window now.
+    pub(crate) fn window_factor(&self, cx: &App) -> f32 {
+        cx.try_global::<crate::zoom::WindowZoom>()
+            .map_or(1.0, |z| z.factor(self.window_id))
+    }
+
     /// [`font_at`](Self::font_at) with the window zoom `scale` (1.2^level) on top.
     fn font_scaled(&self, level: f64, scale: f32) -> (Pixels, Pixels) {
         let (f, l) = zoomed(
@@ -528,7 +534,7 @@ impl EditorView {
         if scale == 1.0 {
             return (px(f), px(l));
         }
-        (px(f * scale), px((l * scale).trunc()))
+        (px(f * scale), px(l * scale))
     }
 
     /// The window's zoom changed since the last paint: shaped rows and measured widths are

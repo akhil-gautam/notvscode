@@ -156,6 +156,8 @@ pub struct Workbench {
     pub(crate) startup_files: Vec<PathBuf>,
     /// How many times the settings were applied. For tests.
     pub(crate) settings_applied: u64,
+    /// The `window.zoomLevel` last applied: the setting re-applies only when its value changes.
+    pub(crate) zoom_configured_seen: Option<f64>,
     /// `files.associations` as the languages were last matched against it.
     pub(crate) associations_seen: Option<serde_json::Value>,
     /// The modal dialog on screen, and those waiting for it.
@@ -572,6 +574,7 @@ impl Workbench {
             startup_modal_wait: None,
             startup_files: Vec::new(),
             settings_applied: 0,
+            zoom_configured_seen: None,
             associations_seen: None,
             dialog: None,
             dialog_queue: Default::default(),

@@ -158,6 +158,8 @@ window.openFoldersInNewWindow
 window.openWithoutArgumentsInNewWindow
 window.restoreFullscreen
 window.restoreWindows
+window.zoomLevel
+window.zoomPerWindow
 workbench.colorTheme
 workbench.editor.closeOnFileDelete
 workbench.editor.decorations.badges
