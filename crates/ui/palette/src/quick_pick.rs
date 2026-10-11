@@ -590,9 +590,9 @@ impl QuickPick {
         } else {
             st.highlight
         };
-        let group_id = SharedString::from(format!("palette-row-{row}-group"));
-        let hover_group = group_id.clone();
-        let detail_id = SharedString::from(format!("palette-row-{row}-detail"));
+        // The row's hover group is named once per row index; the test selectors are built only
+        // when a test asks for them.
+        let hover_group = row_group(row);
         let label_row = div()
             .h(px(QUICK_INPUT_ROW_HEIGHT))
             .flex()
@@ -689,7 +689,7 @@ impl QuickPick {
         // its codicons are `16px/1`.
         let detail = item.detail.as_ref().map(|parts| {
             div()
-                .debug_selector(move || detail_id.to_string())
+                .debug_selector(move || format!("palette-row-{row}-detail"))
                 .flex()
                 .items_center()
                 .overflow_hidden()
@@ -732,7 +732,7 @@ impl QuickPick {
             )
             .children(item.separator.clone().map(|g| {
                 div()
-                    .debug_selector(move || group_id.to_string())
+                    .debug_selector(move || format!("palette-row-{row}-group"))
                     .flex_none()
                     .h(px(QUICK_INPUT_ROW_HEIGHT))
                     .flex()
@@ -1029,4 +1029,19 @@ impl Render for QuickPick {
                 )
             })
     }
+}
+
+/// The hover group name of row `row`, kept so a render allocates none.
+fn row_group(row: usize) -> SharedString {
+    thread_local! {
+        static NAMES: std::cell::RefCell<Vec<SharedString>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    NAMES.with(|names| {
+        let mut names = names.borrow_mut();
+        while names.len() <= row {
+            let n = names.len();
+            names.push(format!("palette-row-{n}-group").into());
+        }
+        names[row].clone()
+    })
 }

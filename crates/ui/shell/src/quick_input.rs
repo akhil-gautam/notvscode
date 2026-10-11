@@ -452,10 +452,13 @@ impl Workbench {
                 if !entry.path.exists() {
                     // VS Code drops a recent entry that no longer exists when it is picked.
                     folder::update_storage(cx, |s| s.remove_recent(&entry.path));
-                    self.show_error(format!(
-                        "Unable to open '{}': the path does not exist.",
-                        folder::folder_name(&entry.path)
-                    ));
+                    // The pick goes through `openWindow`, whose message box says so.
+                    self.show_dialog(
+                        crate::open_paths::path_missing_dialog(&entry.path),
+                        window,
+                        cx,
+                    )
+                    .detach();
                     cx.notify();
                     return;
                 }

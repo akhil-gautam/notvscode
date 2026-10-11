@@ -520,3 +520,24 @@ fn the_startup_editor_runs_only_when_a_same_window_folder_open_switched_the_wind
     drop_on(&h, cx, vec![other], Some(0));
     assert_eq!(welcome_tabs(h.window, cx), 0, "its own folder");
 }
+
+#[gpui::test]
+fn open_recent_on_a_path_that_is_gone_shows_the_same_dialog(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let gone = h.dir.join("gone.txt");
+    cx.update(|cx| nv_shell::folder::update_storage(cx, |s| s.add_recent_file(gone.clone())));
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.openRecent", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    let message = h
+        .window
+        .update(cx, |wb, _, cx| wb.dialog_message_for_test(cx))
+        .unwrap();
+    assert_eq!(message.as_deref(), Some("Path does not exist"));
+    assert!(recent_files(cx).is_empty(), "the entry is dropped");
+}

@@ -129,8 +129,8 @@ pub fn separators(matches: &[PaletteMatch]) -> Vec<Option<&'static str>> {
 
 /// VS Code `WORD_FILTER`: a contiguous substring, else word starts. Byte ranges of `target`.
 pub fn word_filter(word: &str, target: &str) -> Option<Vec<Range<usize>>> {
-    let w = normalize(word);
-    let t = normalize(target);
+    let w = folded(word);
+    let t = folded(target);
     let ranges = matches_contiguous(&w, &t).or_else(|| matches_words(&w, &t))?;
     // Char ranges to byte ranges.
     let bytes: Vec<usize> = target
@@ -177,6 +177,31 @@ pub fn fold_for_match(s: &str) -> Vec<char> {
 
 fn normalize(s: &str) -> Vec<char> {
     fold_for_match(s)
+}
+
+/// How many folded strings are kept (VS Code's `gpt` memoises 10 000).
+const FOLD_CACHE_LEN: usize = 10_000;
+
+thread_local! {
+    static FOLDS: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<[char]>>> =
+        Default::default();
+}
+
+/// [`fold_for_match`] of `s`, remembered: the typed text and each item's label are folded once,
+/// not once per keystroke.
+fn folded(s: &str) -> std::rc::Rc<[char]> {
+    FOLDS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(hit) = cache.get(s) {
+            return hit.clone();
+        }
+        if cache.len() >= FOLD_CACHE_LEN {
+            cache.clear();
+        }
+        let fold: std::rc::Rc<[char]> = fold_for_match(s).into();
+        cache.insert(s.to_string(), fold.clone());
+        fold
+    })
 }
 
 /// `matchesContiguousSubString`.
