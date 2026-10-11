@@ -64,6 +64,29 @@ pub struct Storage {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub notifications_silenced: Vec<String>,
+    /// The notices "Don't Show Again" was chosen for: the ids `notify` was given as
+    /// `neverShowAgain.id`, which VS Code stores as boolean keys in the application scope.
+    /// Read leniently like the hidden entries.
+    #[serde(
+        rename = "neverShowAgain",
+        deserialize_with = "lenient_strings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub never_show_again: Vec<String>,
+}
+
+impl Storage {
+    /// Whether "Don't Show Again" was chosen for the notice `id`.
+    pub fn is_never_show_again(&self, id: &str) -> bool {
+        self.never_show_again.iter().any(|n| n == id)
+    }
+
+    /// Remember "Don't Show Again" for `id`.
+    pub fn set_never_show_again(&mut self, id: &str) {
+        if !self.is_never_show_again(id) {
+            self.never_show_again.push(id.to_string());
+        }
+    }
 }
 
 /// Per-folder flags VS Code keeps in WORKSPACE-scope storage (`store(key, true, 1, 1)`):

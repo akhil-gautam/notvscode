@@ -56,7 +56,9 @@ fn action(h: &Harness, cx: &mut TestAppContext, id: NotificationId, index: usize
 fn the_notice_has_the_vs_code_text_and_actions() {
     assert_eq!(notice_message("big.log"), MESSAGE);
     let spec = large_file_notification("big.log");
-    assert_eq!(spec.id.as_deref(), Some(NOTICE_ID));
+    // The bundle's notice has no id (two files get two notices); NOTICE_ID is the key of
+    // "Don't Show Again" in the storage.
+    assert_eq!(spec.id, None);
     assert_eq!(NOTICE_ID, "editor.contrib.largeFileOptimizationsWarner");
     assert_eq!(spec.severity, Some(Severity::Info));
     assert_eq!(spec.message, MESSAGE);
@@ -129,6 +131,51 @@ fn dont_show_again_suppresses_the_notice_for_the_session(cx: &mut TestAppContext
     assert!(notices(&h, cx).is_empty(), "the notice closed");
     assert_eq!(show(&h, cx), None);
     assert!(notices(&h, cx).is_empty());
+}
+
+#[gpui::test]
+fn dont_show_again_is_remembered_in_the_storage_for_the_next_launch(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("storage.json");
+    cx.update(|cx| nv_shell::load_storage(cx, path.clone()));
+    let id = show(&h, cx).expect("the notice shows");
+    action(&h, cx, id, 0);
+    cx.run_until_parked();
+    let stored = cx.update(|cx| {
+        nv_shell::folder::storage(cx).is_some_and(|s| s.is_never_show_again(NOTICE_ID))
+    });
+    assert!(stored, "kept under the notice's id");
+    // A later launch reads it back from the file.
+    let mut waited = 0;
+    while !std::fs::read_to_string(&path).is_ok_and(|t| t.contains(NOTICE_ID)) {
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        waited += 1;
+        assert!(waited < 200, "the storage was never written");
+    }
+    cx.update(|cx| nv_shell::load_storage(cx, path.clone()));
+    assert_eq!(show(&h, cx), None);
+}
+
+#[gpui::test]
+fn a_second_large_file_gets_its_own_notice(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let show_for = |cx: &mut TestAppContext, name: &'static str| {
+        h.window
+            .update(cx, |wb, _, cx| wb.show_large_file_notice(name, cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    show_for(cx, "a.log");
+    show_for(cx, "b.log");
+    let texts: Vec<_> = notices(&h, cx).into_iter().map(|n| n.2).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].starts_with("a.log:") || texts[1].starts_with("a.log:"));
+    // The same file again is the same notice.
+    show_for(cx, "a.log");
+    assert_eq!(notices(&h, cx).len(), 2);
 }
 
 #[gpui::test]

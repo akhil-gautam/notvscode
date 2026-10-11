@@ -2,23 +2,19 @@
 //! a model that is too large for tokenization, an info notification says which features are
 //! off and offers "Forcefully Enable Features" and "Don't Show Again".
 use crate::{documents::DocId, workbench::Workbench};
-use gpui::{App, Context, Global};
+use gpui::{App, Context};
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 use nv_workspace::notifications::{Action, Actions, NotificationId, NotificationSpec, Severity};
-use std::{collections::HashSet, rc::Rc};
+use std::rc::Rc;
 
 use crate::globals::AppHandler;
 
+/// The `neverShowAgain.id` of the notice: its key in the storage (the notice itself has no id,
+/// so two files get two notices).
 pub const NOTICE_ID: &str = "editor.contrib.largeFileOptimizationsWarner";
 pub const FORCE_ENABLE_COMMAND: &str = "_editor.contrib.largeFileOptimizationsWarner.forceEnable";
 pub const NEVER_SHOW_AGAIN_COMMAND: &str =
     "_editor.contrib.largeFileOptimizationsWarner.neverShowAgain";
-
-/// The ids of the notices "Don't Show Again" was chosen for. VS Code keeps them in the
-/// application storage; here they last for the session.
-#[derive(Default)]
-struct Dismissed(HashSet<String>);
-impl Global for Dismissed {}
 
 /// nls 16970 (the bundle's 1.141.0 index; the plan's 16021 is stale).
 pub fn notice_message(file_name: &str) -> String {
@@ -35,7 +31,6 @@ pub fn large_file_notification(file_name: &str) -> NotificationSpec {
         run: None,
     };
     NotificationSpec {
-        id: Some(NOTICE_ID.to_string()),
         severity: Some(Severity::Info),
         message: notice_message(file_name),
         actions: Actions {
@@ -57,9 +52,9 @@ pub fn large_file_notification(file_name: &str) -> NotificationSpec {
     }
 }
 
+/// "Don't Show Again" was chosen, now or in an earlier launch (`storageService.getBoolean`).
 fn dismissed(cx: &App) -> bool {
-    cx.try_global::<Dismissed>()
-        .is_some_and(|d| d.0.contains(NOTICE_ID))
+    crate::folder::storage(cx).is_some_and(|s| s.is_never_show_again(NOTICE_ID))
 }
 
 impl Workbench {
@@ -94,9 +89,8 @@ pub fn register_large_file_commands(reg: &mut Registry<AppHandler>) {
             category: None,
         },
         Rc::new(|_: &Args, _window, cx| {
-            cx.default_global::<Dismissed>()
-                .0
-                .insert(NOTICE_ID.to_string());
+            // `storageService.store(id, true, APPLICATION, MACHINE)`.
+            crate::folder::update_storage(cx, |s| s.set_never_show_again(NOTICE_ID));
         }),
     )
     .expect("the never-show-again command is unique");
