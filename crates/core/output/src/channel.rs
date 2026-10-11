@@ -241,6 +241,9 @@ impl OutputHub {
     /// next text continues (so a raw pipe chunk may end anywhere). A CRLF split across two
     /// texts is one break. Invalid UTF-8 is replaced. An unknown channel is ignored.
     pub fn append_text(&mut self, id: &ChannelId, text: &[u8]) {
+        if text.is_empty() {
+            return;
+        }
         let Some(channel) = self.slot(id) else { return };
         let mut rest = text;
         if std::mem::take(&mut channel.pending_cr) && rest.first() == Some(&b'\n') {
@@ -323,6 +326,11 @@ impl OutputHub {
     /// "Show Output Channels...": the extension channels first, then the others.
     pub fn registered(&self) -> Vec<ChannelInfo> {
         self.channels.iter().map(|(i, _)| i.clone()).collect()
+    }
+
+    /// One registered channel's description, without copying the list.
+    pub fn info(&self, id: &ChannelId) -> Option<&ChannelInfo> {
+        self.channels.iter().map(|(i, _)| i).find(|i| &i.id == id)
     }
 
     pub fn get(&self, id: &ChannelId) -> Option<&Channel> {

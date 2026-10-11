@@ -76,6 +76,22 @@ fn invalid_utf8_and_huge_lines_are_kept_lossily_and_cut() {
 }
 
 #[test]
+fn an_empty_append_keeps_a_crlf_split_across_texts_one_break() {
+    let (mut hub, id) = hub_with("git");
+    hub.append_text(&id, b"a\r");
+    hub.append_text(&id, b"");
+    hub.append_text(&id, b"\nb\n");
+    assert_eq!(texts(&hub, &id), ["a", "b"]);
+}
+
+#[test]
+fn one_channel_is_looked_up_without_listing_them_all() {
+    let (hub, id) = hub_with("git");
+    assert_eq!(hub.info(&id).map(|i| i.label.as_str()), Some("git"));
+    assert!(hub.info(&ChannelId("nope".into())).is_none());
+}
+
+#[test]
 fn generation_changes_on_append_and_clear_only() {
     let (mut hub, id) = hub_with("git");
     let g0 = hub.get(&id).unwrap().generation();
