@@ -77,9 +77,22 @@ pub fn target_args(group: usize, doc: DocId) -> Args {
     Args(serde_json::json!({ "group": group, "doc": doc }))
 }
 
+/// The args a command gets from the "..." of editor group `group`: the group by id, so the
+/// menu still means that group when one before it closes.
+pub fn group_args(group: nv_workspace::GroupId) -> Args {
+    Args(serde_json::json!({ "groupId": group.0 }))
+}
+
 impl Workbench {
     /// The editor `args` name, the active one without any, nothing if the named tab has gone.
     pub fn editor_target(&self, args: &Args) -> Option<Target> {
+        if let Some(id) = args.get::<u32>("groupId") {
+            let group = self.groups.index_of_group(nv_workspace::GroupId(id))?;
+            return Some(Target {
+                group,
+                doc: self.groups.groups()[group].active_doc(),
+            });
+        }
         match (args.get::<usize>("group"), args.get::<DocId>("doc")) {
             (Some(group), Some(doc)) => self
                 .groups

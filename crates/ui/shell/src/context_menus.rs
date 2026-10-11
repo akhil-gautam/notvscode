@@ -1280,8 +1280,8 @@ pub(crate) enum MenuTarget {
     Global,
     /// The window's own chrome (the "..." of the side bar): alive as long as the window is.
     Chrome,
-    /// An editor group, by index: the menu closes when the group is gone.
-    Group(usize),
+    /// An editor group, by id: the menu closes when the group is gone.
+    Group(nv_workspace::GroupId),
 }
 
 /// What opens a context menu.
@@ -1466,7 +1466,7 @@ impl Workbench {
             MenuTarget::Panel => self.panel_visible,
             MenuTarget::Input(input) => input.upgrade().is_some(),
             MenuTarget::Global | MenuTarget::Chrome => true,
-            MenuTarget::Group(group) => *group < self.groups.len(),
+            MenuTarget::Group(id) => self.groups.index_of_group(*id).is_some(),
         }
     }
 

@@ -752,3 +752,52 @@ fn a_menu_for_a_group_that_vanished_closes_cleanly(cx: &mut TestAppContext) {
     h.bounds(cx, "editor-more");
     assert!(!menu_open(&h, cx));
 }
+
+#[gpui::test]
+fn the_editor_menu_names_its_group_by_id_so_a_closing_lower_group_cannot_retarget_it(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    open_files(&h, cx, &["a.txt"]);
+    run(&h, cx, "workbench.action.splitEditor");
+    open_files(&h, cx, &["b.txt"]);
+    run(&h, cx, "workbench.action.splitEditor");
+    open_files(&h, cx, &["c.txt"]);
+    assert_eq!(
+        tabs(&h, cx),
+        vec![
+            vec!["a.txt"],
+            vec!["a.txt", "b.txt"],
+            vec!["b.txt", "c.txt"]
+        ]
+    );
+    // What the "..." of group 1 puts in its menu's arguments.
+    let args = h
+        .window
+        .update(cx, |wb, _, _| {
+            nv_shell::groups::group_args(wb.groups.groups()[1].id)
+        })
+        .unwrap();
+    h.window
+        .update(cx, |wb, window, cx| wb.close_group(0, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        tabs(&h, cx),
+        vec![vec!["a.txt", "b.txt"], vec!["b.txt", "c.txt"]]
+    );
+    let target = h
+        .window
+        .update(cx, |wb, _, _| wb.editor_target(&args))
+        .unwrap()
+        .expect("the group is still there");
+    assert_eq!(target.group, 0, "group 1 is index 0 now");
+    // A group id that does not exist (any more) names nothing.
+    let gone = nv_shell::groups::group_args(nv_workspace::GroupId(9999));
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.editor_target(&gone))
+            .unwrap()
+            .is_none()
+    );
+}

@@ -148,19 +148,19 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if group >= self.groups.len() {
+        let Some(id) = self.groups.groups().get(group).map(|g| g.id) else {
             return;
-        }
+        };
         self.groups.focus_group(group);
         self.show_context_menu(
             MenuRequest {
                 menu: EDITOR_TITLE,
                 keys: self.overflow_keys(),
-                args: Args(serde_json::json!({ "group": group })),
+                args: crate::groups::group_args(id),
                 anchor,
                 restore: Restore::ActiveEditor,
                 label_arg: None,
-                target: MenuTarget::Group(group),
+                target: MenuTarget::Group(id),
             },
             window,
             cx,
