@@ -646,15 +646,15 @@ impl Editor {
         }
     }
 
-    /// The row a snippet session ends on (the last row its placeholders reach): the line Trim
-    /// Trailing Whitespace keeps on an auto save. `None` outside snippet mode.
-    pub fn snippet_end_row(&self) -> Option<usize> {
-        let end = self
-            .snippet_placeholders()
-            .iter()
-            .map(|p| p.range.end)
-            .max()?;
-        Some(self.rope().offset_to_point(end).row)
+    /// The rows a snippet session spans, from its first placeholder to its last (its enclosing
+    /// range): the lines Trim Trailing Whitespace keeps on an auto save. `None` outside
+    /// snippet mode.
+    pub fn snippet_rows(&self) -> Option<std::ops::RangeInclusive<usize>> {
+        let placeholders = self.snippet_placeholders();
+        let start = placeholders.iter().map(|p| p.range.start).min()?;
+        let end = placeholders.iter().map(|p| p.range.end).max()?;
+        let rope = self.rope();
+        Some(rope.offset_to_point(start).row..=rope.offset_to_point(end).row)
     }
 
     /// Outline symbols (breadcrumbs, Go to Symbol), recomputed once per buffer version.

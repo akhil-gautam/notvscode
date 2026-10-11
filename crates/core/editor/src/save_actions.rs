@@ -32,8 +32,9 @@ pub struct SaveContext<'a> {
     pub reason: SaveReason,
     /// The cursors (every selection's head) of the document's editor.
     pub cursors: &'a [Point],
-    /// The last row of an active snippet session, if there is one.
-    pub snippet_end_line: Option<usize>,
+    /// The rows of an active snippet session's enclosing range (from its first placeholder to
+    /// its last), if there is one.
+    pub snippet_rows: Option<std::ops::RangeInclusive<usize>>,
     /// The document's line ending.
     pub eol: &'a str,
     /// Whether the position (row, byte column) is inside a string or regex token; a document
@@ -42,8 +43,8 @@ pub struct SaveContext<'a> {
 }
 
 /// `files.trimTrailingWhitespace`: spaces and tabs go from the end of every line. On a delayed
-/// auto save the lines holding a cursor (from the cursor on) and the end line of a snippet
-/// session keep their whitespace. With `in_regex_and_strings` false, whitespace that ends a
+/// auto save the lines holding a cursor (from the cursor on) and every line of a snippet
+/// session's range keep their whitespace. With `in_regex_and_strings` false, whitespace that ends a
 /// line inside a string or regex token stays.
 pub fn trim_trailing_whitespace(
     rope: &Rope,
@@ -54,8 +55,12 @@ pub fn trim_trailing_whitespace(
     let mut keep: Vec<(usize, usize)> = Vec::new();
     if ctx.reason.is_delayed_auto_save() {
         keep.extend(ctx.cursors.iter().map(|p| (p.row, p.col)));
-        if let Some(row) = ctx.snippet_end_line {
-            keep.push((row, rope.line_range(row).len()));
+        // Every line of the snippet session's range keeps its whitespace (bundle N0t:
+        // `for(l=c.startLineNumber;l<=c.endLineNumber;l++) n.push(new Position(l, maxColumn))`).
+        if let Some(rows) = &ctx.snippet_rows {
+            for row in rows.clone().filter(|r| *r < rope.len_lines()) {
+                keep.push((row, rope.line_range(row).len()));
+            }
         }
         keep.sort();
         keep.dedup_by(|later, earlier| {

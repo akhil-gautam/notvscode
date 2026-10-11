@@ -11,14 +11,14 @@ fn no_strings(_: usize, _: usize) -> bool {
 fn ctx<'a>(
     reason: SaveReason,
     cursors: &'a [Point],
-    snippet_end_line: Option<usize>,
+    snippet_rows: Option<std::ops::RangeInclusive<usize>>,
     eol: &'a str,
     strings: &'a dyn Fn(usize, usize) -> bool,
 ) -> SaveContext<'a> {
     SaveContext {
         reason,
         cursors,
-        snippet_end_line,
+        snippet_rows,
         eol,
         in_string_or_regex: strings,
     }
@@ -66,7 +66,7 @@ fn trim_trailing_whitespace_removes_spaces_and_tabs_on_every_line() {
 }
 
 #[test]
-fn an_auto_save_keeps_whitespace_on_cursor_lines_and_the_snippet_end_line_but_an_explicit_save_does_not()
+fn an_auto_save_keeps_whitespace_on_cursor_lines_and_the_snippet_range_but_an_explicit_save_does_not()
  {
     let text = "a  \nb  \nc  \nd  \n";
     // The cursor of line 1 sits at the end of its whitespace: the line is left alone.
@@ -74,13 +74,19 @@ fn an_auto_save_keeps_whitespace_on_cursor_lines_and_the_snippet_end_line_but_an
     let auto = ctx(
         SaveReason::AutoAfterDelay,
         &cursors,
-        Some(2),
+        Some(2..=2),
         "\n",
         &no_strings,
     );
     assert_eq!(trim(text, &auto, true), "a\nb  \nc  \nd\n");
     // Explicit saves ignore the cursors and the snippet.
-    let exp = ctx(SaveReason::Explicit, &cursors, Some(2), "\n", &no_strings);
+    let exp = ctx(
+        SaveReason::Explicit,
+        &cursors,
+        Some(2..=2),
+        "\n",
+        &no_strings,
+    );
     assert_eq!(trim(text, &exp, true), "a\nb\nc\nd\n");
     // A cursor inside the whitespace keeps what is before it (bundle: trimming starts at the
     // cursor's column).
@@ -91,6 +97,29 @@ fn an_auto_save_keeps_whitespace_on_cursor_lines_and_the_snippet_end_line_but_an
     // they trim every line.
     let focus = ctx(SaveReason::FocusChange, &cursors, None, "\n", &no_strings);
     assert_eq!(trim(text, &focus, true), "a\nb\nc\nd\n");
+}
+
+#[test]
+fn an_auto_save_keeps_whitespace_on_every_line_of_the_snippet_range() {
+    let text = "a  \nb  \nc  \nd  \ne  \n";
+    // The session spans rows 1 to 3 (bundle N0t pushes every line of the enclosing range).
+    let auto = ctx(
+        SaveReason::AutoAfterDelay,
+        &[],
+        Some(1..=3),
+        "\n",
+        &no_strings,
+    );
+    assert_eq!(trim(text, &auto, true), "a\nb  \nc  \nd  \ne\n");
+    // A range past the end of the text is clamped.
+    let past = ctx(
+        SaveReason::AutoAfterDelay,
+        &[],
+        Some(4..=9),
+        "\n",
+        &no_strings,
+    );
+    assert_eq!(trim(text, &past, true), "a\nb\nc\nd\ne  \n");
 }
 
 #[test]
@@ -176,7 +205,7 @@ fn the_edits_never_overlap_and_apply_in_any_order() {
     for reason in [SaveReason::Explicit, SaveReason::AutoAfterDelay] {
         for text in texts {
             let rope = Rope::from_str(text);
-            let c = ctx(reason, &cursors, Some(1), "\n", &no_strings);
+            let c = ctx(reason, &cursors, Some(1..=1), "\n", &no_strings);
             for edits in [
                 trim_trailing_whitespace(&rope, &c, true),
                 insert_final_newline(&rope, &c),

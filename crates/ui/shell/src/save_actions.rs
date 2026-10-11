@@ -73,6 +73,24 @@ pub const SKIP: &str = "Skip";
 /// The progress notification shows for participants still running after this long.
 pub const PROGRESS_DELAY: Duration = Duration::from_millis(800);
 
+/// What decides the ranges the format-on-save participant formats.
+enum FormatPlan {
+    /// This save does not format.
+    Skip,
+    /// The whole file is formatted: the request is already made.
+    Request(
+        crate::format::FormatOrigin,
+        BoxFuture<'static, crate::format::Edits>,
+    ),
+    /// The rows that differ from `original` are still to be found, for the text of
+    /// `version` (`rope`).
+    Diff {
+        original: String,
+        rope: nv_text::Rope,
+        version: u64,
+    },
+}
+
 /// The five save participants, in the order they run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Participant {
@@ -107,14 +125,17 @@ impl Participant {
 /// The participants running now and the tests' spy.
 #[derive(Default)]
 pub(crate) struct SaveParticipants {
-    /// The Skip signal of each document whose participants are running.
-    skips: HashMap<DocId, oneshot::Sender<()>>,
+    /// The Skip signal of each save whose participants are running, by document and save: two
+    /// overlapping saves of one document keep a signal each.
+    skips: HashMap<(DocId, u64), oneshot::Sender<()>>,
+    /// The id of the next save.
+    next_save: u64,
     /// Records each participant that runs, for tests.
     spy: Option<Rc<RefCell<Vec<&'static str>>>>,
 }
 
-fn progress_key(id: DocId) -> String {
-    format!("save-participants:{id}")
+fn progress_key(id: DocId, save: u64) -> String {
+    format!("save-participants:{id}:{save}")
 }
 
 /// The deadline and the Skip signal every waiting participant is raced against.
@@ -188,15 +209,17 @@ impl Workbench {
                 .participants_timeout_ms,
         );
         let (skip, skipped) = oneshot::channel::<()>();
-        self.save_participants.skips.insert(id, skip);
+        let save = self.save_participants.next_save;
+        self.save_participants.next_save += 1;
+        self.save_participants.skips.insert((id, save), skip);
         // The progress notification appears for participants that take a while.
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(PROGRESS_DELAY).await;
             update_workbench(&this, cx, move |wb, _, cx| {
-                if wb.save_participants.skips.contains_key(&id) {
+                if wb.save_participants.skips.contains_key(&(id, save)) {
                     wb.notify(
                         NotificationSpec {
-                            id: Some(progress_key(id)),
+                            id: Some(progress_key(id, save)),
                             severity: Some(Severity::Info),
                             message: RUNNING_PARTICIPANTS.to_string(),
                             actions: Actions {
@@ -206,7 +229,7 @@ impl Workbench {
                                     command: None,
                                     run: Some(ActionRun::Document {
                                         doc: id,
-                                        action: DocumentAction::SkipSaveParticipants,
+                                        action: DocumentAction::SkipSaveParticipants { save },
                                     }),
                                 }],
                                 secondary: Vec::new(),
@@ -229,13 +252,58 @@ impl Workbench {
             'stages: for which in Participant::ALL {
                 match which {
                     Participant::FormatOnSave => {
-                        let asked = update_workbench(&this, cx, move |wb, _, cx| {
-                            wb.begin_format_stage(id, reason, cx)
+                        let plan = update_workbench(&this, cx, move |wb, _, cx| {
+                            wb.format_plan(id, reason, cx)
                         })
                         .await
-                        .flatten();
-                        let Some((origin, request)) = asked else {
-                            continue;
+                        .unwrap_or(FormatPlan::Skip);
+                        // The rows that differ from the index are found on a background
+                        // thread: a line diff of a big file does not hold the window.
+                        let (origin, request) = match plan {
+                            FormatPlan::Skip => continue,
+                            FormatPlan::Request(origin, request) => (origin, request),
+                            FormatPlan::Diff {
+                                original,
+                                rope,
+                                version,
+                            } => {
+                                let rows = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        crate::quick_diff::changed_rows(
+                                            &original,
+                                            &rope.to_string(),
+                                        )
+                                    })
+                                    .await;
+                                if rows.is_empty() {
+                                    // Nothing was modified: nothing to format.
+                                    continue;
+                                }
+                                let asked = update_workbench(&this, cx, move |wb, _, cx| {
+                                    let rope = wb.doc(id)?.primary_view().read(cx).editor().rope();
+                                    let ranges = rows
+                                        .into_iter()
+                                        .map(|r| {
+                                            // From the first changed row to the end of the last.
+                                            let last =
+                                                (r.end as usize - 1).min(rope.len_lines() - 1);
+                                            lsp::Range::new(
+                                                lsp::Position::new(r.start, 0),
+                                                nv_lsp::to_position(
+                                                    &rope,
+                                                    rope.line_range(last).end,
+                                                ),
+                                            )
+                                        })
+                                        .collect::<Vec<_>>();
+                                    wb.begin_format_stage(id, Some(ranges), version, cx)
+                                })
+                                .await
+                                .flatten();
+                                let Some(asked) = asked else { continue };
+                                asked
+                            }
                         };
                         let Some(reply) = gate.wait(request).await else {
                             break 'stages;
@@ -269,7 +337,10 @@ impl Workbench {
                     }
                 }
             }
-            update_workbench(&this, cx, move |wb, _, cx| wb.end_participants(id, cx)).await;
+            update_workbench(&this, cx, move |wb, _, cx| {
+                wb.end_participants(id, save, cx)
+            })
+            .await;
         }))
     }
 
@@ -280,9 +351,9 @@ impl Workbench {
     }
 
     /// Done: no more Skip, no progress notification.
-    fn end_participants(&mut self, id: DocId, cx: &mut Context<Self>) {
-        self.save_participants.skips.remove(&id);
-        if self.notif.model.close_key(&progress_key(id)) {
+    fn end_participants(&mut self, id: DocId, save: u64, cx: &mut Context<Self>) {
+        self.save_participants.skips.remove(&(id, save));
+        if self.notif.model.close_key(&progress_key(id, save)) {
             self.notif.dirty = true;
         }
         // The closing undo stop: typing after the save is a step of its own.
@@ -294,8 +365,8 @@ impl Workbench {
     }
 
     /// The Skip button of the progress notification.
-    pub(crate) fn skip_save_participants(&mut self, id: DocId) {
-        if let Some(skip) = self.save_participants.skips.remove(&id) {
+    pub(crate) fn skip_save_participants(&mut self, id: DocId, save: u64) {
+        if let Some(skip) = self.save_participants.skips.remove(&(id, save)) {
             let _ = skip.send(());
         }
     }
@@ -341,7 +412,7 @@ impl Workbench {
                 let ctx = SaveContext {
                     reason,
                     cursors: &cursors,
-                    snippet_end_line: e.snippet_end_row(),
+                    snippet_rows: e.snippet_rows(),
                     eol: e.line_ending().as_str(),
                     in_string_or_regex: &in_strings,
                 };
@@ -368,52 +439,62 @@ impl Workbench {
         });
     }
 
-    /// `FormatOnSaveParticipant`: the formatting request for this save, if the setting is on
-    /// for the language, the save is not a delayed auto save, and a server formats it.
-    /// `editor.formatOnSaveMode` `modifications` formats the rows that differ from the index
-    /// (range formatting); `modificationsIfAvailable` the whole file when there is no diff.
+    /// `FormatOnSaveParticipant`, first half: whether this save formats at all (the setting is
+    /// on for the language and the save is not a delayed auto save) and what decides the
+    /// ranges. `editor.formatOnSaveMode` `file` formats the whole file with nothing to
+    /// compute (and no copy of the text); `modifications` formats the rows that differ from
+    /// the index, `modificationsIfAvailable` the whole file when there is no index text.
+    fn format_plan(&mut self, id: DocId, reason: SaveReason, cx: &mut Context<Self>) -> FormatPlan {
+        let Some(language) = self.language_of(id, cx) else {
+            return FormatPlan::Skip;
+        };
+        let settings = self.settings.for_language(&language);
+        if !settings.editor.format_on_save || reason.is_delayed_auto_save() {
+            return FormatPlan::Skip;
+        }
+        let Some(doc) = self.doc(id) else {
+            return FormatPlan::Skip;
+        };
+        let editor = doc.primary_view().read(cx).editor();
+        let (rope, version) = (editor.rope(), editor.version());
+        let whole = |wb: &mut Self, cx: &mut Context<Self>| match wb
+            .begin_format_stage(id, None, version, cx)
+        {
+            Some((origin, request)) => FormatPlan::Request(origin, request),
+            None => FormatPlan::Skip,
+        };
+        match settings.format_on_save_mode {
+            FormatOnSaveMode::File => whole(self, cx),
+            mode => match self.quick_diffs.index_text(id) {
+                Some(original) => FormatPlan::Diff {
+                    original,
+                    rope,
+                    version,
+                },
+                None if mode == FormatOnSaveMode::ModificationsIfAvailable => whole(self, cx),
+                None => FormatPlan::Skip,
+            },
+        }
+    }
+
+    /// The second half: the formatting request over `ranges` (`None`: the whole file), for
+    /// the text that `version` names. A document edited since the plan was made is planned
+    /// again by the caller.
     #[allow(clippy::type_complexity)]
     fn begin_format_stage(
         &mut self,
         id: DocId,
-        reason: SaveReason,
+        ranges: Option<Vec<lsp::Range>>,
+        version: u64,
         cx: &mut Context<Self>,
     ) -> Option<(
         crate::format::FormatOrigin,
         BoxFuture<'static, crate::format::Edits>,
     )> {
-        let language = self.language_of(id, cx)?;
-        let settings = self.settings.for_language(&language);
-        if !settings.editor.format_on_save || reason.is_delayed_auto_save() {
+        let current = self.doc(id)?.primary_view().read(cx).editor().version();
+        if current != version {
             return None;
         }
-        let rope = self.doc(id)?.primary_view().read(cx).editor().rope();
-        let editor_text = rope.to_string();
-        let ranges = match settings.format_on_save_mode {
-            FormatOnSaveMode::File => None,
-            mode => match self.quick_diffs.modified_rows(id, &editor_text) {
-                Some(rows) => {
-                    if rows.is_empty() {
-                        // Nothing was modified: nothing to format.
-                        return None;
-                    }
-                    Some(
-                        rows.into_iter()
-                            .map(|r| {
-                                // From the first changed row to the end of the last one.
-                                let last = (r.end as usize - 1).min(rope.len_lines() - 1);
-                                lsp::Range::new(
-                                    lsp::Position::new(r.start, 0),
-                                    nv_lsp::to_position(&rope, rope.line_range(last).end),
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                }
-                None if mode == FormatOnSaveMode::ModificationsIfAvailable => None,
-                None => return None,
-            },
-        };
         let (version, request) = self.format_request(id, ranges, cx)?;
         self.spied(Participant::FormatOnSave);
         let origin = crate::format::FormatOrigin {

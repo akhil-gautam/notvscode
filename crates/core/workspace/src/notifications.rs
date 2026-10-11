@@ -55,8 +55,9 @@ pub enum ActionRun {
 /// What a document notification's button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentAction {
-    /// The Skip button of "Running Code Actions and Formatters...".
-    SkipSaveParticipants,
+    /// The Skip button of "Running Code Actions and Formatters..." of one save (a document's
+    /// overlapping saves each have their own).
+    SkipSaveParticipants { save: u64 },
     /// The failed save's "Retry": saves again as an explicit save.
     Retry,
     /// "Overwrite": makes a read-only file writable, then writes.

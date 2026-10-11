@@ -293,6 +293,72 @@ fn permission_denied_uses_the_generic_message_and_no_admin_action() {
     );
 }
 
+/// A save that no retry changes names the reason once (the file is already in the message's
+/// own words) and offers no Retry.
+#[gpui::test]
+fn a_refused_save_does_not_repeat_the_path_and_offers_no_retry(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.dir.join("latin.txt");
+    std::fs::write(&a, b"caf\xE9\n").unwrap();
+    h.open(cx, &a);
+    // Read as UTF-8 it is lossy, so the document is read-only and its save refused.
+    save(&h, cx);
+    let shown = toasts(&h, cx);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(
+        shown[0].1,
+        "Failed to save 'latin.txt': not saved, the file is not valid in its encoding and is open read-only"
+    );
+    assert_eq!(
+        shown[0].2,
+        ["Save As...", "Revert"],
+        "Retry could not succeed"
+    );
+    assert_eq!(
+        save_error_actions(&SaveFailure::Refused("x".into())),
+        ["Save As...", "Revert"]
+    );
+}
+
+/// Save with Encoding to an encoding that cannot hold the text is refused, and the document
+/// goes back to its encoding: it is not left dirty with every later save failing.
+#[gpui::test]
+fn a_refused_save_with_encoding_gives_the_encoding_back(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "plain\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "\u{65E5}");
+    h.window
+        .update(cx, |wb, window, cx| {
+            let doc = wb.active_document().unwrap().id;
+            wb.save_with_encoding(doc, "windows1252", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let shown = toasts(&h, cx);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(
+        shown[0]
+            .1
+            .starts_with("Failed to save 'a.txt': not saved, "),
+        "{}",
+        shown[0].1
+    );
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "plain\n");
+    let (encoding, dirty) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap();
+            (d.meta.encoding, d.is_dirty(cx))
+        })
+        .unwrap();
+    assert_eq!(encoding, "utf8", "the encoding is given back");
+    assert!(dirty, "the typed character is still unsaved");
+    // The next save works in the document's own encoding.
+    save(&h, cx);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "\u{65E5}plain\n");
+}
+
 #[gpui::test]
 fn overwrite_file_on_disk_resolution_skips_the_conflict_dialog(cx: &mut TestAppContext) {
     let h = setup(cx);

@@ -33,6 +33,9 @@ pub enum SaveFailure {
     PermissionDenied,
     /// Any other error, with the system's text.
     Other(String),
+    /// A save that no retry changes (the text does not fit the encoding, the file is open
+    /// read-only because it did not decode, it was renamed): the reason, and no Retry.
+    Refused(String),
 }
 
 /// A failure from the error alone: a read-only file system is `ReadOnly`, a denied write is
@@ -74,7 +77,9 @@ pub fn save_error_message(name: &str, failure: &SaveFailure) -> String {
         SaveFailure::PermissionDenied => {
             format!("Failed to save '{name}': Permission denied")
         }
-        SaveFailure::Other(text) => format!("Failed to save '{name}': {text}"),
+        SaveFailure::Other(text) | SaveFailure::Refused(text) => {
+            format!("Failed to save '{name}': {text}")
+        }
     }
 }
 
@@ -82,6 +87,7 @@ pub fn save_error_message(name: &str, failure: &SaveFailure) -> String {
 pub fn save_error_actions(failure: &SaveFailure) -> Vec<&'static str> {
     match failure {
         SaveFailure::ReadOnly => vec![OVERWRITE, SAVE_AS, REVERT],
+        SaveFailure::Refused(_) => vec![SAVE_AS, REVERT],
         _ => vec![RETRY, SAVE_AS, REVERT],
     }
 }
@@ -90,7 +96,7 @@ pub fn save_error_actions(failure: &SaveFailure) -> Vec<&'static str> {
 fn failure_of(err: &FsError) -> SaveFailure {
     match err {
         FsError::Io { path, source } => classify_file(source, path),
-        other => SaveFailure::Other(other.to_string()),
+        other => SaveFailure::Refused(other.reason()),
     }
 }
 
@@ -141,7 +147,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         match action {
-            DocumentAction::SkipSaveParticipants => self.skip_save_participants(id),
+            DocumentAction::SkipSaveParticipants { save } => self.skip_save_participants(id, save),
             DocumentAction::Retry => {
                 self.save_document(id, false, window, cx).detach();
             }

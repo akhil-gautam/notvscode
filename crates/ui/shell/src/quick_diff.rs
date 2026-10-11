@@ -34,18 +34,10 @@ pub struct QuickDiffs {
 }
 
 impl QuickDiffs {
-    /// The rows of `text` that differ from the index (the primary quick diff), for
-    /// `editor.formatOnSaveMode: modifications`. `None` where the file has no index text.
-    /// A pure deletion has no row of its own and is left out.
-    pub(crate) fn modified_rows(&self, id: DocId, text: &str) -> Option<Vec<std::ops::Range<u32>>> {
-        let original = self.originals.get(&id)?.index.as_deref()?;
-        Some(
-            diff::diff(original, text, DiffOptions::default())
-                .into_iter()
-                .map(|c| c.modified)
-                .filter(|r| !r.is_empty())
-                .collect(),
-        )
+    /// The index text of `id`'s file (the primary quick diff's original), for
+    /// `editor.formatOnSaveMode: modifications`; `None` where the file has none.
+    pub(crate) fn index_text(&self, id: DocId) -> Option<String> {
+        self.originals.get(&id)?.index.clone()
     }
 
     fn bump(&mut self, id: DocId) -> u64 {
@@ -53,6 +45,24 @@ impl QuickDiffs {
         *epoch += 1;
         *epoch
     }
+}
+
+/// The rows of `text` that differ from `original` (`FormatOnSaveParticipant`'s quick diff
+/// changes). A pure deletion has no row of its own: the bundle formats the line at
+/// `modifiedStartLineNumber`, the line the deletion follows (the first line when it is at the
+/// start). It runs a line diff: callers keep it off the UI thread.
+pub(crate) fn changed_rows(original: &str, text: &str) -> Vec<std::ops::Range<u32>> {
+    diff::diff(original, text, DiffOptions::default())
+        .into_iter()
+        .map(|c| {
+            if c.modified.is_empty() {
+                let row = c.modified.start.saturating_sub(1);
+                row..row + 1
+            } else {
+                c.modified
+            }
+        })
+        .collect()
 }
 
 impl Originals {

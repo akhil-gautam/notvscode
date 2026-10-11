@@ -236,6 +236,99 @@ fn format_on_save_mode_modifications_formats_only_dirty_ranges(cx: &mut TestAppC
     assert!(request.contains(r#""line":1"#), "{request}");
 }
 
+/// A pure deletion has no row of its own: the bundle formats the line at
+/// `modifiedStartLineNumber` (the line the deletion follows).
+#[gpui::test]
+fn format_on_save_mode_modifications_formats_the_line_a_pure_deletion_follows(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx, &[]);
+    init_repo(&h.dir);
+    let p = h.file("a.rs", "one  \ntwo  \nthree  \n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &p);
+    ready(&h, cx);
+    settings(
+        &h,
+        cx,
+        r#"{ "editor.formatOnSave": true, "editor.formatOnSaveMode": "modifications" }"#,
+    );
+    cx.executor().advance_clock(QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+    // The second line is deleted and nothing else changes.
+    set_text(&h, cx, "one  \nthree  \n");
+    cx.executor().advance_clock(QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+    keys(&h, cx, "cmd-s");
+    until(cx, "the save", |_| disk(&p) != "one  \ntwo  \nthree  \n");
+    assert_eq!(
+        disk(&p),
+        "one\nthree  \n",
+        "only the line before the deletion is formatted"
+    );
+    let request = server_log(&h, cx)
+        .into_iter()
+        .find(|l| l.starts_with("textDocument/rangeFormatting"))
+        .expect("a range request");
+    assert!(request.contains(r#""line":0"#), "{request}");
+}
+
+/// Two saves of one document whose participants overlap each have their own Skip: skipping
+/// one leaves the other running, and neither notification replaces the other.
+#[gpui::test]
+fn overlapping_saves_keep_separate_skip_buttons(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--format-delay", "5000"]);
+    let p = h.file("a.rs", "x\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    settings(
+        &h,
+        cx,
+        r#"{ "editor.formatOnSave": true, "files.participants.timeout": 60000 }"#,
+    );
+    set_text(&h, cx, "y\n");
+    keys(&h, cx, "cmd-s");
+    keys(&h, cx, "cmd-s");
+    cx.executor()
+        .advance_clock(nv_shell::save_actions::PROGRESS_DELAY);
+    cx.run_until_parked();
+    let running = |h: &Harness,
+                   cx: &mut TestAppContext|
+     -> Vec<(nv_workspace::notifications::NotificationId, String)> {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.notifications()
+                    .items()
+                    .iter()
+                    .filter(|n| n.text().starts_with("Running Code Actions"))
+                    .map(|n| (n.id(), n.text().to_string()))
+                    .collect()
+            })
+            .unwrap()
+    };
+    let shown = running(&h, cx);
+    assert_eq!(
+        shown.len(),
+        2,
+        "one progress notification per save: {shown:?}"
+    );
+    // Skip the second save: its participants end and it goes on; the first still runs.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_notification_action(shown[1].0, 0, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let left = running(&h, cx);
+    assert_eq!(
+        left.len(),
+        1,
+        "the first save's participants still run: {left:?}"
+    );
+    assert_eq!(left[0].0, shown[0].0);
+}
+
 #[gpui::test]
 fn a_participant_that_exceeds_the_timeout_is_skipped_and_the_save_completes(
     cx: &mut TestAppContext,
