@@ -349,7 +349,10 @@ fn the_registered_commands_the_fixture_does_not_list_are_the_checked_in_ones(
         "# Registered commands that palette_commands.tsv does not list (product commands, and\n\
          # commands VS Code keeps out of its palette). Re-bless with\n\
          #     NV_BLESS=1 cargo test -p nv_shell --test palette_when\n{}",
-        unlisted.iter().map(|id| format!("{id}\n")).collect::<String>()
+        unlisted
+            .iter()
+            .map(|id| format!("{id}\n"))
+            .collect::<String>()
     );
     if std::env::var_os("NV_BLESS").is_some() {
         std::fs::write(&path, &text).unwrap();

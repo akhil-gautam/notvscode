@@ -447,13 +447,13 @@ fn each_drop_site_has_its_own_allow_workspace_open(cx: &mut TestAppContext) {
     assert!(h.window.update(cx, |wb, _, _| wb.folder.is_none()).unwrap());
     // The window has no catch-all: the status bar takes no drop.
     let status = h.bounds(cx, "status-bar").expect("a status bar").center();
-    os_drop_at(&h, cx, status, &[folder.clone()]);
+    os_drop_at(&h, cx, status, std::slice::from_ref(&folder));
     assert!(
         others(&h, cx).is_empty(),
         "a drop on the status bar does nothing"
     );
     // The editor area opens the workspace.
     let editor = h.bounds(cx, "editor-text").expect("an editor").center();
-    os_drop_at(&h, cx, editor, &[folder.clone()]);
+    os_drop_at(&h, cx, editor, std::slice::from_ref(&folder));
     assert_eq!(others(&h, cx).len(), 1, "an editor group takes the folder");
 }
