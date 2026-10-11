@@ -55,9 +55,11 @@ pub enum Item {
     /// The macOS Services menu.
     Services,
     Separator,
+    /// Absent while `shown_when` does not hold, and while none of its items is shown.
     Submenu {
         title: &'static str,
         items: &'static [Item],
+        shown_when: Option<&'static str>,
     },
 }
 
@@ -121,7 +123,20 @@ const fn v(title: &'static str, id: &'static str, shown_when: &'static str) -> I
 }
 
 const fn sub(title: &'static str, items: &'static [Item]) -> Item {
-    Item::Submenu { title, items }
+    Item::Submenu {
+        title,
+        items,
+        shown_when: None,
+    }
+}
+
+/// A submenu shown only while `shown_when` holds.
+const fn sub_v(title: &'static str, shown_when: &'static str, items: &'static [Item]) -> Item {
+    Item::Submenu {
+        title,
+        items,
+        shown_when: Some(shown_when),
+    }
 }
 
 const SEP: Item = Item::Separator;
@@ -309,10 +324,26 @@ const APPEARANCE: &[Item] = &[
     sub(
         "Activity Bar Position",
         &[
-            c("Default", "workbench.action.activityBarLocation.default"),
-            c("Top", "workbench.action.activityBarLocation.top"),
-            c("Bottom", "workbench.action.activityBarLocation.bottom"),
-            c("Hidden", "workbench.action.activityBarLocation.hide"),
+            t(
+                "Default",
+                "workbench.action.activityBarLocation.default",
+                "config.workbench.activityBar.location == default",
+            ),
+            t(
+                "Top",
+                "workbench.action.activityBarLocation.top",
+                "config.workbench.activityBar.location == top",
+            ),
+            t(
+                "Bottom",
+                "workbench.action.activityBarLocation.bottom",
+                "config.workbench.activityBar.location == bottom",
+            ),
+            t(
+                "Hidden",
+                "workbench.action.activityBarLocation.hide",
+                "config.workbench.activityBar.location == hidden",
+            ),
         ],
     ),
     sub(
@@ -365,8 +396,11 @@ const APPEARANCE: &[Item] = &[
             ),
         ],
     ),
-    sub(
+    // Group 3_workbench_layout_move, order 10: the plain submenu `when: !inZenMode`, and in
+    // Zen Mode the same rows run the zen* commands, toggled from `zenMode.showTabs`.
+    sub_v(
         "Tab Bar",
+        "!inZenMode",
         &[
             t(
                 "Multiple Tabs",
@@ -382,6 +416,27 @@ const APPEARANCE: &[Item] = &[
                 "Hidden",
                 "workbench.action.hideEditorTabs",
                 "config.workbench.editor.showTabs == none",
+            ),
+        ],
+    ),
+    sub_v(
+        "Tab Bar",
+        "inZenMode",
+        &[
+            t(
+                "Multiple Tabs",
+                "workbench.action.zenShowMultipleEditorTabs",
+                "config.zenMode.showTabs == multiple",
+            ),
+            t(
+                "Single Tab",
+                "workbench.action.zenShowEditorTab",
+                "config.zenMode.showTabs == single",
+            ),
+            t(
+                "Hidden",
+                "workbench.action.zenHideEditorTabs",
+                "config.zenMode.showTabs == none",
             ),
         ],
     ),

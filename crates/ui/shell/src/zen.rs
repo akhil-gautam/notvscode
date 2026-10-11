@@ -410,19 +410,60 @@ impl Workbench {
         if let Some(zen) = &mut self.zen {
             zen.activity_bar_hidden = shown;
         }
-        // The window follows the command even when there is no settings file to write.
-        let value = serde_json::to_string(next.as_str()).unwrap_or_default();
+        self.write_activity_bar_location(next, cx);
+        cx.notify();
+    }
+}
+
+impl Workbench {
+    /// `workbench.action.activityBarLocation.{default,hide}`: the commands write
+    /// `workbench.activityBar.location` (`updateValue`); the window follows even when there
+    /// is no settings file to write.
+    pub fn set_activity_bar_location(
+        &mut self,
+        location: ActivityBarLocation,
+        cx: &mut Context<Self>,
+    ) {
+        if location != ActivityBarLocation::Hidden {
+            self.remembered_activity_bar = location;
+        } else if self.activity_bar_location != ActivityBarLocation::Hidden {
+            self.remembered_activity_bar = self.activity_bar_location;
+        }
+        self.activity_bar_location = location;
+        if let Some(zen) = &mut self.zen {
+            zen.activity_bar_hidden =
+                zen.settings.hide_activity_bar || location == ActivityBarLocation::Hidden;
+        }
+        self.write_activity_bar_location(location, cx);
+        cx.notify();
+    }
+
+    fn write_activity_bar_location(&self, location: ActivityBarLocation, cx: &mut Context<Self>) {
+        let value = serde_json::to_string(location.as_str()).unwrap_or_default();
         if let Err(err) =
             crate::settings::write_user_setting(cx, "workbench.activityBar.location", &value)
         {
             tracing::warn!(%err, "activity bar location not written");
         }
-        cx.notify();
     }
 }
 
 pub(crate) fn register(reg: &mut Registry<AppHandler>) {
     use crate::commands::register_on_workbench;
+    register_on_workbench(
+        reg,
+        "workbench.action.activityBarLocation.default",
+        "Move Activity Bar to Side",
+        Some("View"),
+        |wb, _, cx| wb.set_activity_bar_location(ActivityBarLocation::Default, cx),
+    );
+    register_on_workbench(
+        reg,
+        "workbench.action.activityBarLocation.hide",
+        "Hide Activity Bar",
+        Some("View"),
+        |wb, _, cx| wb.set_activity_bar_location(ActivityBarLocation::Hidden, cx),
+    );
     register_on_workbench(
         reg,
         "workbench.action.toggleZenMode",

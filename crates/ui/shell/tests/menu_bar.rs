@@ -562,3 +562,91 @@ fn view_editor_layout_follows_the_bundle_s_layout_menu(cx: &mut TestAppContext) 
     // The new-window rows have no command yet.
     assert!(find(cx, "View > Editor Layout", "Move Editor into New Window").disabled);
 }
+
+/// A frame without a keystroke (two Escapes in a row leave Zen Mode).
+fn frame(h: &Harness, cx: &mut TestAppContext) {
+    h.window
+        .update(cx, |_, window, _| window.refresh())
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn rows_in(cx: &mut TestAppContext, path: &str) -> Vec<(String, Option<&'static str>, bool)> {
+    entries(cx)
+        .into_iter()
+        .filter(|e| e.path == path)
+        .map(|e| (e.name, e.id, e.checked))
+        .collect()
+}
+
+/// `EditorTabsBarShowTabsSubmenu` is `when: !inZenMode`; `EditorTabsBarShowTabsZenModeSubmenu`
+/// is `when: inZenMode` with the zen* commands, toggled from `config.zenMode.showTabs`.
+#[gpui::test]
+fn in_zen_mode_the_tab_bar_submenu_runs_the_zen_commands(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    frame(&h, cx);
+    let plain = rows_in(cx, "View > Appearance > Tab Bar");
+    assert_eq!(plain[1].1, Some("workbench.action.showEditorTab"));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    frame(&h, cx);
+    let zen = rows_in(cx, "View > Appearance > Tab Bar");
+    let ids: Vec<_> = zen.iter().map(|r| r.1).collect();
+    assert_eq!(
+        ids,
+        [
+            Some("workbench.action.zenShowMultipleEditorTabs"),
+            Some("workbench.action.zenShowEditorTab"),
+            Some("workbench.action.zenHideEditorTabs"),
+        ],
+        "{zen:?}"
+    );
+    let checks: Vec<_> = zen.iter().map(|r| r.2).collect();
+    assert_eq!(checks, [true, false, false]);
+    write_user_settings(&h, cx, r#"{ "zenMode.showTabs": "single" }"#);
+    frame(&h, cx);
+    let checks: Vec<_> = rows_in(cx, "View > Appearance > Tab Bar")
+        .iter()
+        .map(|r| r.2)
+        .collect();
+    assert_eq!(
+        checks,
+        [false, true, false],
+        "the check follows zenMode.showTabs"
+    );
+    run(&h, cx, "workbench.action.toggleZenMode");
+    frame(&h, cx);
+    assert_eq!(
+        rows_in(cx, "View > Appearance > Tab Bar")[1].1,
+        Some("workbench.action.showEditorTab")
+    );
+}
+
+/// `workbench.action.activityBarLocation.default` / `.hide` write
+/// `workbench.activityBar.location` and are toggled by its value.
+#[gpui::test]
+fn the_activity_bar_position_rows_are_live_and_checked(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    write_user_settings(&h, cx, "{}");
+    next_frame(&h, cx);
+    let path = "View > Appearance > Activity Bar Position";
+    let rows = rows_in(cx, path);
+    assert_eq!(rows.len(), 4);
+    let state = |cx: &mut TestAppContext| {
+        entries(cx)
+            .into_iter()
+            .filter(|e| e.path == path)
+            .map(|e| (e.name, e.checked, e.disabled))
+            .collect::<Vec<_>>()
+    };
+    let s = state(cx);
+    assert_eq!(s[0], ("Default".to_string(), true, false));
+    assert_eq!(s[3], ("Hidden".to_string(), false, false));
+    run(&h, cx, "workbench.action.activityBarLocation.hide");
+    next_frame(&h, cx);
+    let s = state(cx);
+    assert_eq!((s[0].1, s[3].1), (false, true));
+    run(&h, cx, "workbench.action.activityBarLocation.default");
+    next_frame(&h, cx);
+    let s = state(cx);
+    assert_eq!((s[0].1, s[3].1), (true, false));
+}

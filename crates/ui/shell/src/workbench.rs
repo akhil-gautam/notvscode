@@ -214,7 +214,7 @@ pub struct Workbench {
     /// What the history last saw of the tabs and the text.
     pub(crate) nav_tracking: crate::navigation::NavTracking,
     /// The facts the menu bar's states were last computed from (`sync_menu_state`).
-    pub(crate) menu_mask: (u16, u64),
+    pub(crate) menu_mask: (u32, u64),
     /// When each tab was last active, for the editor switcher's recency order.
     pub(crate) activations: crate::editor_picker::Activations,
     /// The editors closed lately, for Reopen Closed Editor.

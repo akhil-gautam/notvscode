@@ -94,28 +94,42 @@ fn items(entries: &'static [Item], state: &MenuState) -> Vec<MenuItem> {
             Item::Command {
                 shown_when: Some(w),
                 ..
+            }
+            | Item::Submenu {
+                shown_when: Some(w),
+                ..
             } => state.holds(w),
             _ => true,
         })
-        .map(|e| match e {
-            Item::Command {
-                title,
-                id,
-                toggled,
-                enabled_when,
-                ..
-            } => MenuItem::action(*title, RunCommand(id))
-                .disabled(
-                    !state.registered.contains(id) || enabled_when.is_some_and(|w| !state.holds(w)),
-                )
-                .checked(toggled.is_some_and(|w| state.holds(w))),
-            Item::App { title, action, .. } => MenuItem::action(*title, *action),
-            Item::Window(item) => MenuItem::action(item.title(), *item),
-            Item::Services => MenuItem::os_submenu("Services", SystemMenuType::Services),
-            Item::Separator => MenuItem::separator(),
-            Item::Submenu { title, items: sub } => {
-                MenuItem::submenu(Menu::new(*title).items(items(sub, state)))
-            }
+        .filter_map(|e| {
+            Some(match e {
+                Item::Command {
+                    title,
+                    id,
+                    toggled,
+                    enabled_when,
+                    ..
+                } => MenuItem::action(*title, RunCommand(id))
+                    .disabled(
+                        !state.registered.contains(id)
+                            || enabled_when.is_some_and(|w| !state.holds(w)),
+                    )
+                    .checked(toggled.is_some_and(|w| state.holds(w))),
+                Item::App { title, action, .. } => MenuItem::action(*title, *action),
+                Item::Window(item) => MenuItem::action(item.title(), *item),
+                Item::Services => MenuItem::os_submenu("Services", SystemMenuType::Services),
+                Item::Separator => MenuItem::separator(),
+                Item::Submenu {
+                    title, items: sub, ..
+                } => {
+                    let inner = items(sub, state);
+                    // The bundle drops a submenu whose items are all hidden.
+                    if inner.is_empty() {
+                        return None;
+                    }
+                    MenuItem::submenu(Menu::new(*title).items(inner))
+                }
+            })
         })
         .collect();
     collapse_separators(built)
@@ -405,6 +419,11 @@ pub(crate) const MENU_SETTINGS: &[(&str, SettingDefault)] = &[
     ("breadcrumbs.enabled", SettingDefault::Bool(true)),
     ("workbench.sideBar.location", SettingDefault::Str("left")),
     ("workbench.editor.showTabs", SettingDefault::Str("multiple")),
+    ("zenMode.showTabs", SettingDefault::Str("multiple")),
+    (
+        "workbench.activityBar.location",
+        SettingDefault::Str("default"),
+    ),
     (
         "workbench.editor.editorActionsLocation",
         SettingDefault::Str("default"),
@@ -445,26 +464,31 @@ impl crate::Workbench {
             "config.workbench.sideBar.location",
             self.sidebar_position.as_str(),
         );
+        ctx.set(
+            "config.workbench.activityBar.location",
+            self.activity_bar_location.as_str(),
+        );
         ctx
     }
 
     /// The menu bar's disabled and checked states depend on a few facts; when one of them
     /// changed since the last frame the menus are set again, once, after this update.
     pub(crate) fn sync_menu_state(&mut self, cx: &mut gpui::Context<Self>) {
-        let mask = u16::from(self.sidebar_visible)
-            | u16::from(self.aux_visible) << 1
-            | u16::from(self.panel_visible) << 2
-            | u16::from(self.nav.selections.can_go_back()) << 3
-            | u16::from(self.nav.selections.can_go_forward()) << 4
-            | u16::from(self.recently_closed.can_reopen()) << 5
-            | u16::from(self.nav.edits.can_go_last()) << 6
-            | u16::from(self.status_bar_shown()) << 7
-            | u16::from(self.is_centered()) << 8
-            | u16::from(self.fullscreen) << 9
-            | u16::from(self.zen_mode_active()) << 10
-            | u16::from(self.panel_position.index()) << 11
-            | u16::from(self.sidebar_position == crate::layout::SideBarPosition::Right) << 13
-            | u16::from(self.activity_bar_shown()) << 14;
+        let mask = u32::from(self.sidebar_visible)
+            | u32::from(self.aux_visible) << 1
+            | u32::from(self.panel_visible) << 2
+            | u32::from(self.nav.selections.can_go_back()) << 3
+            | u32::from(self.nav.selections.can_go_forward()) << 4
+            | u32::from(self.recently_closed.can_reopen()) << 5
+            | u32::from(self.nav.edits.can_go_last()) << 6
+            | u32::from(self.status_bar_shown()) << 7
+            | u32::from(self.is_centered()) << 8
+            | u32::from(self.fullscreen) << 9
+            | u32::from(self.zen_mode_active()) << 10
+            | u32::from(self.panel_position.index()) << 11
+            | u32::from(self.sidebar_position == crate::layout::SideBarPosition::Right) << 13
+            | u32::from(self.activity_bar_shown()) << 14
+            | u32::from(self.activity_bar_location as u8) << 15;
         // Every value `menu_context` reads that is not a window fact is a setting: the
         // settings revision covers all of them without reading any.
         let fingerprint = (mask, self.settings.revision());
@@ -472,5 +496,72 @@ impl crate::Workbench {
             self.menu_mask = fingerprint;
             cx.defer(refresh_dynamic);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HIDDEN: &[Item] = &[
+        Item::Command {
+            title: "A",
+            id: "a",
+            toggled: None,
+            enabled_when: None,
+            shown_when: Some("never"),
+        },
+        Item::Command {
+            title: "B",
+            id: "b",
+            toggled: None,
+            enabled_when: None,
+            shown_when: Some("never"),
+        },
+    ];
+    const SHOWN: &[Item] = &[Item::Command {
+        title: "C",
+        id: "c",
+        toggled: None,
+        enabled_when: None,
+        shown_when: None,
+    }];
+    const TABLE: &[Item] = &[
+        Item::Submenu {
+            title: "Empty",
+            items: HIDDEN,
+            shown_when: None,
+        },
+        Item::Separator,
+        Item::Submenu {
+            title: "Off",
+            items: SHOWN,
+            shown_when: Some("never"),
+        },
+        Item::Submenu {
+            title: "On",
+            items: SHOWN,
+            shown_when: Some("always"),
+        },
+    ];
+
+    /// The bundle drops a submenu whose items are all hidden, and the separator it leaves
+    /// behind; `when` on the submenu hides it as well.
+    #[test]
+    fn a_submenu_is_dropped_when_it_or_all_its_items_are_hidden() {
+        let mut ctx = ContextKeys::new();
+        ctx.set_bool("always", true);
+        let state = MenuState {
+            registered: Default::default(),
+            ctx,
+        };
+        let names: Vec<String> = items(TABLE, &state)
+            .iter()
+            .map(|i| match i {
+                MenuItem::Submenu(menu) => menu.name.to_string(),
+                _ => "-".into(),
+            })
+            .collect();
+        assert_eq!(names, ["On"]);
     }
 }

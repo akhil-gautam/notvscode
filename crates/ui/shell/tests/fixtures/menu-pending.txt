@@ -12,8 +12,6 @@ editor.emmet.action.expandAbbreviation
 update.checkForUpdate
 welcome.showNewFileEntries
 workbench.action.activityBarLocation.bottom
-workbench.action.activityBarLocation.default
-workbench.action.activityBarLocation.hide
 workbench.action.activityBarLocation.top
 workbench.action.alignPanelCenter
 workbench.action.alignPanelJustify
