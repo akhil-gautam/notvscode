@@ -149,8 +149,10 @@ pub struct RemoteOp {
 /// `showWarningMessage(msg, ...buttons)` without `modal`): the button's index goes to `then`.
 pub(crate) struct Question {
     notification: Option<NotificationId>,
-    then: Box<dyn FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>)>,
+    then: Answer,
 }
+
+type Answer = Box<dyn FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>)>;
 
 /// The commands the question's buttons run, by button index.
 const ANSWER_COMMANDS: [&str; 3] = ["nv.git.answer.0", "nv.git.answer.1", "nv.git.answer.2"];
@@ -412,8 +414,6 @@ impl GitLogScope {
         with_scoped_log(log, self.commands.clone(), f)
     }
 }
-
-type After = Box<dyn FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static>;
 
 impl Workbench {
     /// The scope that sends this window's git commands to its Git channel.

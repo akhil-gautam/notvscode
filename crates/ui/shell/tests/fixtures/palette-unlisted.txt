@@ -163,6 +163,9 @@ notifications.focusNextToast
 notifications.focusPreviousToast
 notifications.hideToasts
 notifications.toggleList
+nv.git.answer.0
+nv.git.answer.1
+nv.git.answer.2
 nv.git.cancelRemoteOperation
 nv.minimap.side.left
 nv.minimap.side.right
