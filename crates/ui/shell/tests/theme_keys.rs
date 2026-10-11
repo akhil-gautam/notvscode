@@ -36,6 +36,7 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "workbench.editor.centeredLayoutAutoResize",
     "workbench.editor.centeredLayoutFixedWidth",
     "workbench.activityBar.location",
+    "config.workbench.activityBar.location",
     "workbench.panel.defaultLocation",
     "workbench.explorer.fileView",
     "workbench.editor.enablePreview",
