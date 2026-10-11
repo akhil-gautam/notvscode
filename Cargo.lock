@@ -3603,6 +3603,7 @@ dependencies = [
  "async-channel",
  "gpui",
  "gpui_platform",
+ "nv_git",
  "nv_lsp",
  "nv_settings",
  "nv_shell",

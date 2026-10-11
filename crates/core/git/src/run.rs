@@ -30,6 +30,8 @@ pub fn command(dir: Option<&Path>) -> Command {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_LITERAL_PATHSPECS", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
+    // After the login environment: an askpass or editor the user's shell exports is replaced.
+    cmd.envs(crate::askpass::env());
     if let Some(dir) = dir {
         cmd.current_dir(dir);
     }

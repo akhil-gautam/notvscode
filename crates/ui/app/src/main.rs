@@ -19,6 +19,8 @@ fn main() {
     let instance = claim_instance(&args);
     // The login shell's environment (language servers' `PATH`) is read while the app starts.
     nv_lsp::shell_env::start_capture();
+    // Every git process gets the empty askpass and editor: nothing may wait for a prompt.
+    install_git_askpass();
     // `--disable-workspace-trust` turns Workspace Trust off for the session; it is not a path.
     let trust_disabled = args.iter().any(|a| a == "--disable-workspace-trust");
     args.retain(|a| a != "--disable-workspace-trust");
@@ -214,4 +216,18 @@ fn default_bounds(cx: &App, env: &Env) -> Bounds<Pixels> {
         tracing::error!(%err, "ignoring window bounds");
         nv_window::initial_bounds(display, work_area, None).expect("default bounds")
     })
+}
+
+/// Install the empty askpass scripts beside the user's settings; without them git falls back
+/// to `true` (`nv_git::askpass::env`).
+fn install_git_askpass() {
+    let Some(base) =
+        nv_settings::user_settings_path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    else {
+        return;
+    };
+    match nv_git::askpass::Askpass::install(&base) {
+        Ok(askpass) => nv_git::askpass::set(askpass),
+        Err(e) => tracing::warn!("cannot install the git askpass scripts in {base:?}: {e}"),
+    }
 }

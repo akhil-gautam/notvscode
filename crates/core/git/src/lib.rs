@@ -1,6 +1,7 @@
 //! The git operations agent sessions need, through the user's `git` CLI: checkpoints (the
 //! working tree as a tree object, taken without touching the user's index or history) to
 //! review what an agent changed on disk, and worktrees to give a session its own checkout.
+pub mod askpass;
 mod run;
 
 pub use run::{command, output};
