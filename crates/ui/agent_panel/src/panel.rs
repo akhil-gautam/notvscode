@@ -1130,10 +1130,6 @@ impl AgentPanel {
         // An open picker menu has the keyboard, as VS Code's picker widget takes focus: enter
         // and escape go to it, not to the input's commands.
         let (in_chat, in_input) = (self.in_chat, self.in_input && self.menu.is_none());
-        let input = self.input.read(cx);
-        let has_text = !input.text().is_empty();
-        let session = self.session();
-        let busy = self.is_busy();
         ctx.set_bool("chatIsEnabled", true);
         ctx.set("chatLocation", "panel");
         ctx.set_bool("inChat", in_chat);
@@ -1141,6 +1137,21 @@ impl AgentPanel {
         if in_input {
             ctx.set_bool("textInputFocus", true);
         }
+        // VS Code's `ChatContextKeys` live on the chat widget's own context-key scope, so the
+        // session, input and tool-confirmation keys exist only while focus is inside the chat
+        // view; written window-wide, Cmd+Escape in an editor would cancel a running turn.
+        ctx.set_bool(
+            "hasUndecidedChatEditingResource",
+            self.session()
+                .is_some_and(|s| s.review().pending().next().is_some()),
+        );
+        if !in_chat {
+            return;
+        }
+        let input = self.input.read(cx);
+        let has_text = !input.text().is_empty();
+        let session = self.session();
+        let busy = self.is_busy();
         ctx.set_bool("chatInputHasText", has_text);
         ctx.set_bool("chatInputHasSendableContent", !input.is_empty());
         ctx.set_bool("chatSessionOptionsValid", self.agent().is_some());
@@ -1149,10 +1160,6 @@ impl AgentPanel {
         ctx.set_bool(
             "chatHasToolConfirmation",
             session.is_some_and(|s| !s.permissions().is_empty()),
-        );
-        ctx.set_bool(
-            "hasUndecidedChatEditingResource",
-            session.is_some_and(|s| s.review().pending().next().is_some()),
         );
     }
 }

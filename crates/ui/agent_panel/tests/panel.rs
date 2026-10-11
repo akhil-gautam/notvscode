@@ -789,3 +789,33 @@ fn a_worktree_made_before_trust_was_revoked_is_left_alone(cx: &mut TestAppContex
     // it made while trusted stays for the user to prune.
     assert_eq!(worktrees(&h), 2);
 }
+
+#[gpui::test]
+fn session_keys_exist_only_while_focus_is_in_the_chat(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        steps(json!([{"do": "permission", "tool": "t1", "title": "Run ls"}])),
+    );
+    h.type_text("go");
+    h.keys("enter");
+    h.until("the agent asks", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    let ctx = h.context();
+    assert!(ctx.is_true("chatSessionHasActiveRequest") && ctx.is_true("chatHasToolConfirmation"));
+    // Focus leaves the chat (an editor has it): the running turn is not addressable by keys.
+    h.cx.update(|window, cx| window.blur(cx));
+    let ctx = h.context();
+    assert!(!ctx.is_true("inChat"));
+    for key in [
+        "chatSessionHasActiveRequest",
+        "chatSessionRequestInProgress",
+        "chatSessionOptionsValid",
+        "chatHasToolConfirmation",
+        "chatInputHasText",
+        "chatInputHasSendableContent",
+    ] {
+        assert!(!ctx.is_true(key), "{key} must not be set outside the chat");
+    }
+    assert!(h.read(|p, _| p.is_busy()), "the turn keeps running");
+}
