@@ -220,20 +220,19 @@ fn uneven() -> Grid {
 }
 
 #[test]
-fn removing_a_group_of_unequal_columns_gives_its_size_to_the_last_one() {
+fn removing_a_group_of_unequal_columns_gives_its_size_to_the_previous_one() {
     let mut grid = uneven();
     assert!(grid.remove(g(2), Auto));
-    // g1 keeps its 100 px share, drawn at the 220 px minimum.
-    assert_rect(&grid, 1, r(0., 0., 220., 800.));
-    assert_rect(&grid, 3, r(220., 0., 780., 800.));
+    assert_rect(&grid, 1, r(0., 0., 400., 800.));
+    assert_rect(&grid, 3, r(400., 0., 600., 800.));
 }
 
 #[test]
-fn removing_the_first_group_gives_its_size_to_the_last_one() {
+fn removing_the_first_group_gives_its_size_to_the_next_one() {
     let mut grid = uneven();
     assert!(grid.remove(g(1), Auto));
-    assert_rect(&grid, 2, r(0., 0., 300., 800.));
-    assert_rect(&grid, 3, r(300., 0., 700., 800.));
+    assert_rect(&grid, 2, r(0., 0., 400., 800.));
+    assert_rect(&grid, 3, r(400., 0., 600., 800.));
 }
 
 #[test]

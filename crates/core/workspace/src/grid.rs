@@ -807,10 +807,18 @@ impl Grid {
         let removed = list.remove(index);
         if sizing == Sizing::Distribute || (sizing == Sizing::Auto && was_distributed) {
             equalise(list);
-        } else if let Some(heir) = list.last_mut() {
-            // `Grid.removeView` passes no sizing for "split" (bundle ~6243569): the space goes to
-            // the branch's last view.
-            heir.share += removed.share;
+        } else {
+            // `Grid.removeView` (bundle ~6243569): "split" passes no sizing, so the space goes to
+            // the branch's last view; "auto" (not distributed) is `SplitView.removeView`
+            // (~2682639): the previous sibling, the next one when the first closes.
+            let heir = if sizing == Sizing::Split {
+                list.len().checked_sub(1)
+            } else {
+                Some(index.saturating_sub(1))
+            };
+            if let Some(heir) = heir.and_then(|i| list.get_mut(i)) {
+                heir.share += removed.share;
+            }
         }
         if list.len() == 1 {
             self.flatten(&path);

@@ -490,7 +490,10 @@ fn closing_a_group_follows_the_configured_split_sizing() {
 /// `doRestoreGroup` runs for the group that becomes active when the active one closes.
 #[test]
 fn closing_the_active_group_expands_the_next_one_when_it_is_at_its_minimum() {
+    // `Split` sizing gives the closed space to the last group, so only the restore can widen
+    // group 1.
     let mut g = row(3);
+    g.set_split_sizing(nv_workspace::Sizing::Split);
     g.focus_group(1);
     g.focus_group(0);
     g.drag_sash(&[], 0, 300.);
