@@ -438,15 +438,8 @@ impl Workbench {
         let edges = crate::part_position::sidebar_edges(side, activity_shown);
         let shown = sidebar_drawn.then_some(self.sidebar_view);
         let badge = crate::scm::badge_text(self.scm_badge());
-        let titles: std::collections::HashMap<Icon, String> = ACTIVITY_ITEMS
-            .iter()
-            .map(|(i, label, _)| (*i, *label))
-            .chain(ACTIVITY_BOTTOM_ITEMS.iter().copied())
-            .chain([(Icon::References, "References")])
-            .map(|(i, label)| (i, self.activity_title(i, label, cx)))
-            .collect();
+        let pending_changes = self.scm_badge();
         let item = move |i: Icon, label: &'static str, active: bool| {
-            let tip = titles.get(&i).cloned().unwrap_or_else(|| label.to_string());
             let fg = if active {
                 color(t, "modernActivityBarItem.activeForeground")
             } else {
@@ -456,8 +449,9 @@ impl Workbench {
                 .id(item_selector(i))
                 .debug_selector(move || item_selector(i).to_string())
                 .tooltip(move |_, cx| {
-                    cx.new(|_| crate::code_actions::ReasonTip(tip.clone()))
-                        .into()
+                    // Built when the tooltip opens: no keymap scan or String per frame.
+                    let tip = crate::activity_bar::activity_tooltip(i, label, pending_changes, cx);
+                    cx.new(|_| crate::code_actions::ReasonTip(tip)).into()
                 })
                 .h(px(l::ACTIVITY_ITEM_HEIGHT))
                 .w_full()

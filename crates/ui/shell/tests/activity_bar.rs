@@ -223,6 +223,24 @@ fn title(h: &Harness, cx: &mut TestAppContext, icon: Icon, label: &str) -> Strin
         .unwrap()
 }
 
+/// The titles (a keymap scan and a String each) are built when a tooltip opens, not while the
+/// bar is drawn.
+#[gpui::test]
+fn drawing_the_activity_bar_builds_no_tooltip_titles(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let before = nv_shell::activity_bar::activity_title_builds();
+    for _ in 0..3 {
+        h.window
+            .update(cx, |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+    }
+    assert!(h.bounds(cx, "activity-manage").is_some());
+    assert_eq!(nv_shell::activity_bar::activity_title_builds(), before);
+    let _ = title(&h, cx, Icon::Files, "Explorer");
+    assert_eq!(nv_shell::activity_bar::activity_title_builds(), before + 1);
+}
+
 #[gpui::test]
 fn an_items_tooltip_is_its_name_and_its_keybinding(cx: &mut TestAppContext) {
     // `computeTitle`: `name (keybinding)`; the gear has no binding.
