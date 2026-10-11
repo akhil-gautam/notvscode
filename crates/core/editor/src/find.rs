@@ -893,6 +893,8 @@ impl Editor {
         let top = self.scroll_row();
         if row < top || row > top + rows - 1.0 {
             self.reveal_offset_center(offset);
+        } else if self.wrap_pending() {
+            self.pending_reveal = Some((offset, false));
         }
     }
 
@@ -916,6 +918,9 @@ impl Editor {
         let row = self.layout_row(self.display_point(offset).row);
         let rows = self.viewport_rows() as f32;
         self.set_scroll_row((row - ((rows - 1.0) / 2.0).floor()).max(0.0));
+        if self.wrap_pending() {
+            self.pending_reveal = Some((offset, true));
+        }
     }
 
     /// Keep the find scope on its text across edits.

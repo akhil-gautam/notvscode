@@ -488,6 +488,7 @@ fn with_view_state(path: &Path, row: u32, col: u32, scroll: f32) -> TabSession {
                 head_col: col,
             }],
             scroll_top: scroll,
+            scroll_col: 0,
             scroll_left: 0.0,
             folded: Vec::new(),
         }),

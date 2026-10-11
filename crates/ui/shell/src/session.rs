@@ -145,8 +145,8 @@ fn selection_pos(rope: &nv_text::Rope, range: &SelRange) -> SelectionPos {
     }
 }
 
-/// The selections (the primary first) and scroll position of a view. Scroll is in rows, as the
-/// editor keeps it.
+/// The selections (the primary first), folds and scroll position of a view. The top is a buffer
+/// line and column plus a fraction of a row, not a display row.
 pub(crate) fn view_state(view: &Entity<EditorView>, cx: &App) -> ViewState {
     let v = view.read(cx);
     let editor = v.editor();
@@ -163,12 +163,15 @@ pub(crate) fn view_state(view: &Entity<EditorView>, cx: &App) -> ViewState {
             .map(|(_, r)| selection_pos(&rope, r)),
     );
     positions.truncate(MAX_SELECTIONS);
-    let (row, left) = v.scroll_position();
+    // The top is a text position: a restored view wraps and folds only when it first paints.
+    let top = editor.view_top();
+    let line = rope.byte_to_line(top.offset);
     ViewState {
         selections: positions,
-        scroll_top: row,
-        scroll_left: left,
-        folded: Vec::new(),
+        scroll_top: line as f32 + top.fraction,
+        scroll_col: (top.offset - rope.line_to_byte(line)) as u32,
+        scroll_left: v.scroll_position().1,
+        folded: editor.folded_ranges(),
     }
 }
 
@@ -192,8 +195,25 @@ pub(crate) fn apply_view_state(view: &Entity<EditorView>, state: &ViewState, cx:
             if !ranges.is_empty() {
                 e.set_selections(Selections::from_ranges(ranges, 0));
             }
+            if !state.folded.is_empty() {
+                e.refresh_folding();
+                e.apply_folded_ranges(&state.folded);
+            }
+            // Fold first: the view wraps at its first paint, which keeps this line on top.
+            let top = if state.scroll_top.is_finite() {
+                state.scroll_top.max(0.0)
+            } else {
+                0.0
+            };
+            let last = rope.len_lines().saturating_sub(1);
+            let line = (top.floor() as usize).min(last);
+            let range = rope.line_range(line);
+            e.set_view_top(nv_editor::ViewTop {
+                offset: (range.start + state.scroll_col as usize).min(range.end),
+                fraction: top.fract(),
+            });
         });
-        v.set_scroll_position((state.scroll_top, state.scroll_left), cx);
+        v.set_scroll_x(state.scroll_left, cx);
     });
 }
 

@@ -14,7 +14,23 @@ impl Editor {
             self.wrap_request = spec;
             return false;
         }
-        self.rewrap_keeping_top(|map, rope| map.set_wrap(rope, spec))
+        let changed = self.rewrap_keeping_top(|map, rope| map.set_wrap(rope, spec));
+        // A reveal made while the text was still unwrapped: redo it on the wrapped rows.
+        if changed
+            && spec.is_some()
+            && let Some((offset, centre)) = self.pending_reveal.take()
+        {
+            match centre {
+                true => self.reveal_offset_center(offset),
+                false => self.reveal_offset_center_if_outside(offset),
+            }
+        }
+        changed
+    }
+
+    /// Whether the text is meant to wrap but no layout has wrapped it yet.
+    pub(crate) fn wrap_pending(&self) -> bool {
+        !self.large_file && self.word_wrap_enabled() && self.display_map.wrap().is_none()
     }
 
     /// Run a change to the display map that re-wraps, keeping the model position at the top
@@ -31,7 +47,7 @@ impl Editor {
             return false;
         }
         let row = self.display_map.to_display(&rope, top).row;
-        self.set_scroll_row(self.layout_row(row) + fraction.max(0.0));
+        self.scroll_row_internal(self.layout_row(row) + fraction.max(0.0));
         true
     }
 

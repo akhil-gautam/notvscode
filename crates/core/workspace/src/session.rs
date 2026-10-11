@@ -152,9 +152,16 @@ pub enum TabSession {
 #[serde(default, rename_all = "camelCase")]
 pub struct ViewState {
     pub selections: Vec<SelectionPos>,
+    /// The buffer line at the top of the view plus the fraction of its display row scrolled
+    /// past (VS Code's `firstPosition` and `firstPositionDeltaTop`): a text position, so it
+    /// means the same in a view that wraps or folds. Sessions written before the wrap work
+    /// kept display rows, which are the same numbers when nothing wraps or folds.
     pub scroll_top: f32,
+    /// The byte column in that line where the top display row starts (a wrapped line's
+    /// continuation row); 0 for a line's first row.
+    pub scroll_col: u32,
     pub scroll_left: f32,
-    /// Written empty until folding state is kept.
+    /// The collapsed regions as (start, end) buffer lines.
     pub folded: Vec<(u32, u32)>,
 }
 

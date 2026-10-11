@@ -52,6 +52,7 @@ fn full_state() -> SessionState {
             head_col: 2,
         }],
         scroll_top: 120.0,
+        scroll_col: 0,
         scroll_left: 0.0,
         folded: vec![(3, 9)],
     };

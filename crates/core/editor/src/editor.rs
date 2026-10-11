@@ -154,6 +154,9 @@ pub struct Editor {
     pub(crate) wrap_request: Option<nv_display::WrapSpec>,
     pub(crate) language: LanguageInfo,
     scroll_row: f32,
+    /// A reveal made before the first layout wrapped the text: redone when the wrap arrives
+    /// (the offset, and whether it centres even if it is on screen). Any scroll cancels it.
+    pub(crate) pending_reveal: Option<(usize, bool)>,
     viewport_rows: u32,
     /// The viewport's height in rows, fractional (`viewport_rows` is its floor).
     pub(crate) viewport_extent: f32,
@@ -284,6 +287,7 @@ impl Editor {
             wrap_request: None,
             language: info,
             scroll_row: 0.0,
+            pending_reveal: None,
             viewport_rows: 40,
             viewport_extent: 40.0,
             cursor_history: Vec::new(),
@@ -692,6 +696,13 @@ impl Editor {
     /// top), or, with `editor.scrollBeyondLastLine` off, to where the last row is at the
     /// bottom of the viewport.
     pub fn set_scroll_row(&mut self, row: f32) {
+        self.pending_reveal = None;
+        self.scroll_row_internal(row);
+    }
+
+    /// [`Editor::set_scroll_row`] for a scroll the editor makes itself: a reveal waiting for
+    /// the wrap stays.
+    pub(crate) fn scroll_row_internal(&mut self, row: f32) {
         let last = self.display_map.row_count(&self.rope()).saturating_sub(1);
         let mut max = self.layout_row(last);
         if !self.options.scroll_beyond_last_line {
@@ -725,7 +736,7 @@ impl Editor {
         }
         self.viewport_rows = rows;
         self.viewport_extent = extent;
-        self.set_scroll_row(self.scroll_row);
+        self.scroll_row_internal(self.scroll_row);
     }
 
     /// Scroll so the primary cursor's row is visible.

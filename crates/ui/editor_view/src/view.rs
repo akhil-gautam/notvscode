@@ -675,12 +675,12 @@ impl EditorView {
         map: impl Fn(usize) -> usize,
         cx: &mut Context<Self>,
     ) {
-        let (old, new) = (self.editor.rope(), editor.rope());
-        let row = self.editor.scroll_row();
-        // Diff panes do not wrap or fold, so a row is a line.
-        let top = old.line_to_byte(row.max(0.0) as usize);
-        let line = new.byte_to_line(map(top));
-        editor.set_scroll_row(line as f32 + row.fract());
+        // The top line is a text position: the replacement wraps and folds as this editor
+        // does (a diff pane's text is wrapped and folded like any other) before it is placed.
+        let mut top = self.editor.view_top();
+        top.offset = map(top.offset);
+        editor.apply_display_carry(&self.editor.display_carry());
+        editor.set_view_top(top);
         let selections = self.editor.selections();
         let ranges = selections
             .ranges()

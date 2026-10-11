@@ -4109,6 +4109,7 @@ dependencies = [
  "nv_agent_panel",
  "nv_agents",
  "nv_command",
+ "nv_display",
  "nv_editor",
  "nv_editor_view",
  "nv_fake_agent",

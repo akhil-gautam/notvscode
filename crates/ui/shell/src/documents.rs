@@ -1931,7 +1931,9 @@ impl Workbench {
             }
         };
         let path = doc.path.clone().unwrap_or_default();
-        // Each view keeps its own cursor and scroll.
+        // Each view keeps its own cursor, folds, wrap and top line. The top is a text position,
+        // not a scroll row: the new editor's rows are not the old one's until it is wrapped
+        // and folded the same way (VS Code saves `firstPosition`, a model position).
         let kept: Vec<_> = doc
             .views()
             .map(|(_, view)| {
@@ -1939,7 +1941,7 @@ impl Workbench {
                 let ed = v.editor();
                 (
                     ed.selections().primary().range(),
-                    ed.scroll_row(),
+                    (ed.view_top(), ed.display_carry()),
                     v.scroll_x(),
                 )
             })
@@ -1947,15 +1949,16 @@ impl Workbench {
         self.install_loaded(ix, &path, loaded, cx);
         // `install_loaded` keeps the views in order and in place.
         let views: Vec<_> = self.documents[ix].views().map(|(_, v)| v.clone()).collect();
-        for (view, (selection, scroll_row, scroll_x)) in views.into_iter().zip(kept) {
+        for (view, (selection, (top, carry), scroll_x)) in views.into_iter().zip(kept) {
             view.update(cx, |v, cx| {
                 v.update_editor(cx, |ed| {
+                    ed.apply_display_carry(&carry);
                     let rope = ed.rope();
                     let len = rope.len_bytes();
                     let clip = |o: usize| rope.clip(o.min(len), nv_text::Bias::Left);
                     let (a, b) = (clip(selection.start), clip(selection.end));
                     ed.set_selections(nv_text::Selections::single(nv_text::SelRange::new(a, b)));
-                    ed.set_scroll_row(scroll_row);
+                    ed.set_view_top(top);
                 });
                 v.set_scroll_x(scroll_x, cx);
             });
