@@ -15,6 +15,18 @@ fn main() {
         eprintln!("keyboard_ffi: SKIPPED: no uchr layout for input source {id:?}");
         return;
     };
+    assert!(layout.keys().iter().any(|k| k.code == "IntlBackslash"));
+    // The option layers are read (the `UCKeyTranslate` call must not panic on any key); most
+    // keys type something else there on the macOS layouts.
+    let optioned = layout
+        .keys()
+        .iter()
+        .filter(|k| !k.with_alt_gr.is_empty())
+        .count();
+    assert!(
+        optioned >= 20,
+        "only {optioned} keys type on the option layer"
+    );
     println!("keyboard_ffi: input source {id:?}");
     assert_eq!(layout.keys().len(), MAC_KEY_CODES.len());
     let typed = layout.keys().iter().filter(|k| !k.value.is_empty()).count();
@@ -27,8 +39,16 @@ fn main() {
         .count();
     assert!(shifted >= 40, "only {shifted} keys change with shift");
     if id.as_deref() == Some("com.apple.keylayout.US") {
-        // On US the live table is the literal one, key for key.
-        assert_eq!(layout.keys(), KeyboardLayout::us().keys());
+        // On US the live table is the literal one, key for key, in the plain and shift
+        // layers (the literal has no option layers; the live ISO key types its own).
+        let layers = |l: &KeyboardLayout| -> Vec<(String, String, String)> {
+            l.keys()
+                .iter()
+                .filter(|k| k.code != "IntlBackslash")
+                .map(|k| (k.code.to_string(), k.value.clone(), k.with_shift.clone()))
+                .collect()
+        };
+        assert_eq!(layers(&layout), layers(&KeyboardLayout::us()));
         // What gpui reports for shift+cmd+1 and shift+cmd+] (Open Next Editor) on US.
         for (key, chord) in [("!", "shift+cmd+1"), ("}", "shift+cmd+]")] {
             let chords = layout.chords(key, false, false, false, true);

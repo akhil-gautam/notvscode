@@ -105,7 +105,15 @@ pub fn to_chords(ks: &Keystroke, layout: &KeyboardLayout) -> Vec<KeyChord> {
     }
     let m = ks.modifiers;
     // gpui names keys in lowercase ("escape", "f1"); `chords` lowercases letters itself.
-    layout.chords(&ks.key, m.shift, m.control, m.alt, m.platform)
+    let mut chords = layout.chords(&ks.key, m.shift, m.control, m.alt, m.platform);
+    // AltGr is the chord ctrl+alt: what the key's option layer types decides first, as in VS
+    // Code (ctrl+option+L on German is `@`, which is shift+2 on US, not ctrl+alt+l).
+    if m.control && m.alt && !m.platform {
+        let mut first = layout.alt_gr_chords(&ks.key, m.shift);
+        first.append(&mut chords);
+        chords = first;
+    }
+    chords
 }
 
 /// [`to_chords`] on the US layout, best candidate only.
@@ -292,5 +300,55 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
                 window.refresh();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Modifiers;
+
+    fn ks(key: &str, modifiers: Modifiers) -> Keystroke {
+        Keystroke {
+            modifiers,
+            key: key.to_string(),
+            key_char: None,
+        }
+    }
+
+    fn strings(chords: Vec<KeyChord>) -> Vec<String> {
+        chords.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn ctrl_option_l_on_a_german_layout_prepends_the_altgr_chord() {
+        let de = KeyboardLayout::from_rows4(&[("l", ["l", "L", "@", ""])]);
+        let both = Modifiers {
+            control: true,
+            alt: true,
+            ..Modifiers::none()
+        };
+        assert_eq!(
+            strings(to_chords(&ks("l", both), &de)),
+            ["shift+2", "ctrl+alt+l"]
+        );
+    }
+
+    #[test]
+    fn option_alone_is_unchanged() {
+        let de = KeyboardLayout::from_rows4(&[("l", ["l", "L", "@", ""])]);
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::none()
+        };
+        assert_eq!(strings(to_chords(&ks("l", alt), &de)), ["alt+l"]);
+        // With cmd held the layer is not consulted either.
+        let all = Modifiers {
+            control: true,
+            alt: true,
+            platform: true,
+            ..Modifiers::none()
+        };
+        assert_eq!(strings(to_chords(&ks("l", all), &de)), ["ctrl+alt+cmd+l"]);
     }
 }

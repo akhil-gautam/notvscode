@@ -83,6 +83,8 @@ fn parse_chord(s: &str) -> Result<KeyChord, KeyParseError> {
 fn normalize_key(k: &str) -> String {
     match k {
         "esc" => "escape".into(),
+        // The ISO key, by scan code (`[IntlBackslash]`) or key code (`OEM_102`).
+        "[intlbackslash]" | "oem_102" => crate::layout::ISO_KEY_NAME.into(),
         "return" => "enter".into(),
         "del" => "delete".into(),
         "pgup" => "pageup".into(),
@@ -116,6 +118,7 @@ impl KeyChord {
             "pagedown" => "PageDown".to_string(),
             // `KeyCodeUtils.toString` names that are not just the key capitalised.
             "delete" => "Del".to_string(),
+            "intlbackslash" => crate::layout::ISO_KEY.to_string(),
             "pause" | "pausebreak" => "PauseBreak".to_string(),
             "capslock" => "CapsLock".to_string(),
             "scrolllock" => "ScrollLock".to_string(),

@@ -12,9 +12,8 @@ impl Global for KeyboardLayoutGlobal {}
 /// source. Falls back to US where the layout cannot be read (non-macOS, or an input source
 /// without key layout data).
 ///
-/// Not read: the ISO key (virtual key code 10, VS Code's `IntlBackslash`, which has no US
-/// name to bind) and the option layer (VS Code's `withAltGr`), which `KeyboardLayout` does
-/// not model yet.
+/// Read besides the plain and shift layers: the ISO key (virtual key code 10, VS Code's
+/// `IntlBackslash`) and the option layers (VS Code's `withAltGr` and `withShiftAltGr`).
 pub fn use_system_layout(cx: &mut App) {
     cx.set_global(KeyboardLayoutGlobal(system_layout()));
     cx.on_keyboard_layout_change(|cx| {
@@ -139,6 +138,7 @@ mod mac {
     const NO_MOD: u32 = 0;
     const CMD: u32 = 1;
     const SHIFT: u32 = 2;
+    const OPTION: u32 = 8;
     const K_UC_KEY_ACTION_DOWN: u16 = 0;
     // No `kUCKeyTranslateNoDeadKeysBit`: a dead key yields its spacing form below.
     const OPTIONS: u32 = 0;
@@ -206,6 +206,8 @@ mod mac {
                     code: name,
                     value: chars(*code, NO_MOD),
                     with_shift: chars(*code, SHIFT),
+                    with_alt_gr: chars(*code, OPTION),
+                    with_shift_alt_gr: chars(*code, OPTION | SHIFT),
                 })
                 .collect();
             // What gpui_macos names a key while cmd is down (`events.rs`): the cmd layer,
@@ -228,6 +230,7 @@ mod mac {
                         code: name,
                         value: cmd,
                         with_shift,
+                        ..Default::default()
                     }
                 })
                 .collect();

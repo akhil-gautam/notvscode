@@ -12,17 +12,26 @@
 use crate::KeyChord;
 
 /// One physical key: its US name (VS Code's key name at that position on a US keyboard)
-/// and the characters it types unshifted and with shift on the current layout.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// and the characters it types on the current layout: unshifted, with shift, and on the
+/// option layers (VS Code's `withAltGr` and `withShiftAltGr`; AltGr is the chord ctrl+alt).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PhysicalKey {
     pub code: &'static str,
     pub value: String,
     pub with_shift: String,
+    pub with_alt_gr: String,
+    pub with_shift_alt_gr: String,
 }
+
+/// The ISO key, left of `z` on ISO keyboards (VS Code's scan code `IntlBackslash`, key code
+/// `OEM_102`). It has no name on a US keyboard, so a binding names it by scan code.
+pub const ISO_KEY: &str = "IntlBackslash";
+/// How a chord's key spells it (keys of a chord are lower case).
+pub const ISO_KEY_NAME: &str = "intlbackslash";
 
 /// macOS virtual key code → US key name, for the keys whose character depends on the
 /// layout. (Enter, arrows, F-keys, … are layout-independent and never looked up.)
-pub const MAC_KEY_CODES: [(u16, &str); 47] = [
+pub const MAC_KEY_CODES: [(u16, &str); 48] = [
     (0, "a"),
     (1, "s"),
     (2, "d"),
@@ -33,6 +42,7 @@ pub const MAC_KEY_CODES: [(u16, &str); 47] = [
     (7, "x"),
     (8, "c"),
     (9, "v"),
+    (10, "IntlBackslash"),
     (11, "b"),
     (12, "q"),
     (13, "w"),
@@ -140,6 +150,16 @@ fn us_key_for(c: &str) -> Option<(&'static str, bool)> {
     })
 }
 
+fn iso_key(layers: [&str; 4]) -> PhysicalKey {
+    PhysicalKey {
+        code: ISO_KEY,
+        value: layers[0].to_string(),
+        with_shift: layers[1].to_string(),
+        with_alt_gr: layers[2].to_string(),
+        with_shift_alt_gr: layers[3].to_string(),
+    }
+}
+
 fn is_digit_or_letter(code: &str) -> bool {
     code.len() == 1 && code.as_bytes()[0].is_ascii_alphanumeric()
 }
@@ -150,30 +170,65 @@ fn is_digit_or_letter(code: &str) -> bool {
 struct Mapping {
     unshifted: Vec<(bool, &'static str)>,
     shifted: Vec<(bool, &'static str)>,
+    /// What ctrl+alt (AltGr) and ctrl+shift+alt on this key stand for: the US chord of the
+    /// character the option layer types (`withAltGr`, `withShiftAltGr`).
+    alt_gr: Vec<(bool, &'static str)>,
+    shift_alt_gr: Vec<(bool, &'static str)>,
+}
+
+/// `registerIfUnknown`: digit and letter targets stack (unless already present); any other
+/// target only lands on a combo that has nothing yet.
+fn register_into(list: &mut Vec<(bool, &'static str)>, target: (bool, &'static str)) {
+    if is_digit_or_letter(target.1) {
+        if list.contains(&target) {
+            return;
+        }
+    } else if !list.is_empty() {
+        return;
+    }
+    list.insert(0, target);
 }
 
 impl Mapping {
-    /// `registerIfUnknown`: digit and letter targets stack (unless already present); any
-    /// other target only lands on a combo that has nothing yet.
     fn register(&mut self, shift: bool, target: (bool, &'static str)) {
-        let list = if shift {
-            &mut self.shifted
-        } else {
-            &mut self.unshifted
-        };
-        if is_digit_or_letter(target.1) {
-            if list.contains(&target) {
-                return;
-            }
-        } else if !list.is_empty() {
-            return;
-        }
-        list.insert(0, target);
+        register_into(
+            if shift {
+                &mut self.shifted
+            } else {
+                &mut self.unshifted
+            },
+            target,
+        );
     }
 }
 
 fn build(keys: &[PhysicalKey]) -> Vec<Mapping> {
     let mut maps = vec![Mapping::default(); keys.len()];
+    // The option layers first (the bundle registers them before the others, and the first
+    // registration of a combo wins), scan codes in descending order. A layer character that
+    // equals a lower layer's, or that no US key types, registers nothing.
+    for (key, map) in keys.iter().zip(&mut maps).rev() {
+        let (c, a, s, v) = (
+            &key.with_shift_alt_gr,
+            &key.with_alt_gr,
+            &key.with_shift,
+            &key.value,
+        );
+        if c == a || c == s || c == v {
+            continue;
+        }
+        if let Some((code, needs_shift)) = us_key_for(c) {
+            register_into(&mut map.shift_alt_gr, (needs_shift, code));
+        }
+    }
+    for (key, map) in keys.iter().zip(&mut maps).rev() {
+        if key.with_alt_gr == key.with_shift || key.with_alt_gr == key.value {
+            continue;
+        }
+        if let Some((code, needs_shift)) = us_key_for(&key.with_alt_gr) {
+            register_into(&mut map.alt_gr, (needs_shift, code));
+        }
+    }
     // Characters typed with shift.
     for (key, map) in keys.iter().zip(&mut maps) {
         if key.with_shift == key.value {
@@ -250,7 +305,9 @@ impl KeyboardLayout {
                     code,
                     value: v.to_string(),
                     with_shift: s.to_string(),
+                    ..Default::default()
                 })
+                .chain([iso_key(["", "", "", ""])])
                 .collect(),
             None,
         )
@@ -259,21 +316,37 @@ impl KeyboardLayout {
     /// Builds a layout from `(US key name, unshifted, shifted)` rows; keys not listed type
     /// what they type on US.
     pub fn from_rows(rows: &[(&str, &str, &str)]) -> KeyboardLayout {
-        let keys = US
+        let rows: Vec<(&str, [&str; 4])> = rows
             .iter()
-            .map(|(code, v, s)| match rows.iter().find(|r| r.0 == *code) {
-                Some((_, value, shifted)) => PhysicalKey {
+            .map(|(k, v, s)| (*k, [*v, *s, "", ""]))
+            .collect();
+        KeyboardLayout::from_rows4(&rows)
+    }
+
+    /// Like [`KeyboardLayout::from_rows`] with all four layers per key: `(US key name,
+    /// [value, shift, alt_gr, shift_alt_gr])`. The ISO key is named [`ISO_KEY`]; it types
+    /// nothing unless listed.
+    pub fn from_rows4(rows: &[(&str, [&str; 4])]) -> KeyboardLayout {
+        let row = |code: &str| rows.iter().find(|r| r.0 == code).map(|r| r.1);
+        let mut keys: Vec<PhysicalKey> = US
+            .iter()
+            .map(|(code, v, s)| match row(code) {
+                Some(layers) => PhysicalKey {
                     code,
-                    value: value.to_string(),
-                    with_shift: shifted.to_string(),
+                    value: layers[0].to_string(),
+                    with_shift: layers[1].to_string(),
+                    with_alt_gr: layers[2].to_string(),
+                    with_shift_alt_gr: layers[3].to_string(),
                 },
                 None => PhysicalKey {
                     code,
                     value: v.to_string(),
                     with_shift: s.to_string(),
+                    ..Default::default()
                 },
             })
             .collect();
+        keys.push(iso_key(row(ISO_KEY).unwrap_or_default()));
         KeyboardLayout::new(keys, None)
     }
 
@@ -340,9 +413,54 @@ impl KeyboardLayout {
         } else {
             &map.unshifted
         };
-        if targets.is_empty() {
-            return vec![chord(shift, key)];
+        let mut chords: Vec<KeyChord> = if targets.is_empty() {
+            vec![chord(shift, key)]
+        } else {
+            targets.iter().map(|(s, code)| chord(*s, code)).collect()
+        };
+        // The ISO key can be bound by its scan code, `[IntlBackslash]`.
+        if table.keys[i].code == ISO_KEY {
+            chords.push(chord(shifted, ISO_KEY_NAME));
         }
-        targets.iter().map(|(s, code)| chord(*s, code)).collect()
+        chords
+    }
+
+    /// The US chords that ctrl+alt (ctrl+shift+alt with `shift`) on the physical key that
+    /// types `key` stands for, best first; empty when the key has no AltGr registration. The
+    /// chord is the character the option layer types, so it carries no ctrl or alt.
+    pub fn alt_gr_chords(&self, key: &str, shift: bool) -> Vec<KeyChord> {
+        let lower = key.to_lowercase();
+        let found = self
+            .plain
+            .keys
+            .iter()
+            .position(|k| k.value == key || k.value == lower)
+            .map(|i| (i, shift))
+            .or_else(|| {
+                self.plain
+                    .keys
+                    .iter()
+                    .position(|k| !k.with_shift.is_empty() && k.with_shift == key)
+                    .map(|i| (i, true))
+            });
+        let Some((i, shifted)) = found else {
+            return Vec::new();
+        };
+        let map = &self.plain.maps[i];
+        let targets = if shifted {
+            &map.shift_alt_gr
+        } else {
+            &map.alt_gr
+        };
+        targets
+            .iter()
+            .map(|(s, code)| KeyChord {
+                ctrl: false,
+                alt: false,
+                shift: *s,
+                cmd: false,
+                key: code.to_string(),
+            })
+            .collect()
     }
 }
