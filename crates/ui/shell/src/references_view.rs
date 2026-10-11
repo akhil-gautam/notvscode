@@ -54,11 +54,29 @@ pub struct ReferencesView {
     selected: Option<RefRow>,
     epoch: u64,
     pub(crate) focus: FocusHandle,
+    /// The tree has the keyboard (kept by its focus and blur events, for the context keys).
+    pub(crate) focused: bool,
+    _focus_subscriptions: Vec<gpui::Subscription>,
     scroll: UniformListScrollHandle,
 }
 
 impl ReferencesView {
-    fn new(kind: GotoKind, cx: &mut Context<Workbench>) -> Self {
+    fn new(kind: GotoKind, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
+        let focus = cx.focus_handle();
+        let subscriptions = vec![
+            cx.on_focus(&focus, window, |wb: &mut Workbench, _, cx| {
+                if let Some(view) = &mut wb.references {
+                    view.focused = true;
+                }
+                cx.notify();
+            }),
+            cx.on_blur(&focus, window, |wb: &mut Workbench, _, cx| {
+                if let Some(view) = &mut wb.references {
+                    view.focused = false;
+                }
+                cx.notify();
+            }),
+        ];
         ReferencesView {
             kind,
             origin: None,
@@ -67,7 +85,9 @@ impl ReferencesView {
             expanded: HashSet::new(),
             selected: None,
             epoch: 0,
-            focus: cx.focus_handle(),
+            focus,
+            focused: false,
+            _focus_subscriptions: subscriptions,
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -235,7 +255,7 @@ impl Workbench {
         };
         let view = self
             .references
-            .get_or_insert_with(|| ReferencesView::new(kind, cx));
+            .get_or_insert_with(|| ReferencesView::new(kind, window, cx));
         // A search of another type starts without the old message.
         if view.kind != kind {
             view.model = None;

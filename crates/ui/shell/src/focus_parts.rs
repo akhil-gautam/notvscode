@@ -105,6 +105,7 @@ impl Workbench {
         keys.set_bool("inZenMode", self.zen_mode_active());
         let in_side_bar = self.explorer_focused
             || self.open_editors.focused
+            || self.references.as_ref().is_some_and(|v| v.focused)
             || self.search.as_ref().is_some_and(|s| s.focused)
             || self
                 .scm

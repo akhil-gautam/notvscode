@@ -266,3 +266,19 @@ fn clear_and_refresh_are_in_the_palette_while_the_view_has_a_result(cx: &mut Tes
         "{after:?}"
     );
 }
+
+#[gpui::test]
+fn the_references_view_counts_as_the_side_bar_for_the_side_bar_focus_key(cx: &mut TestAppContext) {
+    // F6 and Cmd+0 already treat the References view as the side bar (`focused_part`); the
+    // `sideBarFocus` key (what `sideBarFocus`-gated bindings read) must agree.
+    let h = two_files(cx);
+    assert!(
+        !h.context_true(cx, "sideBarFocus"),
+        "the editor has the focus"
+    );
+    keys(&h, cx, "shift-alt-f12");
+    until(cx, "the result", |cx| has_message(&h, cx));
+    assert!(h.context_true(cx, "sideBarFocus"), "the view has the focus");
+    command(&h, cx, "workbench.action.focusActiveEditorGroup");
+    assert!(!h.context_true(cx, "sideBarFocus"), "and gives it back");
+}
