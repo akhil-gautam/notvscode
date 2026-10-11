@@ -500,10 +500,15 @@ impl Workbench {
             crate::folder::update_storage(cx, |s| s.rename_editor_history(&folder, from, to));
         }
         let mut moved = Vec::new();
+        let mut rekeyed = Vec::new();
         for doc in &mut self.documents {
             let Some(path) = doc.path_after_move(from, from_key, to) else {
                 continue;
             };
+            // Its backup is under the old path: it moves to the new one.
+            if let Some(old) = doc.path.clone() {
+                rekeyed.push((doc.id, nv_workspace::backup::BackupKey::File(old)));
+            }
             if doc.key.is_some() {
                 doc.key = Some(dedupe_key(&path));
             }
@@ -511,6 +516,12 @@ impl Workbench {
             doc.retarget_saves(doc.path.clone().as_deref(), from, to, &path);
             doc.path = Some(path);
             moved.push(doc.id);
+        }
+        for (id, old) in rekeyed {
+            self.backup_key_changed(id, Some(old), cx);
+            if self.doc(id).is_some_and(|d| d.is_dirty(cx)) {
+                self.schedule_backup(id, window, cx);
+            }
         }
         // A move across volumes copies the file, which gives it a new modification time:
         // take its stamp again, or the first save would find the file "newer".

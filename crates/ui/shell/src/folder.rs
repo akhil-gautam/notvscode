@@ -246,10 +246,14 @@ impl Workbench {
         }
         if self.folder.as_ref() == Some(&folder) {
             // The chat keeps working in it.
-            return self.open_folder_now(folder, window, cx);
+            self.open_folder_now(folder, window, cx);
+            self.restore_backups(window, cx);
+            return;
         }
         crate::chat::confirm_workspace_change(self, window, cx, move |wb, window, cx| {
-            wb.open_folder_now(folder, window, cx)
+            wb.open_folder_now(folder, window, cx);
+            // The folder's unsaved text comes back (`restoreBackups` of the new workspace).
+            wb.restore_backups(window, cx);
         });
     }
 

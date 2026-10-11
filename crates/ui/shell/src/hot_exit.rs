@@ -4,6 +4,7 @@
 //! (so no question is asked about them), the others go to the save-confirm dialog, and the next
 //! start brings every backed-up document back dirty.
 use crate::{
+    dialog::{DialogButton, DialogIcon, DialogSpec},
     documents::{DocId, update_workbench},
     save_actions::SaveOptions,
     workbench::Workbench,
@@ -11,7 +12,7 @@ use crate::{
 use gpui::{App, Context, Global, PromptLevel, Window};
 use nv_workspace::backup::{BackupKey, BackupMeta, BackupStore};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -22,6 +23,8 @@ pub use nv_settings::HotExit;
 /// A dirty document is backed up this long after its last edit (the bundle's backup
 /// scheduler delay for text files).
 pub const BACKUP_DELAY: Duration = Duration::from_millis(1000);
+/// The delay for a file with a short auto save delay (`DEFAULT_BACKUP_SCHEDULE_DELAYS.delayed`).
+pub const BACKUP_DELAY_SHORT_AUTO_SAVE: Duration = Duration::from_millis(2000);
 /// The modal "taking a bit longer..." appears after this long (`withProgress` `delay`).
 pub const PROGRESS_DELAY: Duration = Duration::from_millis(800);
 
@@ -65,15 +68,26 @@ pub enum ShutdownReason {
     Load = 4,
 }
 
-/// Which of a window's dirty documents are backed up for a shutdown.
+/// Which of a window's dirty documents are backed up for a shutdown. The bundle's
+/// `shouldBackupBeforeShutdown` has a third answer, "only the working copies with
+/// `capabilities & 4`", and that bit is the scratchpad (an untitled model has `capabilities = 2`,
+/// WB offset 4685351): notvscode has no scratchpads, so it selects nothing, and a dirty
+/// untitled buffer is asked about instead (`confirmBeforeShutdown`), never silently backed up
+/// for a window that will not come back.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BackupSet {
     All,
-    UntitledOnly,
     Nothing,
 }
 
-/// `shouldBackupBeforeShutdown`.
+/// `shouldBackupBeforeShutdown` (WB offset 19416065), row by row:
+/// - hot exit `off`: `[]`.
+/// - Close (reason 1): a folder with `onExitAndWindowClose` is everything; otherwise, on macOS
+///   or with several windows, a folder window backs up the scratchpads and an empty window
+///   `[]` (both nothing here); the last window of Windows or Linux backs up everything.
+/// - Quit (2) and Reload (3): everything.
+/// - Load (4): a folder with `onExitAndWindowClose` is everything, another folder window the
+///   scratchpads (nothing), an empty window `[]`.
 pub fn backup_set(
     reason: ShutdownReason,
     hot_exit: HotExit,
@@ -90,24 +104,39 @@ pub fn backup_set(
             if has_folder && hot_exit == HotExit::OnExitAndWindowClose {
                 BackupSet::All
             } else if is_mac || window_count > 1 {
-                if has_folder {
-                    BackupSet::UntitledOnly
-                } else {
-                    BackupSet::Nothing
-                }
+                BackupSet::Nothing
             } else {
                 BackupSet::All
             }
         }
         ShutdownReason::Load => {
-            if !has_folder {
-                BackupSet::Nothing
-            } else if hot_exit == HotExit::OnExitAndWindowClose {
+            if has_folder && hot_exit == HotExit::OnExitAndWindowClose {
                 BackupSet::All
             } else {
-                BackupSet::UntitledOnly
+                BackupSet::Nothing
             }
         }
+    }
+}
+
+/// `getBackupScheduleDelay`: a file whose auto save fires within a second backs up after two
+/// (the auto save usually writes it first), everything else after one.
+pub fn backup_schedule_delay(
+    untitled: bool,
+    auto_save: nv_settings::AutoSave,
+    auto_save_delay_ms: u64,
+    auto_save_when_no_errors: bool,
+    out_of_workspace_only: bool,
+) -> Duration {
+    let short = !untitled
+        && auto_save == nv_settings::AutoSave::AfterDelay
+        && auto_save_delay_ms <= 1000
+        && !auto_save_when_no_errors
+        && !out_of_workspace_only;
+    if short {
+        BACKUP_DELAY_SHORT_AUTO_SAVE
+    } else {
+        BACKUP_DELAY
     }
 }
 
@@ -163,6 +192,11 @@ pub fn save_confirm_text(names: &[String]) -> SaveConfirm {
 struct Backups(BackupStore);
 impl Global for Backups {}
 
+/// Tests only: every backup of a shutdown waits this long (on the clock the test controls)
+/// before it is written, which is how a slow disk is made.
+struct SlowBackups(Duration);
+impl Global for SlowBackups {}
+
 /// Backs up under `root` (`<user data>/Backups`) unless `enabled` is false: the parity capture
 /// (`NOTVSCODE_WINDOW_BOUNDS`) writes no session and no backups.
 pub fn install_backups(cx: &mut App, root: PathBuf, enabled: bool) {
@@ -171,11 +205,26 @@ pub fn install_backups(cx: &mut App, root: PathBuf, enabled: bool) {
     }
 }
 
-/// Removes the backups of windows that are not `keep` (ids in the saved session).
-pub fn prune_backups(cx: &App, keep: &[String]) {
+/// Startup housekeeping: folders without a whole backup go. Nothing else is ever deleted at
+/// startup: a folder workspace's backups wait until that folder is opened again, and an empty
+/// window's come back in an empty window (the bundle's `BackupMainService`).
+pub fn prune_backups(cx: &App) {
     if let Some(b) = cx.try_global::<Backups>() {
-        b.0.prune_unreferenced(keep);
+        b.0.prune_empty();
     }
+}
+
+/// The ids of the windows without a folder that have backups: each opens again at launch.
+pub fn empty_window_backups(cx: &App) -> Vec<String> {
+    cx.try_global::<Backups>()
+        .map(|b| b.0.empty_window_ids())
+        .unwrap_or_default()
+}
+
+/// Tests only: backups of a shutdown take `delay` of the test clock.
+#[doc(hidden)]
+pub fn slow_backups_for_tests(cx: &mut App, delay: Duration) {
+    cx.set_global(SlowBackups(delay));
 }
 
 /// A restored document's backup, waiting for its file's text.
@@ -185,6 +234,11 @@ pub(crate) struct HotExitState {
     /// backup without a context at hand).
     store: Option<BackupStore>,
     pending: HashMap<PathBuf, (BackupMeta, String)>,
+    /// The keys of this window's backups that are on disk and have not been brought back
+    /// (yet): nothing discards them. The bundle's `unrestoredBackups`.
+    unrestored: HashSet<BackupKey>,
+    /// The backup folders already restored in this window.
+    restored_dirs: HashSet<String>,
 }
 
 fn ms_of(time: std::time::SystemTime) -> Option<i64> {
@@ -193,10 +247,14 @@ fn ms_of(time: std::time::SystemTime) -> Option<i64> {
 }
 
 impl Workbench {
-    /// The folder name of this window's backups.
+    /// The folder name of this window's backups: the folder's own when one is open (so
+    /// whichever window opens it next finds them), else the window's id.
     #[doc(hidden)]
-    pub fn backup_id(&self) -> &str {
-        &self.session.backup_id
+    pub fn backup_id(&self) -> String {
+        match &self.folder {
+            Some(folder) => nv_workspace::backup::folder_dir(folder),
+            None => self.session.backup_id.clone(),
+        }
     }
 
     /// The store to back up to, when hot exit is on and the process has one.
@@ -209,7 +267,7 @@ impl Workbench {
         store
     }
 
-    fn backup_key(&self, id: DocId) -> Option<BackupKey> {
+    pub(crate) fn backup_key(&self, id: DocId) -> Option<BackupKey> {
         let d = self.doc(id)?;
         match (&d.path, d.untitled) {
             (Some(path), _) => Some(BackupKey::File(path.clone())),
@@ -219,8 +277,8 @@ impl Workbench {
     }
 
     /// An edit reached document `id`: its backup is made [`BACKUP_DELAY`] after the last one
-    /// (one timer per document: an edit restarts it). A document that is clean again has
-    /// none.
+    /// (one timer per document, kept on it: an edit replaces it, a save, revert or close drops
+    /// it).
     pub(crate) fn schedule_backup(
         &mut self,
         id: DocId,
@@ -230,34 +288,80 @@ impl Workbench {
         if self.backup_store(cx).is_none() {
             return;
         }
-        let Some(doc) = self.doc_mut(id) else { return };
-        doc.backup_epoch += 1;
-        let epoch = doc.backup_epoch;
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(BACKUP_DELAY).await;
-            let job = update_workbench(&this, cx, move |wb, _, cx| {
-                if wb.doc(id).is_none_or(|d| d.backup_epoch != epoch) {
-                    return None;
-                }
+        let files = &self.settings.settings().files;
+        let delay = match self.doc(id) {
+            Some(d) => backup_schedule_delay(
+                d.path.is_none(),
+                files.auto_save,
+                files.auto_save_delay,
+                files.auto_save_when_no_errors,
+                files.auto_save_workspace_files_only
+                    && !d
+                        .path
+                        .as_deref()
+                        .zip(self.folder.as_deref())
+                        .is_some_and(|(p, f)| p.starts_with(f)),
+            ),
+            None => return,
+        };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            update_workbench(&this, cx, move |wb, window, cx| {
                 if wb.doc(id).is_some_and(|d| !d.is_dirty(cx)) {
-                    wb.discard_backup(id, cx);
-                    return None;
+                    // Clean again (undone to the saved text): no backup, unless it is one
+                    // that was never brought back.
+                    let store = wb.backup_store(cx);
+                    wb.discard_backup_with(id, store, false);
+                } else if let Some(job) = wb.backup_job(id, cx) {
+                    wb.write_backup(job, window, cx);
                 }
-                wb.backup_job(id, cx)
             })
-            .await
-            .flatten();
-            if let Some(job) = job {
-                let written = cx
-                    .background_executor()
-                    .spawn(async move { job.run() })
-                    .await;
-                if let Err(err) = written {
-                    tracing::warn!(%err, "backing up failed");
-                }
+            .await;
+        });
+        if let Some(doc) = self.doc_mut(id) {
+            doc.backup_timer = Some(task);
+        }
+    }
+
+    /// Writes `job` on a background thread. The write is not tied to the timer that started
+    /// it: a later edit replaces the timer, never a write in flight, and when the write ends
+    /// the document is looked at again (saved or closed meanwhile: the file just written is
+    /// removed, so a backup never outlives its need).
+    fn write_backup(&mut self, job: BackupJob, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, store, dir, key) = (
+            job.id,
+            job.store.clone(),
+            job.window.clone(),
+            job.key.clone(),
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let written = cx
+                .background_executor()
+                .spawn(async move { job.run() })
+                .await;
+            if let Err(err) = &written {
+                tracing::warn!(%err, "backing up failed");
             }
+            update_workbench(&this, cx, move |wb, _, cx| {
+                let clean = wb.doc(id).is_none_or(|d| !d.is_dirty(cx));
+                if clean {
+                    store.discard(&dir, &key);
+                } else if written.is_ok() {
+                    wb.discard_stale_backups(id, &store, &dir);
+                }
+            })
+            .await;
         })
         .detach();
+    }
+
+    /// The keys document `id` was backed up under before they changed (Save As, rename) go,
+    /// now that its text is backed up under the new one.
+    fn discard_stale_backups(&mut self, id: DocId, store: &BackupStore, dir: &str) {
+        let Some(doc) = self.doc_mut(id) else { return };
+        for key in std::mem::take(&mut doc.stale_backups) {
+            store.discard(dir, &key);
+        }
     }
 
     /// What it takes to write document `id`'s backup now.
@@ -279,32 +383,76 @@ impl Workbench {
         Some(BackupJob {
             id,
             store,
-            window: self.session.backup_id.clone(),
+            window: self.backup_id(),
             key,
             meta,
             rope: editor.rope(),
         })
     }
 
-    /// Document `id` was saved, reverted or closed: no backup is pending or kept for it.
+    /// Document `id` was saved or reverted: no backup is pending or kept for it (under its
+    /// key now, nor under any it had).
     pub(crate) fn discard_backup(&mut self, id: DocId, cx: &App) {
         let store = self.backup_store(cx);
-        self.discard_backup_with(id, store);
+        self.discard_backup_with(id, store, true);
     }
 
-    pub(crate) fn discard_backup_with(&mut self, id: DocId, store: Option<BackupStore>) {
-        if let Some(doc) = self.doc_mut(id) {
-            doc.backup_epoch += 1;
+    fn discard_backup_with(&mut self, id: DocId, store: Option<BackupStore>, restored_only: bool) {
+        let dir = self.backup_id();
+        let key = self.backup_key(id);
+        // A backup that was never brought back stays through a close (nothing was lost by
+        // the close); an explicit save or revert makes it moot.
+        if let Some(key) = key.as_ref().filter(|_| !restored_only)
+            && self.hot_exit.unrestored.contains(key)
+        {
+            if let Some(doc) = self.doc_mut(id) {
+                doc.backup_timer = None;
+            }
+            return;
         }
-        if let (Some(store), Some(key)) = (store, self.backup_key(id)) {
-            store.discard(&self.session.backup_id, &key);
+        if let Some(key) = &key {
+            self.hot_exit.unrestored.remove(key);
+        }
+        let Some(doc) = self.doc_mut(id) else { return };
+        doc.backup_timer = None;
+        let stale = std::mem::take(&mut doc.stale_backups);
+        if let Some(store) = store {
+            for key in key.iter().chain(&stale) {
+                store.discard(&dir, key);
+            }
         }
     }
 
     /// The document is going away (its last tab closed).
     pub(crate) fn discard_backup_of_closed(&mut self, id: DocId) {
         let store = self.hot_exit.store.clone();
-        self.discard_backup_with(id, store);
+        self.discard_backup_with(id, store, false);
+    }
+
+    /// Document `id` now has another backup key (Save As, rename, move): the old key's backup
+    /// goes once the text is backed up under the new one (the caller schedules that backup). A
+    /// clean document has none.
+    pub(crate) fn backup_key_changed(
+        &mut self,
+        id: DocId,
+        old: Option<BackupKey>,
+        cx: &mut Context<Self>,
+    ) {
+        let new = self.backup_key(id);
+        if old == new {
+            return;
+        }
+        let store = self.backup_store(cx);
+        if let Some(old) = old {
+            self.hot_exit.unrestored.remove(&old);
+            if self.doc(id).is_some_and(|d| !d.is_dirty(cx)) {
+                if let Some(store) = &store {
+                    store.discard(&self.backup_id(), &old);
+                }
+            } else if let Some(doc) = self.doc_mut(id) {
+                doc.stale_backups.push(old);
+            }
+        }
     }
 
     /// The window is closing or the app quitting (`handleModifiedBeforeShutdown`): the
@@ -317,11 +465,65 @@ impl Workbench {
         cx: &mut Context<Self>,
         proceed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        // `onFinalBeforeShutdown`: pending backup operations are cancelled first, so no
+        // timer writes beside the shutdown's own backups.
+        for doc in &mut self.documents {
+            doc.backup_timer = None;
+        }
+        // `onBeforeShutdownWithModified`: what auto save covers is saved first.
+        let files = &self.settings.settings().files;
+        let covered: Vec<DocId> = if files.auto_save == nv_settings::AutoSave::Off {
+            Vec::new()
+        } else {
+            self.documents
+                .iter()
+                .filter(|d| d.auto_saves() && d.is_dirty(cx) && self.auto_save_allowed(d.id))
+                .map(|d| d.id)
+                .collect()
+        };
+        if covered.is_empty() {
+            self.confirm_shutdown_now(reason, window, cx, proceed);
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            for id in covered {
+                let saved = update_workbench(&this, cx, move |wb, window, cx| {
+                    wb.save_document_with(
+                        id,
+                        false,
+                        SaveOptions {
+                            skip_participants: true,
+                            ..SaveOptions::auto(nv_editor::save_actions::SaveReason::AutoAfterDelay)
+                        },
+                        window,
+                        cx,
+                    )
+                })
+                .await;
+                if let Some(saved) = saved {
+                    saved.await;
+                }
+            }
+            update_workbench(&this, cx, move |wb, window, cx| {
+                wb.confirm_shutdown_now(reason, window, cx, proceed)
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    fn confirm_shutdown_now(
+        &mut self,
+        reason: ShutdownReason,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        proceed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let Some(store) = self.backup_store(cx) else {
             self.confirm_dirty(window, cx, proceed);
             return;
         };
-        let backup_id = self.session.backup_id.clone();
+        let backup_id = self.backup_id();
         let dirty: Vec<DocId> = self
             .documents
             .iter()
@@ -329,7 +531,10 @@ impl Workbench {
             .map(|d| d.id)
             .collect();
         if dirty.is_empty() {
-            store.discard_window(&backup_id);
+            // Nothing is unsaved: the backups that were brought back have served. The ones
+            // that were not stay (`noVeto({except: unrestoredBackups})`).
+            let keep: Vec<BackupKey> = self.hot_exit.unrestored.iter().cloned().collect();
+            store.discard_window_except(&backup_id, &keep);
             proceed(self, window, cx);
             return;
         }
@@ -340,33 +545,32 @@ impl Workbench {
             cfg!(target_os = "macos"),
             cx.windows().len(),
         );
-        let wanted: Vec<DocId> = dirty
-            .iter()
-            .copied()
-            .filter(|id| match set {
-                BackupSet::All => true,
-                BackupSet::UntitledOnly => self
-                    .doc(*id)
-                    .is_some_and(|d| d.untitled.is_some() || d.new_file),
-                BackupSet::Nothing => false,
-            })
-            .collect();
+        let wanted: Vec<DocId> = match set {
+            BackupSet::All => dirty.clone(),
+            BackupSet::Nothing => Vec::new(),
+        };
         let jobs: Vec<BackupJob> = wanted
             .iter()
             .filter_map(|id| self.backup_job(*id, cx))
             .collect();
+        let slow = cx.try_global::<SlowBackups>().map(|s| s.0);
         let force = match reason {
             ShutdownReason::Close | ShutdownReason::Load => CLOSE_ANYWAY,
             ShutdownReason::Quit => QUIT_ANYWAY,
             ShutdownReason::Reload => RELOAD_ANYWAY,
         };
         cx.spawn_in(window, async move |this, cx| {
-            // 1. The backups, with the modal when they take long.
+            // 1. The backups, with the modal when they take long (`withProgress` with
+            // `delay: 800`): it closes when the backups are done, whatever came of them.
             let done: Arc<Mutex<Vec<BackupResult>>> = Arc::default();
             if !jobs.is_empty() {
                 let sink = done.clone();
+                let executor = cx.background_executor().clone();
                 let work = cx.background_executor().spawn(async move {
                     for job in jobs {
+                        if let Some(delay) = slow {
+                            executor.timer(delay).await;
+                        }
                         let id = job.id;
                         let result = job.run().map_err(|e| e.to_string());
                         sink.lock().expect("backup results").push((id, result));
@@ -376,14 +580,8 @@ impl Workbench {
                 match futures::future::select(work, timer).await {
                     futures::future::Either::Left(_) => {}
                     futures::future::Either::Right((_, work)) => {
-                        let asked = update_workbench(&this, cx, |_, window, cx| {
-                            window.prompt(
-                                PromptLevel::Info,
-                                BACKING_UP_SLOW,
-                                Some(BACKING_UP_SLOW_DETAIL),
-                                &[CANCEL],
-                                cx,
-                            )
+                        let asked = update_workbench(&this, cx, |wb, window, cx| {
+                            wb.show_dialog(slow_backups_dialog(), window, cx)
                         })
                         .await;
                         if let Some(asked) = asked {
@@ -392,6 +590,10 @@ impl Workbench {
                         } else {
                             work.await;
                         }
+                        update_workbench(&this, cx, |wb, window, cx| {
+                            wb.dismiss_dialog_titled(BACKING_UP_SLOW, window, cx)
+                        })
+                        .await;
                     }
                 }
             }
@@ -508,20 +710,44 @@ impl Workbench {
         .detach();
     }
 
+    /// Closes the dialog on screen if it is the one titled `message` (the backup progress
+    /// dialog, whose work ended).
+    fn dismiss_dialog_titled(
+        &mut self,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog_message(cx).as_deref() == Some(message) {
+            self.dismiss_dialog(window, cx);
+        }
+    }
+
     /// Brings back this window's backups (`restore_session` calls this once its tabs are
-    /// open): a file's waits for its text, an untitled document is made.
+    /// open, and opening a folder does): a file's waits for its text, an untitled document is
+    /// made. A backup that is not brought back stays on disk, and stays "unrestored".
     pub(crate) fn restore_backups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(store) = self.backup_store(cx) else {
             return;
         };
-        let backup_id = self.session.backup_id.clone();
+        let backup_id = self.backup_id();
+        if !self.hot_exit.restored_dirs.insert(backup_id.clone()) {
+            return;
+        }
         for key in store.list(&backup_id) {
             let Some((meta, content)) = store.read(&backup_id, &key) else {
+                // Whole by its length but unreadable now: it stays where it is.
+                self.hot_exit.unrestored.insert(key);
                 continue;
             };
+            self.hot_exit.unrestored.insert(key.clone());
             match key {
                 BackupKey::File(path) => {
                     let path = crate::documents::absolute_clean(path);
+                    if path.is_dir() {
+                        // Nothing to open it as; the text stays in the backup.
+                        continue;
+                    }
                     self.hot_exit.pending.insert(path.clone(), (meta, content));
                     if let Some(id) = self.doc_for_path(&path) {
                         // Opened by the session already; its text may be here.
@@ -548,28 +774,42 @@ impl Workbench {
         use nv_editor::{Editor, EditorOptions};
         use nv_text::Buffer;
         if self.documents.iter().any(|d| d.untitled == Some(n)) {
+            // That number is taken: the backup stays, unrestored.
             return;
         }
         let language = meta
             .language
             .as_deref()
             .and_then(|l| self.languages.by_id(l));
+        let mut file_meta = self.new_file_meta(None);
+        if let Some(info) = meta.encoding.as_deref().and_then(nv_fs::encoding::info) {
+            file_meta.encoding = info.id;
+        }
         let id = self.insert_document(
             None,
             Some(n),
             Editor::new(Buffer::new(&content), language, EditorOptions::default()),
-            self.new_file_meta(None),
+            file_meta,
             window,
             cx,
         );
         self.groups.open(id, nv_workspace::OpenMode::Pinned, None);
         self.refresh_name(id, cx);
         self.sync_editor_state(window, cx);
+        self.hot_exit.unrestored.remove(&BackupKey::Untitled(n));
+    }
+
+    /// Whether a restored backup waits for the text of `path`.
+    pub(crate) fn has_pending_backup(&self, path: &std::path::Path) -> bool {
+        self.hot_exit.pending.contains_key(path)
     }
 
     /// A restored file's text arrived: the backup replaces it, so the document is dirty
     /// with the unsaved text. When the file changed on disk since the backup, the saved
-    /// modification time is the document's, so the save asks about the conflict.
+    /// modification time is the document's, so the save asks about the conflict. The
+    /// backup's own encoding is the document's (the text may not survive the one the file
+    /// was read with), and a read-only editor takes the text all the same: what could not
+    /// be applied stays in the backup.
     pub(crate) fn apply_restored_backup(&mut self, id: DocId, cx: &mut Context<Self>) {
         let Some(path) = self
             .doc(id)
@@ -581,37 +821,86 @@ impl Workbench {
         let Some((meta, content)) = self.hot_exit.pending.remove(&path) else {
             return;
         };
-        let Some(doc) = self.doc(id) else { return };
+        let Some(doc) = self.doc(id) else {
+            self.hot_exit.pending.insert(path, (meta, content));
+            return;
+        };
         let view = doc.primary_view().clone();
         let new_file = doc.new_file;
-        view.update(cx, |v, cx| {
+        let recorded = meta
+            .encoding
+            .as_deref()
+            .and_then(nv_fs::encoding::info)
+            .map(|i| i.id);
+        let switch_encoding = recorded.filter(|r| *r != doc.meta.encoding);
+        let backup_text = content.clone();
+        let applied = view.update(cx, |v, cx| {
             v.update_editor(cx, |e| {
+                let was_read_only = e.options.read_only;
+                e.options.read_only = false;
                 let len = e.rope().len_bytes();
-                if let Err(err) = e.apply_edits(&[nv_text::TextEdit {
+                let result = e.apply_edits(&[nv_text::TextEdit {
                     range: 0..len,
                     new_text: content,
-                }]) {
-                    tracing::warn!(%err, "backup not restored");
+                }]);
+                e.options.read_only = was_read_only && switch_encoding.is_none();
+                match result {
+                    Ok(_) => true,
+                    Err(err) => {
+                        tracing::warn!(%err, "backup not restored");
+                        false
+                    }
                 }
             })
         });
-        if let Some(doc) = self.doc_mut(id)
-            && !new_file
-            && let (Some(saved), Some(now)) = (
-                meta.mtime_ms,
-                doc.disk.and_then(|s| s.mtime).and_then(ms_of),
-            )
-            && saved != now
-        {
-            let mtime = u64::try_from(saved)
-                .ok()
-                .map(|ms| std::time::UNIX_EPOCH + Duration::from_millis(ms));
-            doc.disk = Some(nv_fs::DiskStamp {
-                mtime,
-                len: doc.disk.map_or(0, |s| s.len),
-            });
+        if !applied {
+            // Not applied: the backup is kept, and waits for another chance.
+            self.hot_exit.pending.insert(path, (meta, backup_text));
+            return;
+        }
+        drop(backup_text);
+        self.hot_exit.unrestored.remove(&BackupKey::File(path));
+        if let Some(doc) = self.doc_mut(id) {
+            if let Some(encoding) = switch_encoding {
+                doc.meta.encoding = encoding;
+                doc.meta.read_only = false;
+                doc.meta.replacements = 0;
+            }
+            if !new_file
+                && let (Some(saved), Some(now)) = (
+                    meta.mtime_ms,
+                    doc.disk.and_then(|s| s.mtime).and_then(ms_of),
+                )
+                && saved != now
+            {
+                let mtime = u64::try_from(saved)
+                    .ok()
+                    .map(|ms| std::time::UNIX_EPOCH + Duration::from_millis(ms));
+                doc.disk = Some(nv_fs::DiskStamp {
+                    mtime,
+                    len: doc.disk.map_or(0, |s| s.len),
+                });
+            }
         }
         self.refresh_name(id, cx);
+    }
+}
+
+/// The modal that shows while backups take long.
+fn slow_backups_dialog() -> DialogSpec {
+    let cancel = DialogButton {
+        label: CANCEL.to_string(),
+        sublabel: None,
+        id: 0,
+    };
+    DialogSpec {
+        message: BACKING_UP_SLOW.to_string(),
+        details: vec![BACKING_UP_SLOW_DETAIL.to_string()],
+        icon: Some(DialogIcon::Info),
+        buttons: vec![cancel.clone()],
+        cancel: Some(cancel),
+        checkbox: None,
+        disable_close: false,
     }
 }
 

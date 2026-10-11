@@ -11,6 +11,7 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// What a backup is of: a file by its path, or an untitled document by its number.
@@ -74,6 +75,14 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
+/// The folder of the backups of the window that has `folder` open. Like the bundle's
+/// `getFolderHash`, it names the folder and not the window: the backups wait for whoever opens
+/// that folder next, and no window that closes or is not reopened orphans them. It starts with
+/// `folder-`, which a window id (hex digits and dashes) never does.
+pub fn folder_dir(folder: &Path) -> String {
+    format!("folder-{:016x}", fnv1a(folder.to_string_lossy().as_bytes()))
+}
+
 fn file_name(key: &BackupKey) -> String {
     match key {
         BackupKey::File(path) => {
@@ -124,7 +133,15 @@ impl BackupStore {
         let dir = self.dir(window);
         fs::create_dir_all(&dir)?;
         let target = self.path(window, key);
-        let tmp = dir.join(format!("{}.tmp", file_name(key)));
+        // Unique per write (process and a counter): two writers of one key never share a
+        // temp file, so neither can truncate or rename the other's.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let tmp = dir.join(format!(
+            "{}.{}-{}.tmp",
+            file_name(key),
+            std::process::id(),
+            WRITES.fetch_add(1, Ordering::Relaxed)
+        ));
         let result = (|| {
             let mut file = io::BufWriter::new(fs::File::create(&tmp)?);
             let header = Header {
@@ -196,23 +213,53 @@ impl BackupStore {
         keys
     }
 
-    /// Removes every backup of `window`.
-    pub fn discard_window(&self, window: &str) {
-        let _ = fs::remove_dir_all(self.dir(window));
+    /// Removes every backup of `window` except those of `keep` (backups that were not
+    /// brought back: the bundle's `noVeto({except: unrestoredBackups})`).
+    pub fn discard_window_except(&self, window: &str, keep: &[BackupKey]) {
+        if keep.is_empty() {
+            let _ = fs::remove_dir_all(self.dir(window));
+            return;
+        }
+        for key in self.list(window) {
+            if !keep.contains(&key) {
+                let _ = fs::remove_file(self.path(window, &key));
+            }
+        }
+        let _ = fs::remove_dir(self.dir(window));
     }
 
-    /// Removes the folders of every window not in `keep_windows`.
-    pub fn prune_unreferenced(&self, keep_windows: &[String]) {
-        let keep: Vec<String> = keep_windows.iter().map(|w| safe_component(w)).collect();
+    /// Startup housekeeping: removes the folders that hold no whole backup (the bundle's
+    /// `deleteStaleBackup`). A folder that holds one is never removed here, whether or not
+    /// its window opens in this launch: only the user's own answer deletes unsaved text.
+    pub fn prune_empty(&self) {
         let Ok(entries) = fs::read_dir(&self.root) else {
             return;
         };
         for entry in entries.flatten() {
+            if !entry.path().is_dir() {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !keep.contains(&name) && entry.path().is_dir() {
+            if self.list(&name).is_empty() {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
+    }
+
+    /// The windows without a folder that have backups (`getEmptyWindowBackups`): each opens
+    /// again as an empty window at launch.
+    pub fn empty_window_ids(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut ids: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with("folder-") && !self.list(name).is_empty())
+            .collect();
+        ids.sort();
+        ids
     }
 }
 

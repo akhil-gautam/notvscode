@@ -753,10 +753,12 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(d) = self.doc_mut(doc) else { return };
+        let before = (d.meta.encoding, d.saved_version);
         d.meta.encoding = id;
         if d.untitled.is_some() || d.new_file {
             return cx.notify();
         }
+        d.encoding_before_save = Some(before);
         d.force_dirty();
         cx.notify();
         self.save_document(doc, false, window, cx).detach();

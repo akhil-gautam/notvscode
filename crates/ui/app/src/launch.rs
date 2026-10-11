@@ -82,3 +82,32 @@ pub fn windows_to_open(args: &[OsString], storage: &Storage, env: &Env) -> Vec<W
         &env.exists,
     )
 }
+
+/// The windows without a folder that left backups open again (VS Code's
+/// `getEmptyWindowBackups`, added at every launch): one plan each, with the window's id so the
+/// backups find it. The blank window of a launch with nothing to restore gives way to them,
+/// and a window the plans already bring back is not opened twice.
+pub fn with_empty_window_backups(
+    mut plans: Vec<WindowPlan>,
+    backed: Vec<String>,
+) -> Vec<WindowPlan> {
+    if backed.is_empty() {
+        return plans;
+    }
+    plans.retain(|p| p.session.is_some() || p.open_folder.is_some() || !p.open_files.is_empty());
+    for id in backed {
+        let listed = plans
+            .iter()
+            .any(|p| p.session.as_ref().is_some_and(|s| s.backup_id == id));
+        if !listed {
+            plans.push(WindowPlan {
+                session: Some(nv_workspace::session::WindowSession {
+                    backup_id: id,
+                    ..Default::default()
+                }),
+                ..WindowPlan::default()
+            });
+        }
+    }
+    plans
+}

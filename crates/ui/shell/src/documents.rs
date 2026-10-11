@@ -140,8 +140,16 @@ pub struct Document {
     saves: Saves,
     /// Bumped by every edit; an `afterDelay` auto save only runs if it is unchanged.
     autosave_epoch: u64,
-    /// Bumped by every edit, save and revert; a backup timer only writes if it is unchanged.
-    pub(crate) backup_epoch: u64,
+    /// The one timer that makes this document's next backup: an edit replaces it, a save,
+    /// revert or close drops it.
+    pub(crate) backup_timer: Option<Task<()>>,
+    /// What Save with Encoding replaced (the encoding, the saved version): given back when
+    /// the save is refused because the text does not fit, so the document is not left in an
+    /// encoding that cannot hold it, dirty, with every later save failing.
+    pub(crate) encoding_before_save: Option<(&'static str, u64)>,
+    /// Keys this document was backed up under before it changed key (Save As, rename): those
+    /// backups go once the new key's is written, or the document is clean.
+    pub(crate) stale_backups: Vec<nv_workspace::backup::BackupKey>,
     /// The indentation settings last applied to the editor.
     indentation: Option<IndentSettings>,
     /// The language the user chose in Change Language Mode: a rename or Save As keeps it
@@ -464,6 +472,12 @@ impl Document {
             .running
             .as_ref()
             .is_some_and(|r| r.abandon.load(Ordering::SeqCst))
+    }
+
+    /// Whether a backup timer is pending for this document. For tests.
+    #[doc(hidden)]
+    pub fn backup_timer_for_test(&self) -> bool {
+        self.backup_timer.is_some()
     }
 
     /// The stamp of the file as this document last read or wrote it. For tests.
@@ -855,7 +869,9 @@ impl Workbench {
             user_edited: false,
             indentation: None,
             language_override: None,
-            backup_epoch: 0,
+            backup_timer: None,
+            encoding_before_save: None,
+            stale_backups: Vec::new(),
         };
         doc.name = doc_name(&doc, cx);
         self.documents.push(doc);
@@ -1093,8 +1109,24 @@ impl Workbench {
             }
             return;
         }
+        let keeps_backup = self
+            .doc(id)
+            .and_then(|d| d.path.as_deref())
+            .is_some_and(|p| self.has_pending_backup(p));
         let (loaded, new_file) = match result {
             Ok(l) => (l, false),
+            // A file that cannot be read (gone, unreadable, now a directory) still has the
+            // unsaved text of its backup: it opens as a new file holding it, so the text is
+            // there to be saved elsewhere, and is never dropped.
+            Err(err) if keeps_backup => {
+                tracing::warn!(%err, "open failed, restoring the backup into a new file");
+                let loaded = Loaded {
+                    rope: nv_text::Rope::from_str(""),
+                    meta: self.new_file_meta(self.documents[ix].path.as_deref()),
+                    stamp: None,
+                };
+                (loaded, true)
+            }
             Err(FsError::Io { source, .. })
                 if create_missing && source.kind() == std::io::ErrorKind::NotFound =>
             {
@@ -2097,7 +2129,10 @@ impl Workbench {
                     }
                     d.conflict = false;
                     d.changed_on_disk = false;
+                    d.encoding_before_save = None;
                     let was_named = d.path.clone();
+                    let old_backup_key = self.backup_key(id);
+                    let d = &mut self.documents[ix];
                     if !renamed {
                         d.disk = stamp;
                         d.path = Some(path.clone());
@@ -2110,7 +2145,21 @@ impl Workbench {
                         self.redetect_language(id, cx);
                     }
                     if !renamed {
-                        self.discard_backup(id, cx);
+                        // A document typed into while the write ran is still dirty: its
+                        // backup stays (and is rewritten), only a clean one has none. A
+                        // save under another key (Save As) retires the old key's backup.
+                        if self.documents[ix].is_dirty(cx) {
+                            self.backup_key_changed(id, old_backup_key, cx);
+                            self.schedule_backup(id, window, cx);
+                        } else {
+                            self.discard_backup(id, cx);
+                            if let Some(old) = old_backup_key {
+                                let dir = self.backup_id();
+                                if let Some(store) = self.backup_store(cx) {
+                                    store.discard(&dir, &old);
+                                }
+                            }
+                        }
                     }
                     self.refresh_name(id, cx);
                     self.lsp_saved(id, cx);
@@ -2132,6 +2181,15 @@ impl Workbench {
             }
             Err(err) => {
                 tracing::warn!(%err, "save failed");
+                if matches!(err, FsError::Unencodable { .. })
+                    && let Some(d) = self.doc_mut(id)
+                    && let Some((encoding, saved)) = d.encoding_before_save.take()
+                {
+                    d.meta.encoding = encoding;
+                    if d.saved_version == u64::MAX {
+                        d.saved_version = saved;
+                    }
+                }
                 self.show_save_error(id, &err, cx);
                 cx.notify();
             }

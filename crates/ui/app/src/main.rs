@@ -1,7 +1,7 @@
 use gpui::{
     App, AppContext, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowOptions, point, px,
 };
-use notvscode_launch::{Env, session_enabled, windows_to_open};
+use notvscode_launch::{Env, session_enabled, windows_to_open, with_empty_window_backups};
 use nv_shell::{Workbench, window as nv_window};
 use nv_workspace::session::WindowPlan;
 
@@ -45,20 +45,20 @@ fn main() {
             nv_shell::session::disable_session_writes(cx);
         }
         let storage = nv_shell::folder::storage(cx).cloned().unwrap_or_default();
-        let plans = windows_to_open(&args, &storage, &env);
+        let mut plans = windows_to_open(&args, &storage, &env);
         // Hot exit: backups of unsaved files live next to `storage.json`. A pinned window
-        // (the parity capture) writes none; the backups of windows that are not coming back
-        // are removed.
+        // (the parity capture) writes none. Nothing is deleted here but folders that hold no
+        // backup: a folder's backups wait until that folder is opened again, and a window
+        // without a folder that left backups opens again, as VS Code's `BackupMainService`
+        // does (`getEmptyWindowBackups`).
         if let Some(root) = nv_workspace::Storage::default_path()
             .and_then(|p| p.parent().map(|d| d.join("Backups")))
         {
             nv_shell::hot_exit::install_backups(cx, root, session_enabled(&env));
-            let keep: Vec<String> = plans
-                .iter()
-                .filter_map(|p| p.session.as_ref().map(|s| s.backup_id.clone()))
-                .collect();
             if session_enabled(&env) {
-                nv_shell::hot_exit::prune_backups(cx, &keep);
+                nv_shell::hot_exit::prune_backups(cx);
+                plans =
+                    with_empty_window_backups(plans, nv_shell::hot_exit::empty_window_backups(cx));
             }
         }
         // NOTVSCODE_BACKGROUND=1: open behind the user's apps without activating (captures).

@@ -1,8 +1,9 @@
 //! Which windows open at launch: the command line and the saved session, through
 //! `window.restoreWindows`.
-use notvscode_launch::{Env, session_enabled, windows_to_open};
+use notvscode_launch::{Env, session_enabled, windows_to_open, with_empty_window_backups};
 use nv_workspace::{
     Storage,
+    backup::{BackupKey, BackupMeta, BackupStore, folder_dir},
     session::{GroupSession, RestoreSetting, SessionState, TabSession, WindowPlan, WindowSession},
 };
 use std::{ffi::OsString, path::PathBuf};
@@ -148,5 +149,99 @@ fn closing_the_last_window_and_quitting_reopens_it() {
 #[test]
 fn nothing_saved_opens_an_empty_window() {
     let plans = windows_to_open(&[], &Storage::default(), &env(RestoreSetting::All));
+    assert_eq!(plans, vec![WindowPlan::default()]);
+}
+
+/// Unsaved text is only ever taken away by the user's own answer. Whatever a launch opens
+/// (a folder from the command line, `window.restoreWindows` one, folders or none, a folder
+/// that is gone), the backups of the windows it does not reopen are still on disk, and
+/// reopening their folder finds them.
+#[test]
+fn no_launch_deletes_the_backups_of_windows_it_does_not_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BackupStore::new(dir.path().join("Backups"));
+    let key = BackupKey::File(PathBuf::from("/work/a/x.rs"));
+    let meta = BackupMeta::default();
+    let (a, b) = (
+        folder_dir(&PathBuf::from("/work/a")),
+        folder_dir(&PathBuf::from("/work/b")),
+    );
+    let gone = folder_dir(&PathBuf::from("/work/gone"));
+    for w in [&a, &b, &gone, "1f2e-3", "4d5c-6"] {
+        store.write(w, &key, &meta, "unsaved").unwrap();
+    }
+    for restore in [
+        RestoreSetting::All,
+        RestoreSetting::Folders,
+        RestoreSetting::One,
+        RestoreSetting::None,
+        RestoreSetting::Preserve,
+    ] {
+        for launch in [args(&[]), args(&["/work/b"]), args(&["/work/q.rs"])] {
+            let plans = windows_to_open(&launch, &storage(), &env(restore));
+            // The startup sequence of `main`: housekeeping, then the empty windows.
+            store.prune_empty();
+            let plans = with_empty_window_backups(plans, store.empty_window_ids());
+            for w in [&a, &b, &gone, "1f2e-3", "4d5c-6"] {
+                assert!(
+                    store.read(w, &key).is_some(),
+                    "{restore:?} {launch:?}: {w} lost its backup"
+                );
+            }
+            // The windows with backups and no folder are among the windows that open.
+            for id in ["1f2e-3", "4d5c-6"] {
+                assert!(
+                    plans
+                        .iter()
+                        .any(|p| p.session.as_ref().is_some_and(|s| s.backup_id == id)),
+                    "{restore:?} {launch:?}: {id} reopens"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_window_backups_open_beside_the_windows_a_launch_restores() {
+    let ids = || vec!["aa-1".to_string(), "bb-2".to_string()];
+    let id_of = |p: &WindowPlan| p.session.as_ref().map(|s| s.backup_id.clone());
+    // Nothing to restore: the blank window gives way to the ones with unsaved text.
+    let plans = with_empty_window_backups(vec![WindowPlan::default()], ids());
+    assert_eq!(
+        plans.iter().map(id_of).collect::<Vec<_>>(),
+        [Some("aa-1".into()), Some("bb-2".into())]
+    );
+    assert!(
+        plans
+            .iter()
+            .all(|p| p.open_folder.is_none() && !p.restore_editors)
+    );
+    // A restored window is not opened twice, and the folder from the command line stays.
+    let mut restored = window("/work/a", "aa-1", "/work/a/x.rs");
+    restored.folder = None;
+    let launched = WindowPlan {
+        open_folder: Some(PathBuf::from("/work/b")),
+        ..WindowPlan::default()
+    };
+    let plans = with_empty_window_backups(
+        vec![
+            WindowPlan {
+                session: Some(restored),
+                ..WindowPlan::default()
+            },
+            launched,
+        ],
+        ids(),
+    );
+    assert_eq!(plans.len(), 3, "{plans:?}");
+    assert_eq!(
+        plans
+            .iter()
+            .filter(|p| id_of(p).as_deref() == Some("aa-1"))
+            .count(),
+        1
+    );
+    // No backups: the plans are left alone.
+    let plans = with_empty_window_backups(vec![WindowPlan::default()], Vec::new());
     assert_eq!(plans, vec![WindowPlan::default()]);
 }

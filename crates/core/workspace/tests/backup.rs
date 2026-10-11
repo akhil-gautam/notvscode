@@ -1,6 +1,6 @@
 //! Hot exit backups: atomic writes, truncation-safe reads, pruning, containment.
-use nv_workspace::backup::{BackupKey, BackupMeta, BackupStore};
-use std::path::PathBuf;
+use nv_workspace::backup::{BackupKey, BackupMeta, BackupStore, folder_dir};
+use std::path::{Path, PathBuf};
 
 fn store() -> (tempfile::TempDir, BackupStore) {
     let dir = tempfile::tempdir().unwrap();
@@ -109,15 +109,80 @@ fn discard_removes_the_file_and_the_empty_directory() {
 }
 
 #[test]
-fn prune_unreferenced_removes_other_windows_but_keeps_listed() {
+fn startup_pruning_removes_only_folders_without_a_whole_backup() {
     let (d, s) = store();
-    for w in ["keep", "old1", "old2"] {
+    // Windows that are not coming back this launch keep their unsaved text: nothing
+    // refers to them, and nothing is deleted for that.
+    for w in ["one", "two", &folder_dir(Path::new("/work/proj"))] {
+        s.write(w, &key(), &meta(1), "unsaved").unwrap();
+    }
+    // A folder with nothing whole in it (an empty one, or a write cut short) goes.
+    std::fs::create_dir_all(d.path().join("Backups/hollow")).unwrap();
+    s.write("cut", &key(), &meta(1), "0123456789").unwrap();
+    let cut = d.path().join("Backups/cut");
+    let file = std::fs::read_dir(&cut)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(&file, &bytes[..bytes.len() - 3]).unwrap();
+    s.prune_empty();
+    for w in ["one", "two", &folder_dir(Path::new("/work/proj"))] {
+        assert!(s.read(w, &key()).is_some(), "{w} keeps its backup");
+    }
+    assert!(!d.path().join("Backups/hollow").exists());
+    assert!(
+        !cut.exists(),
+        "a folder holding only a cut-short write goes"
+    );
+}
+
+#[test]
+fn empty_windows_are_found_by_their_ids_and_folder_windows_by_the_folder() {
+    let (_d, s) = store();
+    let proj = folder_dir(Path::new("/work/proj"));
+    assert!(proj.starts_with("folder-"));
+    assert_ne!(proj, folder_dir(Path::new("/work/other")));
+    for w in ["1a2b-3c", "ffee-0", proj.as_str()] {
         s.write(w, &key(), &meta(1), "x").unwrap();
     }
-    s.prune_unreferenced(&["keep".to_string()]);
-    assert!(s.read("keep", &key()).is_some());
-    assert!(!d.path().join("Backups/old1").exists());
-    assert!(!d.path().join("Backups/old2").exists());
+    assert_eq!(s.empty_window_ids(), ["1a2b-3c", "ffee-0"]);
+}
+
+#[test]
+fn discarding_a_window_keeps_the_backups_that_were_not_brought_back() {
+    let (_d, s) = store();
+    let other = BackupKey::Untitled(2);
+    s.write("w", &key(), &meta(1), "a").unwrap();
+    s.write("w", &other, &meta(1), "b").unwrap();
+    s.discard_window_except("w", std::slice::from_ref(&other));
+    assert_eq!(s.list("w"), std::slice::from_ref(&other));
+    s.discard_window_except("w", &[]);
+    assert!(s.list("w").is_empty());
+}
+
+#[test]
+fn two_writers_of_one_key_never_share_a_temp_file() {
+    let (d, s) = store();
+    // The inner write starts and ends while the outer one is half way: with one temp name
+    // per key it would truncate the outer's file and rename it away.
+    let inner = s.clone();
+    s.write_with("w", &key(), &meta(1), 5, |w| {
+        w.write_all(b"ab")?;
+        inner.write("w", &key(), &meta(2), "inner")?;
+        w.write_all(b"cde")
+    })
+    .expect("the outer write is not disturbed");
+    let (m, text) = s.read("w", &key()).unwrap();
+    assert_eq!((m.version_id, text.as_str()), (1, "abcde"));
+    let strays: Vec<_> = std::fs::read_dir(d.path().join("Backups/w"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+        .collect();
+    assert!(strays.is_empty(), "{strays:?}");
 }
 
 #[test]

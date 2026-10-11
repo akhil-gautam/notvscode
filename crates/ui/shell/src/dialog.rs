@@ -289,6 +289,24 @@ impl Workbench {
         self.dialog.is_some()
     }
 
+    /// The message of the dialog on screen.
+    pub(crate) fn dialog_message(&self, cx: &App) -> Option<String> {
+        let active = self.dialog.as_ref()?;
+        Some(active.entity.read(cx).spec.message.clone())
+    }
+
+    /// The message of the dialog on screen. For tests.
+    #[doc(hidden)]
+    pub fn dialog_message_for_test(&self, cx: &App) -> Option<String> {
+        self.dialog_message(cx)
+    }
+
+    /// Closes the dialog on screen without an answer: its work is over (the waiter sees a
+    /// dismissal).
+    pub(crate) fn dismiss_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_dialog(DialogAnswer::dismissed(), window, cx);
+    }
+
     /// The Markdown details of the dialog on screen. For tests.
     #[doc(hidden)]
     pub fn dialog_details(&self, cx: &App) -> Option<Vec<String>> {

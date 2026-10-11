@@ -26,18 +26,31 @@ fn backup_set_matches_the_bundle_table() {
     use BackupSet::*;
     use HotExit::*;
     use ShutdownReason::*;
-    // The rows named by the bundle (`shouldBackupBeforeShutdown`, WB offset 19416007).
+    // `shouldBackupBeforeShutdown` (WB offset 19416065). Its third kind of answer,
+    // `t.filter(i => i.capabilities & 4)`, is the scratchpads: an untitled model has
+    // `capabilities = 2` (WB 4685351), and notvscode has no scratchpads, so that answer is
+    // nothing, and a dirty untitled buffer is asked about instead.
     let rows: &[(ShutdownReason, HotExit, bool, bool, usize, BackupSet)] = &[
-        (Close, OnExit, true, true, 1, UntitledOnly),
-        (Close, OnExit, false, true, 1, Nothing),
-        (Close, OnExit, false, false, 1, All),
-        (Close, OnExit, false, false, 2, Nothing),
-        (Close, OnExit, true, false, 2, UntitledOnly),
-        (Close, OnExit, true, false, 1, All),
+        // case 1 (CLOSE): a folder with onExitAndWindowClose is everything...
         (Close, OnExitAndWindowClose, true, true, 2, All),
+        (Close, OnExitAndWindowClose, true, false, 1, All),
+        // ... else on macOS or with several windows: scratchpads of a folder window, `[]`
+        // of an empty one...
+        (Close, OnExit, true, true, 1, Nothing),
+        (Close, OnExit, false, true, 1, Nothing),
+        (Close, OnExit, false, false, 2, Nothing),
+        (Close, OnExit, true, false, 2, Nothing),
         (Close, OnExitAndWindowClose, false, true, 1, Nothing),
-        (Load, OnExit, true, true, 1, UntitledOnly),
+        // ... and the last window elsewhere is everything.
+        (Close, OnExit, false, false, 1, All),
+        (Close, OnExit, true, false, 1, All),
+        (Close, OnExitAndWindowClose, false, false, 1, All),
+        // case 4 (LOAD): a folder with onExitAndWindowClose is everything, another folder
+        // window the scratchpads, an empty window `[]`.
         (Load, OnExitAndWindowClose, true, true, 1, All),
+        (Load, OnExitAndWindowClose, true, false, 3, All),
+        (Load, OnExit, true, true, 1, Nothing),
+        (Load, OnExit, true, false, 1, Nothing),
         (Load, OnExit, false, true, 1, Nothing),
         (Load, OnExitAndWindowClose, false, false, 1, Nothing),
     ];
@@ -48,7 +61,8 @@ fn backup_set_matches_the_bundle_table() {
             "{reason:?} {mode:?} folder={folder} mac={mac} windows={windows}"
         );
     }
-    // `off` backs up nothing, Quit and Reload everything, whatever the rest says.
+    // `off` backs up nothing (`isHotExitEnabled`), Quit (case 2) and Reload (case 3)
+    // everything, whatever the rest says.
     for folder in [false, true] {
         for mac in [false, true] {
             for windows in [1, 2] {
@@ -62,6 +76,24 @@ fn backup_set_matches_the_bundle_table() {
             }
         }
     }
+}
+
+#[test]
+fn a_file_with_a_short_auto_save_delay_backs_up_after_two_seconds() {
+    use nv_settings::AutoSave::*;
+    use nv_shell::hot_exit::backup_schedule_delay as delay;
+    let ms = |d: Duration| d.as_millis();
+    // `getBackupScheduleDelay` (WB 19412407): untitled is `default` (1000); otherwise
+    // `hasShortAutoSaveDelay` (afterDelay, at most 1000 ms, not with autoSaveWhenNoErrors or
+    // outside the workspace with autoSaveWorkspaceFilesOnly) is `delayed` (2000).
+    assert_eq!(ms(delay(false, AfterDelay, 1000, false, false)), 2000);
+    assert_eq!(ms(delay(false, AfterDelay, 100, false, false)), 2000);
+    assert_eq!(ms(delay(false, AfterDelay, 1001, false, false)), 1000);
+    assert_eq!(ms(delay(false, AfterDelay, 1000, true, false)), 1000);
+    assert_eq!(ms(delay(false, AfterDelay, 1000, false, true)), 1000);
+    assert_eq!(ms(delay(true, AfterDelay, 1000, false, false)), 1000);
+    assert_eq!(ms(delay(false, Off, 1000, false, false)), 1000);
+    assert_eq!(ms(delay(false, OnFocusChange, 1000, false, false)), 1000);
 }
 
 #[test]
@@ -110,8 +142,15 @@ fn save_confirm_text_one_and_many() {
     );
 }
 
+thread_local! {
+    /// The temp folders of this test's backups, removed when the test's thread ends.
+    static KEEP: std::cell::RefCell<Vec<tempfile::TempDir>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn with_backups(cx: &mut TestAppContext) -> (Harness, PathBuf) {
-    let root = tempfile::tempdir().unwrap().keep().join("Backups");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Backups");
+    KEEP.with(|k| k.borrow_mut().push(dir));
     let r = root.clone();
     let h = support::setup_with(cx, move |cx| install_backups(cx, r, true));
     (h, root)
@@ -322,6 +361,7 @@ fn hot_exit_off_asks_to_save_and_dont_save_closes_and_loses_the_edit(cx: &mut Te
     let a = h.file("a.txt", "disk\n");
     h.open(cx, &a);
     cx.simulate_input(h.any, "x");
+    wait(cx, 3000);
     let go = shutdown(&h, cx, ShutdownReason::Close);
     let (message, _) = cx.pending_prompt().expect("a question");
     assert_eq!(
@@ -332,7 +372,11 @@ fn hot_exit_off_asks_to_save_and_dont_save_closes_and_loses_the_edit(cx: &mut Te
     cx.run_until_parked();
     assert!(go.get());
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "disk\n");
-    assert!(!root.exists() || BackupStore::new(root).list("x").is_empty());
+    let id = backup_id(&h, cx);
+    assert!(
+        !root.exists() || BackupStore::new(root).list(&id).is_empty(),
+        "hot exit off keeps no backup"
+    );
 }
 
 #[gpui::test]
@@ -375,7 +419,6 @@ fn a_failed_backup_shows_the_error_dialog_with_ok_and_the_force_button_per_reaso
     let root = blocker.path().join("Backups");
     let r = root.clone();
     let h = support::setup_with(cx, move |cx| install_backups(cx, r, true));
-    // A folder is open, so a window close backs up only untitled documents: it gets one.
     support::git::open_folder(&h, cx, &h.dir);
     let a = h.file("a.txt", "disk\n");
     h.open(cx, &a);
@@ -383,7 +426,6 @@ fn a_failed_backup_shows_the_error_dialog_with_ok_and_the_force_button_per_reaso
     run(&h, cx, "workbench.action.files.newUntitledFile");
     cx.simulate_input(h.any, "u");
     for (reason, force) in [
-        (ShutdownReason::Close, "Close Anyway"),
         (ShutdownReason::Quit, "Quit Anyway"),
         (ShutdownReason::Reload, "Reload Anyway"),
     ] {
@@ -393,11 +435,12 @@ fn a_failed_backup_shows_the_error_dialog_with_ok_and_the_force_button_per_reaso
             message,
             "The following editors with unsaved changes could not be saved to the backup location."
         );
-        let tail =
-            "Try saving or reverting the editors with unsaved changes first and then try again.";
-        assert!(detail.ends_with(tail), "{detail}");
-        // Close backs up the untitled one only (and it failed); the file is asked about too.
-        assert!(detail.contains('u'), "{detail}");
+        // Both documents were backed up, both failed: the dialog names both (an untitled
+        // tab is named by its first line).
+        assert_eq!(
+            detail,
+            "a.txt\nu\nTry saving or reverting the editors with unsaved changes first and then try again."
+        );
         cx.simulate_prompt_answer("OK");
         cx.run_until_parked();
         assert!(!go.get(), "OK vetoes");
@@ -406,6 +449,18 @@ fn a_failed_backup_shows_the_error_dialog_with_ok_and_the_force_button_per_reaso
         cx.simulate_prompt_answer(force);
         cx.run_until_parked();
         assert!(go.get(), "{force} goes on");
+    }
+    // Closing a folder window on macOS backs nothing up (and so fails nothing): it asks.
+    if cfg!(target_os = "macos") {
+        let go = shutdown(&h, cx, ShutdownReason::Close);
+        let (message, _) = cx.pending_prompt().expect("the save-confirm dialog");
+        assert!(
+            message.starts_with("Do you want to save the changes"),
+            "{message}"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!go.get());
     }
 }
 
@@ -446,7 +501,9 @@ fn a_file_changed_since_the_backup_arms_the_conflict_check(cx: &mut TestAppConte
 
 #[gpui::test]
 fn parity_capture_env_disables_backups(cx: &mut TestAppContext) {
-    let root = tempfile::tempdir().unwrap().keep().join("Backups");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Backups");
+    KEEP.with(|k| k.borrow_mut().push(dir));
     let r = root.clone();
     // The app installs backups with `enabled = session_enabled(env)`, false when
     // NOTVSCODE_WINDOW_BOUNDS pins the window.
@@ -457,4 +514,528 @@ fn parity_capture_env_disables_backups(cx: &mut TestAppContext) {
     wait(cx, 3000);
     assert!(!root.exists(), "no backup is written");
     let _ = Path::new("");
+}
+
+fn settle(cx: &mut TestAppContext) {
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn open_folder_in(window: WindowHandle<Workbench>, cx: &mut TestAppContext, dir: &Path) {
+    let dir = dir.to_path_buf();
+    window
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    settle(cx);
+}
+
+fn dirty_text(
+    window: WindowHandle<Workbench>,
+    cx: &mut TestAppContext,
+    name: &str,
+) -> Option<(String, bool)> {
+    window
+        .update(cx, |wb, _, cx| {
+            let d = wb.documents.iter().find(|d| d.file_name() == name)?;
+            Some((d.primary_view().read(cx).editor().text(), d.is_dirty(cx)))
+        })
+        .unwrap()
+}
+
+// C-1: a folder's backups wait for that folder; no startup deletes them.
+
+#[gpui::test]
+fn a_folders_backups_wait_for_that_folder_through_a_launch_that_opens_another(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let (a_dir, b_dir) = (h.dir.join("proj_a"), h.dir.join("proj_b"));
+    std::fs::create_dir_all(&a_dir).unwrap();
+    std::fs::create_dir_all(&b_dir).unwrap();
+    let x = a_dir.join("x.txt");
+    std::fs::write(&x, "disk\n").unwrap();
+    open_folder_in(h.window, cx, &a_dir);
+    h.open(cx, &x);
+    cx.simulate_input(h.any, "unsaved ");
+    let go = shutdown(&h, cx, ShutdownReason::Quit);
+    assert!(go.get(), "backed up, so no question");
+    let dir_a = nv_workspace::backup::folder_dir(&a_dir);
+    let store = BackupStore::new(root);
+    assert_eq!(store.list(&dir_a), [BackupKey::File(x.clone())]);
+    // The next launch opens folder B only (a command line folder, `restoreWindows: one` and
+    // `none` all come to this): housekeeping runs, and A's backup is still there.
+    cx.update(|cx| nv_shell::hot_exit::prune_backups(cx));
+    let other = new_window(cx);
+    open_folder_in(other, cx, &b_dir);
+    assert_eq!(store.list(&dir_a), [BackupKey::File(x.clone())]);
+    // Opening A later (in a window of its own) brings the unsaved text back, dirty.
+    let again = new_window(cx);
+    open_folder_in(again, cx, &a_dir);
+    let shown = dirty_text(again, cx, "x.txt").expect("the file is back");
+    assert_eq!(shown, ("unsaved disk\n".to_string(), true));
+    assert_eq!(std::fs::read_to_string(&x).unwrap(), "disk\n");
+}
+
+#[gpui::test]
+fn a_windows_without_a_folder_leaves_backups_that_an_empty_window_brings_back(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    run(&h, cx, "workbench.action.files.newUntitledFile");
+    cx.simulate_input(h.any, "scratch");
+    let go = shutdown(&h, cx, ShutdownReason::Quit);
+    assert!(go.get());
+    let id = backup_id(&h, cx);
+    let store = BackupStore::new(root);
+    assert_eq!(store.empty_window_ids(), std::slice::from_ref(&id));
+    cx.update(|cx| nv_shell::hot_exit::prune_backups(cx));
+    assert_eq!(
+        cx.update(|cx| nv_shell::hot_exit::empty_window_backups(cx)),
+        std::slice::from_ref(&id)
+    );
+    // The launch opens a window with that id.
+    let window = new_window(cx);
+    let session = nv_workspace::session::WindowSession {
+        backup_id: id,
+        ..Default::default()
+    };
+    window
+        .update(cx, |wb, window, cx| {
+            wb.restore_session(session, false, window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    assert_eq!(text_of(window, cx), "scratch");
+}
+
+// C-2: the bundle backs up untitled buffers on a window close only as scratchpads.
+
+#[gpui::test]
+fn closing_a_folder_window_with_a_dirty_untitled_buffer_asks_instead_of_backing_it_up(
+    cx: &mut TestAppContext,
+) {
+    if !cfg!(target_os = "macos") {
+        return; // elsewhere a single window's close backs everything up
+    }
+    let (h, root) = with_backups(cx);
+    support::git::open_folder(&h, cx, &h.dir);
+    run(&h, cx, "workbench.action.files.newUntitledFile");
+    cx.simulate_input(h.any, "scratch");
+    let go = shutdown(&h, cx, ShutdownReason::Close);
+    let (message, _) = cx.pending_prompt().expect("the save-confirm dialog");
+    assert_eq!(
+        message,
+        "Do you want to save the changes you made to scratch?"
+    );
+    let id = backup_id(&h, cx);
+    assert!(
+        BackupStore::new(root.clone()).list(&id).is_empty(),
+        "no orphan backup of a window that will not come back"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!go.get());
+    // Quit still backs it up: the app comes back and restores it.
+    let go = shutdown(&h, cx, ShutdownReason::Quit);
+    assert!(go.get());
+    assert_eq!(BackupStore::new(root).list(&id), [BackupKey::Untitled(1)]);
+}
+
+// I-1: a save that leaves the document dirty keeps its backup.
+
+#[gpui::test]
+fn a_save_that_leaves_the_document_dirty_keeps_its_backup_and_rewrites_it(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    let id = backup_id(&h, cx);
+    let store = BackupStore::new(root);
+    let key = BackupKey::File(a.clone());
+    cx.simulate_input(h.any, "x");
+    wait(cx, 1000);
+    assert_eq!(store.read(&id, &key).unwrap().1, "xdisk\n");
+    // The save starts, and the user types before the write ends.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.files.save", window, cx)
+        })
+        .unwrap();
+    // Step the executor until the write is in flight, then type.
+    let in_flight = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.active_document().unwrap().save_in_flight()
+            })
+            .unwrap()
+    };
+    for _ in 0..200 {
+        if in_flight(cx) {
+            break;
+        }
+        cx.executor().tick();
+    }
+    assert!(in_flight(cx), "the write is under way");
+    cx.simulate_input(h.any, "y");
+    cx.run_until_parked();
+    settle(cx);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "xdisk\n");
+    assert!(
+        store.read(&id, &key).is_some(),
+        "the document is still dirty: its backup stays"
+    );
+    wait(cx, 1000);
+    assert_eq!(
+        store.read(&id, &key).unwrap().1,
+        "xydisk\n",
+        "and is rewritten"
+    );
+    // A save that leaves it clean ends the backup.
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    settle(cx);
+    assert_eq!(store.read(&id, &key), None);
+}
+
+// I-2: a backup under a key the document no longer has goes.
+
+#[gpui::test]
+fn save_as_from_an_untitled_document_retires_the_untitled_backup(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    run(&h, cx, "workbench.action.files.newUntitledFile");
+    cx.simulate_input(h.any, "draft");
+    wait(cx, 1000);
+    let id = backup_id(&h, cx);
+    let store = BackupStore::new(root);
+    assert_eq!(store.list(&id), [BackupKey::Untitled(1)]);
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    let target = h.dir.join("saved.txt");
+    let chosen = target.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    settle(cx);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft");
+    assert!(store.list(&id).is_empty(), "{:?}", store.list(&id));
+    wait(cx, 2000);
+    assert!(store.list(&id).is_empty(), "no ghost comes back later");
+}
+
+#[gpui::test]
+fn save_as_to_a_new_path_retires_the_old_paths_backup(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    let id = backup_id(&h, cx);
+    let store = BackupStore::new(root);
+    cx.simulate_input(h.any, "x");
+    wait(cx, 1000);
+    assert_eq!(store.list(&id), [BackupKey::File(a.clone())]);
+    cx.simulate_keystrokes(h.any, "cmd-shift-s");
+    let b = h.dir.join("b.txt");
+    let chosen = b.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    settle(cx);
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "xdisk\n");
+    assert!(store.list(&id).is_empty(), "{:?}", store.list(&id));
+}
+
+#[gpui::test]
+fn renaming_a_dirty_file_moves_its_backup_to_the_new_path(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    let id = backup_id(&h, cx);
+    let store = BackupStore::new(root);
+    cx.simulate_input(h.any, "x");
+    wait(cx, 1000);
+    assert_eq!(store.list(&id), [BackupKey::File(a.clone())]);
+    let c = h.dir.join("c.txt");
+    let a_key = a.canonicalize().unwrap();
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &a_key))
+        .unwrap();
+    std::fs::rename(&a, &c).unwrap();
+    let (from, to) = (a.clone(), c.clone());
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&from, &a_key, &to, &before, window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    wait(cx, 1000);
+    settle(cx);
+    assert_eq!(
+        store.list(&id),
+        [BackupKey::File(c.clone())],
+        "the old path's backup is gone, the new path has the text"
+    );
+    assert_eq!(store.read(&id, &BackupKey::File(c)).unwrap().1, "xdisk\n");
+}
+
+// I-3: a backup that cannot be applied is kept.
+
+fn write_backup(
+    root: &Path,
+    window: &str,
+    key: BackupKey,
+    encoding: &str,
+    text: &str,
+) -> BackupStore {
+    let store = BackupStore::new(root.to_path_buf());
+    let resource = match &key {
+        BackupKey::File(p) => p.to_string_lossy().into_owned(),
+        BackupKey::Untitled(n) => format!("untitled:{n}"),
+    };
+    let meta = nv_workspace::backup::BackupMeta {
+        resource,
+        encoding: Some(encoding.to_string()),
+        ..Default::default()
+    };
+    store.write(window, &key, &meta, text).unwrap();
+    store
+}
+
+fn launch_with_backup_id(cx: &mut TestAppContext, id: &str) -> WindowHandle<Workbench> {
+    let window = new_window(cx);
+    let session = nv_workspace::session::WindowSession {
+        backup_id: id.to_string(),
+        ..Default::default()
+    };
+    window
+        .update(cx, |wb, window, cx| {
+            wb.restore_session(session, false, window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    window
+}
+
+#[gpui::test]
+fn a_backup_of_a_file_that_reads_lossily_still_comes_back_in_the_encoding_it_had(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    // A Latin-1 file the user had reopened as windows-1252 and edited: read as UTF-8 it is
+    // lossy and read-only, and the text must still reach the document.
+    let a = h.dir.join("latin.txt");
+    std::fs::write(&a, b"caf\xE9\n").unwrap();
+    write_backup(
+        &root,
+        "w1",
+        BackupKey::File(a.clone()),
+        "windows1252",
+        "caf\u{E9} edited\n",
+    );
+    let window = launch_with_backup_id(cx, "w1");
+    let shown = dirty_text(window, cx, "latin.txt").expect("the file is open");
+    assert_eq!(shown, ("caf\u{E9} edited\n".to_string(), true));
+    let (encoding, read_only) = window
+        .update(cx, |wb, _, cx| {
+            let d = wb
+                .documents
+                .iter()
+                .find(|d| d.file_name() == "latin.txt")
+                .unwrap();
+            let ro = d.primary_view().read(cx).editor().options.read_only;
+            (d.meta.encoding, ro || d.meta.read_only)
+        })
+        .unwrap();
+    assert_eq!(
+        encoding, "windows1252",
+        "the backup's encoding is the document's"
+    );
+    assert!(!read_only);
+    // And it saves back in that encoding.
+    let any: gpui::AnyWindowHandle = window.into();
+    cx.simulate_keystrokes(any, "cmd-s");
+    settle(cx);
+    assert_eq!(std::fs::read(&a).unwrap(), b"caf\xE9 edited\n");
+}
+
+#[gpui::test]
+fn a_backup_of_a_file_that_cannot_be_read_opens_as_a_new_file_holding_it(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, root) = with_backups(cx);
+    let a = h.dir.join("locked.txt");
+    std::fs::write(&a, "disk\n").unwrap();
+    std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let store = write_backup(&root, "w1", BackupKey::File(a.clone()), "utf8", "unsaved\n");
+    let window = launch_with_backup_id(cx, "w1");
+    let shown = dirty_text(window, cx, "locked.txt");
+    std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(shown, Some(("unsaved\n".to_string(), true)));
+    assert_eq!(store.list("w1"), [BackupKey::File(a)], "the backup is kept");
+}
+
+#[gpui::test]
+fn a_backup_that_was_not_brought_back_survives_a_shutdown_with_nothing_dirty(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    // A path that is a directory now: nothing to open it as.
+    let gone = h.dir.join("now_a_dir");
+    std::fs::create_dir_all(&gone).unwrap();
+    let kept = write_backup(
+        &root,
+        "w1",
+        BackupKey::File(gone.clone()),
+        "utf8",
+        "unsaved\n",
+    );
+    let window = launch_with_backup_id(cx, "w1");
+    let go = Rc::new(Cell::new(false));
+    let g = go.clone();
+    window
+        .update(cx, |wb, window, cx| {
+            wb.confirm_shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| g.set(true))
+        })
+        .unwrap();
+    settle(cx);
+    assert!(go.get(), "nothing is dirty");
+    assert_eq!(
+        kept.list("w1"),
+        [BackupKey::File(gone)],
+        "the backup that was never restored stays on disk"
+    );
+}
+
+// I-4: shutdown cancels the timers, and the backups of a shutdown stand alone.
+
+#[gpui::test]
+fn a_shutdown_cancels_the_backup_timers(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    let id = backup_id(&h, cx);
+    let store = BackupStore::new(root);
+    let key = BackupKey::File(a.clone());
+    cx.simulate_input(h.any, "x");
+    wait(cx, 900);
+    let go = shutdown(&h, cx, ShutdownReason::Quit);
+    assert!(go.get());
+    assert!(store.read(&id, &key).is_some(), "the shutdown backed it up");
+    // The timer that was to fire 100 ms later does not: nothing writes beside the
+    // shutdown's own backups.
+    store.discard(&id, &key);
+    wait(cx, 1500);
+    assert_eq!(store.read(&id, &key), None, "the timer was cancelled");
+}
+
+// I-6: the "taking a bit longer" dialog closes when the backups finish.
+
+#[gpui::test]
+fn the_slow_backup_dialog_closes_when_the_backups_finish_and_before_the_next_dialog(
+    cx: &mut TestAppContext,
+) {
+    let (h, _root) = with_backups(cx);
+    cx.update(|cx| nv_shell::hot_exit::slow_backups_for_tests(cx, Duration::from_millis(2000)));
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    let go = shutdown(&h, cx, ShutdownReason::Quit);
+    assert!(!go.get());
+    wait(cx, 800);
+    let open = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| wb.dialog_message_for_test(cx))
+            .unwrap()
+    };
+    assert_eq!(
+        open(cx).as_deref(),
+        Some("Backing up editors with unsaved changes is taking a bit longer..."),
+        "after 800 ms the dialog shows"
+    );
+    wait(cx, 1300);
+    assert!(go.get(), "the backups finished, nothing to ask");
+    assert_eq!(open(cx), None, "the dialog is gone");
+}
+
+#[gpui::test]
+fn the_slow_backup_dialog_is_gone_before_the_failure_dialog(cx: &mut TestAppContext) {
+    let blocker = tempfile::NamedTempFile::new().unwrap();
+    let root = blocker.path().join("Backups");
+    let h = support::setup_with(cx, move |cx| install_backups(cx, root, true));
+    cx.update(|cx| nv_shell::hot_exit::slow_backups_for_tests(cx, Duration::from_millis(1500)));
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    let go = shutdown(&h, cx, ShutdownReason::Quit);
+    wait(cx, 800);
+    assert!(h.window.update(cx, |wb, _, _| wb.dialog_open()).unwrap());
+    wait(cx, 1000);
+    assert!(
+        !h.window.update(cx, |wb, _, _| wb.dialog_open()).unwrap(),
+        "closed when the backups failed"
+    );
+    let (message, _) = cx
+        .pending_prompt()
+        .expect("the failure dialog is the only one");
+    assert!(message.starts_with("The following editors with unsaved changes could not be saved"));
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert!(!go.get());
+}
+
+// M-5: one timer per document.
+
+#[gpui::test]
+fn a_document_has_one_backup_timer_that_a_save_drops(cx: &mut TestAppContext) {
+    let (h, _root) = with_backups(cx);
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    let timer = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.active_document().unwrap().backup_timer_for_test()
+            })
+            .unwrap()
+    };
+    cx.simulate_input(h.any, "x");
+    cx.simulate_input(h.any, "y");
+    assert!(timer(cx));
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    settle(cx);
+    assert!(!timer(cx), "dropped by the save");
+}
+
+// M-6: auto save goes first on shutdown.
+
+#[gpui::test]
+fn on_shutdown_what_auto_save_covers_is_saved_instead_of_backed_up(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    settings(
+        &h,
+        cx,
+        r#"{ "files.autoSave": "afterDelay", "files.autoSaveDelay": 60000 }"#,
+    );
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    let go = shutdown(&h, cx, ShutdownReason::Quit);
+    settle(cx);
+    assert!(go.get());
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        "xdisk\n",
+        "saved by auto save"
+    );
+    let id = backup_id(&h, cx);
+    assert!(
+        BackupStore::new(root).list(&id).is_empty(),
+        "no backup needed"
+    );
+}
+
+#[gpui::test]
+fn on_shutdown_what_auto_save_does_not_cover_is_backed_up(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    // An untitled document has nowhere to be auto saved.
+    settings(&h, cx, r#"{ "files.autoSave": "afterDelay" }"#);
+    run(&h, cx, "workbench.action.files.newUntitledFile");
+    cx.simulate_input(h.any, "draft");
+    let go = shutdown(&h, cx, ShutdownReason::Quit);
+    assert!(go.get());
+    let id = backup_id(&h, cx);
+    assert_eq!(BackupStore::new(root).list(&id), [BackupKey::Untitled(1)]);
 }
