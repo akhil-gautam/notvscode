@@ -722,6 +722,16 @@ impl<D: Copy + PartialEq + Debug> EditorGroups<D> {
         applied
     }
 
+    /// `resizeView` of the group at `index` by (`dw`, `dh`) px; the change that happened.
+    pub fn resize_group(&mut self, index: usize, dw: f32, dh: f32) -> (f32, f32) {
+        let Some(id) = self.groups.get(index).map(|g| g.id) else {
+            return (0., 0.);
+        };
+        let applied = self.grid.resize_view(id, dw, dh);
+        self.sizes = self.grid.root_shares();
+        applied
+    }
+
     /// Double-click a sash (`Grid::reset_sash`).
     pub fn reset_sash(&mut self, path: &[usize]) {
         self.grid.reset_sash(path);

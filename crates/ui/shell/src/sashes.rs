@@ -255,27 +255,81 @@ impl Workbench {
         self.part_of_focus(&handle, cx)
     }
 
-    /// `workbench.action.increaseViewSize` and `decreaseViewSize`: the focused part grows or
-    /// shrinks by [`RESIZE_INCREMENT`], within its limits.
+    /// `workbench.action.increaseViewSize` and `decreaseViewSize` (`resizePart`): the focused
+    /// part grows or shrinks by [`RESIZE_INCREMENT`], within its limits. In the editor the
+    /// active group is resized when there are several; when it cannot change along an axis
+    /// (or there is one group) the editor part is.
     pub fn resize_focused_part(&mut self, grow: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(part) = self.focused_sized_part(window, cx) else {
-            return;
-        };
-        let pos = self.panel_position;
-        let (min, max) =
-            PartSizes::limits(part, pos, self.available(part, self.row_extent(window)));
-        let current = self.eff_sizes.get_at(part, pos);
         let step = if grow {
             RESIZE_INCREMENT
         } else {
             -RESIZE_INCREMENT
         };
-        let size = (current + step).clamp(min, max);
+        if let Some(part) = self.focused_sized_part(window, cx) {
+            self.resize_part_by(part, step, window);
+            self.note_session_dirty(cx);
+            cx.notify();
+            return;
+        }
+        if self.focused_part(window, cx) != Some(crate::focus_parts::FocusPart::Editor) {
+            return;
+        }
+        let (mut dw, mut dh) = (step, step);
+        if self.groups.len() > 1 {
+            let active = self.groups.active_index();
+            let (aw, ah) = self.groups.resize_group(active, step, step);
+            // `(r && u === m || n && l === p)`: an axis the group could not move goes to the
+            // editor part.
+            if aw != 0.0 {
+                dw = 0.0;
+            }
+            if ah != 0.0 {
+                dh = 0.0;
+            }
+        }
+        self.resize_editor_part(dw, dh, window);
+        self.note_session_dirty(cx);
+        cx.notify();
+    }
+
+    /// `part` by `delta` px at the panel's current orientation, within its limits.
+    fn resize_part_by(&mut self, part: Part, delta: f32, window: &Window) {
+        let pos = self.panel_position;
+        let (min, max) =
+            PartSizes::limits(part, pos, self.available(part, self.row_extent(window)));
+        let current = self.eff_sizes.get_at(part, pos);
+        let size = (current + delta).clamp(min, max);
         self.sizes.set_at(part, pos, size);
         self.mark_sized(part);
         self.eff_sizes.set_at(part, pos, size);
-        self.note_session_dirty(cx);
-        cx.notify();
+    }
+
+    /// `resizeView(editorPartView, ...)`: the editor part fills what the others leave, so it
+    /// grows by what its neighbour along the axis gives up: the panel along the height when it
+    /// is above or below, along the width the panel at the side, else the side bar or the
+    /// secondary side bar beside the editor.
+    fn resize_editor_part(&mut self, dw: f32, dh: f32, window: &Window) {
+        use crate::layout::SideBarPosition;
+        if dw != 0.0 {
+            let pos = self.panel_position;
+            let neighbour = if self.panel_visible && pos.is_vertical() {
+                Some(Part::Panel)
+            } else if self.sidebar_drawn() && self.sidebar_position == SideBarPosition::Right {
+                Some(Part::SideBar)
+            } else if self.aux_drawn() {
+                Some(Part::AuxBar)
+            } else if self.sidebar_drawn() {
+                Some(Part::SideBar)
+            } else {
+                None
+            };
+            if let Some(part) = neighbour {
+                self.resize_part_by(part, -dw, window);
+            }
+        }
+        if dh != 0.0 && self.panel_visible && !self.panel_position.is_vertical() {
+            self.resize_part_by(Part::Panel, -dh, window);
+        }
     }
 }
 

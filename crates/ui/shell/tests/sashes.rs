@@ -275,6 +275,53 @@ fn the_view_size_commands_do_nothing_without_a_focused_part(cx: &mut TestAppCont
     assert_eq!(sizes(&h, cx), before);
 }
 
+/// `resizePart("workbench.parts.editor")` with one group: the editor part grows by what its
+/// neighbour (the secondary side bar) gives up.
+#[gpui::test]
+fn the_view_size_commands_resize_the_editor_part_when_the_editor_has_focus(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    reference_window(&h, cx);
+    let p = h.file("a.txt", "a\n");
+    h.open(cx, &p);
+    run(&h, cx, "workbench.action.focusActiveEditorGroup");
+    let aux = width(&h, cx, "aux-card");
+    run(&h, cx, "workbench.action.increaseViewSize");
+    assert_eq!(width(&h, cx, "aux-card"), aux - 60.0);
+    run(&h, cx, "workbench.action.decreaseViewSize");
+    assert_eq!(width(&h, cx, "aux-card"), aux);
+}
+
+/// With several groups the active one is resized (`mainPart.setSize(activeGroup, ...)`).
+#[gpui::test]
+fn the_view_size_commands_resize_the_active_group_when_there_are_several(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    reference_window(&h, cx);
+    let p = h.file("a.txt", "a\n");
+    h.open(cx, &p);
+    run(&h, cx, "workbench.action.splitEditorRight");
+    run(&h, cx, "workbench.action.focusActiveEditorGroup");
+    let group_width = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.groups.rect_of(wb.groups.active_index()).map(|r| r.w)
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let aux = width(&h, cx, "aux-card");
+    let before = group_width(&h, cx);
+    run(&h, cx, "workbench.action.increaseViewSize");
+    let after = group_width(&h, cx);
+    assert!((after - before - 60.0).abs() < 0.5, "{before} -> {after}");
+    assert_eq!(
+        width(&h, cx, "aux-card"),
+        aux,
+        "the side parts are untouched"
+    );
+}
+
 fn with_settings(h: &Harness, cx: &mut TestAppContext, json: &str) {
     let path = h.dir.join("user").join("settings.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

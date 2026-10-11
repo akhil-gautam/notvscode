@@ -761,3 +761,31 @@ fn a_narrower_container_never_rewrites_the_shares() {
     assert_rect(&grid, 2, r(300., 0., 700., 800.));
     assert_eq!(grid.root_shares(), vec![0.3, 0.7], "shares untouched");
 }
+
+/// `Grid.resizeView`: the view's own sash moves, or the one before it for the last child.
+#[test]
+fn resize_view_moves_the_sash_after_the_view_or_before_the_last_one() {
+    let mut grid = row2();
+    let (dw, dh) = grid.resize_view(g(1), 60., 60.);
+    assert!(near(dw, 60.) && near(dh, 0.), "{dw} {dh}");
+    assert_rect(&grid, 1, r(0., 0., 560., 800.));
+    assert_rect(&grid, 2, r(560., 0., 440., 800.));
+    let (dw, _) = grid.resize_view(g(2), 60., 0.);
+    assert!(near(dw, 60.), "{dw}");
+    assert_rect(&grid, 1, r(0., 0., 500., 800.));
+    let (dw, _) = grid.resize_view(g(2), -60., 0.);
+    assert!(near(dw, -60.), "{dw}");
+    assert_rect(&grid, 2, r(560., 0., 440., 800.));
+}
+
+#[test]
+fn resize_view_stops_at_the_neighbours_minimum() {
+    let mut grid = row2();
+    let (dw, _) = grid.resize_view(g(1), 5000., 0.);
+    assert!(near(dw, 500. - MIN_GROUP_WIDTH), "{dw}");
+    assert_rect(
+        &grid,
+        2,
+        r(1000. - MIN_GROUP_WIDTH, 0., MIN_GROUP_WIDTH, 800.),
+    );
+}

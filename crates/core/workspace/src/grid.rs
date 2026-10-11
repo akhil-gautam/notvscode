@@ -1015,6 +1015,35 @@ impl Grid {
         applied
     }
 
+    /// `Grid.resizeView(view, {width, height})` by deltas: along each axis the deepest branch
+    /// laid along it moves the sash after the view's side (before it, for the last child), so
+    /// the neighbours give or take the space nearest first. Returns the (width, height) change
+    /// of the view.
+    pub fn resize_view(&mut self, id: GroupId, dw: f32, dh: f32) -> (f32, f32) {
+        let Some(path) = self.path_of(id) else {
+            return (0., 0.);
+        };
+        let before = self.rect(id).unwrap_or_default();
+        for (axis, delta) in [(Axis::Horizontal, dw), (Axis::Vertical, dh)] {
+            if delta == 0. || delta.is_nan() {
+                continue;
+            }
+            let level = (0..path.len()).rev().find(|&k| {
+                self.axis_at(k) == axis
+                    && list_at(&self.root, &path[..k]).is_some_and(|l| l.len() > 1)
+            });
+            let Some(k) = level else { continue };
+            let len = list_at(&self.root, &path[..k]).map_or(0, <[Child]>::len);
+            if path[k] + 1 < len {
+                self.drag_sash(&path[..k], path[k], delta);
+            } else {
+                self.drag_sash(&path[..k], path[k] - 1, -delta);
+            }
+        }
+        let after = self.rect(id).unwrap_or_default();
+        (after.w - before.w, after.h - before.h)
+    }
+
     /// Double-click a sash: every child of that branch gets the same share.
     pub fn reset_sash(&mut self, path: &[usize]) {
         if let Some(list) = list_at_mut(&mut self.root, path) {
