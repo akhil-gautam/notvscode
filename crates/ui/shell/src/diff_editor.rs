@@ -343,7 +343,7 @@ impl Workbench {
             large_file_optimizations: settings.editor.display.large_file_optimizations,
             ..EditorOptions::default()
         };
-        let mut style = crate::settings::editor_style(&settings, cx);
+        let mut style = self.editor_style_for(&settings, cx);
         if !single {
             style.minimap = None;
             style.folding = false;

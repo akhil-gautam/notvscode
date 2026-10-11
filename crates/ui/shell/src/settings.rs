@@ -543,6 +543,15 @@ pub fn resolve_font_family(families: &str, available: &[String]) -> String {
         .to_string()
 }
 
+/// [`editor_style`] with Zen Mode's `lineNumbers: "off"` override when `zen_numbers_off`.
+pub fn editor_style_zen(settings: &Settings, zen_numbers_off: bool, cx: &mut App) -> EditorStyle {
+    let mut style = editor_style(settings, cx);
+    if zen_numbers_off {
+        style.display.line_numbers = nv_settings::LineNumbers::Off;
+    }
+    style
+}
+
 /// The editor style for `settings` under the current theme.
 pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
     let names = cx.default_global::<FontNames>().clone();

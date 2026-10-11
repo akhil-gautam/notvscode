@@ -283,6 +283,7 @@ impl Workbench {
             window.toggle_fullscreen();
             self.fullscreen = window.is_fullscreen();
         }
+        self.restyle_editors(cx);
         self.restore_focus_after_zen(focused, window, cx);
         self.note_session_dirty(cx);
         cx.notify();
@@ -310,6 +311,7 @@ impl Workbench {
         }
         // `r = transitionedToFullScreen && mainWindowFullscreen`.
         let leave_full_screen = exit.to_full_screen && window.is_fullscreen();
+        self.restyle_editors(cx);
         self.restore_focus_after_zen(zen.focused, window, cx);
         if leave_full_screen {
             window.toggle_fullscreen();

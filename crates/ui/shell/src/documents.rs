@@ -889,7 +889,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> DocView {
         let settings = self.settings.for_language(editor.language().id);
-        let style = crate::settings::editor_style(&settings, cx);
+        let style = self.editor_style_for(&settings, cx);
         let blinks = crate::settings::cursor_blinks(&settings);
         let view = cx.new(|cx| {
             let mut view = EditorView::new(editor, style, window, cx);
@@ -1048,7 +1048,7 @@ impl Workbench {
             options,
         );
         editor.set_word_wrap_override(word_wrap_override);
-        let style = crate::settings::editor_style(&settings, cx);
+        let style = self.editor_style_for(&settings, cx);
         let blinks = crate::settings::cursor_blinks(&settings);
         let doc = &mut self.documents[ix];
         doc.saved_version = editor.alternative_version();
@@ -2769,6 +2769,26 @@ impl Workbench {
         }
     }
 
+    /// [`crate::settings::editor_style`] with Zen Mode's override: `toggleZenMode` sets
+    /// `lineNumbers: "off"` on the visible editors while `zenMode.hideLineNumbers` holds.
+    pub(crate) fn editor_style_for(
+        &self,
+        settings: &nv_settings::Settings,
+        cx: &mut App,
+    ) -> nv_editor_view::EditorStyle {
+        crate::settings::editor_style_zen(settings, self.zen_hides_line_numbers(), cx)
+    }
+
+    /// Give every open editor a fresh style (Zen Mode entered or left).
+    pub(crate) fn restyle_editors(&mut self, cx: &mut Context<Self>) {
+        for doc in &self.documents {
+            let language = doc.primary_view().read(cx).editor().language().id;
+            let settings = self.settings.for_language(language);
+            let style = self.editor_style_for(&settings, cx);
+            doc.for_each_view(cx, |v, cx| v.set_style(style.clone(), cx));
+        }
+    }
+
     /// Re-apply the merged settings (and the current theme) to every open editor.
     pub fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_applied += 1;
@@ -2782,10 +2802,11 @@ impl Workbench {
             self.associations_seen = associations;
             self.redetect_languages(cx);
         }
+        let zen_numbers_off = self.zen_hides_line_numbers();
         for doc in &mut self.documents {
             let language = doc.primary_view().read(cx).editor().language().id;
             let settings = self.settings.for_language(language);
-            let style = crate::settings::editor_style(&settings, cx);
+            let style = crate::settings::editor_style_zen(&settings, zen_numbers_off, cx);
             let blinks = crate::settings::cursor_blinks(&settings);
             let indentation = IndentSettings::of(&settings);
             let reindent = !doc.loading && doc.indentation != Some(indentation);

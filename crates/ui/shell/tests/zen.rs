@@ -407,6 +407,35 @@ fn zen_mode_hides_line_numbers_through_the_seam(cx: &mut TestAppContext) {
     assert!(!seam(cx));
 }
 
+/// `toggleZenMode`: `hideLineNumbers && n("off")`; the editors' gutters lose their line numbers
+/// while Zen Mode is on, follow `zenMode.hideLineNumbers` live, and get them back on leave.
+#[gpui::test]
+fn zen_mode_turns_the_line_numbers_of_every_editor_off(cx: &mut TestAppContext) {
+    use nv_settings::LineNumbers;
+    let h = setup(cx);
+    open_a(&h, cx);
+    let numbers = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.documents
+                    .iter()
+                    .flat_map(|d| d.views().map(|(_, v)| v.clone()).collect::<Vec<_>>())
+                    .map(|v| v.read(cx).style().display.line_numbers)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    assert!(numbers(cx).iter().all(|n| *n == LineNumbers::On));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(numbers(cx).iter().all(|n| *n == LineNumbers::Off));
+    set(&h, cx, r#"{"zenMode.hideLineNumbers": false}"#);
+    assert!(numbers(cx).iter().all(|n| *n == LineNumbers::On));
+    set(&h, cx, "{}");
+    assert!(numbers(cx).iter().all(|n| *n == LineNumbers::Off));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(numbers(cx).iter().all(|n| *n == LineNumbers::On));
+}
+
 #[gpui::test]
 fn the_focused_part_is_focused_again_after_zen_mode(cx: &mut TestAppContext) {
     let h = setup(cx);
