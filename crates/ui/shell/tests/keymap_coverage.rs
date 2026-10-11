@@ -121,6 +121,14 @@ fn context_keys_lists_exactly_the_keys_the_app_sets(cx: &mut TestAppContext) {
     let mut set: BTreeSet<String> = h.context(cx).iter().map(|(k, _)| k.to_string()).collect();
     cx.simulate_keystrokes(h.any, "escape");
     set.extend(h.context(cx).iter().map(|(k, _)| k.to_string()));
+    // The chat's session, input and tool-confirmation keys exist only while the chat has focus.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.chat.focusInput", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    set.extend(h.context(cx).iter().map(|(k, _)| k.to_string()));
     let listed: BTreeSet<String> = CONTEXT_KEYS.iter().map(|k| k.to_string()).collect();
     assert_eq!(set, listed);
 }
