@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Generate crates/core/fs/data/sbcs/<id>.tsv, the eleven single-byte tables encoding_rs lacks.
+"""Generate crates/core/fs/data/sbcs/<id>.tsv, the single-byte tables that follow iconv-lite.
 
 `encoding_rs` implements the WHATWG encodings, which map the labels iso-8859-1, iso-8859-9 and
 iso-8859-11 to windows-1252, windows-1254 and windows-874 (they differ in the C1 range and a few
-letters) and which has no DOS or KOI8-RU/T tables. VS Code (iconv-lite) has all of them, so these
-eleven are tables of facts, one file each: 256 lines `byte<TAB>codepoint`, the byte as two
+letters), has no DOS or KOI8-RU/T tables, and differs from VS Code's iconv-lite in koi8u, macroman
+and in the positions the windows code pages leave undefined (WHATWG gives them C1 controls,
+iconv-lite U+FFFD). VS Code (iconv-lite) has all of them, so these are tables of facts, one file
+each: 256 lines `byte<TAB>codepoint`, the byte as two
 upper-case hex digits and the code point as four to six upper-case hex digits, or `FFFD` when the
 byte is undefined in the code page.
 
@@ -19,6 +21,9 @@ Where each table comes from:
   cp865     Python stdlib codec cp865
   cp1125    Python stdlib codec cp1125
   koi8t     Python stdlib codec koi8_t
+  windows1250..windows1258, windows874, koi8u
+            Python stdlib codecs cp1250..cp1258, cp874, koi8_u
+  macroman  Python stdlib codec mac_roman, with three bytes as iconv-lite has them (OVERRIDES)
   koi8ru    `iconv -f KOI8-RU -t UTF-16BE`, run over each of the 256 bytes (Python has no KOI8-RU
             codec); a byte iconv refuses is undefined
 
@@ -46,6 +51,28 @@ PYTHON_CODECS = {
     "cp865": "cp865",
     "cp1125": "cp1125",
     "koi8t": "koi8_t",
+    "windows1250": "cp1250",
+    "windows1251": "cp1251",
+    "windows1252": "cp1252",
+    "windows1253": "cp1253",
+    "windows1254": "cp1254",
+    "windows1255": "cp1255",
+    "windows1256": "cp1256",
+    "windows1257": "cp1257",
+    "windows1258": "cp1258",
+    "windows874": "cp874",
+    "koi8u": "koi8_u",
+    "macroman": "mac_roman",
+}
+
+# Bytes where iconv-lite's table (VS Code's `@vscode/iconv-lite-umd`) is not the Python codec's,
+# found by comparing all 256 bytes of every table above with it:
+#   windows1255 0xCA is U+05BA (HEBREW POINT MASORA CIRCLE), which this Python's cp1255 lacks;
+#   macintosh 0xBD is U+2126 OHM SIGN (Python: U+03A9), 0xDB is U+00A4 (Python: the euro sign)
+#   and 0xF0 is undefined (Python: U+F8FF, the Apple logo).
+OVERRIDES = {
+    "windows1255": {0xCA: 0x05BA},
+    "macroman": {0xBD: 0x2126, 0xDB: 0x00A4, 0xF0: 0xFFFD},
 }
 
 
@@ -82,6 +109,9 @@ def main():
     a = ap.parse_args()
     out = Path(a.outdir)
     tables = {i: from_python(c) for i, c in PYTHON_CODECS.items()}
+    for ident, fixes in OVERRIDES.items():
+        for byte, cp in fixes.items():
+            tables[ident][byte] = cp
     tables["koi8ru"] = from_iconv("KOI8-RU")
     bad = 0
     for ident, rows in sorted(tables.items()):

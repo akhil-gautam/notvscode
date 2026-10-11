@@ -500,6 +500,42 @@ fn save_refuses_a_file_this_user_may_not_write() {
     assert_eq!(fs::read_to_string(&file).expect("read"), "new\n");
 }
 
+/// An Overwrite whose text cannot be written in the encoding is refused before the file is
+/// unlocked: its mode is what it was.
+#[test]
+fn a_refused_overwrite_does_not_change_the_files_mode() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("locked.txt");
+    fs::write(&file, "old\n").expect("write");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).expect("chmod");
+    let mut meta = FileMeta::new_utf8(LineEnding::Lf);
+    meta.encoding = "windows1252";
+    let err = save_checked_unless(
+        &file,
+        &Rope::from_str("\u{65E5}\n"),
+        &meta,
+        None,
+        true,
+        &|| false,
+    )
+    .expect_err("refused");
+    assert!(matches!(err, FsError::Unencodable { .. }), "{err:?}");
+    let mode = fs::metadata(&file).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o444, "the file was not made writable");
+    assert_eq!(fs::read_to_string(&file).expect("read"), "old\n");
+    // Text that fits goes through, unlocking the file.
+    save_checked_unless(
+        &file,
+        &Rope::from_str("caf\u{E9}\n"),
+        &meta,
+        None,
+        true,
+        &|| false,
+    )
+    .expect("saved");
+    assert_eq!(fs::read(&file).expect("read"), b"caf\xE9\n");
+}
+
 #[test]
 fn clean_path_resolves_dots_lexically() {
     use nv_fs::clean_path;

@@ -245,7 +245,17 @@ fn guess_returns_a_candidate_only() {
     let sjis = encode(JA, "shiftjis").unwrap();
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     assert_eq!(guess(&sjis, &s(&["shiftjis", "eucjp"])), Some("shiftjis"));
-    assert_eq!(guess(&sjis, &s(&["windows1251"])), None);
+    // The bundle's `cur` answers the one candidate that reads the bytes and writes them back
+    // unchanged when the guess is not among the candidates.
+    assert_eq!(guess(&sjis, &s(&["windows1251"])), Some("windows1251"));
+    // Two such candidates answer none; so does one that loses a byte (windows-1252 has no
+    // 0x81).
+    assert_eq!(
+        guess(&sjis, &s(&["windows1251", "iso88595"])),
+        None,
+        "two candidates round-trip"
+    );
+    assert_eq!(guess(&sjis, &s(&["windows1252"])), None);
     assert_eq!(guess(&sjis, &[]), Some("shiftjis"));
     // Only guessable names count: an unknown or non-guessable candidate list means all.
     assert_eq!(guess(&sjis, &s(&["koi8u"])), Some("shiftjis"));
@@ -398,4 +408,89 @@ fn saving_in_an_encoding_writes_its_bytes_and_refuses_what_it_cannot_hold() {
     let err = save(&path, &Rope::from_str(&big.replace('é', "e")), &meta);
     assert!(err.is_ok());
     assert_eq!(fs::read(&path).unwrap().len(), 200_000 * 3);
+}
+
+// The code pages that follow iconv-lite rather than WHATWG (`encoding_rs`): spot values from
+// the bundle's own tables (@vscode/iconv-lite-umd), where the two differ.
+#[test]
+fn the_code_pages_follow_iconv_lite_where_encoding_rs_differs() {
+    let at = |id: &str, byte: u8| decode(&[byte], id).unwrap();
+    // KOI8-U 0xAE and 0xBE are box drawing in iconv-lite, not the Ukrainian letter.
+    assert_eq!(at("koi8u", 0xAE).text, "\u{255D}");
+    assert_eq!(at("koi8u", 0xBE).text, "\u{256C}");
+    // Mac Roman: 0xDB is the currency sign, 0xBD the ohm sign, 0xF0 is undefined.
+    assert_eq!(at("macroman", 0xDB).text, "\u{A4}");
+    assert_eq!(at("macroman", 0xBD).text, "\u{2126}");
+    assert_eq!(at("macroman", 0xF0).text, "\u{FFFD}");
+    assert_eq!(at("macroman", 0xF0).replacements, 1);
+    // The windows code pages leave their holes undefined (WHATWG fills them with C1
+    // controls): U+FFFD, and nothing encodes to them.
+    for (id, byte) in [
+        ("windows1252", 0x81),
+        ("windows1252", 0x9D),
+        ("windows1251", 0x98),
+        ("windows1253", 0xAA),
+        ("windows874", 0xDB),
+        ("windows1257", 0xA1),
+    ] {
+        let d = at(id, byte);
+        assert_eq!(
+            (d.text.as_str(), d.replacements),
+            ("\u{FFFD}", 1),
+            "{id} {byte:#x}"
+        );
+        assert!(encode("\u{81}", id).is_err(), "{id} has no byte for U+0081");
+    }
+    // Hebrew 0xCA is the masora circle there.
+    assert_eq!(at("windows1255", 0xCA).text, "\u{5BA}");
+    // The common ones still round trip.
+    for id in [
+        "windows1250",
+        "windows1251",
+        "windows1252",
+        "koi8u",
+        "macroman",
+    ] {
+        let text = "caf\u{E9}";
+        if let Ok(bytes) = encode(text, id) {
+            assert_eq!(decode(&bytes, id).unwrap().text, text, "{id}");
+        }
+    }
+}
+
+/// UTF-8 text the guess window cuts in the middle of a character is still UTF-8: the open
+/// path, and the picker's "Guessed from content" row, which reads the head separately.
+#[test]
+fn a_utf8_file_larger_than_the_guess_window_is_guessed_utf8_whatever_the_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.txt");
+    let window = nv_fs::encoding::GUESS_BYTES;
+    // A 3-byte character (CJK) and a 4-byte one (emoji), cut after 0, 1, 2 (and 3) bytes.
+    for unit in ["日本語の文章です。", "😀🎉🚀"] {
+        for prefix in 0..4usize {
+            let mut text = "a".repeat(prefix);
+            while text.len() < window + 3000 {
+                text.push_str(unit);
+            }
+            fs::write(&path, &text).unwrap();
+            let cut = (window - prefix) % unit.chars().next().unwrap().len_utf8();
+            let opts = ReadOptions {
+                auto_guess: true,
+                ..ReadOptions::default()
+            };
+            let l = load_with(&path, &opts, &mut |_| {}).unwrap();
+            assert_eq!(
+                (l.meta.encoding, l.meta.replacements),
+                ("utf8", 0),
+                "{unit:?} prefix {prefix} (cut {cut} bytes into a character)"
+            );
+            assert_eq!(l.rope.to_string(), text);
+            let head = nv_fs::encoding::read_head(&path).unwrap();
+            assert_eq!(
+                guess(&head, &[]),
+                Some("utf8"),
+                "the picker's row: {unit:?} {prefix}"
+            );
+        }
+    }
 }

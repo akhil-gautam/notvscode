@@ -131,6 +131,19 @@ pub enum FsError {
 }
 
 impl FsError {
+    /// What went wrong, without the path (the caller names the file itself).
+    pub fn reason(&self) -> String {
+        match self {
+            FsError::Io { source, .. } => source.to_string(),
+            FsError::ReadOnly(_) => {
+                "not saved, the file is not valid in its encoding and is open read-only".to_string()
+            }
+            FsError::Unencodable { source, .. } => format!("not saved, {source}"),
+            FsError::Stale(_) => "the content of the file is newer".to_string(),
+            FsError::Abandoned(_) => "not saved, the file was renamed".to_string(),
+        }
+    }
+
     fn io(path: &Path, source: io::Error) -> Self {
         FsError::Io {
             path: path.to_path_buf(),
@@ -342,7 +355,7 @@ pub fn decode_reader<R: Read>(
     options: &ReadOptions,
     progress: &mut dyn FnMut(LoadState),
 ) -> io::Result<ReadOutcome> {
-    use encoding::{StreamDecoder, bom_bytes, detect_bom, info, resolve_for_open};
+    use encoding::{StreamDecoder, bom_bytes, detect_bom, info, resolve_for_open_in};
     let mut builder = RopeBuilder::new();
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut head: Vec<u8> = Vec::with_capacity(CHUNK_SIZE);
@@ -383,8 +396,11 @@ pub fn decode_reader<R: Read>(
                     };
                     (id, len)
                 }
-                None => resolve_for_open(
+                None => resolve_for_open_in(
                     &head,
+                    // The file goes on past what was read: a character the window cuts is
+                    // no evidence against UTF-8.
+                    !eof && (total == 0 || total > head.len() as u64),
                     options.configured,
                     options.auto_guess,
                     options.candidates,
@@ -459,14 +475,15 @@ pub fn save_checked_unless(
     if meta.read_only {
         return Err(FsError::ReadOnly(path.to_path_buf()));
     }
-    if unlock {
-        make_writable(path).map_err(|e| FsError::io(path, e))?;
-    }
-    // Nothing is written when the encoding cannot represent the text.
+    // Nothing is written when the encoding cannot represent the text, and a refused Overwrite
+    // leaves the file's mode as it was: the text is checked before the file is unlocked.
     check_encodable(rope, meta.encoding).map_err(|source| FsError::Unencodable {
         path: path.to_path_buf(),
         source,
     })?;
+    if unlock {
+        make_writable(path).map_err(|e| FsError::io(path, e))?;
+    }
     replace(
         path,
         |file| write_contents(file, rope, meta),
