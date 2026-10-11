@@ -287,7 +287,11 @@ fn an_unmappable_character_on_save_with_encoding_shows_an_error_and_writes_nothi
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "日本語\n");
     let message = h.status_message(cx).expect("an error is shown");
     assert!(message.contains("cannot be encoded"), "{message}");
-    assert!(doc_state(&h, cx).2, "still unsaved");
+    // The refused save gives the document back as it was: its own encoding, clean, so no
+    // later save fails the same way (the text is unchanged on disk).
+    let (encoding, _, dirty) = doc_state(&h, cx);
+    assert_eq!(encoding, "utf8");
+    assert!(!dirty, "the refused save leaves the document as it was");
 }
 
 #[gpui::test]
