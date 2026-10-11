@@ -123,6 +123,17 @@ struct Header {
     len: u64,
 }
 
+/// What [`BackupStore::move_key`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Move {
+    /// The backup is in the other folder now, under this key.
+    Moved(BackupKey),
+    /// The other folder's backup of the key is newer: it stays, and the older one is gone.
+    Superseded,
+    /// Nothing was moved: the backup stays where it was.
+    Stayed,
+}
+
 /// The backups of every window, under one root (`<user data>/Backups`).
 #[derive(Clone, Debug)]
 pub struct BackupStore {
@@ -299,17 +310,72 @@ impl BackupStore {
         let _ = fs::remove_dir(self.dir(window));
     }
 
-    /// Moves the backup of `key` from one window's folder to another's, unless the other
-    /// already holds one for it. Whether it moved.
-    pub fn move_key(&self, from: &str, to: &str, key: &BackupKey) -> bool {
+    /// Moves the backup of `key` from one window's folder to another's. When the other
+    /// already holds one for it, the newer of the two (by when it was written) is the one kept
+    /// there and the older goes: a relaunch after a crash brings back the newer text, and no
+    /// copy is left in a folder no window reads. (VS Code's `moveBackupFolder`, MAIN 492400,
+    /// moves the window's folder over the workspace's and keeps the old one as an empty
+    /// window's backup; here the folder holds one backup per key.)
+    pub fn move_key(&self, from: &str, to: &str, key: &BackupKey) -> Move {
         let (src, dst) = (self.path(from, key), self.path(to, key));
-        if !src.exists() || dst.exists() || fs::create_dir_all(self.dir(to)).is_err() {
-            return false;
+        let written = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+        let Some(src_written) = written(&src) else {
+            return Move::Stayed;
+        };
+        if let Some(dst_written) = written(&dst) {
+            match key {
+                // A number names a document, not a version of one: the other folder's
+                // "Untitled-N" is another text, and this one takes a number it does not use.
+                BackupKey::Untitled(n) => {
+                    return match self.renumber_untitled(from, *n, to, &|_| false) {
+                        Some(m) => Move::Moved(BackupKey::Untitled(m)),
+                        None => Move::Stayed,
+                    };
+                }
+                BackupKey::File(_) if dst_written > src_written => {
+                    self.discard(from, key);
+                    return Move::Superseded;
+                }
+                BackupKey::File(_) => {}
+            }
         }
+        if fs::create_dir_all(self.dir(to)).is_err() {
+            return Move::Stayed;
+        }
+        // A write that began before the move lands in neither place after it.
         fence_file(&src);
+        fence_file(&dst);
         let moved = fs::rename(&src, &dst).is_ok();
         let _ = fs::remove_dir(self.dir(from));
-        moved
+        if moved {
+            Move::Moved(key.clone())
+        } else {
+            Move::Stayed
+        }
+    }
+
+    /// Moves the backup of untitled document `n` from `from` to `to` under the smallest number
+    /// that `to` holds no backup of and `taken` does not refuse; the new number, or `None`
+    /// when the backup could not be read or written (it then stays where it was). The copy is
+    /// written before the original goes, so a crash in between leaves both.
+    pub fn renumber_untitled(
+        &self,
+        from: &str,
+        n: u32,
+        to: &str,
+        taken: &dyn Fn(u32) -> bool,
+    ) -> Option<u32> {
+        let key = BackupKey::Untitled(n);
+        let (mut meta, content) = self.read(from, &key)?;
+        let used = self.list(to);
+        let m = (1..)
+            .find(|m| !taken(*m) && !used.contains(&BackupKey::Untitled(*m)))
+            .expect("a free number");
+        let moved = BackupKey::Untitled(m);
+        meta.resource = format!("untitled:{m}");
+        self.write(to, &moved, &meta, &content).ok()?;
+        self.discard(from, &key);
+        Some(m)
     }
 
     /// The keys of the window's whole backups. A file that is not whole is removed (it is

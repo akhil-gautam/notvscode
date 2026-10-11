@@ -1,5 +1,5 @@
 //! Hot exit backups: atomic writes, truncation-safe reads, pruning, containment.
-use nv_workspace::backup::{BackupKey, BackupMeta, BackupStore, folder_dir};
+use nv_workspace::backup::{BackupKey, BackupMeta, BackupStore, Move, folder_dir};
 use std::path::{Path, PathBuf};
 
 fn store() -> (tempfile::TempDir, BackupStore) {
@@ -218,19 +218,81 @@ fn a_write_that_started_before_the_folders_removal_never_lands_after_it() {
     assert!(s.list("w").is_empty(), "the late write left a ghost");
 }
 
+/// Sets when every backup in `window`'s folder was written, `secs` seconds ago.
+fn written_ago(root: &Path, window: &str, secs: u64) {
+    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+    for entry in std::fs::read_dir(root.join(window)).unwrap().flatten() {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(entry.path())
+            .unwrap();
+        file.set_modified(when).unwrap();
+    }
+}
+
 #[test]
-fn a_backup_moves_between_folders_unless_the_other_has_one() {
+fn a_backup_moves_between_folders() {
     let (_d, s) = store();
-    let other = BackupKey::Untitled(2);
     s.write("old", &key(), &meta(1), "text").unwrap();
-    s.write("old", &other, &meta(1), "mine").unwrap();
-    s.write("new", &other, &meta(1), "theirs").unwrap();
-    assert!(s.move_key("old", "new", &key()));
-    assert!(!s.move_key("old", "new", &other), "never over another's");
+    assert_eq!(s.move_key("old", "new", &key()), Move::Moved(key()));
     assert_eq!(s.read("new", &key()).unwrap().1, "text");
-    assert_eq!(s.read("new", &other).unwrap().1, "theirs");
-    assert_eq!(s.read("old", &other).unwrap().1, "mine");
     assert_eq!(s.read("old", &key()), None);
+    assert_eq!(
+        s.move_key("old", "new", &key()),
+        Move::Stayed,
+        "nothing left"
+    );
+}
+
+// R3-2: when both folders hold a backup of the key, the newer text is the one that stays, so
+// a relaunch after a crash brings back the newer text and nothing is left where no window
+// reads it.
+
+#[test]
+fn a_moved_backup_newer_than_the_other_folders_replaces_it() {
+    let (d, s) = store();
+    let root = d.path().join("Backups");
+    s.write("new", &key(), &meta(1), "older").unwrap();
+    written_ago(&root, "new", 60);
+    s.write("old", &key(), &meta(2), "newer").unwrap();
+    assert_eq!(s.move_key("old", "new", &key()), Move::Moved(key()));
+    assert_eq!(s.read("new", &key()).unwrap().1, "newer");
+    assert_eq!(s.read("old", &key()), None);
+    assert!(!root.join("old").exists(), "the emptied folder goes");
+}
+
+#[test]
+fn a_moved_backup_older_than_the_other_folders_gives_way_to_it() {
+    let (d, s) = store();
+    let root = d.path().join("Backups");
+    s.write("old", &key(), &meta(1), "older").unwrap();
+    written_ago(&root, "old", 60);
+    s.write("new", &key(), &meta(2), "newer").unwrap();
+    assert_eq!(s.move_key("old", "new", &key()), Move::Superseded);
+    assert_eq!(s.read("new", &key()).unwrap().1, "newer");
+    assert_eq!(s.read("old", &key()), None, "no older copy is left behind");
+    assert!(!root.join("old").exists(), "the emptied folder goes");
+}
+
+#[test]
+fn an_untitled_backup_never_replaces_another_documents_of_the_same_number() {
+    let (_d, s) = store();
+    let one = BackupKey::Untitled(1);
+    s.write("old", &one, &meta(1), "mine").unwrap();
+    s.write("new", &one, &meta(1), "theirs").unwrap();
+    s.write("new", &BackupKey::Untitled(2), &meta(1), "third")
+        .unwrap();
+    // The numbers are documents, not versions of one: both texts stay, the moved one under
+    // a number the folder does not use.
+    assert_eq!(
+        s.move_key("old", "new", &one),
+        Move::Moved(BackupKey::Untitled(3))
+    );
+    assert_eq!(s.read("new", &one).unwrap().1, "theirs");
+    assert_eq!(s.read("new", &BackupKey::Untitled(2)).unwrap().1, "third");
+    let (m, text) = s.read("new", &BackupKey::Untitled(3)).unwrap();
+    assert_eq!((m.resource.as_str(), text.as_str()), ("untitled:3", "mine"));
+    assert!(s.list("old").is_empty());
 }
 
 #[test]

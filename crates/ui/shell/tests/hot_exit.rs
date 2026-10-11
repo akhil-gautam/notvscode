@@ -1433,6 +1433,150 @@ fn a_session_window_with_a_folder_recovers_text_left_under_its_window_id(cx: &mu
     );
 }
 
+// R3-2: a crash after Open Folder in the R2-1 situation (the folder already held an older
+// backup of the file) and before the rewrite: the relaunch brings back the newer text, which
+// was left under the window id.
+
+/// Sets when every backup in `dir` (a folder under `root`) was written, `secs` seconds ago.
+fn backups_written_ago(root: &Path, dir: &str, secs: u64) {
+    let when = std::time::SystemTime::now() - Duration::from_secs(secs);
+    for entry in std::fs::read_dir(root.join(dir)).unwrap().flatten() {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(entry.path())
+            .unwrap();
+        file.set_modified(when).unwrap();
+    }
+}
+
+#[gpui::test]
+fn after_a_crash_the_newer_text_under_the_window_id_wins_over_the_folders_older_backup(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    let f = folder.join("f.txt");
+    std::fs::write(&f, "disk\n").unwrap();
+    let key = BackupKey::File(f.canonicalize().unwrap());
+    let dir = nv_workspace::backup::folder_dir(&folder.canonicalize().unwrap());
+    let store = write_backup(&root, &dir, key.clone(), "utf8", "old backup\n");
+    backups_written_ago(&root, &dir, 60);
+    write_backup(&root, "w1", key.clone(), "utf8", "newer text\n");
+    let window = window_of_folder(cx, &folder, "w1");
+    window
+        .update(cx, |wb, window, cx| {
+            wb.open_paths_or_folder(vec![f.clone()], true, window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    assert_eq!(
+        dirty_text(window, cx, "f.txt"),
+        Some(("newer text\n".to_string(), true)),
+        "the folder's older backup came back instead of the newer text"
+    );
+    assert!(
+        store.list("w1").is_empty(),
+        "nothing is left under the window id"
+    );
+}
+
+#[gpui::test]
+fn after_a_crash_an_older_text_under_the_window_id_gives_way_to_the_folders_newer_backup(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    let f = folder.join("f.txt");
+    std::fs::write(&f, "disk\n").unwrap();
+    let key = BackupKey::File(f.canonicalize().unwrap());
+    let dir = nv_workspace::backup::folder_dir(&folder.canonicalize().unwrap());
+    let store = write_backup(&root, "w1", key.clone(), "utf8", "old text\n");
+    backups_written_ago(&root, "w1", 60);
+    write_backup(&root, &dir, key.clone(), "utf8", "newer backup\n");
+    let window = window_of_folder(cx, &folder, "w1");
+    window
+        .update(cx, |wb, window, cx| {
+            wb.open_paths_or_folder(vec![f.clone()], true, window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    assert_eq!(
+        dirty_text(window, cx, "f.txt"),
+        Some(("newer backup\n".to_string(), true))
+    );
+    assert!(
+        store.list("w1").is_empty(),
+        "an older copy stays under the window id, where no window reads it"
+    );
+}
+
+// R3-2, untitled: an untitled number names a document, not a version of one. Two backups of
+// "Untitled-1" (one carried into the folder, one the folder kept from an earlier session) are
+// two texts, and both come back.
+
+fn texts(window: WindowHandle<Workbench>, cx: &mut TestAppContext) -> Vec<String> {
+    let mut all: Vec<String> = window
+        .update(cx, |wb, _, cx| {
+            wb.documents
+                .iter()
+                .map(|d| d.primary_view().read(cx).editor().text())
+                .collect()
+        })
+        .unwrap();
+    all.sort();
+    all
+}
+
+#[gpui::test]
+fn an_untitled_buffer_carried_into_a_folder_with_its_own_untitled_backup_keeps_both(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    let dir = nv_workspace::backup::folder_dir(&folder.canonicalize().unwrap());
+    let store = write_backup(&root, &dir, BackupKey::Untitled(1), "utf8", "from before");
+    run(&h, cx, "workbench.action.files.newUntitledFile");
+    cx.simulate_input(h.any, "typed now");
+    open_folder_in(h.window, cx, &folder);
+    wait(cx, 1000);
+    settle(cx);
+    assert_eq!(texts(h.window, cx), ["from before", "typed now"]);
+    let mut kept: Vec<String> = store
+        .list(&dir)
+        .iter()
+        .filter_map(|k| store.read(&dir, k).map(|b| b.1))
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        ["from before", "typed now"],
+        "a backup was overwritten"
+    );
+}
+
+#[gpui::test]
+fn after_a_crash_an_untitled_left_under_the_window_id_and_the_folders_own_both_come_back(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    let dir = nv_workspace::backup::folder_dir(&folder.canonicalize().unwrap());
+    let store = write_backup(&root, &dir, BackupKey::Untitled(1), "utf8", "the folder's");
+    backups_written_ago(&root, &dir, 60);
+    write_backup(&root, "w1", BackupKey::Untitled(1), "utf8", "the window's");
+    let window = window_of_folder(cx, &folder, "w1");
+    settle(cx);
+    assert_eq!(texts(window, cx), ["the folder's", "the window's"]);
+    assert!(
+        store.list("w1").is_empty(),
+        "nothing is left under the window id"
+    );
+}
+
 // R2-2 (b): a write that ended after the folder changed is a stale backup of the document.
 
 #[gpui::test]

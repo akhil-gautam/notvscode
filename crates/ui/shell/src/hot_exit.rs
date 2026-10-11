@@ -10,7 +10,7 @@ use crate::{
     workbench::Workbench,
 };
 use gpui::{App, Context, Global, PromptLevel, Window};
-use nv_workspace::backup::{BackupKey, BackupMeta, BackupStore};
+use nv_workspace::backup::{BackupKey, BackupMeta, BackupStore, Move};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -551,17 +551,23 @@ impl Workbench {
                 }
                 None => {
                     let was_unrestored = self.hot_exit.unrestored.remove(&from);
-                    if store.move_key(old, &new, &key) {
-                        let to = (new.clone(), key);
-                        if was_unrestored {
-                            self.hot_exit.unrestored.insert(to);
-                        } else {
-                            self.hot_exit.owned.insert(to);
+                    match store.move_key(old, &new, &key) {
+                        Move::Moved(moved) => {
+                            let to = (new.clone(), moved);
+                            if was_unrestored {
+                                self.hot_exit.unrestored.insert(to);
+                            } else {
+                                self.hot_exit.owned.insert(to);
+                            }
                         }
-                    } else if was_unrestored {
-                        // The new folder has its own backup of that key: the old one stays
-                        // where it is, still not brought back.
-                        self.hot_exit.unrestored.insert(from);
+                        Move::Superseded => {}
+                        Move::Stayed => {
+                            if was_unrestored {
+                                // The backup could not move: it stays where it is, still not
+                                // brought back.
+                                self.hot_exit.unrestored.insert(from);
+                            }
+                        }
                     }
                 }
             }
@@ -936,9 +942,24 @@ impl Workbench {
     ) {
         use nv_editor::{Editor, EditorOptions};
         use nv_text::Buffer;
+        let mut n = n;
         if self.documents.iter().any(|d| d.untitled == Some(n)) {
-            // That number is taken: the backup stays, unrestored.
-            return;
+            // That number is another open document's (one carried in from the window's
+            // previous folder): the backup is another text and comes back under a free
+            // number, before that document's own backup is written over it. When it cannot be
+            // moved it stays, unrestored.
+            let dir = self.backup_id();
+            let Some(store) = self.backup_store(cx) else {
+                return;
+            };
+            let open: Vec<u32> = self.documents.iter().filter_map(|d| d.untitled).collect();
+            let Some(m) = store.renumber_untitled(&dir, n, &dir, &|m| open.contains(&m)) else {
+                return;
+            };
+            self.hot_exit
+                .unrestored
+                .remove(&(dir, BackupKey::Untitled(n)));
+            n = m;
         }
         let language = meta
             .language
