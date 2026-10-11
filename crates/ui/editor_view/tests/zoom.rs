@@ -206,9 +206,10 @@ fn the_wheel_zooms_only_with_the_setting_on_and_the_modifier_down(cx: &mut TestA
     wheel(cx, ScrollDelta::Lines(point(0., -2.)), shift_cmd);
     assert_eq!(level(cx), 0.0);
     assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), 2.0);
-    // A trackpad (pixel) delta accumulates a fifth per pixel unit.
+    // A trackpad (pixel) delta is `StandardWheelEvent.deltaY`, -deltaY / 40 ticks, and a gesture
+    // adds a fifth of its ticks: 200 px is one level, 5 px is 1/40 of one.
     view.update(cx, |v, cx| v.update_editor(cx, |ed| ed.set_scroll_row(0.0)));
-    wheel(cx, ScrollDelta::Pixels(point(px(0.), px(5.0))), cmd);
+    wheel(cx, ScrollDelta::Pixels(point(px(0.), px(200.0))), cmd);
     assert_eq!(level(cx), 1.0);
     assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), 0.0);
     set_level(cx, 0.0);

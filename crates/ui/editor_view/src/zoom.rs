@@ -134,6 +134,9 @@ pub fn wheel_modifier(cmd: bool, ctrl: bool, shift: bool, alt: bool) -> bool {
 /// A pause longer than this starts a new trackpad gesture.
 const GESTURE_GAP_MS: u64 = 50;
 
+/// Pixels per wheel tick (`StandardWheelEvent`: `-deltaY / 40` in pixel mode).
+pub const PIXELS_PER_TICK: f32 = 40.0;
+
 /// One trackpad gesture of `_setupMouseWheelZoomListener`.
 #[derive(Debug, Default)]
 pub struct WheelZoom {
@@ -144,7 +147,7 @@ pub struct WheelZoom {
 }
 
 impl WheelZoom {
-    /// `delta_y` is positive when scrolling up. Returns the level to set, or `None` when the
+    /// `delta_y` (in wheel ticks) is positive when scrolling up. Returns the level to set, or `None` when the
     /// event is not a zoom.
     pub fn on_wheel(
         &mut self,

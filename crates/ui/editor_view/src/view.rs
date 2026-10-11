@@ -1986,7 +1986,14 @@ impl EditorView {
     fn wheel_zoom(&mut self, ev: &ScrollWheelEvent, lh: Pixels, cx: &mut Context<Self>) -> bool {
         let m = ev.modifiers;
         let physical = matches!(ev.delta, gpui::ScrollDelta::Lines(_));
-        let delta_y = ev.delta.pixel_delta(lh).y.as_f32();
+        // `StandardWheelEvent.deltaY`: a pixel delta is -deltaY / 40 ticks (a line delta only
+        // has its sign used).
+        let delta_y = ev.delta.pixel_delta(lh).y.as_f32()
+            / if physical {
+                1.0
+            } else {
+                crate::zoom::PIXELS_PER_TICK
+            };
         let level = cx.global::<EditorZoom>().level();
         let now = self.zoom_clock.elapsed().as_millis() as u64;
         let modifier = wheel_modifier(m.platform, m.control, m.shift, m.alt);
