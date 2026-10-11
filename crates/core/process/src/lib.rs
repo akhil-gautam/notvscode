@@ -6,6 +6,9 @@
 //! and git all run this way. The new session also has no controlling terminal, so an
 //! interactive login shell started from a terminal-launched app cannot stop itself fighting
 //! for that terminal.
+mod stream;
+pub use stream::{CancelToken, StreamEnd, Streamed, output_streaming};
+
 use std::{
     io::{self, Read},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio},
