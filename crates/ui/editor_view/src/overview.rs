@@ -471,6 +471,8 @@ pub struct OverviewKey {
     selection: (usize, usize, bool),
     decorations: usize,
     sizes: [u32; 3],
+    /// The device pixel ratio the marks were floored with.
+    ratio: u32,
 }
 
 pub fn overview_key(editor: &Editor, state: &ViewState, m: &Metrics) -> OverviewKey {
@@ -500,6 +502,7 @@ pub fn overview_key(editor: &Editor, state: &ViewState, m: &Metrics) -> Overview
             m.line_height.to_bits(),
             scroll_height(editor, m, state.max_line_width).to_bits(),
         ],
+        ratio: state.guides.scale.to_bits(),
     }
 }
 

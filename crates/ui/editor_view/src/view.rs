@@ -563,6 +563,8 @@ impl EditorView {
     pub fn set_style(&mut self, style: EditorStyle, cx: &mut Context<Self>) {
         self.find_widget.set_style(&style.find, cx);
         self.style = style;
+        // The marks hold the old style's colours.
+        self.overview_cache = None;
         if self.editor.folding_options() != self.folding_options() {
             self.sync_folding_options();
         }
@@ -649,6 +651,7 @@ impl EditorView {
     /// version, so a shaped row of the old one would otherwise be reused.
     pub fn set_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
         self.editor = editor;
+        self.overview_cache = None;
         self.fold_press = None;
         self.sync_folding_options();
         self.sync_display_options();
@@ -706,6 +709,7 @@ impl EditorView {
         // Alt+Z belongs to the document, whichever editor holds it.
         editor.set_word_wrap_override(self.editor.word_wrap_override());
         self.editor = editor;
+        self.overview_cache = None;
         self.cache.clear();
         self.forget_rows();
         self.highlight = Default::default();

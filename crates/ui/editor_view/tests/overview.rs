@@ -581,3 +581,65 @@ fn the_marks_follow_diagnostics_and_scrolling_leaves_them_alone(cx: &mut TestApp
     });
     assert!(marks_of(&view, cx).is_empty());
 }
+
+fn warning_at(view: &Entity<EditorView>, cx: &mut VisualTestContext, row: usize) {
+    let range = view.read_with(cx, |v, _| row_range(v.editor(), row, row + 1));
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.set_diagnostics(&[Diagnostic {
+                range,
+                severity: Severity::Warning,
+                unnecessary: false,
+                deprecated: false,
+            }])
+        })
+    });
+}
+
+#[gpui::test]
+fn a_new_style_recolours_the_marks_without_an_edit(cx: &mut TestAppContext) {
+    let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    let (view, cx) = open(cx, &format!("|{text}"));
+    warning_at(&view, cx, 30);
+    let before = marks_of(&view, cx);
+    assert_eq!(before.len(), 1);
+    let mut recoloured = style();
+    recoloured.overview.warning = Some(0x11223344);
+    view.update(cx, |v, cx| v.set_style(recoloured, cx));
+    let after = marks_of(&view, cx);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].rgba, 0x11223344);
+    assert_ne!(after[0].rgba, before[0].rgba);
+}
+
+#[gpui::test]
+fn a_replaced_editor_does_not_reuse_the_marks_of_the_old_one(cx: &mut TestAppContext) {
+    let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    let (view, cx) = open(cx, &format!("|{text}"));
+    warning_at(&view, cx, 30);
+    let before = marks_of(&view, cx);
+    // The same text with its warning on another row: the same version and generations.
+    let mut other = editor_with(&format!("|{text}"), None, EditorOptions::default());
+    let range = row_range(&other, 70, 71);
+    other.set_diagnostics(&[Diagnostic {
+        range,
+        severity: Severity::Warning,
+        unnecessary: false,
+        deprecated: false,
+    }]);
+    view.update(cx, |v, cx| v.set_editor(other, cx));
+    let after = marks_of(&view, cx);
+    assert_eq!(after.len(), 1);
+    assert_ne!(after[0].y, before[0].y);
+}
+
+#[test]
+fn the_cache_key_has_the_pixel_ratio() {
+    use nv_editor_view::overview::overview_key;
+    let ed = rows();
+    let base = state();
+    let mut hidpi = base.clone();
+    assert_eq!(overview_key(&ed, &base, &M), overview_key(&ed, &hidpi, &M));
+    hidpi.guides.scale = 2.0;
+    assert_ne!(overview_key(&ed, &base, &M), overview_key(&ed, &hidpi, &M));
+}
