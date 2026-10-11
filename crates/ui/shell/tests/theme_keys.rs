@@ -10,6 +10,9 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // The Output view (output_view.rs, context_menus.rs): a setting and a menu id.
+    "output.smartScroll.enabled",
+    "submenu.view.filter",
     // The Welcome page (welcome.rs): a start entry id, a file name and a setting.
     "welcome.showNewFileEntries",
     "readme.md",

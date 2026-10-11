@@ -2838,6 +2838,7 @@ impl Workbench {
     pub fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_applied += 1;
         self.apply_git_settings();
+        self.refresh_output_font(cx);
         self.sync_chrome_settings();
         self.apply_zen_settings(window, cx);
         self.apply_window_zoom_setting(window, cx);

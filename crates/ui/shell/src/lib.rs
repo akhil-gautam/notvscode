@@ -51,6 +51,7 @@ pub mod navigation;
 pub mod notifications;
 pub mod open_editors;
 pub mod open_paths;
+pub mod output_view;
 pub mod overflow_menus;
 pub mod palette_commands;
 pub mod panel;
@@ -125,7 +126,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 168] = [
+pub const CONTEXT_KEYS: [&str; 177] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -225,6 +226,15 @@ pub const CONTEXT_KEYS: [&str; 168] = [
     "workbench.panel.repl.view.active",
     "terminal.active",
     "panelFocus",
+    "outputFilterFocus",
+    "outputView.scrollLock",
+    "activeOutputChannel",
+    "activeLogOutput.isLog",
+    "output.filter.trace",
+    "output.filter.debug",
+    "output.filter.info",
+    "output.filter.warning",
+    "output.filter.error",
     "chatIsEnabled",
     "chatLocation",
     "inChat",

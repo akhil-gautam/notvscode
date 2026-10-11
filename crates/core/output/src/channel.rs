@@ -31,11 +31,33 @@ pub struct Line {
     pub text: String,
 }
 
+/// Who registered the channel: the output menu's groups `0_ext_outputchannels`,
+/// `1_core_outputchannels` and `2_user_outputchannels` (wb.js `registerSwitchOutputAction`).
+/// The Git and language server channels are an extension's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ChannelGroup {
+    Extension,
+    Core,
+    User,
+}
+
+impl ChannelGroup {
+    /// The menu group id.
+    pub fn menu_group(self) -> &'static str {
+        match self {
+            ChannelGroup::Extension => "0_ext_outputchannels",
+            ChannelGroup::Core => "1_core_outputchannels",
+            ChannelGroup::User => "2_user_outputchannels",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelInfo {
     pub id: ChannelId,
     pub label: String,
     pub kind: ChannelKind,
+    pub group: ChannelGroup,
 }
 
 /// A ring of lines. The text is stored once, in the line.
@@ -45,6 +67,11 @@ pub struct Channel {
     bytes: usize,
     generation: u64,
     dropped: u64,
+    /// The raw bytes of the last line while no newline has ended it: the next text continues
+    /// it. Capped at [`MAX_LINE_BYTES`] (what is past the cap would be cut anyway).
+    open: Option<Vec<u8>>,
+    /// The last text ended in a CR: an LF that starts the next one is the same break.
+    pending_cr: bool,
 }
 
 impl Channel {
@@ -58,6 +85,11 @@ impl Channel {
 
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
+    }
+
+    /// Line `index` (0 is the oldest kept line).
+    pub fn get(&self, index: usize) -> Option<&Line> {
+        self.lines.get(index)
     }
 
     /// The bytes held: each line's text plus [`LINE_OVERHEAD`] (the bound is on this).
@@ -112,7 +144,41 @@ impl Channel {
         self.dropped += self.lines.len() as u64;
         self.lines = VecDeque::new();
         self.bytes = 0;
+        self.open = None;
+        self.pending_cr = false;
         self.generation += 1;
+    }
+
+    /// One piece of text between line breaks. `terminated`: a break follows it. A piece
+    /// continues the open last line when there is one.
+    fn write_piece(&mut self, piece: &[u8], terminated: bool) {
+        if self.lines.is_empty() {
+            self.open = None;
+        }
+        match self.open.take() {
+            Some(mut raw) => {
+                let room = (MAX_LINE_BYTES + 4).saturating_sub(raw.len());
+                raw.extend_from_slice(&piece[..piece.len().min(room)]);
+                if let Some(last) = self.lines.back_mut() {
+                    let text = line_text(&raw);
+                    self.bytes = self.bytes - last.text.len() + text.len();
+                    last.text = text;
+                }
+                if !terminated {
+                    self.open = Some(raw);
+                }
+            }
+            None => {
+                self.push(Line {
+                    level: None,
+                    text: line_text(piece),
+                });
+                if !terminated {
+                    let keep = piece.len().min(MAX_LINE_BYTES + 4);
+                    self.open = Some(piece[..keep].to_vec());
+                }
+            }
+        }
     }
 }
 
@@ -148,8 +214,9 @@ impl OutputHub {
         OutputHub::default()
     }
 
-    /// Create the channel when missing. `label` is what the picker shows.
-    pub fn channel(&mut self, id: ChannelId, label: &str, kind: ChannelKind) {
+    /// Create the channel when missing. `label` is what the picker shows; `group` who
+    /// registered it.
+    pub fn channel(&mut self, id: ChannelId, label: &str, kind: ChannelKind, group: ChannelGroup) {
         if self.channels.iter().any(|(i, _)| i.id == id) {
             return;
         }
@@ -157,6 +224,7 @@ impl OutputHub {
             id,
             label: label.to_string(),
             kind,
+            group,
         };
         self.channels.push((info, Channel::default()));
     }
@@ -168,29 +236,33 @@ impl OutputHub {
             .map(|(_, c)| c)
     }
 
-    /// Plain lines (no timestamp, no level): `\n` and `\r\n` end a line, and a text without
-    /// a trailing newline is a line. Invalid UTF-8 is replaced. An unknown channel is ignored.
+    /// Plain text (no timestamp, no level) as VS Code's `append`: `\n`, `\r\n` and a lone `\r`
+    /// end a line, and text without a trailing newline stays the open last line, which the
+    /// next text continues (so a raw pipe chunk may end anywhere). A CRLF split across two
+    /// texts is one break. Invalid UTF-8 is replaced. An unknown channel is ignored.
     pub fn append_text(&mut self, id: &ChannelId, text: &[u8]) {
         let Some(channel) = self.slot(id) else { return };
         let mut rest = text;
-        let mut added = false;
+        if std::mem::take(&mut channel.pending_cr) && rest.first() == Some(&b'\n') {
+            rest = &rest[1..];
+        }
+        let changed = !rest.is_empty();
         while !rest.is_empty() {
-            // CR, LF and CRLF all end a line, as in the editor's text buffer.
-            let (line, next) = match rest.iter().position(|&b| b == b'\n' || b == b'\r') {
+            match rest.iter().position(|&b| b == b'\n' || b == b'\r') {
                 Some(at) => {
                     let crlf = rest[at] == b'\r' && rest.get(at + 1) == Some(&b'\n');
-                    (&rest[..at], &rest[at + 1 + usize::from(crlf)..])
+                    channel.write_piece(&rest[..at], true);
+                    let next = at + 1 + usize::from(crlf);
+                    channel.pending_cr = rest[at] == b'\r' && next >= rest.len() && !crlf;
+                    rest = &rest[next..];
                 }
-                None => (rest, &rest[rest.len()..]),
-            };
-            channel.push(Line {
-                level: None,
-                text: line_text(line),
-            });
-            added = true;
-            rest = next;
+                None => {
+                    channel.write_piece(rest, false);
+                    rest = &[];
+                }
+            }
         }
-        if added {
+        if changed {
             channel.generation += 1;
         }
         self.trim_total();
@@ -206,6 +278,8 @@ impl OutputHub {
         } else {
             line_text(text.as_bytes())
         };
+        channel.open = None;
+        channel.pending_cr = false;
         channel.push(Line {
             level: Some(level),
             text,
@@ -237,11 +311,18 @@ impl OutputHub {
         }
     }
 
-    /// Label-sorted, as the Output picker lists them.
+    /// The Output view's channel dropdown: extension channels, then core, then user ones
+    /// (the menu groups), each group sorted by label.
     pub fn channels(&self) -> Vec<ChannelInfo> {
-        let mut infos: Vec<ChannelInfo> = self.channels.iter().map(|(i, _)| i.clone()).collect();
-        infos.sort_by_cached_key(|i| (i.label.to_lowercase(), i.label.clone()));
+        let mut infos = self.registered();
+        infos.sort_by_cached_key(|i| (i.group, i.label.to_lowercase(), i.label.clone()));
         infos
+    }
+
+    /// In the order they were registered (`getChannelDescriptors`), which is the order of
+    /// "Show Output Channels...": the extension channels first, then the others.
+    pub fn registered(&self) -> Vec<ChannelInfo> {
+        self.channels.iter().map(|(i, _)| i.clone()).collect()
     }
 
     pub fn get(&self, id: &ChannelId) -> Option<&Channel> {

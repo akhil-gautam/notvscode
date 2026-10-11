@@ -431,6 +431,9 @@ impl Workbench {
             .when(self.panel_view == PanelView::Terminal, |d| {
                 d.children(self.render_terminal_actions(cx))
             })
+            .when(self.panel_view == PanelView::Output, |d| {
+                d.children(self.render_output_actions(cx))
+            })
             .when(!self.panel_overflow_is_empty(cx), |d| {
                 d.child(
                     panel_action("panel-more", Icon::Ellipsis, None, cx)
@@ -475,6 +478,9 @@ impl Workbench {
             })
             .when(self.shows_problems(), |d| {
                 d.flex().child(self.render_problems(cx))
+            })
+            .when(self.panel_view == PanelView::Output, |d| {
+                d.child(self.render_output(cx))
             })
             .children(
                 self.panel_view

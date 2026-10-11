@@ -1163,6 +1163,8 @@
     { "key": "up",                    "command": "notifications.focusPreviousToast",
                                          "when": "notificationFocus && notificationToastsVisible" },
     { "key": "cmd+k shift+cmd+n",     "command": "notifications.showList" },
+    { "key": "escape",                "command": "workbench.actions.workbench.panel.output.clearFilterText",
+                                         "when": "outputFilterFocus" },
     { "key": "escape",                "command": "problems.action.clearFilterText",
                                          "when": "problemsFilterFocus" },
     { "key": "cmd+c",                 "command": "problems.action.copy",

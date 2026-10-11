@@ -65,6 +65,8 @@ pub const ACTIVITY_BAR_POSITION_MENU: MenuId = MenuId("ActivityBarPositionMenu")
 pub const VIEW_TITLE_CONTEXT: MenuId = MenuId("ViewTitleContext");
 /// The panel title's "..." (`MenuId.PanelTitle` minus its `navigation` group).
 pub const PANEL_TITLE: MenuId = MenuId("PanelTitle");
+/// The Output view's filter dropdown (`submenu.view.filter`): the log level toggles.
+pub const OUTPUT_FILTER_MENU: MenuId = MenuId("submenu.view.filter");
 /// A single-line text input (VS Code's `TextInputActionsProvider`).
 pub const TEXT_INPUT_CONTEXT: MenuId = MenuId("TextInputContext");
 
@@ -1175,6 +1177,66 @@ pub const MENU_ITEMS: &[MenuItem] = &[
             1.,
             "workbench.explorer.fileView.visible",
             "workbench.explorer.fileView.enabled",
+        )
+    },
+    MenuItem {
+        when: "activeLogOutput.isLog",
+        ..toggle(
+            OUTPUT_FILTER_MENU,
+            "workbench.actions.workbench.panel.output.toggle.trace",
+            "Trace",
+            "2_log_filter",
+            0.,
+            "output.filter.trace",
+            "",
+        )
+    },
+    MenuItem {
+        when: "activeLogOutput.isLog",
+        ..toggle(
+            OUTPUT_FILTER_MENU,
+            "workbench.actions.workbench.panel.output.toggle.debug",
+            "Debug",
+            "2_log_filter",
+            1.,
+            "output.filter.debug",
+            "",
+        )
+    },
+    MenuItem {
+        when: "activeLogOutput.isLog",
+        ..toggle(
+            OUTPUT_FILTER_MENU,
+            "workbench.actions.workbench.panel.output.toggle.info",
+            "Info",
+            "2_log_filter",
+            2.,
+            "output.filter.info",
+            "",
+        )
+    },
+    MenuItem {
+        when: "activeLogOutput.isLog",
+        ..toggle(
+            OUTPUT_FILTER_MENU,
+            "workbench.actions.workbench.panel.output.toggle.warn",
+            "Warning",
+            "2_log_filter",
+            3.,
+            "output.filter.warning",
+            "",
+        )
+    },
+    MenuItem {
+        when: "activeLogOutput.isLog",
+        ..toggle(
+            OUTPUT_FILTER_MENU,
+            "workbench.actions.workbench.panel.output.toggle.error",
+            "Error",
+            "2_log_filter",
+            4.,
+            "output.filter.error",
+            "",
         )
     },
 ];

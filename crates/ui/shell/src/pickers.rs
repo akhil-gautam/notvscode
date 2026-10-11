@@ -114,6 +114,8 @@ pub enum PickAction {
     ReopenWithEncoding(&'static str),
     /// Save the file in this encoding (and keep it for later saves).
     SaveWithEncoding(&'static str),
+    /// Open the Output view on this channel (no document needed).
+    ShowOutput(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,7 +128,7 @@ pub struct PickItem {
 }
 
 impl PickItem {
-    fn new(label: impl Into<String>, action: PickAction) -> Self {
+    pub(crate) fn new(label: impl Into<String>, action: PickAction) -> Self {
         Self {
             label: label.into(),
             description: None,
@@ -790,6 +792,10 @@ impl Workbench {
         };
         let doc = pick.doc;
         self.close_quick(window, cx);
+        if let PickAction::ShowOutput(channel) = item.action {
+            self.show_output_channel(&nv_output::ChannelId(channel), window, cx);
+            return;
+        }
         self.run_pick_action(doc, item.action, window, cx);
     }
 
@@ -804,7 +810,7 @@ impl Workbench {
             return;
         };
         match action {
-            PickAction::Nothing => {}
+            PickAction::Nothing | PickAction::ShowOutput(_) => {}
             PickAction::SetLanguage(id) => self.choose_language(doc, id, cx),
             PickAction::AutoDetect => self.auto_detect_language(doc, cx),
             PickAction::ConfigureAssociation => self.pick_association(doc, window, cx),

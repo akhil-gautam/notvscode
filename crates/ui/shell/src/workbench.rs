@@ -273,6 +273,9 @@ pub struct Workbench {
     /// A range (from a server, or the Problems view) to select once its file is active.
     pub(crate) pending_lsp_selection: Option<(PathBuf, nv_lsp::lsp::Range)>,
     pub problems: crate::problems::ProblemsView,
+    /// The Output panel's channels (shared with the threads that log into them).
+    pub(crate) output_hub: crate::output_view::SharedHub,
+    pub output: crate::output_view::OutputState,
     /// The problem navigator (F8), if it was opened.
     pub(crate) marker_nav: Option<crate::marker_widget::MarkerSession>,
     /// F8 opened another file at a problem: its path, and the walk's direction and scope.
@@ -645,6 +648,8 @@ impl Workbench {
             lsp,
             pending_lsp_selection: None,
             problems: Default::default(),
+            output_hub: crate::output_view::new_hub(),
+            output: crate::output_view::OutputState::new(window, cx),
             marker_nav: None,
             pending_marker_nav: None,
             link_request: 0,
@@ -743,6 +748,7 @@ impl Workbench {
         self.write_explorer_context(&mut view, cx);
         self.write_search_context(&mut view, cx);
         self.write_panel_context(&mut view);
+        self.write_output_context(&mut view);
         self.write_terminal_context(&mut view, cx);
         self.write_scm_context(&mut view);
         self.write_peek_context(&mut view, cx);

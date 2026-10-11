@@ -213,6 +213,9 @@ pub const SIDEBAR_WIDTH: f32 = 300.;
 /// otherwise), under the card's top border (measured: the "···" ink at y 51..53, its 22pt
 /// action centered at 52).
 pub const PANE_TITLE_HEIGHT: f32 = 32.;
+/// The Output view's filter box (`.monaco-action-bar .output-filter`, the filter widget's
+/// default width).
+pub const OUTPUT_FILTER_WIDTH: f32 = 200.;
 /// Title label text: `.modern-ui.monaco-workbench .part>.title>.title-label h2{font-size:
 /// var(--vscode-fontSize-label1);font-weight:var(--vscode-fontWeight-semiBold)}`, 12px and
 /// 600 (measured: "Explorer" ink 48pt wide).

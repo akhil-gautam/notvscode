@@ -1,12 +1,17 @@
 use nv_output::{
-    ChannelId, ChannelKind, LINE_OVERHEAD, LogLevel, MAX_CHANNEL_BYTES, MAX_LINE_BYTES,
-    MAX_TOTAL_BYTES, OutputHub,
+    ChannelGroup, ChannelId, ChannelKind, LINE_OVERHEAD, LogLevel, MAX_CHANNEL_BYTES,
+    MAX_LINE_BYTES, MAX_TOTAL_BYTES, OutputHub,
 };
 
 fn hub_with(id: &str) -> (OutputHub, ChannelId) {
     let mut hub = OutputHub::new();
     let id = ChannelId(id.to_string());
-    hub.channel(id.clone(), id.0.as_str(), ChannelKind::Plain);
+    hub.channel(
+        id.clone(),
+        id.0.as_str(),
+        ChannelKind::Plain,
+        ChannelGroup::Core,
+    );
     (hub, id)
 }
 
@@ -24,7 +29,7 @@ fn the_ring_buffer_drops_the_oldest_lines_and_never_exceeds_its_bound() {
     for i in 0..100_000 {
         // 100 bytes: a 6-digit number and padding.
         let line = format!("{i:06}{}", "x".repeat(94));
-        hub.append_text(&id, line.as_bytes());
+        hub.append_text(&id, format!("{line}\n").as_bytes());
         if i % 1000 == 999 {
             assert!(hub.get(&id).unwrap().byte_len() <= MAX_CHANNEL_BYTES);
         }
@@ -65,8 +70,9 @@ fn invalid_utf8_and_huge_lines_are_kept_lossily_and_cut() {
     hub.clear(&id);
     hub.append_text(&id, b"one\r\ntwo\nthree");
     assert_eq!(texts(&hub, &id), ["one", "two", "three"]);
+    // The newline ends "three" (it does not start a blank line of its own).
     hub.append_text(&id, b"\nx\n");
-    assert_eq!(texts(&hub, &id), ["one", "two", "three", "", "x"]);
+    assert_eq!(texts(&hub, &id), ["one", "two", "three", "x"]);
 }
 
 #[test]
@@ -89,22 +95,55 @@ fn generation_changes_on_append_and_clear_only() {
 }
 
 #[test]
-fn channels_are_listed_sorted_by_label_and_created_once() {
+fn channels_are_listed_by_group_then_label_and_created_once() {
     let mut hub = OutputHub::new();
-    hub.channel(ChannelId("lsp".into()), "Rust Analyzer", ChannelKind::Log);
-    hub.channel(ChannelId("git".into()), "Git", ChannelKind::Log);
-    hub.channel(ChannelId("agents".into()), "agents", ChannelKind::Plain);
+    hub.channel(
+        ChannelId("lsp".into()),
+        "Rust Analyzer",
+        ChannelKind::Log,
+        ChannelGroup::Extension,
+    );
+    hub.channel(
+        ChannelId("user".into()),
+        "Mine",
+        ChannelKind::Plain,
+        ChannelGroup::User,
+    );
+    hub.channel(
+        ChannelId("git".into()),
+        "Git",
+        ChannelKind::Log,
+        ChannelGroup::Extension,
+    );
+    hub.channel(
+        ChannelId("agents".into()),
+        "agents",
+        ChannelKind::Plain,
+        ChannelGroup::Core,
+    );
     hub.append_text(&ChannelId("git".into()), b"keep");
-    // A second create keeps the first label, kind and content.
-    hub.channel(ChannelId("git".into()), "Other", ChannelKind::Plain);
+    // A second create keeps the first label, kind, group and content.
+    hub.channel(
+        ChannelId("git".into()),
+        "Other",
+        ChannelKind::Plain,
+        ChannelGroup::User,
+    );
+    // The dropdown: extension channels, core, user; each group by label.
     let infos = hub.channels();
     let labels: Vec<&str> = infos.iter().map(|i| i.label.as_str()).collect();
-    assert_eq!(labels, ["agents", "Git", "Rust Analyzer"]);
-    assert_eq!(infos[1].kind, ChannelKind::Log);
+    assert_eq!(labels, ["Git", "Rust Analyzer", "agents", "Mine"]);
+    assert_eq!(infos[0].kind, ChannelKind::Log);
+    assert_eq!(infos[0].group.menu_group(), "0_ext_outputchannels");
+    assert_eq!(infos[2].group.menu_group(), "1_core_outputchannels");
+    assert_eq!(infos[3].group.menu_group(), "2_user_outputchannels");
+    // "Show Output Channels...": the order they were registered in.
+    let registered: Vec<String> = hub.registered().into_iter().map(|i| i.label).collect();
+    assert_eq!(registered, ["Rust Analyzer", "Mine", "Git", "agents"]);
     assert_eq!(texts(&hub, &ChannelId("git".into())), ["keep"]);
     hub.remove(&ChannelId("git".into()));
     assert!(hub.get(&ChannelId("git".into())).is_none());
-    assert_eq!(hub.channels().len(), 2);
+    assert_eq!(hub.channels().len(), 3);
 }
 
 #[test]
@@ -121,9 +160,10 @@ fn all_channels_together_stay_within_the_total_bound() {
     let mut hub = OutputHub::new();
     let ids: Vec<ChannelId> = (0..12).map(|i| ChannelId(format!("c{i}"))).collect();
     for id in &ids {
-        hub.channel(id.clone(), &id.0, ChannelKind::Plain);
+        hub.channel(id.clone(), &id.0, ChannelKind::Plain, ChannelGroup::Core);
     }
-    let line = vec![b'y'; 1000];
+    let mut line = vec![b'y'; 1000];
+    line.push(b'\n');
     for _ in 0..2500 {
         for id in &ids {
             hub.append_text(id, &line);
@@ -185,7 +225,7 @@ fn the_whole_hub_bounds_its_real_memory_under_a_line_flood() {
     let mut hub = OutputHub::new();
     let ids: Vec<ChannelId> = (0..20).map(|i| ChannelId(format!("c{i}"))).collect();
     for id in &ids {
-        hub.channel(id.clone(), &id.0, ChannelKind::Plain);
+        hub.channel(id.clone(), &id.0, ChannelKind::Plain, ChannelGroup::Core);
     }
     let chunk = b"\n".repeat(64 * 1024);
     for _ in 0..8 {
@@ -211,9 +251,10 @@ fn trimming_moves_the_generation_and_counts_dropped_lines() {
     let mut hub = OutputHub::new();
     let ids: Vec<ChannelId> = (0..10).map(|i| ChannelId(format!("c{i}"))).collect();
     for id in &ids {
-        hub.channel(id.clone(), &id.0, ChannelKind::Plain);
+        hub.channel(id.clone(), &id.0, ChannelKind::Plain, ChannelGroup::Core);
     }
-    let line = vec![b'z'; 8000];
+    let mut line = vec![b'z'; 8000];
+    line.push(b'\n');
     let snapshot = |hub: &OutputHub| -> Vec<(u64, u64)> {
         ids.iter()
             .map(|i| {
@@ -223,11 +264,11 @@ fn trimming_moves_the_generation_and_counts_dropped_lines() {
             .collect()
     };
     // The first channel is full, so it is the largest when the others push the total over.
-    for _ in 0..(MAX_CHANNEL_BYTES / 8000 + 5) {
+    for _ in 0..(MAX_CHANNEL_BYTES / 8001 + 5) {
         hub.append_text(&ids[0], &line);
     }
     let mut foreign_trims = 0;
-    for round in 0..(MAX_CHANNEL_BYTES / 8000 + 5) {
+    for round in 0..(MAX_CHANNEL_BYTES / 8001 + 5) {
         for (n, id) in ids.iter().enumerate().skip(1) {
             let before = snapshot(&hub);
             hub.append_text(id, &line);
@@ -248,4 +289,66 @@ fn trimming_moves_the_generation_and_counts_dropped_lines() {
     assert!(foreign_trims > 0, "the total bound trimmed another channel");
     let total: usize = ids.iter().map(|i| hub.get(i).unwrap().byte_len()).sum();
     assert!(total <= MAX_TOTAL_BYTES);
+}
+
+/// An append without a trailing newline continues the last line (VS Code's `append`), so a
+/// producer that forwards raw pipe chunks does not break lines at read boundaries.
+#[test]
+fn an_append_without_a_newline_continues_the_last_line() {
+    let (mut hub, id) = hub_with("raw");
+    hub.append_text(&id, b"abc");
+    assert_eq!(texts(&hub, &id), ["abc"], "shown at once");
+    hub.append_text(&id, b"def\nghi");
+    assert_eq!(texts(&hub, &id), ["abcdef", "ghi"]);
+    hub.append_text(&id, b"jkl");
+    hub.append_text(&id, b"\n");
+    assert_eq!(texts(&hub, &id), ["abcdef", "ghijkl"]);
+    // The next text starts a new line.
+    hub.append_text(&id, b"mno\n");
+    assert_eq!(texts(&hub, &id), ["abcdef", "ghijkl", "mno"]);
+    // A multi-byte character split across two appends is one character.
+    hub.append_text(&id, &"é".as_bytes()[..1]);
+    hub.append_text(&id, &"é".as_bytes()[1..]);
+    assert_eq!(texts(&hub, &id).last().unwrap(), "é");
+}
+
+#[test]
+fn a_crlf_split_across_two_appends_adds_no_empty_line() {
+    let (mut hub, id) = hub_with("crlf");
+    hub.append_text(&id, b"one\r");
+    hub.append_text(&id, b"\ntwo\r\n");
+    assert_eq!(texts(&hub, &id), ["one", "two"]);
+    // A CR alone, then text, is a line break and a new line.
+    hub.append_text(&id, b"three\r");
+    hub.append_text(&id, b"four\n");
+    assert_eq!(texts(&hub, &id), ["one", "two", "three", "four"]);
+    // A log line closes an open one, and a pending CR does not eat its own text.
+    hub.append_text(&id, b"open");
+    hub.append_log(&id, LogLevel::Info, "m", 0);
+    hub.append_text(&id, b"next\n");
+    let all = texts(&hub, &id);
+    assert_eq!(all[4], "open");
+    assert!(all[5].ends_with("[info] m"));
+    assert_eq!(all[6], "next");
+}
+
+#[test]
+fn a_continued_line_stays_cut_and_bounded() {
+    let (mut hub, id) = hub_with("long");
+    for _ in 0..100 {
+        hub.append_text(&id, &vec![b'x'; 8192]);
+    }
+    let ch = hub.get(&id).unwrap();
+    assert_eq!(ch.len(), 1);
+    let line = ch.lines().next().unwrap();
+    assert!(line.text.len() <= MAX_LINE_BYTES && line.text.ends_with('…'));
+    assert_eq!(ch.byte_len(), line.text.len() + LINE_OVERHEAD);
+    // The newline ends it; what follows is a line of its own.
+    hub.append_text(&id, b"\nafter\n");
+    assert_eq!(texts(&hub, &id).last().unwrap(), "after");
+    // Clearing forgets the open line.
+    hub.append_text(&id, b"open");
+    hub.clear(&id);
+    hub.append_text(&id, b"fresh\n");
+    assert_eq!(texts(&hub, &id), ["fresh"]);
 }

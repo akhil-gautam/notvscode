@@ -236,6 +236,7 @@ workbench.action.focusSixthEditorGroup
 workbench.action.focusThirdEditorGroup
 workbench.action.moveSideBarLeft
 workbench.action.moveSideBarRight
+workbench.action.openActiveLogOutputFile
 workbench.action.openEditorAtIndex1
 workbench.action.openEditorAtIndex2
 workbench.action.openEditorAtIndex3
@@ -273,11 +274,19 @@ workbench.action.terminal.split
 workbench.action.toggleActivityBarVisibility
 workbench.action.toggleKeepEditors
 workbench.actions.view.toggleProblems
+workbench.actions.workbench.panel.output.clearFilterText
+workbench.actions.workbench.panel.output.toggle.debug
+workbench.actions.workbench.panel.output.toggle.error
+workbench.actions.workbench.panel.output.toggle.info
+workbench.actions.workbench.panel.output.toggle.trace
+workbench.actions.workbench.panel.output.toggle.warn
 workbench.explorer.fileView.removeView
 workbench.explorer.fileView.toggleVisibility
 workbench.explorer.openEditorsView.removeView
 workbench.explorer.openEditorsView.toggleVisibility
 workbench.files.action.focusOpenEditorsView
+workbench.output.action.switchBetweenOutputs
+workbench.output.action.toggleAutoScroll
 workbench.panel.markers
 workbench.panel.output
 workbench.panel.repl

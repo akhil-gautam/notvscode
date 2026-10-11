@@ -150,6 +150,10 @@ icons! {
     Discard = "discard", 0xEAE2;
     Remove = "remove", 0xEB3B;
     Cloud = "cloud", 0xEBAA;
+    CloudUpload = "cloud-upload", 0xEAC3;
+    Lock = "lock", 0xEA75;
+    Unlock = "unlock", 0xEB74;
+    Sync = "sync", 0xEA77;
     DebugDisconnect = "debug-disconnect", 0xEAD0;
     References = "references", 0xEB36;
     SymbolUnit = "symbol-unit", 0xEA96;
